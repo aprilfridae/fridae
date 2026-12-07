@@ -1119,16 +1119,20 @@ fn write_copy(st: &Store, version: u64, settings: &Map<String, Value>) {
     }
 }
 
+fn apply_guarded_keys(dst: &mut Map<String, Value>, src: &Map<String, Value>) {
+    for k in GUARDED {
+        match src.get(*k) {
+            Some(v) => dst.insert(k.to_string(), v.clone()),
+            None => dst.remove(*k),
+        };
+    }
+}
+
 /// The file with the guarded keys set to `known` (others as they are).
 fn write_with(st: &Store, known: &Map<String, Value>) {
     keep_unreadable(&st.config);
     let mut cfg = load_config_at(&st.config);
-    for k in GUARDED {
-        match known.get(*k) {
-            Some(v) => cfg.insert(k.to_string(), v.clone()),
-            None => cfg.remove(*k),
-        };
-    }
+    apply_guarded_keys(&mut cfg, known);
     write_config(&st.config, &cfg);
 }
 
@@ -1220,7 +1224,7 @@ fn checked_all(m: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
 /// A name from a file as the page shows it: characters that would not show as themselves written out, at most 80.
 fn shown_name(s: &str) -> String {
     let v = crate::opencode::visible(s);
-    if v.chars().count() > 80 { format!("{}\u{2026}", v.chars().take(80).collect::<String>()) } else { v }
+    if v.chars().count() > 80 { format!("{}\u{2026}", crate::store_util::clamp_chars(&v, 80)) } else { v }
 }
 
 /// What changed in one setting, in plain words, never showing a secret.
@@ -1332,12 +1336,7 @@ fn update_in<R>(g: &mut Guard, st: &Store, change: impl FnOnce(&mut Map<String, 
     keep_unreadable(&st.config);
     sync_from_copy(g, st);
     let mut cfg = load_config_at(&st.config);
-    for k in GUARDED {
-        match g.known.get(*k) {
-            Some(v) => cfg.insert(k.to_string(), v.clone()),
-            None => cfg.remove(*k),
-        };
-    }
+    apply_guarded_keys(&mut cfg, &g.known);
     let before = guarded_of(&cfg);
     let out = change(&mut cfg);
     // only what the change itself set is the route's: it becomes the known value, with the counter raised
@@ -1763,6 +1762,7 @@ pub const BROWSERS: [&str; 7] = ["msedge", "chrome", "google-chrome", "google-ch
 /// 3.5s timeout and macOS `launchctl getenv PATH` fallback, so CLIs installed via `nvm`/`fnm`/`mise`/`volta`/`cargo`/
 /// `bun`/`pyenv` are found even when launched from Finder/Dock/systemd.
 #[cfg(unix)]
+#[allow(clippy::disallowed_methods)] // single-threaded at boot before Start initializes
 pub fn capture_login_env() -> Vec<(String, String)> {
     use std::io::Read;
     use std::process::Stdio;
@@ -2861,21 +2861,34 @@ pub fn command_programs(command: &str) -> Vec<String> {
     out
 }
 
+macro_rules! cfg_bool {
+    ($fn_name:ident, $key:expr, $default:expr, $doc:literal) => {
+        #[doc = $doc]
+        pub fn $fn_name() -> bool {
+            setting($key).as_bool().unwrap_or($default)
+        }
+    };
+}
+
+macro_rules! cfg_str_cmp {
+    ($fn_name:ident, $helper:ident, $key:expr, $eq:expr, $target:expr, $doc:literal) => {
+        #[doc = $doc]
+        pub fn $fn_name() -> bool {
+            $helper(&setting($key))
+        }
+        fn $helper(v: &Value) -> bool {
+            (v.as_str() == Some($target)) == $eq
+        }
+    };
+}
+
 /// The paid API is only used when a key exists AND the user switched it on.
 pub fn gemini_api_on() -> bool {
     !gemini_key().is_empty() && setting("gemini_use_api").as_bool().unwrap_or(false)
 }
 
-/// Whether agents may generate images on the user's Gemini plan (`rbx_image generate`): yes unless the user switched
-/// it off in Setup.
-pub fn gemini_images_on() -> bool {
-    setting("gemini_images").as_bool().unwrap_or(true)
-}
-
-/// Whether a run's Lead is kept off cheap models (`swarm::lead_model`): yes unless the user switched it off in Setup.
-pub fn strong_lead_on() -> bool {
-    setting(crate::swarm::STRONG_LEAD_KEY).as_bool().unwrap_or(true)
-}
+cfg_bool!(gemini_images_on, "gemini_images", true, "Whether agents may generate images on the user's Gemini plan (`rbx_image generate`): yes unless the user switched it off in Setup.");
+cfg_bool!(strong_lead_on, crate::swarm::STRONG_LEAD_KEY, true, "Whether a run's Lead is kept off cheap models (`swarm::lead_model`): yes unless the user switched it off in Setup.");
 
 /// "Compact idle chats" (Settings): when an idle chat over 200,000 tokens is compacted.
 pub const COMPACT_IDLE_MODES: &[&str] = &["on_return", "before_cache_expires", "off"];
@@ -2954,23 +2967,8 @@ pub fn rag_mode() -> String {
 }
 
 // ------------------------------------------------------------ learning loop
-/// Whether the learning reviewer runs after chats: on unless switched off.
-pub fn learning_on() -> bool {
-    learning_on_of(&setting("learning"))
-}
-
-fn learning_on_of(v: &Value) -> bool {
-    v.as_str() != Some("off")
-}
-
-/// "Ask me first": what the reviewer finds waits for the user's yes instead of being saved right away (off by default).
-pub fn learning_ask_first() -> bool {
-    learning_ask_first_of(&setting("learning_save"))
-}
-
-fn learning_ask_first_of(v: &Value) -> bool {
-    v.as_str() == Some("ask")
-}
+cfg_str_cmp!(learning_on, learning_on_of, "learning", false, "off", "Whether the learning reviewer runs after chats: on unless switched off.");
+cfg_str_cmp!(learning_ask_first, learning_ask_first_of, "learning_save", true, "ask", "\"Ask me first\": what the reviewer finds waits for the user's yes instead of being saved right away (off by default).");
 
 /// The model the reviewer runs on for one AI, when the user picked one (else the caller uses that AI's smaller model).
 pub fn learning_model(ai: &str) -> Option<String> {
@@ -2981,23 +2979,8 @@ fn learning_model_of(v: &Value, ai: &str) -> Option<String> {
     v.get(ai).and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()).map(str::to_string)
 }
 
-/// Whether the idle cleanup marks and archives the skills AIs made: on unless switched off.
-pub fn skills_cleanup_on() -> bool {
-    skills_cleanup_on_of(&setting("skills_cleanup"))
-}
-
-fn skills_cleanup_on_of(v: &Value) -> bool {
-    v.as_str() != Some("off")
-}
-
-/// Whether overlapping skills AIs made may be merged by a model: off unless switched on.
-pub fn skills_merge_on() -> bool {
-    skills_merge_on_of(&setting("skills_merge"))
-}
-
-fn skills_merge_on_of(v: &Value) -> bool {
-    v.as_str() == Some("on")
-}
+cfg_str_cmp!(skills_cleanup_on, skills_cleanup_on_of, "skills_cleanup", false, "off", "Whether the idle cleanup marks and archives the skills AIs made: on unless switched off.");
+cfg_str_cmp!(skills_merge_on, skills_merge_on_of, "skills_merge", true, "on", "Whether overlapping skills AIs made may be merged by a model: off unless switched on.");
 
 /// The learning settings that `GET /api/learning/settings` shows (each as the setting holds it, with its default).
 const LEARNING_KEYS: [&str; 5] = ["learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge"];
@@ -3041,6 +3024,7 @@ pub fn set_learning_settings(body: &Value) -> Value {
 /// "Keep Fridae running in the tray when closed" (Settings, General): off by default.
 pub const BACKGROUND_KEY: &str = "background_mode";
 
+/// "Keep Fridae running in the tray when closed" (Settings, General): off by default.
 pub fn background_mode_on() -> bool {
     load_config().get(BACKGROUND_KEY).and_then(Value::as_bool).unwrap_or(false)
 }

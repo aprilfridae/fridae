@@ -418,47 +418,48 @@ fn take_answer_with(e: &mut Entry, answer: Answer, forced: bool) -> bool {
 }
 
 #[cfg(not(test))]
+#[derive(serde::Serialize, serde::Deserialize)]
+struct BootCacheEntry {
+    state: String,
+    account: Option<String>,
+    #[serde(default)]
+    by_key: bool,
+    #[serde(default)]
+    verify: bool,
+}
+
+#[cfg(not(test))]
 fn save_boot_cache() {
-    let mut map = serde_json::Map::new();
-    {
-        let g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(st) = g.as_ref() {
-            for (k, e) in st {
-                let (state_str, account) = match &e.known {
-                    Known::In(who) => ("in", who.clone()),
-                    Known::Out => ("out", None),
-                    Known::Unknown => continue,
-                };
-                map.insert(
-                    (*k).to_string(),
-                    json!({"state": state_str, "account": account, "by_key": e.by_key, "verify": e.verify}),
-                );
-            }
+    let mut map = HashMap::<String, BootCacheEntry>::new();
+    if let Some(st) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        for (k, e) in st {
+            let (state, account) = match &e.known {
+                Known::In(who) => ("in".to_string(), who.clone()),
+                Known::Out => ("out".to_string(), None),
+                Known::Unknown => continue,
+            };
+            map.insert((*k).to_string(), BootCacheEntry { state, account, by_key: e.by_key, verify: e.verify });
         }
     }
     if !map.is_empty() {
-        let bytes = serde_json::to_vec(&Value::Object(map)).unwrap_or_default();
-        let _ = paths::write_atomic_file(&paths::work("signin-cache.json"), &bytes, true);
+        let _ = crate::store_util::atomic_write_json(&paths::work("signin-cache.json"), &map, true);
     }
 }
 
 #[cfg(not(test))]
 fn hydrate_boot_cache() {
-    let Ok(raw) = std::fs::read_to_string(paths::work("signin-cache.json")) else { return };
-    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else { return };
-    for (k, v) in map {
-        let known = match v["state"].as_str() {
-            Some("in") => Known::In(v["account"].as_str().map(str::to_string)),
-            Some("out") => Known::Out,
+    let map: HashMap<String, BootCacheEntry> = crate::store_util::read_json_or_default(&paths::work("signin-cache.json"));
+    for (k, entry) in map {
+        let known = match entry.state.as_str() {
+            "in" => Known::In(entry.account),
+            "out" => Known::Out,
             _ => continue,
         };
-        let by_key = v["by_key"].as_bool().unwrap_or(false);
-        let verify = v["verify"].as_bool().unwrap_or(false);
         with(&k, |e| {
             if matches!(e.known, Known::Unknown) {
                 e.known = known;
-                e.by_key = by_key;
-                e.verify = verify;
+                e.by_key = entry.by_key;
+                e.verify = entry.verify;
             }
         });
     }

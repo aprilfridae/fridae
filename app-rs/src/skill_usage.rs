@@ -15,7 +15,8 @@
 //! never deleted). A stale skill used again is active again. The check looks every 10 minutes; it runs when no chat
 //! has had a turn running for 2 hours and the last cleanup is 7 days old, and its very first look only sets the clock.
 
-use serde_json::{json, Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -45,33 +46,32 @@ const LEARN_DIR: &str = ".fridae-learning";
 #[cfg(test)]
 const ARCHIVE: &str = ".archive";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum SkillState {
-    #[default]
-    Active,
-    Stale,
-    Archived,
+crate::str_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SkillState {
+        Stale => "stale",
+        Archived => "archived",
+        #[default]
+        #[serde(other)]
+        Active => "active",
+    }
 }
 
-impl SkillState {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            SkillState::Active => "active",
-            SkillState::Stale => "stale",
-            SkillState::Archived => "archived",
-        }
-    }
-    fn from(s: &str) -> SkillState {
-        match s {
-            "stale" => SkillState::Stale,
-            "archived" => SkillState::Archived,
-            _ => SkillState::Active,
-        }
-    }
+fn deser_outcome<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = Option::<String>::deserialize(d)?.unwrap_or_default();
+    Ok(match s.as_str() {
+        "ok" | "fail" => s,
+        _ => String::new(),
+    })
 }
+
+fn f64_is_zero(v: &f64) -> bool { *v == 0.0 }
+fn u64_is_zero(v: &u64) -> bool { *v == 0 }
 
 /// One skill's line in skills.json.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Item {
     pub made_by: String,
     pub made_at: f64,
@@ -80,53 +80,23 @@ pub struct Item {
     pub state: SkillState,
     pub pinned: bool,
     /// Where an archived skill is now (relative to Knowledge, with `/`), and when it went.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub archived_to: String,
+    #[serde(skip_serializing_if = "f64_is_zero")]
     pub archived_at: f64,
     /// Outcome counters for outcome-weighted skill self-refinement.
+    #[serde(skip_serializing_if = "u64_is_zero")]
     pub successes: u64,
+    #[serde(skip_serializing_if = "u64_is_zero")]
     pub failures: u64,
     /// Last recorded verification outcome: `""`, `"ok"`, or `"fail"`.
+    #[serde(default, deserialize_with = "deser_outcome", skip_serializing_if = "String::is_empty")]
     pub last_outcome: String,
+    #[serde(skip_serializing_if = "f64_is_zero")]
     pub last_failure_at: f64,
 }
 
 impl Item {
-    fn from_json(v: &Value) -> Item {
-        let last_outcome = match v["last_outcome"].as_str().unwrap_or("") {
-            "ok" => "ok".to_string(),
-            "fail" => "fail".to_string(),
-            _ => String::new(),
-        };
-        Item {
-            made_by: v["made_by"].as_str().unwrap_or("").to_string(),
-            made_at: v["made_at"].as_f64().unwrap_or(0.0),
-            uses: v["uses"].as_u64().unwrap_or(0),
-            last_used: v["last_used"].as_f64().unwrap_or(0.0),
-            state: SkillState::from(v["state"].as_str().unwrap_or("")),
-            pinned: v["pinned"] == true,
-            archived_to: v["archived_to"].as_str().unwrap_or("").to_string(),
-            archived_at: v["archived_at"].as_f64().unwrap_or(0.0),
-            successes: v["successes"].as_u64().unwrap_or(0),
-            failures: v["failures"].as_u64().unwrap_or(0),
-            last_outcome,
-            last_failure_at: v["last_failure_at"].as_f64().unwrap_or(0.0),
-        }
-    }
-    fn to_json(&self) -> Value {
-        let mut v = json!({"made_by": self.made_by, "made_at": self.made_at, "uses": self.uses, "last_used": self.last_used,
-                           "state": self.state.as_str(), "pinned": self.pinned});
-        if !self.archived_to.is_empty() {
-            v["archived_to"] = json!(self.archived_to);
-            v["archived_at"] = json!(self.archived_at);
-        }
-        if self.successes > 0 || self.failures > 0 || !self.last_outcome.is_empty() || self.last_failure_at > 0.0 {
-            v["successes"] = json!(self.successes);
-            v["failures"] = json!(self.failures);
-            v["last_outcome"] = json!(self.last_outcome);
-            v["last_failure_at"] = json!(self.last_failure_at);
-        }
-        v
-    }
     /// Made by the learning reviewer or an AI: the only skills the cleanup may touch.
     fn fridaes(&self) -> bool {
         matches!(self.made_by.as_str(), "reviewer" | "ai")
@@ -141,22 +111,27 @@ pub struct Change {
     pub to: SkillState,
 }
 
-/// What skills.json holds.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Record {
     pub skills: BTreeMap<String, Item>,
     /// When the cleanup last ran (its first look sets it without running).
     pub last_cleanup: Option<f64>,
 }
 
+#[derive(Serialize)]
+struct DiskRecord<'a> {
+    format: u32,
+    last_cleanup: Option<f64>,
+    skills: &'a BTreeMap<String, Item>,
+}
+
 impl Record {
     fn from_json(v: &Value) -> Record {
-        let skills = v["skills"].as_object().map(|m| m.iter().map(|(k, x)| (k.clone(), Item::from_json(x))).collect()).unwrap_or_default();
-        Record { skills, last_cleanup: v["last_cleanup"].as_f64() }
+        serde_json::from_value(v.clone()).unwrap_or_default()
     }
     fn to_json(&self) -> Value {
-        let skills: Map<String, Value> = self.skills.iter().map(|(k, i)| (k.clone(), i.to_json())).collect();
-        json!({"format": 1, "last_cleanup": self.last_cleanup, "skills": skills})
+        serde_json::to_value(DiskRecord { format: 1, last_cleanup: self.last_cleanup, skills: &self.skills }).unwrap_or_default()
     }
 
     /// A chat loaded the skill `key`: one more use, and a stale skill is active again.
@@ -279,20 +254,29 @@ fn key_of(know: &Path, path: &Path) -> Option<String> {
     (!parts.is_empty() && parts.iter().all(|p| !p.is_empty() && p != "..")).then(|| parts.join("/"))
 }
 
-/// Each skill's first `create` line in the change history at `know`: `{key: (made_by, at)}`.
-fn made_from_ledger(know: &Path) -> HashMap<String, (String, f64)> {
+fn scan_ledger_creates(know: &Path, skill_only: bool, mut visit: impl FnMut(String, &Value)) {
     let text = std::fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
-    let mut out = HashMap::new();
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if v["kind"] != "skill" || v["action"] != "create" {
+        if v["action"] != "create" || (skill_only && v["kind"] != "skill") {
             continue;
         }
-        let (Some(path), Some(by)) = (v["path"].as_str(), v["by"].as_str()) else { continue };
-        if let Some(key) = key_of(know, Path::new(path)) {
-            out.entry(key).or_insert_with(|| (made_by_of(by), v["at"].as_f64().unwrap_or(0.0)));
+        if let Some(path) = v["path"].as_str()
+            && let Some(key) = key_of(know, Path::new(path))
+        {
+            visit(key, &v);
         }
     }
+}
+
+/// Each skill's first `create` line in the change history at `know`: `{key: (made_by, at)}`.
+fn made_from_ledger(know: &Path) -> HashMap<String, (String, f64)> {
+    let mut out = HashMap::new();
+    scan_ledger_creates(know, true, |key, v| {
+        if let Some(by) = v["by"].as_str() {
+            out.entry(key).or_insert_with(|| (made_by_of(by), v["at"].as_f64().unwrap_or(0.0)));
+        }
+    });
     out
 }
 
@@ -300,18 +284,12 @@ fn made_from_ledger(know: &Path) -> HashMap<String, (String, f64)> {
 /// `know` as `{key: made_by}` (a note's key is its path below `know`, a skill's its folder's), and skills.json's
 /// skills.
 pub(crate) fn learned_in(know: &Path) -> (HashMap<String, String>, BTreeMap<String, Item>) {
-    let text = std::fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
     let mut made = HashMap::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if v["action"] != "create" {
-            continue;
-        }
-        let (Some(path), Some(by)) = (v["path"].as_str(), v["by"].as_str()) else { continue };
-        if let Some(key) = key_of(know, Path::new(path)) {
+    scan_ledger_creates(know, false, |key, v| {
+        if let Some(by) = v["by"].as_str() {
             made.entry(key).or_insert_with(|| made_by_of(by));
         }
-    }
+    });
     (made, load_in(know).skills)
 }
 
@@ -335,23 +313,17 @@ fn file_in(know: &Path) -> PathBuf {
 }
 
 fn load_in(know: &Path) -> Record {
-    std::fs::read(file_in(know)).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).map(|v| Record::from_json(&v)).unwrap_or_default()
+    crate::store_util::read_json_or_default(&file_in(know))
 }
 
 /// Written through a temporary file and a rename, so a reader never sees half of it.
 fn save_in(know: &Path, rec: &Record) -> bool {
-    let path = file_in(know);
-    let Some(dir) = path.parent() else { return false };
-    if std::fs::create_dir_all(dir).is_err() {
-        return false;
-    }
-    let tmp = dir.join(format!("{FILE}.{}.tmp", paths::random_hex(3)));
-    let body = serde_json::to_vec_pretty(&rec.to_json()).unwrap_or_default();
-    let ok = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &path)).is_ok();
-    if !ok {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    ok
+    crate::store_util::atomic_write_json_pretty(
+        &file_in(know),
+        &DiskRecord { format: 1, last_cleanup: rec.last_cleanup, skills: &rec.skills },
+        false,
+    )
+    .is_ok()
 }
 
 /// One read-change-write of skills.json at a time (the debounced loads, the watch and Settings' buttons).
@@ -752,19 +724,12 @@ fn summary_in(know: &Path) -> Value {
 
 /// The chat each skill was made in (its first `create` line's `chat`).
 fn chats_from_ledger(know: &Path) -> HashMap<String, String> {
-    let text = std::fs::read_to_string(know.join(LEARN_DIR).join("ledger.jsonl")).unwrap_or_default();
     let mut out = HashMap::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
-        if v["kind"] != "skill" || v["action"] != "create" {
-            continue;
+    scan_ledger_creates(know, true, |key, v| {
+        if let Some(chat) = v["chat"].as_str() {
+            out.entry(key).or_insert_with(|| chat.to_string());
         }
-        if let (Some(path), Some(chat)) = (v["path"].as_str(), v["chat"].as_str()) {
-            if let Some(key) = key_of(know, Path::new(path)) {
-                out.entry(key).or_insert_with(|| chat.to_string());
-            }
-        }
-    }
+    });
     out
 }
 

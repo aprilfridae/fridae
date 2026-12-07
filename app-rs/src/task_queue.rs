@@ -6,7 +6,6 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    ffi::OsString,
     fs,
     io::Read,
     path::{Component, Path, PathBuf},
@@ -16,12 +15,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
     compact, headless,
     paths::{self, Start},
     projects, remote_common as rc,
+    store_util::{atomic_write_json_pretty, backup_corrupt_file, clamp_chars, opt_str},
+    str_enum,
 };
 
 pub const MAX_TITLE_CHARS: usize = 140;
@@ -49,112 +51,35 @@ const ENQUEUE_ANSWER: &str = "enqueue-answer";
 
 // ------------------------------------------------------------------ Data Model
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub enum Priority {
-    Urgent,
-    High,
-    #[default]
-    Normal,
-    Low,
-}
-
-impl Priority {
-    const fn rank(self) -> u8 {
-        match self {
-            Priority::Low => 0,
-            Priority::Normal => 1,
-            Priority::High => 2,
-            Priority::Urgent => 3,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Priority::Urgent => "urgent",
-            Priority::High => "high",
-            Priority::Normal => "normal",
-            Priority::Low => "low",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "urgent" => Some(Priority::Urgent),
-            "high" => Some(Priority::High),
-            "normal" => Some(Priority::Normal),
-            "low" => Some(Priority::Low),
-            _ => None,
-        }
-    }
-
-    pub fn to_json(self) -> Value {
-        json!(self.as_str())
-    }
-
-    pub fn from_json(v: &Value) -> Option<Self> {
-        v.as_str().and_then(Self::parse)
+str_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Priority {
+        Low => "low",
+        #[default]
+        Normal => "normal",
+        High => "high",
+        Urgent => "urgent",
     }
 }
 
-impl PartialOrd for Priority {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
+str_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TaskState {
+        #[default]
+        Queued => "queued",
+        Claimed => "claimed",
+        Running => "running",
+        Verifying => "verifying",
+        Blocked => "blocked",
+        Done => "done",
+        Failed => "failed",
+        Cancelled => "cancelled",
     }
-}
-
-impl Ord for Priority {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.rank().cmp(&other.rank())
-    }
-}
-
-impl std::fmt::Display for Priority {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub enum TaskState {
-    #[default]
-    Queued,
-    Claimed,
-    Running,
-    Verifying,
-    Blocked,
-    Done,
-    Failed,
-    Cancelled,
 }
 
 impl TaskState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TaskState::Queued => "queued",
-            TaskState::Claimed => "claimed",
-            TaskState::Running => "running",
-            TaskState::Verifying => "verifying",
-            TaskState::Blocked => "blocked",
-            TaskState::Done => "done",
-            TaskState::Failed => "failed",
-            TaskState::Cancelled => "cancelled",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "queued" => Some(TaskState::Queued),
-            "claimed" => Some(TaskState::Claimed),
-            "running" => Some(TaskState::Running),
-            "verifying" => Some(TaskState::Verifying),
-            "blocked" => Some(TaskState::Blocked),
-            "done" => Some(TaskState::Done),
-            "failed" => Some(TaskState::Failed),
-            "cancelled" => Some(TaskState::Cancelled),
-            _ => None,
-        }
-    }
-
     pub fn is_active(self) -> bool {
         matches!(self, TaskState::Claimed | TaskState::Running | TaskState::Verifying)
     }
@@ -162,51 +87,22 @@ impl TaskState {
     pub fn is_terminal(self) -> bool {
         matches!(self, TaskState::Done | TaskState::Failed | TaskState::Cancelled)
     }
-
-    pub fn to_json(self) -> Value {
-        json!(self.as_str())
-    }
-
-    pub fn from_json(v: &Value) -> Option<Self> {
-        v.as_str().and_then(Self::parse)
-    }
 }
 
-impl std::fmt::Display for TaskState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
+str_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum VerifyMode {
+        #[default]
+        #[serde(alias = "")]
+        None => "none",
+        Command => "command",
+        Critic => "critic",
+        CommandThenCritic => "command_then_critic",
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub enum VerifyMode {
-    #[default]
-    None,
-    Command,
-    Critic,
-    CommandThenCritic,
 }
 
 impl VerifyMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            VerifyMode::None => "none",
-            VerifyMode::Command => "command",
-            VerifyMode::Critic => "critic",
-            VerifyMode::CommandThenCritic => "command_then_critic",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "none" | "" => Some(VerifyMode::None),
-            "command" => Some(VerifyMode::Command),
-            "critic" => Some(VerifyMode::Critic),
-            "command_then_critic" => Some(VerifyMode::CommandThenCritic),
-            _ => None,
-        }
-    }
-
     pub fn uses_command(self) -> bool {
         matches!(self, VerifyMode::Command | VerifyMode::CommandThenCritic)
     }
@@ -214,23 +110,13 @@ impl VerifyMode {
     pub fn uses_critic(self) -> bool {
         matches!(self, VerifyMode::Critic | VerifyMode::CommandThenCritic)
     }
-
-    pub fn to_json(self) -> Value {
-        json!(self.as_str())
-    }
-
-    pub fn from_json(v: &Value) -> Option<Self> {
-        v.as_str().and_then(Self::parse)
-    }
 }
 
-impl std::fmt::Display for VerifyMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+fn default_verify_timeout() -> u64 { DEFAULT_VERIFY_TIMEOUT_SECS }
+fn default_max_verify_attempts() -> u32 { DEFAULT_MAX_VERIFY_ATTEMPTS }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TaskItem {
     pub id: String,
     pub title: String,
@@ -248,7 +134,9 @@ pub struct TaskItem {
     pub diff_summary: Option<String>,
     pub verify_cmd: Option<String>,
     pub verify_mode: VerifyMode,
+    #[serde(default = "default_verify_timeout")]
     pub verify_timeout_secs: u64,
+    #[serde(default = "default_max_verify_attempts")]
     pub max_verify_attempts: u32,
     pub verify_attempts: u32,
     pub last_verify_output: Option<String>,
@@ -263,111 +151,76 @@ pub struct TaskItem {
     pub updated_at: i64,
 }
 
+fn trim_non_empty(opt: Option<String>) -> Option<String> {
+    opt.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+fn cap_opt_bytes(opt: Option<String>, max_bytes: usize) -> Option<String> {
+    opt.filter(|s| !s.is_empty()).map(|s| cap_utf8_bytes(&s, max_bytes))
+}
+
+pub(crate) fn from_json_lenient<T: serde::de::DeserializeOwned>(v: &Value) -> Option<T> {
+    let mut obj = v.as_object()?.clone();
+    obj.retain(|_, val| !val.is_null());
+    serde_json::from_value(Value::Object(obj)).ok()
+}
+
+pub(crate) fn write_private_json_700<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("Could not create store directory: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
+    atomic_write_json_pretty(path, val, true)
+}
+
 impl TaskItem {
     pub fn to_json(&self) -> Value {
-        json!({
-            "id": self.id,
-            "title": self.title,
-            "prompt": self.prompt,
-            "project": self.project,
-            "agent_id": self.agent_id,
-            "priority": self.priority.to_json(),
-            "state": self.state.to_json(),
-            "depends_on": self.depends_on,
-            "worktree": self.worktree,
-            "worktree_branch": self.worktree_branch,
-            "worktree_path": self.worktree_path,
-            "worktree_merged": self.worktree_merged,
-            "worktree_discarded": self.worktree_discarded,
-            "diff_summary": self.diff_summary,
-            "verify_cmd": self.verify_cmd,
-            "verify_mode": self.verify_mode.to_json(),
-            "verify_timeout_secs": self.verify_timeout_secs,
-            "max_verify_attempts": self.max_verify_attempts,
-            "verify_attempts": self.verify_attempts,
-            "last_verify_output": self.last_verify_output,
-            "lease_until": self.lease_until,
-            "recoveries": self.recoveries,
-            "chat_id": self.chat_id,
-            "result_summary": self.result_summary,
-            "error": self.error,
-            "created_at": self.created_at,
-            "started_at": self.started_at,
-            "finished_at": self.finished_at,
-            "updated_at": self.updated_at,
-        })
+        serde_json::to_value(self).expect("TaskItem serializes")
     }
 
     pub fn from_json(v: &Value) -> Option<Self> {
-        let id = opt_str(&v["id"])?;
-        if !safe_task_id(&id) {
+        let mut t: Self = from_json_lenient(v)?;
+        t.id = t.id.trim().to_string();
+        if !safe_task_id(&t.id) {
             return None;
         }
-        let title = sanitize_title(v["title"].as_str().unwrap_or("")).filter(|s| !s.is_empty())?;
-        let prompt = v["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty())?;
-        let prompt: String = prompt.chars().take(MAX_PROMPT_CHARS).collect();
-        let depends_on = v["depends_on"]
-            .as_array()
-            .map(|arr| {
-                let mut seen = HashSet::new();
-                arr.iter()
-                    .filter_map(|x| x.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != id && safe_task_id(s) && seen.insert((*s).to_string()))
-                    .take(MAX_DEPS)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let verify_cmd = opt_str(&v["verify_cmd"]).map(|s| s.chars().take(MAX_VERIFY_CMD_CHARS).collect());
-        let verify_mode = VerifyMode::from_json(&v["verify_mode"]).unwrap_or(VerifyMode::None);
-        let verify_timeout_secs = v["verify_timeout_secs"]
-            .as_u64()
-            .unwrap_or(DEFAULT_VERIFY_TIMEOUT_SECS)
-            .clamp(MIN_VERIFY_TIMEOUT_SECS, MAX_VERIFY_TIMEOUT_SECS);
-        let max_verify_attempts = v["max_verify_attempts"]
-            .as_u64()
-            .unwrap_or(DEFAULT_MAX_VERIFY_ATTEMPTS as u64)
-            .clamp(1, MAX_VERIFY_ATTEMPTS as u64) as u32;
-        let verify_attempts = v["verify_attempts"].as_u64().unwrap_or(0).min(100) as u32;
-        let last_verify_output = v["last_verify_output"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(|s| tail_utf8_bytes(s, MAX_VERIFY_OUTPUT_BYTES));
-        let created_at = v["created_at"].as_i64().unwrap_or(0);
-        let updated_at = v["updated_at"].as_i64().unwrap_or(created_at);
-
-        Some(Self {
-            id,
-            title,
-            prompt,
-            project: opt_str(&v["project"]),
-            agent_id: opt_str(&v["agent_id"]),
-            priority: Priority::from_json(&v["priority"]).unwrap_or(Priority::Normal),
-            state: TaskState::from_json(&v["state"]).unwrap_or(TaskState::Queued),
-            depends_on,
-            worktree: v["worktree"].as_bool().unwrap_or(false),
-            worktree_branch: opt_str(&v["worktree_branch"]),
-            worktree_path: opt_str(&v["worktree_path"]),
-            worktree_merged: v["worktree_merged"].as_bool().unwrap_or(false),
-            worktree_discarded: v["worktree_discarded"].as_bool().unwrap_or(false),
-            diff_summary: v["diff_summary"].as_str().filter(|s| !s.is_empty()).map(|s| cap_utf8_bytes(s, MAX_DIFF_SUMMARY_BYTES)),
-            verify_cmd,
-            verify_mode,
-            verify_timeout_secs,
-            max_verify_attempts,
-            verify_attempts,
-            last_verify_output,
-            lease_until: v["lease_until"].as_i64(),
-            recoveries: v["recoveries"].as_u64().unwrap_or(0).min(100) as u32,
-            chat_id: opt_str(&v["chat_id"]),
-            result_summary: v["result_summary"].as_str().filter(|s| !s.is_empty()).map(|s| cap_utf8_bytes(s, MAX_SUMMARY_BYTES)),
-            error: v["error"].as_str().filter(|s| !s.is_empty()).map(|s| cap_utf8_bytes(s, MAX_ERROR_BYTES)),
-            created_at,
-            started_at: v["started_at"].as_i64(),
-            finished_at: v["finished_at"].as_i64(),
-            updated_at,
-        })
+        t.title = sanitize_title(&t.title)?;
+        let prompt = t.prompt.trim();
+        if prompt.is_empty() {
+            return None;
+        }
+        t.prompt = clamp_chars(prompt, MAX_PROMPT_CHARS);
+        let mut seen = HashSet::new();
+        let self_id = t.id.clone();
+        t.depends_on = t
+            .depends_on
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && *s != self_id && safe_task_id(s) && seen.insert(s.clone()))
+            .take(MAX_DEPS)
+            .collect();
+        for slot in [&mut t.project, &mut t.agent_id, &mut t.worktree_branch, &mut t.worktree_path, &mut t.chat_id] {
+            *slot = trim_non_empty(slot.take());
+        }
+        t.verify_cmd = trim_non_empty(t.verify_cmd).map(|s| clamp_chars(&s, MAX_VERIFY_CMD_CHARS));
+        t.verify_timeout_secs = t.verify_timeout_secs.clamp(MIN_VERIFY_TIMEOUT_SECS, MAX_VERIFY_TIMEOUT_SECS);
+        t.max_verify_attempts = t.max_verify_attempts.clamp(1, MAX_VERIFY_ATTEMPTS);
+        t.verify_attempts = t.verify_attempts.min(100);
+        t.recoveries = t.recoveries.min(100);
+        t.last_verify_output = t.last_verify_output.filter(|s| !s.is_empty()).map(|s| tail_utf8_bytes(&s, MAX_VERIFY_OUTPUT_BYTES));
+        t.diff_summary = cap_opt_bytes(t.diff_summary, MAX_DIFF_SUMMARY_BYTES);
+        t.result_summary = cap_opt_bytes(t.result_summary, MAX_SUMMARY_BYTES);
+        t.error = cap_opt_bytes(t.error, MAX_ERROR_BYTES);
+        if v.get("updated_at").and_then(Value::as_i64).is_none() {
+            t.updated_at = t.created_at;
+        }
+        Some(t)
     }
 }
 
@@ -384,6 +237,16 @@ pub fn now_unix() -> i64 {
 pub struct QueueStore {
     path: PathBuf,
     tasks: Vec<TaskItem>,
+}
+
+#[derive(Serialize)]
+struct QueueFile<'a> {
+    version: u32,
+    tasks: &'a [TaskItem],
+}
+
+fn err_json(msg: impl Into<String>) -> Value {
+    json!({"ok": false, "error": msg.into()})
 }
 
 impl QueueStore {
@@ -417,20 +280,7 @@ impl QueueStore {
 
     /// Atomically persist the queue to `self.path` with `0600` permissions on Unix.
     pub fn save(&self) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Could not create queue directory: {e}"))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            }
-        }
-        let payload = json!({
-            "version": 1,
-            "tasks": self.tasks.iter().map(TaskItem::to_json).collect::<Vec<_>>(),
-        });
-        let text = serde_json::to_string_pretty(&payload).map_err(|e| format!("Could not serialize task queue: {e}"))?;
-        rc::write_private(&self.path, text.as_bytes()).map_err(|e| format!("Could not write task queue: {e}"))
+        write_private_json_700(&self.path, &QueueFile { version: 1, tasks: &self.tasks })
     }
 
     /// Cap stored terminal (`Done | Failed | Cancelled`) tasks to `MAX_TERMINAL_TASKS` (500),
@@ -447,7 +297,6 @@ impl QueueStore {
             .filter(|t| !t.state.is_terminal())
             .flat_map(|t| t.depends_on.iter().cloned())
             .collect();
-
         let mut candidates: Vec<(usize, i64, i64)> = self
             .tasks
             .iter()
@@ -456,18 +305,11 @@ impl QueueStore {
             .map(|(idx, t)| (idx, t.finished_at.unwrap_or(t.updated_at), t.created_at))
             .collect();
         candidates.sort_by_key(|&(_, fin, created)| (fin, created));
-
-        let to_drop = terminal_count.saturating_sub(MAX_TERMINAL_TASKS);
-        let drop_indices: HashSet<usize> = candidates.into_iter().take(to_drop).map(|(idx, _, _)| idx).collect();
-        if drop_indices.is_empty() {
-            return;
+        let drop_indices: HashSet<usize> = candidates.into_iter().take(terminal_count - MAX_TERMINAL_TASKS).map(|(i, _, _)| i).collect();
+        if !drop_indices.is_empty() {
+            let mut idx = 0usize;
+            self.tasks.retain(|_| { let keep = !drop_indices.contains(&idx); idx += 1; keep });
         }
-        let mut idx = 0usize;
-        self.tasks.retain(|_| {
-            let keep = !drop_indices.contains(&idx);
-            idx += 1;
-            keep
-        });
     }
 
     // ------------------------------------------------------------------ DAG & Claiming Logic
@@ -483,10 +325,7 @@ impl QueueStore {
             adj.insert(t.id.as_str(), t.depends_on.iter().map(String::as_str).collect());
         }
         adj.insert(task_id, new_deps.iter().map(String::as_str).collect());
-
-        let mut visiting: HashSet<&str> = HashSet::new();
-        let mut visited: HashSet<&str> = HashSet::new();
-        dfs_cycle(task_id, &adj, &mut visiting, &mut visited)
+        dfs_cycle(task_id, &adj, &mut HashSet::new(), &mut HashSet::new())
     }
 
     /// True when every dependency in `task.depends_on` exists and is `TaskState::Done`.
@@ -502,28 +341,19 @@ impl QueueStore {
     pub fn recover_expired_leases(&mut self, now: i64) -> Vec<String> {
         let mut affected = Vec::new();
         for task in &mut self.tasks {
-            if !task.state.is_active() {
-                continue;
-            }
-            if task.lease_until.is_some_and(|until| until > now) {
+            if !task.state.is_active() || task.lease_until.is_some_and(|until| until > now) {
                 continue;
             }
             task.recoveries = task.recoveries.saturating_add(1);
             task.lease_until = None;
             task.updated_at = now;
-            if task.recoveries <= MAX_AUTO_RECOVERIES {
-                task.state = TaskState::Queued;
-                task.error = Some(format!(
-                    "Interrupted before completion (lease expired; recovery {}/{MAX_AUTO_RECOVERIES}).",
-                    task.recoveries
-                ));
+            let (state, msg) = if task.recoveries <= MAX_AUTO_RECOVERIES {
+                (TaskState::Queued, format!("Interrupted before completion (lease expired; recovery {}/{MAX_AUTO_RECOVERIES}).", task.recoveries))
             } else {
-                task.state = TaskState::Blocked;
-                task.error = Some(format!(
-                    "Blocked after {} lease expirations (exceeded {} automatic recoveries).",
-                    task.recoveries, MAX_AUTO_RECOVERIES
-                ));
-            }
+                (TaskState::Blocked, format!("Blocked after {} lease expirations (exceeded {MAX_AUTO_RECOVERIES} automatic recoveries).", task.recoveries))
+            };
+            task.state = state;
+            task.error = Some(msg);
             affected.push(task.id.clone());
         }
         affected
@@ -541,10 +371,7 @@ impl QueueStore {
             return Vec::new();
         }
         let mut blocked = Vec::new();
-        for task in &mut self.tasks {
-            if task.state != TaskState::Queued {
-                continue;
-            }
+        for task in self.tasks.iter_mut().filter(|t| t.state == TaskState::Queued) {
             let reasons: Vec<String> = task
                 .depends_on
                 .iter()
@@ -564,30 +391,15 @@ impl QueueStore {
     /// Claims the highest-priority `Queued` task eligible for `agent_id` / `agent_projects` whose
     /// dependencies are all `Done`. Ties break FIFO by `created_at` ascending, then insertion order.
     pub fn claim_next(&mut self, agent_id: &str, agent_projects: &[String], now: i64, lease_secs: i64) -> Option<TaskItem> {
-        let mut best_idx: Option<usize> = None;
-        for (idx, task) in self.tasks.iter().enumerate() {
-            if task.state != TaskState::Queued {
-                continue;
-            }
-            if !task_matches_agent(task, agent_id, agent_projects) {
-                continue;
-            }
-            if !self.deps_satisfied(task) {
-                continue;
-            }
-            let is_better = match best_idx {
-                None => true,
-                Some(cur_idx) => {
-                    let cur = &self.tasks[cur_idx];
-                    (task.priority, std::cmp::Reverse(task.created_at), std::cmp::Reverse(idx))
-                        > (cur.priority, std::cmp::Reverse(cur.created_at), std::cmp::Reverse(cur_idx))
-                }
-            };
-            if is_better {
-                best_idx = Some(idx);
-            }
-        }
-        let idx = best_idx?;
+        let idx = self
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.state == TaskState::Queued && task_matches_agent(t, agent_id, agent_projects) && self.deps_satisfied(t)
+            })
+            .max_by_key(|&(idx, t)| (t.priority, std::cmp::Reverse(t.created_at), std::cmp::Reverse(idx)))
+            .map(|(idx, _)| idx)?;
         let task = &mut self.tasks[idx];
         task.state = TaskState::Claimed;
         if task.agent_id.is_none() && !agent_id.trim().is_empty() {
@@ -600,12 +412,9 @@ impl QueueStore {
 
     /// Renews the lease on an active (`Claimed | Running | Verifying`) task.
     pub fn renew_lease(&mut self, task_id: &str, now: i64, lease_secs: i64) -> bool {
-        let Some(task) = self.get_mut(task_id) else {
+        let Some(task) = self.get_mut(task_id).filter(|t| t.state.is_active()) else {
             return false;
         };
-        if !task.state.is_active() {
-            return false;
-        }
         task.lease_until = Some(now.saturating_add(lease_secs.max(1)));
         task.updated_at = now;
         true
@@ -614,151 +423,53 @@ impl QueueStore {
     /// Returns `(dep.title, dep.result_summary)` pairs for dependencies with non-empty summaries,
     /// suitable for injecting into downstream task prompts.
     pub fn dependency_summaries(&self, task: &TaskItem) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for dep_id in &task.depends_on {
-            if let Some(dep) = self.tasks.iter().find(|t| t.id == *dep_id)
-                && let Some(summary) = dep.result_summary.as_deref().map(str::trim).filter(|s| !s.is_empty())
-            {
-                out.push((dep.title.clone(), summary.to_string()));
-            }
-        }
-        out
+        task.depends_on
+            .iter()
+            .filter_map(|dep_id| {
+                let dep = self.tasks.iter().find(|t| t.id == *dep_id)?;
+                let summary = dep.result_summary.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+                Some((dep.title.clone(), summary.to_string()))
+            })
+            .collect()
     }
 
     // ------------------------------------------------------------------ Lifecycle Mutations
 
-    pub fn enqueue(&mut self, body: &Value, now: i64) -> Result<TaskItem, String> {
-        let title = sanitize_title(body["title"].as_str().unwrap_or(""))
-            .filter(|s| !s.is_empty())
-            .ok_or("Task title must be 1 to 140 characters.")?;
-        let raw_prompt = body["prompt"].as_str().map(str::trim).unwrap_or("");
-        if raw_prompt.is_empty() {
-            return Err("Task prompt cannot be empty.".into());
-        }
-        if raw_prompt.chars().count() > MAX_PROMPT_CHARS {
-            return Err(format!("Task prompt can be at most {MAX_PROMPT_CHARS} characters."));
-        }
-        let prompt = raw_prompt.to_string();
-
-        let project = parse_project_opt(&body["project"])?;
-        let agent_id = parse_agent_id_opt(&body["agent_id"])?;
-        let priority = parse_priority(&body["priority"], Priority::Normal)?;
-
-        let id = format!("tsk_{}", rc::random_hex(6));
-        let depends_on = self.parse_deps(&id, &body["depends_on"])?;
-
-        let verify_cmd = parse_verify_cmd(&body["verify_cmd"])?;
-        let verify_mode = parse_verify_mode(&body["verify_mode"], verify_cmd.is_some())?;
-        if verify_mode.uses_command() && verify_cmd.is_none() {
-            return Err("Provide `verify_cmd` when `verify_mode` uses command verification.".into());
-        }
-        let verify_timeout_secs = body["verify_timeout_secs"]
-            .as_u64()
-            .unwrap_or(DEFAULT_VERIFY_TIMEOUT_SECS)
-            .clamp(MIN_VERIFY_TIMEOUT_SECS, MAX_VERIFY_TIMEOUT_SECS);
-        let max_verify_attempts = body["max_verify_attempts"]
-            .as_u64()
-            .unwrap_or(DEFAULT_MAX_VERIFY_ATTEMPTS as u64)
-            .clamp(1, MAX_VERIFY_ATTEMPTS as u64) as u32;
-
-        let worktree = match body["worktree"].as_bool() {
-            Some(true) => {
-                if project.is_none() {
-                    return Err("Pick a git project folder to use isolated worktrees.".into());
-                }
-                true
-            }
-            Some(false) => false,
-            None => project.as_deref().is_some_and(|p| is_git_repo(Path::new(p))),
-        };
-
-        let item = TaskItem {
-            id,
-            title,
-            prompt,
-            project,
-            agent_id,
-            priority,
-            state: TaskState::Queued,
-            depends_on,
-            worktree,
-            worktree_branch: None,
-            worktree_path: None,
-            worktree_merged: false,
-            worktree_discarded: false,
-            diff_summary: None,
-            verify_cmd,
-            verify_mode,
-            verify_timeout_secs,
-            max_verify_attempts,
-            verify_attempts: 0,
-            last_verify_output: None,
-            lease_until: None,
-            recoveries: 0,
-            chat_id: None,
-            result_summary: None,
-            error: None,
-            created_at: now,
-            started_at: None,
-            finished_at: None,
-            updated_at: now,
-        };
-        self.tasks.push(item.clone());
-        self.prune_terminal();
-        Ok(item)
-    }
-
-    pub fn update(&mut self, body: &Value, now: i64) -> Result<TaskItem, String> {
-        let id = opt_str(&body["id"]).ok_or("Missing task id.")?;
-        let idx = self.tasks.iter().position(|t| t.id == id).ok_or("Task not found.")?;
-
-        let new_deps = if body.get("depends_on").is_some() {
-            Some(self.parse_deps(&id, &body["depends_on"])?)
+    fn apply_task_fields(&self, task: &mut TaskItem, body: &Value, is_create: bool, now: i64) -> Result<(), String> {
+        let deps = if is_create || body.get("depends_on").is_some() {
+            Some(self.parse_deps(&task.id, &body["depends_on"])?)
         } else {
             None
         };
-
-        let task = &mut self.tasks[idx];
-        if let Some(raw_title) = body.get("title").and_then(Value::as_str) {
-            let t = sanitize_title(raw_title)
-                .filter(|s| !s.is_empty())
-                .ok_or("Task title must be 1 to 140 characters.")?;
-            task.title = t;
+        if is_create || body.get("title").and_then(Value::as_str).is_some() {
+            task.title = sanitize_title(body["title"].as_str().unwrap_or("")).ok_or("Task title must be 1 to 140 characters.")?;
         }
-        if let Some(raw_prompt) = body.get("prompt").and_then(Value::as_str) {
-            let p = raw_prompt.trim();
-            if p.is_empty() {
-                return Err("Task prompt cannot be empty.".into());
-            }
-            if p.chars().count() > MAX_PROMPT_CHARS {
-                return Err(format!("Task prompt can be at most {MAX_PROMPT_CHARS} characters."));
-            }
-            task.prompt = p.to_string();
+        if is_create || body.get("prompt").and_then(Value::as_str).is_some() {
+            task.prompt = validate_prompt(body["prompt"].as_str().unwrap_or(""))?;
         }
-        if body.get("project").is_some() {
+        if is_create || body.get("project").is_some() {
             task.project = parse_project_opt(&body["project"])?;
         }
-        if body.get("agent_id").is_some() {
+        if is_create || body.get("agent_id").is_some() {
             task.agent_id = parse_agent_id_opt(&body["agent_id"])?;
         }
-        if body.get("priority").is_some() {
+        if is_create || body.get("priority").is_some() {
             task.priority = parse_priority(&body["priority"], task.priority)?;
         }
-        if let Some(deps) = new_deps {
-            task.depends_on = deps;
+        if let Some(d) = deps {
+            task.depends_on = d;
         }
-        if let Some(wt) = body.get("worktree").and_then(Value::as_bool) {
-            if wt && task.project.is_none() {
-                return Err("Pick a git project folder to use isolated worktrees.".into());
-            }
-            task.worktree = wt;
-        } else if task.project.is_none() {
-            task.worktree = false;
+        match body.get("worktree").and_then(Value::as_bool) {
+            Some(true) if task.project.is_none() => return Err("Pick a git project folder to use isolated worktrees.".into()),
+            Some(wt) => task.worktree = wt,
+            None if is_create => task.worktree = task.project.as_deref().is_some_and(|p| is_git_repo(Path::new(p))),
+            None if task.project.is_none() => task.worktree = false,
+            None => {}
         }
-        if body.get("verify_cmd").is_some() {
+        if is_create || body.get("verify_cmd").is_some() {
             task.verify_cmd = parse_verify_cmd(&body["verify_cmd"])?;
         }
-        if body.get("verify_mode").is_some() {
+        if is_create || body.get("verify_mode").is_some() {
             task.verify_mode = parse_verify_mode(&body["verify_mode"], task.verify_cmd.is_some())?;
         }
         if task.verify_mode.uses_command() && task.verify_cmd.is_none() {
@@ -771,7 +482,31 @@ impl QueueStore {
             task.max_verify_attempts = m.clamp(1, MAX_VERIFY_ATTEMPTS as u64) as u32;
         }
         task.updated_at = now;
-        Ok(task.clone())
+        Ok(())
+    }
+
+    pub fn enqueue(&mut self, body: &Value, now: i64) -> Result<TaskItem, String> {
+        let mut item = TaskItem {
+            id: format!("tsk_{}", rc::random_hex(6)),
+            verify_timeout_secs: DEFAULT_VERIFY_TIMEOUT_SECS,
+            max_verify_attempts: DEFAULT_MAX_VERIFY_ATTEMPTS,
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        };
+        self.apply_task_fields(&mut item, body, true, now)?;
+        self.tasks.push(item.clone());
+        self.prune_terminal();
+        Ok(item)
+    }
+
+    pub fn update(&mut self, body: &Value, now: i64) -> Result<TaskItem, String> {
+        let id = opt_str(&body["id"]).ok_or("Missing task id.")?;
+        let idx = self.tasks.iter().position(|t| t.id == id).ok_or("Task not found.")?;
+        let mut next = self.tasks[idx].clone();
+        self.apply_task_fields(&mut next, body, false, now)?;
+        self.tasks[idx] = next.clone();
+        Ok(next)
     }
 
     pub fn mark_running(
@@ -783,9 +518,7 @@ impl QueueStore {
         now: i64,
         lease_secs: i64,
     ) -> bool {
-        let Some(task) = self.get_mut(task_id) else {
-            return false;
-        };
+        let Some(task) = self.get_mut(task_id) else { return false };
         task.state = TaskState::Running;
         if task.started_at.is_none() {
             task.started_at = Some(now);
@@ -808,9 +541,7 @@ impl QueueStore {
     }
 
     pub fn mark_verifying(&mut self, task_id: &str, attempt: u32, now: i64, lease_secs: i64) -> bool {
-        let Some(task) = self.get_mut(task_id) else {
-            return false;
-        };
+        let Some(task) = self.get_mut(task_id) else { return false };
         task.state = TaskState::Verifying;
         task.verify_attempts = attempt;
         task.lease_until = Some(now.saturating_add(lease_secs.max(1)));
@@ -820,9 +551,7 @@ impl QueueStore {
 
     #[cfg_attr(test, allow(dead_code))]
     pub fn record_verify_result(&mut self, task_id: &str, attempt: u32, output: &str, now: i64) -> bool {
-        let Some(task) = self.get_mut(task_id) else {
-            return false;
-        };
+        let Some(task) = self.get_mut(task_id) else { return false };
         task.verify_attempts = attempt;
         task.last_verify_output = (!output.is_empty()).then(|| tail_utf8_bytes(output, MAX_VERIFY_OUTPUT_BYTES));
         task.updated_at = now;
@@ -830,9 +559,7 @@ impl QueueStore {
     }
 
     pub fn mark_done(&mut self, task_id: &str, summary: Option<&str>, diff_summary: Option<&str>, now: i64) -> bool {
-        let Some(task) = self.get_mut(task_id) else {
-            return false;
-        };
+        let Some(task) = self.get_mut(task_id) else { return false };
         task.state = TaskState::Done;
         task.lease_until = None;
         task.finished_at = Some(now);
@@ -848,35 +575,32 @@ impl QueueStore {
         true
     }
 
-    pub fn mark_failed(&mut self, task_id: &str, error: &str, now: i64) -> bool {
-        let Some(task) = self.get_mut(task_id) else {
-            return false;
-        };
-        task.state = TaskState::Failed;
+    fn mark_terminal_err(&mut self, task_id: &str, state: TaskState, msg: &str, finished: bool, now: i64) -> bool {
+        let Some(task) = self.get_mut(task_id) else { return false };
+        task.state = state;
         task.lease_until = None;
-        task.finished_at = Some(now);
-        task.error = Some(cap_utf8_bytes(error.trim(), MAX_ERROR_BYTES));
+        if finished {
+            task.finished_at = Some(now);
+        }
+        task.error = Some(cap_utf8_bytes(msg.trim(), MAX_ERROR_BYTES));
         task.updated_at = now;
-        self.prune_terminal();
+        if finished {
+            self.prune_terminal();
+        }
         true
+    }
+
+    pub fn mark_failed(&mut self, task_id: &str, error: &str, now: i64) -> bool {
+        self.mark_terminal_err(task_id, TaskState::Failed, error, true, now)
     }
 
     #[cfg_attr(test, allow(dead_code))]
     pub fn mark_blocked(&mut self, task_id: &str, reason: &str, now: i64) -> bool {
-        let Some(task) = self.get_mut(task_id) else {
-            return false;
-        };
-        task.state = TaskState::Blocked;
-        task.lease_until = None;
-        task.error = Some(cap_utf8_bytes(reason.trim(), MAX_ERROR_BYTES));
-        task.updated_at = now;
-        true
+        self.mark_terminal_err(task_id, TaskState::Blocked, reason, false, now)
     }
 
     pub fn cancel(&mut self, task_id: &str, now: i64) -> Result<TaskItem, String> {
-        let Some(task) = self.get_mut(task_id) else {
-            return Err("Task not found.".into());
-        };
+        let task = self.get_mut(task_id).ok_or("Task not found.")?;
         if task.state == TaskState::Done {
             return Err("Cannot cancel a completed task.".into());
         }
@@ -889,15 +613,16 @@ impl QueueStore {
         Ok(out)
     }
 
-    pub fn retry(&mut self, task_id: &str, now: i64) -> Result<TaskItem, String> {
-        let Some(task) = self.get_mut(task_id) else {
-            return Err("Task not found.".into());
-        };
-        if !matches!(task.state, TaskState::Failed | TaskState::Blocked | TaskState::Cancelled) {
+    fn reset_to_queued(&mut self, task_id: &str, clear_started: bool, require_retriable: bool, now: i64) -> Result<TaskItem, String> {
+        let task = self.get_mut(task_id).ok_or("Task not found.")?;
+        if require_retriable && !matches!(task.state, TaskState::Failed | TaskState::Blocked | TaskState::Cancelled) {
             return Err(format!("Only failed, blocked, or cancelled tasks can be retried (current state: {}).", task.state.as_str()));
         }
         task.state = TaskState::Queued;
         task.lease_until = None;
+        if clear_started {
+            task.started_at = None;
+        }
         task.finished_at = None;
         task.error = None;
         task.recoveries = 0;
@@ -908,21 +633,12 @@ impl QueueStore {
         Ok(task.clone())
     }
 
+    pub fn retry(&mut self, task_id: &str, now: i64) -> Result<TaskItem, String> {
+        self.reset_to_queued(task_id, false, true, now)
+    }
+
     pub fn requeue(&mut self, task_id: &str, now: i64) -> Result<TaskItem, String> {
-        let Some(task) = self.get_mut(task_id) else {
-            return Err("Task not found.".into());
-        };
-        task.state = TaskState::Queued;
-        task.lease_until = None;
-        task.started_at = None;
-        task.finished_at = None;
-        task.error = None;
-        task.recoveries = 0;
-        task.verify_attempts = 0;
-        task.worktree_merged = false;
-        task.worktree_discarded = false;
-        task.updated_at = now;
-        Ok(task.clone())
+        self.reset_to_queued(task_id, true, false, now)
     }
 
     pub fn delete(&mut self, task_id: &str) -> Result<TaskItem, String> {
@@ -938,216 +654,109 @@ impl QueueStore {
     }
 
     pub fn list_json(&self, agent_filter: Option<&str>, state_filter: Option<&str>, project_filter: Option<&str>) -> Value {
-        let agent_f = agent_filter.map(str::trim).filter(|s| !s.is_empty());
-        let state_f = state_filter.map(str::trim).filter(|s| !s.is_empty());
-        let project_f = project_filter.map(str::trim).filter(|s| !s.is_empty());
-
-        let mut queued = 0usize;
-        let mut active = 0usize;
-        let mut blocked = 0usize;
-        let mut done = 0usize;
-        let mut failed = 0usize;
-        let mut cancelled = 0usize;
-
+        let clean_s = |o: Option<&str>| o.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let (agent_f, state_f, project_f) = (clean_s(agent_filter), clean_s(state_filter), clean_s(project_filter));
+        let mut counts = [0usize; 6];
         let mut items = Vec::new();
         for task in &self.tasks {
-            if let Some(af) = agent_f {
-                if af.eq_ignore_ascii_case("unassigned") {
-                    if task.agent_id.is_some() {
-                        continue;
-                    }
-                } else if task.agent_id.as_deref() != Some(af) {
+            if let Some(af) = agent_f.as_deref() {
+                let matched = if af.eq_ignore_ascii_case("unassigned") { task.agent_id.is_none() } else { task.agent_id.as_deref() == Some(af) };
+                if !matched {
                     continue;
                 }
             }
-            if let Some(sf) = state_f
-                && !task.state.as_str().eq_ignore_ascii_case(sf)
+            if state_f.as_deref().is_some_and(|sf| !task.state.as_str().eq_ignore_ascii_case(sf))
+                || project_f.as_deref().is_some_and(|pf| !task.project.as_deref().is_some_and(|p| paths_equal(p, pf)))
             {
                 continue;
             }
-            if let Some(pf) = project_f
-                && !task.project.as_deref().is_some_and(|p| paths_equal(p, pf))
-            {
-                continue;
-            }
-            match task.state {
-                TaskState::Queued => queued += 1,
-                TaskState::Claimed | TaskState::Running | TaskState::Verifying => active += 1,
-                TaskState::Blocked => blocked += 1,
-                TaskState::Done => done += 1,
-                TaskState::Failed => failed += 1,
-                TaskState::Cancelled => cancelled += 1,
-            }
+            let bucket = match task.state {
+                TaskState::Queued => 0,
+                TaskState::Claimed | TaskState::Running | TaskState::Verifying => 1,
+                TaskState::Blocked => 2,
+                TaskState::Done => 3,
+                TaskState::Failed => 4,
+                TaskState::Cancelled => 5,
+            };
+            counts[bucket] += 1;
             items.push(task.to_json());
         }
-
         json!({
             "ok": true,
             "tasks": items,
             "counts": {
-                "total": items.len(),
-                "queued": queued,
-                "active": active,
-                "blocked": blocked,
-                "done": done,
-                "failed": failed,
-                "cancelled": cancelled,
+                "total": items.len(), "queued": counts[0], "active": counts[1],
+                "blocked": counts[2], "done": counts[3], "failed": counts[4], "cancelled": counts[5],
             }
         })
     }
 
+    fn worktree_target(&self, id: &str, verb: &str) -> Result<(String, String, String), String> {
+        let t = self.get(id).ok_or("Task not found.")?;
+        if t.state.is_active() {
+            return Err("Cannot merge or discard a worktree while the task is still running.".into());
+        }
+        let project = t.project.clone().ok_or("Task has no project folder.")?;
+        let branch = t.worktree_branch.clone().ok_or_else(|| format!("Task has no worktree branch to {verb}."))?;
+        let wt_path = t.worktree_path.clone().ok_or_else(|| format!("Task has no worktree path to {verb}."))?;
+        Ok((project, branch, wt_path))
+    }
+
+    fn finish_worktree_op(&mut self, id: &str, merged: bool, message: Option<String>, now: i64) -> Value {
+        let updated = self.get_mut(id).map(|t| {
+            t.worktree_merged = merged;
+            t.worktree_discarded = !merged;
+            t.worktree_path = None;
+            t.worktree_branch = None;
+            t.diff_summary = None;
+            t.updated_at = now;
+            t.clone()
+        });
+        if let Err(e) = self.save() {
+            return err_json(e);
+        }
+        match message {
+            Some(msg) => json!({"ok": true, "message": msg, "task": updated.map(|t| t.to_json())}),
+            None => json!({"ok": true, "task": updated.map(|t| t.to_json())}),
+        }
+    }
+
+    fn save_task_res(&self, res: Result<TaskItem, String>) -> Value {
+        match res.and_then(|task| self.save().map(|()| task)) {
+            Ok(task) => json!({"ok": true, "task": task.to_json()}),
+            Err(e) => err_json(e),
+        }
+    }
+
     pub fn handle_post(&mut self, body: &Value, now: i64) -> Value {
         let action = body["action"].as_str().unwrap_or("").trim();
+        let req_id = || opt_str(&body["id"]).ok_or_else(|| "Missing task id.".to_string());
         match action {
-            "enqueue" => match self.enqueue(body, now) {
-                Ok(task) => match self.save() {
-                    Ok(()) => json!({"ok": true, "task": task.to_json()}),
-                    Err(e) => json!({"ok": false, "error": e}),
-                },
-                Err(e) => json!({"ok": false, "error": e}),
+            "enqueue" => { let r = self.enqueue(body, now); self.save_task_res(r) }
+            "update" => { let r = self.update(body, now); self.save_task_res(r) }
+            "cancel" => { let r = req_id().and_then(|id| self.cancel(&id, now)); self.save_task_res(r) }
+            "retry" => { let r = req_id().and_then(|id| self.retry(&id, now)); self.save_task_res(r) }
+            "requeue" => { let r = req_id().and_then(|id| self.requeue(&id, now)); self.save_task_res(r) }
+            "delete" => match req_id().and_then(|id| self.delete(&id)).and_then(|r| self.save().map(|()| r)) {
+                Ok(removed) => json!({"ok": true, "deleted": removed.id}),
+                Err(e) => err_json(e),
             },
-            "update" => match self.update(body, now) {
-                Ok(task) => match self.save() {
-                    Ok(()) => json!({"ok": true, "task": task.to_json()}),
-                    Err(e) => json!({"ok": false, "error": e}),
-                },
-                Err(e) => json!({"ok": false, "error": e}),
-            },
-            "cancel" => {
-                let Some(id) = opt_str(&body["id"]) else {
-                    return json!({"ok": false, "error": "Missing task id."});
+            "merge_worktree" | "discard_worktree" => {
+                let merge = action == "merge_worktree";
+                let id = match req_id() {
+                    Ok(id) => id,
+                    Err(e) => return err_json(e),
                 };
-                match self.cancel(&id, now) {
-                    Ok(task) => match self.save() {
-                        Ok(()) => json!({"ok": true, "task": task.to_json()}),
-                        Err(e) => json!({"ok": false, "error": e}),
-                    },
-                    Err(e) => json!({"ok": false, "error": e}),
+                let (project, branch, wt_path) = match self.worktree_target(&id, if merge { "merge" } else { "discard" }) {
+                    Ok(t) => t,
+                    Err(e) => return err_json(e),
+                };
+                match run_worktree_action(merge, Path::new(&project), &branch, Path::new(&wt_path)) {
+                    Ok(msg) => self.finish_worktree_op(&id, merge, msg, now),
+                    Err(e) => err_json(e),
                 }
             }
-            "retry" => {
-                let Some(id) = opt_str(&body["id"]) else {
-                    return json!({"ok": false, "error": "Missing task id."});
-                };
-                match self.retry(&id, now) {
-                    Ok(task) => match self.save() {
-                        Ok(()) => json!({"ok": true, "task": task.to_json()}),
-                        Err(e) => json!({"ok": false, "error": e}),
-                    },
-                    Err(e) => json!({"ok": false, "error": e}),
-                }
-            }
-            "requeue" => {
-                let Some(id) = opt_str(&body["id"]) else {
-                    return json!({"ok": false, "error": "Missing task id."});
-                };
-                match self.requeue(&id, now) {
-                    Ok(task) => match self.save() {
-                        Ok(()) => json!({"ok": true, "task": task.to_json()}),
-                        Err(e) => json!({"ok": false, "error": e}),
-                    },
-                    Err(e) => json!({"ok": false, "error": e}),
-                }
-            }
-            "delete" => {
-                let Some(id) = opt_str(&body["id"]) else {
-                    return json!({"ok": false, "error": "Missing task id."});
-                };
-                match self.delete(&id) {
-                    Ok(removed) => match self.save() {
-                        Ok(()) => json!({"ok": true, "deleted": removed.id}),
-                        Err(e) => json!({"ok": false, "error": e}),
-                    },
-                    Err(e) => json!({"ok": false, "error": e}),
-                }
-            }
-            "merge_worktree" => {
-                let Some(id) = opt_str(&body["id"]) else {
-                    return json!({"ok": false, "error": "Missing task id."});
-                };
-                let (project, branch, wt_path) = match self.get(&id) {
-                    None => return json!({"ok": false, "error": "Task not found."}),
-                    Some(t) if t.state.is_active() => {
-                        return json!({"ok": false, "error": "Cannot merge or discard a worktree while the task is still running."});
-                    }
-                    Some(t) => {
-                        let Some(p) = t.project.clone() else {
-                            return json!({"ok": false, "error": "Task has no project folder."});
-                        };
-                        let Some(b) = t.worktree_branch.clone() else {
-                            return json!({"ok": false, "error": "Task has no worktree branch to merge."});
-                        };
-                        let Some(w) = t.worktree_path.clone() else {
-                            return json!({"ok": false, "error": "Task has no worktree path to merge."});
-                        };
-                        (p, b, w)
-                    }
-                };
-                match merge_task_worktree(Path::new(&project), &branch, Path::new(&wt_path)) {
-                    Ok(message) => {
-                        let updated = if let Some(t) = self.get_mut(&id) {
-                            t.worktree_merged = true;
-                            t.worktree_discarded = false;
-                            t.worktree_path = None;
-                            t.worktree_branch = None;
-                            t.diff_summary = None;
-                            t.updated_at = now;
-                            Some(t.clone())
-                        } else {
-                            None
-                        };
-                        if let Err(e) = self.save() {
-                            return json!({"ok": false, "error": e});
-                        }
-                        json!({"ok": true, "message": message, "task": updated.map(|t| t.to_json())})
-                    }
-                    Err(e) => json!({"ok": false, "error": e}),
-                }
-            }
-            "discard_worktree" => {
-                let Some(id) = opt_str(&body["id"]) else {
-                    return json!({"ok": false, "error": "Missing task id."});
-                };
-                let (project, branch, wt_path) = match self.get(&id) {
-                    None => return json!({"ok": false, "error": "Task not found."}),
-                    Some(t) if t.state.is_active() => {
-                        return json!({"ok": false, "error": "Cannot merge or discard a worktree while the task is still running."});
-                    }
-                    Some(t) => {
-                        let Some(p) = t.project.clone() else {
-                            return json!({"ok": false, "error": "Task has no project folder."});
-                        };
-                        let Some(b) = t.worktree_branch.clone() else {
-                            return json!({"ok": false, "error": "Task has no worktree branch to discard."});
-                        };
-                        let Some(w) = t.worktree_path.clone() else {
-                            return json!({"ok": false, "error": "Task has no worktree path to discard."});
-                        };
-                        (p, b, w)
-                    }
-                };
-                match discard_task_worktree(Path::new(&project), &branch, Path::new(&wt_path)) {
-                    Ok(()) => {
-                        let updated = if let Some(t) = self.get_mut(&id) {
-                            t.worktree_discarded = true;
-                            t.worktree_merged = false;
-                            t.worktree_path = None;
-                            t.worktree_branch = None;
-                            t.diff_summary = None;
-                            t.updated_at = now;
-                            Some(t.clone())
-                        } else {
-                            None
-                        };
-                        if let Err(e) = self.save() {
-                            return json!({"ok": false, "error": e});
-                        }
-                        json!({"ok": true, "task": updated.map(|t| t.to_json())})
-                    }
-                    Err(e) => json!({"ok": false, "error": e}),
-                }
-            }
-            other => json!({"ok": false, "error": format!("Unknown task queue action `{other}`.")}),
+            other => err_json(format!("Unknown task queue action `{other}`.")),
         }
     }
 
@@ -1162,9 +771,7 @@ impl QueueStore {
         let mut deps = Vec::new();
         let mut seen = HashSet::new();
         for x in arr {
-            let Some(dep_id) = x.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-                continue;
-            };
+            let Some(dep_id) = x.as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
             if dep_id == self_id {
                 return Err("A task cannot depend on itself.".into());
             }
@@ -1180,6 +787,25 @@ impl QueueStore {
         }
         Ok(deps)
     }
+}
+
+fn run_worktree_action(merge: bool, project: &Path, branch: &str, wt_path: &Path) -> Result<Option<String>, String> {
+    if merge {
+        merge_task_worktree(project, branch, wt_path).map(Some)
+    } else {
+        discard_task_worktree(project, branch, wt_path).map(|()| None)
+    }
+}
+
+fn validate_prompt(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Task prompt cannot be empty.".into());
+    }
+    if trimmed.chars().count() > MAX_PROMPT_CHARS {
+        return Err(format!("Task prompt can be at most {MAX_PROMPT_CHARS} characters."));
+    }
+    Ok(trimmed.to_string())
 }
 
 fn dfs_cycle<'a>(
@@ -1226,19 +852,29 @@ pub fn with_store<R>(f: impl FnOnce(&mut QueueStore) -> R) -> R {
 }
 
 #[cfg_attr(test, allow(dead_code))]
+fn save_if<R>(f: impl FnOnce(&mut QueueStore) -> R, should_save: impl FnOnce(&R) -> bool) -> R {
+    with_store(|s| {
+        let out = f(s);
+        if should_save(&out) {
+            let _ = s.save();
+        }
+        out
+    })
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn save_if_true(f: impl FnOnce(&mut QueueStore) -> bool) -> bool {
+    save_if(f, |&ok| ok)
+}
+
+#[cfg_attr(test, allow(dead_code))]
 pub fn get_task(task_id: &str) -> Option<TaskItem> {
     with_store(|s| s.get(task_id).cloned())
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn recover_expired_leases(now: i64) -> Vec<String> {
-    let affected = with_store(|s| {
-        let affected = s.recover_expired_leases(now);
-        if !affected.is_empty() {
-            let _ = s.save();
-        }
-        affected
-    });
+    let affected = save_if(|s| s.recover_expired_leases(now), |v| !v.is_empty());
     for tid in &affected {
         crate::server_agents::release_task_anywhere(tid);
     }
@@ -1247,108 +883,49 @@ pub fn recover_expired_leases(now: i64) -> Vec<String> {
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn block_failed_dependents(now: i64) -> Vec<String> {
-    with_store(|s| {
-        let blocked = s.block_failed_dependents(now);
-        if !blocked.is_empty() {
-            let _ = s.save();
-        }
-        blocked
-    })
+    save_if(|s| s.block_failed_dependents(now), |v| !v.is_empty())
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn claim_next(agent_id: &str, agent_projects: &[String], now: i64, lease_secs: i64) -> Option<TaskItem> {
-    with_store(|s| {
-        let claimed = s.claim_next(agent_id, agent_projects, now, lease_secs);
-        if claimed.is_some() {
-            let _ = s.save();
-        }
-        claimed
-    })
+    save_if(|s| s.claim_next(agent_id, agent_projects, now, lease_secs), Option::is_some)
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn renew_lease(task_id: &str, now: i64, lease_secs: i64) -> bool {
-    with_store(|s| {
-        let ok = s.renew_lease(task_id, now, lease_secs);
-        if ok {
-            let _ = s.save();
-        }
-        ok
-    })
+    save_if_true(|s| s.renew_lease(task_id, now, lease_secs))
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn mark_running(
-    task_id: &str,
-    chat_id: Option<&str>,
-    worktree_branch: Option<&str>,
-    worktree_path: Option<&str>,
-    now: i64,
-    lease_secs: i64,
+    task_id: &str, chat_id: Option<&str>, worktree_branch: Option<&str>, worktree_path: Option<&str>, now: i64, lease_secs: i64,
 ) -> bool {
-    with_store(|s| {
-        let ok = s.mark_running(task_id, chat_id, worktree_branch, worktree_path, now, lease_secs);
-        if ok {
-            let _ = s.save();
-        }
-        ok
-    })
+    save_if_true(|s| s.mark_running(task_id, chat_id, worktree_branch, worktree_path, now, lease_secs))
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn mark_verifying(task_id: &str, attempt: u32, now: i64, lease_secs: i64) -> bool {
-    with_store(|s| {
-        let ok = s.mark_verifying(task_id, attempt, now, lease_secs);
-        if ok {
-            let _ = s.save();
-        }
-        ok
-    })
+    save_if_true(|s| s.mark_verifying(task_id, attempt, now, lease_secs))
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn record_verify_result(task_id: &str, attempt: u32, output: &str, now: i64) -> bool {
-    with_store(|s| {
-        let ok = s.record_verify_result(task_id, attempt, output, now);
-        if ok {
-            let _ = s.save();
-        }
-        ok
-    })
+    save_if_true(|s| s.record_verify_result(task_id, attempt, output, now))
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn mark_done(task_id: &str, summary: Option<&str>, diff_summary: Option<&str>, now: i64) -> bool {
-    with_store(|s| {
-        let ok = s.mark_done(task_id, summary, diff_summary, now);
-        if ok {
-            let _ = s.save();
-        }
-        ok
-    })
+    save_if_true(|s| s.mark_done(task_id, summary, diff_summary, now))
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn mark_failed(task_id: &str, error: &str, now: i64) -> bool {
-    with_store(|s| {
-        let ok = s.mark_failed(task_id, error, now);
-        if ok {
-            let _ = s.save();
-        }
-        ok
-    })
+    save_if_true(|s| s.mark_failed(task_id, error, now))
 }
 
 #[cfg_attr(test, allow(dead_code))]
 pub fn mark_blocked(task_id: &str, reason: &str, now: i64) -> bool {
-    with_store(|s| {
-        let ok = s.mark_blocked(task_id, reason, now);
-        if ok {
-            let _ = s.save();
-        }
-        ok
-    })
+    save_if_true(|s| s.mark_blocked(task_id, reason, now))
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -1394,106 +971,18 @@ pub fn handle_post(body: &Value) -> Value {
             }
             with_store(|s| s.handle_post(body, now))
         }
-        "merge_worktree" => {
+        "merge_worktree" | "discard_worktree" => {
+            let merge = action == "merge_worktree";
             let Some(id) = opt_str(&body["id"]) else {
-                return json!({"ok": false, "error": "Missing task id."});
+                return err_json("Missing task id.");
             };
-            let extracted = with_store(|s| match s.get(&id) {
-                None => Err(json!({"ok": false, "error": "Task not found."})),
-                Some(t) if t.state.is_active() => Err(json!({
-                    "ok": false,
-                    "error": "Cannot merge or discard a worktree while the task is still running."
-                })),
-                Some(t) => {
-                    let Some(p) = t.project.clone() else {
-                        return Err(json!({"ok": false, "error": "Task has no project folder."}));
-                    };
-                    let Some(b) = t.worktree_branch.clone() else {
-                        return Err(json!({"ok": false, "error": "Task has no worktree branch to merge."}));
-                    };
-                    let Some(w) = t.worktree_path.clone() else {
-                        return Err(json!({"ok": false, "error": "Task has no worktree path to merge."}));
-                    };
-                    Ok((p, b, w))
-                }
-            });
-            let (project, branch, wt_path) = match extracted {
-                Ok(v) => v,
-                Err(resp) => return resp,
+            let (project, branch, wt_path) = match with_store(|s| s.worktree_target(&id, if merge { "merge" } else { "discard" })) {
+                Ok(t) => t,
+                Err(e) => return err_json(e),
             };
-            match merge_task_worktree(Path::new(&project), &branch, Path::new(&wt_path)) {
-                Ok(message) => {
-                    let done_now = now_unix();
-                    with_store(|s| {
-                        let updated = if let Some(t) = s.get_mut(&id) {
-                            t.worktree_merged = true;
-                            t.worktree_discarded = false;
-                            t.worktree_path = None;
-                            t.worktree_branch = None;
-                            t.diff_summary = None;
-                            t.updated_at = done_now;
-                            Some(t.clone())
-                        } else {
-                            None
-                        };
-                        if let Err(e) = s.save() {
-                            return json!({"ok": false, "error": e});
-                        }
-                        json!({"ok": true, "message": message, "task": updated.map(|t| t.to_json())})
-                    })
-                }
-                Err(e) => json!({"ok": false, "error": e}),
-            }
-        }
-        "discard_worktree" => {
-            let Some(id) = opt_str(&body["id"]) else {
-                return json!({"ok": false, "error": "Missing task id."});
-            };
-            let extracted = with_store(|s| match s.get(&id) {
-                None => Err(json!({"ok": false, "error": "Task not found."})),
-                Some(t) if t.state.is_active() => Err(json!({
-                    "ok": false,
-                    "error": "Cannot merge or discard a worktree while the task is still running."
-                })),
-                Some(t) => {
-                    let Some(p) = t.project.clone() else {
-                        return Err(json!({"ok": false, "error": "Task has no project folder."}));
-                    };
-                    let Some(b) = t.worktree_branch.clone() else {
-                        return Err(json!({"ok": false, "error": "Task has no worktree branch to discard."}));
-                    };
-                    let Some(w) = t.worktree_path.clone() else {
-                        return Err(json!({"ok": false, "error": "Task has no worktree path to discard."}));
-                    };
-                    Ok((p, b, w))
-                }
-            });
-            let (project, branch, wt_path) = match extracted {
-                Ok(v) => v,
-                Err(resp) => return resp,
-            };
-            match discard_task_worktree(Path::new(&project), &branch, Path::new(&wt_path)) {
-                Ok(()) => {
-                    let done_now = now_unix();
-                    with_store(|s| {
-                        let updated = if let Some(t) = s.get_mut(&id) {
-                            t.worktree_discarded = true;
-                            t.worktree_merged = false;
-                            t.worktree_path = None;
-                            t.worktree_branch = None;
-                            t.diff_summary = None;
-                            t.updated_at = done_now;
-                            Some(t.clone())
-                        } else {
-                            None
-                        };
-                        if let Err(e) = s.save() {
-                            return json!({"ok": false, "error": e});
-                        }
-                        json!({"ok": true, "task": updated.map(|t| t.to_json())})
-                    })
-                }
-                Err(e) => json!({"ok": false, "error": e}),
+            match run_worktree_action(merge, Path::new(&project), &branch, Path::new(&wt_path)) {
+                Ok(msg) => with_store(|s| s.finish_worktree_op(&id, merge, msg, now_unix())),
+                Err(e) => err_json(e),
             }
         }
         _ => with_store(|s| s.handle_post(body, now)),
@@ -1510,117 +999,109 @@ pub struct VerifyOutcome {
     pub output_tail: String,
 }
 
-/// Runs a deterministic verification command (`sh -c <cmd>` on Unix, `cmd /D /S /C "<cmd>"` on Windows)
-/// via `paths::Start`, enforcing `timeout_secs` (killing the process group on timeout), stripping
-/// secret/shell-hook environment variables, masking secrets, and capping combined output to the last
-/// 8192 bytes.
-pub fn run_verify_cmd(work_dir: &Path, cmd: &str, timeout_secs: u64) -> VerifyOutcome {
-    let trimmed = cmd.trim();
-    if trimmed.is_empty() {
-        return VerifyOutcome {
-            passed: false,
-            exit_code: None,
-            timed_out: false,
-            output_tail: "Verification command is empty.".into(),
-        };
+impl VerifyOutcome {
+    fn fail(msg: impl Into<String>) -> Self {
+        Self { passed: false, exit_code: None, timed_out: false, output_tail: msg.into() }
     }
-    if !work_dir.is_dir() {
-        return VerifyOutcome {
-            passed: false,
-            exit_code: None,
-            timed_out: false,
-            output_tail: format!("Verification working directory does not exist: {}", work_dir.display()),
-        };
-    }
+}
 
-    let timeout = Duration::from_secs(timeout_secs.clamp(1, MAX_VERIFY_TIMEOUT_SECS));
+pub(crate) struct ShellOut {
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub output: String,
+    pub duration_ms: u64,
+}
+
+fn read_capped<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) if out.len() < cap => out.extend_from_slice(&buf[..(cap - out.len()).min(n)]),
+            Ok(_) => {}
+        }
+    }
+    out
+}
+
+/// Runs a shell command (`sh -c` on Unix, `cmd /D /S /C` on Windows) in `cwd` via `paths::Start`,
+/// stripping secret/shell-hook envs, capping stdout/stderr (head or tail), enforcing `timeout`
+/// across child exit + pipe EOF, and masking secrets in combined output.
+pub(crate) fn run_shell_captured(
+    cmd: &str,
+    cwd: &Path,
+    timeout: Duration,
+    stream_cap: usize,
+    tail: bool,
+    timeout_note: &str,
+) -> Result<ShellOut, String> {
     let started = Instant::now();
-
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
         let mut c = Command::new("cmd");
-        c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{trimmed}\""));
+        c.args(["/D", "/S", "/C"]).raw_arg(format!("\"{cmd}\""));
         c
     };
     #[cfg(not(windows))]
     let mut command = {
         let mut c = Command::new("sh");
-        c.args(["-c", trimmed]);
+        c.args(["-c", cmd]);
         c
     };
-
     command
-        .current_dir(work_dir)
+        .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0");
     for (k, _) in std::env::vars_os() {
-        let ks = k.to_string_lossy();
-        if is_secret_or_shell_env(&ks) {
+        if is_secret_or_shell_env(&k.to_string_lossy()) {
             command.env_remove(&k);
         }
     }
     paths::quiet(&mut command);
     paths::own_group(&mut command);
 
-    let mut child = match command.start() {
-        Ok(c) => c,
-        Err(e) => {
-            return VerifyOutcome {
-                passed: false,
-                exit_code: None,
-                timed_out: false,
-                output_tail: format!("Could not start verification command: {e}"),
-            };
-        }
-    };
-
+    let mut child = command.start().map_err(|e| e.to_string())?;
     let pid = child.id();
-    let stream_cap = MAX_VERIFY_OUTPUT_BYTES * 2;
-    let (tx_out, rx_out) = mpsc::channel();
-    let (tx_err, rx_err) = mpsc::channel();
-    if let Some(r) = child.stdout.take() {
-        thread::spawn(move || {
-            let _ = tx_out.send(read_tail(r, stream_cap));
-        });
-    } else {
-        let _ = tx_out.send(Vec::new());
-    }
-    if let Some(r) = child.stderr.take() {
-        thread::spawn(move || {
-            let _ = tx_err.send(read_tail(r, stream_cap));
-        });
-    } else {
-        let _ = tx_err.send(Vec::new());
-    }
+    let spawn_reader = |pipe: Option<Box<dyn Read + Send>>| -> mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = mpsc::channel();
+        if let Some(r) = pipe {
+            thread::spawn(move || {
+                let bytes = if tail { read_tail(r, stream_cap) } else { read_capped(r, stream_cap) };
+                let _ = tx.send(bytes);
+            });
+        } else {
+            let _ = tx.send(Vec::new());
+        }
+        rx
+    };
+    let rx_out = spawn_reader(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
+    let rx_err = spawn_reader(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
 
-    let mut timed_out = false;
-    let mut exit_code: Option<i32> = None;
-    let mut killed_group = false;
+    let (mut timed_out, mut exit_code, mut killed_group) = (false, None, false);
+    let kill_child = |child: &mut std::process::Child, killed: &mut bool| {
+        *killed = true;
+        paths::end_trees(&[pid]);
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 exit_code = status.code();
                 break;
             }
-            Ok(None) => {
-                if started.elapsed() >= timeout {
-                    timed_out = true;
-                    killed_group = true;
-                    paths::end_trees(&[pid]);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                thread::sleep(Duration::from_millis(25));
+            Ok(None) if started.elapsed() >= timeout => {
+                timed_out = true;
+                kill_child(&mut child, &mut killed_group);
+                break;
             }
+            Ok(None) => thread::sleep(Duration::from_millis(25)),
             Err(_) => {
-                killed_group = true;
-                paths::end_trees(&[pid]);
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_child(&mut child, &mut killed_group);
                 break;
             }
         }
@@ -1649,51 +1130,59 @@ pub fn run_verify_cmd(work_dir: &Path, cmd: &str, timeout_secs: u64) -> VerifyOu
     let stderr = recv_pipe(rx_err, &mut killed_group, &mut timed_out);
 
     let mut combined = String::from_utf8_lossy(&stdout).to_string();
-    let err_txt = String::from_utf8_lossy(&stderr);
-    if !err_txt.is_empty() {
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
+    for extra in [String::from_utf8_lossy(&stderr).as_ref(), if timed_out { timeout_note } else { "" }] {
+        if !extra.is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(extra);
         }
-        combined.push_str(&err_txt);
     }
-    if timed_out {
-        if !combined.is_empty() && !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-        combined.push_str(&format!("[verification timed out after {}s]", timeout.as_secs()));
-    }
-
-    let masked = compact::mask(&combined);
-    let output_tail = tail_utf8_bytes(&masked, MAX_VERIFY_OUTPUT_BYTES);
-    let passed = !timed_out && exit_code == Some(0);
-    VerifyOutcome {
-        passed,
-        exit_code: if timed_out { None } else { exit_code },
+    Ok(ShellOut {
+        exit_code,
         timed_out,
-        output_tail,
+        output: compact::mask(&combined),
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+/// Runs a deterministic verification command (`sh -c <cmd>` on Unix, `cmd /D /S /C "<cmd>"` on Windows)
+/// via `paths::Start`, enforcing `timeout_secs` (killing the process group on timeout), stripping
+/// secret/shell-hook environment variables, masking secrets, and capping combined output to the last
+/// 8192 bytes.
+pub fn run_verify_cmd(work_dir: &Path, cmd: &str, timeout_secs: u64) -> VerifyOutcome {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return VerifyOutcome::fail("Verification command is empty.");
+    }
+    if !work_dir.is_dir() {
+        return VerifyOutcome::fail(format!("Verification working directory does not exist: {}", work_dir.display()));
+    }
+    let timeout = Duration::from_secs(timeout_secs.clamp(1, MAX_VERIFY_TIMEOUT_SECS));
+    let note = format!("[verification timed out after {}s]", timeout.as_secs());
+    match run_shell_captured(trimmed, work_dir, timeout, MAX_VERIFY_OUTPUT_BYTES * 2, true, &note) {
+        Ok(res) => VerifyOutcome {
+            passed: !res.timed_out && res.exit_code == Some(0),
+            exit_code: if res.timed_out { None } else { res.exit_code },
+            timed_out: res.timed_out,
+            output_tail: tail_utf8_bytes(&res.output, MAX_VERIFY_OUTPUT_BYTES),
+        },
+        Err(e) => VerifyOutcome::fail(format!("Could not start verification command: {e}")),
     }
 }
 
 /// Builds the retry feedback prompt injected into the agent's next turn when `/goal` verification fails.
 pub fn format_retry_feedback(attempt: u32, max_attempts: u32, outcome: &VerifyOutcome) -> String {
-    let status_line = if outcome.timed_out {
-        "The verification check timed out.".to_string()
-    } else if let Some(code) = outcome.exit_code {
-        format!("The verification check failed with exit code {code}.")
-    } else {
-        "The verification check failed to complete.".to_string()
+    let status_line = match (outcome.timed_out, outcome.exit_code) {
+        (true, _) => "The verification check timed out.".to_string(),
+        (false, Some(code)) => format!("The verification check failed with exit code {code}."),
+        (false, None) => "The verification check failed to complete.".to_string(),
     };
     let tail = outcome.output_tail.trim();
-    let output_section = if tail.is_empty() {
-        "(no output captured)".to_string()
-    } else {
-        format!("```\n{tail}\n```")
-    };
+    let output_section = if tail.is_empty() { "(no output captured)".to_string() } else { format!("```\n{tail}\n```") };
     format!(
-        "Verification failed (attempt {attempt}/{max_attempts}).\n\
-         {status_line}\n\n\
-         Output (tail):\n\
-         {output_section}\n\n\
+        "Verification failed (attempt {attempt}/{max_attempts}).\n{status_line}\n\n\
+         Output (tail):\n{output_section}\n\n\
          Diagnose the failure, fix the underlying issue, and ensure verification passes cleanly before concluding."
     )
 }
@@ -1750,19 +1239,24 @@ fn is_secret_or_shell_env(key: &str) -> bool {
 
 // ------------------------------------------------------------------ Worktree Diff / Merge / Discard Helpers
 
+fn validate_local_git_dir(project: &Path, label: &str) -> Result<(), String> {
+    let proj_str = project.display().to_string();
+    if !paths::on_local_disk(&proj_str) || !project.is_dir() {
+        return Err(format!("{label} must be an existing directory on a local disk."));
+    }
+    if !is_git_repo(project) {
+        return Err(format!("{label} is not a git repository."));
+    }
+    Ok(())
+}
+
 /// Creates an isolated git worktree under `<project>/.fridae/worktrees/task-<task_id>` on branch
 /// `fridae/task-<task_id>`. Returns `(branch, worktree_path)`.
 pub fn create_task_worktree(project: &Path, task_id: &str) -> Result<(String, String), String> {
     if !safe_task_id(task_id) {
         return Err("Invalid task identifier for worktree.".into());
     }
-    let proj_str = project.display().to_string();
-    if !paths::on_local_disk(&proj_str) || !project.is_dir() {
-        return Err("Task project folder must be an existing directory on a local disk.".into());
-    }
-    if !is_git_repo(project) {
-        return Err("Task project folder is not a git repository.".into());
-    }
+    validate_local_git_dir(project, "Task project folder")?;
     let (ok_head, head_sha) = git_run(project, &["rev-parse", "HEAD"]);
     if !ok_head || head_sha.trim().is_empty() {
         return Err("Task project repository has no commit yet.".into());
@@ -1799,113 +1293,70 @@ pub fn create_task_worktree(project: &Path, task_id: &str) -> Result<(String, St
 /// worktree branch / `main` / `master`, falling back to `HEAD~1` (when no base branch is found)
 /// and finally `HEAD`.
 fn worktree_diff_base(worktree_path: &Path) -> String {
-    let cur_branch = git_run(worktree_path, &["symbolic-ref", "--short", "HEAD"])
-        .1
-        .trim()
-        .to_string();
-
-    // Try the primary worktree's branch/HEAD from `git worktree list --porcelain` first.
-    let mut candidates: Vec<String> = Vec::new();
+    let cur_branch = git_run(worktree_path, &["symbolic-ref", "--short", "HEAD"]).1.trim().to_string();
+    let mut candidates = Vec::new();
     let (ok_wt, wt_list) = git_run(worktree_path, &["worktree", "list", "--porcelain"]);
     if ok_wt {
-        let mut primary_branch: Option<String> = None;
-        let mut primary_head: Option<String> = None;
-        for line in wt_list.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                break;
-            }
-            if let Some(b) = trimmed.strip_prefix("branch refs/heads/") {
+        let (mut primary_branch, mut primary_head) = (None, None);
+        for line in wt_list.lines().map(str::trim).take_while(|l| !l.is_empty()) {
+            if let Some(b) = line.strip_prefix("branch refs/heads/") {
                 primary_branch = Some(b.to_string());
-            } else if let Some(h) = trimmed.strip_prefix("HEAD ") {
+            } else if let Some(h) = line.strip_prefix("HEAD ") {
                 primary_head = Some(h.to_string());
             }
         }
-        if let Some(b) = primary_branch
-            && b != cur_branch
-        {
+        if let Some(b) = primary_branch.filter(|b| *b != cur_branch).or(primary_head) {
             candidates.push(b);
-        } else if let Some(h) = primary_head {
-            candidates.push(h);
         }
     }
-
-    for fallback_ref in ["main", "master", "origin/main", "origin/master"] {
-        if fallback_ref != cur_branch && !candidates.iter().any(|c| c == fallback_ref) {
-            candidates.push(fallback_ref.to_string());
+    for r in ["main", "master", "origin/main", "origin/master"] {
+        if r != cur_branch && !candidates.iter().any(|c| c == r) {
+            candidates.push(r.to_string());
         }
     }
-
     for cand in &candidates {
         let (ok, base) = git_run(worktree_path, &["merge-base", cand, "HEAD"]);
-        let sha = base.trim();
-        if ok && !sha.is_empty() {
-            return sha.to_string();
+        if ok && !base.trim().is_empty() {
+            return base.trim().to_string();
         }
     }
-
-    if git_run(worktree_path, &["rev-parse", "--verify", "HEAD~1"]).0 {
-        return "HEAD~1".to_string();
-    }
-    "HEAD".to_string()
+    if git_run(worktree_path, &["rev-parse", "--verify", "HEAD~1"]).0 { "HEAD~1" } else { "HEAD" }.into()
 }
 
 /// Returns a bounded diff summary for `worktree_path` against its merge-base with the main branch
 /// (or `HEAD~1`/`HEAD` fallback) plus untracked files (`git status --short -- . :(exclude).fridae`),
 /// so committed branch edits, unstaged edits, and untracked files are all surfaced.
 pub fn worktree_diff_stat(worktree_path: &Path) -> Option<String> {
-    let wt_str = worktree_path.display().to_string();
-    if !paths::on_local_disk(&wt_str) || !worktree_path.is_dir() {
+    if !paths::on_local_disk(&worktree_path.display().to_string()) || !worktree_path.is_dir() {
         return None;
     }
-
     let base = worktree_diff_base(worktree_path);
-    let (ok_diff, diff_out) = git_run(
-        worktree_path,
-        &["diff", "--stat", &base, "--", ".", ":(exclude).fridae"],
-    );
-    let diff_trimmed = if ok_diff { diff_out.trim() } else { "" };
-
+    let (ok_diff, diff_out) = git_run(worktree_path, &["diff", "--stat", &base, "--", ".", ":(exclude).fridae"]);
     let (ok_st, status_out) = git_run(worktree_path, &["status", "--short", "--", ".", ":(exclude).fridae"]);
-    let untracked: Vec<&str> = if ok_st {
-        status_out
-            .lines()
-            .map(str::trim_end)
-            .filter(|l| l.starts_with("?? "))
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let mut sections: Vec<String> = Vec::new();
-    if !diff_trimmed.is_empty() {
-        sections.push(diff_trimmed.to_string());
+    let untracked: Vec<&str> = if ok_st { status_out.lines().map(str::trim_end).filter(|l| l.starts_with("?? ")).collect() } else { Vec::new() };
+    let mut sections = Vec::new();
+    if ok_diff && !diff_out.trim().is_empty() {
+        sections.push(diff_out.trim().to_string());
     }
     if !untracked.is_empty() {
         sections.push(format!("Untracked files:\n{}", untracked.join("\n")));
     }
-    if sections.is_empty() {
-        return None;
+    (!sections.is_empty()).then(|| cap_utf8_bytes(&sections.join("\n\n"), MAX_DIFF_SUMMARY_BYTES))
+}
+
+fn validate_worktree_op(project: &Path, branch: &str, worktree_path: &Path) -> Result<(), String> {
+    validate_local_git_dir(project, "Project folder")?;
+    if !safe_branch_name(branch) {
+        return Err("Invalid git branch name.".into());
     }
-    let combined = sections.join("\n\n");
-    Some(cap_utf8_bytes(&combined, MAX_DIFF_SUMMARY_BYTES))
+    check_worktree_path_safe(project, worktree_path)
 }
 
 /// Merges `branch` from a task's isolated worktree back into `project`, refusing if `project`'s
 /// main working tree has uncommitted changes (ignoring `.fridae/`). Removes the worktree and
 /// deletes the merged branch on success; aborts cleanly on merge conflict.
 pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -> Result<String, String> {
-    let proj_str = project.display().to_string();
-    if !paths::on_local_disk(&proj_str) || !project.is_dir() {
-        return Err("Project folder must be an existing directory on a local disk.".into());
-    }
-    if !is_git_repo(project) {
-        return Err("Project folder is not a git repository.".into());
-    }
-    if !safe_branch_name(branch) {
-        return Err("Invalid git branch name.".into());
-    }
-    check_worktree_path_safe(project, worktree_path)?;
+    validate_worktree_op(project, branch, worktree_path)?;
 
     // Refuse if main working tree is dirty (excluding Fridae's own .fridae directory).
     let (ok_st, status) = git_run(project, &["status", "--porcelain", "--", ".", ":(exclude).fridae"]);
@@ -1953,18 +1404,7 @@ pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -
 
 /// Removes the task's isolated worktree and force-deletes its branch cleanly.
 pub fn discard_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -> Result<(), String> {
-    let proj_str = project.display().to_string();
-    if !paths::on_local_disk(&proj_str) || !project.is_dir() {
-        return Err("Project folder must be an existing directory on a local disk.".into());
-    }
-    if !is_git_repo(project) {
-        return Err("Project folder is not a git repository.".into());
-    }
-    if !safe_branch_name(branch) {
-        return Err("Invalid git branch name.".into());
-    }
-    check_worktree_path_safe(project, worktree_path)?;
-
+    validate_worktree_op(project, branch, worktree_path)?;
     remove_worktree_dir(project, worktree_path)?;
     let (ok_del, why) = git_run(project, &["branch", "-D", branch]);
     if !ok_del && !why.contains("not found") {
@@ -1981,23 +1421,16 @@ fn check_worktree_path_safe(project: &Path, worktree_path: &Path) -> Result<(), 
     if worktree_path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("Worktree path cannot contain parent directory traversal.".into());
     }
-    let fridae_dir = project.join(".fridae");
-    let root = worktrees_root(project);
-    for candidate in [project, &fridae_dir, &root, worktree_path] {
-        if let Ok(md) = fs::symlink_metadata(candidate)
-            && md.file_type().is_symlink()
-        {
-            return Err("Refusing to operate on a symlinked worktree path.".into());
-        }
+    let (fridae_dir, root) = (project.join(".fridae"), worktrees_root(project));
+    if [project, &fridae_dir, &root, worktree_path]
+        .iter()
+        .any(|p| fs::symlink_metadata(p).is_ok_and(|md| md.file_type().is_symlink()))
+    {
+        return Err("Refusing to operate on a symlinked worktree path.".into());
     }
-    let parent_matches = match worktree_path.parent() {
-        None => false,
-        Some(p) if p == root.as_path() => true,
-        Some(p) => match (fs::canonicalize(p), fs::canonicalize(&root)) {
-            (Ok(cp), Ok(cr)) => cp == cr,
-            _ => false,
-        },
-    };
+    let parent_matches = worktree_path.parent().is_some_and(|p| {
+        p == root.as_path() || matches!((fs::canonicalize(p), fs::canonicalize(&root)), (Ok(cp), Ok(cr)) if cp == cr)
+    });
     if !parent_matches {
         return Err("Worktree path must live directly inside `<project>/.fridae/worktrees/`.".into());
     }
@@ -2031,7 +1464,7 @@ fn is_git_repo(dir: &Path) -> bool {
     dir.is_dir() && git_run(dir, &["rev-parse", "--is-inside-work-tree"]).0
 }
 
-fn git_run(dir: &Path, args: &[&str]) -> (bool, String) {
+pub(crate) fn git_run(dir: &Path, args: &[&str]) -> (bool, String) {
     let mut cmd = Command::new("git");
     cmd.args(projects::GIT_SAFE)
         .args(args)
@@ -2080,12 +1513,7 @@ pub fn ask_enqueue(lock_dir: &Path, dir: &Path, payload: Value, wait: Duration) 
             && v["nonce"] == nonce.as_str()
         {
             let _ = fs::remove_file(dir.join(ENQUEUE_ANSWER));
-            if v["ok"].as_bool() == Some(false)
-                && let Some(e) = v["error"].as_str()
-            {
-                return Err(e.to_string());
-            }
-            if v["ok"].is_null()
+            if matches!(v["ok"], Value::Bool(false) | Value::Null)
                 && let Some(e) = v["error"].as_str()
             {
                 return Err(e.to_string());
@@ -2102,21 +1530,11 @@ pub fn ask_enqueue(lock_dir: &Path, dir: &Path, payload: Value, wait: Duration) 
 /// Returns `true` when a request file was found and answered.
 pub fn answer_enqueue(dir: &Path, mut handler: impl FnMut(Value) -> Value) -> bool {
     let req_path = dir.join(ENQUEUE_REQUEST);
-    let Ok(raw) = fs::read_to_string(&req_path) else {
-        return false;
-    };
+    let Ok(raw) = fs::read_to_string(&req_path) else { return false };
     let _ = fs::remove_file(&req_path);
-    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
-        return false;
-    };
-    let Some(nonce) = parsed["nonce"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let payload = if parsed.get("payload").is_some() {
-        parsed["payload"].clone()
-    } else {
-        json!({})
-    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&raw) else { return false };
+    let Some(nonce) = parsed["nonce"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { return false };
+    let payload = parsed.get("payload").cloned().unwrap_or_else(|| json!({}));
     let mut answer = match handler(payload) {
         Value::Object(m) => Value::Object(m),
         other => json!({"ok": true, "result": other}),
@@ -2130,24 +1548,8 @@ pub fn answer_enqueue(dir: &Path, mut handler: impl FnMut(Value) -> Value) -> bo
 
 // ------------------------------------------------------------------ Validation & String Helpers
 
-fn backup_corrupt_file(path: &Path) {
-    let mut bad: OsString = path.as_os_str().to_os_string();
-    bad.push(".bad");
-    let _ = fs::rename(path, PathBuf::from(bad));
-}
-
-fn opt_str(v: &Value) -> Option<String> {
-    v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
-}
-
 fn sanitize_title(raw: &str) -> Option<String> {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| *c != '\n' && *c != '\r' && *c != '\0')
-        .take(MAX_TITLE_CHARS)
-        .collect::<String>()
-        .trim()
-        .to_string();
+    let cleaned: String = raw.chars().filter(|c| !matches!(c, '\n' | '\r' | '\0')).take(MAX_TITLE_CHARS).collect::<String>().trim().to_string();
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
@@ -2177,14 +1579,17 @@ fn parse_project_opt(v: &Value) -> Result<Option<String>, String> {
     Ok(Some(p))
 }
 
-fn parse_agent_id_opt(v: &Value) -> Result<Option<String>, String> {
-    let Some(a) = opt_str(v) else {
-        return Ok(None);
-    };
-    if a.len() > 80 || a.contains('\n') || a.contains('\r') || a.contains('\0') {
-        return Err("Invalid agent id.".into());
+fn parse_single_line_opt(v: &Value, max_chars: usize, use_bytes: bool, err: impl FnOnce() -> String) -> Result<Option<String>, String> {
+    let Some(s) = opt_str(v) else { return Ok(None) };
+    let too_long = if use_bytes { s.len() > max_chars } else { s.chars().count() > max_chars };
+    if too_long || s.contains(['\0', '\n', '\r']) {
+        return Err(err());
     }
-    Ok(Some(a))
+    Ok(Some(s))
+}
+
+fn parse_agent_id_opt(v: &Value) -> Result<Option<String>, String> {
+    parse_single_line_opt(v, 80, true, || "Invalid agent id.".into())
 }
 
 fn parse_priority(v: &Value, default: Priority) -> Result<Priority, String> {
@@ -2196,13 +1601,9 @@ fn parse_priority(v: &Value, default: Priority) -> Result<Priority, String> {
 }
 
 fn parse_verify_cmd(v: &Value) -> Result<Option<String>, String> {
-    let Some(cmd) = opt_str(v) else {
-        return Ok(None);
-    };
-    if cmd.chars().count() > MAX_VERIFY_CMD_CHARS || cmd.contains('\0') || cmd.contains('\n') || cmd.contains('\r') {
-        return Err(format!("Verification command must be a single line of at most {MAX_VERIFY_CMD_CHARS} characters."));
-    }
-    Ok(Some(cmd))
+    parse_single_line_opt(v, MAX_VERIFY_CMD_CHARS, false, || {
+        format!("Verification command must be a single line of at most {MAX_VERIFY_CMD_CHARS} characters.")
+    })
 }
 
 fn parse_verify_mode(v: &Value, has_cmd: bool) -> Result<VerifyMode, String> {
@@ -2210,6 +1611,9 @@ fn parse_verify_mode(v: &Value, has_cmd: bool) -> Result<VerifyMode, String> {
         return Ok(if has_cmd { VerifyMode::Command } else { VerifyMode::None });
     }
     let raw = v.as_str().ok_or("`verify_mode` must be a string.")?;
+    if raw.trim().is_empty() {
+        return Ok(VerifyMode::None);
+    }
     VerifyMode::parse(raw).ok_or_else(|| format!("Unsupported verify_mode `{raw}`."))
 }
 
@@ -2304,18 +1708,16 @@ struct CriticVerdict {
 }
 
 fn build_critic_prompt(task: &TaskItem, assistant_summary: Option<&str>, diff_stat: Option<&str>) -> String {
+    let mask_opt = |opt: Option<&str>, fallback: &str| {
+        opt.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| cap_utf8_bytes(&compact::mask(s), 4_000))
+            .unwrap_or_else(|| fallback.to_string())
+    };
     let title = cap_utf8_bytes(task.title.trim(), 200);
     let prompt = cap_utf8_bytes(&compact::mask(task.prompt.trim()), 4_000);
-    let summary = assistant_summary
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| cap_utf8_bytes(&compact::mask(s), 4_000))
-        .unwrap_or_else(|| "(no assistant summary captured)".to_string());
-    let diff = diff_stat
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| cap_utf8_bytes(&compact::mask(s), 4_000))
-        .unwrap_or_else(|| "(no git worktree diff stat)".to_string());
+    let summary = mask_opt(assistant_summary, "(no assistant summary captured)");
+    let diff = mask_opt(diff_stat, "(no git worktree diff stat)");
 
     format!(
         "You are Fridae's read-only Critic verifier. Evaluate whether the agent's work satisfies the task requirements.\n\
@@ -2343,24 +1745,17 @@ fn build_critic_prompt(task: &TaskItem, assistant_summary: Option<&str>, diff_st
 
 fn parse_critic_verdict(raw: &str) -> Option<CriticVerdict> {
     let t = raw.trim();
-    let mut starts: Vec<usize> = t.match_indices('{').map(|(i, _)| i).collect();
-    starts.truncate(24);
-    for at in starts {
+    for (at, _) in t.match_indices('{').take(24) {
         let mut de = serde_json::Deserializer::from_str(&t[at..]).into_iter::<Value>();
         if let Some(Ok(v)) = de.next()
             && v.is_object()
             && let Some(passed) = v.get("passed").and_then(Value::as_bool)
         {
-            let feedback = v
-                .get("feedback")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("")
-                .to_string();
-            let feedback = if !passed && feedback.is_empty() {
+            let fb = v.get("feedback").and_then(Value::as_str).map(str::trim).unwrap_or("");
+            let feedback = if !passed && fb.is_empty() {
                 "Critic rejected the task result without specific feedback.".to_string()
             } else {
-                cap_utf8_bytes(&compact::mask(&feedback), MAX_VERIFY_OUTPUT_BYTES)
+                cap_utf8_bytes(&compact::mask(fb), MAX_VERIFY_OUTPUT_BYTES)
             };
             return Some(CriticVerdict { passed, feedback });
         }
@@ -2369,16 +1764,13 @@ fn parse_critic_verdict(raw: &str) -> Option<CriticVerdict> {
 }
 
 fn format_critic_retry_feedback(attempt: u32, max_attempts: u32, feedback: &str) -> String {
-    let fb = feedback.trim();
-    let details = if fb.is_empty() {
-        "(no detailed feedback provided)"
-    } else {
-        fb
+    let details = match feedback.trim() {
+        "" => "(no detailed feedback provided)",
+        fb => fb,
     };
     format!(
         "Critic verification rejected the result (attempt {attempt}/{max_attempts}).\n\n\
-         Feedback:\n\
-         {details}\n\n\
+         Feedback:\n{details}\n\n\
          Address every issue raised above and ensure the task requirements are fully satisfied before concluding."
     )
 }
@@ -2390,37 +1782,23 @@ fn run_critic_verify(
     assistant_summary: Option<&str>,
     diff_stat: Option<&str>,
 ) -> CriticVerdict {
+    let fail = |feedback: String| CriticVerdict { passed: false, feedback };
     let base = chat.chat_writer();
     let Some(writer) = crate::learning::review::reviewer_writer(&base) else {
-        return CriticVerdict {
-            passed: false,
-            feedback: "No read-only Critic reviewer model is available for this AI.".into(),
-        };
+        return fail("No read-only Critic reviewer model is available for this AI.".into());
     };
     let prompt = build_critic_prompt(task, assistant_summary, diff_stat);
     match crate::learning::review::ask_fast(&writer, &prompt, Duration::from_secs(CRITIC_TIMEOUT_SECS)) {
         Ok((text, used)) => {
             crate::usage::record_tagged(
-                &writer.ai,
-                (writer.account, writer.account_name.as_deref()),
-                &chat.id,
-                task.project.as_deref(),
-                &used,
-                None,
-                Some("critic"),
+                &writer.ai, (writer.account, writer.account_name.as_deref()),
+                &chat.id, task.project.as_deref(), &used, None, Some("critic"),
             );
-            parse_critic_verdict(&text).unwrap_or_else(|| CriticVerdict {
-                passed: false,
-                feedback: format!(
-                    "Critic did not return valid JSON verdict: {}",
-                    cap_utf8_bytes(&compact::mask(text.trim()), 600)
-                ),
+            parse_critic_verdict(&text).unwrap_or_else(|| {
+                fail(format!("Critic did not return valid JSON verdict: {}", cap_utf8_bytes(&compact::mask(text.trim()), 600)))
             })
         }
-        Err(err) => CriticVerdict {
-            passed: false,
-            feedback: format!("Critic verification failed to run: {}", cap_utf8_bytes(&err, 600)),
-        },
+        Err(err) => fail(format!("Critic verification failed to run: {}", cap_utf8_bytes(&err, 600))),
     }
 }
 
@@ -2446,13 +1824,7 @@ struct ActiveTaskGuard {
 #[cfg_attr(test, allow(dead_code))]
 impl ActiveTaskGuard {
     fn new(agent_id: String, task_id: String) -> Self {
-        Self {
-            agent_id,
-            task_id,
-            chat_id: None,
-            finished: false,
-            tokens_recorded: false,
-        }
+        Self { agent_id, task_id, chat_id: None, finished: false, tokens_recorded: false }
     }
 
     fn set_chat(&mut self, chat_id: String) {
@@ -2496,6 +1868,146 @@ impl Drop for ActiveTaskGuard {
 }
 
 #[cfg_attr(test, allow(dead_code))]
+fn end_task_unsuccessful(
+    kind: &str,
+    task_id: &str,
+    agent_prof: &crate::server_agents::ServerAgent,
+    task: &TaskItem,
+    active_guard: &mut ActiveTaskGuard,
+    detail: &str,
+    guard_err: &str,
+    wake: bool,
+) {
+    if kind == "blocked" {
+        mark_blocked(task_id, detail, now_unix());
+    } else {
+        mark_failed(task_id, detail, now_unix());
+    }
+    active_guard.finish(false, Some(guard_err));
+    crate::server_hooks::notify_task_event(kind, &agent_prof.id, &agent_prof.name, &task.title, detail);
+    notify_queue_changed();
+    if wake {
+        wake_dispatcher();
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn retry_or_block_verify(
+    task_id: &str,
+    agent_prof: &crate::server_agents::ServerAgent,
+    task: &TaskItem,
+    chat: &std::sync::Arc<crate::agents::Agent>,
+    ask: &crate::agents::Ask,
+    wt_branch: Option<&str>,
+    wt_path: Option<&str>,
+    verify_attempts: u32,
+    verify_failures: &mut Vec<String>,
+    active_guard: &mut ActiveTaskGuard,
+    failure_output: String,
+    feedback_prompt: &str,
+    block_reason: &str,
+) -> bool {
+    verify_failures.push(failure_output);
+    for sk in chat.loaded_skills() {
+        crate::skill_usage::record_outcome(&sk, false);
+    }
+    if verify_attempts < task.max_verify_attempts {
+        mark_running(task_id, Some(&chat.id), wt_branch, wt_path, now_unix(), DEFAULT_LEASE_SECS);
+        notify_queue_changed();
+        if chat.try_ask_with(feedback_prompt, ask, || {}) {
+            return true;
+        }
+    }
+    end_task_unsuccessful("blocked", task_id, agent_prof, task, active_guard, block_reason, block_reason, false);
+    false
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn spawn_trajectory_for_task(
+    chat: &crate::agents::Agent,
+    agent_prof: &crate::server_agents::ServerAgent,
+    task: &TaskItem,
+    log: Vec<Value>,
+    loaded_skills: Vec<String>,
+    verify_failures: Vec<String>,
+    verified_passed: bool,
+    tool_steps: usize,
+    auto_apply: bool,
+) {
+    let ctx = crate::learning::trajectory::TrajectoryContext {
+        chat_id: chat.id.clone(),
+        project: task.project.clone(),
+        agent_id: Some(agent_prof.id.clone()),
+        agent_name: Some(agent_prof.name.clone()),
+        loaded_skills,
+        verify_failures,
+        verified_passed,
+        tool_steps,
+    };
+    if verified_passed && !crate::learning::trajectory::should_synthesize(&ctx) {
+        return;
+    }
+    let ag_id_cb = agent_prof.id.clone();
+    crate::learning::trajectory::spawn_trajectory_review(
+        ctx, log, chat.ai(), None, auto_apply,
+        Some(Box::new(move |updates| {
+            let _ = crate::server_agents::apply_notepad_updates(&ag_id_cb, &updates);
+            notify_queue_changed();
+        })),
+    );
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn renew_lease_if_due(task_id: &str, last_lease: &mut Instant) {
+    if last_lease.elapsed() >= Duration::from_secs(30) {
+        renew_lease(task_id, now_unix(), DEFAULT_LEASE_SECS);
+        *last_lease = Instant::now();
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn release_if_not_state(task_id: &str, expected: TaskState, active_guard: &mut ActiveTaskGuard) -> bool {
+    if get_task(task_id).is_none_or(|t| t.state != expected) {
+        active_guard.release();
+        notify_queue_changed();
+        return true;
+    }
+    false
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn wait_poll_with_lease<T>(
+    task_id: &str,
+    last_lease: &mut Instant,
+    active_guard: &mut ActiveTaskGuard,
+    abort_if: impl Fn() -> bool,
+    mut poll: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    loop {
+        if let Some(v) = poll() {
+            if abort_if() {
+                drop(v);
+                active_guard.release();
+                notify_queue_changed();
+                return None;
+            }
+            return Some(v);
+        }
+        if crate::agents::shutting() {
+            return None;
+        }
+        if abort_if() {
+            active_guard.release();
+            notify_queue_changed();
+            return None;
+        }
+        renew_lease_if_due(task_id, last_lease);
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg_attr(test, allow(dead_code))]
 fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskItem) {
     let task_id = task.id.clone();
     let agent_id = agent_prof.id.clone();
@@ -2508,18 +2020,8 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         match create_task_worktree(Path::new(proj), &task_id) {
             Ok((branch, path)) => (Some(path.clone()), Some(branch), Some(path)),
             Err(err) => {
-                let now = now_unix();
                 let detail = format!("Could not prepare git worktree: {err}");
-                mark_failed(&task_id, &detail, now);
-                active_guard.finish(false, Some(&err));
-                crate::server_hooks::notify_task_event(
-                    "failed",
-                    &agent_id,
-                    &agent_prof.name,
-                    &task.title,
-                    &detail,
-                );
-                notify_queue_changed();
+                end_task_unsuccessful("failed", &task_id, &agent_prof, &task, &mut active_guard, &detail, &err, false);
                 return;
             }
         }
@@ -2531,23 +2033,11 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         (crate::server_agents::ensure_standing_chat(&agent_id), true)
     } else {
         let chat_title = format!("{}: {}", agent_prof.name, task.title);
-        (
-            crate::agents::new_routine_chat(
-                &chat_title,
-                work_dir_opt.clone(),
-                agent_prof.ai.clone(),
-                agent_prof.model.clone(),
-            ),
-            false,
-        )
+        (crate::agents::new_routine_chat(&chat_title, work_dir_opt.clone(), agent_prof.ai.clone(), agent_prof.model.clone()), false)
     };
     let Some(chat) = chat_opt else {
-        let now = now_unix();
         // Release claim cleanly back to queue when all agent slots are temporarily busy.
-        with_store(|s| {
-            let _ = s.requeue(&task_id, now);
-            let _ = s.save();
-        });
+        with_store(|s| { let _ = s.requeue(&task_id, now_unix()); let _ = s.save(); });
         active_guard.release();
         notify_queue_changed();
         return;
@@ -2555,122 +2045,53 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
     let mut last_lease = Instant::now();
     let _standing_guard = if reused_standing {
         let owner = format!("task:{task_id}");
-        loop {
-            if let Some(g) = crate::server_agents::try_acquire_standing_turn(&chat.id, &owner) {
-                if get_task(&task_id).is_none_or(|t| t.state != TaskState::Claimed) {
-                    drop(g);
-                    active_guard.release();
-                    notify_queue_changed();
-                    return;
-                }
-                break Some(g);
-            }
-            if crate::agents::shutting() {
-                return;
-            }
-            if get_task(&task_id).is_none_or(|t| t.state != TaskState::Claimed) {
-                active_guard.release();
-                notify_queue_changed();
-                return;
-            }
-            if last_lease.elapsed() >= Duration::from_secs(30) {
-                renew_lease(&task_id, now_unix(), DEFAULT_LEASE_SECS);
-                last_lease = Instant::now();
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
+        let Some(g) = wait_poll_with_lease(
+            &task_id, &mut last_lease, &mut active_guard,
+            || get_task(&task_id).is_none_or(|t| t.state != TaskState::Claimed),
+            || crate::server_agents::try_acquire_standing_turn(&chat.id, &owner),
+        ) else {
+            return;
+        };
+        Some(g)
     } else {
         None
     };
     active_guard.set_chat(chat.id.clone());
     crate::server_hooks::register_chat_agent(&chat.id, &agent_id);
-
-    let now = now_unix();
-    mark_running(
-        &task_id,
-        Some(&chat.id),
-        wt_branch.as_deref(),
-        wt_path.as_deref(),
-        now,
-        DEFAULT_LEASE_SECS,
-    );
-    crate::server_hooks::notify_task_event(
-        "started",
-        &agent_id,
-        &agent_prof.name,
-        &task.title,
-        &format!("Started task {task_id}"),
-    );
+    mark_running(&task_id, Some(&chat.id), wt_branch.as_deref(), wt_path.as_deref(), now_unix(), DEFAULT_LEASE_SECS);
+    crate::server_hooks::notify_task_event("started", &agent_id, &agent_prof.name, &task.title, &format!("Started task {task_id}"));
     notify_queue_changed();
 
     let deps = dependency_summaries(&task);
-    let mut prompt = crate::server_agents::build_agent_prompt(
-        &agent_prof,
-        &task.title,
-        &task.prompt,
-        &deps,
-        task.verify_cmd.as_deref(),
-    );
+    let mut prompt = crate::server_agents::build_agent_prompt(&agent_prof, &task.title, &task.prompt, &deps, task.verify_cmd.as_deref());
     if reused_standing
         && let (Some(branch), Some(path)) = (wt_branch.as_deref(), wt_path.as_deref())
     {
-        prompt.push_str(&format!(
-            "\n\n[Isolated Worktree]\nRun all edits and checks for this job in `{path}` (branch `{branch}`)."
-        ));
+        prompt.push_str(&format!("\n\n[Isolated Worktree]\nRun all edits and checks for this job in `{path}` (branch `{branch}`)."));
     }
     let ask = crate::agents::Ask {
-        autopilot: true,
-        full: agent_prof.full_auto,
-        model: agent_prof.model.clone(),
-        effort: agent_prof.effort.clone(),
-        from: crate::agents::Sender::App,
-        ..Default::default()
+        autopilot: true, full: agent_prof.full_auto, model: agent_prof.model.clone(),
+        effort: agent_prof.effort.clone(), from: crate::agents::Sender::App, ..Default::default()
     };
-
-    if reused_standing {
-        while chat.busy() || chat.queued() > 0 {
-            if crate::agents::shutting() {
-                return;
-            }
-            if get_task(&task_id).is_some_and(|t| t.state == TaskState::Cancelled) {
-                active_guard.release();
-                notify_queue_changed();
-                return;
-            }
-            if last_lease.elapsed() >= Duration::from_secs(30) {
-                renew_lease(&task_id, now_unix(), DEFAULT_LEASE_SECS);
-                last_lease = Instant::now();
-            }
-            thread::sleep(Duration::from_millis(250));
-        }
+    if reused_standing
+        && wait_poll_with_lease(
+            &task_id, &mut last_lease, &mut active_guard,
+            || get_task(&task_id).is_some_and(|t| t.state == TaskState::Cancelled),
+            || (!chat.busy() && chat.queued() == 0).then_some(()),
+        )
+        .is_none()
+    {
+        return;
     }
-
     if !chat.try_ask_with(&prompt, &ask, || {}) {
-        let now = now_unix();
-        mark_failed(&task_id, "Could not start agent turn.", now);
-        active_guard.finish(false, Some("Could not start agent turn."));
-        crate::server_hooks::notify_task_event(
-            "failed",
-            &agent_id,
-            &agent_prof.name,
-            &task.title,
-            "Could not start agent turn.",
-        );
-        notify_queue_changed();
+        end_task_unsuccessful("failed", &task_id, &agent_prof, &task, &mut active_guard, "Could not start agent turn.", "Could not start agent turn.", false);
         return;
     }
 
-    let deadline = if agent_prof.max_run_minutes > 0 {
-        Some(Instant::now() + Duration::from_secs(agent_prof.max_run_minutes as u64 * 60))
-    } else {
-        None
-    };
-    let mut verify_attempts: u32 = 0;
-    let mut verify_failures: Vec<String> = Vec::new();
-    let mut last_mid_steps: usize = 0;
+    let deadline = (agent_prof.max_run_minutes > 0).then(|| Instant::now() + Duration::from_secs(agent_prof.max_run_minutes as u64 * 60));
+    let (mut verify_attempts, mut verify_failures, mut last_mid_steps) = (0u32, Vec::<String>::new(), 0usize);
 
     loop {
-        // Wait for the current turn (and any autopilot carry-ons) to settle.
         while chat.busy() {
             if crate::agents::shutting() {
                 return;
@@ -2684,52 +2105,19 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 chat.stop_with_helpers();
                 let err = format!("Stopped after exceeding max_run_minutes ({}m).", agent_prof.max_run_minutes);
-                mark_failed(&task_id, &err, now_unix());
-                active_guard.finish(false, Some(&err));
-                crate::server_hooks::notify_task_event(
-                    "failed",
-                    &agent_id,
-                    &agent_prof.name,
-                    &task.title,
-                    &err,
-                );
-                notify_queue_changed();
+                end_task_unsuccessful("failed", &task_id, &agent_prof, &task, &mut active_guard, &err, &err, false);
                 return;
             }
-            if last_lease.elapsed() >= Duration::from_secs(30) {
-                renew_lease(&task_id, now_unix(), DEFAULT_LEASE_SECS);
-                last_lease = Instant::now();
-            }
+            renew_lease_if_due(&task_id, &mut last_lease);
             // Mid-run autonomous consolidation nudge (Gap L6) every DUE_AUTONOMOUS_STEPS tool steps.
-            let steps_now = chat.log_snapshot().iter().filter(|e| e["kind"] == "tool").count();
+            let log_snap = chat.log_snapshot();
+            let steps_now = log_snap.iter().filter(|e| e["kind"] == "tool").count();
             if crate::learning::trajectory::mid_run_due(steps_now.saturating_sub(last_mid_steps)) {
                 last_mid_steps = steps_now;
-                let ag_id_cb = agent_id.clone();
-                let ctx = crate::learning::trajectory::TrajectoryContext {
-                    chat_id: chat.id.clone(),
-                    project: task.project.clone(),
-                    agent_id: Some(agent_id.clone()),
-                    agent_name: Some(agent_prof.name.clone()),
-                    loaded_skills: chat.loaded_skills(),
-                    verify_failures: verify_failures.clone(),
-                    verified_passed: false,
-                    tool_steps: steps_now,
-                };
-                crate::learning::trajectory::spawn_trajectory_review(
-                    ctx,
-                    chat.log_snapshot(),
-                    chat.ai(),
-                    None,
-                    false,
-                    Some(Box::new(move |updates| {
-                        let _ = crate::server_agents::apply_notepad_updates(&ag_id_cb, &updates);
-                        notify_queue_changed();
-                    })),
-                );
+                spawn_trajectory_for_task(&chat, &agent_prof, &task, log_snap, chat.loaded_skills(), verify_failures.clone(), false, steps_now, false);
             }
             thread::sleep(Duration::from_millis(250));
         }
-
         if crate::agents::shutting() {
             return;
         }
@@ -2738,40 +2126,21 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
             notify_queue_changed();
             return;
         }
-
         // Inspect actual agent turn outcome before declaring success or verifying.
         let (outcome_status, outcome_text) = chat.routine_outcome();
         if outcome_status != "ok" {
-            let err = {
-                let trimmed = outcome_text.trim();
-                if trimmed.is_empty() {
-                    format!("Agent turn ended with status `{outcome_status}`.")
-                } else {
-                    cap_utf8_bytes(trimmed, MAX_ERROR_BYTES)
-                }
-            };
-            mark_failed(&task_id, &err, now_unix());
+            let trimmed = outcome_text.trim();
+            let err = if trimmed.is_empty() { format!("Agent turn ended with status `{outcome_status}`.") } else { cap_utf8_bytes(trimmed, MAX_ERROR_BYTES) };
             for sk in chat.loaded_skills() {
                 crate::skill_usage::record_outcome(&sk, false);
             }
-            active_guard.finish(false, Some(&err));
-            crate::server_hooks::notify_task_event(
-                "failed",
-                &agent_id,
-                &agent_prof.name,
-                &task.title,
-                &err,
-            );
-            notify_queue_changed();
-            wake_dispatcher();
+            end_task_unsuccessful("failed", &task_id, &agent_prof, &task, &mut active_guard, &err, &err, true);
             return;
         }
 
         // Deterministic command and/or read-only Critic /goal verifier gate.
-        let needs_cmd = task.verify_mode.uses_command()
-            && task.verify_cmd.as_deref().is_some_and(|c| !c.trim().is_empty());
+        let needs_cmd = task.verify_mode.uses_command() && task.verify_cmd.as_deref().is_some_and(|c| !c.trim().is_empty());
         let needs_critic = task.verify_mode.uses_critic();
-
         if needs_cmd || needs_critic {
             verify_attempts += 1;
             let verify_lease = DEFAULT_LEASE_SECS.max(task.verify_timeout_secs as i64 + 60);
@@ -2780,128 +2149,43 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
 
             let mut cmd_output_for_critic = String::new();
             if needs_cmd {
-                let verify_dir = work_dir_opt
-                    .as_deref()
-                    .map(PathBuf::from)
-                    .filter(|p| p.is_dir())
-                    .unwrap_or_else(|| paths::PATHS.work.clone());
-                let cmd = task.verify_cmd.as_deref().unwrap_or("");
-                let outcome = run_verify_cmd(&verify_dir, cmd, task.verify_timeout_secs);
-
-                if crate::agents::shutting() {
+                let verify_dir = work_dir_opt.as_deref().map(PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(|| paths::PATHS.work.clone());
+                let outcome = run_verify_cmd(&verify_dir, task.verify_cmd.as_deref().unwrap_or(""), task.verify_timeout_secs);
+                if crate::agents::shutting() || release_if_not_state(&task_id, TaskState::Verifying, &mut active_guard) {
                     return;
                 }
-                if get_task(&task_id).is_none_or(|t| t.state != TaskState::Verifying) {
-                    active_guard.release();
-                    notify_queue_changed();
-                    return;
-                }
-
                 record_verify_result(&task_id, verify_attempts, &outcome.output_tail, now_unix());
                 if !outcome.passed {
-                    verify_failures.push(outcome.output_tail.clone());
-                    for sk in chat.loaded_skills() {
-                        crate::skill_usage::record_outcome(&sk, false);
+                    let fb = format_retry_feedback(verify_attempts, task.max_verify_attempts, &outcome);
+                    let reason = format!("Verification failed after {verify_attempts}/{} attempts (exit {:?}).", task.max_verify_attempts, outcome.exit_code);
+                    if retry_or_block_verify(&task_id, &agent_prof, &task, &chat, &ask, wt_branch.as_deref(), wt_path.as_deref(), verify_attempts, &mut verify_failures, &mut active_guard, outcome.output_tail, &fb, &reason) {
+                        continue;
                     }
-                    if verify_attempts < task.max_verify_attempts {
-                        let fb = format_retry_feedback(verify_attempts, task.max_verify_attempts, &outcome);
-                        mark_running(
-                            &task_id,
-                            Some(&chat.id),
-                            wt_branch.as_deref(),
-                            wt_path.as_deref(),
-                            now_unix(),
-                            DEFAULT_LEASE_SECS,
-                        );
-                        notify_queue_changed();
-                        if chat.try_ask_with(&fb, &ask, || {}) {
-                            continue;
-                        }
-                    }
-                    let reason = format!(
-                        "Verification failed after {verify_attempts}/{} attempts (exit {:?}).",
-                        task.max_verify_attempts, outcome.exit_code
-                    );
-                    mark_blocked(&task_id, &reason, now_unix());
-                    active_guard.finish(false, Some(&reason));
-                    crate::server_hooks::notify_task_event(
-                        "blocked",
-                        &agent_id,
-                        &agent_prof.name,
-                        &task.title,
-                        &reason,
-                    );
-                    notify_queue_changed();
                     return;
                 }
                 cmd_output_for_critic = outcome.output_tail;
             }
-
             if needs_critic {
                 renew_lease(&task_id, now_unix(), DEFAULT_LEASE_SECS);
                 let log_for_critic = chat.log_snapshot();
                 let critic_summary = summary_with_fallback(&log_for_critic, &outcome_text);
                 let critic_diff = wt_path.as_deref().and_then(|p| worktree_diff_stat(Path::new(p)));
                 let verdict = run_critic_verify(&chat, &task, critic_summary.as_deref(), critic_diff.as_deref());
-
-                if crate::agents::shutting() {
+                if crate::agents::shutting() || release_if_not_state(&task_id, TaskState::Verifying, &mut active_guard) {
                     return;
                 }
-                if get_task(&task_id).is_none_or(|t| t.state != TaskState::Verifying) {
-                    active_guard.release();
-                    notify_queue_changed();
-                    return;
-                }
-
                 if !verdict.passed {
                     let critic_out = format!("Critic rejected: {}", verdict.feedback);
                     record_verify_result(&task_id, verify_attempts, &critic_out, now_unix());
-                    verify_failures.push(critic_out);
-                    for sk in chat.loaded_skills() {
-                        crate::skill_usage::record_outcome(&sk, false);
+                    let fb = format_critic_retry_feedback(verify_attempts, task.max_verify_attempts, &verdict.feedback);
+                    let reason = format!("Critic verification failed after {verify_attempts}/{} attempts: {}", task.max_verify_attempts, verdict.feedback);
+                    if retry_or_block_verify(&task_id, &agent_prof, &task, &chat, &ask, wt_branch.as_deref(), wt_path.as_deref(), verify_attempts, &mut verify_failures, &mut active_guard, critic_out, &fb, &reason) {
+                        continue;
                     }
-                    if verify_attempts < task.max_verify_attempts {
-                        let fb = format_critic_retry_feedback(verify_attempts, task.max_verify_attempts, &verdict.feedback);
-                        mark_running(
-                            &task_id,
-                            Some(&chat.id),
-                            wt_branch.as_deref(),
-                            wt_path.as_deref(),
-                            now_unix(),
-                            DEFAULT_LEASE_SECS,
-                        );
-                        notify_queue_changed();
-                        if chat.try_ask_with(&fb, &ask, || {}) {
-                            continue;
-                        }
-                    }
-                    let reason = format!(
-                        "Critic verification failed after {verify_attempts}/{} attempts: {}",
-                        task.max_verify_attempts, verdict.feedback
-                    );
-                    mark_blocked(&task_id, &reason, now_unix());
-                    active_guard.finish(false, Some(&reason));
-                    crate::server_hooks::notify_task_event(
-                        "blocked",
-                        &agent_id,
-                        &agent_prof.name,
-                        &task.title,
-                        &reason,
-                    );
-                    notify_queue_changed();
                     return;
                 }
-
-                let pass_note = if verdict.feedback.is_empty() {
-                    "Critic passed.".to_string()
-                } else {
-                    format!("Critic passed: {}", verdict.feedback)
-                };
-                let combined_out = if cmd_output_for_critic.trim().is_empty() {
-                    pass_note
-                } else {
-                    format!("{}\n\n{pass_note}", cmd_output_for_critic.trim())
-                };
+                let pass_note = if verdict.feedback.is_empty() { "Critic passed.".to_string() } else { format!("Critic passed: {}", verdict.feedback) };
+                let combined_out = if cmd_output_for_critic.trim().is_empty() { pass_note } else { format!("{}\n\n{pass_note}", cmd_output_for_critic.trim()) };
                 record_verify_result(&task_id, verify_attempts, &combined_out, now_unix());
             }
         }
@@ -2912,46 +2196,14 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         let diff_stat = wt_path.as_deref().and_then(|p| worktree_diff_stat(Path::new(p)));
         mark_done(&task_id, summary.as_deref(), diff_stat.as_deref(), now_unix());
         active_guard.finish(true, None);
-        crate::server_hooks::notify_task_event(
-            "done",
-            &agent_id,
-            &agent_prof.name,
-            &task.title,
-            summary.as_deref().unwrap_or("Completed successfully."),
-        );
-
+        crate::server_hooks::notify_task_event("done", &agent_id, &agent_prof.name, &task.title, summary.as_deref().unwrap_or("Completed successfully."));
         let loaded = chat.loaded_skills();
         for sk in &loaded {
             crate::skill_usage::record_outcome(sk, true);
         }
-
         // Closed-loop Hermes Trajectory Skill Synthesis (Gap L1): distill verified runs into skills/notes/notepad.
         let tool_steps = log.iter().filter(|e| e["kind"] == "tool").count();
-        let ctx = crate::learning::trajectory::TrajectoryContext {
-            chat_id: chat.id.clone(),
-            project: task.project.clone(),
-            agent_id: Some(agent_id.clone()),
-            agent_name: Some(agent_prof.name.clone()),
-            loaded_skills: loaded,
-            verify_failures,
-            verified_passed: true,
-            tool_steps,
-        };
-        if crate::learning::trajectory::should_synthesize(&ctx) {
-            let ag_id_cb = agent_id.clone();
-            crate::learning::trajectory::spawn_trajectory_review(
-                ctx,
-                log,
-                chat.ai(),
-                None,
-                !paths::learning_ask_first(),
-                Some(Box::new(move |updates| {
-                    let _ = crate::server_agents::apply_notepad_updates(&ag_id_cb, &updates);
-                    notify_queue_changed();
-                })),
-            );
-        }
-
+        spawn_trajectory_for_task(&chat, &agent_prof, &task, log, loaded, verify_failures, true, tool_steps, !paths::learning_ask_first());
         notify_queue_changed();
         wake_dispatcher();
         return;
@@ -2975,12 +2227,6 @@ pub fn start_dispatcher() {
         crate::server_agents::clear_stale_active_tasks();
         if let Ok(ag) = crate::server_agents::ensure_director() {
             let _ = crate::server_agents::ensure_standing_chat(&ag.id);
-        }
-        let now = now_unix();
-        let recovered = recover_expired_leases(now);
-        let blocked = block_failed_dependents(now);
-        if !recovered.is_empty() || !blocked.is_empty() {
-            notify_queue_changed();
         }
         loop {
             if crate::agents::shutting() {

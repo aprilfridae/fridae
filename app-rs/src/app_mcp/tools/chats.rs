@@ -280,37 +280,24 @@ fn schema_queue() -> Value {
 
 // ------------------------------------------------------------------------------------------- labels and access
 
-fn labels_list(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("List", "Listing", "Listed", "chats", "Listed", "chat list", "chat lists")
+macro_rules! fixed_labels {
+    ($($fn_name:ident => ($a:literal, $r:literal, $d:literal, $det:literal, $v:literal, $one:literal, $many:literal)),* $(,)?) => {
+        $(fn $fn_name(_: &Map<String, Value>) -> (Labels, Summary) {
+            words($a, $r, $d, $det, $v, $one, $many)
+        })*
+    };
 }
 
-fn labels_search(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Search", "Searching", "Searched", "past chats", "Searched", "search", "searches")
-}
-
-fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Read", "Reading", "Read", "a chat", "Read", "chat", "chats")
-}
-
-fn labels_launch(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Start", "Starting", "Started", "a chat", "Started", "chat", "chats")
-}
-
-fn labels_send(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Send", "Sending", "Sent", "a message to a chat", "Sent", "message", "messages")
-}
-
-fn labels_wait(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Wait", "Waiting", "Waited", "for a chat", "Waited for", "chat", "chats")
-}
-
-fn labels_interrupt(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Stop", "Stopping", "Stopped", "a chat", "Stopped", "chat", "chats")
-}
-
-fn labels_update(_: &Map<String, Value>) -> (Labels, Summary) {
-    words("Rename", "Renaming", "Renamed", "a chat", "Renamed", "chat", "chats")
-}
+fixed_labels!(
+    labels_list => ("List", "Listing", "Listed", "chats", "Listed", "chat list", "chat lists"),
+    labels_search => ("Search", "Searching", "Searched", "past chats", "Searched", "search", "searches"),
+    labels_read => ("Read", "Reading", "Read", "a chat", "Read", "chat", "chats"),
+    labels_launch => ("Start", "Starting", "Started", "a chat", "Started", "chat", "chats"),
+    labels_send => ("Send", "Sending", "Sent", "a message to a chat", "Sent", "message", "messages"),
+    labels_wait => ("Wait", "Waiting", "Waited", "for a chat", "Waited for", "chat", "chats"),
+    labels_interrupt => ("Stop", "Stopping", "Stopped", "a chat", "Stopped", "chat", "chats"),
+    labels_update => ("Rename", "Renaming", "Renamed", "a chat", "Renamed", "chat", "chats"),
+);
 
 fn labels_organize(args: &Map<String, Value>) -> (Labels, Summary) {
     match text(args, "action") {
@@ -642,15 +629,27 @@ fn read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
     item
 }
 
+fn relay_remote_chat(
+    call: &Call,
+    raw_chat_id: &str,
+    op: impl FnOnce(&str, &str) -> Result<Value, (String, String)>,
+    title_of: impl FnOnce(&Value, &str) -> String,
+) -> Option<Outcome> {
+    let (machine_id, raw_id) = crate::chat_relay::split_qualified(raw_chat_id)?;
+    let res = op(machine_id, raw_id).map_err(relay_err);
+    Some(res.map(|out| {
+        let qid = crate::chat_relay::qualify(machine_id, raw_id);
+        let title = title_of(&out, raw_id);
+        call.links(vec![chat_chip(&qid, &title)]);
+        out
+    }))
+}
+
 fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     access::read_caller(call.scope)?;
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
-    if let Some((machine_id, raw_id)) = crate::chat_relay::split_qualified(id) {
-        let out = crate::chat_relay::read_remote_chat(machine_id, raw_id, args).map_err(relay_err)?;
-        let qid = crate::chat_relay::qualify(machine_id, raw_id);
-        let title = out["chat"]["title"].as_str().unwrap_or("Chat");
-        call.links(vec![chat_chip(&qid, title)]);
-        return Ok(out);
+    if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::read_remote_chat(m, r, args), |out, _| out["chat"]["title"].as_str().unwrap_or("Chat").to_string()) {
+        return res;
     }
     let (mut chat, events, closed) = match agents::get(id) {
         Some(a) => {
@@ -743,11 +742,8 @@ fn wait(call: &Call, args: &Map<String, Value>) -> Outcome {
     let id = text(args, "chatId").ok_or_else(|| fail("target_required", "Pass chatId."))?;
     let timeout = wait_ms(args.get("timeoutMs").and_then(Value::as_i64));
     let timeout = Duration::from_millis(if cfg!(test) { timeout.min(300) } else { timeout });
-    if let Some((machine_id, raw_id)) = crate::chat_relay::split_qualified(id) {
-        let out = crate::chat_relay::wait_remote_chat(machine_id, raw_id, text(args, "runId"), timeout).map_err(relay_err)?;
-        let qid = crate::chat_relay::qualify(machine_id, raw_id);
-        call.links(vec![chat_chip(&qid, raw_id)]);
-        return Ok(out);
+    if let Some(res) = relay_remote_chat(call, id, |m, r| crate::chat_relay::wait_remote_chat(m, r, text(args, "runId"), timeout), |_, r| r.to_string()) {
+        return res;
     }
     let Some(target) = agents::get(id) else {
         // a closed chat runs nothing
@@ -943,20 +939,9 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
     max_len("message", &message, MAX_MESSAGE)?;
     let mode_str = opt_choice(args, "mode", &["auto", "restart"])?.unwrap_or_else(|| "auto".into());
     if let Some(raw_target) = text(args, "chatId")
-        && let Some((machine_id, raw_id)) = crate::chat_relay::split_qualified(raw_target)
+        && let Some(res) = relay_remote_chat(call, raw_target, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id, caller.limits.runtime.as_str()), |out, _| out["title"].as_str().unwrap_or("Chat").to_string())
     {
-        let res = crate::chat_relay::send_remote_chat(
-            machine_id,
-            raw_id,
-            &message,
-            &mode_str,
-            &caller.agent.id,
-            caller.limits.runtime.as_str(),
-        )
-        .map_err(relay_err)?;
-        let qid = crate::chat_relay::qualify(machine_id, raw_id);
-        call.links(vec![chat_chip(&qid, res["title"].as_str().unwrap_or("Chat"))]);
-        return Ok(res);
+        return res;
     }
     let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
     if target.id == caller.agent.id {
@@ -1002,18 +987,9 @@ fn interrupt(call: &Call, args: &Map<String, Value>) -> Outcome {
     opt_text(args, "reason")?;
     opt_bool(args, "stop")?;
     if let Some(raw_target) = text(args, "chatId")
-        && let Some((machine_id, raw_id)) = crate::chat_relay::split_qualified(raw_target)
+        && let Some(res) = relay_remote_chat(call, raw_target, |m, r| crate::chat_relay::interrupt_remote_chat(m, r, &caller.agent.id, caller.limits.runtime.as_str()), |out, _| out["title"].as_str().unwrap_or("Chat").to_string())
     {
-        let res = crate::chat_relay::interrupt_remote_chat(
-            machine_id,
-            raw_id,
-            &caller.agent.id,
-            caller.limits.runtime.as_str(),
-        )
-        .map_err(relay_err)?;
-        let qid = crate::chat_relay::qualify(machine_id, raw_id);
-        call.links(vec![chat_chip(&qid, res["title"].as_str().unwrap_or("Chat"))]);
-        return Ok(res);
+        return res;
     }
     let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
     access::target_within(&caller, &target)?;

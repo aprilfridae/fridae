@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -50,7 +50,7 @@ const USER_AGENT: &str = "Fridae-Marketplace/1.0";
 // ------------------------------------------------------------------ data model
 
 /// One skill entry in the marketplace catalog.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MarketSkill {
     pub id: String,
     pub slug: String,
@@ -69,83 +69,48 @@ pub struct MarketSkill {
 impl MarketSkill {
     /// Serialize to plain JSON without local install enrichment.
     pub fn to_json(&self) -> Value {
-        json!({
-            "id": self.id,
-            "slug": self.slug,
-            "name": self.name,
-            "description": self.description,
-            "category": self.category,
-            "fridae_category": self.fridae_category,
-            "source": self.source,
-            "repo": self.repo,
-            "path": self.path,
-            "raw_url": self.raw_url,
-            "html_url": self.html_url,
-            "tags": self.tags,
-        })
+        serde_json::to_value(self).unwrap_or_default()
     }
 
     /// Serialize with local `Knowledge/` installation state.
     pub fn to_enriched_json(&self, installed: bool, installed_path: Option<&str>, managed: bool) -> Value {
-        json!({
-            "id": self.id,
-            "slug": self.slug,
-            "name": self.name,
-            "description": self.description,
-            "category": self.category,
-            "fridae_category": self.fridae_category,
-            "source": self.source,
-            "repo": self.repo,
-            "path": self.path,
-            "raw_url": self.raw_url,
-            "html_url": self.html_url,
-            "tags": self.tags,
-            "installed": installed,
-            "installed_path": installed_path,
-            "managed": managed,
-        })
+        let mut v = self.to_json();
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("installed".into(), json!(installed));
+            obj.insert("installed_path".into(), json!(installed_path));
+            obj.insert("managed".into(), json!(managed));
+        }
+        v
     }
 
     /// Deserialize from cached JSON.
     pub fn from_json(v: &Value) -> Option<Self> {
-        let id = non_empty_str(&v["id"])?;
-        let slug = non_empty_str(&v["slug"])?;
+        let id = opt_str(&v["id"])?;
+        let slug = opt_str(&v["slug"])?;
         validate_slug(&slug).ok()?;
-        let name = non_empty_str(&v["name"]).unwrap_or_else(|| title_from_slug(&slug));
-        let description = v["description"].as_str().unwrap_or("").trim().to_string();
-        let category = non_empty_str(&v["category"]).unwrap_or_else(|| "general".to_string());
-        let fridae_category = non_empty_str(&v["fridae_category"])
-            .filter(|c| validate_fridae_category(c).is_ok())
-            .unwrap_or_else(|| map_fridae_category(&category).to_string());
-        let source = non_empty_str(&v["source"]).unwrap_or_else(|| "hermes-official".to_string());
-        let repo = non_empty_str(&v["repo"]).unwrap_or_else(|| HERMES_REPO.to_string());
-        let path = non_empty_str(&v["path"])?;
-        let raw_url = non_empty_str(&v["raw_url"])?;
-        let html_url = non_empty_str(&v["html_url"]).unwrap_or_else(|| raw_url.clone());
+        let category = opt_str(&v["category"]).unwrap_or_else(|| "general".to_string());
+        let raw_url = opt_str(&v["raw_url"])?;
         let tags = v["tags"]
             .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .take(MAX_TAGS)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
+            .into_iter()
+            .flatten()
+            .filter_map(opt_str)
+            .take(MAX_TAGS)
+            .collect();
         Some(Self {
             id,
-            slug,
-            name,
-            description,
+            name: opt_str(&v["name"]).unwrap_or_else(|| title_from_slug(&slug)),
+            description: v["description"].as_str().unwrap_or("").trim().to_string(),
+            fridae_category: opt_str(&v["fridae_category"])
+                .filter(|c| validate_fridae_category(c).is_ok())
+                .unwrap_or_else(|| map_fridae_category(&category).to_string()),
             category,
-            fridae_category,
-            source,
-            repo,
-            path,
+            slug,
+            source: opt_str(&v["source"]).unwrap_or_else(|| "hermes-official".to_string()),
+            repo: opt_str(&v["repo"]).unwrap_or_else(|| HERMES_REPO.to_string()),
+            path: opt_str(&v["path"])?,
+            html_url: opt_str(&v["html_url"]).unwrap_or_else(|| raw_url.clone()),
             raw_url,
-            html_url,
             tags,
         })
     }
@@ -326,11 +291,9 @@ fn title_from_slug(slug: &str) -> String {
 }
 
 fn non_empty_str(v: &Value) -> Option<String> {
-    v.as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    crate::store_util::opt_str(v)
 }
+use crate::store_util::opt_str;
 
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -369,160 +332,31 @@ fn hermes_entry(
 
 /// Curated offline/rate-limit fallback list of official Hermes Agent skills across core categories.
 pub fn builtin_fallback_catalog() -> Vec<MarketSkill> {
-    vec![
-        hermes_entry(
-            "software-development",
-            "github-pr-workflow",
-            "GitHub PR Workflow",
-            "Create well-scoped pull requests, inspect diffs, address review threads, and verify CI checks cleanly.",
-            &["github", "git", "pull-requests", "code-review"],
-            false,
-        ),
-        hermes_entry(
-            "software-development",
-            "codebase-inspection",
-            "Codebase Inspection",
-            "Map unfamiliar repositories quickly using targeted structural search, symbol tracing, and architecture notes.",
-            &["code-reading", "architecture", "search"],
-            false,
-        ),
-        hermes_entry(
-            "software-development",
-            "test-driven-development",
-            "Test-Driven Development",
-            "Write failing unit and integration tests first, iterate minimal fixes, and verify regression coverage.",
-            &["testing", "tdd", "quality"],
-            false,
-        ),
-        hermes_entry(
-            "software-development",
-            "systematic-debugging",
-            "Systematic Debugging",
-            "Reproduce bugs deterministically, isolate root causes with minimal probes, and verify fixes end-to-end.",
-            &["debugging", "root-cause", "diagnostics"],
-            false,
-        ),
-        hermes_entry(
-            "software-development",
-            "rust-development",
-            "Rust Development",
-            "Idiomatic Rust systems engineering with ownership discipline, clippy hygiene, and fast targeted cargo tests.",
-            &["rust", "cargo", "systems"],
-            false,
-        ),
-        hermes_entry(
-            "devops",
-            "docker-compose-ops",
-            "Docker Compose Operations",
-            "Build, inspect, debug, and safely update multi-container Docker Compose stacks and healthchecks.",
-            &["docker", "containers", "infrastructure"],
-            false,
-        ),
-        hermes_entry(
-            "devops",
-            "ci-cd-pipelines",
-            "CI/CD Pipelines",
-            "Author and troubleshoot GitHub Actions workflows, build matrices, caching, and release automation.",
-            &["ci-cd", "github-actions", "automation"],
-            false,
-        ),
-        hermes_entry(
-            "devops",
-            "linux-server-admin",
-            "Linux Server Administration",
-            "Diagnose systemd services, disk usage, journal logs, firewall rules, and safe non-destructive maintenance.",
-            &["linux", "systemd", "ops"],
-            false,
-        ),
-        hermes_entry(
-            "autonomous-ai-agents",
-            "hermes-agent-spawning",
-            "Hermes Agent Spawning",
-            "Delegate bounded subtasks to specialized subagents with clear handoffs, budgets, and verification gates.",
-            &["agents", "delegation", "orchestration"],
-            false,
-        ),
-        hermes_entry(
-            "autonomous-ai-agents",
-            "mcp-server-builder",
-            "MCP Server Builder",
-            "Design and test Model Context Protocol servers with strict schemas, bounded outputs, and safe tool scopes.",
-            &["mcp", "tools", "protocol"],
-            false,
-        ),
-        hermes_entry(
-            "autonomous-ai-agents",
-            "skill-creator",
-            "Skill Creator",
-            "Author clean, concise AgentSkills.io SKILL.md playbooks with valid frontmatter and reusable checklists.",
-            &["skills", "authoring", "agentskills"],
-            false,
-        ),
-        hermes_entry(
-            "research",
-            "deep-web-research",
-            "Deep Web Research",
-            "Conduct multi-source technical and market research with structured citations, tradeoffs, and executive summaries.",
-            &["research", "citations", "synthesis"],
-            false,
-        ),
-        hermes_entry(
-            "research",
-            "arxiv-paper-analysis",
-            "arXiv Paper Analysis",
-            "Break down academic papers into problem statement, core method, benchmarks, limitations, and implementation notes.",
-            &["arxiv", "papers", "ml-research"],
-            false,
-        ),
-        hermes_entry(
-            "productivity",
-            "daily-briefing",
-            "Daily Briefing",
-            "Compile prioritized daily status briefs covering open tasks, blockers, upcoming deadlines, and quick wins.",
-            &["planning", "briefing", "tasks"],
-            false,
-        ),
-        hermes_entry(
-            "email",
-            "email-triage",
-            "Email Triage",
-            "Categorize inbox threads by urgency, draft concise replies, and extract concrete action items.",
-            &["email", "triage", "communication"],
-            false,
-        ),
-        hermes_entry(
-            "web",
-            "browser-automation",
-            "Browser Automation",
-            "Drive headless browser sessions reliably for form verification, visual checks, and structured page extraction.",
-            &["browser", "playwright", "web"],
-            false,
-        ),
-        hermes_entry(
-            "note-taking",
-            "obsidian-vault-sync",
-            "Obsidian Vault Sync",
-            "Structure markdown knowledge notes with clean YAML frontmatter, wikilinks, and atomic concept pages.",
-            &["obsidian", "markdown", "knowledge"],
-            false,
-        ),
-        hermes_entry(
-            "creative",
-            "technical-diagramming",
-            "Technical Diagramming",
-            "Produce clear Mermaid flowcharts, sequence diagrams, and system architecture visuals for docs and specs.",
-            &["mermaid", "diagrams", "architecture"],
-            false,
-        ),
-        hermes_entry(
-            "social-media",
-            "release-notes-writer",
-            "Release Notes Writer",
-            "Turn commit histories and changelogs into crisp user-facing release notes and launch announcements.",
-            &["release-notes", "writing", "changelog"],
-            false,
-        ),
-    ]
+    const BUILTIN: &[(&str, &str, &str, &str, &[&str])] = &[
+        ("software-development", "github-pr-workflow", "GitHub PR Workflow", "Create well-scoped pull requests, inspect diffs, address review threads, and verify CI checks cleanly.", &["github", "git", "pull-requests", "code-review"]),
+        ("software-development", "codebase-inspection", "Codebase Inspection", "Map unfamiliar repositories quickly using targeted structural search, symbol tracing, and architecture notes.", &["code-reading", "architecture", "search"]),
+        ("software-development", "test-driven-development", "Test-Driven Development", "Write failing unit and integration tests first, iterate minimal fixes, and verify regression coverage.", &["testing", "tdd", "quality"]),
+        ("software-development", "systematic-debugging", "Systematic Debugging", "Reproduce bugs deterministically, isolate root causes with minimal probes, and verify fixes end-to-end.", &["debugging", "root-cause", "diagnostics"]),
+        ("software-development", "rust-development", "Rust Development", "Idiomatic Rust systems engineering with ownership discipline, clippy hygiene, and fast targeted cargo tests.", &["rust", "cargo", "systems"]),
+        ("devops", "docker-compose-ops", "Docker Compose Operations", "Build, inspect, debug, and safely update multi-container Docker Compose stacks and healthchecks.", &["docker", "containers", "infrastructure"]),
+        ("devops", "ci-cd-pipelines", "CI/CD Pipelines", "Author and troubleshoot GitHub Actions workflows, build matrices, caching, and release automation.", &["ci-cd", "github-actions", "automation"]),
+        ("devops", "linux-server-admin", "Linux Server Administration", "Diagnose systemd services, disk usage, journal logs, firewall rules, and safe non-destructive maintenance.", &["linux", "systemd", "ops"]),
+        ("autonomous-ai-agents", "hermes-agent-spawning", "Hermes Agent Spawning", "Delegate bounded subtasks to specialized subagents with clear handoffs, budgets, and verification gates.", &["agents", "delegation", "orchestration"]),
+        ("autonomous-ai-agents", "mcp-server-builder", "MCP Server Builder", "Design and test Model Context Protocol servers with strict schemas, bounded outputs, and safe tool scopes.", &["mcp", "tools", "protocol"]),
+        ("autonomous-ai-agents", "skill-creator", "Skill Creator", "Author clean, concise AgentSkills.io SKILL.md playbooks with valid frontmatter and reusable checklists.", &["skills", "authoring", "agentskills"]),
+        ("research", "deep-web-research", "Deep Web Research", "Conduct multi-source technical and market research with structured citations, tradeoffs, and executive summaries.", &["research", "citations", "synthesis"]),
+        ("research", "arxiv-paper-analysis", "arXiv Paper Analysis", "Break down academic papers into problem statement, core method, benchmarks, limitations, and implementation notes.", &["arxiv", "papers", "ml-research"]),
+        ("productivity", "daily-briefing", "Daily Briefing", "Compile prioritized daily status briefs covering open tasks, blockers, upcoming deadlines, and quick wins.", &["planning", "briefing", "tasks"]),
+        ("email", "email-triage", "Email Triage", "Categorize inbox threads by urgency, draft concise replies, and extract concrete action items.", &["email", "triage", "communication"]),
+        ("web", "browser-automation", "Browser Automation", "Drive headless browser sessions reliably for form verification, visual checks, and structured page extraction.", &["browser", "playwright", "web"]),
+        ("note-taking", "obsidian-vault-sync", "Obsidian Vault Sync", "Structure markdown knowledge notes with clean YAML frontmatter, wikilinks, and atomic concept pages.", &["obsidian", "markdown", "knowledge"]),
+        ("creative", "technical-diagramming", "Technical Diagramming", "Produce clear Mermaid flowcharts, sequence diagrams, and system architecture visuals for docs and specs.", &["mermaid", "diagrams", "architecture"]),
+        ("social-media", "release-notes-writer", "Release Notes Writer", "Turn commit histories and changelogs into crisp user-facing release notes and launch announcements.", &["release-notes", "writing", "changelog"]),
+    ];
+    BUILTIN
+        .iter()
+        .map(|&(cat, slug, name, desc, tags)| hermes_entry(cat, slug, name, desc, tags, false))
+        .collect()
 }
 
 // ------------------------------------------------------------------ frontmatter parser
@@ -922,15 +756,7 @@ pub fn parse_github_spec(spec: &str) -> Result<GitHubSkillSpec, String> {
             let owner = validate_github_segment(segs[0], "owner")?;
             let repo = validate_github_segment(segs[1], "repo")?;
             let branch = segs[2].to_string();
-            let mut file_parts: Vec<&str> = segs[3..].to_vec();
-            if !file_parts
-                .last()
-                .is_some_and(|s| s.to_ascii_lowercase().ends_with(".md"))
-            {
-                file_parts.push("SKILL.md");
-            }
-            let rel_path = file_parts.join("/");
-            return build_github_spec(owner, repo, Some(branch), rel_path);
+            return build_github_spec(owner, repo, Some(branch), skill_rel_path(&segs[3..]));
         }
 
         // github.com
@@ -943,17 +769,7 @@ pub fn parse_github_spec(spec: &str) -> Result<GitHubSkillSpec, String> {
             return build_github_spec(owner, repo, None, "SKILL.md".to_string());
         }
         if segs.len() >= 4 && matches!(segs[2], "blob" | "raw" | "tree") {
-            let branch = segs[3].to_string();
-            let mut file_parts: Vec<&str> = segs[4..].to_vec();
-            if file_parts.is_empty()
-                || !file_parts
-                    .last()
-                    .is_some_and(|s| s.to_ascii_lowercase().ends_with(".md"))
-            {
-                file_parts.push("SKILL.md");
-            }
-            let rel_path = file_parts.join("/");
-            return build_github_spec(owner, repo, Some(branch), rel_path);
+            return build_github_spec(owner, repo, Some(segs[3].to_string()), skill_rel_path(&segs[4..]));
         }
         return Err("Unsupported GitHub URL format; use `/tree/<branch>/<path>` or `/blob/<branch>/<path>/SKILL.md`.".into());
     }
@@ -973,16 +789,15 @@ pub fn parse_github_spec(spec: &str) -> Result<GitHubSkillSpec, String> {
     }
     let owner = validate_github_segment(segs[0], "owner")?;
     let repo = validate_github_segment(segs[1], "repo")?;
-    let mut file_parts: Vec<&str> = segs[2..].to_vec();
-    if file_parts.is_empty()
-        || !file_parts
-            .last()
-            .is_some_and(|s| s.to_ascii_lowercase().ends_with(".md"))
-    {
-        file_parts.push("SKILL.md");
+    build_github_spec(owner, repo, None, skill_rel_path(&segs[2..]))
+}
+
+fn skill_rel_path(segs: &[&str]) -> String {
+    let mut parts = segs.to_vec();
+    if parts.is_empty() || !parts.last().is_some_and(|s| s.to_ascii_lowercase().ends_with(".md")) {
+        parts.push("SKILL.md");
     }
-    let rel_path = file_parts.join("/");
-    build_github_spec(owner, repo, None, rel_path)
+    parts.join("/")
 }
 
 fn build_github_spec(
@@ -1524,26 +1339,7 @@ fn ensure_no_symlink_in_chain(paths: &[&Path]) -> Result<(), String> {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "file".to_string());
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", remote_common::random_hex(8)));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)?;
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.flush()) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    drop(file);
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    paths::write_atomic_file(path, bytes, false)
 }
 
 fn findings_to_json(findings: &[Finding]) -> Vec<Value> {
@@ -1581,6 +1377,21 @@ pub fn preview_skill(raw_url: &str) -> Result<Value, String> {
     }))
 }
 
+fn check_scan_gate(findings: &[Finding], allow_flagged: bool) -> Result<Option<Value>, String> {
+    if let Some(severe) = findings.iter().find(|f| f.kind == "secret" || f.kind == "exfil") {
+        return Err(format!("Security scan blocked installation ({}): {}", severe.kind, severe.what));
+    }
+    if findings.iter().any(|f| f.kind == "injection") && !allow_flagged {
+        return Ok(Some(json!({
+            "ok": false,
+            "flagged": true,
+            "findings": findings_to_json(findings),
+            "error": "Security scan flagged prompt-injection patterns; pass allow_flagged=true to override.",
+        })));
+    }
+    Ok(None)
+}
+
 /// Validate, security-scan, and atomically install a `SKILL.md` into
 /// `<know>/<fridae_category>/Skills/<slug>/SKILL.md` alongside `.marketplace.json` provenance.
 ///
@@ -1614,44 +1425,15 @@ pub fn install_skill_in(
     }
 
     // Security scan BEFORE touching disk.
-    let findings = scan::scan(content);
-    if let Some(severe) = findings
-        .iter()
-        .find(|f| f.kind == "secret" || f.kind == "exfil")
-    {
-        return Err(format!(
-            "Security scan blocked installation ({}): {}",
-            severe.kind, severe.what
-        ));
-    }
-    if findings.iter().any(|f| f.kind == "injection") && !allow_flagged {
-        return Ok(json!({
-            "ok": false,
-            "flagged": true,
-            "findings": findings_to_json(&findings),
-            "error": "Security scan flagged prompt-injection patterns; pass allow_flagged=true to override.",
-        }));
+    if let Some(flagged_resp) = check_scan_gate(&scan::scan(content), allow_flagged)? {
+        return Ok(flagged_resp);
     }
 
     let final_content = ensure_frontmatter(slug, content, &meta);
     // Re-scan assembled content in case metadata introduced forbidden secret/exfil patterns.
     let post_findings = scan::scan(&final_content);
-    if let Some(severe) = post_findings
-        .iter()
-        .find(|f| f.kind == "secret" || f.kind == "exfil")
-    {
-        return Err(format!(
-            "Security scan blocked installation ({}): {}",
-            severe.kind, severe.what
-        ));
-    }
-    if post_findings.iter().any(|f| f.kind == "injection") && !allow_flagged {
-        return Ok(json!({
-            "ok": false,
-            "flagged": true,
-            "findings": findings_to_json(&post_findings),
-            "error": "Security scan flagged prompt-injection patterns; pass allow_flagged=true to override.",
-        }));
+    if let Some(flagged_resp) = check_scan_gate(&post_findings, allow_flagged)? {
+        return Ok(flagged_resp);
     }
 
     let cat_dir = know.join(category);

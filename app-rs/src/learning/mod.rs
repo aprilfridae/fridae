@@ -28,6 +28,97 @@ pub const DUE_STEPS: usize = 25;
 /// What a `/learn <folder or URL>` turn is told.
 pub const LEARN_SOURCE: &str = include_str!("../text/learn_source.txt");
 
+pub(crate) fn char_len(s: &str) -> usize {
+    s.chars().count()
+}
+
+pub(crate) fn cut_end(s: &str, max_chars: usize) -> String {
+    if char_len(s) <= max_chars {
+        s.to_string()
+    } else if max_chars == 0 {
+        String::new()
+    } else {
+        format!("{}…", s.chars().take(max_chars.saturating_sub(1)).collect::<String>())
+    }
+}
+
+pub(crate) fn cut_middle(s: &str, max_chars: usize, min_cut: usize, mark: &str) -> String {
+    let len = char_len(s);
+    if len <= max_chars {
+        return s.to_string();
+    }
+    if max_chars < min_cut {
+        return s.chars().take(max_chars).collect();
+    }
+    let keep = max_chars.saturating_sub(char_len(mark));
+    let head_len = keep / 3;
+    let tail_len = keep.saturating_sub(head_len);
+    let head: String = s.chars().take(head_len).collect();
+    let tail: String = s.chars().skip(len.saturating_sub(tail_len)).collect();
+    format!("{head}{mark}{tail}")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_section(out: &mut String, cap: usize, tail_len: usize, title: &str, body: &str, max_share: usize, min_cut: usize, mark: &str) {
+    let body = body.trim();
+    if body.is_empty() {
+        return;
+    }
+    let room = cap.saturating_sub(char_len(out) + tail_len).min(max_share);
+    let frame = format!("\n\n{title}:\n");
+    let frame_len = char_len(&frame);
+    if room <= frame_len + 20 {
+        return;
+    }
+    out.push_str(&frame);
+    out.push_str(&cut_middle(body, room - frame_len, min_cut, mark));
+}
+
+pub(crate) fn finish_prompt(mut out: String, tail: &str, cap: usize) -> String {
+    out.push_str(tail);
+    if char_len(&out) > cap {
+        out = out.chars().take(cap).collect();
+    }
+    out
+}
+
+pub(crate) fn is_safe_dotted_id(id: &str, max_chars: usize) -> bool {
+    !id.is_empty()
+        && char_len(id) <= max_chars
+        && !id.starts_with('.')
+        && !id.contains("..")
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+pub(crate) fn parse_json_object(raw_json: &str, allow_fallback: bool, matches: impl Fn(&Value) -> bool) -> Option<Value> {
+    let t = raw_json.trim();
+    let mut fallback: Option<Value> = None;
+    for at in t.match_indices('{').map(|(i, _)| i).take(24) {
+        if let Some(Ok(v)) = serde_json::Deserializer::from_str(&t[at..]).into_iter::<Value>().next()
+            && v.is_object()
+        {
+            if matches(&v) {
+                return Some(v);
+            }
+            if allow_fallback && fallback.is_none() {
+                fallback = Some(v);
+            }
+        }
+    }
+    fallback
+}
+
+pub(crate) fn read_tail_text(path: &Path, max_bytes: u64) -> Option<(String, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let from = len.saturating_sub(max_bytes);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    Some((String::from_utf8_lossy(&buf).into_owned(), from > 0))
+}
+
 /// How a turn ended, as the gate reads it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct End {
@@ -89,17 +180,11 @@ fn ledger(know: &Path) -> std::path::PathBuf {
     know.join(".fridae-learning").join("ledger.jsonl")
 }
 
-/// The ledger's newest lines (its last 512 KB).
 fn ledger_tail(know: &Path) -> Vec<Value> {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(ledger(know)) else { return Vec::new() };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let from = len.saturating_sub(512 * 1024);
-    let _ = f.seek(SeekFrom::Start(from));
-    let mut buf = Vec::new();
-    let _ = f.read_to_end(&mut buf);
-    let text = String::from_utf8_lossy(&buf);
-    text.lines().skip(usize::from(from > 0)).filter_map(|l| serde_json::from_str(l).ok()).collect()
+    let Some((text, skipped)) = read_tail_text(&ledger(know), 512 * 1024) else {
+        return Vec::new();
+    };
+    text.lines().skip(usize::from(skipped)).filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 /// Whether the chat's own AI saved a note, rule, profile line or skill after `t` (its `ai:<chat>` line in the change

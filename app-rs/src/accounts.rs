@@ -1462,68 +1462,39 @@ fn used_key(ai: &str, account: Option<&str>) -> (String, String) {
     (ai.to_string(), account.unwrap_or_default().to_string())
 }
 
+type StampMap = HashMap<(String, String), f64>;
+
+fn with_stamp_map<R>(global: &Mutex<Option<StampMap>>, reset_field: bool, f: impl FnOnce(&mut StampMap) -> R) -> (bool, R) {
+    #[cfg(test)]
+    if let Some(m) = STAND_IN.with(|s| {
+        s.borrow().as_ref().map(|si| if reset_field { si.reset_at.clone() } else { si.used.clone() })
+    }) {
+        return (true, f(&mut m.lock().unwrap_or_else(|e| e.into_inner())));
+    }
+    let mut g = global.lock().unwrap_or_else(|e| e.into_inner());
+    (false, f(g.get_or_insert_with(HashMap::new)))
+}
+
 fn note_reset_at(key: (String, String), at: f64) {
     if at <= 0.0 {
         return;
     }
-    #[cfg(test)]
-    if STAND_IN
-        .with(|s| {
-            s.borrow()
-                .as_ref()
-                .map(|s| {
-                    s.reset_at.lock().unwrap().entry(key.clone()).and_modify(|t| *t = t.max(at)).or_insert(at);
-                })
-                .is_some()
-        })
-    {
-        return;
-    }
-    RESET_AT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(HashMap::new)
-        .entry(key)
-        .and_modify(|t| *t = t.max(at))
-        .or_insert(at);
+    with_stamp_map(&RESET_AT, true, |m| {
+        m.entry(key).and_modify(|t| *t = t.max(at)).or_insert(at);
+    });
 }
 
 /// Record that `(ai, account)`'s usage just reset at `now`, clearing any active used-up marker.
 pub fn mark_reset_of(ai: &str, account: Option<&str>, now: f64) {
     let key = used_key(ai, account);
-    #[cfg(test)]
-    if STAND_IN
-        .with(|s| {
-            s.borrow()
-                .as_ref()
-                .map(|s| {
-                    s.used.lock().unwrap().remove(&key);
-                })
-                .is_some()
-        })
-    {
-        note_reset_at(key, now);
-        return;
-    }
-    if let Some(m) = USED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        m.remove(&key);
-    }
+    with_stamp_map(&USED, false, |m| m.remove(&key));
     note_reset_at(key, now);
 }
 
 /// Timestamp when `(ai, account)` most recently had its usage reset, or `0.0`.
 pub fn reset_at_of(ai: &str, account: Option<&str>) -> f64 {
     let key = used_key(ai, account);
-    #[cfg(test)]
-    if let Some(at) = STAND_IN.with(|s| s.borrow().as_ref().map(|s| s.reset_at.lock().unwrap().get(&key).copied().unwrap_or(0.0))) {
-        return at;
-    }
-    RESET_AT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|m| m.get(&key).copied())
-        .unwrap_or(0.0)
+    with_stamp_map(&RESET_AT, true, |m| m.get(&key).copied().unwrap_or(0.0)).1
 }
 
 /// First ready account (other than `current` or any account in `tried`) whose usage reset after `since`. When the
@@ -1568,11 +1539,9 @@ pub fn mark_used_of(ai: &str, account: Option<&str>, until: f64) {
 /// so spent state survives headless/app restarts.
 pub fn mark_used_for(ai: &str, account: Option<&str>, model: Option<&str>, until: f64) {
     let key = used_key(ai, account);
-    #[cfg(test)]
-    if STAND_IN.with(|s| s.borrow().as_ref().map(|s| s.used.lock().unwrap().insert(key.clone(), until)).is_some()) {
+    if with_stamp_map(&USED, false, |m| m.insert(key, until)).0 {
         return;
     }
-    USED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key, until);
     if until <= 0.0 || until > paths::now_secs() {
         crate::limits::mark_exhausted(ai, account, model, until);
     }
@@ -1583,26 +1552,12 @@ pub fn mark_used_for(ai: &str, account: Option<&str>, model: Option<&str>, until
 /// If an active `used_until` deadline has now passed (`until > 0 && until <= now`), clears it and notes the reset.
 pub fn used_until_of(ai: &str, account: Option<&str>, now: f64) -> Option<f64> {
     let key = used_key(ai, account);
-    #[cfg(test)]
-    if let Some(until) = STAND_IN.with(|s| s.borrow().as_ref().map(|s| s.used.lock().unwrap().get(&key).copied())) {
-        if let Some(t) = until {
-            if t > now {
-                return Some(t);
-            }
-            if t > 0.0 {
-                note_reset_at(key, t);
-            }
-        }
-        return None;
+    let got = with_stamp_map(&USED, false, |m| m.get(&key).copied()).1?;
+    if got > now {
+        return Some(got);
     }
-    let got = USED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).copied());
-    if let Some(t) = got {
-        if t > now {
-            return Some(t);
-        }
-        if t > 0.0 {
-            note_reset_at(key, t);
-        }
+    if got > 0.0 {
+        note_reset_at(key, got);
     }
     None
 }

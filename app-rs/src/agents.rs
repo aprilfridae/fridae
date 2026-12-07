@@ -1,23 +1,25 @@
-//! The event log the window reads, the agents (one headless process of the chat's AI: kept open for the chat where
-//! the AI can be, `Kept`, else one per turn), and saved chats.
+//! Event bus, live/per-turn agent processes (`Kept`), and persisted chat lifecycle.
 
 use crate::paths::Start;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
+    ffi::OsString,
     fs,
-    io::{BufReader, Write},
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Condvar, LazyLock, Mutex,
+        Arc, Condvar, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[cfg(not(test))]
-use std::{path::PathBuf, time::SystemTime};
+use std::time::SystemTime;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -26,38 +28,32 @@ use crate::{
     claude_live::{self, Live},
     codex, cursor, opencode,
     paths::{self, PATHS},
-    plugin, projects, studio_undo, team, textures, usage,
+    plugin, projects,
+    store_util::clamp_chars,
+    studio_undo, team, textures, usage,
 };
 
 pub const MAX_AGENTS: usize = 8;
 pub const MAX_ATTACH: usize = 10;
-/// How long an unused helper/subagent stays alive before permanent deletion (15 minutes).
 pub const HELPER_IDLE_TTL_SECS: f64 = 15.0 * 60.0;
-/// Brief grace window after a helper finishes before permanently deleting it.
 pub const HELPER_DONE_SETTLE_SECS: f64 = 5.0;
-/// The error text a turn ended by the stall guard carries to `after_turn`.
 const STALLED: &str = "\u{0}stalled";
-/// And one ended for doing nothing but wait on the tool server's jobs for too long (`paths::JOB_POLL_LIMIT`).
 const POLLED: &str = "\u{0}polled";
-/// How long a turn's leader gets to exit by itself once its output has closed, before its group is ended (Cursor).
-const LEADER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
-/// Aliases the agent CLI resolves to the latest model of each family.
+const LEADER_GRACE: Duration = Duration::from_secs(5);
 pub const MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
-/// The effort levels a message can ask for. Every AI here takes these five.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// The app's standing instructions, for any work: nothing in them is about Roblox.
 static SYSTEM_PROMPT: LazyLock<String> = LazyLock::new(|| include_str!("text/system.txt").to_string());
-/// What a Roblox project adds: Studio, the Roblox tools and the guide routing table (shared with the tool server).
 static ROBLOX_PROMPT: LazyLock<String> = LazyLock::new(|| include_str!("text/roblox.txt").replace("{routing}", include_str!("../../python/routing.txt")));
-/// The standing instructions with the project's own part: a Roblox project gets the Roblox part and the game's
-/// (PROJECT.md as the game bible, checkpoints of the place's scripts); any other project the general part.
+
 fn project_prompt(prompt: String, path: &str, roblox: bool) -> String {
     if roblox {
-        return prompt + &ROBLOX_PROMPT + &PROJECT_PROMPT.replace("{path}", path);
+        prompt + &ROBLOX_PROMPT + &PROJECT_PROMPT.replace("{path}", path)
+    } else {
+        prompt + &PLAIN_PROJECT_PROMPT.replace("{path}", path)
     }
-    prompt + &PLAIN_PROJECT_PROMPT.replace("{path}", path)
 }
+
 const SELF_TEST_PROMPT: &str = include_str!("text/selftest.txt");
 const GEMINI_PROMPT: &str = include_str!("text/gemini.txt");
 const PROJECT_PROMPT: &str = include_str!("text/project.txt");
@@ -67,23 +63,12 @@ const KICKOFF_EXISTING: &str = include_str!("text/kickoff_existing.txt");
 const WORKER_PROMPT: &str = include_str!("text/worker.txt");
 const CRITIC_PROMPT: &str = include_str!("text/critic.txt");
 const OTHER_AI_PROMPT: &str = include_str!("text/other_ai.txt");
-/// The same in Full auto, where nothing is refused: its shell commands run (`antigravity::turn_args`,
-/// `codex::command`). Told that commands are refused, Gemini never tried one, on any system (seen on Windows,
-/// 2026-12-01: "Shell commands and browser tools are not available in this session").
 const OTHER_AI_FULL_PROMPT: &str = include_str!("text/other_ai_full.txt");
-/// The same for Gemini on its kept process, where the programs the user allowed do run (`acp::decide`).
 const GEMINI_KEPT_PROMPT: &str = include_str!("text/gemini_kept.txt");
-/// And for Gemini on a process per message outside Full auto: a command is refused by the app's rule and the turn
-/// carries on (`antigravity::turn_args`).
 const GEMINI_TURN_PROMPT: &str = include_str!("text/gemini_turn.txt");
-/// For every Gemini chat: its own image tool works, and how its picture gets into the game's project.
 const GEMINI_IMAGES_PROMPT: &str = include_str!("text/gemini_images.txt");
-
-/// And when the user has switched image generation off for agents (Setup): not to use it.
 const GEMINI_IMAGES_OFF_PROMPT: &str = include_str!("text/gemini_images_off.txt");
 
-/// What an AI without a text of its own (Cursor and OpenCode have one) is told about how it runs here. `images`:
-/// agents may generate images on the user's Gemini plan (`paths::gemini_images_on`).
 fn running_text(kind: &str, full: bool, kept: bool, images: bool) -> String {
     let how = match kind {
         _ if full => OTHER_AI_FULL_PROMPT,
@@ -97,14 +82,13 @@ fn running_text(kind: &str, full: bool, kept: bool, images: bool) -> String {
         _ => how.to_string(),
     }
 }
-/// For every agent (a chat, a Lead, an expert) on an AI and path that cuts tool calls off (`caps::call_budget`).
+
 const LONG_CALLS_PROMPT: &str = include_str!("text/long_calls.txt");
 const AUTOPILOT_PROMPT: &str = include_str!("text/autopilot.txt");
 const FULL_PROMPT: &str = include_str!("text/full.txt");
 const OVERNIGHT_PROMPT: &str = include_str!("text/overnight.txt");
 const STUDIO_PROMPT: &str = include_str!("text/studio.txt");
 const KICKOFF_STUDIO: &str = include_str!("text/kickoff_studio.txt");
-/// What Studio mode adds for a Roblox project (the one Studio place, Studio being open) and for any other project.
 const STUDIO_ROBLOX_PROMPT: &str = include_str!("text/studio_roblox.txt");
 const STUDIO_PLAIN_PROMPT: &str = include_str!("text/studio_plain.txt");
 /// Standing guidance appended to top-level chats so users can call any Fridae feature in plain English or via /command.
@@ -175,72 +159,45 @@ pub(crate) fn expand_feature_command(raw: &str) -> String {
     }
 }
 
-/// How long overnight mode keeps a chat going after the user's last message.
+fn null_to_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 const OVERNIGHT_SECS: f64 = 24.0 * 3600.0;
-/// How many times in a row autopilot may tell an agent to carry on before the user is needed again.
 const AUTOPILOT_TURNS: u32 = 12;
 
-/// What goes with a message: the switches in the message box, the model, files, and how the turn began.
+/// Message options: switches, model/effort, attachments, kickoff/studio/wake flags, and sender identity.
 #[derive(Default, Clone)]
 pub struct Ask {
     pub selftest: bool,
     pub gemini: bool,
-    /// Keep working without being asked, for as long as the agent says there is more it can do alone.
     pub autopilot: bool,
-    /// Overnight: keep going for up to 24 hours, past "done" and "needs you", until there is nothing left to do alone.
     pub overnight: bool,
-    /// Full auto: every tool and shell command runs without a permission check, and it keeps going like autopilot.
     pub full: bool,
     pub model: Option<String>,
-    /// How hard the model thinks: low, medium, high, xhigh or max. None leaves it to the AI.
     pub effort: Option<String>,
     pub attachments: Vec<String>,
-    /// "new", "existing" or "studio" for a project's first message; "auto" for autopilot's own "carry on".
     pub kickoff: Option<String>,
-    /// Studio mode: the game's chat is the Lead, moving the game through its stages with named experts. It implies
-    /// full auto and overnight's loop, and may also wait for the user at a gate (STATUS: WAITING).
     pub studio: bool,
-    /// A message the app itself sends to a studio run's Lead (Resume, a decision, a free slot, a board card), not one
-    /// the user typed: Stop and End this run drop it from the queue (`drop_wakes`).
     pub wake: bool,
-    /// A message the page sends for the user without their words (the blocked-command card's "You may now run ...").
-    /// Like a wake, it is left out of the chat handed to another AI (`handover_text`).
     pub app: bool,
-    /// When typed messages and app messages go out as one turn: the typed part only, for the chat handed to another AI.
     pub typed: Option<String>,
-    /// The app sends the chat's last message again, as it went out, because the turn it started was ended by the
-    /// account's usage limit and the AI's other account takes over (`Agent::roll_over`): what was typed, and what
-    /// the AI was sent. Nothing about it is shown or counted a second time.
     pub resend: Option<(String, String)>,
-    /// The message is in the chat already: what the user wrote to a busy Lead for its next step (`swarm::steer`),
-    /// which its turn ended before it was given, and goes now as a message of its own. It is not shown again.
     pub shown: bool,
-    /// The turn is a compaction of the AI's context, and why ("manual", "auto", "before_send", "idle"): the AI's own
-    /// command alone (`compact_command`), with nothing added to it, shown as one compaction row, not as a message.
     pub compact: Option<String>,
-    /// Explicit follow-up intent when sent while the chat is busy: `Some(true)` steers immediately (hook injection
-    /// when supported, else stop-and-prioritize), `Some(false)` always queues, `None` preserves Studio Lead default.
     pub steer: Option<bool>,
-    /// Who sent it: the user (what they typed, the default), the app (autopilot, wakes, carry-ons, kickoffs) or another
-    /// chat (`chat_send`, `chat_launch`). Logged as the `user` event's `from`; only the user's own messages are learned
-    /// from or counted (`sender_of`).
     pub from: Sender,
 }
 
-/// Who sent a chat's message (the `user` event's `from`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Sender {
-    /// the user: typed, or from the composer's queue
     #[default]
     You,
-    /// the app itself: autopilot, wake, carry-on and kickoff messages, and what the page sends without the user's words
     App,
-    /// another chat, by its id (`chat_send`, `chat_launch`)
     Chat(String),
 }
 
 impl Sender {
-    /// As the `user` event holds it: "you", "app" or "chat:<id>".
     pub fn as_str(&self) -> String {
         match self {
             Sender::You => "you".into(),
@@ -250,8 +207,6 @@ impl Sender {
     }
 }
 
-/// Who sent a `user` event's message. An event from before `from` was logged reads as the app's when it carries the
-/// app's marks (`auto`, a carry-on; `app`, a wake or a message the page sent), else as the user's.
 pub fn sender_of(ev: &Value) -> Sender {
     match ev["from"].as_str() {
         Some("you") => Sender::You,
@@ -262,15 +217,11 @@ pub fn sender_of(ev: &Value) -> Sender {
     }
 }
 
-/// Who a message is from as it is logged: as the ask says, except that a message the ask marks as the app's (a
-/// carry-on, a wake, what the page sends for the user) is never the user's, whoever built the ask.
 fn sender_for(ask: &Ask) -> Sender {
     let app = ask.kickoff.as_deref() == Some("auto") || ask.wake || ask.app;
     if ask.from == Sender::You && app { Sender::App } else { ask.from.clone() }
 }
 
-/// Who messages sent as one turn are from: the one sender they share, else the user when one of them is the user's
-/// (the `typed` part says which words), else the app.
 fn merged_from(parts: &[&Ask]) -> Sender {
     let senders: Vec<Sender> = parts.iter().map(|a| sender_for(a)).collect();
     match senders.first() {
@@ -280,112 +231,100 @@ fn merged_from(parts: &[&Ask]) -> Sender {
     }
 }
 
-/// Messages that go out as one turn: when typed ones and the app's own are mixed, the typed part (see `Ask::typed`).
 fn merged_typed(parts: &[(&str, &Ask)]) -> Option<String> {
-    // the user's own parts against everything else (the app's and other chats'): a part that is itself a merged turn
-    // keeps only its typed words
     let you = |a: &Ask| sender_for(a) == Sender::You;
     let mixed = parts.iter().any(|(_, a)| you(a)) && (parts.iter().any(|(_, a)| !you(a)) || parts.iter().any(|(_, a)| a.typed.is_some()));
     mixed.then(|| parts.iter().filter(|(_, a)| you(a)).map(|(t, a)| a.typed.clone().unwrap_or_else(|| t.to_string())).collect::<Vec<_>>().join("\n\n"))
 }
 
-/// The user's own words inside an app message: the note of "Ask for changes" in Review ("Review: <title> — change: <note>").
 fn change_note(line: &str) -> Option<(&str, &str)> {
     let (title, note) = line.trim().strip_prefix("Review: ")?.split_once(" \u{2014} change: ")?;
     Some((title.trim(), note.trim())).filter(|(_, n)| !n.is_empty())
 }
 
-/// What kind of turn just ended, for deciding what happens next.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
-    /// Stop was pressed during the turn.
     Stopped,
-    /// The user sent messages while it worked; they go next instead of any carry-on.
     Held,
     Overnight,
     Studio,
-    /// A Studio run whose 24 hours ran out during the turn: autopilot decides, but it can still wait at a gate.
     StudioLate,
-    /// Neither night nor studio clock is running: autopilot (or nothing) decides.
     Autopilot,
 }
 
-/// The loop's counters, copied out of the chat's state and back after each turn.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 struct LoopState {
     autopilot_left: u32,
-    /// Failed turns in a row, and "done"s in a row, in overnight or studio mode.
     fails: u32,
     done: u32,
-    /// Whether the overnight (or studio) clock is still running; set false when the night or run ends or waits.
     night: bool,
 }
 
-/// What the app does after a turn.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Step {
-    /// Send this message as the next turn.
     CarryOn(&'static str),
-    /// Studio mode at a gate: send nothing and wait for the user's answer.
     Wait,
-    /// The night or run is over; show this.
     End(&'static str),
-    /// Nothing more happens.
     Idle,
 }
 
 fn loop_mode(stopped: bool, held: bool, night: bool, studio: bool) -> Mode {
-    if stopped {
-        Mode::Stopped
-    } else if held {
-        Mode::Held
-    } else if night && studio {
-        Mode::Studio
-    } else if night {
-        Mode::Overnight
-    } else if studio {
-        Mode::StudioLate
-    } else {
-        Mode::Autopilot
+    match (stopped, held, night, studio) {
+        (true, ..) => Mode::Stopped,
+        (_, true, ..) => Mode::Held,
+        (_, _, true, true) => Mode::Studio,
+        (_, _, true, false) => Mode::Overnight,
+        (_, _, false, true) => Mode::StudioLate,
+        _ => Mode::Autopilot,
     }
 }
 
-/// The settings a message runs with. Studio mode is full auto with overnight's loop, and a Studio run waiting at a
-/// gate goes on in Studio mode whatever the message itself asked for (a reply, or a decision from Review).
 fn effective_ask(ask: &Ask, waiting: bool, last: &Ask) -> Ask {
     let (studio, overnight, full) = if waiting && last.studio { (true, last.overnight, last.full) } else { (ask.studio, ask.overnight, ask.full) };
     Ask { studio, overnight: overnight || studio, full: full || studio, ..ask.clone() }
 }
 
-/// The bookkeeping at the start of a message. None when Stop was pressed between two turns of the loop. Returns
-/// whether a Studio run was waiting; a waiting run stays waiting (clock stopped) until a turn really starts.
+fn cancel_ahead_in(st: &mut State, bump_gen: bool) {
+    if bump_gen {
+        st.ahead_gen += 1;
+    }
+    if let Some(c) = st.ahead_cancel.take() {
+        c.store(true, Ordering::SeqCst);
+    }
+}
+
+fn take_live(st: &mut State) -> Option<Arc<Live>> {
+    let live = st.live.take();
+    if let Some(l) = &live {
+        retire(st, l);
+    }
+    live
+}
+
+fn spawn_close(live: Option<Arc<Live>>) {
+    if let Some(l) = live {
+        thread::spawn(move || l.close());
+    }
+}
+
 fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
-    // a message from the user sets autopilot's allowance afresh; its own "carry on" spends from it
     if auto && std::mem::take(&mut st.halted) {
         return None;
     }
     st.halted = false;
-    // a limit's warning from an earlier turn that ended before its summary could be written: this turn says afresh
     st.near_window = None;
-    // a summary written ahead never runs beside a turn: the wait for one ends, and one being written gives up (the
-    // window stays open for the next idle stretch)
-    st.ahead_gen += 1;
-    if let Some(c) = st.ahead_cancel.take() {
-        c.store(true, Ordering::SeqCst);
-    }
+    cancel_ahead_in(st, true);
     let waiting = st.studio_waiting;
     st.ctx_fresh = false;
     st.compact_echo = None;
-    // a compaction is no message: the chat's allowance, clocks and last settings stay as they were
+    st.turn_tools = 0;
+    st.job_polls = None;
+    st.turn_progress = false;
+    st.phase = TurnPhase::Preparing;
     if ask.compact.is_some() {
         st.turn_auto = false;
-        st.turn_tools = 0;
-        st.job_polls = None;
-        st.turn_progress = false;
-        st.phase = TurnPhase::Preparing;
         return Some(waiting);
     }
-    // (a message sent again after a rollover is the same message: its allowance and its clock are not started anew)
     if !auto && ask.resend.is_none() {
         st.pause_told = false;
         st.autopilot_left = if ask.autopilot || ask.full { AUTOPILOT_TURNS } else { 0 };
@@ -397,36 +336,17 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
     }
     st.last_ask = Ask { attachments: Vec::new(), kickoff: None, resend: None, ..ask.clone() };
     st.turn_auto = auto;
-    st.turn_tools = 0;
-    st.job_polls = None;
-    st.turn_progress = false;
-    st.phase = TurnPhase::Preparing;
     st.last_used = now;
     Some(waiting)
 }
 
-/// Whether the chat is working: a turn being sent (from `begin_send` until the AI is running, or the send gives up),
-/// a turn running, or a texture being made.
-/// The queue as the page shows it, and whether the chat is idle (messages kept while it is are held for later).
 fn queue_shown(st: &State) -> (Vec<Value>, bool) {
-    // (a "Compact and send" message waits for a compaction that may not be running yet: not kept for later)
     (st.queue.iter().map(|(id, text, _)| json!({"qid": id, "text": text})).collect(), !(not_free(st) || st.compact_then.is_some()))
 }
 
-fn working(st: &State) -> bool {
-    matches!(st.phase, TurnPhase::Preparing | TurnPhase::Running | TurnPhase::Making)
-}
+fn working(st: &State) -> bool { matches!(st.phase, TurnPhase::Preparing | TurnPhase::Running | TurnPhase::Making) }
+fn not_free(st: &State) -> bool { st.phase != TurnPhase::Idle }
 
-/// Whether nothing new may start on the chat now: it works, or the end of its last turn is still being written
-/// (`TurnPhase::Ending`, which a message waits out in the queue).
-fn not_free(st: &State) -> bool {
-    st.phase != TurnPhase::Idle
-}
-
-/// What waits in the queue, taken to be sent next, with the chat claimed for it in the same step (`Preparing`), so no
-/// message, wake or carry-on starts a turn in the moment before it goes (`send_held` sends it as claimed). Nothing,
-/// and no claim, when the queue is empty, and nothing either while the chat works: a message that got the chat
-/// first has it, and what waits goes after its turn.
 fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
     if working(st) {
         return Vec::new();
@@ -438,7 +358,6 @@ fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
     held
 }
 
-/// Apply rewind state mutations back to `at`, clearing ephemeral live/session/handover state under `st` lock.
 fn rewind_state(st: &mut State, at: usize) -> (Vec<Value>, Option<Arc<Live>>) {
     st.log.truncate(at);
     st.handover = None;
@@ -458,39 +377,58 @@ fn rewind_state(st: &mut State, at: usize) -> (Vec<Value>, Option<Arc<Live>>) {
     }
     st.ctx = context_from_log(&st.log);
     (st.swap_told, st.told) = told_from_log(&st.log);
-    // a summary written ahead was of the chat as it was
-    st.ahead_gen += 1;
-    if let Some(c) = st.ahead_cancel.take() {
-        c.store(true, Ordering::SeqCst);
-    }
-    // the AI's process holds the conversation that was left behind
-    let left = st.live.take();
-    if let Some(l) = &left {
-        retire(st, l);
-    }
+    cancel_ahead_in(st, true);
+    let left = take_live(st);
     (st.log.clone(), left)
 }
 
-/// Persist only replay-safe user-typed queued messages; transient app wakes, rollovers, and compactions stay
-/// process-bound so they are never replayed unexpectedly across restarts.
+#[derive(Serialize, Deserialize)]
+struct SavedQueueItem {
+    #[serde(default, deserialize_with = "null_to_default")]
+    qid: String,
+    text: String,
+    #[serde(default, deserialize_with = "null_to_default")]
+    selftest: bool,
+    #[serde(default, deserialize_with = "null_to_default")]
+    gemini: bool,
+    #[serde(default, deserialize_with = "null_to_default")]
+    autopilot: bool,
+    #[serde(default, deserialize_with = "null_to_default")]
+    overnight: bool,
+    #[serde(default, deserialize_with = "null_to_default")]
+    full: bool,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default, deserialize_with = "null_to_default")]
+    attachments: Vec<String>,
+    #[serde(default, deserialize_with = "null_to_default")]
+    studio: bool,
+    #[serde(default)]
+    from: Option<String>,
+}
+
+/// Persist only replay-safe user-typed queued messages; transient wakes/rollovers/compactions stay process-bound.
 fn saved_queue(q: &[(String, String, Ask)]) -> Vec<Value> {
     q.iter()
         .filter(|(_, _, a)| !a.wake && !a.app && a.kickoff.as_deref() != Some("auto") && a.resend.is_none() && a.compact.is_none())
-        .map(|(qid, text, a)| {
-            json!({
-                "qid": qid,
-                "text": text,
-                "selftest": a.selftest,
-                "gemini": a.gemini,
-                "autopilot": a.autopilot,
-                "overnight": a.overnight,
-                "full": a.full,
-                "model": a.model,
-                "effort": a.effort,
-                "attachments": a.attachments,
-                "studio": a.studio,
-                "from": a.from.as_str(),
+        .filter_map(|(qid, text, a)| {
+            serde_json::to_value(SavedQueueItem {
+                qid: qid.clone(),
+                text: text.clone(),
+                selftest: a.selftest,
+                gemini: a.gemini,
+                autopilot: a.autopilot,
+                overnight: a.overnight,
+                full: a.full,
+                model: a.model.clone(),
+                effort: a.effort.clone(),
+                attachments: a.attachments.clone(),
+                studio: a.studio,
+                from: Some(a.from.as_str()),
             })
+            .ok()
         })
         .collect()
 }
@@ -500,70 +438,62 @@ fn load_queue(v: &Value) -> Vec<(String, String, Ask)> {
         .into_iter()
         .flatten()
         .filter_map(|item| {
-            let text = item["text"].as_str()?.to_string();
-            let qid = item["qid"].as_str().filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| paths::random_hex(1)[..8].to_string());
-            let attachments = item["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+            let s: SavedQueueItem = serde_json::from_value(item.clone()).ok()?;
+            let qid = if s.qid.is_empty() { paths::random_hex(1)[..8].to_string() } else { s.qid };
             let ask = Ask {
-                selftest: item["selftest"].as_bool().unwrap_or(false),
-                gemini: item["gemini"].as_bool().unwrap_or(false),
-                autopilot: item["autopilot"].as_bool().unwrap_or(false),
-                overnight: item["overnight"].as_bool().unwrap_or(false),
-                full: item["full"].as_bool().unwrap_or(false),
-                model: item["model"].as_str().map(str::to_string),
-                effort: item["effort"].as_str().map(str::to_string),
-                attachments,
-                studio: item["studio"].as_bool().unwrap_or(false),
-                // a queue saved before `from` was kept holds only typed messages (`saved_queue`)
-                from: sender_of(&json!({"kind": "user", "from": item["from"]})),
+                selftest: s.selftest,
+                gemini: s.gemini,
+                autopilot: s.autopilot,
+                overnight: s.overnight,
+                full: s.full,
+                model: s.model,
+                effort: s.effort,
+                attachments: s.attachments,
+                studio: s.studio,
+                from: sender_of(&json!({"kind": "user", "from": s.from})),
                 ..Default::default()
             };
-            Some((qid, text, ask))
+            Some((qid, s.text, ask))
         })
         .collect()
 }
 
-/// The chat, found free, is taken for a message (`ask`, `take_held`): a guard of an earlier send that has not
-/// returned yet no longer lets go of it (`State::claim`).
-fn claim(st: &mut State) {
-    st.phase = TurnPhase::Preparing;
-    st.claim += 1;
-    st.last_used = paths::now_secs();
-}
-
-/// The turn runs: `Running` holds the chat from here, and the claim its send took is spent. The send's guards
-/// (`Sending`) let go of nothing any more, so a send that returns after its turn has already ended never frees the
-/// chat under what was sent next.
 fn now_running(st: &mut State) {
     st.phase = TurnPhase::Running;
     st.claim += 1;
     st.last_used = paths::now_secs();
 }
 
-/// Clears `Preparing` when `send` returns, whichever way: by then the turn is running, or it never started. Only the
-/// claim it was made under (`State::claim`): one the chat was given over to meanwhile is not this one's to let go.
+fn claim(st: &mut State) {
+    st.phase = TurnPhase::Preparing;
+    st.claim += 1;
+    st.last_used = paths::now_secs();
+}
+
+fn start_running(st: &mut State, pid: Option<u32>, proc_: Option<Arc<TurnProc>>) {
+    now_running(st);
+    st.stopped = false;
+    st.pid = pid;
+    st.proc_ = proc_;
+}
+
+fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+
 struct Sending<'a>(&'a Agent, u64);
 
 impl<'a> Sending<'a> {
-    fn new(agent: &'a Agent) -> Sending<'a> {
-        let claim = agent.st.lock().unwrap().claim;
-        Sending(agent, claim)
-    }
+    fn new(agent: &'a Agent) -> Sending<'a> { Sending(agent, agent.lock().claim) }
 }
 
 impl Drop for Sending<'_> {
     fn drop(&mut self) {
-        // (a turn that ended on the limit before `send` had returned holds the chat for its rollover, `turn_over_at`
-        // and `roll_over`: that hold is not this one's to let go)
-        // (never a second panic while one unwinds: a lock left poisoned by it is still taken)
-        let mut st = self.0.st.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.0.lock_unpoisoned();
         if st.claim == self.1 && !st.roll_hold && !st.resend_due && st.phase == TurnPhase::Preparing {
             st.phase = TurnPhase::Idle;
         }
     }
 }
 
-/// A waiting Studio run goes on: the clock restarts with the full 24 hours. Returns the seconds that were left when
-/// it stopped, so a turn that cannot start after all can put the wait back; None when it was not waiting.
 fn resume_from_wait(st: &mut State, now: f64) -> Option<f64> {
     if !std::mem::take(&mut st.studio_waiting) {
         return None;
@@ -573,7 +503,6 @@ fn resume_from_wait(st: &mut State, now: f64) -> Option<f64> {
     Some(left)
 }
 
-/// Undo `resume_from_wait` when the turn did not start: waiting again, clock stopped.
 fn back_to_wait(st: &mut State, left: f64) {
     st.studio_waiting = true;
     st.overnight_left = left;
@@ -583,22 +512,11 @@ fn back_to_wait(st: &mut State, left: f64) {
 const NEXT_STEP: &str = "Carry on with the next step.";
 const TURN_FAILED: &str = "The last turn failed. Find out what went wrong, fix or work around it, then carry on.";
 
-/// Whether a failed turn's message says the AI plan's usage limit was reached ("You've hit your 5-hour limit · resets
-/// 12:50am"): trying again at once only fails again, so a studio run pauses instead.
 fn usage_limit(msg: &str) -> bool {
     let low = msg.to_lowercase();
-    (low.contains("limit") && (low.contains("hit your") || low.contains("usage limit") || low.contains("rate limit") || low.contains("resets"))) || account_limit(msg)
+    (low.contains("limit") && ["hit your", "usage limit", "rate limit", "resets"].iter().any(|w| low.contains(w))) || account_limit(msg)
 }
 
-/// Whether a failed Claude turn's message says that the account's own usage is used up, so the chat may carry on
-/// with the AI's other account: Claude Code's lines for a plan's limit ("You've hit your 5-hour limit · resets
-/// 12:50am", "You've hit your weekly limit", "You've reached your Fable limit.", "Claude usage limit reached",
-/// "You're out of extra usage"). Narrower than `usage_limit`: not a passing "rate limit" from the API (a 429,
-/// "overloaded": trying again is enough, and the other account would not help), and not a spend limit the user set
-/// for extra usage (theirs to raise; the plan itself may have usage left).
-///
-/// Gemini (`kind`): agy's own words for a spent plan, "Individual quota reached. ... Resets in 2h6m48s." (the one
-/// line known). Not the app's line for a refused message, which may be a refusal to answer and no limit at all.
 fn account_limit_of(kind: &str, msg: &str) -> bool {
     match kind {
         "gemini" => antigravity::quota_reached(msg),
@@ -608,25 +526,24 @@ fn account_limit_of(kind: &str, msg: &str) -> bool {
 
 fn account_limit(msg: &str) -> bool {
     let low = msg.to_lowercase();
-    if low.contains("rate limit") || low.contains("rate_limit") || low.contains("429") || low.contains("overloaded") || low.contains("spend limit") || low.contains("spending limit") {
+    if ["rate limit", "rate_limit", "429", "overloaded", "spend limit", "spending limit"].iter().any(|w| low.contains(w)) {
         return false;
     }
-    (low.contains("limit") && (low.contains("you've hit your") || low.contains("you have hit your") || low.contains("you've reached your") || low.contains("you have reached your") || low.contains("usage limit reached")))
+    (low.contains("limit") && ["you've hit your", "you have hit your", "you've reached your", "you have reached your", "usage limit reached"].iter().any(|w| low.contains(w)))
         || low.contains("out of extra usage")
 }
 
 const LIMIT_END: &str = "Studio run paused: the AI's usage limit was reached. Press Resume at the top of the Lead's chat once it is back.";
 const FAILED_END: &str = "Studio run stopped: three turns in a row failed.";
 
-/// Whether Claude Code's closing "result" event reports a finished turn. "Not logged in" arrives as a result with
-/// is_error set, and must count as a failed turn, not as a reply.
-fn result_ok(e: &Value) -> bool {
-    !e["is_error"].as_bool().unwrap_or(false)
-}
+fn result_ok(e: &Value) -> bool { !e["is_error"].as_bool().unwrap_or(false) }
 
-/// The whole of the after-turn decision. `said` is the reply's last line in capitals.
 fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) -> Step {
     let studio = mode == Mode::Studio;
+    let to_wait = |s: &mut LoopState| {
+        (s.fails, s.done, s.night) = (0, 0, false);
+        Step::Wait
+    };
     match mode {
         Mode::Stopped | Mode::Held => {
             state.autopilot_left = 0;
@@ -635,7 +552,6 @@ fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) ->
             }
             Step::Idle
         }
-        // overnight: keep going past "done" and "needs you"; stop on repeated failure or when twice there is nothing left
         Mode::Overnight | Mode::Studio => {
             if !got_result {
                 state.fails += 1;
@@ -646,11 +562,7 @@ fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) ->
                     Step::CarryOn(TURN_FAILED)
                 }
             } else if studio && said.starts_with("STATUS: WAITING") {
-                // everything left depends on the user's answer: stop the clock until they give it
-                state.fails = 0;
-                state.done = 0;
-                state.night = false;
-                Step::Wait
+                to_wait(state)
             } else if said.starts_with("STATUS: DONE") {
                 state.fails = 0;
                 state.done += 1;
@@ -669,25 +581,20 @@ fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) ->
                     })
                 }
             } else if said.starts_with("STATUS: NEEDS YOU") {
-                state.fails = 0;
-                state.done = 0;
+                (state.fails, state.done) = (0, 0);
                 Step::CarryOn(if studio {
                     "I am away. Put what you need from me on the board under needs if it is not there yet (or file it with rbx_stage review, blocking, if the run cannot pass a gate without it), then carry on with the next job that does not depend on it."
                 } else {
                     "I am away. Put what you need from me on the board under needs if it is not there yet, then carry on with the next most valuable thing you can do without me."
                 })
             } else {
-                state.fails = 0;
-                state.done = 0;
+                (state.fails, state.done) = (0, 0);
                 Step::CarryOn(if studio { "Carry on with the next step. Call rbx_stage decisions first and act on any answer." } else { NEXT_STEP })
             }
         }
         Mode::Autopilot | Mode::StudioLate => {
             if mode == Mode::StudioLate && got_result && said.starts_with("STATUS: WAITING") {
-                state.fails = 0;
-                state.done = 0;
-                state.night = false;
-                return Step::Wait;
+                return to_wait(state);
             }
             let go = got_result && state.autopilot_left > 0 && said.starts_with("STATUS: CONTINUE");
             state.autopilot_left = if go { state.autopilot_left - 1 } else { 0 };
@@ -696,11 +603,8 @@ fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) ->
     }
 }
 
-/// The one message a paused Studio run's Lead gets instead of its next carry-on.
 const PAUSE_TEXT: &str = "The studio run is paused. Let the experts already at work finish (wait for their results with rbx_team action wait), start nothing new and hand out no new jobs, then end with STATUS: WAITING.";
 
-/// A Studio run that is paused: its Lead's next carry-on becomes the pause message, once (`told` remembers it was
-/// sent); after that the Lead waits, whatever it said, until Resume. Not paused: `step` as it was, and `told` cleared.
 fn pause_step(step: Step, paused: bool, told: &mut bool, state: &mut LoopState) -> Step {
     if !paused {
         *told = false;
@@ -719,8 +623,6 @@ fn pause_step(step: Step, paused: bool, told: &mut bool, state: &mut LoopState) 
     }
 }
 
-/// A carry-on arriving while the Lead's run is paused (decided before the pause, or in the gap before an undo): the
-/// pause message goes once instead, and anything after it is dropped.
 fn paused_carry_on<'a>(text: &'a str, told: &mut bool) -> Option<&'a str> {
     if text == PAUSE_TEXT {
         return Some(PAUSE_TEXT);
@@ -732,14 +634,8 @@ fn paused_carry_on<'a>(text: &'a str, told: &mut bool) -> Option<&'a str> {
     Some(PAUSE_TEXT)
 }
 
-/// Held messages go as one turn with the newest message's settings, but Studio is kept when any of them was a Studio
-/// message (a run's Lead never drops out of Studio mode because the last message was typed in another mode).
-fn merged_studio(held: &[(String, String, Ask)], newest: bool) -> bool {
-    newest || held.iter().any(|(_, _, a)| a.studio)
-}
+fn merged_studio(held: &[(String, String, Ask)], newest: bool) -> bool { newest || held.iter().any(|(_, _, a)| a.studio) }
 
-/// Stop or End this run on a Lead: the app's own queued wakes go (a "Resume the studio run." must not start a new
-/// turn), and after End what the user typed stays queued but as an ordinary message. True when the queue changed.
 fn drop_wakes(queue: &mut Vec<(String, String, Ask)>, ended: bool) -> bool {
     let before = queue.len();
     queue.retain(|(_, _, a)| !a.wake);
@@ -753,15 +649,10 @@ fn drop_wakes(queue: &mut Vec<(String, String, Ask)>, ended: bool) -> bool {
     changed
 }
 
-/// A Studio message turned into an ordinary one (Ask me): no Studio, no full auto, no night loop.
 fn ordinary(ask: &Ask) -> Ask {
     Ask { studio: false, overnight: false, full: false, autopilot: false, wake: false, ..ask.clone() }
 }
 
-/// What a message to a project's chat runs with, given the game's run (`run`) and whether the chat waits at a gate.
-/// The Lead of a running run gets Studio mode whatever was sent (`studio_message`); the Lead of an ENDED run is an
-/// ordinary chat again: a Studio message goes as Ask me (no Studio mode, so no night checkpoint), and None means it
-/// is dropped (an app wake, or a carry-on, for a run that is over).
 fn lead_ask(ask: &Ask, run: studio_undo::LeadOf, waiting: bool, last: &Ask) -> Option<Ask> {
     if !run.ended {
         return Some(effective_ask(&studio_message(ask, run.leads), waiting, last));
@@ -772,16 +663,10 @@ fn lead_ask(ask: &Ask, run: studio_undo::LeadOf, waiting: bool, last: &Ask) -> O
     Some(if ask.studio { ordinary(ask) } else { effective_ask(ask, false, last) })
 }
 
-/// A helper (an expert, a worker, a verifier, the researcher) always runs in full auto: the user does not answer
-/// its questions, so nothing it does waits for an approval (the user's word, 2026-11-25).
-fn helper_ask(ask: &Ask, helper: bool) -> Ask {
-    Ask { full: ask.full || helper, ..ask.clone() }
-}
+fn helper_ask(ask: &Ask, helper: bool) -> Ask { Ask { full: ask.full || helper, ..ask.clone() } }
 
-/// What a Lead is told when its run was ended (the run's menu in its chat) while it worked or waited.
 const RUN_ENDED: &str = "Studio run ended. Its files and the work it filed for you are kept.";
 
-/// A Lead whose run was ended ("End this run", in the run's menu): nothing carries on and nothing waits any more.
 fn ended_step(step: Step, ended: bool, state: &mut LoopState) -> Step {
     match step {
         Step::CarryOn(_) | Step::Wait if ended => {
@@ -792,38 +677,28 @@ fn ended_step(step: Step, ended: bool, state: &mut LoopState) -> Step {
     }
 }
 
-/// How many carry-on turns in a row without a single tool call a Studio Lead may take before it is taken to be waiting.
 const IDLE_TURNS: u32 = 3;
+const STUCK_TURNS: u32 = 6;
 
-/// The no-progress guard: a Studio Lead that answers three carry-ons in a row without calling any tool is going round
-/// in circles, so the turn counts as STATUS: WAITING (the user's next answer or message wakes it). `idle` counts such
-/// turns; a turn with a tool call, a turn the user sent, or a failed turn starts the count again. True when the guard
-/// trips (the count then starts again too).
-fn no_progress(studio: bool, carry_on: bool, got_result: bool, tools: u32, idle: &mut u32) -> bool {
-    if !(studio && carry_on && got_result && tools == 0) {
-        *idle = 0;
+fn bump_turn_guard(active: bool, counter: &mut u32, limit: u32) -> bool {
+    if !active {
+        *counter = 0;
         return false;
     }
-    *idle += 1;
-    if *idle >= IDLE_TURNS {
-        *idle = 0;
+    *counter += 1;
+    if *counter >= limit {
+        *counter = 0;
         return true;
     }
     false
 }
 
-/// Whether the no-progress guards count this turn: a Studio Lead's, and only while none of its experts is working
-/// (waiting for them is not going round in circles, and STATUS: WAITING would leave them unattended).
-fn guarded(studio_lead: bool, experts_working: bool) -> bool {
-    studio_lead && !experts_working
+fn no_progress(studio: bool, carry_on: bool, got_result: bool, tools: u32, idle: &mut u32) -> bool {
+    bump_turn_guard(studio && carry_on && got_result && tools == 0, idle, IDLE_TURNS)
 }
 
-/// How many Studio carry-ons in a row without a progress call a Lead may take before it is taken to be waiting.
-const STUCK_TURNS: u32 = 6;
+fn guarded(studio_lead: bool, experts_working: bool) -> bool { studio_lead && !experts_working }
 
-/// A tool call that moves a studio run on: rbx_stage stage/review/lesson, rbx_team spawn, any tool of Roblox
-/// Studio's connector, or a file edit. Looking (status, decisions, wait, reading files) is not progress. `input` is
-/// the call's arguments; Null when the AI does not report them (then rbx_stage and rbx_team count as progress).
 fn progress_call(name: &str, input: &Value) -> bool {
     let short = name.rsplit("__").next().unwrap_or(name).to_ascii_lowercase();
     let action = input["action"].as_str().map(str::to_ascii_lowercase);
@@ -835,32 +710,14 @@ fn progress_call(name: &str, input: &Value) -> bool {
     }
 }
 
-/// The second no-progress guard: a Studio Lead whose carry-ons keep calling tools but none that moves the run on
-/// (a `rbx_team wait` or a status check in a loop) is going round in circles too: six such carry-ons in a row count as
-/// STATUS: WAITING. A turn with a progress call, a turn the user sent, or a failed turn starts the count again.
 fn no_progress_call(studio: bool, carry_on: bool, got_result: bool, progress: bool, stuck: &mut u32) -> bool {
-    if !(studio && carry_on && got_result && !progress) {
-        *stuck = 0;
-        return false;
-    }
-    *stuck += 1;
-    if *stuck >= STUCK_TURNS {
-        *stuck = 0;
-        return true;
-    }
-    false
+    bump_turn_guard(studio && carry_on && got_result && !progress, stuck, STUCK_TURNS)
 }
 
-/// Any message to the chat that leads a running, not ended studio run is a Studio message, whatever mode it was sent in
-/// (a reply typed while the Lead works, or queued in another mode, must not take the run out of Studio mode).
-fn studio_message(ask: &Ask, leads_run: bool) -> Ask {
-    Ask { studio: ask.studio || leads_run, ..ask.clone() }
-}
+fn studio_message(ask: &Ask, leads_run: bool) -> Ask { Ask { studio: ask.studio || leads_run, ..ask.clone() } }
 
 const STUDIO_FALLBACK: &str = "Studio needs a game folder, so this message ran in Ask me.";
 
-/// Studio runs belong to a game project's folder: in a chat with none, a Studio message goes as Ask me instead (it
-/// does what it is asked, then waits), with a line saying so.
 fn studio_fallback(ask: &Ask, has_project: bool) -> (Ask, Option<&'static str>) {
     if ask.studio && !has_project {
         (Ask { studio: false, overnight: false, full: false, autopilot: false, ..ask.clone() }, Some(STUDIO_FALLBACK))
@@ -869,23 +726,14 @@ fn studio_fallback(ask: &Ask, has_project: bool) -> (Ask, Option<&'static str>) 
     }
 }
 
-/// The line a turn's model adds under the user's message, with what it settles: at most one line a message, and each
-/// thing said once in a chat.
 #[derive(Debug, PartialEq)]
 struct ModelLine {
     text: String,
-    /// it says the turn ran on another model than the one set for it
     swap: bool,
-    /// what the chat has now been told ("free": it is on a free model; "pick": the remembered pick was replaced)
     told: Vec<&'static str>,
 }
 
-/// `swap`: the turn runs on another model than the one set for it (said once per such swap, and kept for a helper's
-/// Lead, who gets it with the result); `notes`: what else there is to say about the model, by kind (see
-/// `ModelLine::told`), the most pressing first: the first whose kind this chat has not been told is said, and only in
-/// a message that has no swap to say (it comes with a later message otherwise).
 fn model_line(st: &mut State, swap: Option<crate::expert_ai::Swap>, notes: Vec<(&'static str, String)>) -> Option<ModelLine> {
-    // what the Lead is told is about the helper's latest turn
     if st.parent.is_some() {
         st.model_note = swap.as_ref().map(|s| s.lead.clone());
     }
@@ -904,8 +752,6 @@ fn model_line(st: &mut State, swap: Option<crate::expert_ai::Swap>, notes: Vec<(
     Some(ModelLine { text, swap: false, told: vec![kind] })
 }
 
-/// What a reopened chat was already told about its model, from its saved messages (`ModelLine`, as the "user" event
-/// keeps it): the last swap's line, and the kinds said. So "once in a chat" holds across restarts of the app.
 fn told_from_log(log: &[Value]) -> (Option<String>, Vec<String>) {
     let (mut swap, mut told) = (None, Vec::new());
     for e in log.iter().filter(|e| is_user(e) && e["model_note"].is_string()) {
@@ -921,7 +767,6 @@ fn told_from_log(log: &[Value]) -> (Option<String>, Vec<String>) {
     (swap, told)
 }
 
-/// Added to the hand-over when the turn that hit the limit had already used tools: its steps are not in the chat so far.
 const CUT_OFF_NOTE: &str = "[The message that follows was begun once already and cut off part-way, when the account ran out of usage. Some of its work may be done: look before you do it again.]\n\n";
 
 fn reset_switch_line(kind: &str, to: u8) -> String {
@@ -933,9 +778,6 @@ fn reset_switch_line(kind: &str, to: u8) -> String {
     }
 }
 
-/// The chat's line at a rollover: which account ran out, when it is back if the tool said, which one carries on
-/// (the user's own is "your account", an added one goes by its place in Setup's list; `from` None: an added account
-/// that was removed while its turn ran, which has no place any more).
 fn rollover_line(kind: &str, from: Option<u8>, to: u8, back: Option<&str>) -> String {
     let name = ai_label(kind);
     let back = back.map(|b| format!(" (back {b})")).unwrap_or_default();
@@ -948,12 +790,6 @@ fn rollover_line(kind: &str, from: Option<u8>, to: u8, back: Option<&str>) -> St
     format!("{ran_out} ran out of usage{back}. Carrying on with {carries}.")
 }
 
-/// A process per message that ended without a result, saying in its error output that the account's quota is
-/// spent (agy: "Error: Individual quota reached. ... Resets in 2h6m48s."): the turn's end is made the failed turn
-/// it is, with the tool's line as its words, held back for the turn's end as a failed result's limit line is
-/// (`TurnEnd.held_back`). Then the account is marked used up and the chat may carry on with the AI's other
-/// account, exactly as when the limit comes as a result (`Agent::roll_over`); without that, the line is said once
-/// at the turn's end, as it always was.
 fn limit_in_error_output(kind: &str, t: &mut TurnEnd, err: &str) {
     if kind != "gemini" || t.result_error {
         return;
@@ -966,53 +802,36 @@ fn limit_in_error_output(kind: &str, t: &mut TurnEnd, err: &str) {
     }
 }
 
-/// What a chat is told when the keychain of the added account it is on was changed from outside the app
-/// (`Agent::keychain_warning`). `which`: "Gemini account 3".
 fn keychain_line(which: &str) -> String {
     format!("The keychain settings of {which} were changed while it was in use, so Fridae has stopped using that account. Please check that your own Gemini sign-in still works. To use the account again, remove it in Setup and add it again.")
 }
 
-/// A second account is about to be removed (Setup): every turn running on it is stopped and every process kept for
-/// it closed, so nothing of the tool's writes its folder back after it is gone. The chats stay, and carry on with
-/// the user's own account from their next message (`turn_account`).
-/// Waits, but not for long (`REMOVE_WAIT`), until those turns have ended: a tool still running in the folder would
-/// write its files back after it was deleted.
+/// Stops running turns and closes kept processes on a removed added account before deleting its folder.
 pub fn account_removed(ai: &str, name: &str) {
     let mut stopped: Vec<Arc<Agent>> = Vec::new();
     for a in agents() {
-        let (on_it, working, live) = {
-            let mut st = a.st.lock().unwrap();
+        let (on_it, working_now, live) = {
+            let mut st = a.lock();
             let on_it = st.account_name.as_deref() == Some(name) && st.ai.as_deref().unwrap_or("claude") == ai;
-            (on_it, working(&st), if on_it && st.phase != TurnPhase::Running { st.live.take() } else { None })
+            let live = if on_it && st.phase != TurnPhase::Running { take_live(&mut st) } else { None };
+            (on_it, working(&st), live)
         };
-        if on_it && working {
+        if on_it && working_now {
             a.stop();
             stopped.push(a.clone());
         }
         if let Some(l) = live {
-            retire(&mut a.st.lock().unwrap(), &l);
             l.close();
         }
     }
-    let until = std::time::Instant::now() + REMOVE_WAIT;
-    while stopped.iter().any(|a| a.st.lock().unwrap().phase == TurnPhase::Running) && std::time::Instant::now() < until {
+    let until = Instant::now() + REMOVE_WAIT;
+    while stopped.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {
         thread::sleep(Duration::from_millis(50));
     }
 }
 
-/// How long Remove waits for the turns it stopped: a little longer than a turn gets to end when asked.
 const REMOVE_WAIT: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(8) };
 
-/// The account a turn runs on, by its place (1: the user's own; 2 and up: the added ones in their order). A chat
-/// that has an account keeps it: there is no switching back mid-chat (only a limit moves it, `roll_over`, or the
-/// user's own pick, which `turn_account` takes before this is asked), unless
-/// its added account is no longer there for it. `here`: where the chat's added account is in the list now, None
-/// when it is gone; `signed_out`: its tool said that nobody is signed in there. A chat from before there were
-/// accounts, which has a conversation, is on the user's own. A new chat starts on the first account that can take
-/// one (`accounts::pick`).
-/// - Its account is gone (removed, or removed and added again): the user's own.
-/// - Its account's sign-in is gone: the first account that can take a chat, the user's own before any added one;
-///   when none can (all used up or signed out too), it stays, and the turn says to sign in.
 fn account_for_spent(was: u8, here: Option<u8>, signed_out: bool, cur_spent: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool, best: u8) -> u8 {
     if !pinned && let Some(to) = reset_to && slots.get(to as usize - 1).copied().unwrap_or(false) {
         return to;
@@ -1040,19 +859,12 @@ fn account_pick_place(ai: &str, pick: &str) -> u8 {
     if pick.is_empty() { 1 } else { crate::accounts::position(ai, pick).unwrap_or(0) }
 }
 
-/// Whether a message starts a night checkpoint (a plugin pin and a "Before the overnight run" commit). Not for the
-/// loop's own carry-ons, not for a waiting run going on, and not for a message to the Lead of a studio run that already
-/// has its "start" checkpoint (a decision, a reply while it works, Resume): those belong to the same run.
 fn takes_night_checkpoint(ask: &Ask, auto: bool, resumed: bool, run_started: bool) -> bool {
     ask.overnight && !auto && !resumed && !(ask.studio && run_started)
 }
 
-/// A tool from Roblox Studio's own connector: the steps that change the place.
-fn studio_tool(name: &str) -> bool {
-    name.to_ascii_lowercase().contains("roblox_studio")
-}
+fn studio_tool(name: &str) -> bool { name.to_ascii_lowercase().contains("roblox_studio") }
 
-/// The Studio steps in a chat's log from `since` on: {label, t}. What a helper hands its studio Lead.
 fn studio_steps_since(log: &[Value], since: f64) -> Vec<Value> {
     log.iter()
         .filter(|e| e["kind"] == "tool" && e["studio"] == true)
@@ -1060,8 +872,6 @@ fn studio_steps_since(log: &[Value], since: f64) -> Vec<Value> {
         .collect()
 }
 
-/// A studio run's undo log: the Lead's own Studio steps and those its experts handed over ("helper_steps" events),
-/// as {t, by, label}, oldest first. Steps without a time are left out.
 fn merge_run_log(log: &[Value]) -> Vec<Value> {
     let mut out: Vec<Value> = studio_steps_since(log, f64::MIN).into_iter().map(|s| json!({"t": s["t"], "by": "Lead", "label": s["label"]})).collect();
     for e in log.iter().filter(|e| e["kind"] == "helper_steps") {
@@ -1074,19 +884,13 @@ fn merge_run_log(log: &[Value]) -> Vec<Value> {
     out
 }
 
-/// The undo log of a chat that is not open: read from its saved file.
 pub fn saved_run_log(chat_id: &str) -> Vec<Value> {
-    let d: Value = fs::read_to_string(chat_file(chat_id)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let d = read_chat_json(chat_id).unwrap_or(Value::Null);
     merge_run_log(d["events"].as_array().map(Vec::as_slice).unwrap_or(&[]))
 }
 
-static FRIENDLY: LazyLock<Map<String, Value>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("text/friendly.json")).unwrap_or_default());
-/// What the user can say to turn Gemini textures on.
-static GEMINI_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?is)\bgemini\b.*\b(textur\w*|images?|sprites?|decals?)\b|\b(textur\w*|images?|sprites?|decals?)\b.*\bgemini\b").unwrap()
-});
-/// Commands that make a texture with no agent involved.
+static FRIENDLY: LazyLock<Map<String, Value>> = LazyLock::new(|| serde_json::from_str(include_str!("text/friendly.json")).unwrap_or_default());
+static GEMINI_PHRASE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)\bgemini\b.*\b(textur\w*|images?|sprites?|decals?)\b|\b(textur\w*|images?|sprites?|decals?)\b.*\bgemini\b").unwrap());
 static TEXTURE_COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^/(texture|surface|particle|decal)\b[:\s]*(.*)$").unwrap());
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").unwrap());
 
@@ -1139,9 +943,7 @@ pub struct Bus {
 pub static BUS: Bus = Bus { state: Mutex::new(BusState::new()), cond: Condvar::new() };
 
 impl Bus {
-    pub fn put(&self, kind: &str, data: Value) {
-        let _ = self.put_id(kind, data);
-    }
+    pub fn put(&self, kind: &str, data: Value) { let _ = self.put_id(kind, data); }
 
     /// Push a single event onto the bus and return its assigned monotonic sequence id.
     pub fn put_id(&self, kind: &str, data: Value) -> usize {
@@ -1164,7 +966,7 @@ impl Bus {
     }
 
     pub fn wake_all(&self) {
-        let _state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _state = lock_or_recover(&self.state);
         self.cond.notify_all();
     }
 
@@ -1177,16 +979,12 @@ impl Bus {
         state.items.iter().skip(start).cloned().collect()
     }
 
-    pub fn recent_errors(&self) -> Vec<String> {
-        self.state.lock().unwrap().errors.iter().cloned().collect()
-    }
+    pub fn recent_errors(&self) -> Vec<String> { self.state.lock().unwrap().errors.iter().cloned().collect() }
 }
 
 /// Long-poll endpoint helper: serves from `BUS` when no required events were evicted, or builds a lossless snapshot
 /// from live `AGENTS` + sanitized `st.log` + non-agent ring events so reloads and phones stay in sync indefinitely.
-pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
-    events_after_with(&BUS, &agents(), after, wait)
-}
+pub fn events_after(after: usize, wait: f64) -> Vec<Value> { events_after_with(&BUS, &agents(), after, wait) }
 
 fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64) -> Vec<Value> {
     let (last_id, globals) = {
@@ -1208,20 +1006,16 @@ fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: 
         out.extend(events);
     }
     out.extend(globals);
-    // nothing to catch up on (no chat open, no note left in the ring): the page waits for what comes next, as any poll
-    // does, instead of getting nothing back at once and asking again from the same place for ever
     if out.is_empty() {
         return bus.after(last_id, wait);
     }
     let total = out.len();
-    if total > 0 {
-        let cap = ceiling.max(1);
-        let base = cap.saturating_sub(total);
-        for (idx, ev) in out.iter_mut().enumerate() {
-            let id = if total <= cap { base + idx + 1 } else { ((idx + 1) * cap / total).max(1) };
-            if let Some(o) = ev.as_object_mut() {
-                o.insert("id".into(), json!(id));
-            }
+    let cap = ceiling.max(1);
+    let base = cap.saturating_sub(total);
+    for (idx, ev) in out.iter_mut().enumerate() {
+        let id = if total <= cap { base + idx + 1 } else { ((idx + 1) * cap / total).max(1) };
+        if let Some(o) = ev.as_object_mut() {
+            o.insert("id".into(), json!(id));
         }
     }
     out
@@ -1251,29 +1045,17 @@ struct State {
     purged: bool,
     notes: Vec<String>,
     phase: TurnPhase,
-    /// The folder a Gemini turn runs in, for whether the board's hook is in place there (`steer_hook_ready`).
-    hook_workspace: Option<std::path::PathBuf>,
-    /// The side question (/btw) being answered for this chat: told to give up by Stop, closing the chat and quitting
-    /// (`stop_turn`). One at a time.
+    hook_workspace: Option<PathBuf>,
     btw: Option<Arc<AtomicBool>>,
     stopped: bool,
     pid: Option<u32>,
-    /// The running turn's process (the command-line AIs; not OpenCode, which runs on the app's server).
     proc_: Option<Arc<TurnProc>>,
-    /// Claude Code kept open for this chat between turns (`claude_live`), and how often that failed in this chat:
-    /// twice, and the chat stays on a process per turn for the rest of this run of the app.
     live: Option<Arc<Live>>,
     live_fails: u32,
-    /// A Gemini turn on a process of its own: the workspace, and its list of tool servers as it was when the turn
-    /// began (None: no file). Put back when the turn is over if the turn changed it (`antigravity::put_back`).
-    own_list: Option<(std::path::PathBuf, Option<Vec<u8>>)>,
-    /// Tests only: this chat asked for its AI's kept process as `FRIDAE_<AI>_KEPT=1` does (`live_allowed`).
+    own_list: Option<(PathBuf, Option<Vec<u8>>)>,
     #[cfg(test)]
     kept_asked: bool,
-    /// Kept processes of this chat that are being closed (`retire`): until each is gone it may still hold the
-    /// conversation, and an AI whose conversation takes one process at a time waits for them (`Kept::alone`).
     retiring: Vec<Arc<Live>>,
-    /// The chat was closed (`remove_agent`): a turn still ending on its kept process closes that process.
     closed: bool,
     log: Vec<Value>,
     session: Option<String>,
@@ -1282,215 +1064,105 @@ struct State {
     last_now_hash: Option<u64>,
     last_switches_hash: Option<u64>,
     tools: HashMap<String, String>,
-    /// The skills loaded in this chat (`rbx_skill load`, `rbx_guide`), lower case: never suggested again here
-    /// (`skills::suggest`). Claude's calls wait in `skill_calls` (by tool call id) until their result is no error.
     loaded_skills: Vec<String>,
     skill_calls: HashMap<String, Vec<String>>,
-    /// The game project folder this chat belongs to.
     project: Option<String>,
-    /// "worker" or "critic" for an agent another agent started, with the id of that request.
     role: Option<String>,
     team: Option<String>,
-    /// Studio mode: the roster id of the expert this helper was started as, the instructions that came with it,
-    /// and, for an expert that changes the game, the project whose one writer place it holds.
     expert: Option<String>,
     expert_text: Option<String>,
     writer_of: Option<String>,
-    /// When this chat last put an event out (any output): the swarm's watchdog finds a silent member by it.
     last_event: f64,
-    /// The chat that started this helper (a studio run's Lead, for its experts).
     parent: Option<String>,
-    /// A paused studio run's Lead has been told to wind down (see `pause_step`).
     pause_told: bool,
-    /// The line this chat was last shown for a turn that ran on another model than set (`model_line`): said once.
     swap_told: Option<String>,
-    /// What else this chat has been told about its model, by kind (`ModelLine::told`): each said once.
     told: Vec<String>,
-    /// For the Lead waiting for this helper's result: the model it really ran on, when not the one set for it.
     model_note: Option<String>,
-    /// The hand-over waiting in `handover` is longer than a hand-over may be, so its older part was left out: what
-    /// it takes to put a summary in that place instead, written when the next message goes (`compact_handover`).
-    /// Not saved with the chat: after a restart the hand-over goes as it is (or with the summary written ahead).
     compact: Option<Compaction>,
-    /// The message of the turn under way, as it went out: what was typed, what the AI was sent (with attachments, the
-    /// kick-off and Studio's note, before the chat so far and the standing instructions), and its settings. Sent
-    /// again as it is when the account's usage limit ends the turn and the other account takes over (`roll_over`).
     sent: Option<(String, String, Ask)>,
-    /// The accounts the message under way was already sent on and ran out on, by name ("" for the user's own): it
-    /// is never sent on one of them again, so used-up accounts never pass a chat back and forth, however many
-    /// there are. Empty again with the next message that is not a resend.
     tried: Vec<String>,
-    /// The folder's name of the added account this chat runs on, while it is on one (`accounts::name_at`): what the
-    /// account is. `account` is only its place in the order today (for the tag beside the model and the usage
-    /// record), read again from this name before every turn; an account removed and added again is another
-    /// account, with none of this chat's conversations.
     account_name: Option<String>,
-    /// The account the user picked for this chat by hand (the chat's account button, `pick_account`), not yet in
-    /// use: its folder's name, "" for the user's own. The chat's next turn moves to it (`turn_account`), and from
-    /// then on it is simply the chat's account. Saved with the chat.
     account_pick: Option<String>,
-    /// Pinned in the sidebar: listed at the top of its project's chats (`set_pinned`). Saved with the chat.
     pinned: bool,
-    /// Archived (`archive_chat`): out of the sidebar and the chat list, kept in Settings › Chats. Saved with the
-    /// chat; reopening it puts it back, so it is never read back in.
     archived: bool,
-    /// Permanent standing chat (e.g. Director): saved even when empty, restored at launch, and protected from
-    /// close/archive/delete (`is_protected_standing_chat`).
     persistent: bool,
-    /// Server agent id (`Director` or specialist bot) that spawned/owns this chat so UI routes it to the Agents tab
-    /// rather than the user's personal CHATS sidebar.
     agent_owner: Option<String>,
-    /// The added account this chat has been told about (`keychain_warning`): the line is said once to a chat.
     keychain_warned: Option<String>,
-    /// The turn ended on the usage limit and may move to the other account: the chat was kept counting as working
-    /// (`sending`) from the moment the turn stopped counting as running (`turn_over_at`), so no message gets in
-    /// before `roll_over` has decided. Taken by `after_turn`.
     roll_hold: bool,
-    /// Tests: this chat's stand-in accounts, for the other threads its turns run on (`accounts_here`).
     #[cfg(test)]
     accounts_for_test: Option<crate::accounts::StandIn>,
-    /// A rollover has decided to send the message again and the sending has not begun (`resend`): the chat counts as
-    /// working meanwhile (`sending` is set), so what the user types is held and cannot get in before it.
     resend_due: bool,
-    /// Tests start no AI: the messages a rollover sent again, and each message as it would have gone to the AI.
     #[cfg(test)]
     resent_for_test: Vec<Ask>,
     #[cfg(test)]
     went_for_test: Vec<String>,
-    /// Which of its AI's accounts this chat runs on (`accounts`): 0 not decided yet (a chat that has not run), 1 the
-    /// user's own, 2 the second. Decided at the chat's first turn and kept until that account runs out or another
-    /// account's usage resets.
     account: u8,
-    /// When this chat switched onto or started on its current account (used to detect newer usage resets), and
-    /// whether the user manually pinned this account via `pick_account`.
     account_at: f64,
     account_pinned: bool,
-    /// When the current (or latest) turn began, and the newest Studio output line the agent has been shown.
     turn_started: f64,
     log_seq: u64,
-    /// Autopilot: how many more times this chat may be told to carry on, and what its last message asked for.
     autopilot_left: u32,
     last_ask: Ask,
-    /// Overnight mode: when it ends (seconds since 1970, 0 when off), failed turns in a row, and "done"s in a row.
     overnight_until: f64,
-    /// Stop was pressed between two of autopilot's or the night's turns: the next carry-on is not sent.
     halted: bool,
-    /// Counts up each time the chat is claimed anew (`claim`) or a send's claim is given up before that send has
-    /// returned (`now_running`, `Agent::end_send`). A send's guard (`Sending`) lets go only of the claim it was made
-    /// under, so a send that returns late never frees the chat under what was sent after it.
     claim: u64,
     overnight_fails: u32,
     overnight_done: u32,
-    /// Studio mode stopped at a gate (STATUS: WAITING): no carry-on until the user answers, and the clock is stopped
-    /// with this many seconds of it left.
     studio_waiting: bool,
     overnight_left: f64,
-    /// Which AI this chat runs on ("claude", "gemini", "chatgpt", "cursor" or "opencode"). Open until the first message; a
-    /// conversation then stays with the AI it began on, because its memory lives with that AI.
     ai: Option<String>,
-    /// The model this chat was started on (an expert placed by Setup > Experts or by its Lead's request): used when a
-    /// message names none. None: the AI's default.
     model: Option<String>,
-    /// The chat so far, as text, for the AI a started chat was switched to: it goes with that AI's first message
-    /// (see `switch_ai` and `handover_text`).
     handover: Option<String>,
-    /// The AI's own conversation that came with the chat from another computer (`carry`), waiting beside it
-    /// (`carried_dir`) for the chat's next message, which puts it in the AI's store for the account it runs on.
     carry: Option<CarryWaiting>,
-    /// The hand-over (and its summary due) that a carried conversation stands in for, until the AI has taken that
-    /// conversation up (`got_session`): should it not, the chat goes on with these (`carry_lost`).
     carry_fallback: Option<(Option<String>, Option<Compaction>)>,
-    /// A turn of this chat has ended (or it was reopened from a saved log): a helper that is not working then holds no
-    /// slot. A helper just started holds one until its first turn is under way, so quick spawns cannot overshoot.
     turned: bool,
-    /// Messages the user sent while this chat was working, with their own settings. They go together as the next turn.
     queue: Vec<(String, String, Ask)>,
-    /// A helper whose result has been handed back: while it is not working it holds no agent slot (see `holds_slot`).
     result_written: bool,
-    /// The current (or latest) turn was the loop's own carry-on, and how many tools it called (the no-progress guard).
     turn_auto: bool,
     turn_tools: u32,
-    /// Since when this turn's tool calls have all been waits on a job (`rbx_job`), with no other tool between: a
-    /// turn that only waits for longer than any job may live is ended (`watch_stall`, `paths::JOB_POLL_LIMIT`).
-    job_polls: Option<std::time::Instant>,
-    /// What the chat was told when this turn ended with tool work thrown away (`drop_jobs`), for the result an
-    /// expert hands its Lead (`team::finished`).
+    job_polls: Option<Instant>,
     jobs_lost: Option<String>,
-    /// Studio carry-on turns in a row without a tool call (see `no_progress`).
     idle_turns: u32,
-    /// The chat moves to another of the user's computers after this reply (`hold_for_move`): when the turn ends, what
-    /// the user sent meanwhile waits to go with it, and nothing carries on here.
     moving: bool,
-    /// The move holding it (the page's id for it, which `move_out` and `moved_away` must name), and until when: the
-    /// page renews the hold while the project copies; one it stopped renewing (a closed window) lapses by itself.
     move_id: Option<String>,
     move_until: f64,
-    /// Whether this turn made a progress call (see `progress_call`), and how many Studio carry-ons in a row made none.
     turn_progress: bool,
     stuck_turns: u32,
-    /// How full the AI's context is, as it last said (the chat's meter, the `context` event).
     ctx: Context,
-    /// The context was reported during the turn under way (the check after a reply looks at a fresh number only).
     ctx_fresh: bool,
-    /// The compaction row open in this chat (`compact` events): the AI's own compaction, or one the app asked for.
     compacting: Option<CompactRow>,
-    /// The step the AI is shown at while it starts (`starting`): None once its reply has begun.
     start_phase: Option<&'static str>,
-    /// The process the turn runs on has sent its first request (only that one is "Connecting": t3code).
     start_requested: bool,
-    /// Tests: each step the chat was shown at while its AI started (`starting`), None for "the reply began".
     #[cfg(test)]
     start_seen: Vec<Option<&'static str>>,
-    /// The hand-over's summary written ahead by the chat's own AI (`write_ahead`), kept with the chat.
     handover_summary: Option<Stored>,
-    /// Claude said during this turn that the account nears its limit: that usage window (`write_ahead`).
     near_window: Option<(String, u8, Option<String>)>,
-    /// Tells the summary being written ahead to give up (`write_ahead`): Stop, close, delete, a move, a new message.
     ahead_cancel: Option<Arc<AtomicBool>>,
-    /// Counts replies and messages: the idle wait before a summary is written ahead is over only when it has not
-    /// changed (`write_ahead_when_idle`).
     ahead_gen: u64,
-    /// The usage window summaries were last tried for ahead, and how many tries it has had (`AHEAD_TRIES`).
     ahead_tries: Option<(String, u8)>,
-    /// Tests: the idle wait in place of `AHEAD_IDLE`.
     #[cfg(test)]
     ahead_idle_for_test: Option<Duration>,
-    /// A summary is being written ahead now (one at a time).
     writing_ahead: bool,
-    /// The turn under way is a compaction the app asked for (`Ask::compact`): its row.
     compact_turn: Option<CompactRow>,
-    /// Claude's echo of a compaction it did not do ("Not enough messages to compact."): the row's reason, not a reply.
     compact_echo: Option<String>,
-    /// The message the user sent with "Compact and send" (its id in `queue`): it goes once the compaction under way
-    /// has finished.
     compact_then: Option<String>,
-    /// The last turn that ended was a compaction (idle compaction never follows one).
     last_compacted: bool,
-    /// Replies finished in this run of the app, and the reply idle compaction last acted on (once per reply).
     replies: u64,
     idle_seen: u64,
-    /// The slash commands the AI offers for this chat's conversation, when it has said (a kept ACP process).
     commands: Option<Vec<String>>,
-    /// Highest `BUS` event sequence id recorded while mutating `log`, closing the hydration/snapshot race.
     last_bus_id: usize,
-    /// Accumulated live thinking deltas for the active turn, flushed into `st.log` if ended before a finalized block.
     turn_thinking: String,
-    /// Last thinking block flushed early (e.g. when text_delta begins) so a following `assistant` thinking block does not duplicate it.
     turn_thinking_flushed: Option<String>,
 }
 
-/// How full an AI's context is, as it reported it. Nothing here is ever guessed: what the AI did not say is None.
 #[derive(Default, Clone, Debug, PartialEq)]
 struct Context {
     used: Option<u64>,
     max: Option<u64>,
-    /// when its prompt cache runs out (Claude: by the cache time its last request wrote with), seconds since 1970
     cache_until: Option<f64>,
-    /// when it was said
     at: f64,
 }
 
-/// One compaction row in the chat: its id, why it ran, the context before it, and how it stands.
 #[derive(Clone, Debug)]
 struct CompactRow {
     cid: String,
@@ -1499,41 +1171,26 @@ struct CompactRow {
     state: &'static str,
 }
 
-/// An expert, a helper or the researcher: a chat the app started for another chat, not one of the user's own.
-fn is_helper(st: &State) -> bool {
-    st.parent.is_some() || st.team.is_some()
-}
+fn is_helper(st: &State) -> bool { st.parent.is_some() || st.team.is_some() }
 
-/// Whether a chat counts toward MAX_AGENTS. A helper that is not working (finished, failed or stopped) holds none: it
-/// stays open to read, and takes a slot again only while it works. One just started holds a slot until its first turn.
-/// A chat that only shows one of Gemini's own helpers (`GEMINI_HELPER`) never holds one: the app runs nothing for it.
 fn holds_slot(st: &State) -> bool {
     st.role.as_deref() != Some(GEMINI_HELPER) && !(is_helper(st) && !working(st) && (st.turned || st.result_written))
 }
 
-/// Whether a message to a chat must be refused for want of a slot: a chat that holds none now (a finished helper)
-/// takes one to work, and there is none free. `taken` is only counted when it matters.
 #[cfg(test)]
-fn no_slot_for(holds: bool, taken: impl FnOnce() -> usize) -> bool {
-    !holds && taken() >= MAX_AGENTS
-}
+fn no_slot_for(holds: bool, taken: impl FnOnce() -> usize) -> bool { !holds && taken() >= MAX_AGENTS }
 
-// Tests only: on this thread, every agent slot but a chat's own counts as held by a busy chat (`slots_full_for_test`).
-// Per thread, so a test that fills the slots takes none from the tests running beside it.
 #[cfg(test)]
 thread_local! {
     static SLOTS_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Tests only: while the guard lives, this thread finds all `MAX_AGENTS` slots held by other, busy chats.
 #[cfg(test)]
 pub(crate) struct SlotsFullForTest(());
 
 #[cfg(test)]
 impl Drop for SlotsFullForTest {
-    fn drop(&mut self) {
-        SLOTS_FULL.with(|f| f.set(false));
-    }
+    fn drop(&mut self) { SLOTS_FULL.with(|f| f.set(false)); }
 }
 
 #[cfg(test)]
@@ -1542,39 +1199,29 @@ pub(crate) fn slots_full_for_test() -> SlotsFullForTest {
     SlotsFullForTest(())
 }
 
-/// How many agent slots the chats other than `me` hold now.
 fn others_taken(all: &[Arc<Agent>], me: &str) -> usize {
     #[cfg(test)]
     if SLOTS_FULL.with(|f| f.get()) {
         return MAX_AGENTS;
     }
-    all.iter().filter(|a| a.id != me && holds_slot(&a.st.lock().unwrap())).count()
+    all.iter().filter(|a| a.id != me && holds_slot(&a.lock())).count()
 }
 
-/// How many agent slots are taken now.
-fn slots_taken(all: &[Arc<Agent>]) -> usize {
-    all.iter().filter(|a| holds_slot(&a.st.lock().unwrap())).count()
-}
+fn slots_taken(all: &[Arc<Agent>]) -> usize { all.iter().filter(|a| holds_slot(&a.lock())).count() }
+pub fn slots_used() -> usize { slots_taken(&AGENTS.lock().unwrap()) }
 
-/// The agent slots in use, for the window (it may show more chats than this: finished helpers hold none).
-pub fn slots_used() -> usize {
-    slots_taken(&AGENTS.lock().unwrap())
-}
-
-/// Per-agent live delta buffer: emits the first token immediately (0ms TTFT) and coalesces subsequent rapid
-/// text/thinking tokens over a 40ms window (or 1 KiB threshold) before pushing onto the global `BUS`.
 #[derive(Default)]
 struct DeltaBuf {
     text: String,
     thinking: String,
-    last_flush: Option<std::time::Instant>,
+    last_flush: Option<Instant>,
 }
 
 const DELTA_COALESCE_MS: u64 = 40;
 const DELTA_COALESCE_BYTES: usize = 1024;
 
-static DELTA_FLUSHER: std::sync::LazyLock<Arc<(Mutex<std::collections::HashSet<String>>, Condvar)>> = std::sync::LazyLock::new(|| {
-    let pair = Arc::new((Mutex::new(std::collections::HashSet::<String>::new()), Condvar::new()));
+static DELTA_FLUSHER: LazyLock<Arc<(Mutex<HashSet<String>>, Condvar)>> = LazyLock::new(|| {
+    let pair = Arc::new((Mutex::new(HashSet::<String>::new()), Condvar::new()));
     let bg = pair.clone();
     let _ = thread::Builder::new().name("delta-flush".into()).spawn(move || {
         let (lock, cv) = &*bg;
@@ -1586,10 +1233,9 @@ static DELTA_FLUSHER: std::sync::LazyLock<Arc<(Mutex<std::collections::HashSet<S
             if shutting() {
                 break;
             }
-            let (ng, _) = cv.wait_timeout(g, Duration::from_millis(DELTA_COALESCE_MS)).unwrap_or_else(|e| e.into_inner());
-            g = ng;
-            let ids: Vec<String> = g.drain().collect();
-            drop(g);
+            let (mut ng, _) = cv.wait_timeout(g, Duration::from_millis(DELTA_COALESCE_MS)).unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = ng.drain().collect();
+            drop(ng);
             for id in ids {
                 if let Some(a) = get(&id) {
                     a.flush_deltas();
@@ -1631,7 +1277,7 @@ static COUNT: AtomicUsize = AtomicUsize::new(0);
 /// The app is quitting: nothing new starts (a held message or a wake must not start an agent after shut_down).
 /// Per thread in tests, so a test that sets it touches no other test.
 #[cfg(not(test))]
-static SHUTTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SHUTTING: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 thread_local! {
     static SHUTTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1658,94 +1304,45 @@ pub(crate) fn shutting() -> bool {
     SHUTTING.with(|s| s.get())
 }
 
-/// How long the watchers of request files (written by the AIs' tools) wait between looks: 0.7 seconds while any chat is
-/// working, else 2.5 seconds (a request can only come from a chat at work, so nothing waits on the slower pace).
-pub fn watch_nap() -> Duration {
-    if agents().iter().any(|a| a.busy()) { Duration::from_millis(700) } else { Duration::from_millis(2500) }
-}
+pub fn watch_nap() -> Duration { Duration::from_millis(if agents().iter().any(|a| a.busy()) { 700 } else { 2500 }) }
 
-pub fn agents() -> Vec<Arc<Agent>> {
-    AGENTS.lock().unwrap().clone()
-}
+pub fn agents() -> Vec<Arc<Agent>> { AGENTS.lock().unwrap().clone() }
 
-/// Whether a chat is one of `lead`'s helpers at work: started by it with rbx_team, and working now.
 fn working_helper_of(st: &State, lead: &str) -> bool {
     !lead.is_empty() && st.team.is_some() && st.parent.as_deref() == Some(lead) && working(st)
 }
 
-/// Every chat `lead` started, working or not (closing the Lead or ending its run closes them).
 pub fn helpers_of(lead: &str) -> Vec<Arc<Agent>> {
-    agents().into_iter().filter(|a| !lead.is_empty() && a.st.lock().unwrap().parent.as_deref() == Some(lead)).collect()
+    agents().into_iter().filter(|a| !lead.is_empty() && a.lock().parent.as_deref() == Some(lead)).collect()
 }
 
-/// The helpers `lead` started that are working now (End this run stops them).
 pub fn working_helpers_of(lead: &str) -> Vec<Arc<Agent>> {
-    agents().into_iter().filter(|a| working_helper_of(&a.st.lock().unwrap(), lead)).collect()
+    agents().into_iter().filter(|a| working_helper_of(&a.lock(), lead)).collect()
 }
 
-pub fn get(id: &str) -> Option<Arc<Agent>> {
-    AGENTS.lock().unwrap().iter().find(|a| a.id == id).cloned()
-}
+pub fn get(id: &str) -> Option<Arc<Agent>> { AGENTS.lock().unwrap().iter().find(|a| a.id == id).cloned() }
+fn is_user(e: &Value) -> bool { e["kind"] == "user" }
+fn user_at(log: &[Value], n: usize) -> Option<usize> { log.iter().enumerate().filter(|(_, e)| is_user(e)).nth(n).map(|(i, _)| i) }
+fn typed_by_user(e: &Value) -> bool { is_user(e) && e["auto"] != true && e["app"] != true && e["steered"] != true }
 
-fn is_user(e: &Value) -> bool {
-    e["kind"] == "user"
-}
-
-/// Where a chat's `n`th message is in its log (every message counts, from 0, as the window counts them).
-fn user_at(log: &[Value], n: usize) -> Option<usize> {
-    log.iter().enumerate().filter(|(_, e)| is_user(e)).nth(n).map(|(i, _)| i)
-}
-
-/// A message the user typed themselves: not the loop's carry-on, the app's own, or one given to a Lead mid-turn.
-fn typed_by_user(e: &Value) -> bool {
-    is_user(e) && e["auto"] != true && e["app"] != true && e["steered"] != true
-}
-
-/// What a fork of a chat keeps of its log: the conversation itself (messages, replies, steps, pictures, errors, the
-/// AI switches its hand-over reads), never the cards, undo lines, checkpoints or changes that belong to the chat it
-/// came from.
 const FORK_KEEPS: &[&str] = &["user", "text", "images", "error", "tool", "tool_out", "ai", "rollover", "moved", "woke"];
-
-/// The most of a step's detail or output tail a chat keeps (characters).
 const STEP_DETAIL_MOST: usize = 400;
 const STEP_TAIL_MOST: usize = 600;
 const STEP_TAIL_LINES: usize = 8;
 
-/// What a step was asked, for the line under it when it is opened in the window: the command it ran, the file it read
-/// or wrote, what it searched for or the page it fetched. None for a step that says none of these.
 fn step_detail(input: &Value) -> Option<String> {
-    let text = [
-        "command",
-        "CommandLine",
-        "cmd",
-        "file_path",
-        "filePath",
-        "notebook_path",
-        "path",
-        "Path",
-        "TargetFile",
-        "url",
-        "Url",
-        "query",
-        "Query",
-        "pattern",
-        "Pattern",
-        "toolSummary",
-        "title",
-        "description",
-    ]
-    .iter()
-    .find_map(|k| match &input[*k] {
+    const KEYS: &[&str] = &[
+        "command", "CommandLine", "cmd", "file_path", "filePath", "notebook_path", "path", "Path",
+        "TargetFile", "url", "Url", "query", "Query", "pattern", "Pattern", "toolSummary", "title", "description",
+    ];
+    let text = KEYS.iter().find_map(|k| match &input[*k] {
         Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        // a command given as its words (["git", "status"])
         Value::Array(words) if !words.is_empty() && words.iter().all(Value::is_string) => Some(words.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")),
         _ => None,
     })?;
     Some(clip_start(&crate::compact::mask(&text), STEP_DETAIL_MOST))
 }
 
-/// The end of what a step printed, for the window: its last few lines, at most `STEP_TAIL_MOST` characters. Claude's
-/// tool result is text, or a list of parts of which the text ones count. None when it printed nothing.
 fn output_tail(content: &Value) -> Option<String> {
     let text = match content {
         Value::String(s) => s.clone(),
@@ -1759,23 +1356,19 @@ fn output_tail(content: &Value) -> Option<String> {
     let mut picked: Vec<&str> = text.rsplit('\n').take(STEP_TAIL_LINES).collect();
     picked.reverse();
     let tail = crate::compact::mask(&picked.join("\n"));
-    let chars = tail.chars().count();
-    Some(if chars > STEP_TAIL_MOST { format!("…{}", tail.chars().skip(chars - STEP_TAIL_MOST).collect::<String>()) } else { tail })
+    Some(if tail.chars().count() > STEP_TAIL_MOST { format!("…{}", tail_chars(&tail, STEP_TAIL_MOST)) } else { tail })
 }
 
-/// The start of a text, at most `most` characters, with "…" where it was cut.
 fn clip_start(text: &str, most: usize) -> String {
-    if text.chars().count() <= most { text.to_string() } else { format!("{}…", text.chars().take(most).collect::<String>()) }
+    let cut = clamp_chars(text, most);
+    if cut.len() < text.len() { format!("{cut}…") } else { cut }
 }
 
-/// A chat as Markdown, for Export chat: its name, then each message and reply under a heading of who said it, each
-/// turn's steps as a short list (with the command or file when the step says one), errors as quotes. Cards, meters
-/// and the app's own bookkeeping are left out.
 fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], when: &str) -> String {
-    static STATUS_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| Regex::new(r"(?m)\n?[ \t]*STATUS:[^\n]*\s*$").unwrap());
+    static STATUS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)\n?[ \t]*STATUS:[^\n]*\s*$").unwrap());
     let mut about = vec![format!("Exported from Fridae on {when}"), format!("AI: {}", ai_label(ai))];
     if let Some(p) = project.filter(|p| !p.is_empty()) {
-        about.push(format!("Project: {}", std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string())));
+        about.push(format!("Project: {}", Path::new(p).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.to_string())));
     }
     let mut md = Md { out: format!("# {}\n\n{}\n", name.trim(), about.join(" · ")), heading: None, steps: Vec::new() };
     let mut who = ai_label(log.iter().find(|e| e["kind"] == "ai" && e["from"].is_string()).and_then(|e| e["from"].as_str()).unwrap_or(ai)).to_string();
@@ -1789,12 +1382,10 @@ fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], whe
             "user" if e["auto"] == true => md.say("Fridae", "*Carried on by itself.*"),
             "user" => {
                 let shown = e["typed"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(text);
-                // a new message is always a section of its own, even right after another
                 md.heading = None;
                 md.say(if e["app"] == true { "You (sent by Fridae)" } else { "You" }, shown);
             }
             "text" if !text.is_empty() => {
-                // the loop's own status line is for the app, not the reader
                 let body = STATUS_RE.replace(text, "").to_string();
                 if !body.trim().is_empty() {
                     md.say(&who, &crate::compact::mask(&body));
@@ -1821,7 +1412,6 @@ fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], whe
     crate::compact::mask(&md.out)
 }
 
-/// The Markdown of an export as it is written (`chat_markdown`): who speaks now, and the steps not yet listed.
 struct Md {
     out: String,
     heading: Option<String>,
@@ -1829,7 +1419,6 @@ struct Md {
 }
 
 impl Md {
-    /// The steps waiting, as a short list (the first 30, and how many more).
     fn flush(&mut self) {
         if self.steps.is_empty() {
             return;
@@ -1844,7 +1433,6 @@ impl Md {
         self.steps.clear();
     }
 
-    /// A heading for who speaks, once for each run of their parts.
     fn head(&mut self, who: &str) {
         if self.heading.as_deref() != Some(who) {
             self.flush();
@@ -1860,57 +1448,34 @@ impl Md {
     }
 }
 
-/// A running turn's process, for the command-line AIs (Claude Code, Antigravity, Cursor, Codex): its pid, which is
-/// also its process group on Unix (`paths::own_group`), how it ended, and a gate held while it is signalled, so its
-/// leader is never reaped meanwhile (an unreaped leader keeps the group's ID reserved: a signal can only reach it).
+/// Running turn process (CLI AIs): PID/process group, lifecycle flags, and reap gate.
+#[derive(Default)]
 pub struct TurnProc {
     pid: u32,
     reaped: Mutex<bool>,
-    /// its output has ended (the turn is over, whatever is left running)
     done: AtomicBool,
-    /// Stop asked it to end and it had not after STOP_WAIT, so it was killed
     killed: AtomicBool,
-    /// nothing came for STALL, so it was ended
     stalled: AtomicBool,
-    /// it did nothing but wait on jobs for JOB_POLL_LIMIT, so it was ended
     overpolled: AtomicBool,
-    /// The turn runs on the chat's kept Claude Code process: Stop asks it to interrupt and it lives on.
     live: Option<Arc<Live>>,
-    /// Claude Code has started on the turn's message (a kept process): an interrupt before that would end nothing.
     acked: AtomicBool,
-    /// A kept process has shown that it read the turn's message (any line carrying the message's id, or the turn's
-    /// `init` line): one that shows nothing within START_WAIT is not taking messages (`watch_start`).
     heard: AtomicBool,
-    /// It showed nothing in that time and was ended.
     silent: AtomicBool,
-    /// Claude Code answered an interrupt with the turn's message "still queued": nothing was stopped.
     requeued: AtomicBool,
-    /// A tool call of the turn is open right now (a kept process; kept up by `consume_lines`).
     tool_open: AtomicBool,
-    /// The kept process is not used again after this turn: Stop landed while a tool call was open (the app's tool
-    /// server may still be working on it), or Claude Code said the message was still queued when it was interrupted.
     discard: AtomicBool,
-    /// The process groups of a kept process's tree when it took the message (its own, its tool servers'): Stop ends
-    /// only what the turn added to them.
     standing: Mutex<Vec<u32>>,
 }
 
-/// How long a kept Claude Code process has to show that it read a message before it is taken not to take messages.
 const START_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 90 });
 
 impl TurnProc {
-    fn new(pid: u32) -> Arc<TurnProc> {
-        Arc::new(TurnProc { pid, reaped: Mutex::new(false), done: AtomicBool::new(false), killed: AtomicBool::new(false), stalled: AtomicBool::new(false), overpolled: AtomicBool::new(false), live: None, acked: AtomicBool::new(false), heard: AtomicBool::new(false), silent: AtomicBool::new(false), requeued: AtomicBool::new(false), tool_open: AtomicBool::new(false), discard: AtomicBool::new(false), standing: Mutex::new(Vec::new()) })
+    fn with_live(pid: u32, live: Option<Arc<Live>>) -> Arc<TurnProc> {
+        Arc::new(TurnProc { pid, live, ..Default::default() })
     }
+    fn new(pid: u32) -> Arc<TurnProc> { Self::with_live(pid, None) }
+    fn on(live: &Arc<Live>) -> Arc<TurnProc> { Self::with_live(live.pid, Some(live.clone())) }
 
-    /// A turn on a chat's kept Claude Code process.
-    fn on(live: &Arc<Live>) -> Arc<TurnProc> {
-        Arc::new(TurnProc { pid: live.pid, reaped: Mutex::new(false), done: AtomicBool::new(false), killed: AtomicBool::new(false), stalled: AtomicBool::new(false), overpolled: AtomicBool::new(false), live: Some(live.clone()), acked: AtomicBool::new(false), heard: AtomicBool::new(false), silent: AtomicBool::new(false), requeued: AtomicBool::new(false), tool_open: AtomicBool::new(false), discard: AtomicBool::new(false), standing: Mutex::new(Vec::new()) })
-    }
-
-    /// Whether the kept process's tree has a process group now that it did not have when it took the turn's message:
-    /// something the turn started is still running (Cursor runs each command in a group of its own, as a direct
-    /// child: measured). Looked at twice, so a command just ending is not taken for one left behind.
     fn left_running(&self) -> bool {
         if !self.acked.load(Ordering::SeqCst) {
             return false;
@@ -1923,7 +1488,6 @@ impl TurnProc {
         }
     }
 
-    /// Claude Code has started on the turn's message (a kept process): noted once, with the groups its tree has now.
     fn taken(&self) {
         self.heard.store(true, Ordering::SeqCst);
         if !self.acked.load(Ordering::SeqCst) {
@@ -1932,19 +1496,6 @@ impl TurnProc {
         }
     }
 
-    /// Stop on a kept Claude Code process.
-    ///
-    /// Before Claude Code has started on the message (its `started` mark or the turn's `init` line), an interrupt
-    /// would end nothing and the message would run afterwards (measured: the answer to an interrupt lists what is
-    /// "still queued"). So the process is ended at once, tree and all, as a process per turn is: nothing has run, and
-    /// the next message starts one that resumes.
-    ///
-    /// Once it has started, it is asked to interrupt and given STOP_WAIT to end the turn with its `result` (measured:
-    /// 30 ms). A turn that does not end in time is killed with its whole tree (noted, so the chat says so). When a
-    /// tool call was open as Stop landed, the process is not used again (`discard`; `read_live` closes it, with all
-    /// it started): the app's tool server handles one call at a time and may still be in a Blender or Studio
-    /// call that Claude Code's interrupt does not reach. Otherwise the process lives on, and only what the turn's
-    /// tools left running in groups of their own is ended.
     fn stop_live(&self, live: &Live) {
         let done = || self.done.load(Ordering::SeqCst);
         if done() {
@@ -1957,14 +1508,12 @@ impl TurnProc {
         if self.tool_open.load(Ordering::SeqCst) {
             self.discard.store(true, Ordering::SeqCst);
         }
-        // by its own protocol: Claude Code's interrupt request, an ACP agent's `session/cancel`
         if live.ask_stop().is_none() {
             live.interrupt();
         }
-        let until = std::time::Instant::now() + paths::STOP_WAIT;
-        // Claude Code may answer that the message was still queued: nothing was stopped, so the process is ended
+        let until = Instant::now() + paths::STOP_WAIT;
         let unstopped = || self.requeued.load(Ordering::SeqCst);
-        while !done() && !unstopped() && std::time::Instant::now() < until {
+        while !done() && !unstopped() && Instant::now() < until {
             thread::sleep(Duration::from_millis(25));
         }
         if !done() {
@@ -1975,7 +1524,7 @@ impl TurnProc {
             return;
         }
         if self.discard.load(Ordering::SeqCst) {
-            return; // the whole process goes (`read_live`)
+            return;
         }
         let standing = self.standing.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let left: Vec<u32> = self.groups(*self.reaped.lock().unwrap_or_else(|e| e.into_inner())).into_iter().filter(|g| *g != self.pid && !standing.contains(g)).collect();
@@ -1984,30 +1533,13 @@ impl TurnProc {
         }
     }
 
-    /// The process groups of the turn's tree (`procs::tree_groups`): its own, unless its leader has been reaped, and
-    /// those its tools' shells were put in. Call with the gate held.
-    fn groups(&self, reaped: bool) -> Vec<u32> {
-        // once the leader is reaped its pid may belong to another process: nothing is looked up from it then (its
-        // children have new parents anyway)
-        if reaped {
-            return Vec::new();
-        }
-        crate::procs::tree_groups(self.pid)
-    }
+    fn groups(&self, reaped: bool) -> Vec<u32> { if reaped { Vec::new() } else { crate::procs::tree_groups(self.pid) } }
 
-    /// Unix: sends `sig` to each of `groups` (the turn's own only while its leader is unreaped). True when any had
-    /// members.
     fn signal(&self, sig: &str, groups: &[u32]) -> bool {
         let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
-        let mut any = false;
-        for &g in groups.iter().filter(|&&g| g != self.pid || !*reaped) {
-            any |= paths::signal_group(g, sig);
-        }
-        any
+        groups.iter().filter(|&&g| g != self.pid || !*reaped).fold(false, |any, &g| any | paths::signal_group(g, sig))
     }
 
-    /// Ends the turn's processes now, its whole tree: SIGTERM, then SIGKILL after STOP_GRACE (Unix); taskkill /T on
-    /// Windows.
     fn end(&self) {
         let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
         if cfg!(windows) {
@@ -2019,22 +1551,17 @@ impl TurnProc {
         paths::end_trees(&self.groups(*reaped));
     }
 
-    /// Stop, confirmed: the turn is asked to end (SIGTERM to its tree's groups), given STOP_WAIT to end by itself, and
-    /// killed if it has not (noted, so the chat says so). What is left after its output ended in time, in its own group
-    /// (while the leader is unreaped) or in groups its tools' shells were put in, gets STOP_GRACE more, then SIGKILL.
-    /// Blocks: call it off the page's thread. Windows: taskkill /T at once, as before.
     fn stop(&self) {
         if cfg!(windows) {
-            self.end();
-            return;
+            return self.end();
         }
         if let Some(live) = &self.live {
             return self.stop_live(live);
         }
         let groups = self.groups(*self.reaped.lock().unwrap_or_else(|e| e.into_inner()));
         self.signal("-TERM", &groups);
-        let until = std::time::Instant::now() + paths::STOP_WAIT;
-        while !self.done.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+        let until = Instant::now() + paths::STOP_WAIT;
+        while !self.done.load(Ordering::SeqCst) && Instant::now() < until {
             thread::sleep(Duration::from_millis(100));
         }
         if !self.done.load(Ordering::SeqCst) {
@@ -2044,84 +1571,57 @@ impl TurnProc {
             }
             return;
         }
-        let until = std::time::Instant::now() + paths::STOP_GRACE;
-        while self.signal("-0", &groups) && std::time::Instant::now() < until {
+        let until = Instant::now() + paths::STOP_GRACE;
+        while self.signal("-0", &groups) && Instant::now() < until {
             thread::sleep(Duration::from_millis(100));
         }
         self.signal("-KILL", &groups);
     }
 
-    /// The leader is about to be reaped: nothing signals its group from now on.
-    fn reaping(&self) {
-        *self.reaped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    fn reaping(&self) { *lock_or_recover(&self.reaped) = true; }
+
+    fn trip_guard(&self, flag: &AtomicBool, skip: impl FnOnce() -> bool) {
+        let gate = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        if self.done.load(Ordering::SeqCst) || skip() {
+            return;
+        }
+        flag.store(true, Ordering::SeqCst);
+        drop(gate);
+        self.end();
     }
 }
 
-/// While a turn runs: every 5 seconds, a turn that sent nothing for STALL (and is not waiting on purpose: on its
-/// experts, a texture, or one of the app's tools that waits long) is ended; STALL_WORKING when its last line started a
-/// tool. `last` holds when the last line came, whether it started such a long tool, and whether it started any tool.
-fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(std::time::Instant, bool, bool)>>) {
+fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(Instant, bool, bool)>>) {
     while !tp.done.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_secs(if cfg!(test) { 1 } else { 5 }));
-        // a turn that only waits on the tool server's jobs, for longer than any job may live: each wait is output,
-        // so the quiet clock below never runs out for it
-        if paths::polled_too_long(me.st.lock().unwrap().job_polls) {
-            let _gate = tp.reaped.lock().unwrap_or_else(|e| e.into_inner());
-            if tp.done.load(Ordering::SeqCst) {
-                return;
-            }
-            tp.overpolled.store(true, Ordering::SeqCst);
-            drop(_gate);
-            tp.end();
-            return;
+        if paths::polled_too_long(me.lock().job_polls) {
+            return tp.trip_guard(&tp.overpolled, || false);
         }
         let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
-        let waiting = l.1 || me.st.lock().unwrap().phase == TurnPhase::Making || !working_helpers_of(&me.id).is_empty();
+        let waiting = l.1 || me.lock().phase == TurnPhase::Making || !working_helpers_of(&me.id).is_empty();
         if waiting {
-            // the quiet clock starts again when a wait on purpose ends, not when it began
-            l.0 = std::time::Instant::now();
+            l.0 = Instant::now();
             continue;
         }
         let (quiet, tool_open) = (l.0.elapsed(), l.2);
         drop(l);
         if paths::stalled(quiet, false, tool_open) {
-            // decided against the turn's own end under one lock: a turn that ended meanwhile is not called stalled
-            let _gate = tp.reaped.lock().unwrap_or_else(|e| e.into_inner());
-            if tp.done.load(Ordering::SeqCst) {
-                return;
-            }
-            tp.stalled.store(true, Ordering::SeqCst);
-            drop(_gate);
-            tp.end();
-            return;
+            return tp.trip_guard(&tp.stalled, || false);
         }
     }
 }
 
-/// A kept Claude Code process that shows no sign of having read a turn's message within START_WAIT is not taking
-/// messages (a Claude Code whose input format changed, say): it is ended, and `read_live` sends the message to a
-/// process of its own and keeps the chat on those.
 fn watch_start(tp: Arc<TurnProc>) {
-    let until = std::time::Instant::now() + START_WAIT;
+    let until = Instant::now() + START_WAIT;
     while !tp.done.load(Ordering::SeqCst) && !tp.heard.load(Ordering::SeqCst) {
-        if std::time::Instant::now() >= until {
-            // decided against the turn's own end under one lock, as the stall guard does
-            let gate = tp.reaped.lock().unwrap_or_else(|e| e.into_inner());
-            if tp.done.load(Ordering::SeqCst) || tp.heard.load(Ordering::SeqCst) {
-                return;
-            }
-            tp.silent.store(true, Ordering::SeqCst);
-            drop(gate);
-            tp.end();
-            return;
+        if Instant::now() >= until {
+            return tp.trip_guard(&tp.silent, || tp.heard.load(Ordering::SeqCst));
         }
         thread::sleep(Duration::from_millis(100));
     }
 }
 
-/// Keeps the tool calls of Claude Code's that started and have no result yet, by id (a long build may send nothing for
-/// a while; a line in between, such as another call's result or a usage line, does not close it).
-fn claude_open_tools(e: &Value, open: &mut std::collections::HashSet<String>) {
+fn claude_open_tools(e: &Value, open: &mut HashSet<String>) {
     for b in e["message"]["content"].as_array().into_iter().flatten() {
         match (e["type"].as_str(), b["type"].as_str()) {
             (Some("assistant"), Some("tool_use")) => {
@@ -2135,51 +1635,32 @@ fn claude_open_tools(e: &Value, open: &mut std::collections::HashSet<String>) {
     }
 }
 
-
-/// Whether a line of Claude Code's output starts one of the app's tools that wait long on purpose.
 fn claude_starts_long_tool(e: &Value) -> bool {
     e["type"] == "assistant" && e["message"]["content"].as_array().into_iter().flatten().any(|b| b["type"] == "tool_use" && b["name"].as_str().is_some_and(paths::waits_long))
 }
 
-/// The same for what another AI's parser made of a line.
 fn starts_long_tool(outs: &[Out]) -> bool {
     outs.iter().any(|o| matches!(o, Out::Tool(n) | Out::ToolArgs(n, _) if paths::waits_long(n)))
 }
 
-/// What a turn's events said about how it went.
 #[derive(Default)]
 struct TurnEnd {
     got_result: bool,
-    /// when the usage limit that ended the turn resets, if the AI's own data said (Claude Code's `rate_limit_event`)
     limit_reset: Option<f64>,
-    /// the tool's own line about the limit has not been put in the chat yet (a rollover says it in one line)
     held_back: bool,
-    /// the AI answered, but its result says the turn failed (signed out, out of turns...)
     result_error: bool,
-    /// what that failed result said
     result_text: String,
-    /// that failure was already shown in the chat (a result with only an error kind is left to `after_turn`, which
-    /// has the AI's error output too)
     result_said: bool,
-    /// the AI's own words or a tool call were shown: the turn got somewhere
     began: bool,
-    /// a kept process's output ended before the turn's `result` came (it died, or was ended)
     ended: bool,
-    /// a kept process's turn ended with a task of its own still running in the background: Claude Code starts a turn
-    /// by itself when such a task finishes (measured), which the chat takes as its own (`Kept::wakes`, `Agent::woke`)
     background_left: bool,
-    /// the kept process cannot serve this message as a process per turn would (an ACP agent that does not offer the
-    /// model or effort asked for): it was ended, and the message goes to a process of its own, with no failure counted
     unfit: bool,
 }
 
-/// A turn read from a chat's kept Claude Code process (`consume_lines`): its process, the id its message was sent
-/// with, and whether what was read before that id came back can be left over from an earlier turn.
 struct LiveTurn<'a> {
     tp: &'a TurnProc,
     message: &'a str,
     first: bool,
-    /// the process has sent a `command_lifecycle` line (`Live::marks_turns`)
     marks: &'a AtomicBool,
 }
 
@@ -2228,7 +1709,7 @@ fn claude_blocked(denials: &Value, allowed: &[String]) -> Vec<Value> {
         let names = if missing.is_empty() { programs.into_iter().take(1).collect() } else { missing };
         for name in names {
             if !blocked.iter().any(|b| b["name"] == name) {
-                blocked.push(json!({"name": name, "command": cmd.chars().take(200).collect::<String>()}));
+                blocked.push(json!({"name": name, "command": clamp_chars(cmd, 200)}));
             }
         }
     }
@@ -2293,10 +1774,8 @@ fn stale_chat(st: &mut State, from: &str, saved: impl Fn(&str) -> bool) {
     }
 }
 
-/// How much of a chat goes to the AI it is switched to: the newest part, about 6,000 words.
 const HANDOVER_CAP: usize = 24_000;
 
-/// An AI's name as people read it.
 fn ai_label(kind: &str) -> &'static str {
     match kind {
         "gemini" => "Gemini",
@@ -2307,8 +1786,6 @@ fn ai_label(kind: &str) -> &'static str {
     }
 }
 
-/// The message as the AI gets it: after a switch of AI, the chat so far goes first. The handover stays in the state
-/// until the new AI has a conversation of its own (`got_session`).
 fn with_handover(st: &State, text: &str) -> String {
     match &st.handover {
         Some(chat) => chat.clone() + text,
@@ -2316,7 +1793,6 @@ fn with_handover(st: &State, text: &str) -> String {
     }
 }
 
-/// Skills loaded in this chat (`State::loaded_skills`), each once; every load counts as a use (`skill_usage::bump`).
 fn note_loaded(st: &mut State, names: Vec<String>) {
     for n in names {
         crate::skill_usage::bump(&n);
@@ -2326,14 +1802,12 @@ fn note_loaded(st: &mut State, names: Vec<String>) {
     }
 }
 
-/// Claude's tool call `id` ended: a skill load it made counts unless it ended in an error.
 fn loaded_if_ok(st: &mut State, id: &str, error: bool) {
     if let Some(names) = st.skill_calls.remove(id).filter(|_| !error) {
         note_loaded(st, names);
     }
 }
 
-/// The AI opened (or carried on) a conversation: anything handed over is in it now.
 fn got_session(st: &mut State, id: String) {
     st.session = Some(id);
     st.handover = None;
@@ -2341,13 +1815,19 @@ fn got_session(st: &mut State, id: String) {
     st.carry_fallback = None;
 }
 
-/// The chat so far as text, for the AI a started chat is switched to: the user's messages and the agent's replies,
-/// oldest first, without tool steps, pictures or the loop's own carry-on messages. When it is longer than `cap`
-/// characters the oldest messages are left out (and it says so); a single message longer than that keeps its end.
 fn handover_text(log: &[Value], from: &str, cap: usize) -> String {
     let lines = handover_lines(log, from);
     let newest = newest_lines(&lines, cap);
     handover_frame(from, &handover_body(&newest.kept), newest.cut(), None)
+}
+
+fn handover_before_last_user(st: &mut State, from: &str, same_ai: bool, only_if_none: bool) -> bool {
+    let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+    let had = st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text");
+    if had && (!only_if_none || st.handover.is_none()) {
+        hand_over(st, upto, from, same_ai);
+    }
+    had
 }
 
 /// The chat as lines, oldest first: "User: ..." and "<the AI's name>: ..." (see `handover_text` for what is in it).
@@ -2400,10 +1880,7 @@ struct Newest {
 }
 
 impl Newest {
-    /// Whether anything of the chat is left out.
-    fn cut(&self) -> bool {
-        self.first > 0 || self.clipped > 0
-    }
+    fn cut(&self) -> bool { self.first > 0 || self.clipped > 0 }
 }
 
 /// The newest of `lines` that fit in `cap` characters, whole. A single message longer than `cap` keeps its end.
@@ -2417,7 +1894,7 @@ fn newest_lines(lines: &[String], cap: usize) -> Newest {
                 // one very long message: its end, which is what was said last, still saying who said it
                 let who = line.split_once(": ").map(|(w, _)| w).unwrap_or("");
                 let room = cap.saturating_sub(who.chars().count() + 4);
-                let tail: String = line.chars().rev().take(room).collect::<Vec<_>>().into_iter().rev().collect();
+                let tail = tail_chars(line, room);
                 kept.push(format!("{who}: …{}", tail.trim_start()));
                 first = i;
                 clipped = line.chars().count().saturating_sub(who.chars().count() + 2).saturating_sub(room).max(1);
@@ -2470,11 +1947,7 @@ const AHEAD_TRIES: u8 = 3;
 /// The least room worth asking a writer for: with less left beside the newest message, no summary is written.
 const SUMMARY_LEAST: usize = 600;
 
-/// What the chat shows while a summary is written: the step names who writes it (`compact::writer_name`), since the
-/// older part of the chat goes to that model.
-fn summary_step(writer: &str) -> String {
-    format!("Summarising the earlier chat with {writer}")
-}
+fn summary_step(writer: &str) -> String { format!("Summarising the earlier chat with {writer}") }
 
 /// A hand-over that left its older part out, and what putting a summary there takes (`handover_plan`).
 #[derive(Clone)]
@@ -2534,7 +2007,7 @@ fn handover_plan_after(log: &[Value], from: &str, cap: usize, earlier: Option<(&
             newest = Newest { kept: vec![last.clone()], first: newest.first, clipped: 0 };
         } else {
             let (who, said) = last.split_once(": ").unwrap_or(("", last));
-            older.push(format!("{who}: {}", said.chars().take(newest.clipped).collect::<String>()));
+            older.push(format!("{who}: {}", clamp_chars(said, newest.clipped)));
         }
     }
     if let Some((text, covered)) = earlier {
@@ -2589,28 +2062,21 @@ fn with_stored(log: &[Value], from: &str, s: &Stored) -> Option<String> {
     Some(handover_frame(from, &body, false, Some(&crate::compact::tidy(&s.text, crate::compact::SUMMARY_MAX))))
 }
 
-/// A hand-over summary written ahead (`Agent::write_ahead`), kept with the chat: its text, the place in the chat's
-/// log it covers up to, the usage window it was written in (one per window), and the AI that wrote it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Stored {
     text: String,
     upto: usize,
+    #[serde(default, deserialize_with = "null_to_default")]
     window: String,
+    #[serde(default, deserialize_with = "null_to_default")]
     ai: String,
 }
 
 impl Stored {
-    fn json(&self) -> Value {
-        json!({"text": self.text, "upto": self.upto, "window": self.window, "ai": self.ai})
-    }
-
-    fn read(v: &Value) -> Option<Stored> {
-        Some(Stored { text: v["text"].as_str()?.to_string(), upto: v["upto"].as_u64()? as usize, window: v["window"].as_str().unwrap_or("").to_string(), ai: v["ai"].as_str().unwrap_or("").to_string() })
-    }
+    fn json(&self) -> Value { serde_json::to_value(self).unwrap_or(Value::Null) }
+    fn read(v: &Value) -> Option<Stored> { serde_json::from_value(v.clone()).ok() }
 }
 
-/// Who writes a hand-over summary: an AI the chat is on or goes to, on one of its accounts and the chat's model,
-/// with the chat's conversation when it is Claude Code's (which forks it, `compact::own_claude_command`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Writer {
     pub(crate) ai: String,
@@ -2618,20 +2084,14 @@ pub(crate) struct Writer {
     pub(crate) account_name: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) session: Option<String>,
-    /// the folder the chat's Claude Code works in (`claude_folder`): its conversation's fork runs there, so
-    /// `--resume` finds the conversation where it was made
-    pub(crate) folder: Option<std::path::PathBuf>,
+    pub(crate) folder: Option<PathBuf>,
 }
 
-/// The folder a chat's Claude Code works in (`ClaudeLaunch::new`): its project when that folder is there, else the
-/// work folder.
-fn claude_folder(project: Option<&str>) -> std::path::PathBuf {
-    project.filter(|p| std::path::Path::new(p).is_dir()).map(std::path::PathBuf::from).unwrap_or_else(|| PATHS.work.clone())
+fn claude_folder(project: Option<&str>) -> PathBuf {
+    project.filter(|p| Path::new(p).is_dir()).map(PathBuf::from).unwrap_or_else(|| PATHS.work.clone())
 }
 
 impl Writer {
-    /// The chat's AI as it is now: its account, its model as a turn picks it (`send`: an expert's own model first,
-    /// else the last message's, else the chat's pinned one) and its conversation.
     fn of(st: &State) -> Writer {
         let (asked, pinned) = (st.last_ask.model.clone(), st.model.clone());
         Writer {
@@ -2644,25 +2104,14 @@ impl Writer {
         }
     }
 
-    /// Its account can still be used now (it is not used up: `accounts::used_until_of`).
     fn can(&self) -> bool {
         !self.ai.is_empty() && crate::accounts::used_until_of(&self.ai, self.account_name.as_deref(), paths::now_secs()).is_none()
     }
 
-    /// Whether this AI can be run with no tools at all, as a side question and a summary are. Codex cannot: it never
-    /// runs without its shell, and its read-only sandbox only keeps that shell from changing files, not from reading
-    /// any the user can (a sign-in, a key). So ChatGPT answers no side question and writes no summary: another AI
-    /// writes it, or nobody does and the hand-over goes without one.
-    pub(crate) fn runs_without_tools(&self) -> bool {
-        ai_id(&self.ai) != "chatgpt"
-    }
-
-    fn same_place(&self, other: &Writer) -> bool {
-        self.ai == other.ai && self.account == other.account
-    }
+    pub(crate) fn runs_without_tools(&self) -> bool { ai_id(&self.ai) != "chatgpt" }
+    fn same_place(&self, other: &Writer) -> bool { self.ai == other.ai && self.account == other.account }
 }
 
-/// An AI's id as the summary's record keeps it.
 fn ai_id(kind: &str) -> &'static str {
     match kind {
         "gemini" => "gemini",
@@ -2673,7 +2122,6 @@ fn ai_id(kind: &str) -> &'static str {
     }
 }
 
-/// The AI as the limits page keeps its accounts (`limits`), when it keeps them.
 fn limits_ai(kind: &str) -> Option<&'static str> {
     match kind {
         "claude" => Some("claude"),
@@ -2683,39 +2131,27 @@ fn limits_ai(kind: &str) -> Option<&'static str> {
     }
 }
 
-/// The usage window a Claude `rate_limit_event` says the account nears the end of (a warning, or 90% or more of
-/// it used), as `limits::near` names it.
 fn claude_near(event: &Value) -> Option<String> {
     let info = &event["rate_limit_info"];
     let near = info["status"] == "allowed_warning" || info["utilization"].as_f64().is_some_and(|u| u >= 0.9);
     near.then(|| format!("{}@{}", info["rateLimitType"].as_str().unwrap_or("limit"), info["resetsAt"].as_f64().unwrap_or(0.0)))
 }
 
-/// /btw: a side question to a chat, answered by its own AI in a run of its own (Claude Code's `/btw`: it sees the
-/// conversation, has no tools, and neither the question nor the answer joins the chat; it never stops the turn under
-/// way). Claude Code answers on a fork of the chat's conversation (`compact::own_claude_command`: no tools, no tool
-/// servers, no hooks, nothing saved); another AI is given the chat as text (its newest `BTW_CAP` characters, keys
-/// masked) in a run that keeps nothing (`own_writes`). Either way it is told what the chat is doing right now: the
-/// steps of the turn under way.
 const BTW_CAP: usize = 60_000;
-/// How long a side answer may take.
 #[cfg(not(test))]
 const BTW_LIMIT: Duration = Duration::from_secs(120);
-/// Side questions being answered at once, in the whole app; a chat has one at a time.
 const BTW_AT_ONCE: usize = 3;
 static BTW_RUNNING: AtomicUsize = AtomicUsize::new(0);
 const BTW_ONE_AT_A_TIME: &str = "This chat is still answering your last side question. Ask again once it has.";
 const BTW_TOO_MANY: &str = "Other chats are answering side questions right now. Ask again in a moment.";
-/// Why a ChatGPT chat answers no side question (`Writer::runs_without_tools`).
 const BTW_NOT_ON_CHATGPT: &str = "Side questions aren't available on ChatGPT chats.";
 
-/// A side question's place: the app-wide count and the chat's own, let go when its run ends, however it ends.
 struct BtwRun(Arc<Agent>, Arc<AtomicBool>);
 
 impl Drop for BtwRun {
     fn drop(&mut self) {
         BTW_RUNNING.fetch_sub(1, Ordering::SeqCst);
-        let mut st = self.0.st.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.0.lock_unpoisoned();
         if st.btw.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.1)) {
             st.btw = None;
         }
@@ -2776,7 +2212,7 @@ fn own_writes(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool) -
 /// kind of tool denied). ChatGPT is never asked (`Writer::runs_without_tools`).
 pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool, limit: Duration) -> crate::compact::Wrote {
     let folder = crate::compact::folder();
-    let _ = std::fs::create_dir_all(&folder);
+    let _ = fs::create_dir_all(&folder);
     let (name, model) = (w.account_name.as_deref(), w.model.as_deref());
     if w.ai == "opencode" {
         // (Fridae's own OpenCode server, as the chat's turns run on; a chat on OpenCode's default: its plan's first model)
@@ -2829,14 +2265,41 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
     crate::compact::own_writes(cmd, input, limit, cancel, &move |out| printed_reply(&ai, out))
 }
 
-/// Runs `run` with a flag that says to give up, set once `limit` has passed, `cancel` is set, or the app is closing.
+enum OtherParser {
+    Gemini(antigravity::Turn),
+    Cursor(cursor::Turn),
+    ChatGpt(codex::Turn),
+}
+
+impl OtherParser {
+    fn new(kind: &str, gemini_data: Option<PathBuf>) -> Self {
+        match kind {
+            "gemini" => {
+                let mut t = antigravity::Turn::default();
+                t.data = gemini_data;
+                Self::Gemini(t)
+            }
+            "cursor" => Self::Cursor(cursor::Turn::default()),
+            _ => Self::ChatGpt(codex::Turn::default()),
+        }
+    }
+
+    fn feed(&mut self, e: &Value) -> Vec<Out> {
+        match self {
+            Self::Gemini(t) => t.feed(e),
+            Self::Cursor(t) => t.feed(e),
+            Self::ChatGpt(t) => t.feed(e),
+        }
+    }
+}
+
 fn within<T>(limit: Duration, cancel: &AtomicBool, run: impl FnOnce(&AtomicBool) -> T) -> T {
     let (gave_up, done) = (AtomicBool::new(false), AtomicBool::new(false));
-    let until = std::time::Instant::now() + limit;
+    let until = Instant::now() + limit;
     thread::scope(|sc| {
         sc.spawn(|| {
             while !done.load(Ordering::SeqCst) {
-                if cancel.load(Ordering::SeqCst) || shutting() || std::time::Instant::now() >= until {
+                if cancel.load(Ordering::SeqCst) || shutting() || Instant::now() >= until {
                     gave_up.store(true, Ordering::SeqCst);
                     return;
                 }
@@ -2849,18 +2312,12 @@ fn within<T>(limit: Duration, cancel: &AtomicBool, run: impl FnOnce(&AtomicBool)
     })
 }
 
-/// What another AI printed for one message, through its own parser: the reply's text and what it used.
 fn printed_reply(kind: &str, printed: &str) -> Result<(String, usage::Turn), String> {
-    let (mut gemini, mut chatgpt, mut cursor_turn) = (antigravity::Turn::default(), codex::Turn::default(), cursor::Turn::default());
+    let mut parser = OtherParser::new(kind, None);
     let (mut text, mut used, mut failed) = (Vec::new(), usage::Turn::default(), None);
     for line in printed.lines() {
         let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
-        let outs = match kind {
-            "gemini" => gemini.feed(&e),
-            "cursor" => cursor_turn.feed(&e),
-            _ => chatgpt.feed(&e),
-        };
-        for o in outs {
+        for o in parser.feed(&e) {
             match o {
                 Out::Text(t) => text.push(t),
                 Out::Usage(u) => used = u,
@@ -2885,28 +2342,16 @@ fn same_ai_handover(text: &str) -> String {
 }
 
 // ------------------------------------------------------------------- context and compaction
-// The context meter, the Compact button, compaction rows and idle compaction are ported from t3code (MIT, see
-// THIRD_PARTY.md): every AI compacts with its own command, as t3code's adapters send it, and every number shown is
-// one the AI reported.
 
-/// Used tokens over which an idle chat is compacted (t3code's threshold).
 pub const IDLE_COMPACT_TOKENS: u64 = 200_000;
-/// How long before its cache runs out an idle chat is compacted ("Before the cache expires").
 const IDLE_COMPACT_LEAD: f64 = 120.0;
-/// Claude compacts this many tokens short of the window it is given (t3code: Claude Code reports a 150,000 window
-/// as a 117,000 threshold).
 const CLAUDE_COMPACT_RESERVE: u64 = 33_000;
 
 pub const COMPACT_BUSY: &str = "Wait for the reply to finish, then compact.";
 pub const COMPACT_EMPTY: &str = "Start a conversation before compacting this chat.";
 pub const COMPACT_NOT_HERE: &str = "This AI can't compact its chat here.";
-/// Gemini's or Cursor's kept process closed before it took the command (a process per message has no such command).
 const COMPACT_LOST: &str = "The AI closed before it could compact this chat. Try again in a moment.";
 
-/// The command an AI compacts its own context with, as t3code's adapters send it (`compactThread`): Claude Code's
-/// `/compact`, Cursor's `/compress`, an ACP agent's advertised `/compact`, OpenCode's `/compact`. None for Codex:
-/// t3code compacts it through Codex's app server (`thread/compact/start`), and Fridae runs it as `codex exec`, which
-/// has no such thing.
 fn compact_command(ai: &str) -> Option<&'static str> {
     match ai {
         "claude" => Some("/compact"),
@@ -2917,10 +2362,6 @@ fn compact_command(ai: &str) -> Option<&'static str> {
     }
 }
 
-/// The context one of Claude's API messages left (its `usage`), as t3code reads it: input, cache written and cache
-/// read, plus output, of the last `iterations` entry of type "message" when there is one (after an advisor call
-/// the totals count the context twice). With the prompt cache's time from what the request wrote: one hour, five
-/// minutes, or not known. None when the message reports no input.
 fn claude_context(usage: &Value) -> Option<(u64, Option<f64>)> {
     if !usage.is_object() {
         return None;
@@ -2942,17 +2383,12 @@ fn claude_context(usage: &Value) -> Option<(u64, Option<f64>)> {
     Some((input + n(&sample["output_tokens"]), ttl))
 }
 
-/// The context's size from a Claude result's `modelUsage` (`{<model>: {contextWindow}}`): the turn's own model's,
-/// else the largest listed (a helper model such as Haiku may be listed beside it).
 fn claude_window(model_usage: &Value, model: Option<&str>) -> Option<u64> {
     let all = model_usage.as_object()?;
     let of = |v: &Value| v["contextWindow"].as_u64().filter(|n| *n > 0);
     model.and_then(|m| all.get(m)).and_then(of).or_else(|| all.values().filter_map(of).max())
 }
 
-/// Where the meter's tick goes, with "Compact after" set: Claude compacts 33,000 short of the window it is given,
-/// and only a window under the model's own counts (t3code); any other AI that can compact is compacted by the app
-/// once a reply leaves it at the setting. None: the AI decides by itself.
 fn compact_threshold(ai: &str, after: Option<u64>, max: Option<u64>) -> Option<u64> {
     let after = after?;
     match ai {
@@ -2962,10 +2398,6 @@ fn compact_threshold(ai: &str, after: Option<u64>, max: Option<u64>) -> Option<u
     }
 }
 
-/// Whether an idle Claude chat is due for its compaction before the cache expires (t3code's "beforeCacheExpires"):
-/// the mode is chosen, the chat is idle with nothing queued or waiting on the user, it has a conversation, it is
-/// over the threshold, its cache time is known and runs out within two minutes (and has not yet), its last turn was
-/// not itself a compaction, and this reply has not been acted on.
 fn idle_due(st: &State, mode: &str, now: f64) -> bool {
     mode == "before_cache_expires"
         && st.ai.as_deref() == Some("claude")
@@ -2979,14 +2411,11 @@ fn idle_due(st: &State, mode: &str, now: f64) -> bool {
         && st.ctx.cache_until.is_some_and(|until| now < until && now >= until - IDLE_COMPACT_LEAD)
 }
 
-/// The meter as a saved chat last showed it (its newest `context` event).
 fn context_from_log(log: &[Value]) -> Context {
     let Some(e) = log.iter().rev().find(|e| e["kind"] == "context") else { return Context::default() };
     Context { used: e["used"].as_u64(), max: e["max"].as_u64(), cache_until: e["cache_until"].as_f64(), at: e["at"].as_f64().unwrap_or(0.0) }
 }
 
-/// A reopened chat's compaction rows still "running": the app was closed or ended during them, so they ended
-/// there, as stopped. Returns how many were.
 fn stop_open_rows(log: &mut [Value]) -> usize {
     let mut n = 0;
     for e in log.iter_mut().filter(|e| e["kind"] == "compact" && e["state"] == "running") {
@@ -2996,18 +2425,13 @@ fn stop_open_rows(log: &mut [Value]) -> usize {
     n
 }
 
-/// A compaction row's id.
-fn new_cid() -> String {
-    paths::random_hex(1)[..12].to_string()
-}
+fn new_cid() -> String { paths::random_hex(1)[..12].to_string() }
 
-/// One round of idle compaction, beside the sweep of kept processes: each chat that is due (`idle_due`) is
-/// compacted once for its last reply (`start`: `Agent::compact`). Returns how many were started.
 fn idle_compactions(chats: Vec<Arc<Agent>>, mode: &str, now: f64, start: impl Fn(&Arc<Agent>) -> bool) -> usize {
     let mut started = 0;
     for a in chats {
         let due = {
-            let mut st = a.st.lock().unwrap();
+            let mut st = a.lock();
             let due = idle_due(&st, mode, now);
             if due {
                 st.idle_seen = st.replies;
@@ -3021,73 +2445,108 @@ fn idle_compactions(chats: Vec<Arc<Agent>>, mode: &str, now: f64, start: impl Fn
     started
 }
 
-/// Notes a kept process the chat gives up, before it is closed: it counts as there until it has been reaped.
 fn retire(st: &mut State, live: &Arc<Live>) {
     st.retiring.retain(|l| !l.reaped());
     st.retiring.push(live.clone());
 }
 
-/// How long a turn waits for the chat's earlier kept processes to be gone (closing one takes under half a second
-/// for agy; at most `CLOSE_WAIT` and the kill's grace).
 const RETIRE_WAIT: Duration = Duration::from_secs(12);
-
-/// How often keeping a Claude Code process may fail in one chat (it could not start, or died) before the chat stays
-/// on a process per turn for the rest of this run of the app.
 const LIVE_FAILS: u32 = 2;
 
-/// What a Claude Code turn is started with: everything but the conversation to resume and whether the process is kept
-/// open. Built afresh for every message, exactly as a process per turn is given it, so a kept process started with
-/// anything else (`key`) is replaced and no rule goes stale inside one.
+/// Shared child process setup (timeout, quiet, own process group, sanitized env).
+fn configure_child_cmd(cmd: &mut Command, kind: &str) {
+    cmd.env("MCP_TOOL_TIMEOUT", "900000");
+    paths::quiet(cmd);
+    paths::own_group(cmd);
+    paths::child_env(cmd, kind);
+}
+
+fn sanitize_gemini_shell(cmd: &mut Command) {
+    cmd.env("SHELL", antigravity::shell_override().unwrap_or_else(|| "/bin/sh".into()));
+    for (k, _) in std::env::vars_os() {
+        if k.to_str().is_some_and(paths::shell_injected) {
+            cmd.env_remove(k);
+        }
+    }
+}
+
+fn normalize_servers_for_key(servers: &Value) -> String {
+    let mut norm = servers.clone();
+    if let Some(env) = norm["rbxkit"]["env"].as_object_mut() {
+        env.remove("RBXKIT_AGENT_NAME");
+    }
+    norm.to_string()
+}
+
+fn os_args_lossy(args: &[OsString]) -> Vec<String> { args.iter().map(|a| a.to_string_lossy().into_owned()).collect() }
+
+fn attach_acp_env(servers: &mut Value, ai: &str, pictures: Option<&Path>, jobs: Option<&Path>) {
+    if let (Some(file), true) = (pictures, servers["rbxkit"].is_object()) {
+        servers["rbxkit"]["env"]["FRIDAE_TOOL_PICTURES"] = json!(file.display().to_string());
+    }
+    crate::jobs::set(servers, crate::caps::call_budget(ai, true), jobs);
+}
+
+/// Runs one kept ACP turn (Gemini or Cursor): resets picture log, builds fallback handover, runs `acp::turn`, drops jobs.
+#[allow(clippy::too_many_arguments)]
+fn run_acp_turn(
+    spec: &crate::acp::Spec,
+    jobs: Option<&Path>,
+    prompt: &str,
+    body: &str,
+    label: &str,
+    resume: Option<&str>,
+    a: &Arc<Agent>,
+    live: &Arc<Live>,
+    tp: &Arc<TurnProc>,
+    text: &str,
+    last: &Mutex<(Instant, bool, bool)>,
+    first: bool,
+) -> (TurnEnd, crate::acp::End) {
+    if let Some(file) = &spec.pictures {
+        let _ = file.parent().map(fs::create_dir_all);
+        let _ = fs::write(file, "");
+    }
+    let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
+    let fresh = resume.filter(|_| !prompt.is_empty() || label == "Cursor").map(|_| {
+        let st = a.lock();
+        let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+        let had = st.log[..upto].iter().any(|e| matches!(e["kind"].as_str(), Some("user") | Some("text")));
+        let chat = if had { same_ai_handover(&handover_text(&st.log[..upto], label, HANDOVER_CAP)) } else { String::new() };
+        antigravity::with_instructions(prompt, &(chat + body))
+    });
+    let end = crate::acp::turn(live, spec, resume, text, fresh.as_deref(), &mut host);
+    a.drop_jobs(jobs, true);
+    (host.t, end)
+}
+
 #[derive(Clone)]
 struct ClaudeLaunch {
-    exe: std::path::PathBuf,
-    /// arguments before all others: none for Claude Code (the tests' stand-in is a shell script given to `sh`)
-    first: Vec<std::ffi::OsString>,
-    args: Vec<std::ffi::OsString>,
-    cwd: std::path::PathBuf,
-    /// the tool servers written to the `--mcp-config` file (its path is the same for every turn of a chat)
+    exe: PathBuf,
+    first: Vec<OsString>,
+    args: Vec<OsString>,
+    cwd: PathBuf,
     servers: String,
-    /// the standing instructions, written to the `--append-system-prompt-file` file (its path is the same for every
-    /// turn of a chat): part of the key, so new instructions start a new process
     prompt: String,
-    /// whether the provider keys in the app's environment reach the process (`paths::child_env`)
     keys_on: bool,
-    /// the config folder of the account the turn runs on: None for the user's own, the app's folder for the second
-    /// account (`accounts`). Who is signed in, and so who pays, goes by it.
-    config_dir: Option<std::path::PathBuf>,
-    /// the chat's toolbox key (`app_mcp`), given to the process as `FRIDAE_MCP_KEY` (the `--mcp-config` file names
-    /// only `${FRIDAE_MCP_KEY}`). Not part of `key`: a key that rotates never replaces a kept process.
+    config_dir: Option<PathBuf>,
     mcp_key: Option<String>,
-    /// "Compact after" (Settings), given to Claude Code as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, as t3code gives it:
-    /// Claude compacts by itself 33,000 tokens short of it. None: Claude's own default.
     auto_compact: Option<u64>,
-    /// Model & effort for this turn: applied live via `control_request` (`set_model` / `apply_flag_settings`) on a warm
-    /// kept process instead of cold-restarting Claude CLI + MCP servers.
     model: Option<String>,
     effort: Option<String>,
 }
 
-/// Active model & effort tracked on a warm kept Claude Code `Live` process.
 struct ClaudeLiveState {
     model: Mutex<Option<String>>,
     effort: Mutex<Option<String>>,
 }
 
-/// Check whether Claude Code's local transcript `.jsonl` for `session_id` exists and contains at least one real
-/// `"user"` or `"assistant"` entry. Returns `true` when the `projects/` folder does not exist (fresh/synthetic env)
-/// so tests and non-standard homes are never disrupted.
-fn claude_transcript_valid(config_dir: Option<&std::path::Path>, session_id: &str) -> bool {
-    if session_id.is_empty() || session_id.contains(['/', '\\']) {
+fn claude_transcript_valid(config_dir: Option<&Path>, session_id: &str) -> bool {
+    if session_id.is_empty() || session_id.contains(['/', '\\']) || (cfg!(test) && config_dir.is_none()) {
         return true;
     }
-    if cfg!(test) && config_dir.is_none() {
-        return true;
-    }
-    let root = config_dir
-        .map(|d| d.to_path_buf())
-        .unwrap_or_else(|| claude_home().unwrap_or_else(paths::home_dir).join(".claude"));
-    let projects = root.join("projects");
-    let Ok(entries) = fs::read_dir(&projects) else {
+    let root = config_dir.map(Path::to_path_buf).unwrap_or_else(|| claude_home().unwrap_or_else(paths::home_dir).join(".claude"));
+    let Ok(entries) = fs::read_dir(root.join("projects")) else {
         return true;
     };
     let needle = format!("{session_id}.jsonl");
@@ -3095,40 +2554,22 @@ fn claude_transcript_valid(config_dir: Option<&std::path::Path>, session_id: &st
         let candidate = entry.path().join(&needle);
         if candidate.is_file() {
             let Ok(f) = fs::File::open(&candidate) else { return false };
-            use std::io::BufRead;
-            for line in std::io::BufReader::new(f).lines().take(256).flatten() {
-                if line.contains("\"type\":\"user\"")
-                    || line.contains("\"type\": \"user\"")
-                    || line.contains("\"type\":\"assistant\"")
-                    || line.contains("\"type\": \"assistant\"")
-                {
-                    return true;
-                }
-            }
-            return false;
+            return BufReader::new(f).lines().take(256).flatten().any(|line| {
+                ["\"type\":\"user\"", "\"type\": \"user\"", "\"type\":\"assistant\"", "\"type\": \"assistant\""].iter().any(|m| line.contains(m))
+            });
         }
     }
     false
 }
 
-/// Try to steer a running kept Claude Code turn directly over stdin (`priority: "next"`), working even while Claude
-/// is reasoning or writing prose without calling a tool.
 fn try_steer_claude_live(st: &State, text: &str) -> bool {
     let ai = st.ai.as_deref().map(str::to_string).unwrap_or_else(paths::default_ai);
     if ai != "claude" || st.phase != TurnPhase::Running || st.compact_turn.is_some() {
         return false;
     }
-    let Some(live) = st.live.as_ref() else { return false };
-    if live.exited() {
-        return false;
-    }
-    live.steer(&claude_live::message_id(), text).is_ok()
+    st.live.as_ref().is_some_and(|live| !live.exited() && live.steer(&claude_live::message_id(), text).is_ok())
 }
 
-/// The settings for one Claude Code session (`--settings`): the board's hook (`hooks`), and in Ask me an "ask" rule
-/// for each of the app's tools that run code the AI writes (`opencode::RUNS_CODE`) the user has not allowed by name.
-/// `mcp__rbxkit` allows the server's other tools; an ask rule wins over an allow, and with nobody to ask Claude Code
-/// refuses the call, which comes back in the turn's `permission_denials` and becomes the card (`claude_blocked`).
 fn claude_session_settings(hooks: Option<&str>, full: bool, allowed: &[String]) -> Option<String> {
     let mut v = hooks.and_then(|h| serde_json::from_str::<Value>(h).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     let ask: Vec<String> = if full { Vec::new() } else { crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| format!("mcp__rbxkit__{t}")).collect() };
@@ -3138,7 +2579,6 @@ fn claude_session_settings(hooks: Option<&str>, full: bool, allowed: &[String]) 
     v.as_object().is_some_and(|o| !o.is_empty()).then(|| v.to_string())
 }
 
-/// Extends `claude_session_settings` with `showThinkingSummaries: true` for live reasoning display during turns.
 fn claude_launch_settings(hooks: Option<&str>, full: bool, allowed: &[String]) -> String {
     let mut v = claude_session_settings(hooks, full, allowed)
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
@@ -3148,81 +2588,59 @@ fn claude_launch_settings(hooks: Option<&str>, full: bool, allowed: &[String]) -
     v.to_string()
 }
 
-/// Everything a Claude Code turn's start depends on, as `send` has it for a message.
 struct ClaudeSettings<'a> {
-    exe: &'a std::path::Path,
-    mcp_config: &'a std::path::Path,
+    exe: &'a Path,
+    mcp_config: &'a Path,
     servers: &'a Value,
-    /// the programs the user allowed from a "blocked" card or Setup
     allowed: &'a [String],
-    /// the app's own files, never written by an agent (`claude_denied`)
     denied: &'a [String],
     full: bool,
-    /// the standing instructions: the mode's texts, the role, the team, the user's house rules
     prompt: &'a str,
-    /// the file they are written to for Claude (`write_prompt_file`): on Windows a command line holds at most 32,767
-    /// characters, which a Studio turn's instructions reached
-    prompt_file: &'a std::path::Path,
-    kit: &'a std::path::Path,
+    prompt_file: &'a Path,
+    kit: &'a Path,
     project: Option<&'a str>,
     model: Option<&'a str>,
     effort: Option<&'a str>,
-    /// where a chat without a game folder works
-    work: &'a std::path::Path,
+    work: &'a Path,
     keys_on: bool,
-    /// the second account's folder, when the turn runs on it
-    config_dir: Option<&'a std::path::Path>,
-    /// settings for this session only (`--settings`): the swarm board's hook (`swarm::live::claude_settings`)
+    config_dir: Option<&'a Path>,
     settings: Option<&'a str>,
 }
 
 impl ClaudeLaunch {
     fn new(s: &ClaudeSettings) -> ClaudeLaunch {
-        let mut args: Vec<std::ffi::OsString> = Vec::new();
-        let mut add = |a: &[&str]| args.extend(a.iter().map(std::ffi::OsString::from));
-        add(&["--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config"]);
+        let mut args: Vec<OsString> = ["--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
         args.push(s.mcp_config.into());
-        let mut add = |a: &[&str]| args.extend(a.iter().map(std::ffi::OsString::from));
-        add(&["--allowedTools", "mcp__rbxkit", "mcp__Roblox_Studio", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"]);
-        if s.servers[crate::agy_fast::SERVER_NAME].is_object() {
-            if let Some(at) = args.iter().position(|a| a == "--allowedTools") {
-                args.insert(at + 1, format!("mcp__{}", crate::agy_fast::SERVER_NAME).into());
-            }
+        args.extend(["--allowedTools", "mcp__rbxkit", "mcp__Roblox_Studio", "Read", "Write", "Edit", "Glob", "Grep", "WebSearch", "WebFetch"].into_iter().map(OsString::from));
+        if s.servers[crate::agy_fast::SERVER_NAME].is_object()
+            && let Some(at) = args.iter().position(|a| a == "--allowedTools")
+        {
+            args.insert(at + 1, format!("mcp__{}", crate::agy_fast::SERVER_NAME).into());
         }
-        // the programs the user allowed, through either shell
         args.extend(s.allowed.iter().flat_map(|p| [format!("Bash({p}:*)"), format!("PowerShell({p}:*)")]).map(Into::into));
-        // the app's settings (allowed programs, keys) are never written by an agent, in any mode: deny rules
-        // hold in bypass mode too. `//` makes the path absolute in Claude Code's rules.
         args.push("--disallowedTools".into());
         args.extend(s.denied.iter().map(Into::into));
-        let mut add = |a: &[&str]| args.extend(a.iter().map(std::ffi::OsString::from));
-        // full auto skips every other permission check
-        add(&["--permission-mode", if s.full { "bypassPermissions" } else { "acceptEdits" }, "--append-system-prompt-file"]);
+        args.extend(["--permission-mode", if s.full { "bypassPermissions" } else { "acceptEdits" }, "--append-system-prompt-file"].into_iter().map(OsString::from));
         args.push(s.prompt_file.into());
-        args.push("--add-dir".into());
-        args.push(s.kit.into());
-        if let Some(p) = s.project {
-            args.extend(["--add-dir".into(), p.into()]);
+        args.extend(["--add-dir".into(), s.kit.into()]);
+        for (flag, val) in [("--add-dir", s.project), ("--model", s.model), ("--effort", s.effort)] {
+            if let Some(v) = val {
+                args.extend([flag.into(), v.into()]);
+            }
         }
-        if let Some(m) = s.model {
-            args.extend(["--model".into(), m.into()]);
-        }
-        if let Some(e) = s.effort {
-            args.extend(["--effort".into(), e.into()]);
-        }
-        // the board's hook and live thinking summaries: per session only, never the user's own settings
         args.extend(["--settings".into(), claude_launch_settings(s.settings, s.full, s.allowed).into()]);
-        // the conversation lives in the project folder when there is one, so the agent works among the game's files
-        let cwd = s.project.map(std::path::PathBuf::from).unwrap_or_else(|| s.work.to_path_buf());
         ClaudeLaunch {
             exe: s.exe.to_path_buf(),
             first: Vec::new(),
             args,
-            cwd,
+            cwd: s.project.map(PathBuf::from).unwrap_or_else(|| s.work.to_path_buf()),
             servers: s.servers.to_string(),
             prompt: s.prompt.to_string(),
             keys_on: s.keys_on,
-            config_dir: s.config_dir.map(std::path::Path::to_path_buf),
+            config_dir: s.config_dir.map(Path::to_path_buf),
             mcp_key: None,
             auto_compact: None,
             model: s.model.map(str::to_string),
@@ -3230,24 +2648,20 @@ impl ClaudeLaunch {
         }
     }
 
-    /// Fridae's toolbox for this launch: its tools pre-allowed (`mcp__fridae`, as `mcp__rbxkit`), its key for the
-    /// process's environment. (The server's entry, with the placeholder, is in the servers written to the file.)
     fn toolbox(&mut self, wire: Option<&crate::app_mcp::Wire>) {
         let Some(w) = wire else {
             self.mcp_key = None;
             return;
         };
         let own = format!("mcp__{}", crate::app_mcp::SERVER_NAME);
-        if !self.args.iter().any(|a| a.to_string_lossy() == own) {
-            if let Some(at) = self.args.iter().position(|a| a == "--allowedTools") {
-                self.args.insert(at + 1, own.into());
-            }
+        if !self.args.iter().any(|a| a.to_string_lossy() == own)
+            && let Some(at) = self.args.iter().position(|a| a == "--allowedTools")
+        {
+            self.args.insert(at + 1, own.into());
         }
         self.mcp_key = Some(w.raw.clone());
     }
 
-    /// The command: `live` for a process kept open and sent messages as JSON lines (each played back, so a turn's
-    /// lines can be told from an earlier turn's), else one that reads its one message from stdin and exits.
     fn command(&self, live: bool, session: Option<&str>) -> Command {
         let mut cmd = Command::new(&self.exe);
         cmd.args(&self.first).arg("-p");
@@ -3259,20 +2673,13 @@ impl ClaudeLaunch {
             cmd.args(["--resume", s]);
         }
         cmd.current_dir(&self.cwd);
-        // a texture request may wait minutes for the user
-        cmd.env("MCP_TOOL_TIMEOUT", "900000");
-        paths::quiet(&mut cmd);
-        paths::own_group(&mut cmd); // Stop ends the agent and all it started (Unix), never the app
-        paths::child_env(&mut cmd, "claude");
+        configure_child_cmd(&mut cmd, "claude");
         if let Some(h) = claude_home() {
             cmd.env("HOME", h);
         }
-        // the second account: its own config folder, where its sign-in and its conversations are
-        // (and the folder its sign-in is stored under: `accounts::point`)
         if let Some(dir) = &self.config_dir {
             crate::accounts::point(&mut cmd, dir);
         }
-        // the toolbox's key, which Claude Code puts in the server's header (`${FRIDAE_MCP_KEY}` in the file)
         if let Some(k) = &self.mcp_key {
             cmd.env("FRIDAE_MCP_KEY", k);
         }
@@ -3282,15 +2689,10 @@ impl ClaudeLaunch {
         cmd
     }
 
-    /// Everything a kept process was started with that a later message could need otherwise. Model and effort values
-    /// are excluded so switching model/effort applies live via `control_request` without restarting Claude + MCP; only
-    /// dropping effort from `Some` to `None` changes the key (per Ferrum's `can_apply_live`).
+    /// Launch key excluding live-updatable model/effort values (only dropping effort `Some -> None` changes the key).
     fn key(&self) -> String {
-        let mut servers_v: Value = serde_json::from_str(&self.servers).unwrap_or(Value::Null);
-        if let Some(env) = servers_v["rbxkit"]["env"].as_object_mut() {
-            env.remove("RBXKIT_AGENT_NAME");
-        }
-        let mut key_args: Vec<String> = Vec::with_capacity(self.args.len());
+        let servers_v: Value = serde_json::from_str(&self.servers).unwrap_or(Value::Null);
+        let mut key_args = Vec::with_capacity(self.args.len());
         let mut i = 0;
         while i < self.args.len() {
             let s = self.args[i].to_string_lossy();
@@ -3302,137 +2704,60 @@ impl ClaudeLaunch {
             i += 1;
         }
         json!([
-            self.exe,
-            self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(),
-            key_args,
-            self.model.is_some(),
-            self.effort.is_some(),
-            self.cwd,
-            servers_v.to_string(),
-            self.prompt,
-            self.keys_on,
-            self.config_dir,
-            self.auto_compact
-        ]).to_string()
+            self.exe, os_args_lossy(&self.first), key_args, self.model.is_some(), self.effort.is_some(),
+            self.cwd, normalize_servers_for_key(&servers_v), self.prompt, self.keys_on, self.config_dir, self.auto_compact
+        ])
+        .to_string()
     }
 }
 
-/// An AI kept open for a chat (`caps.live`): what its process is started with for a message, and how a turn runs on
-/// it. Everything else about keeping a process is the same for every AI (`Agent::live_turn`, `read_live`): the launch
-/// key, the fallback to a process per turn, idle closing, the ledger.
 trait Kept: Clone + Send + 'static {
-    /// The AI's id ("claude", "gemini").
     fn ai(&self) -> &'static str;
-    /// Everything a kept process is started with, or decides by, that a later message could need otherwise.
     fn key(&self) -> String;
-    /// Starts the process to keep, resuming `session` when the chat has one.
     fn start(&self, session: Option<&str>, key: String) -> std::io::Result<Arc<Live>>;
-    /// The same message for a process of its own (the fallback): its command and what goes in on its stdin.
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String);
-    /// One turn on the kept process: the message written and the output read to the turn's end. `first`: the
-    /// process's first turn.
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(std::time::Instant, bool, bool)>, first: bool) -> TurnEnd;
-    /// Whether a conversation of this AI's takes one process at a time: a turn then waits until the chat's earlier
-    /// kept processes are gone before it touches the conversation (agy keeps each in a database file of its own;
-    /// Claude Code's new process was measured beside its old one).
-    fn alone(&self) -> bool {
-        false
-    }
-    /// Whether this message, in this chat, can run on a kept process at all (Cursor: only Ask me, only Auto, and
-    /// only a chat whose conversation a kept process made or that has none yet). When not, the chat's kept process,
-    /// if it has one, is closed and the message goes to a process of its own (`fall_back`).
-    fn fits(&self, _a: &Arc<Agent>) -> bool {
-        true
-    }
-    /// Tests: the command the kept process would be started with, where the AI's launch has one of its own (None:
-    /// not told).
+    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd;
+    fn alone(&self) -> bool { false }
+    fn fits(&self, _a: &Arc<Agent>) -> bool { true }
     #[cfg(test)]
-    fn kept_command_for_test(&self) -> Option<Command> {
-        None
-    }
-    /// The same message for a process of its own, when the kept way is not taken or has failed before anything was
-    /// shown: the chat's conversation resumed (`per_turn`). An AI whose kept process keeps conversations a process
-    /// per message cannot open (Cursor) hands the chat over as text here instead. None: Stop was pressed while that
-    /// hand-over's summary was being written, and nothing is to be started.
+    fn kept_command_for_test(&self) -> Option<Command> { None }
     fn fall_back(&self, a: &Arc<Agent>, text: &str) -> Option<(Command, String)> {
-        let session = a.st.lock().unwrap().session.clone();
+        let session = a.lock().session.clone();
         Some(self.per_turn(session.as_deref(), text))
     }
-    /// What takes the turn the kept process begins by itself once the tasks a turn left in the background end
-    /// (`Agent::woke`): None for an AI whose kept process is never left to do that (it is closed, as before).
-    fn wakes(&self) -> Option<Woken> {
-        None
-    }
-    /// Whether this is such a turn (nothing was written for it, so there is nothing to send again).
-    fn woken(&self) -> bool {
-        false
-    }
+    fn wakes(&self) -> Option<Woken> { None }
+    fn woken(&self) -> bool { false }
 }
 
-/// The turn a kept Claude Code process began by itself when the tasks its last turn left in the background ended
-/// (measured: `tests/fixtures/claude/live-background.ndjson`): taken by the chat as a turn of its own (`Agent::woke`),
-/// so what the AI then says (the result it said it would report) is shown, and Stop and the chat's way of carrying on
-/// work as for any turn. Nothing is written to the process for it, and everything it says from here is this turn's.
 #[derive(Clone)]
 struct Woken(ClaudeLaunch);
 
 impl Kept for Woken {
-    fn ai(&self) -> &'static str {
-        "claude"
-    }
+    fn ai(&self) -> &'static str { "claude" }
+    fn key(&self) -> String { self.0.key() }
+    fn start(&self, session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> { Kept::start(&self.0, session, key) }
+    fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) { Kept::per_turn(&self.0, session, text) }
 
-    fn key(&self) -> String {
-        self.0.key()
-    }
-
-    fn start(&self, session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
-        Kept::start(&self.0, session, key)
-    }
-
-    fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
-        Kept::per_turn(&self.0, session, text)
-    }
-
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, _text: &str, last: &Mutex<(std::time::Instant, bool, bool)>, _first: bool) -> TurnEnd {
-        tp.taken(); // it has begun: what is in its group now is not this turn's work (`stop_live`)
+    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, _text: &str, last: &Mutex<(Instant, bool, bool)>, _first: bool) -> TurnEnd {
+        tp.taken();
         let rx = live.lines();
         let mut lines = std::iter::from_fn(|| rx.recv().ok());
-        // (`first`: nothing read from here is left over from an earlier turn; no message id is waited for)
         a.consume_lines(&mut lines, "claude", last, || {}, Some(LiveTurn { tp, message: "", first: true, marks: &live.marks_turns }))
     }
 
-    fn fall_back(&self, _a: &Arc<Agent>, _text: &str) -> Option<(Command, String)> {
-        None
-    }
-
-    fn wakes(&self) -> Option<Woken> {
-        Some(self.clone())
-    }
-
-    fn woken(&self) -> bool {
-        true
-    }
+    fn fall_back(&self, _a: &Arc<Agent>, _text: &str) -> Option<(Command, String)> { None }
+    fn wakes(&self) -> Option<Woken> { Some(self.clone()) }
+    fn woken(&self) -> bool { true }
 }
 
 impl Kept for ClaudeLaunch {
-    fn ai(&self) -> &'static str {
-        "claude"
-    }
-
-    fn wakes(&self) -> Option<Woken> {
-        Some(Woken(self.clone()))
-    }
-
-    fn key(&self) -> String {
-        ClaudeLaunch::key(self)
-    }
+    fn ai(&self) -> &'static str { "claude" }
+    fn wakes(&self) -> Option<Woken> { Some(Woken(self.clone())) }
+    fn key(&self) -> String { ClaudeLaunch::key(self) }
 
     fn start(&self, session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
         let live = Live::start(self.command(true, session), key)?;
-        live.set_state(Arc::new(ClaudeLiveState {
-            model: Mutex::new(self.model.clone()),
-            effort: Mutex::new(self.effort.clone()),
-        }));
+        live.set_state(Arc::new(ClaudeLiveState { model: Mutex::new(self.model.clone()), effort: Mutex::new(self.effort.clone()) }));
         Ok(live)
     }
 
@@ -3440,35 +2765,23 @@ impl Kept for ClaudeLaunch {
         (self.command(false, session), text.to_string())
     }
 
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(std::time::Instant, bool, bool)>, first: bool) -> TurnEnd {
-        if !first {
-            if let Some(cs) = live.state().and_then(|s| s.downcast::<ClaudeLiveState>().ok()) {
-                let mut active_m = cs.model.lock().unwrap_or_else(|e| e.into_inner());
-                if self.model != *active_m {
-                    if let Some(m) = self.model.as_deref() {
-                        if live.set_model(m) {
-                            *active_m = self.model.clone();
-                        }
-                    }
-                }
-                let mut active_e = cs.effort.lock().unwrap_or_else(|e| e.into_inner());
-                if self.effort != *active_e {
-                    if let Some(e) = self.effort.as_deref() {
-                        if live.apply_flag_settings(json!({"effortLevel": e})) {
-                            *active_e = self.effort.clone();
-                        }
-                    }
-                }
+    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
+        if !first && let Some(cs) = live.state().and_then(|s| s.downcast::<ClaudeLiveState>().ok()) {
+            let mut active_m = cs.model.lock().unwrap_or_else(|e| e.into_inner());
+            if self.model != *active_m && let Some(m) = self.model.as_deref() && live.set_model(m) {
+                *active_m = self.model.clone();
+            }
+            let mut active_e = cs.effort.lock().unwrap_or_else(|e| e.into_inner());
+            if self.effort != *active_e && let Some(e) = self.effort.as_deref() && live.apply_flag_settings(json!({"effortLevel": e})) {
+                *active_e = self.effort.clone();
             }
         }
         let message = claude_live::message_id();
         if live.say(&message, text).is_err() {
-            tp.end(); // its output then ends, and the turn with it (`read_live`: nothing shown, so it is sent again)
+            tp.end();
         }
         let rx = live.lines();
         let mut lines = std::iter::from_fn(|| rx.recv().ok());
-        // noted in the ledger again at a new process's first line, as a per-turn process is: the command line the
-        // ledger matches on is the one it has by then
         let on_first = || {
             if first {
                 crate::procs::record("claude", live.pid);
@@ -3478,105 +2791,99 @@ impl Kept for ClaudeLaunch {
     }
 }
 
-/// What a Gemini turn is started with on the kept path (`agy acp`, see `acp`), and what its permission requests are
-/// answered by. Built afresh for every message from the app's memory, as Claude's is; a kept process started with
-/// anything else (`key`) is closed and a new one resumes the conversation, so no mode, folder, tool server, model or
-/// allowed program can go stale inside one. The same settings give the per-message command (`per_turn`), which is
-/// today's `antigravity::command` and resumes the same conversation: agy keeps both kinds in one store.
 #[derive(Clone)]
 struct GeminiLaunch {
-    exe: std::path::PathBuf,
-    /// arguments before all others: none for agy (the tests' stand-in is a shell script given to `sh`)
-    first: Vec<std::ffi::OsString>,
-    /// agy's data folder when it is not `~/.gemini` (FRIDAE_AGY_DIR, testing only): given as `--gemini-dir`
-    data_dir: Option<std::path::PathBuf>,
-    /// the HOME agy runs with when it is not the app's: the second account's home (`accounts`), which is where
-    /// that account's sign-in and conversations are (never the testing override: `own_home`). Part of the key: a process started
-    /// in one home is never sent a message meant for the other account.
-    home: Option<std::path::PathBuf>,
-    /// the HOME agy runs with on the user's own account under the testing override (FRIDAE_AGY_HOME, `agy_home`):
-    /// given as HOME alone, never as a second account's home is (`accounts::home`, which on Windows would also
-    /// move USERPROFILE and put agy's sign-in in a file, away from the user's own). Part of the key as `home` is.
-    own_home: Option<std::path::PathBuf>,
-    /// the workspace, the tool servers, the model and effort, and the rules its requests are answered by
+    exe: PathBuf,
+    first: Vec<OsString>,
+    data_dir: Option<PathBuf>,
+    home: Option<PathBuf>,
+    own_home: Option<PathBuf>,
     spec: crate::acp::Spec,
-    /// whether the provider keys in the app's environment reach the process (`paths::child_env`)
     keys_on: bool,
-    /// the programs the user allowed, and a fingerprint of every guarded setting (`paths::GUARDED`): a change to
-    /// any of them starts another process
     allowed: Vec<String>,
     guarded: String,
-    /// where the app's tool server notes its long calls' jobs for this chat (`jobs`)
-    jobs: Option<std::path::PathBuf>,
-    /// the standing instructions, and the message without them or the chat so far: should agy not have the chat's
-    /// conversation after all, the new one it makes gets them as a conversation's first message does
+    jobs: Option<PathBuf>,
     prompt: String,
     body: String,
 }
 
-/// Everything a Gemini turn's start depends on, as `send` has it for a message.
 struct GeminiSettings<'a> {
-    exe: &'a std::path::Path,
+    exe: &'a Path,
     agent_id: &'a str,
-    /// the chat's folder: its game, or the app's folder for the chat
-    workspace: &'a std::path::Path,
+    workspace: &'a Path,
     servers: &'a Value,
     model: Option<&'a str>,
     effort: Option<&'a str>,
-    /// Full auto or Studio
     full: bool,
-    kit: &'a std::path::Path,
-    work: &'a std::path::Path,
-    /// what no AI's file tools may write (`paths::never_written`): places, and folders whose hidden names count
-    protected: &'a [std::path::PathBuf],
-    hidden_in: &'a [std::path::PathBuf],
-    /// where the app's tool server notes its results' pictures for this chat
-    pictures: Option<&'a std::path::Path>,
-    /// where it notes its long calls' jobs (`jobs::file`)
-    jobs: Option<&'a std::path::Path>,
-    /// the programs the user allowed, and all the guarded settings, from the app's memory
+    kit: &'a Path,
+    work: &'a Path,
+    protected: &'a [PathBuf],
+    hidden_in: &'a [PathBuf],
+    pictures: Option<&'a Path>,
+    jobs: Option<&'a Path>,
     allowed: &'a [String],
     guarded: &'a Map<String, Value>,
     keys_on: bool,
-    /// the home folder agy runs with, and its data folder when not `<home>/.gemini`
-    home: &'a std::path::Path,
-    data_dir: Option<&'a std::path::Path>,
-    /// a second account's home, which agy is given as its home (`GeminiLaunch.home`, `accounts::home`)
-    home_env: Option<&'a std::path::Path>,
+    home: &'a Path,
+    data_dir: Option<&'a Path>,
+    home_env: Option<&'a Path>,
+}
+
+fn base_acp_rules(full: bool, agent_id: &str, servers: &Value) -> crate::acp::Rules {
+    crate::acp::Rules {
+        full,
+        agent_id: agent_id.to_string(),
+        servers: servers.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default(),
+        writes: Vec::new(),
+        reads: Vec::new(),
+        protected: Vec::new(),
+        hidden_in: Vec::new(),
+        secrets: Vec::new(),
+        agent_dir: PathBuf::new(),
+        images: true,
+    }
 }
 
 impl GeminiLaunch {
     fn new(s: &GeminiSettings) -> GeminiLaunch {
         let rules = crate::acp::Rules {
-            full: s.full,
-            agent_id: s.agent_id.to_string(),
-            servers: s.servers.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default(),
-            // as a process per message has it: Ask me writes in the workspace only
             writes: vec![s.workspace.to_path_buf()],
             reads: vec![s.kit.to_path_buf(), s.work.join("attachments"), s.work.join("chat-images")],
-            // the app's own files, and the workspace's list of tool servers: agy starts whatever that list names
             protected: s.protected.iter().cloned().chain(antigravity::OWN_FILES.iter().map(|f| s.workspace.join(".agents").join(f))).collect(),
             hidden_in: s.hidden_in.to_vec(),
-            // the places that hold a sign-in or a key: never read or written, in any mode
             secrets: paths::app_secrets(),
-            agent_dir: s.data_dir.map(std::path::Path::to_path_buf).unwrap_or_else(|| s.home.join(".gemini")).join("antigravity-cli"),
-            // Setup's switch, from the settings this launch was given (the app's memory): on unless switched off
+            agent_dir: s.data_dir.map(Path::to_path_buf).unwrap_or_else(|| s.home.join(".gemini")).join("antigravity-cli"),
             images: s.guarded.get("gemini_images").and_then(Value::as_bool).unwrap_or(true),
+            ..base_acp_rules(s.full, s.agent_id, s.servers)
         };
-        // the app's tool server is told where to note its results' pictures (a tool's result does not come over ACP)
         let mut servers = s.servers.clone();
-        if let (Some(file), true) = (s.pictures, servers["rbxkit"].is_object()) {
-            servers["rbxkit"]["env"]["FRIDAE_TOOL_PICTURES"] = json!(file.display().to_string());
+        attach_acp_env(&mut servers, "gemini", s.pictures, s.jobs);
+        let spec = crate::acp::Spec {
+            agent: crate::acp::Agent::Agy,
+            cwd: s.workspace.to_path_buf(),
+            servers,
+            model: s.model.map(str::to_string),
+            effort: s.effort.map(str::to_string),
+            rules,
+            pictures: s.pictures.map(Path::to_path_buf),
+            toolbox: None,
+        };
+        GeminiLaunch {
+            exe: s.exe.to_path_buf(),
+            first: Vec::new(),
+            data_dir: s.data_dir.map(Path::to_path_buf),
+            home: s.home_env.map(Path::to_path_buf),
+            own_home: None,
+            spec,
+            keys_on: s.keys_on,
+            allowed: s.allowed.to_vec(),
+            guarded: gemini_env_print(s.guarded),
+            jobs: s.jobs.map(Path::to_path_buf),
+            prompt: String::new(),
+            body: String::new(),
         }
-        // over ACP agy cuts a tool server's call off after three minutes (measured): the app's server is told to
-        // answer inside that, and keeps longer work going as a job (`jobs`)
-        crate::jobs::set(&mut servers, crate::caps::call_budget("gemini", true), s.jobs);
-        let spec = crate::acp::Spec { agent: crate::acp::Agent::Agy, cwd: s.workspace.to_path_buf(), servers, model: s.model.map(str::to_string), effort: s.effort.map(str::to_string), rules, pictures: s.pictures.map(std::path::Path::to_path_buf), toolbox: None };
-        let guarded = gemini_env_print(s.guarded);
-        GeminiLaunch { exe: s.exe.to_path_buf(), first: Vec::new(), data_dir: s.data_dir.map(std::path::Path::to_path_buf), home: s.home_env.map(std::path::Path::to_path_buf), own_home: None, spec, keys_on: s.keys_on, allowed: s.allowed.to_vec(), guarded, jobs: s.jobs.map(std::path::Path::to_path_buf), prompt: String::new(), body: String::new() }
     }
 
-    /// The kept process: `agy acp`, in the chat's workspace.
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.exe);
         cmd.args(&self.first).arg("acp");
@@ -3584,35 +2891,15 @@ impl GeminiLaunch {
             cmd.arg("--gemini-dir").arg(d);
         }
         cmd.current_dir(&self.spec.cwd);
-        // a texture request may wait minutes for the user
-        cmd.env("MCP_TOOL_TIMEOUT", "900000");
-        paths::quiet(&mut cmd);
-        paths::own_group(&mut cmd); // Stop ends the agent and all it started (Unix), never the app
-        paths::child_env(&mut cmd, "gemini");
-        // the app's check of a command is written for `/bin/sh` (`paths::command_allowed`): the shell agy is told
-        // of, and none of the variables a shell acts on at start
-        cmd.env("SHELL", antigravity::shell_override().unwrap_or_else(|| "/bin/sh".into()));
-        for (k, _) in std::env::vars_os() {
-            if k.to_str().is_some_and(paths::shell_injected) {
-                cmd.env_remove(k);
-            }
-        }
-        // the chat's own id, for the board's hook: the workspace's hooks file is shared by every chat on the folder
-        // and names whichever wrote it last, so the hook goes by this (`swarm::live::hook_chat`)
+        configure_child_cmd(&mut cmd, "gemini");
+        sanitize_gemini_shell(&mut cmd);
         cmd.env("RBXKIT_AGENT_ID", &self.spec.rules.agent_id);
         self.homes(&mut cmd);
         cmd
     }
 
-    /// Fridae's toolbox for the kept process: handed to its session in memory (`acp::servers_param`), its calls
-    /// allowed as the app's other servers' are (`acp::decide`). Never on a process per message: agy reads those
-    /// servers from the project's own list, where a key must not be written.
-    fn toolbox(&mut self, wire: Option<&crate::app_mcp::Wire>) {
-        set_acp_toolbox(&mut self.spec, wire);
-    }
+    fn toolbox(&mut self, wire: Option<&crate::app_mcp::Wire>) { set_acp_toolbox(&mut self.spec, wire); }
 
-    /// agy's home on `cmd`, when it is not the app's: a second account's in full (`accounts::home`), the testing
-    /// override's for the user's own account as HOME alone (as `signin::tool_env` gives it).
     fn homes(&self, cmd: &mut Command) {
         if let Some(h) = &self.home {
             crate::accounts::home(cmd, h);
@@ -3621,27 +2908,24 @@ impl GeminiLaunch {
         }
     }
 
-    /// Everything a kept process was started with (binary, account home, workspace, tool servers, and Gemini env keys);
-    /// model, effort, and approval mode/rules travel per turn over ACP so changing them reuses the live process.
     fn key(&self) -> String {
         let r = &self.spec.rules;
-        let mut servers_norm = self.spec.servers.clone();
-        if let Some(env) = servers_norm["rbxkit"]["env"].as_object_mut() {
-            env.remove("RBXKIT_AGENT_NAME");
-        }
-        json!([self.exe, self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.data_dir, self.home, self.own_home, self.spec.cwd, servers_norm.to_string(),
-               r.agent_id, r.servers, r.agent_dir, self.spec.pictures, self.keys_on, self.guarded, toolbox_print(&self.spec)])
+        json!([
+            self.exe, os_args_lossy(&self.first), self.data_dir, self.home, self.own_home, self.spec.cwd,
+            normalize_servers_for_key(&self.spec.servers), r.agent_id, r.servers, r.agent_dir,
+            self.spec.pictures, self.keys_on, self.guarded, toolbox_print(&self.spec)
+        ])
         .to_string()
     }
 }
 
 #[cfg_attr(test, allow(dead_code))]
 struct WarmAcp {
-    exe: std::path::PathBuf,
-    home: Option<std::path::PathBuf>,
+    exe: PathBuf,
+    home: Option<PathBuf>,
     keys_on: bool,
     live: Arc<Live>,
-    made: std::time::Instant,
+    made: Instant,
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -3651,15 +2935,27 @@ const WARM_ACP_CAP: usize = 3;
 #[cfg_attr(test, allow(dead_code))]
 const WARM_ACP_TTL: Duration = Duration::from_secs(10 * 60);
 
+#[cfg(not(test))]
+fn prune_warm_acp(pool: &mut Vec<WarmAcp>) -> Vec<Arc<Live>> {
+    let mut stale = Vec::new();
+    let mut i = 0;
+    while i < pool.len() {
+        if pool[i].made.elapsed() >= WARM_ACP_TTL || pool[i].live.exited() || pool[i].live.reaped() {
+            stale.push(pool.remove(i).live);
+        } else {
+            i += 1;
+        }
+    }
+    stale
+}
+
 fn drain_warm_acp() {
-    let all: Vec<WarmAcp> = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
-    for w in all {
+    for w in WARM_ACP.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
         w.live.close();
     }
 }
 
-/// Pre-spawns and initializes one standby `agy acp` process on the best ready Gemini account so the next Gemini
-/// turn wakes straight into `session/new` or `session/resume` without waiting for cold process + MCP init.
+/// Pre-spawns and initializes one standby `agy acp` process on the best ready Gemini account.
 pub fn warm_gemini_standby() {
     #[cfg(not(test))]
     {
@@ -3679,40 +2975,24 @@ pub fn warm_gemini_standby() {
             return;
         }
         let keys_on = paths::env_keys_on();
-        let stale: Vec<WarmAcp> = {
+        let stale = {
             let mut pool = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner());
-            let mut stale = Vec::new();
-            let mut i = 0;
-            while i < pool.len() {
-                if pool[i].made.elapsed() >= WARM_ACP_TTL || pool[i].live.exited() || pool[i].live.reaped() {
-                    stale.push(pool.remove(i));
-                } else {
-                    i += 1;
-                }
-            }
+            let stale = prune_warm_acp(&mut pool);
             let same_count = pool.iter().filter(|w| w.exe == exe && w.home == home && w.keys_on == keys_on).count();
             if pool.len() >= WARM_ACP_CAP || same_count >= 2 {
                 return;
             }
             stale
         };
-        for w in stale {
-            w.live.close();
+        for l in stale {
+            l.close();
         }
         let mut cmd = Command::new(&exe);
         cmd.arg("acp");
         let _ = fs::create_dir_all(&PATHS.work);
         cmd.current_dir(&PATHS.work);
-        cmd.env("MCP_TOOL_TIMEOUT", "900000");
-        paths::quiet(&mut cmd);
-        paths::own_group(&mut cmd);
-        paths::child_env(&mut cmd, "gemini");
-        cmd.env("SHELL", antigravity::shell_override().unwrap_or_else(|| "/bin/sh".into()));
-        for (k, _) in std::env::vars_os() {
-            if k.to_str().is_some_and(paths::shell_injected) {
-                cmd.env_remove(k);
-            }
-        }
+        configure_child_cmd(&mut cmd, "gemini");
+        sanitize_gemini_shell(&mut cmd);
         if let Some(h) = &home {
             crate::accounts::home(&mut cmd, h);
         }
@@ -3727,66 +3007,40 @@ pub fn warm_gemini_standby() {
             live.close();
             return;
         }
-        pool.push(WarmAcp { exe, home, keys_on, live, made: std::time::Instant::now() });
+        pool.push(WarmAcp { exe, home, keys_on, live, made: Instant::now() });
     }
 }
 
-/// What an ACP turn needs of the chat's turn (`acp::Host`).
 struct AcpHost<'a> {
     a: &'a Arc<Agent>,
     tp: &'a TurnProc,
-    last: &'a Mutex<(std::time::Instant, bool, bool)>,
+    last: &'a Mutex<(Instant, bool, bool)>,
     t: TurnEnd,
-    /// the ledger's entry is still the one from the start: noted again at the process's first line
     renote: Option<(&'static str, u32)>,
 }
 
 impl crate::acp::Host for AcpHost<'_> {
-    fn out(&mut self, out: Out) {
-        self.a.take(out, &mut self.t);
-    }
-
+    fn out(&mut self, out: Out) { self.a.take(out, &mut self.t); }
     fn heard(&mut self) {
         if let Some((owner, pid)) = self.renote.take() {
             crate::procs::record(owner, pid);
         }
         self.tp.heard.store(true, Ordering::SeqCst);
     }
-
-    fn taken(&mut self) {
-        self.tp.taken();
-    }
-
+    fn taken(&mut self) { self.tp.taken(); }
     fn activity(&mut self, long_tool: bool, tool_open: bool) {
         self.tp.tool_open.store(tool_open, Ordering::SeqCst);
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = (std::time::Instant::now(), long_tool, tool_open);
+        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), long_tool, tool_open);
     }
-
-    fn began(&mut self) {
-        self.t.began = true;
-    }
-
-    fn end(&mut self) {
-        self.tp.end();
-    }
-
-    fn stopped(&mut self) -> bool {
-        self.a.st.lock().unwrap().stopped
-    }
-
-    fn note(&mut self, text: &str) {
-        self.a.note(text);
-    }
+    fn began(&mut self) { self.t.began = true; }
+    fn end(&mut self) { self.tp.end(); }
+    fn stopped(&mut self) -> bool { self.a.lock().stopped }
+    fn note(&mut self, text: &str) { self.a.note(text); }
 }
 
 impl Kept for GeminiLaunch {
-    fn ai(&self) -> &'static str {
-        "gemini"
-    }
-
-    fn key(&self) -> String {
-        GeminiLaunch::key(self)
-    }
+    fn ai(&self) -> &'static str { "gemini" }
+    fn key(&self) -> String { GeminiLaunch::key(self) }
 
     fn start(&self, _session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
         #[cfg(not(test))]
@@ -3795,31 +3049,14 @@ impl Kept for GeminiLaunch {
             && self.own_home.is_none()
             && self.spec.servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"].as_str().is_none_or(|s| s.is_empty())
         {
-            let mut stale = Vec::new();
-            let candidate = {
+            let (candidate, stale) = {
                 let mut pool = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner());
-                let mut i = 0;
-                let mut found: Option<Arc<Live>> = None;
-                while i < pool.len() {
-                    let expired = pool[i].made.elapsed() >= WARM_ACP_TTL || pool[i].live.exited() || pool[i].live.reaped();
-                    if expired {
-                        stale.push(pool.remove(i).live);
-                        continue;
-                    }
-                    if pool[i].exe == self.exe && pool[i].home == self.home && pool[i].keys_on == self.keys_on {
-                        found = Some(pool.remove(i).live);
-                        break;
-                    }
-                    i += 1;
-                }
-                found
+                let stale = prune_warm_acp(&mut pool);
+                let idx = pool.iter().position(|w| w.exe == self.exe && w.home == self.home && w.keys_on == self.keys_on);
+                (idx.map(|i| pool.remove(i).live), stale)
             };
             if !stale.is_empty() {
-                thread::spawn(move || {
-                    for l in stale {
-                        l.close();
-                    }
-                });
+                thread::spawn(move || stale.into_iter().for_each(|l| l.close()));
             }
             thread::spawn(warm_gemini_standby);
             if let Some(live) = candidate {
@@ -3827,201 +3064,123 @@ impl Kept for GeminiLaunch {
                     live.set_key(key);
                     return Ok(live);
                 }
-                thread::spawn(move || live.close());
+                spawn_close(Some(live));
             }
         }
-        // the conversation is resumed over the protocol, not by an argument (`acp::turn`)
         Live::start_as(self.command(), key, "gemini", crate::acp::stray)
     }
 
     #[cfg(test)]
-    fn kept_command_for_test(&self) -> Option<Command> {
-        Some(self.command())
-    }
+    fn kept_command_for_test(&self) -> Option<Command> { Some(self.command()) }
 
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
         let s = &self.spec;
-        // (a process per message hands its tools' results over itself: its tool server notes no pictures; and it
-        // gives a tool call its 15 minutes, so the server is given no budget there)
         let mut servers = s.servers.clone();
         if let Some(env) = servers["rbxkit"]["env"].as_object_mut() {
             env.remove("FRIDAE_TOOL_PICTURES");
         }
         crate::jobs::set(&mut servers, crate::caps::call_budget("gemini", false), self.jobs.as_deref());
-        // Fridae's toolbox: the bridge, keyless, in the workspace's list (`antigravity::write_servers`); its endpoint
-        // and key in agy's environment, which the bridge inherits
         if s.toolbox.is_some() {
             servers[crate::app_mcp::SERVER_NAME] = crate::app_mcp::bridge_entry();
         }
         let mut cmd = Command::new(&self.exe);
         cmd.args(&self.first).args(antigravity::turn_args_allowing(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref(), s.rules.full, &self.allowed));
         cmd.current_dir(&s.cwd);
-        // the chat's own settings of the tool server: in agy's environment, not in the list the game's chats share
         for (k, v) in antigravity::env_of_chat(&servers) {
             cmd.env(k, v);
         }
-        // (the board's hook goes by it, with or without the app's tool server: `command`)
         cmd.env("RBXKIT_AGENT_ID", &s.rules.agent_id);
         self.homes(&mut cmd);
         let text = toolbox_on_process(&mut cmd, s.toolbox.as_ref(), session, text);
         (cmd, antigravity::message_line(&text))
     }
 
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(std::time::Instant, bool, bool)>, first: bool) -> TurnEnd {
-        let resume = a.st.lock().unwrap().session.clone();
-        // the servers a process per message left in the workspace's list would be started a second time: taken out
-        // for the turn, and the list put back as it was when the turn is over, however it ends
+    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
+        let resume = a.lock().session.clone();
         let list_was = antigravity::unwrite_servers(&self.spec.cwd, &self.spec.servers);
-        // the board's hook, before each model call (`swarm::live`)
         antigravity::write_hooks(&self.spec.cwd, &a.id);
-        // this turn's pictures start from nothing
-        if let Some(file) = &self.spec.pictures {
-            let _ = file.parent().map(fs::create_dir_all);
-            let _ = fs::write(file, "");
-        }
-        let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
-        // should agy not have the conversation after all, the new one it makes gets this message as a conversation's
-        // first: the standing instructions, the chat so far as text, the message (as Cursor's does)
-        let fresh = resume.as_ref().filter(|_| !self.prompt.is_empty()).map(|_| {
-            let st = a.st.lock().unwrap();
-            let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
-            let had = st.log[..upto].iter().any(|e| matches!(e["kind"].as_str(), Some("user") | Some("text")));
-            let chat = if had { same_ai_handover(&handover_text(&st.log[..upto], "Gemini", HANDOVER_CAP)) } else { String::new() };
-            antigravity::with_instructions(&self.prompt, &(chat + &self.body))
-        });
-        let end = crate::acp::turn(live, &self.spec, resume.as_deref(), text, fresh.as_deref(), &mut host);
-        let mut t = host.t;
-        // the tool server lives on with the process: its jobs do not (`jobs`)
-        a.drop_jobs(self.jobs.as_deref(), true);
+        let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, "Gemini", resume.as_deref(), a, live, tp, text, last, first);
         if let Some(was) = list_was {
             antigravity::rewrite_list(&self.spec.cwd, &was);
         }
-        if end.background && !a.st.lock().unwrap().stopped {
-            a.put("error", json!({"text": "Gemini left a command running when its turn ended. Fridae ended that command with the turn: nothing of a chat's runs on once the chat shows it has finished."}));
+        if end.background && !a.lock().stopped {
+            a.put_error("Gemini left a command running when its turn ended. Fridae ended that command with the turn: nothing of a chat's runs on once the chat shows it has finished.");
         }
-        t.ended = end.ended;
-        t.unfit = end.unfit;
-        t.background_left = end.background;
+        (t.ended, t.unfit, t.background_left) = (end.ended, end.unfit, end.background);
         t
     }
 
-    fn alone(&self) -> bool {
-        true
-    }
+    fn alone(&self) -> bool { true }
 
     fn fall_back(&self, a: &Arc<Agent>, text: &str) -> Option<(Command, String)> {
-        // the workspace's list of tool servers, where a process per message finds the app's tools, is a link the
-        // app did not make: it is not written, and the chat is told why its tools may be missing
         if antigravity::list_is_link(&self.spec.cwd) {
-            a.put("error", json!({"text": antigravity::LIST_IS_A_LINK}));
+            a.put_error(antigravity::LIST_IS_A_LINK);
         }
-        let session = a.st.lock().unwrap().session.clone();
+        let session = a.lock().session.clone();
         Some(self.per_turn(session.as_deref(), text))
     }
 }
 
-/// What a Cursor turn is started with on the kept path (`cursor-agent acp`, see `acp::Agent`). Built afresh for every
-/// message, as Claude's and Gemini's are; a kept process started with anything else (`key`) is closed and a new one
-/// loads the conversation.
-///
-/// Only some messages run this way (`fits`), by what was measured (DEVELOPING.md): Ask me only, because Cursor's
-/// sandbox, which Full auto and Studio rely on, is not applied over ACP; the model Auto only, the one model whose id
-/// is known on both paths; and only in a chat whose Cursor conversation a kept process made, or that has none yet:
-/// the two kinds of process keep their conversations in separate stores and neither opens the other's, so **a chat
-/// keeps the path it started on**. When a message of a kept chat cannot run this way (another mode or model, the
-/// switch, a kept process that failed), it goes to a process per message as a new Cursor conversation that is handed
-/// the chat so far as text, the way a switch of AI hands it over, and the chat says so in one line (`fall_back`).
-/// From then on the chat is a per-message one.
-///
-/// Cursor's own allow list and deny rules decide what runs, exactly as on a process per message: the same settings
-/// file, written by the same code (`cursor::prepare`), before the process starts and again before each turn.
 #[derive(Clone)]
 struct CursorLaunch {
-    exe: std::path::PathBuf,
-    /// arguments before all others: none for cursor-agent (the tests' stand-in is a shell script given to `sh`)
-    first: Vec<std::ffi::OsString>,
-    /// the chat's own folder (`cursor::workspace`), the kit, and the game when the chat has one
-    workspace: std::path::PathBuf,
-    kit: std::path::PathBuf,
+    exe: PathBuf,
+    first: Vec<OsString>,
+    workspace: PathBuf,
+    kit: PathBuf,
     project: Option<String>,
-    /// the app's tool servers as the app keeps them: what a process per message and the settings files are given
     servers: Value,
-    /// the model as a process per message names it, and Full auto or Studio
     model: Option<String>,
     full: bool,
-    /// what the kept process is given: the workspace, the servers with their environment, the model by its id there
     spec: crate::acp::Spec,
-    /// whether the model has an id on the kept path (`cursor::kept_model`)
     kept_model: bool,
-    /// where the app's tool server notes its long calls' jobs for this chat (`jobs`)
-    jobs: Option<std::path::PathBuf>,
+    jobs: Option<PathBuf>,
     keys_on: bool,
-    /// Cursor's allow list and deny rules as its settings file is written with them (the programs the user allowed
-    /// are in it), where its settings, data and home folders are, and a fingerprint of every guarded setting
     rules: String,
-    folders: (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf),
+    folders: (PathBuf, PathBuf, PathBuf),
     guarded: String,
-    /// this message as a new conversation's first one gets it, for a fallback that has to start one: the standing
-    /// instructions, and the message without them. Not part of what a process is started with.
     prompt: String,
     body: String,
 }
 
-/// Everything a Cursor turn's start depends on, as `send` has it for a message.
 struct CursorSettings<'a> {
-    exe: &'a std::path::Path,
+    exe: &'a Path,
     agent_id: &'a str,
-    workspace: &'a std::path::Path,
-    kit: &'a std::path::Path,
+    workspace: &'a Path,
+    kit: &'a Path,
     project: Option<&'a str>,
     servers: &'a Value,
     model: Option<&'a str>,
     full: bool,
-    /// where the app's tool server notes its results' pictures for this chat
-    pictures: Option<&'a std::path::Path>,
-    /// where it notes its long calls' jobs (`jobs::file`)
-    jobs: Option<&'a std::path::Path>,
-    /// Cursor's rules as written now (`cursor::rules_now`), and its folders (`cursor::folders`)
+    pictures: Option<&'a Path>,
+    jobs: Option<&'a Path>,
     rules: &'a Value,
-    folders: (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf),
+    folders: (PathBuf, PathBuf, PathBuf),
     guarded: &'a Map<String, Value>,
     keys_on: bool,
     prompt: &'a str,
     body: &'a str,
 }
 
-/// The one line a chat is told when its Cursor conversation moves from a kept process to processes per message.
 const CURSOR_HANDED_OVER: &str = "This chat's Cursor conversation was on a kept connection, which this message cannot use. It carries on in a new Cursor conversation that was handed the chat so far as text (the user's messages and Cursor's replies, without tool steps).";
 
 impl CursorLaunch {
     fn new(s: &CursorSettings) -> CursorLaunch {
-        // the servers as a session is handed them: with the app's settings in their environment, and the app's own
-        // told where to note its results' pictures (a tool's result does not come over ACP: measured)
         let mut handed = cursor::kept_servers(s.servers);
-        if let (Some(file), true) = (s.pictures, handed["rbxkit"].is_object()) {
-            handed["rbxkit"]["env"]["FRIDAE_TOOL_PICTURES"] = json!(file.display().to_string());
-        }
-        // Cursor cuts a tool server's call off after 60 seconds on either path (measured): the app's server is told
-        // to answer inside that, and keeps longer work going as a job (`jobs`)
-        crate::jobs::set(&mut handed, crate::caps::call_budget("cursor", true), s.jobs);
+        attach_acp_env(&mut handed, "cursor", s.pictures, s.jobs);
         let mut servers = s.servers.clone();
         crate::jobs::set(&mut servers, crate::caps::call_budget("cursor", false), s.jobs);
         let kept_model = cursor::kept_model(s.model);
-        let rules = crate::acp::Rules {
-            full: s.full,
-            agent_id: s.agent_id.to_string(),
-            servers: s.servers.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default(),
-            // Cursor's own rules are the gate: the app's lists are not asked
-            writes: Vec::new(),
-            reads: Vec::new(),
-            protected: Vec::new(),
-            hidden_in: Vec::new(),
-            secrets: Vec::new(),
-            agent_dir: std::path::PathBuf::new(),
-            images: true,
+        let rules = base_acp_rules(s.full, s.agent_id, s.servers);
+        let spec = crate::acp::Spec {
+            agent: crate::acp::Agent::Cursor,
+            cwd: s.workspace.to_path_buf(),
+            servers: handed,
+            model: kept_model.map(str::to_string),
+            effort: None,
+            rules,
+            pictures: s.pictures.map(Path::to_path_buf),
+            toolbox: None,
         };
-        let spec = crate::acp::Spec { agent: crate::acp::Agent::Cursor, cwd: s.workspace.to_path_buf(), servers: handed, model: kept_model.map(str::to_string), effort: None, rules, pictures: s.pictures.map(std::path::Path::to_path_buf), toolbox: None };
-        let guarded = guarded_print(s.guarded);
         CursorLaunch {
             exe: s.exe.to_path_buf(),
             first: Vec::new(),
@@ -4029,7 +3188,7 @@ impl CursorLaunch {
             kit: s.kit.to_path_buf(),
             project: s.project.filter(|p| !p.is_empty()).map(str::to_string),
             servers,
-            jobs: s.jobs.map(std::path::Path::to_path_buf),
+            jobs: s.jobs.map(Path::to_path_buf),
             model: s.model.map(str::to_string),
             full: s.full,
             spec,
@@ -4037,38 +3196,30 @@ impl CursorLaunch {
             keys_on: s.keys_on,
             rules: s.rules.to_string(),
             folders: s.folders.clone(),
-            guarded,
+            guarded: guarded_print(s.guarded),
             prompt: s.prompt.to_string(),
             body: s.body.to_string(),
         }
     }
 
-    /// The kept process: `cursor-agent ... acp` in the chat's own folder, with Cursor's settings and data folders
-    /// the app's, as for a process per message.
     fn command(&self) -> Command {
         let mut cmd = cursor::kept_command(&self.exe, &self.first, &self.workspace, &self.servers, self.project.as_deref(), &self.kit);
-        cmd.env("CURSOR_CONFIG_DIR", &self.folders.0).env("CURSOR_DATA_DIR", &self.folders.1);
-        // (asked for as on a process per message; Cursor cuts a tool server's call off after 60 seconds either way:
-        // measured)
-        cmd.env("MCP_TOOL_TIMEOUT", "900000");
+        cmd.env("CURSOR_CONFIG_DIR", &self.folders.0).env("CURSOR_DATA_DIR", &self.folders.1).env("MCP_TOOL_TIMEOUT", "900000");
         paths::quiet(&mut cmd);
-        paths::own_group(&mut cmd); // Stop ends the agent and all it started (Unix), never the app
+        paths::own_group(&mut cmd);
         cmd
     }
 
-    /// Everything a kept process was started with that a later message could need otherwise.
     fn key(&self) -> String {
-        json!([self.exe, self.first.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>(), self.workspace, self.kit, self.project, self.servers.to_string(), self.spec.servers.to_string(),
-               self.model, self.spec.model, self.full, self.spec.rules.agent_id, self.spec.pictures, self.keys_on, self.rules, self.folders, self.guarded, toolbox_print(&self.spec)])
+        json!([
+            self.exe, os_args_lossy(&self.first), self.workspace, self.kit, self.project,
+            self.servers.to_string(), self.spec.servers.to_string(), self.model, self.spec.model, self.full,
+            self.spec.rules.agent_id, self.spec.pictures, self.keys_on, self.rules, self.folders, self.guarded,
+            toolbox_print(&self.spec)
+        ])
         .to_string()
     }
 
-    /// Fridae's toolbox. The kept process is handed it over its protocol, as Gemini's (`GeminiLaunch::toolbox`). A
-    /// process per message reads its servers from the workspace's `.cursor/mcp.json`: the bridge goes there with its
-    /// endpoint and key named by placeholders (`${env:X}`, which Cursor fills from its own environment; it gives a
-    /// server only HOME, PATH and what the entry lists), and the process gets the two in its environment
-    /// (`toolbox_on_process`). Being among the servers also puts its tools on Cursor's allow list, which decides on
-    /// both paths (`cursor::prepare`).
     fn toolbox(&mut self, wire: Option<&crate::app_mcp::Wire>) {
         set_acp_toolbox(&mut self.spec, wire);
         let own = crate::app_mcp::SERVER_NAME;
@@ -4082,25 +3233,16 @@ impl CursorLaunch {
         }
     }
 
-    /// Whether a conversation is one a kept process made (`<settings folder>/acp-sessions/<id>`).
-    fn kept_session(&self, session: &str) -> bool {
-        cursor::kept_chat_in(&self.folders.0, session)
-    }
+    fn kept_session(&self, session: &str) -> bool { cursor::kept_chat_in(&self.folders.0, session) }
 }
 
 impl Kept for CursorLaunch {
-    fn ai(&self) -> &'static str {
-        "cursor"
-    }
-
-    fn key(&self) -> String {
-        CursorLaunch::key(self)
-    }
+    fn ai(&self) -> &'static str { "cursor" }
+    fn key(&self) -> String { CursorLaunch::key(self) }
 
     fn start(&self, _session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
-        // the conversation is loaded over the protocol, not by an argument (`acp::turn`)
         let live = Live::start_as(self.command(), key, "cursor", crate::acp::stray)?;
-        live.ends_by_signal(); // it does not exit when its stdin is closed (measured)
+        live.ends_by_signal();
         Ok(live)
     }
 
@@ -4110,86 +3252,47 @@ impl Kept for CursorLaunch {
         (cmd, text)
     }
 
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(std::time::Instant, bool, bool)>, first: bool) -> TurnEnd {
-        let resume = a.st.lock().unwrap().session.clone().filter(|s| self.kept_session(s));
-        // as before every turn of a process per message: the settings file rebuilt, so nothing a turn wrote there lasts
+    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
+        let resume = a.lock().session.clone().filter(|s| self.kept_session(s));
         cursor::prepare(&self.workspace, &self.servers);
-        // this turn's pictures start from nothing
-        if let Some(file) = &self.spec.pictures {
-            let _ = file.parent().map(fs::create_dir_all);
-            let _ = fs::write(file, "");
-        }
-        let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
-        // should Cursor not have the conversation after all, the new one it makes gets this message as a
-        // conversation's first: the standing instructions, the chat so far as text, the message
-        let fresh = resume.as_ref().map(|_| {
-            let st = a.st.lock().unwrap();
-            let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
-            let had = st.log[..upto].iter().any(|e| matches!(e["kind"].as_str(), Some("user") | Some("text")));
-            let chat = if had { same_ai_handover(&handover_text(&st.log[..upto], "Cursor", HANDOVER_CAP)) } else { String::new() };
-            antigravity::with_instructions(&self.prompt, &(chat + &self.body))
-        });
-        let end = crate::acp::turn(live, &self.spec, resume.as_deref(), text, fresh.as_deref(), &mut host);
-        let mut t = host.t;
-        // the tool server lives on with the process: its jobs do not (`jobs`). Before the look below, which would
-        // take a job's process group for a command left running
-        a.drop_jobs(self.jobs.as_deref(), true);
-        // a command the turn started and left running: nothing of a chat's runs on once the chat shows it has finished
+        let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, "Cursor", resume.as_deref(), a, live, tp, text, last, first);
         let left = end.background || (!end.ended && tp.left_running());
-        if left && !a.st.lock().unwrap().stopped {
-            a.put("error", json!({"text": "Something Cursor started in this turn was still running when the turn ended. Fridae ended it with the turn: nothing of a chat's runs on once the chat shows it has finished."}));
+        if left && !a.lock().stopped {
+            a.put_error("Something Cursor started in this turn was still running when the turn ended. Fridae ended it with the turn: nothing of a chat's runs on once the chat shows it has finished.");
         }
-        t.ended = end.ended;
-        t.unfit = end.unfit;
-        t.background_left = left;
+        (t.ended, t.unfit, t.background_left) = (end.ended, end.unfit, left);
         t
     }
 
-    /// Whether two processes may have one session open was not measured: a turn waits for the chat's earlier one.
-    fn alone(&self) -> bool {
-        true
-    }
+    fn alone(&self) -> bool { true }
 
     fn fits(&self, a: &Arc<Agent>) -> bool {
-        let (session, helper) = {
-            let st = a.st.lock().unwrap();
-            (st.session.clone(), is_helper(&st) || st.role.is_some())
-        };
-        // an expert, a helper or the researcher stays on a process per message whatever the switch says: how experts
-        // and studio runs work is not changed by this, and none was seen running on a kept Cursor process
-        !helper && !self.full && self.kept_model && session.as_deref().is_none_or(|s| self.kept_session(s))
+        let st = a.lock();
+        !(is_helper(&st) || st.role.is_some()) && !self.full && self.kept_model && st.session.as_deref().is_none_or(|s| self.kept_session(s))
     }
 
     fn fall_back(&self, a: &Arc<Agent>, text: &str) -> Option<(Command, String)> {
-        let mut st = a.st.lock().unwrap();
-        let session = st.session.clone();
-        if !session.as_deref().is_some_and(|s| self.kept_session(s)) {
-            drop(st);
-            return Some(self.per_turn(session.as_deref(), text));
-        }
-        // the conversation is a kept process's, which a process per message cannot open (asked to, it would start an
-        // empty one under that id without a word): a new conversation, handed the chat so far as text
-        st.session = None;
-        let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
-        let had = st.log[..upto].iter().any(|e| matches!(e["kind"].as_str(), Some("user") | Some("text")));
-        if had && st.handover.is_none() {
-            hand_over(&mut st, upto, "Cursor", true);
-        }
-        drop(st);
-        // Stop while its summary is written: no process is started (the caller ends the turn as a stopped one)
+        let had = {
+            let mut st = a.lock();
+            let session = st.session.clone();
+            if !session.as_deref().is_some_and(|s| self.kept_session(s)) {
+                drop(st);
+                return Some(self.per_turn(session.as_deref(), text));
+            }
+            st.session = None;
+            handover_before_last_user(&mut st, "Cursor", true, true)
+        };
         if !a.compact_handover("cursor") {
             return None;
         }
-        let text = antigravity::with_instructions(&self.prompt, &with_handover(&a.st.lock().unwrap(), &self.body));
+        let text = antigravity::with_instructions(&self.prompt, &with_handover(&a.lock(), &self.body));
         if had {
-            a.put("error", json!({"text": CURSOR_HANDED_OVER}));
+            a.put_error(CURSOR_HANDED_OVER);
         }
         Some(self.per_turn(None, &text))
     }
 }
 
-/// A kept ACP process's toolbox (`acp::Spec::toolbox`), and its server among the app's own, whose calls are allowed
-/// and shown as `mcp__fridae__<tool>`.
 fn set_acp_toolbox(spec: &mut crate::acp::Spec, wire: Option<&crate::app_mcp::Wire>) {
     let own = crate::app_mcp::SERVER_NAME.to_string();
     spec.rules.servers.retain(|s| *s != own);
@@ -4199,9 +3302,6 @@ fn set_acp_toolbox(spec: &mut crate::acp::Spec, wire: Option<&crate::app_mcp::Wi
     spec.toolbox = wire.cloned();
 }
 
-/// Fridae's toolbox on a process per message that starts the bridge from a tool list on disk (Gemini, Cursor): the
-/// endpoint and key in the process's environment (`Wire::bridge_env`), and a new conversation's first message with the
-/// toolbox's instructions in front, as a kept process's (`acp::first_prompt`). The message as it then goes in.
 fn toolbox_on_process(cmd: &mut Command, wire: Option<&crate::app_mcp::Wire>, session: Option<&str>, text: &str) -> String {
     let Some(w) = wire else { return text.to_string() };
     for (k, v) in w.bridge_env() {
@@ -4210,16 +3310,10 @@ fn toolbox_on_process(cmd: &mut Command, wire: Option<&crate::app_mcp::Wire>, se
     if session.is_some() { text.to_string() } else { crate::app_mcp::instructions::prompt_prefix_for(text, w.deferred) }
 }
 
-/// What a kept ACP process's launch key holds of its toolbox: whether it has one, and where. Never the key: a key that
-/// rotates does not replace a kept process (the spec's rule), as with Claude Code.
 fn toolbox_print(spec: &crate::acp::Spec) -> Value {
     spec.toolbox.as_ref().map(|w| json!([w.url, w.deferred])).unwrap_or(Value::Null)
 }
 
-/// Whether a tool call is one of Fridae's own toolbox's (`app_mcp`), by any name an AI gives it: `mcp__fridae__<tool>`
-/// (Claude Code, and Gemini's and Cursor's as the app names them), `mcp__fridae-direct__<tool>`, `fridae.<tool>`,
-/// `fridae__<tool>`, `fridae-direct.<tool>` (Codex), `fr<8 hex>-fridae_<tool>` (OpenCode). Its rows are the server's
-/// own (`apptool`), so the generic step label is not drawn.
 pub fn is_toolbox_call(name: &str) -> bool {
     let tool = |t: &str| !t.is_empty();
     if let Some(rest) = name.strip_prefix("mcp__") {
@@ -4228,30 +3322,20 @@ pub fn is_toolbox_call(name: &str) -> bool {
     if let Some(t) = name.strip_prefix("fridae.").or_else(|| name.strip_prefix("fridae__")).or_else(|| name.strip_prefix("fridae-direct.")) {
         return tool(t);
     }
-    // OpenCode: the chat's prefix, "fr" and 8 hex characters and "-", then the server's name and "_"
     let b = name.as_bytes();
     b.len() > 11 && name.starts_with("fr") && b[2..10].iter().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) && b[10] == b'-' && name[11..].strip_prefix("fridae_").is_some_and(tool)
 }
 
-/// Whether an agent on this AI is told what a "not finished yet" answer means (`text/long_calls.txt`): where a
-/// process per message cuts tool calls off, or the kept process does and this chat may run on one.
 fn long_calls_told(ai: &str, kept_allowed: bool) -> bool {
     crate::caps::call_budget(ai, false).is_some() || (kept_allowed && crate::caps::call_budget(ai, true).is_some())
 }
 
-/// The home folder and data folder agy runs with when they are not the app's own (testing only, see
-/// `antigravity::home_override`).
-fn agy_home() -> Option<std::path::PathBuf> {
-    antigravity::home_override()
-}
-
-fn agy_dir() -> Option<std::path::PathBuf> {
-    antigravity::dir_override()
-}
+fn agy_home() -> Option<PathBuf> { antigravity::home_override() }
+fn agy_dir() -> Option<PathBuf> { antigravity::dir_override() }
 
 #[cfg(test)]
 thread_local! {
-    static SWITCH_FOR_TEST: std::cell::RefCell<std::collections::HashMap<String, String>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static SWITCH_FOR_TEST: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
 }
 
 fn switch_var(name: &str) -> Option<String> {
@@ -4262,63 +3346,32 @@ fn switch_var(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// The switch that turns keeping a process off for an AI: `FRIDAE_CLAUDE_PER_TURN=1`, `FRIDAE_GEMINI_PER_TURN=1`,
-/// `FRIDAE_CURSOR_PER_TURN=1`.
 fn per_turn_forced(ai: &str) -> bool {
     switch_var(&format!("FRIDAE_{}_PER_TURN", ai.to_ascii_uppercase())).is_some_and(|v| v == "1")
 }
 
-/// AIs whose kept process is built and tested but not the default yet, with why. Each is kept open only when asked
-/// for (`FRIDAE_<AI>_KEPT=1`); taking an AI off this list makes its kept process the default.
-///
-/// Gemini: over ACP agy cuts off every call to a tool server after three minutes, whatever time limit the server's
-/// entry asks for (measured twice with a stand-in server; a process per message gives 15 minutes). A Lead waiting
-/// for its experts, a texture waiting for the user and a Blender build all take longer. The app's tool server now
-/// answers inside that limit and keeps longer work going as a job (`jobs`; a four-minute job was waited for on a
-/// kept process, measured), so this reason no longer stands: whether Gemini stays on the list is a decision of its
-/// own.
-///
-/// Cursor: it cuts a tool server's call off after 60 seconds, over ACP and on a process per message alike (measured),
-/// which jobs now deal with on both paths. It stays on request for another reason: Cursor's sandbox is not applied
-/// over ACP (measured), so only Ask me messages on the model Auto can run on the kept process at all
-/// (`CursorLaunch::fits`), a chat moves off it for good with its first Full auto message, and its turns report no
-/// usage there.
 const KEPT_ON_REQUEST: &[&str] = &["cursor"];
 
-/// Whether an AI the table says can be kept open is kept open on this run of the app.
 fn kept_wanted(ai: &str) -> bool {
     kept_wanted_with(ai, switch_var(&format!("FRIDAE_{}_KEPT", ai.to_ascii_uppercase())).as_deref())
 }
 
-/// The rule itself: an AI not on the list is kept open by default (unless explicitly `"0"`); one on it only when `"1"`.
 fn kept_wanted_with(ai: &str, switch: Option<&str>) -> bool {
-    if switch == Some("0") {
-        return false;
-    }
-    !KEPT_ON_REQUEST.contains(&ai) || switch == Some("1")
+    switch != Some("0") && (!KEPT_ON_REQUEST.contains(&ai) || switch == Some("1"))
 }
 
-/// FRIDAE_CLAUDE_HOME (testing only, debug builds only) gives a copy of the app with a scratch HOME the real one for
-/// Claude Code alone, which finds its sign-in through the home folder's keychain (as FRIDAE_CURSOR_HOME does for
-/// Cursor). The app's tool server gets the app's HOME back in its entry.
 #[cfg(debug_assertions)]
-pub(crate) fn claude_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("FRIDAE_CLAUDE_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from)
+pub(crate) fn claude_home() -> Option<PathBuf> {
+    std::env::var_os("FRIDAE_CLAUDE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 #[cfg(not(debug_assertions))]
-pub(crate) fn claude_home() -> Option<std::path::PathBuf> {
-    None
-}
+pub(crate) fn claude_home() -> Option<PathBuf> { None }
 
-/// Starts, once, the thread that closes kept Claude Code processes nobody is using: one whose chat has been idle for
-/// `claude_live::IDLE`, one that has died, and the longest idle beyond `claude_live::KEEP`. It also compacts idle
-/// chats just before their cache expires, when the user chose that (`idle_compactions`): a chat whose kept process
-/// was closed meanwhile is compacted on a new one that resumes its conversation, as any message is.
 pub(crate) fn keep_lives() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     if cfg!(test) {
-        return; // the tests call `close_idle_lives` / `purge_stale_helpers` themselves
+        return;
     }
     ONCE.call_once(|| {
         thread::spawn(|| {
@@ -4342,24 +3395,22 @@ pub(crate) fn keep_lives() {
     });
 }
 
-/// One round of `keep_lives`. Returns how many were closed.
 fn close_idle_lives(chats: Vec<Arc<Agent>>, idle: Duration, keep: usize) -> usize {
     let mut open: Vec<(Duration, bool, Arc<Agent>)> = chats
         .into_iter()
         .filter_map(|a| {
             let live = {
-                let st = a.st.lock().unwrap();
+                let st = a.lock();
                 st.live.clone().filter(|_| !matches!(st.phase, TurnPhase::Running | TurnPhase::Preparing))
             }?;
             let dead = live.exited();
-            // one waiting for the turn it begins when its background tasks end is kept for that (`Live::ADOPT_FOR`)
             if !dead && live.awaits_own_turn() {
                 return None;
             }
             Some((live.idle_for(), dead, a))
         })
         .collect();
-    open.sort_by(|a, b| b.0.cmp(&a.0)); // longest idle first
+    open.sort_by(|a, b| b.0.cmp(&a.0));
     let over = open.len().saturating_sub(keep);
     let mut closed = 0;
     for (n, (quiet, dead, a)) in open.into_iter().enumerate() {
@@ -4369,6 +3420,104 @@ fn close_idle_lives(chats: Vec<Arc<Agent>>, idle: Duration, keep: usize) -> usiz
         }
     }
     closed
+}
+
+fn last_turn_slice(log: &[Value]) -> &[Value] {
+    &log[log.iter().rposition(is_user).map(|i| i + 1).unwrap_or(0)..]
+}
+
+fn join_kind_text(slice: &[Value], kind: &str) -> String {
+    slice.iter().filter(|e| e["kind"] == kind).filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n")
+}
+
+fn locate_rewind_at(st: &State, n: usize, text: &str) -> Result<usize, String> {
+    if not_free(st) {
+        return Err("Wait until it finishes (or stop it), then try again.".into());
+    }
+    user_at(&st.log, n)
+        .filter(|&i| typed_by_user(&st.log[i]) && st.log[i]["text"].as_str() == Some(text))
+        .ok_or_else(|| "That message is no longer in this chat.".into())
+}
+
+fn mark_tp_done(tp: &TurnProc) {
+    let _gate = lock_or_recover(&tp.reaped);
+    tp.done.store(true, Ordering::SeqCst);
+}
+
+fn tag_log_event(e: &Value, agent_id: &str) -> Option<(String, Value)> {
+    let kind = e["kind"].as_str()?;
+    let mut shown = e.as_object().cloned().unwrap_or_default();
+    shown.remove("kind");
+    shown.insert("agent".into(), json!(agent_id));
+    Some((kind.into(), Value::Object(shown)))
+}
+
+fn emit_log_to_bus(agent_id: &str, events: &[Value]) {
+    for (kind, val) in events.iter().filter_map(|e| tag_log_event(e, agent_id)) {
+        BUS.put(&kind, val);
+    }
+}
+
+fn patch_question_card(card: &mut Value, state: &str, extra: &Value, strip_kind: bool) {
+    card["state"] = json!(state);
+    if let Some(obj) = card.as_object_mut() {
+        if strip_kind {
+            obj.remove("kind");
+        }
+        obj.remove("answer");
+        obj.remove("in_chat");
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+fn merge_held_ask(held: &[(String, String, Ask)], tail: Option<(&str, &Ask)>) -> (String, Ask) {
+    let pairs: Vec<(&str, &Ask)> = held.iter().map(|(_, t, a)| (t.as_str(), a)).chain(tail).collect();
+    let asks: Vec<&Ask> = pairs.iter().map(|(_, a)| *a).collect();
+    let typed = merged_typed(&pairs);
+    let text = pairs.iter().map(|(t, _)| *t).collect::<Vec<_>>().join("\n\n");
+    let from = merged_from(&asks);
+    let base = tail.map(|(_, a)| a.clone()).unwrap_or_else(|| held.last().unwrap().2.clone());
+    let attachments = asks.iter().flat_map(|a| a.attachments.iter().cloned()).collect();
+    let studio = merged_studio(held, base.studio);
+    let wake = asks.iter().all(|a| a.wake);
+    let app = asks.iter().all(|a| a.app || a.wake);
+    let kickoff = if tail.is_some() { base.kickoff } else { None };
+    (text, Ask { kickoff, attachments, studio, wake, app, typed, from, ..base })
+}
+
+#[derive(Serialize)]
+struct SavedChatHeader<'a> {
+    id: &'a str,
+    name: &'a str,
+    session: &'a Option<String>,
+    project: &'a Option<String>,
+    role: &'a Option<String>,
+    expert: &'a Option<String>,
+    expert_text: &'a Option<String>,
+    parent: &'a Option<String>,
+    team: &'a Option<String>,
+    result_written: bool,
+    ai: &'a Option<String>,
+    model: &'a Option<String>,
+    account: u8,
+    account_name: &'a Option<String>,
+    account_at: f64,
+    account_pinned: bool,
+    account_pick: &'a Option<String>,
+    handover: &'a Option<String>,
+    handover_summary: Option<Value>,
+    carry: Option<Value>,
+    carry_fallback: Option<String>,
+    pinned: bool,
+    archived: bool,
+    persistent: bool,
+    agent_owner: &'a Option<String>,
+    updated: f64,
+    user_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    queued: Vec<Value>,
 }
 
 impl Agent {
@@ -4384,59 +3533,72 @@ impl Agent {
         })
     }
 
-    /// Tests only: whether the running test made this chat.
+    fn lock(&self) -> MutexGuard<'_, State> { self.st.lock().unwrap() }
+    fn lock_unpoisoned(&self) -> MutexGuard<'_, State> { lock_or_recover(&self.st) }
+    fn put_error(&self, text: impl Into<String>) { self.put("error", json!({"text": text.into()})); }
+    fn put_done(&self) { self.put("done", json!({})); }
+    fn put_studio_waiting(&self, value: bool, left: f64) { self.put("studio_waiting", json!({"value": value, "left": left.round()})); }
+
+    fn touch_bus(st: &mut State, bus_id: usize) {
+        if bus_id > 0 {
+            st.last_bus_id = st.last_bus_id.max(bus_id);
+        }
+        let now = paths::now_secs();
+        st.last_event = now;
+        st.last_used = now;
+    }
+
+    fn dispatch_held(self: &Arc<Self>, held: Vec<(String, String, Ask)>, respect_moving: bool) {
+        if held.is_empty() {
+            return;
+        }
+        if (respect_moving && self.lock().moving) || (self.studio_lead() && self.paused_run()) {
+            self.keep_held(held);
+        } else {
+            self.send_held(held);
+        }
+    }
+
     #[cfg(test)]
-    pub fn of_this_test(&self) -> bool {
-        self.maker == thread::current().id()
-    }
-
-    pub fn name(&self) -> String {
-        self.st.lock().unwrap().name.clone()
-    }
-
-    pub fn project(&self) -> Option<String> {
-        self.st.lock().unwrap().project.clone()
-    }
-
-    pub fn is_persistent(&self) -> bool {
-        self.st.lock().unwrap().persistent
-    }
-
+    pub fn of_this_test(&self) -> bool { self.maker == thread::current().id() }
+    pub fn name(&self) -> String { self.lock().name.clone() }
+    pub fn project(&self) -> Option<String> { self.lock().project.clone() }
+    pub fn is_persistent(&self) -> bool { self.lock().persistent }
     pub fn set_persistent(&self, on: bool) {
-        self.st.lock().unwrap().persistent = on;
+        self.lock().persistent = on;
         BUS.put("agent_persistent", json!({"agent": self.id, "persistent": on}));
     }
-
-    pub fn agent_owner(&self) -> Option<String> {
-        self.st.lock().unwrap().agent_owner.clone()
-    }
-
+    pub fn agent_owner(&self) -> Option<String> { self.lock().agent_owner.clone() }
     pub fn set_agent_owner(&self, owner: Option<&str>) {
         let clean = owner.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        self.st.lock().unwrap().agent_owner = clean.clone();
+        self.lock().agent_owner = clean.clone();
         BUS.put("agent_owner", json!({"agent": self.id, "agent_owner": clean}));
     }
 
     fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
         let mut out = Vec::new();
-        let (name, ai, role, parent, team, expert, expert_id, project, model, account, account_pick, persistent, agent_owner, mut log, busy, queue, waiting, left, agent_bus_id) = {
-            let st = self.st.lock().unwrap();
+        let (name, ai, opt_fields, project, model, account, account_pick, persistent, mut log, busy, queue, waiting, left, agent_bus_id) = {
+            let st = self.lock();
             let (items, kept) = queue_shown(&st);
             let q = (!items.is_empty()).then_some(json!({"agent": self.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
+            let expert = st.expert.as_ref().map(|_| st.name.split(':').next().unwrap_or(&st.name).trim().to_string());
+            let opt_fields = [
+                ("agent_owner", st.agent_owner.clone()),
+                ("role", st.role.clone()),
+                ("parent", st.parent.clone()),
+                ("team", st.team.clone()),
+                ("expert", expert),
+                ("expert_id", st.expert.clone()),
+            ];
             (
                 st.name.clone(),
                 st.ai.clone().unwrap_or_else(paths::default_ai),
-                st.role.clone(),
-                st.parent.clone(),
-                st.team.clone(),
-                st.expert.as_ref().map(|_| st.name.split(':').next().unwrap_or(&st.name).trim().to_string()),
-                st.expert.clone(),
+                opt_fields,
                 st.project.clone(),
                 st.model.clone(),
                 st.account,
                 st.account_pick.clone(),
                 st.persistent,
-                st.agent_owner.clone(),
                 st.log.clone(),
                 working(&st) || st.phase == TurnPhase::Ending,
                 q,
@@ -4449,23 +3611,10 @@ impl Agent {
             stop_open_rows(&mut log);
         }
         let mut new_ev = json!({"agent": self.id, "kind": "agent_new", "name": name, "restored": true, "ai": ai, "persistent": persistent});
-        if let Some(owner) = agent_owner.filter(|s| !s.is_empty()) {
-            new_ev["agent_owner"] = json!(owner);
-        }
-        if let Some(r) = role.filter(|s| !s.is_empty()) {
-            new_ev["role"] = json!(r);
-        }
-        if let Some(p) = parent.filter(|s| !s.is_empty()) {
-            new_ev["parent"] = json!(p);
-        }
-        if let Some(t) = team.filter(|s| !s.is_empty()) {
-            new_ev["team"] = json!(t);
-        }
-        if let Some(x) = expert.filter(|s| !s.is_empty()) {
-            new_ev["expert"] = json!(x);
-        }
-        if let Some(xid) = expert_id.filter(|s| !s.is_empty()) {
-            new_ev["expert_id"] = json!(xid);
+        for (k, v) in opt_fields {
+            if let Some(s) = v.filter(|s| !s.is_empty()) {
+                new_ev[k] = json!(s);
+            }
         }
         out.push(new_ev);
         if let Some(p) = project.filter(|p| !p.is_empty()) {
@@ -4508,10 +3657,9 @@ impl Agent {
         (out, agent_bus_id)
     }
 
-    /// Full replay snapshot for immediate client hydration when opening or switching to this chat.
     pub fn snapshot(&self) -> Value {
         let (events, _) = self.replay_events_with_bus_id();
-        let st = self.st.lock().unwrap();
+        let st = self.lock();
         json!({
             "id": self.id,
             "name": st.name,
@@ -4525,62 +3673,50 @@ impl Agent {
         })
     }
 
-    /// The request this agent was started for, and its role, if another agent started it.
     pub fn team(&self) -> Option<(String, String)> {
-        let st = self.st.lock().unwrap();
+        let st = self.lock();
         Some((st.team.clone()?, st.role.clone().unwrap_or_default()))
     }
 
-    /// The roster id of the Studio expert this helper was started as (the id after `expert:`), if any.
-    pub fn expert(&self) -> Option<String> {
-        self.st.lock().unwrap().expert.clone()
-    }
+    pub fn expert(&self) -> Option<String> { self.lock().expert.clone() }
 
-    /// A helper's result was handed back: from now on it holds an agent slot only while it works.
     pub fn mark_result(&self) {
-        let mut st = self.st.lock().unwrap();
-        st.result_written = true;
-        st.last_used = paths::now_secs();
-        drop(st);
-        self.put("handed_back", json!({})); // the window shows the chat as finished, never as needing the user
+        {
+            let mut st = self.lock();
+            st.result_written = true;
+            st.last_used = paths::now_secs();
+        }
+        self.put("handed_back", json!({}));
     }
 
-    /// Whether this chat takes one of the MAX_AGENTS slots now (see `holds_slot`).
-    pub fn holds_slot(&self) -> bool {
-        holds_slot(&self.st.lock().unwrap())
-    }
+    pub fn holds_slot(&self) -> bool { holds_slot(&self.lock()) }
 
-    /// The run this chat leads was ended in Review: the night's clock and autopilot stop, a wait at a gate is over,
-    /// and the next carry-on is dropped. A turn already under way finishes, and then nothing carries on (`ended_step`).
     pub fn end_run(&self) {
-        let (was_waiting, requeued) = {
-            let mut st = self.st.lock().unwrap();
-            // queued wakes go; what the user typed stays queued, as ordinary messages (see drop_wakes)
+        let (was_waiting, requeued, live) = {
+            let mut st = self.lock();
             let requeued = drop_wakes(&mut st.queue, true);
             st.overnight_until = 0.0;
             st.overnight_left = 0.0;
             st.autopilot_left = 0;
-            if !working(&st) {
+            let live = if !working(&st) {
                 st.halted = true;
-                // an ended run's Lead keeps no Claude Code process (one still in a turn goes with the idle rule)
-                if let Some(l) = st.live.take() {
-                    retire(&mut st, &l);
-                    thread::spawn(move || l.close());
-                }
-            }
-            (std::mem::take(&mut st.studio_waiting), requeued)
+                take_live(&mut st)
+            } else {
+                None
+            };
+            (std::mem::take(&mut st.studio_waiting), requeued, live)
         };
+        spawn_close(live);
         if requeued {
             self.show_queue();
         }
         if was_waiting {
-            self.put("studio_waiting", json!({"value": false, "left": 0}));
+            self.put_studio_waiting(false, 0.0);
         }
     }
 
-    /// Drop the next carry-on of the loop (the flag Stop sets between turns): an undo is about to put things back.
     pub fn halt(&self) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.lock();
         if !working(&st) {
             st.halted = true;
         }
@@ -4588,13 +3724,12 @@ impl Agent {
 
     #[cfg(test)]
     pub fn set_running_for_test(&self, on: bool) {
-        self.st.lock().unwrap().phase = if on { TurnPhase::Running } else { TurnPhase::Idle };
+        self.lock().phase = if on { TurnPhase::Running } else { TurnPhase::Idle };
     }
 
-    /// A turn "running" as the given process, for the Stop tests.
     #[cfg(test)]
     pub fn set_turn_pid_for_test(&self, pid: u32) -> Arc<TurnProc> {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.lock();
         st.phase = TurnPhase::Running;
         st.pid = Some(pid);
         let tp = TurnProc::new(pid);
@@ -4602,62 +3737,40 @@ impl Agent {
         tp
     }
 
-    /// The chat's latest "user" event (what was sent, with its tags), for tests.
     #[cfg(test)]
     pub fn last_user_event_for_test(&self) -> Option<Value> {
-        self.st.lock().unwrap().log.iter().rev().find(|e| is_user(e)).cloned()
+        self.lock().log.iter().rev().find(|e| is_user(e)).cloned()
     }
 
-    /// The text of the chat's latest "user" event (what was sent), for tests.
     #[cfg(test)]
     pub fn last_user_text_for_test(&self) -> Option<String> {
-        self.st.lock().unwrap().log.iter().rev().find(|e| is_user(e)).and_then(|e| e["text"].as_str()).map(str::to_string)
+        self.lock().log.iter().rev().find(|e| is_user(e)).and_then(|e| e["text"].as_str()).map(str::to_string)
     }
 
     #[cfg(test)]
-    pub fn set_waiting_for_test(&self, on: bool) {
-        self.st.lock().unwrap().studio_waiting = on;
-    }
+    pub fn set_waiting_for_test(&self, on: bool) { self.lock().studio_waiting = on; }
 
-    /// A chat for a test that is not among the open ones (so no other test's sweep over the open chats touches it).
     #[cfg(test)]
     pub fn detached_for_test(id: &str, project: Option<&str>) -> Arc<Agent> {
         let a = Agent::new(id.to_string(), "Lead");
-        a.st.lock().unwrap().project = project.map(str::to_string);
+        a.lock().project = project.map(str::to_string);
         a
     }
 
     #[cfg(test)]
-    pub fn notes_for_test(&self) -> Vec<String> {
-        self.st.lock().unwrap().notes.clone()
-    }
-
-    /// The chat that started this helper, if another chat did.
-    pub fn parent(&self) -> Option<String> {
-        self.st.lock().unwrap().parent.clone()
-    }
-
-    /// A note for the agent, sent with its next message.
-    pub fn note(&self, text: &str) {
-        self.st.lock().unwrap().notes.push(text.to_string());
-    }
-
-    /// This chat's studio run undo log: its own Studio steps and its experts', oldest first (see `merge_run_log`).
-    pub fn run_log(&self) -> Vec<Value> {
-        merge_run_log(&self.st.lock().unwrap().log)
-    }
-
-    /// Whether this chat's last message ran in Studio mode: it leads (or led) a studio run.
+    pub fn notes_for_test(&self) -> Vec<String> { self.lock().notes.clone() }
+    pub fn parent(&self) -> Option<String> { self.lock().parent.clone() }
+    pub fn note(&self, text: &str) { self.lock().notes.push(text.to_string()); }
+    pub fn run_log(&self) -> Vec<Value> { merge_run_log(&self.lock().log) }
     pub fn studio_lead(&self) -> bool {
-        let st = self.st.lock().unwrap();
+        let st = self.lock();
         st.last_ask.studio && st.role.is_none()
     }
 
-    /// A helper's turn ended: when its parent leads a studio run, the Studio steps of this turn join the Lead's undo log.
     pub fn hand_steps_to_lead(&self) {
         let Some(lead) = self.parent().and_then(|p| get(&p)).filter(|l| l.studio_lead()) else { return };
         let steps = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             studio_steps_since(&st.log, st.turn_started)
         };
         if !steps.is_empty() {
@@ -4665,37 +3778,18 @@ impl Agent {
         }
     }
 
-    /// The studio run of this chat's game, when this chat leads it and it is paused.
     fn paused_run(&self) -> bool {
-        let Some(p) = self.project() else { return false };
-        studio_undo::paused_lead(&p, &self.id)
+        self.project().is_some_and(|p| studio_undo::paused_lead(&p, &self.id))
     }
 
-    /// Remember that this helper holds the project's writer place.
-    pub fn set_writer(&self, project: &str) {
-        self.st.lock().unwrap().writer_of = Some(project.to_string());
-    }
+    pub fn set_writer(&self, project: &str) { self.lock().writer_of = Some(project.to_string()); }
+    pub fn writer(&self) -> Option<String> { self.lock().writer_of.clone() }
+    pub fn last_activity(&self) -> f64 { self.lock().last_event }
+    pub fn take_writer(&self) -> Option<String> { self.lock().writer_of.take() }
 
-    /// The project whose Studio turn this helper holds now, if any (it keeps holding it).
-    pub fn writer(&self) -> Option<String> {
-        self.st.lock().unwrap().writer_of.clone()
-    }
-
-    /// When this chat last put out any event (0 when never): see `swarm` (the watchdog).
-    pub fn last_activity(&self) -> f64 {
-        self.st.lock().unwrap().last_event
-    }
-
-    /// Give up the writer place: the project it was held for, once, then nothing (so a second release cannot free another helper's).
-    pub fn take_writer(&self) -> Option<String> {
-        self.st.lock().unwrap().writer_of.take()
-    }
-
-    /// Tie this chat to a game project. Only possible before the conversation has started,
-    /// because the agent's memory of a conversation belongs to the folder it began in.
     pub fn set_project(&self, path: &str) -> bool {
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if st.session.is_some() || st.phase == TurnPhase::Running {
                 return false;
             }
@@ -4703,22 +3797,17 @@ impl Agent {
         }
         projects::touch(path);
         self.put("project", projects::describe(path));
-        crate::skills::warm(Some(path)); // the project's skill index, made behind for the first message
+        crate::skills::warm(Some(path));
         true
     }
 
-    /// Move this chat to another project (`to`, a folder Fridae knows), or out of any project (`to` empty): the
-    /// sidebar lists it there from now on. A chat already started carries on in the new folder with a new
-    /// conversation, handed the chat so far, as a switch of AI is (the AI's own conversation belongs to the folder it
-    /// began in), and told it moved. Ok(false) when it is already there. Never while it works, and never a helper's
-    /// chat (it stays with the run that started it).
     pub fn move_to_project(&self, to: &str) -> Result<bool, String> {
         let to = to.trim();
         if !to.is_empty() && !projects::known(to) {
             return Err("That project isn't in Fridae.".into());
         }
         let left = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if is_helper(&st) {
                 return Err("A helper's chat stays with the run that started it.".into());
             }
@@ -4738,29 +3827,23 @@ impl Agent {
                 let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
                 let all = st.log.len();
                 hand_over(&mut st, all, ai_label(&ai), true);
-                let name = |p: &Option<String>| p.as_deref().map(|p| format!("the project \"{}\" ({p})", projects::name_of(p))).unwrap_or_else(|| "no project".to_string());
-                let now = if to.is_empty() { None } else { Some(to.to_string()) };
+                let label = |p: &Option<String>| p.as_deref().map(|p| format!("the project \"{}\" ({p})", projects::name_of(p))).unwrap_or_else(|| "no project".to_string());
+                let now = (!to.is_empty()).then(|| to.to_string());
                 let note = format!(
                     "[The user moved this chat. It was moved from {} to {}. Work from here on happens in the new place; paths from before the move may point to the old one. Look at the new place as it is before carrying on.]\n\n",
-                    name(&was),
-                    name(&now)
+                    label(&was),
+                    label(&now)
                 );
                 st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
                 st.session = None;
-                // a conversation of the AI's own waiting to be carried on began in the old folder too
                 st.carry = None;
-                let left = st.live.take();
-                if let Some(l) = &left {
-                    retire(&mut st, l);
-                }
-                left
+                take_live(&mut st)
             } else {
                 None
             };
-            st.project = if to.is_empty() { None } else { Some(to.to_string()) };
+            st.project = (!to.is_empty()).then(|| to.to_string());
             left
         };
-        // the old conversation's toolbox key stops working; the next turn gets one of its own
         crate::app_mcp::keys::global().revoke_chat(&self.id);
         if to.is_empty() {
             self.put("project", json!({"path": "", "name": ""}));
@@ -4770,28 +3853,21 @@ impl Agent {
             crate::skills::warm(Some(to));
         }
         self.save();
-        if let Some(l) = left {
-            thread::spawn(move || l.close());
-        }
+        spawn_close(left);
         Ok(true)
     }
 
-    /// What the agent said in its latest turn.
     pub fn last_reply(&self) -> String {
-        let st = self.st.lock().unwrap();
-        let start = st.log.iter().rposition(is_user).map(|i| i + 1).unwrap_or(0);
-        let pick = |kind: &str| st.log[start..].iter().filter(|e| e["kind"] == kind).filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n");
-        let text = pick("text");
-        if text.is_empty() { pick("error") } else { text }
+        let st = self.lock();
+        let slice = last_turn_slice(&st.log);
+        let text = join_kind_text(slice, "text");
+        if text.is_empty() { join_kind_text(slice, "error") } else { text }
     }
 
-    /// Outcome of a routine's latest turn: `(status, snippet_or_error)` where status is `"stopped"`, `"error"`, or `"ok"`.
     pub fn routine_outcome(&self) -> (&'static str, String) {
-        let st = self.st.lock().unwrap();
-        let start = st.log.iter().rposition(is_user).map(|i| i + 1).unwrap_or(0);
-        let slice = &st.log[start..];
-        let text: String = slice.iter().filter(|e| e["kind"] == "text").filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n");
-        let err: String = slice.iter().filter(|e| e["kind"] == "error").filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+        let st = self.lock();
+        let slice = last_turn_slice(&st.log);
+        let (text, err) = (join_kind_text(slice, "text"), join_kind_text(slice, "error"));
         let err_last = slice.iter().rposition(|e| e["kind"] == "error") > slice.iter().rposition(|e| e["kind"] == "text");
         if st.halted {
             ("stopped", if !err.is_empty() { err } else { text })
@@ -4802,27 +3878,17 @@ impl Agent {
         }
     }
 
-    /// Edit and resend, and Retry: the chat goes back to just before its `n`th message (every message counts, from
-    /// 0, as the window counts them), which must be one the user typed and still read `text`. That message and all
-    /// after it leave the chat. The AI's own conversation is left behind as well (it would still remember what was
-    /// taken out), so the next message starts a new one, handed the chat up to there as text, as a switch of AI is.
-    /// Files the AI changed after that point stay as they are. Refused while the chat works.
     pub fn rewind(&self, n: usize, text: &str) -> Result<(), String> {
         crate::orchestrator::EFFECTS.await_pending(&self.id);
         let (kept, left) = {
-            let mut st = self.st.lock().unwrap();
-            if not_free(&st) {
-                return Err("Wait until it finishes (or stop it), then try again.".into());
-            }
-            let at = user_at(&st.log, n).filter(|&i| typed_by_user(&st.log[i]) && st.log[i]["text"].as_str() == Some(text)).ok_or("That message is no longer in this chat.")?;
+            let mut st = self.lock();
+            let at = locate_rewind_at(&st, n, text)?;
             rewind_state(&mut st, at)
         };
         self.finish_rewind(kept, left);
         Ok(())
     }
 
-    /// Atomic Edit-and-resend / Retry: validates preconditions, rewinds to message `n`, and claims `TurnPhase::Preparing`
-    /// under the same `AGENTS -> st` lock acquisition so nothing can interleave between truncation and sending `new_text`.
     pub fn rewind_and_send(self: &Arc<Self>, n: usize, was: &str, new_text: &str, ask: &Ask) -> Result<(), String> {
         if let Some(why) = self.refuses_messages() {
             return Err(why.to_string());
@@ -4830,53 +3896,36 @@ impl Agent {
         crate::orchestrator::EFFECTS.await_pending(&self.id);
         let (kept, left) = {
             let all = AGENTS.lock().unwrap();
-            let other_taken = all.iter().filter(|a| a.id != self.id && holds_slot(&a.st.lock().unwrap())).count();
-            let mut st = self.st.lock().unwrap();
+            let other_taken = all.iter().filter(|a| a.id != self.id && holds_slot(&a.lock())).count();
+            let mut st = self.lock();
             if !holds_slot(&st) && other_taken >= MAX_AGENTS {
                 return Err(crate::team::NO_SLOT.into());
             }
-            if not_free(&st) {
-                return Err("Wait until it finishes (or stop it), then try again.".into());
-            }
-            let at = user_at(&st.log, n).filter(|&i| typed_by_user(&st.log[i]) && st.log[i]["text"].as_str() == Some(was)).ok_or("That message is no longer in this chat.")?;
+            let at = locate_rewind_at(&st, n, was)?;
             let res = rewind_state(&mut st, at);
             claim(&mut st);
             res
         };
         self.finish_rewind(kept, left);
-        let me = self.clone();
-        let text = new_text.to_string();
-        let ask = ask.clone();
+        let (me, text, ask) = (self.clone(), new_text.to_string(), ask.clone());
         thread::spawn(move || me.send_claimed(&text, &ask, true));
         Ok(())
     }
 
     fn finish_rewind(&self, kept: Vec<Value>, left: Option<Arc<Live>>) {
-        // the window draws the chat again from what is left: "rewound", then the log as a reopened chat sends it
         BUS.put("rewound", json!({"agent": self.id}));
-        for e in &kept {
-            let Some(kind) = e["kind"].as_str() else { continue };
-            let mut shown = e.as_object().cloned().unwrap_or_default();
-            shown.remove("kind");
-            shown.insert("agent".into(), json!(self.id));
-            BUS.put(kind, Value::Object(shown));
-        }
+        emit_log_to_bus(&self.id, &kept);
         if kept.last().is_some_and(|e| e["kind"] != "done") {
             BUS.put("done", json!({"agent": self.id}));
         }
         self.save();
-        if let Some(l) = left {
-            thread::spawn(move || l.close());
-        }
+        spawn_close(left);
     }
 
-    /// Fork chat from here: a new chat in the same project, on the same AI and model, with this chat's conversation
-    /// up to its `upto`th message (not that message: every message counts, from 0; past the end, all of it). It
-    /// starts a conversation of its own, handed that history as text with its first message. This chat is left as it is.
     pub fn fork(&self, upto: usize) -> Result<Arc<Agent>, String> {
         crate::orchestrator::EFFECTS.await_pending(&self.id);
         let (name, ai, model, project, kept) = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             let end = user_at(&st.log, upto).unwrap_or(st.log.len());
             let kept: Vec<Value> = st.log[..end].iter().filter(|e| e["kind"].as_str().is_some_and(|k| FORK_KEEPS.contains(&k))).cloned().collect();
             (st.name.clone(), st.ai.clone().unwrap_or_else(paths::default_ai), st.model.clone(), st.project.clone(), kept)
@@ -4887,7 +3936,7 @@ impl Agent {
         let chat = new_agent(Some(&ai)).ok_or("Too many chats are open. Close one, then fork.")?;
         let named = format!("{} (fork)", name.trim_end_matches(" (fork)"));
         {
-            let mut st = chat.st.lock().unwrap();
+            let mut st = chat.lock();
             st.name = named.clone();
             st.named = true;
             st.model = model;
@@ -4899,24 +3948,16 @@ impl Agent {
             chat.set_project(p);
         }
         chat.put("renamed", json!({"name": named}));
-        for e in &kept {
-            let Some(kind) = e["kind"].as_str() else { continue };
-            let mut shown = e.as_object().cloned().unwrap_or_default();
-            shown.remove("kind");
-            shown.insert("agent".into(), json!(chat.id));
-            BUS.put(kind, Value::Object(shown));
-        }
+        emit_log_to_bus(&chat.id, &kept);
         BUS.put("done", json!({"agent": chat.id}));
         chat.save();
         remember_open();
         Ok(chat)
     }
 
-    /// Export chat: the conversation as Markdown (`chat_markdown`), written into `dir` as "<chat name> <time>.md".
-    /// Returns the file written.
-    pub fn export_markdown(&self, dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    pub fn export_markdown(&self, dir: &Path) -> Result<PathBuf, String> {
         let (name, ai, project, log) = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             (st.name.clone(), st.ai.clone().unwrap_or_else(paths::default_ai), st.project.clone(), st.log.clone())
         };
         if !log.iter().any(is_user) {
@@ -4933,14 +3974,9 @@ impl Agent {
         fs::create_dir_all(dir).map_err(|e| format!("Could not make the folder: {e}"))?;
         let mut n = 1u32;
         loop {
-            let file = if n == 1 {
-                dir.join(format!("{base} {stamp}.md"))
-            } else {
-                dir.join(format!("{base} {stamp} {n}.md"))
-            };
+            let file = dir.join(if n == 1 { format!("{base} {stamp}.md") } else { format!("{base} {stamp} {n}.md") });
             match fs::OpenOptions::new().write(true).create_new(true).open(&file) {
                 Ok(mut f) => {
-                    use std::io::Write;
                     f.write_all(text.as_bytes()).map_err(|e| format!("Could not write the file: {e}"))?;
                     return Ok(file);
                 }
@@ -4950,25 +3986,15 @@ impl Agent {
         }
     }
 
-    /// When this chat's latest turn began (seconds since 1970), or 0 if it has not had one.
-    pub fn turn_started(&self) -> f64 {
-        self.st.lock().unwrap().turn_started
-    }
+    pub fn turn_started(&self) -> f64 { self.lock().turn_started }
 
-    /// Undo this chat's latest overnight run: the agent's steps in Studio since it began, every script as it was,
-    /// and the project's files as they were at the checkpoint. Answers with what happened, for the window.
-    /// `files_only`: Studio is left as it is (offered when Studio's part cannot be done: "files_only" in the answer).
     pub fn undo_night(&self, files_only: bool) -> Value {
         if self.busy() {
             return json!({"ok": false, "text": "Stop the agent first, then undo the night."});
         }
         let night = {
-            let st = self.st.lock().unwrap();
-            let last = st.log.iter().rposition(|e| e["kind"] == "night");
-            match last {
-                Some(i) if !st.log[i..].iter().any(|e| e["kind"] == "night_undone") => Some(st.log[i].clone()),
-                _ => None,
-            }
+            let st = self.lock();
+            st.log.iter().rposition(|e| e["kind"] == "night").and_then(|i| (!st.log[i..].iter().any(|e| e["kind"] == "night_undone")).then(|| st.log[i].clone()))
         };
         let Some(night) = night else {
             return json!({"ok": false, "text": "There is no overnight run in this chat to undo."});
@@ -4976,54 +4002,42 @@ impl Agent {
         if night["run"] == true {
             return json!({"ok": false, "text": "This chat leads a studio run: use Undo this run, which also puts the run's stages and review back."});
         }
-        let start = night["start"].as_f64().unwrap_or(0.0);
         let back = studio_undo::put_back(
             &studio_undo::Checkpoint {
-                at: start,
+                at: night["start"].as_f64().unwrap_or(0.0),
                 studio: night["studio"] == true,
                 project: night["project"].as_str(),
                 commit: night["commit"].as_str(),
                 began: "the night began",
                 undoing: None,
                 skip_studio: files_only.then_some("Studio: left as it is (you chose to undo the files only)."),
-                // as before Studio mode: the agents' Studio steps since the night began are undone by time, even when
-                // Studio was closed when it began (the scripts are still saved to disk first)
                 exact: false,
             },
             &studio_undo::Live,
         );
         if let Some(why) = back.refused {
-            // nothing was changed: Studio's part cannot be done, the files alone still can
-            let text = if night["commit"].is_string() { format!("{why} \u{2014} undo the files only?") } else { format!("{why}.") };
-            return json!({"ok": false, "text": text, "files_only": night["commit"].is_string()});
+            let has_commit = night["commit"].is_string();
+            let text = if has_commit { format!("{why} \u{2014} undo the files only?") } else { format!("{why}.") };
+            return json!({"ok": false, "text": text, "files_only": has_commit});
         }
         let (mut lines, ok) = (back.lines, back.studio_ok && back.project_ok);
         lines.push("The task cards from the night were kept.".to_string());
         let text = lines.join("\n");
-        // marked done only when something was put back, so a failed try can be repeated
         if ok {
             self.put("night_undone", json!({"text": text}));
         } else {
-            self.put("error", json!({"text": format!("Undo the night did not finish.\n{text}")}));
+            self.put_error(format!("Undo the night did not finish.\n{text}"));
         }
         json!({"ok": ok, "text": text})
     }
 
-    /// The AI this chat runs on: its own, or the one new chats start on.
-    pub fn ai(&self) -> String {
-        self.st.lock().unwrap().ai.clone().unwrap_or_else(paths::default_ai)
-    }
+    pub fn ai(&self) -> String { self.lock().ai.clone().unwrap_or_else(paths::default_ai) }
 
-    /// The model this chat runs on: the one it was started on, else the one its last message asked for (None: the
-    /// AI's default).
     pub fn model(&self) -> Option<String> {
-        let st = self.st.lock().unwrap();
+        let st = self.lock();
         st.model.clone().or_else(|| st.last_ask.model.clone())
     }
 
-    /// Choose this chat's AI from the window. Before the conversation has started this only sets it (`Ok(false)`).
-    /// A started chat carries on with the other AI (`Ok(true)`): a fresh session, handed the chat so far as text with
-    /// its first message (`handover_text`). Refused while the chat works, or for an AI the app does not know.
     pub fn switch_ai(&self, kind: &str) -> Result<bool, String> {
         if !paths::AIS.contains(&kind) {
             return Err("That AI is not one the app knows.".into());
@@ -5032,7 +4046,7 @@ impl Agent {
             return Ok(false);
         }
         {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             if not_free(&st) {
                 return Err("Wait until it finishes (or stop it), then switch.".into());
             }
@@ -5046,23 +4060,17 @@ impl Agent {
         Ok(true)
     }
 
-    /// A started chat carries on with another AI (`switch_ai`, and a run's Lead moved off a cheap model in `send`): a
-    /// fresh session, handed the chat so far as text, and the old AI's model and effort forgotten.
     fn carry_on_with(&self, kind: &str) {
         self.carry_on_with_when(kind, false);
     }
 
-    /// `carry_on_with`; with `idle_only`, only while the chat is not working, checked in the same step as the switch
-    /// (a message that started meanwhile keeps its AI). False when it did not switch.
     fn carry_on_with_when(&self, kind: &str, idle_only: bool) -> bool {
         let (from, left) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if idle_only && not_free(&st) {
                 return false;
             }
             let from = st.ai.clone().unwrap_or_else(paths::default_ai);
-            // an earlier handover not yet sent is part of the log it is rebuilt from, so nothing is lost
-            // (a chat with nothing said yet has nothing to hand over)
             let all = st.log.len();
             if st.session.is_some() || st.log.iter().any(is_user) {
                 hand_over(&mut st, all, ai_label(&from), false);
@@ -5072,38 +4080,24 @@ impl Agent {
             st.ctx = Context::default();
             st.ctx_fresh = false;
             st.last_compacted = false;
-            // an account picked by hand was the old AI's
             st.account_pick = None;
-            // the last message's model and effort were the old AI's: the app's own messages (a run's wakes, board
-            // news) would ask the new AI for them and land on its default. The window sends the new pick (`set_pick`).
             st.last_ask.model = None;
             st.last_ask.effort = None;
             for (_, _, a) in st.queue.iter_mut() {
                 a.model = None;
                 a.effort = None;
             }
-            // the AI it leaves keeps no process: taken in this same step, so a turn the new AI starts meanwhile never
-            // has its own process taken for the old one's
-            let left = st.live.take();
-            if let Some(l) = &left {
-                retire(&mut st, l);
-            }
-            (from, left)
+            (from, take_live(&mut st))
         };
-        // the old AI's toolbox key stops working; the new AI's turn gets one of its own
         crate::app_mcp::keys::global().revoke_chat(&self.id);
         self.put("ai", json!({"ai": kind, "from": from}));
         self.save();
-        if let Some(l) = left {
-            thread::spawn(move || l.close());
-        }
+        spawn_close(left);
         true
     }
 
-    /// The model and effort picked for this chat in the window: what the app's own messages to it (a run's wakes, board
-    /// news, carry-ons) and its waiting messages run on from now, so a pick (or a switch of AI) counts at once.
     pub fn set_pick(&self, model: Option<&str>, effort: Option<&str>) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.lock();
         let model = model.filter(|m| !m.is_empty()).map(str::to_string);
         let effort = effort.filter(|e| EFFORTS.contains(e)).map(str::to_string);
         st.last_ask.model = model.clone();
@@ -5114,10 +4108,9 @@ impl Agent {
         }
     }
 
-    /// Update a server-agent chat's pinned model override (`None` follows the AI's default) and persist it.
     pub fn set_pinned_model(&self, model: Option<String>) {
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let model = model.filter(|m| !m.is_empty());
             st.model = model.clone();
             st.last_ask.model = model.clone();
@@ -5128,22 +4121,12 @@ impl Agent {
         self.save();
     }
 
-    /// The user picks which of the chat's AI's accounts it runs on (the chat's account button): "" the user's own,
-    /// else an added account's folder name, which must be one that is set up (`accounts::ready`: its folder is the
-    /// app's and an account of its own is signed in there). It counts from the chat's next turn (`turn_account`),
-    /// whether or not the chat is working now; until then the chat shows it as picked (`account_pick`). Returns the
-    /// account's place (1: the user's own).
-    /// Whether the chat already uses (or has a pending pick for) `choice` ("" = Account 1, else folder name).
     pub fn account_matches(&self, choice: &str) -> bool {
-        let st = self.st.lock().unwrap();
+        let st = self.lock();
         if let Some(pick) = &st.account_pick {
             return pick == choice;
         }
-        if choice.is_empty() {
-            st.account <= 1
-        } else {
-            st.account_name.as_deref() == Some(choice)
-        }
+        if choice.is_empty() { st.account <= 1 } else { st.account_name.as_deref() == Some(choice) }
     }
 
     pub fn pick_account(&self, choice: &str) -> Result<u8, String> {
@@ -5162,21 +4145,20 @@ impl Agent {
             }
             place
         };
-        self.st.lock().unwrap().account_pick = Some(choice.to_string());
+        self.lock().account_pick = Some(choice.to_string());
         self.put("account_pick", json!({"account": place}));
         self.save();
         Ok(place)
     }
 
-    /// Choose this chat's AI. Only possible before its conversation has started.
     pub fn set_ai(&self, kind: &str) -> bool {
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if !paths::AIS.contains(&kind) || st.session.is_some() || st.phase == TurnPhase::Running || st.log.iter().any(is_user) {
                 return false;
             }
             if st.ai.clone().unwrap_or_else(paths::default_ai) != kind {
-                st.account_pick = None; // an account picked by hand was the other AI's
+                st.account_pick = None;
             }
             st.ai = Some(kind.to_string());
         }
@@ -5184,51 +4166,27 @@ impl Agent {
         true
     }
 
-    pub fn role(&self) -> Option<String> {
-        self.st.lock().unwrap().role.clone()
-    }
+    pub fn role(&self) -> Option<String> { self.lock().role.clone() }
+    pub fn busy(&self) -> bool { working(&self.lock()) }
+    pub fn queued(&self) -> usize { self.lock().queue.len() }
 
-    pub fn busy(&self) -> bool {
-        working(&self.st.lock().unwrap())
-    }
-
-    /// How many messages wait for this chat's turn to end.
-    pub fn queued(&self) -> usize {
-        self.st.lock().unwrap().queue.len()
-    }
-
-    /// A message first in the queue (sent when the turn that is ending is over): what the user wrote to a busy Lead
-    /// that its turn ended before it was given (`swarm::steer_left`).
     pub fn queue_first(&self, text: &str, ask: Ask) {
         let qid = paths::random_hex(1)[..8].to_string();
-        self.st.lock().unwrap().queue.insert(0, (qid, text.to_string(), ask));
+        self.lock().queue.insert(0, (qid, text.to_string(), ask));
     }
 
-    /// True once at least one message has been added to this chat.
-    pub(crate) fn has_messages(&self) -> bool {
-        self.st.lock().unwrap().log.iter().any(is_user)
-    }
+    pub(crate) fn has_messages(&self) -> bool { self.lock().log.iter().any(is_user) }
+    pub fn put(&self, kind: &str, data: Value) { self.put_then(kind, data, |_| ()); }
 
-    pub fn put(&self, kind: &str, data: Value) {
-        self.put_then(kind, data, |_| ());
-    }
-
-    /// The turn's "done", and what waits in the queue taken to go next (`take_held`), in the one step in which the
-    /// chat stops counting as ending: a message that comes meanwhile finds the chat ending (it waits in the queue and
-    /// is taken here) or claimed for what was taken (it waits for that turn), never free beside it.
     fn done_take_held(&self) -> Vec<(String, String, Ask)> {
         self.put_then("done", json!({}), take_held)
     }
 
-    /// `put`, and `then` done under the same lock in which the event is kept ("done" clears `State::ending` there).
     fn put_then<R>(&self, kind: &str, mut data: Value, then: impl FnOnce(&mut State) -> R) -> R {
         self.flush_deltas();
-        // no toolbox key in anything a chat shows or keeps (an agent's shell can print its environment)
         crate::app_mcp::keys::global().redact_value(&mut data);
-        // the pictures its words show (`![what](/path/to/it.png)`), copied where the page can show them: the words
-        // stay as written, so the AI reading the chat back still sees the real path
         if kind == "text" && data.is_object() && data.get("pics").is_none() {
-            let ws = self.project().map(std::path::PathBuf::from);
+            let ws = self.project().map(PathBuf::from);
             let pics = data["text"].as_str().map(|t| attach::pictures_in(t, ws.as_deref())).unwrap_or_default();
             if !pics.is_empty() {
                 data["pics"] = Value::Object(pics);
@@ -5239,24 +4197,18 @@ impl Agent {
         shown.insert("agent".into(), json!(self.id));
         let bus_id = BUS.put_id(kind, Value::Object(shown));
         let (stale, first_user, out) = {
-            let mut st = self.st.lock().unwrap();
-            st.last_bus_id = st.last_bus_id.max(bus_id);
-            let now = paths::now_secs();
-            st.last_event = now;
-            st.last_used = now;
+            let mut st = self.lock();
+            Self::touch_bus(&mut st, bus_id);
             if kind == "done" && st.phase == TurnPhase::Ending {
                 st.phase = TurnPhase::Idle;
             }
             let first_user = kind == "user" && !st.log.iter().any(is_user);
             let out = then(&mut st);
             if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "model" | "queued" | "starting" | "btw") {
-                // the meter keeps its newest reading only, and a compaction row its newest state, in the place it
-                // began: one of each in the log, which is what a reopened chat shows
                 let cid = ev.get("cid").cloned();
                 let older = match kind {
                     "context" => st.log.iter().rposition(|e| e["kind"] == "context"),
                     "compact" => st.log.iter().rposition(|e| e["kind"] == "compact" && Some(&e["cid"]) == cid.as_ref()),
-                    // a question card's answer folds the card where it was asked (`set_question`)
                     "question" => st.log.iter().rposition(|e| e["kind"] == "question" && e["card"] == ev.get("card").cloned().unwrap_or(Value::Null)),
                     _ => None,
                 };
@@ -5268,26 +4220,23 @@ impl Agent {
             }
             (paths::now_secs() - st.saved_at > 3.0, first_user, out)
         };
-        // saved as the chat goes, so nothing is lost if the window is closed or the app is killed; high-frequency
-        // streaming text, tool, and context events coalesce to once every 3s while turn boundaries flush immediately
-        let terminal = matches!(kind, "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes" | "question");
-        let debounced = matches!(kind, "user" | "text" | "thinking" | "tool" | "context") && (kind == "user" || stale);
-        if terminal {
+        let save_sync = || {
             self.save();
             if first_user {
                 remember_open();
             }
+        };
+        let terminal = matches!(kind, "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes" | "question");
+        let debounced = matches!(kind, "user" | "text" | "thinking" | "tool" | "context") && (kind == "user" || stale);
+        if terminal || (debounced && cfg!(test)) {
+            save_sync();
         } else if debounced {
-            if !cfg!(test)
-                && let Some(me) = get(&self.id)
-            {
+            if let Some(me) = get(&self.id) {
                 if !self.saving.swap(true, Ordering::AcqRel) {
                     thread::spawn(move || {
                         struct Reset(Arc<Agent>);
                         impl Drop for Reset {
-                            fn drop(&mut self) {
-                                self.0.saving.store(false, Ordering::Release);
-                            }
+                            fn drop(&mut self) { self.0.saving.store(false, Ordering::Release); }
                         }
                         let _reset = Reset(me.clone());
                         me.save();
@@ -5299,10 +4248,7 @@ impl Agent {
                     thread::spawn(remember_open);
                 }
             } else {
-                self.save();
-                if first_user {
-                    remember_open();
-                }
+                save_sync();
             }
         }
         if matches!(kind, "user" | "text" | "error" | "done" | "renamed" | "busy" | "moved") {
@@ -5311,56 +4257,45 @@ impl Agent {
         out
     }
 
-    /// Flush any buffered live text/thinking deltas onto `BUS` immediately (called before any non-delta event or by
-    /// the 40ms coalescing timer).
+    fn emit_delta(&self, kind: &str, chunk: String) -> usize {
+        if chunk.is_empty() {
+            return 0;
+        }
+        let mut data = json!({"text": chunk});
+        crate::app_mcp::keys::global().redact_value(&mut data);
+        let mut shown = data.as_object().cloned().unwrap_or_default();
+        shown.insert("agent".into(), json!(self.id));
+        BUS.put_id(kind, Value::Object(shown))
+    }
+
     pub(crate) fn flush_deltas(&self) {
         let (text, thinking) = {
             let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
             if db.text.is_empty() && db.thinking.is_empty() {
                 return;
             }
-            db.last_flush = Some(std::time::Instant::now());
+            db.last_flush = Some(Instant::now());
             (std::mem::take(&mut db.text), std::mem::take(&mut db.thinking))
         };
-        let mut max_bus = 0usize;
-        if !thinking.is_empty() {
-            let mut data = json!({"text": thinking});
-            crate::app_mcp::keys::global().redact_value(&mut data);
-            let mut shown = data.as_object().cloned().unwrap_or_default();
-            shown.insert("agent".into(), json!(self.id));
-            max_bus = max_bus.max(BUS.put_id("thinking_delta", Value::Object(shown)));
-        }
-        if !text.is_empty() {
-            let mut data = json!({"text": text});
-            crate::app_mcp::keys::global().redact_value(&mut data);
-            let mut shown = data.as_object().cloned().unwrap_or_default();
-            shown.insert("agent".into(), json!(self.id));
-            max_bus = max_bus.max(BUS.put_id("text_delta", Value::Object(shown)));
-        }
+        let max_bus = self.emit_delta("thinking_delta", thinking).max(self.emit_delta("text_delta", text));
         if max_bus > 0 {
-            let mut st = self.st.lock().unwrap();
-            st.last_bus_id = st.last_bus_id.max(max_bus);
-            let now = paths::now_secs();
-            st.last_event = now;
-            st.last_used = now;
+            Self::touch_bus(&mut self.lock(), max_bus);
         }
     }
 
-    /// Streams an ephemeral incremental text chunk to live UI listeners without appending to `st.log` or writing disk.
-    /// Emits the first token at t=0 (zero TTFT overhead) and coalesces subsequent rapid chunks over 40ms / 1 KiB.
-    pub(crate) fn put_delta(&self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        self.starting(None);
+    fn push_delta(&self, is_thinking: bool, chunk: &str) {
         let flush_now = {
             let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
-            let switch = !db.thinking.is_empty();
-            db.text.push_str(text);
-            switch
-                || db.last_flush.is_none_or(|t| t.elapsed() >= Duration::from_millis(DELTA_COALESCE_MS))
-                || db.text.len() >= DELTA_COALESCE_BYTES
-                || get(&self.id).is_none()
+            let timed_out = db.last_flush.is_none_or(|t| t.elapsed() >= Duration::from_millis(DELTA_COALESCE_MS));
+            let (dst, other_nonempty) = if is_thinking {
+                let sw = !db.text.is_empty();
+                (&mut db.thinking, sw)
+            } else {
+                let sw = !db.thinking.is_empty();
+                (&mut db.text, sw)
+            };
+            dst.push_str(chunk);
+            other_nonempty || timed_out || dst.len() >= DELTA_COALESCE_BYTES || get(&self.id).is_none()
         };
         if flush_now {
             self.flush_deltas();
@@ -5369,7 +4304,14 @@ impl Agent {
         }
     }
 
-    /// Streams an ephemeral thinking summary delta and accumulates it for history persistence on flush.
+    pub(crate) fn put_delta(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.starting(None);
+        self.push_delta(false, text);
+    }
+
     pub(crate) fn put_thinking_delta(&self, text: &str) {
         if text.is_empty() {
             return;
@@ -5379,42 +4321,21 @@ impl Agent {
         crate::app_mcp::keys::global().redact_value(&mut data);
         let piece = data["text"].as_str().unwrap_or(text).to_string();
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             st.turn_thinking_flushed = None;
             st.turn_thinking.push_str(&piece);
-            let now = paths::now_secs();
-            st.last_event = now;
-            st.last_used = now;
+            Self::touch_bus(&mut st, 0);
         }
-        let flush_now = {
-            let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
-            let switch = !db.text.is_empty();
-            db.thinking.push_str(&piece);
-            switch
-                || db.last_flush.is_none_or(|t| t.elapsed() >= Duration::from_millis(DELTA_COALESCE_MS))
-                || db.thinking.len() >= DELTA_COALESCE_BYTES
-                || get(&self.id).is_none()
-        };
-        if flush_now {
-            self.flush_deltas();
-        } else {
-            arm_delta_flush(&self.id);
-        }
+        self.push_delta(true, &piece);
     }
 
-    /// Streams lightweight thinking-token metadata on the live event bus.
     pub(crate) fn put_thinking_tokens(&self, tokens: u64) {
         self.flush_deltas();
         self.starting(None);
         let bus_id = BUS.put_id("thinking_meta", json!({"agent": self.id, "tokens": tokens}));
-        let mut st = self.st.lock().unwrap();
-        st.last_bus_id = st.last_bus_id.max(bus_id);
-        let now = paths::now_secs();
-        st.last_event = now;
-        st.last_used = now;
+        Self::touch_bus(&mut self.lock(), bus_id);
     }
 
-    /// Emits and persists a completed thinking block, clearing any pending delta accumulator and deduping early flush.
     pub(crate) fn put_thinking(&self, text: &str) {
         let trimmed = text.trim_end();
         if trimmed.trim().is_empty() {
@@ -5422,7 +4343,7 @@ impl Agent {
         }
         self.starting(None);
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             st.turn_thinking.clear();
             if st.turn_thinking_flushed.take().as_deref() == Some(trimmed) {
                 return;
@@ -5431,42 +4352,33 @@ impl Agent {
         self.put("thinking", json!({"text": trimmed}));
     }
 
-    /// Flushes any accumulated thinking deltas into a persisted `"thinking"` log event if not already finalized.
     fn flush_thinking(&self) {
-        let th = {
-            let mut st = self.st.lock().unwrap();
-            std::mem::take(&mut st.turn_thinking)
-        };
+        let th = std::mem::take(&mut self.lock().turn_thinking);
         let trimmed = th.trim_end();
         if !trimmed.trim().is_empty() {
-            self.st.lock().unwrap().turn_thinking_flushed = Some(trimmed.to_string());
+            self.lock().turn_thinking_flushed = Some(trimmed.to_string());
             self.put("thinking", json!({"text": trimmed}));
         }
     }
 
-    /// A helper Gemini started on its own (`agy_helpers`), shown as this chat: its task, as a message to it.
     pub fn mirror_task(&self, text: &str) {
         self.put("user", json!({"text": text, "from": Sender::App.as_str()}));
     }
 
-    /// … its words.
     pub fn mirror_text(&self, text: &str) {
-        if text.trim().is_empty() {
-            return;
+        if !text.trim().is_empty() {
+            self.put("text", json!({"text": text}));
         }
-        self.put("text", json!({"text": text}));
     }
 
-    /// … a line for a call it made.
     pub fn mirror_tool(&self, name: &str) {
         let short = name.rsplit("__").next().unwrap_or(name).to_string();
         self.show_tool(&short, studio_tool(name));
     }
 
-    /// … whether it works: shown as a chat's turn is, though no process of the app's runs it.
     pub fn mirror_working(&self, on: bool) {
         let was = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let was = st.phase == TurnPhase::Running;
             st.phase = if on { TurnPhase::Running } else { TurnPhase::Idle };
             st.last_used = paths::now_secs();
@@ -5475,37 +4387,46 @@ impl Agent {
         if on && !was {
             self.put("busy", json!({"value": true}));
         } else if !on && was {
-            self.put("done", json!({}));
+            self.put_done();
         }
     }
 
-    /// Write this chat to disk so it can be reopened later. Empty non-persistent chats, purged helpers,
-    /// and mirror-only Gemini helper chats are not kept on disk.
     pub fn save(&self) {
         let (bytes, closed) = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && !st.log.iter().any(is_user)) {
                 return;
             }
-            let closed = st.closed;
-            let queued = saved_queue(&st.queue);
-            let user_count = st.log.iter().filter(|e| is_user(e)).count();
-            let mut header = json!({
-                "id": self.id, "name": st.name, "session": st.session, "project": st.project,
-                "role": st.role, "expert": st.expert, "expert_text": st.expert_text, "parent": st.parent,
-                "team": st.team, "result_written": st.result_written, "ai": st.ai, "model": st.model,
-                "account": st.account, "account_name": st.account_name, "account_at": st.account_at,
-                "account_pinned": st.account_pinned, "account_pick": st.account_pick,
-                "handover": st.handover, "handover_summary": st.handover_summary.as_ref().map(Stored::json),
-                "carry": st.carry.as_ref().map(CarryWaiting::json),
-                "carry_fallback": st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()),
-                "pinned": st.pinned, "archived": st.archived, "persistent": st.persistent,
-                "agent_owner": st.agent_owner, "updated": paths::now_secs(), "user_count": user_count,
-            });
-            if !queued.is_empty() {
-                header["queued"] = Value::Array(queued);
-            }
-            // Stream `st.log` directly from borrowed elements instead of deep-cloning the entire log into `json!`.
+            let header = SavedChatHeader {
+                id: &self.id,
+                name: &st.name,
+                session: &st.session,
+                project: &st.project,
+                role: &st.role,
+                expert: &st.expert,
+                expert_text: &st.expert_text,
+                parent: &st.parent,
+                team: &st.team,
+                result_written: st.result_written,
+                ai: &st.ai,
+                model: &st.model,
+                account: st.account,
+                account_name: &st.account_name,
+                account_at: st.account_at,
+                account_pinned: st.account_pinned,
+                account_pick: &st.account_pick,
+                handover: &st.handover,
+                handover_summary: st.handover_summary.as_ref().map(Stored::json),
+                carry: st.carry.as_ref().map(CarryWaiting::json),
+                carry_fallback: st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()),
+                pinned: st.pinned,
+                archived: st.archived,
+                persistent: st.persistent,
+                agent_owner: &st.agent_owner,
+                updated: paths::now_secs(),
+                user_count: st.log.iter().filter(|e| is_user(e)).count(),
+                queued: saved_queue(&st.queue),
+            };
             let mut buf = Vec::with_capacity(4096 + st.log.len().saturating_mul(128));
             if serde_json::to_writer(&mut buf, &header).is_err() || buf.pop() != Some(b'}') {
                 return;
@@ -5520,39 +4441,33 @@ impl Agent {
                 }
             }
             buf.extend_from_slice(b"]}");
-            (buf, closed)
+            (buf, st.closed)
         };
         #[cfg(test)]
         if let Some(f) = BEFORE_SAVE_LOCK_FOR_TEST.with(|f| f.borrow_mut().take()) {
             f();
         }
-        {
-            let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
-            // a closed chat whose file is gone was deleted or moved to another computer (`delete_chat`, `moved_away`,
-            // which take the file away under this same lock): a turn still ending is not to bring it back. Whether it
-            // is closed is looked at again under the lock: it may have been closed since the chat was read above
-            let (closed, purged) = {
-                let st = self.st.lock().unwrap();
-                (closed || st.closed, st.purged)
-            };
-            if purged || (closed && !chat_file(&self.id).exists()) {
-                return;
-            }
-            let target = paths::work("chats").join(format!("{}.json", self.id));
-            let _ = paths::write_atomic_file(&target, &bytes, true);
-            crate::chat_index::note_saved(&self.id);
-            self.st.lock().unwrap().saved_at = paths::now_secs();
+        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (closed, purged) = {
+            let st = self.lock();
+            (closed || st.closed, st.purged)
+        };
+        if purged || (closed && !chat_file(&self.id).exists()) {
+            return;
         }
+        let target = paths::work("chats").join(format!("{}.json", self.id));
+        let _ = paths::write_atomic_file(&target, &bytes, true);
+        crate::chat_index::note_saved(&self.id);
+        self.lock().saved_at = paths::now_secs();
     }
 
-    /// The user's own name for this chat. It is kept, and no longer replaced by one made from the first message.
     pub fn rename(&self, name: &str) -> bool {
-        let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+        let name = clamp_chars(&name.split_whitespace().collect::<Vec<_>>().join(" "), 60);
         if name.is_empty() {
             return false;
         }
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             st.named = true;
             st.name = name;
         }
@@ -5560,21 +4475,17 @@ impl Agent {
         true
     }
 
-    /// A message from the user: sent now, or, while the chat is working, held and sent when it finishes.
     pub fn ask(self: &Arc<Self>, text: &str, ask: &Ask) {
-        // the user typed instead of using a question card: it folds, answered in the chat
         if sender_for(ask) == Sender::You && ask.compact.is_none() && ask.resend.is_none() && !ask.shown {
             self.fold_open_question();
         }
         let _ = self.try_ask_with(text, ask, || {});
     }
 
-    /// Atomically validate/claim a slot and enqueue or start `text` (`on_accept` runs once accepted). Returns `false`
-    /// when refused (mirror-only helper or `MAX_AGENTS` full), with the reason shown in the chat.
     pub(crate) fn try_ask_with(self: &Arc<Self>, text: &str, ask: &Ask, on_accept: impl FnOnce()) -> bool {
         match self.accept_ask(text, ask, on_accept) {
             Err(why) => {
-                self.put("error", json!({"text": why}));
+                self.put_error(why);
                 false
             }
             Ok(None) => true,
@@ -5585,27 +4496,22 @@ impl Agent {
         }
     }
 
-    /// Whether a message sent now would be taken (sent, queued or steered) rather than refused: the chat takes
-    /// messages and, if it holds no slot, one is free. Asked before a decision is recorded that a message must carry.
     pub(crate) fn can_accept_now(&self) -> Result<(), String> {
         if let Some(why) = self.refuses_messages() {
             return Err(why.to_string());
         }
         let all = AGENTS.lock().unwrap();
         let other_taken = others_taken(&all, &self.id);
-        let st = self.st.lock().unwrap();
+        let st = self.lock();
         if !holds_slot(&st) && other_taken >= MAX_AGENTS {
             return Err(crate::team::NO_SLOT.to_string());
         }
         Ok(())
     }
 
-    /// A message from the user by a card's button: refused at once (with why) when the chat cannot take it, else taken
-    /// as `ask` takes it; a turn it starts runs on its own thread, once its slot is claimed.
     pub(crate) fn start_ask(self: &Arc<Self>, text: &str, ask: &Ask) -> Result<(), String> {
         let fold = sender_for(ask) == Sender::You && ask.compact.is_none() && ask.resend.is_none() && !ask.shown;
         match self.accept_ask(text, ask, || {
-            // a message from the user folds an open question card, as one typed in the chat does (`ask`)
             if fold {
                 self.fold_open_question();
             }
@@ -5619,18 +4525,12 @@ impl Agent {
         }
     }
 
-    /// The taking of a message, shared by `try_ask_with` and `start_ask`: `Err` (why) when refused, nothing shown;
-    /// `Ok(None)` when it was queued or steered into the running turn; `Ok(Some)` the message (merged with any that
-    /// waited) to send now, its slot already claimed: the caller must `send_claimed` it.
     fn accept_ask(self: &Arc<Self>, text: &str, ask: &Ask, on_accept: impl FnOnce()) -> Result<Option<(String, Ask)>, String> {
         if let Some(why) = self.refuses_messages() {
             return Err(why.to_string());
         }
-        // a paused studio run's Lead keeps the user's messages until Resume, so the run does not start up again
         let auto = ask.kickoff.as_deref() == Some("auto");
-        // (any message to a run's Lead is a Studio message: see studio_message)
         let hold = !auto && !self.busy() && self.paused_run();
-        // Default behavior (`steer: None`) preserves Studio Lead auto-steering via `--board-hook`.
         let typed = !auto && !ask.wake && !ask.app && ask.resend.is_none() && ask.attachments.is_empty();
         if ask.steer.is_none() && typed && !hold && self.busy() && self.holds_slot() && crate::swarm::steer(self, text, ask) {
             on_accept();
@@ -5648,19 +4548,17 @@ impl Agent {
         let outcome = {
             let all = AGENTS.lock().unwrap();
             let other_taken = others_taken(&all, &self.id);
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if !holds_slot(&st) && other_taken >= MAX_AGENTS {
                 Outcome::Refused
             } else if working(&st) || st.phase == TurnPhase::Ending || hold || (st.moving && paths::now_secs() < st.move_until) {
-                let live_steered = want_steer && ask.attachments.is_empty() && try_steer_claude_live(&st, text);
-                if live_steered || (want_steer && hook_ready && ask.attachments.is_empty() && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, text, ask)) {
+                if want_steer && self.try_steer_running(&st, text, ask, hook_ready) {
                     Outcome::SteeredHook
                 } else {
                     let qid = paths::random_hex(1)[..8].to_string();
                     let (at, stop_running) = if want_steer {
                         (0, matches!(st.phase, TurnPhase::Running | TurnPhase::Making))
                     } else {
-                        // what the user typed goes before the app's own messages (wakes, carry-ons) waiting there
                         let pos = if typed { st.queue.iter().position(|(_, _, a)| a.wake || a.app || a.kickoff.as_deref() == Some("auto")).unwrap_or(st.queue.len()) } else { st.queue.len() };
                         (pos, false)
                     };
@@ -5669,12 +4567,8 @@ impl Agent {
                     Outcome::Queued { stop_running }
                 }
             } else {
-                // messages kept while the run was paused (or for a move to another computer that the window gave up
-                // on: its hold lapsed) go first, in the same turn
                 st.moving = false;
                 st.move_id = None;
-                // the chat is this message's from now on: a second message, a wake or a carry-on that comes before
-                // its turn has started finds it working and waits (`send_claimed` lets go if the turn never starts)
                 claim(&mut st);
                 Outcome::Claimed(std::mem::take(&mut st.queue))
             }
@@ -5707,46 +4601,27 @@ impl Agent {
             return Ok(Some((text.to_string(), ask.clone())));
         }
         self.show_queue();
-        let typed = merged_typed(&held.iter().map(|(_, t, a)| (t.as_str(), a)).chain([(text, ask)]).collect::<Vec<_>>());
-        let text = held.iter().map(|(_, t, _)| t.as_str()).chain([text]).collect::<Vec<_>>().join("\n\n");
-        let from = merged_from(&held.iter().map(|(_, _, a)| a).chain([ask]).collect::<Vec<_>>());
-        let ask = Ask {
-            attachments: held.iter().flat_map(|(_, _, a)| a.attachments.clone()).chain(ask.attachments.clone()).collect(),
-            studio: merged_studio(&held, ask.studio),
-            wake: ask.wake && held.iter().all(|(_, _, a)| a.wake),
-            app: (ask.app || ask.wake) && held.iter().all(|(_, _, a)| a.app || a.wake),
-            typed,
-            from,
-            ..ask.clone()
-        };
-        Ok(Some((text, ask)))
+        Ok(Some(merge_held_ask(&held, Some((text, ask)))))
     }
 
-    /// A Studio run goes on: a decision from Review, or Resume. Sent as a message in Studio mode (full auto, overnight's
-    /// loop) with the model and effort of the chat's last message; held like any message while the chat is working.
-    /// Returns at once: the turn runs on its own thread.
     pub fn wake_studio(self: &Arc<Self>, text: &str) {
-        // paused: the decision is in its review item, and rbx_stage hands it over after Resume
         if self.paused_run() {
             return;
         }
         let ask = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             Ask { studio: true, full: true, overnight: true, wake: true, model: st.last_ask.model.clone(), effort: st.last_ask.effort.clone(), from: Sender::App, ..Default::default() }
         };
         let (me, text) = (self.clone(), text.to_string());
         thread::spawn(move || me.ask(&text, &ask));
     }
 
-    /// A studio run's Lead has something waiting (a typed message or an app wake held behind its turn): a small file
-    /// in WORK/team-nudge/<id> tells its `rbx_team wait` to hand it back early (see rbxteam.py). Cleared when the turn
-    /// ends (`clear_nudge`). Other chats get none: their wait is unchanged.
     fn nudge(&self) {
         if !self.studio_lead() {
             return;
         }
         let (typed, wakes) = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             if !working(&st) || st.queue.is_empty() {
                 return;
             }
@@ -5761,27 +4636,18 @@ impl Agent {
         }
     }
 
-    pub fn nudge_file(&self) -> std::path::PathBuf {
-        paths::work("team-nudge").join(&self.id)
-    }
+    pub fn nudge_file(&self) -> PathBuf { paths::work("team-nudge").join(&self.id) }
+    fn clear_nudge(&self) { let _ = fs::remove_file(self.nudge_file()); }
 
-    fn clear_nudge(&self) {
-        let _ = fs::remove_file(self.nudge_file());
-    }
-
-    /// Take back a held message before it is sent.
-    /// /btw: a side question (`btw_prompt`). Shown at once as asked (a `btw` event, never kept in the chat's log),
-    /// then answered, or not, off the chat's way. The question's id, or None when there is nothing to ask.
     pub fn btw(self: &Arc<Self>, question: &str) -> Option<String> {
-        let question: String = question.trim().chars().take(4_000).collect();
+        let question = clamp_chars(question.trim(), 4_000);
         if question.is_empty() {
             return None;
         }
         let bid = format!("b{}", paths::random_hex(4));
-        // one at a time in a chat, a few at once in the app: any more is said no to, in the card that shows it
         let cancel = Arc::new(AtomicBool::new(false));
         let refused = self.refuses_messages().or_else(|| {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if !Writer::of(&st).runs_without_tools() {
                 return Some(BTW_NOT_ON_CHATGPT);
             }
@@ -5794,34 +4660,29 @@ impl Agent {
             st.btw = Some(cancel.clone());
             None
         });
+        self.put("btw", json!({"bid": bid, "question": question, "state": "asking"}));
         if let Some(why) = refused {
-            self.put("btw", json!({"bid": bid, "question": question, "state": "asking"}));
             self.put("btw", json!({"bid": bid, "state": "failed", "error": why}));
             return Some(bid);
         }
         let run = BtwRun(self.clone(), cancel.clone());
         let (writer, lines, steps, busy) = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             let w = Writer::of(&st);
             let lines = handover_lines(&st.log, ai_label(&w.ai));
             let since = st.log.iter().rposition(|e| e["kind"] == "user" && e["auto"] != true).map(|i| i + 1).unwrap_or(0);
             let steps: Vec<String> = st.log[since.min(st.log.len())..].iter().filter(|e| e["kind"] == "tool").filter_map(|e| e["label"].as_str().map(str::to_string)).collect();
-            let steps = steps[steps.len().saturating_sub(25)..].to_vec();
-            (w, lines, steps, working(&st))
+            (w, lines, steps[steps.len().saturating_sub(25)..].to_vec(), working(&st))
         };
         let chat = crate::compact::mask(&newest_lines(&lines, BTW_CAP).kept.join("\n\n"));
-        self.put("btw", json!({"bid": bid, "question": question, "state": "asking"}));
-        let me = self.clone();
-        let id = bid.clone();
+        let (me, id) = (self.clone(), bid.clone());
         thread::spawn(move || {
-            // (its place is let go when this run ends: `BtwRun`)
             let _run = run;
             let fork = writer.session.clone().filter(|_| ai_id(&writer.ai) == "claude");
-            let prompt = btw_prompt(&question, if fork.is_some() { None } else { Some(&chat) }, &steps, busy);
+            let prompt = btw_prompt(&question, fork.is_none().then_some(chat.as_str()), &steps, busy);
             #[cfg(test)]
             let got: crate::compact::Wrote = {
                 let _ = (&prompt, &fork);
-                // (a stand-in that waits is ended by Stop as the real run is)
                 while BTW_HOLD.load(Ordering::SeqCst) && !cancel.load(Ordering::SeqCst) {
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -5839,22 +4700,18 @@ impl Agent {
                     me.put("btw", json!({"bid": id, "state": "done", "answer": crate::compact::mask(text.trim())}));
                 }
                 Ok(_) => me.put("btw", json!({"bid": id, "state": "failed", "error": "It answered with nothing."})),
-                Err(e) => me.put("btw", json!({"bid": id, "state": "failed", "error": e.why.chars().take(300).collect::<String>()})),
+                Err(e) => me.put("btw", json!({"bid": id, "state": "failed", "error": clamp_chars(&e.why, 300)})),
             }
         });
         Some(bid)
     }
 
-    /// The question card (`ask_user`) waiting for the user's answer in this chat, if one is: the newest `question`
-    /// event still open.
     pub fn open_question(&self) -> Option<Value> {
-        self.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "question" && e["state"] == "open").cloned()
+        self.lock().log.iter().rev().find(|e| e["kind"] == "question" && e["state"] == "open").cloned()
     }
 
-    /// A question card from `ask_user`: put on the chat unless one is open already (that one is given back as the
-    /// refusal). One at a time, checked and put as one step.
     pub fn put_question(&self, card: Value) -> Result<(), Value> {
-        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(open) = self.open_question() {
             return Err(open);
@@ -5863,16 +4720,13 @@ impl Agent {
         Ok(())
     }
 
-    /// A question card by its id (`card`: an event's own `id` is its number on the bus), read back whole (any state).
     pub fn question(&self, id: &str) -> Option<Value> {
-        self.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned()
+        self.lock().log.iter().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned()
     }
 
-    /// Atomically claim a question card under a single `st` lock so concurrent clicks/retries cannot double-answer.
-    /// Returns the previous state on success (for reverting if sending fails), or an error message if already answered/busy.
     pub fn claim_question(&self, id: &str, new_state: &str, extra: Value, is_skip: bool) -> Result<String, &'static str> {
         let (prev_state, put_card) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let is_busy = working(&st);
             let Some(card) = st.log.iter_mut().rev().find(|e| e["kind"] == "question" && e["card"] == id) else {
                 return Err("That question is gone.");
@@ -5887,14 +4741,7 @@ impl Agent {
                 }
                 _ => return Err("Already answered."),
             }
-            card["state"] = json!(new_state);
-            if let Some(obj) = card.as_object_mut() {
-                obj.remove("answer");
-                obj.remove("in_chat");
-                for (k, v) in extra.as_object().into_iter().flatten() {
-                    obj.insert(k.clone(), v.clone());
-                }
-            }
+            patch_question_card(card, new_state, &extra, false);
             let mut put_card = card.clone();
             if let Some(obj) = put_card.as_object_mut() {
                 obj.remove("kind");
@@ -5905,66 +4752,38 @@ impl Agent {
         Ok(prev_state)
     }
 
-    /// A question card answered, skipped or re-opened (`state`), with what was answered: kept in its place in the
-    /// chat (`put_then` replaces it). The card as it now is, or None when no such card.
     pub fn set_question(&self, id: &str, state: &str, extra: Value) -> Option<Value> {
         let mut card = self.question(id)?;
-        card["state"] = json!(state);
-        if let Some(obj) = card.as_object_mut() {
-            obj.remove("kind");
-            obj.remove("answer");
-            obj.remove("in_chat");
-            for (k, v) in extra.as_object().into_iter().flatten() {
-                obj.insert(k.clone(), v.clone());
-            }
-        }
+        patch_question_card(&mut card, state, &extra, true);
         self.put("question", card.clone());
         Some(card)
     }
 
-    /// The user typed a message instead of using the open card: it folds to "Answered in the chat".
     fn fold_open_question(&self) {
-        if let Some(open) = self.open_question()
-            && let Some(id) = open["card"].as_str()
-        {
+        if let Some(open) = self.open_question() && let Some(id) = open["card"].as_str() {
             self.set_question(id, "answered", json!({"in_chat": true}));
         }
     }
 
-    /// Why nothing can be sent to this chat, if so: one that shows a helper Gemini started on its own
-    /// (`GEMINI_HELPER`) only mirrors that helper's work; the app never runs it. Asked by everything that sends a
-    /// chat a message (`ask`, `btw`, `send_now`, and the routes before them: the page's send and /btw, the toolbox's
-    /// chat_send).
     pub fn refuses_messages(&self) -> Option<&'static str> {
-        (self.st.lock().unwrap().role.as_deref() == Some(GEMINI_HELPER)).then_some(MIRROR_ONLY)
+        (self.lock().role.as_deref() == Some(GEMINI_HELPER)).then_some(MIRROR_ONLY)
     }
 
-    /// Whether the board's hook shows this chat what is new at its next step (`swarm::live`): Claude Code is given it
-    /// with every turn's settings when the app's own path can be put in a hook (`swarm::live::hook_command`); Gemini
-    /// when its turn's folder holds it, in a plain file (`antigravity::hook_in_place`).
     pub fn steer_hook_ready(&self) -> bool {
-        let ai = self.ai();
-        match ai.as_str() {
+        match self.ai().as_str() {
             "claude" => crate::swarm::live::hook_command("claude", &self.id).is_some(),
-            "gemini" => {
-                let ws = self.st.lock().unwrap().hook_workspace.clone();
-                ws.is_some_and(|w| antigravity::hook_in_place(&w))
-            }
+            "gemini" => self.lock().hook_workspace.clone().is_some_and(|w| antigravity::hook_in_place(&w)),
             _ => false,
         }
     }
 
-    /// "Send now" on a message waiting for this chat while it works. Claude and Gemini are shown it at their next
-    /// step (`swarm::steer_now`), and their turn carries on; another AI, which cannot be reached mid-turn, has its
-    /// turn stopped, and the message goes first when it has (`after_turn` sends what waits). A chat that is not
-    /// working sends it as it is. False when no such message waits.
-    ///
-    /// Which of the three it is, is decided under the chat's lock, where a turn's end is decided too: it is shown at
-    /// the next step only while a turn of the AI's own really runs (not one being started or ended, a compaction or a
-    /// texture), so the turn's end always finds what the hook did not give over (`swarm::steer_left`); and it waits
-    /// first in line only while the chat is not free, so the end of that turn always takes it up.
+    fn try_steer_running(&self, st: &State, text: &str, ask: &Ask, hook_ready: bool) -> bool {
+        ask.attachments.is_empty()
+            && (try_steer_claude_live(st, text)
+                || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, text, ask)))
+    }
+
     pub fn send_now(self: &Arc<Self>, qid: &str) -> bool {
-        // (looked at before the lock: it reads the AI's settings and its folder)
         let hook = crate::swarm::steerable_now(self);
         enum Now {
             Idle(String, Ask),
@@ -5972,19 +4791,14 @@ impl Agent {
             First(bool),
         }
         let now = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let Some(at) = st.queue.iter().position(|(id, _, _)| id == qid) else { return false };
             let (id, text, ask) = st.queue.remove(at);
             if !not_free(&st) {
                 Now::Idle(text, ask)
-            } else if ask.attachments.is_empty()
-                && (try_steer_claude_live(&st, &text)
-                    || (hook && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, &text, &ask)))
-            {
+            } else if self.try_steer_running(&st, &text, &ask, hook) {
                 Now::Steered(text, st.queue.is_empty(), sender_for(&ask))
             } else {
-                // first in line, then the turn ends. Sent now by the user, it is theirs to send: Stop, which drops the
-                // app's own wakes and a "Compact and send" message, keeps it (`stop_turn`)
                 if st.compact_then.as_deref() == Some(id.as_str()) {
                     st.compact_then = None;
                 }
@@ -6020,7 +4834,7 @@ impl Agent {
 
     pub fn unqueue(&self, qid: &str) -> bool {
         let (removed, empty) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let before = st.queue.len();
             st.queue.retain(|(id, _, _)| id != qid);
             (st.queue.len() < before, st.queue.is_empty())
@@ -6035,48 +4849,32 @@ impl Agent {
         removed
     }
 
-    /// Whether overnight mode is keeping this chat going.
-    pub fn overnight(&self) -> bool {
-        self.st.lock().unwrap().overnight_until > paths::now_secs()
-    }
+    pub fn overnight(&self) -> bool { self.lock().overnight_until > paths::now_secs() }
+    pub fn studio_waiting(&self) -> bool { self.lock().studio_waiting }
+    fn used(&self, turn: &usage::Turn) { self.used_in(turn, None); }
 
-    /// Whether a Studio run in this chat is stopped at a gate, waiting for the user's answer.
-    pub fn studio_waiting(&self) -> bool {
-        self.st.lock().unwrap().studio_waiting
-    }
-
-    /// Note what a turn used: in the usage log, and as an event the window adds up for this chat.
-    fn used(&self, turn: &usage::Turn) {
-        self.used_in(turn, None);
-    }
-
-    /// The same, for a turn of a Claude Code session (whose cost was made per-turn from the session's total).
     fn used_in(&self, turn: &usage::Turn, session: Option<&str>) {
         if turn.is_empty() {
             return;
         }
-        // (a turn whose usage the AI did not report is logged too, as such: the usage page says so instead of zero)
         let (account, account_name) = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             (st.account, st.account_name.clone())
         };
         usage::record(&self.ai(), (account, account_name.as_deref()), &self.id, self.project().as_deref(), turn, session);
         self.put("usage", turn.json());
     }
 
-    /// The meter, as the AI last reported it (the `context` event): only when there is a number.
     fn put_context(&self) {
-        let ctx = self.st.lock().unwrap().ctx.clone();
+        let ctx = self.lock().ctx.clone();
         let Some(used) = ctx.used else { return };
         let threshold = compact_threshold(&self.ai(), paths::compact_after(), ctx.max);
         self.put("context", json!({"used": used, "max": ctx.max, "threshold": threshold, "cache_until": ctx.cache_until.map(|t| t.round() as u64), "at": ctx.at.round() as u64}));
     }
 
-    /// A new reading of the context from the AI: kept, and shown when it says something new (the cache time moves
-    /// with every request, so only by more than half a minute).
     fn set_context(&self, change: impl FnOnce(&mut Context)) {
         let changed = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let was = st.ctx.clone();
             change(&mut st.ctx);
             st.ctx_fresh = st.ctx.used.is_some();
@@ -6095,21 +4893,16 @@ impl Agent {
         }
     }
 
-    /// A compaction row as it now stands (the `compact` event; later events with its id update it).
     fn show_row(&self, row: &CompactRow, after: Option<u64>, error: Option<&str>) {
         self.put("compact", json!({"cid": row.cid, "state": row.state, "why": row.why, "before": row.before, "after": after, "error": error}));
     }
 
-    /// The AI reports its own compaction (Claude's stream, an ACP agent's `compaction_update`, OpenCode's events),
-    /// as t3code turns each into its compaction item: a row opens when one starts (the row of the app's compaction
-    /// turn goes on, else it is the AI's own, "auto") and is updated as it ends. A row already finished takes the
-    /// numbers that come after (Claude's boundary after its "success"); a new start after it is a new row.
     fn ai_compaction(&self, state: &'static str, before: Option<u64>, after: Option<u64>, error: Option<String>) {
         let row = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let open = st.compacting.clone();
             if state == "running" && open.as_ref().is_some_and(|r| r.state == "running") {
-                return; // shown already
+                return;
             }
             let mut row = match open {
                 Some(r) if state != "running" => r,
@@ -6126,67 +4919,48 @@ impl Agent {
         self.show_row(&row, after, error.as_deref());
     }
 
-    /// Whether this chat can be compacted now, and the turn that does it: the AI's own command, and the message's
-    /// settings (the chat's last, so a kept process is not replaced for it), marked as a compaction for `why`.
     fn compact_ask(&self, why: &str) -> Result<(&'static str, Ask), &'static str> {
         let ai = self.ai();
         let Some(command) = compact_command(&ai) else { return Err(COMPACT_NOT_HERE) };
-        // Gemini and Cursor compact over their kept process only, as t3code sends it over ACP: a process per message
-        // has no commands (Gemini), or takes `/compress` as words to answer (`cursor-agent -p`)
         if ai == "gemini" && !self.live_allowed() {
             return Err(COMPACT_NOT_HERE);
         }
         if ai == "cursor" && !self.live_allowed() {
             return Err(crate::acp::NO_COMPACT);
         }
-        let mut st = self.st.lock().unwrap();
-        // what the AI cannot do is said first: waiting or talking more would not change it
+        let mut st = self.lock();
         if ai == "gemini" && st.commands.as_ref().is_some_and(|c| !c.iter().any(|n| n == "compact")) {
             return Err(crate::acp::NO_COMPACT);
         }
-        // (what Cursor's kept process is not used for, as `CursorLaunch::fits` has it; the rest of that is looked at
-        // as the turn goes, `kept_turn`)
         if ai == "cursor" && (is_helper(&st) || st.role.is_some() || st.last_ask.full) {
             return Err(crate::acp::NO_COMPACT);
         }
         if not_free(&st) {
             return Err(COMPACT_BUSY);
         }
-        // a chat whose conversation has not begun (or that waits to hand the chat over to a new one) has
-        // nothing to compact
         if st.session.is_none() || st.handover.is_some() || !st.log.iter().any(is_user) {
             return Err(COMPACT_EMPTY);
         }
         let ask = Ask { compact: Some(why.to_string()), shown: true, attachments: Vec::new(), kickoff: None, resend: None, wake: false, app: false, typed: None, from: Sender::App, ..st.last_ask.clone() };
-        // the chat is claimed for the compaction under the lock it was found free under, so nothing else (the
-        // automatic compaction after a reply, the idle sweep, a message, a second click) starts a turn beside it.
-        // `send` lets go of it, whichever way the turn goes
         claim(&mut st);
         Ok((command, ask))
     }
 
-    /// Compact: the AI compacts its context with its own command, as a turn of its own, shown as one compaction row
-    /// (`compact` events). Refused while the chat works, before it has a conversation, and for an AI that cannot
-    /// compact here. Returns at once: the turn runs on its own thread.
     pub fn compact(self: &Arc<Self>, why: &str) -> Result<(), &'static str> {
         let (command, ask) = self.compact_ask(why)?;
         let me = self.clone();
-        // (sent as claimed: `compact_ask` claimed the chat, and `send_claimed` lets go of it however it returns)
         thread::spawn(move || me.send_claimed(command, &ask, true));
         Ok(())
     }
 
-    /// "Compact and send": the chat is compacted first, and the message goes once that has finished (also when it
-    /// failed, which its row says). A chat that cannot be compacted now gets the message as it is.
     pub fn compact_then_ask(self: &Arc<Self>, text: &str, ask: &Ask) {
-        if self.st.lock().unwrap().last_compacted {
+        if self.lock().last_compacted {
             return self.ask(text, ask);
         }
         match self.compact_ask("before_send") {
             Ok((command, cask)) => {
-                // the message waits in the queue, shown as any message sent while the chat works is (and Stop drops it)
                 {
-                    let mut st = self.st.lock().unwrap();
+                    let mut st = self.lock();
                     let qid = paths::random_hex(1)[..8].to_string();
                     st.queue.insert(0, (qid.clone(), text.to_string(), ask.clone()));
                     st.compact_then = Some(qid);
@@ -6198,30 +4972,19 @@ impl Agent {
         }
     }
 
-    /// The end of a compaction turn: its row finished as the turn ended (unless the AI's own report finished it),
-    /// "done", and then the message sent with "Compact and send" and what the user typed meanwhile. Nothing carries
-    /// on by itself after a compaction, and nobody waiting on this chat is handed a result for it.
     fn end_compact_turn(self: &Arc<Self>, stopped: bool, failure: Option<String>) {
         self.end_send();
         let (row, echo, then) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             st.compact_turn = None;
             st.last_compacted = true;
             st.ctx_fresh = false;
-            // the message sent with "Compact and send", unless Stop dropped it from the queue
             let then = st.compact_then.take().is_some_and(|qid| st.queue.iter().any(|(id, _, _)| *id == qid));
             (st.compacting.take().filter(|r| r.state == "running"), st.compact_echo.take(), then)
         };
         if let Some(mut row) = row {
-            // (Claude's "Not enough messages to compact." is the reason it did not, not a reply)
             let failure = if stopped { None } else { failure.or(echo) };
-            row.state = if stopped {
-                "stopped"
-            } else if failure.is_some() {
-                "failed"
-            } else {
-                "done"
-            };
+            row.state = if stopped { "stopped" } else if failure.is_some() { "failed" } else { "done" };
             let error = match (&failure, then && row.state != "done") {
                 (Some(f), true) => Some(format!("{} Your message was sent anyway.", f.trim_end())),
                 (None, true) => Some("Your message was sent anyway.".to_string()),
@@ -6230,21 +4993,11 @@ impl Agent {
             self.show_row(&row, None, error.as_deref());
         }
         let held = self.done_take_held();
-        if held.is_empty() {
-            return;
-        }
-        if self.st.lock().unwrap().moving || (self.studio_lead() && self.paused_run()) {
-            // it moves to another computer, or a paused run keeps them for Resume
-            self.keep_held(held);
-        } else {
-            self.send_held(held);
-        }
+        self.dispatch_held(held, true);
     }
 
     fn show_queue(&self) {
-        let (items, idle) = queue_shown(&self.st.lock().unwrap());
-        // messages kept while the chat is idle are held for a paused studio run's Resume, or (the run was ended
-        // meanwhile) go with the user's next message
+        let (items, idle) = queue_shown(&self.lock());
         let kept = idle && !items.is_empty();
         let paused = kept && self.paused_run();
         self.put("queued", json!({"items": items, "paused": paused, "kept": kept && !paused}));
@@ -6252,12 +5005,12 @@ impl Agent {
 
     fn name_from(&self, title: String) {
         let fresh = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if st.named {
                 false
             } else {
                 st.named = true;
-                st.name = title.chars().take(34).collect();
+                st.name = clamp_chars(&title, 34);
                 true
             }
         };
@@ -6266,22 +5019,20 @@ impl Agent {
         }
     }
 
-    /// /texture and friends: straight to the Gemini hand-off, with no agent turn.
     fn make_texture(self: &Arc<Self>, kind: &str, what: &str) {
         let kind = if kind == "texture" { "surface" } else { kind };
         self.put("user", json!({"text": format!("/{kind} {what}"), "from": Sender::You.as_str()}));
         if what.trim().is_empty() {
-            self.put("error", json!({"text": "Say what the texture shows, for example: /particle jagged impact star"}));
-            self.put("done", json!({}));
+            self.put_error("Say what the texture shows, for example: /particle jagged impact star");
+            self.put_done();
             return;
         }
         self.name_from(format!("Texture: {what}"));
         self.put("busy", json!({"value": true}));
         self.put("tool", json!({"label": "Making the texture"}));
-        self.st.lock().unwrap().phase = TurnPhase::Making;
+        self.lock().phase = TurnPhase::Making;
         let name: String = WORDS.find_iter(what).take(4).map(|w| capitalize(w.as_str())).collect();
         let name = if name.is_empty() { "Texture".to_string() } else { name };
-        // a command typed by the user always goes through their own Gemini chat, never the paid API
         let out = paths::cli(&["gen", what, "--kind", kind, "--name", &name, "--folder", "chat", "--agent", &self.id, "--no-api"]).run_output();
         let result = match out {
             Ok(o) if o.status.success() => {
@@ -6320,89 +5071,203 @@ impl Agent {
                     "The user generated a {kind_made} texture themselves: {file} (what it shows: {what}){}",
                     preview.map(|p| format!("; local preview id {p}")).unwrap_or_default()
                 );
-                self.st.lock().unwrap().notes.push(note);
+                self.lock().notes.push(note);
             }
             Err(e) => {
                 let short = e.split("\n\nPROMPT:").next().unwrap_or("").trim().to_string();
-                stopped = std::mem::take(&mut self.st.lock().unwrap().stopped);
-                self.put("error", json!({"text": if stopped { "Stopped.".to_string() } else { short }}));
+                stopped = std::mem::take(&mut self.lock().stopped);
+                self.put_error(if stopped { "Stopped.".to_string() } else { short });
             }
         }
-        {
-            let mut st = self.st.lock().unwrap();
-            st.phase = TurnPhase::Ending;
-            st.claim += 1;
-        }
+        self.end_send();
         team::finished(self, stopped);
         let held = self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default();
-        if !held.is_empty() {
-            if self.studio_lead() && self.paused_run() {
-                self.keep_held(held);
-            } else {
-                self.send_held(held);
-            }
-        }
+        self.dispatch_held(held, false);
     }
 
     pub fn send(self: &Arc<Self>, text: &str, ask: &Ask) {
         self.send_claimed(text, ask, false);
     }
 
-    /// `send`, for a message `ask` already claimed the chat for (`claimed`: it set `Preparing` in the same step in which
-    /// it found the chat idle). Otherwise the chat is claimed here, in one step with the check that it is idle, so two
-    /// messages that come at once never both start a turn.
+    fn stop_requested(&self) -> bool {
+        let st = self.lock();
+        st.halted || st.closed || (st.phase == TurnPhase::Running && st.stopped) || shutting()
+    }
+
+    fn resolve_turn_model(&self, ask: &Ask, asked: Option<&str>, helper: bool, has_project: bool, resend: bool, compacting: bool) -> (Option<String>, Option<ModelLine>) {
+        let model: Option<String> = match self.ai().as_str() {
+            "claude" => Some(asked.filter(|m| MODELS.contains(m)).unwrap_or("opus").to_string()),
+            "gemini" => asked.filter(|m| antigravity::knows(m)).map(str::to_string).or_else(antigravity::default_model),
+            "cursor" => cursor::pick_model(asked),
+            "opencode" => opencode::pick_model(asked),
+            _ => asked.filter(|m| codex::models().iter().any(|(id, _)| id == m)).map(str::to_string).or_else(codex::default_model),
+        };
+        let leads = !helper && self.role().is_none() && ((ask.studio && has_project) || crate::swarm::leads(&self.id));
+        let strong = crate::swarm::lead_model(leads, paths::strong_lead_on(), &self.ai(), model.as_deref(), &crate::swarm::lead_world()).filter(|(ai, _)| *ai == self.ai() || !resend);
+        let (model, lead_swap) = match strong {
+            Some((ai, strong_model)) => {
+                let (from_ai, from_model) = (self.ai(), model.unwrap_or_default());
+                if ai != from_ai {
+                    self.carry_on_with(&ai);
+                }
+                let shown = match strong_model.as_deref() {
+                    Some(m) if ai == from_ai => crate::expert_ai::model_name(&ai, m),
+                    Some(m) => format!("{} {}", crate::expert_ai::ai_name(&ai), crate::expert_ai::model_name(&ai, m)),
+                    None => crate::expert_ai::ai_name(&ai).to_string(),
+                };
+                let swap = crate::expert_ai::Swap {
+                    chat: format!("A run's Lead plans the work, so this ran on {shown}, not {}. Setup, Experts can change that.", crate::swarm::cheap_name(&from_model)),
+                    lead: format!("it ran on {}, not the cheap \"{from_model}\" as set: a run's Lead never runs on a cheap model.", strong_model.as_deref().unwrap_or(&ai)),
+                    free: false,
+                };
+                (strong_model, Some(swap))
+            }
+            None => (model, None),
+        };
+        let model_note = if compacting {
+            None
+        } else {
+            let ai = self.ai();
+            let listed = match ai.as_str() {
+                "claude" => true,
+                "gemini" => !antigravity::models().is_empty(),
+                "cursor" => !cursor::models().is_empty(),
+                "opencode" => !opencode::models().is_empty(),
+                _ => !codex::models().is_empty(),
+            };
+            let caveat = (ai == "opencode" && lead_swap.is_none()).then(|| opencode::caveat(asked, model.as_deref())).flatten();
+            let swap = lead_swap.or_else(|| listed.then(|| crate::expert_ai::swap_line(&ai, asked, model.as_deref(), caveat.map(Into::into))).flatten());
+            let replaced = (ai == "opencode" && !helper).then(|| opencode::replaced_pick(model.as_deref())).flatten();
+            let notes: Vec<(&'static str, String)> = replaced.map(|l| ("pick", l)).into_iter().chain(caveat.and_then(|c| c.alone()).map(|l| ("free", l.to_string()))).collect();
+            let line = model_line(&mut self.lock(), swap, notes);
+            if let Some(l) = line.as_ref().filter(|l| l.told.contains(&"pick")) {
+                opencode::replaced_said(&l.text);
+            }
+            line
+        };
+        (model, model_note)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_turn_prompt(
+        &self,
+        ask: &Ask,
+        kind: &str,
+        switches: &str,
+        project: Option<&str>,
+        role: Option<&str>,
+        expert_text: Option<&str>,
+        second_dir: Option<&Path>,
+        servers: &mut Value,
+        workspace: &Path,
+        has_session: bool,
+    ) -> String {
+        let mut prompt = SYSTEM_PROMPT.to_string() + switches;
+        let roblox = roblox_for(&self.id, project);
+        if let Some(p) = project {
+            prompt = project_prompt(prompt, p, roblox);
+        }
+        match role {
+            Some("critic") => prompt += CRITIC_PROMPT,
+            Some(_) => prompt += WORKER_PROMPT,
+            None => {}
+        }
+        if ask.studio && role.is_none() {
+            prompt += if roblox { STUDIO_ROBLOX_PROMPT } else { STUDIO_PLAIN_PROMPT };
+            prompt += &studio_lead_text(project);
+        }
+        if let Some(t) = expert_text.map(str::trim).filter(|t| !t.is_empty()) {
+            prompt += &format!("\n\n{t}");
+        }
+        prompt += &team_prompt(self, roblox);
+        if role.is_none() {
+            prompt += FEATURES_PROMPT;
+        }
+        prompt += &crate::server_agents::standing_chat_prompt(&self.id);
+        prompt += &crate::swarm::member_prompt(&self.id);
+        let sort = sort_for(&self.id, project);
+        if !has_session || matches!(kind, "claude" | "opencode") {
+            prompt += &crate::skills::catalog(kind, sort, project, second_dir.filter(|_| kind == "claude"));
+        }
+        prompt += &about_you_part(&PATHS.home);
+        prompt += &house_rules(&PATHS.home, project);
+        if crate::web_ui::ENABLED_ON_THIS_BUILD
+            && let Some(obj) = servers.as_object()
+            && !crate::server_hooks::extra_mcp_servers_for_chat(&self.id).is_empty()
+        {
+            let names: Vec<&str> = obj.keys().map(String::as_str).filter(|k| !matches!(*k, "rbxkit" | "Roblox_Studio" | "fridae" | "agy_fast")).collect();
+            if !names.is_empty() {
+                prompt += &format!(
+                    "\n\nConnected integrations ready in this session: {}.\n\
+                     - Use `browser_*` tools directly for websites (persistent real Chrome) and `web_search` / `web_fetch` for fast web lookup.\n\
+                     - For website logins, call `credentials_list` and `browser_fill_login` — NEVER ask the user to paste passwords in chat; tell them to add/edit logins in Agents -> Connections -> Website Logins or use the Live Chrome Viewer URL (`browser_status`) for CAPTCHA/2FA.\n",
+                    names.join(", ")
+                );
+            }
+        }
+        if project.is_some() && crate::agy_fast::enabled() {
+            let eff_ws = project.map(Path::new).unwrap_or(workspace);
+            let agy_full = ask.full && !matches!(kind, "cursor" | "chatgpt");
+            if let Some(entry) = crate::agy_fast::mcp_entry(Some(eff_ws), agy_full) {
+                servers[crate::agy_fast::SERVER_NAME] = entry;
+                prompt += crate::agy_fast::prompt_hint(agy_full);
+            }
+        }
+        if kind != "claude" {
+            let _ = fs::create_dir_all(workspace);
+            if long_calls_told(kind, self.live_allowed()) {
+                prompt += LONG_CALLS_PROMPT;
+            }
+            prompt += &match kind {
+                "cursor" => cursor::instructions(project, &paths::allowed_commands()),
+                "opencode" => opencode::instructions(project, &paths::allowed_commands(), ask.full),
+                _ => running_text(kind, ask.full, self.live_allowed(), paths::gemini_images_on()),
+            };
+        }
+        prompt
+    }
+
     fn send_claimed(self: &Arc<Self>, text: &str, ask: &Ask, claimed: bool) {
-        // (let go however this returns, unless the turn started and holds the chat itself)
         let _claim = claimed.then(|| Sending::new(self));
-        // the last turn's changes go in the chat before this message does, so they show under that turn's message
         crate::orchestrator::EFFECTS.await_pending(&self.id);
         #[cfg(test)]
         self.accounts_here();
-        // a compaction: the AI's own command alone, with the chat's settings as they were. `compact_ask` claimed the
-        // chat for it (`Preparing`), so the chat being busy is this turn itself
         let compacting = ask.compact.clone();
         if shutting() {
             if compacting.is_some() {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.lock();
                 if st.phase == TurnPhase::Preparing {
                     st.phase = TurnPhase::Idle;
                 }
             }
             return;
         }
-        // a message sent again after a rollover is the turn the chat is already busy with (`roll_over` holds the chat
-        // for it): it goes only while that is still so, once, and never beside a running turn
         let resend = ask.resend.is_some();
         if resend {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             if st.phase == TurnPhase::Running || !st.resend_due {
                 return;
             }
-        } else if compacting.is_none() && !claimed && not_free(&self.st.lock().unwrap()) {
+        } else if compacting.is_none() && !claimed && not_free(&self.lock()) {
             return;
         }
-        // before anything of the turn reads a setting: one changed behind the app's back is put back first
         self.check_settings();
         crate::rag::wake();
-        let has_project = self.project().is_some_and(|p| std::path::Path::new(&p).is_dir());
-        // the Lead of a running studio run: what reaches it is a Studio message, and the run's start checkpoint is kept
+        let has_project = self.project().is_some_and(|p| Path::new(&p).is_dir());
         let run = match self.project().filter(|_| has_project && self.role().is_none()) {
             Some(p) => studio_undo::lead_of(&p, &self.id),
             None => studio_undo::LeadOf::default(),
         };
         let lead = {
-            let st = self.st.lock().unwrap();
-            // (a compaction keeps the settings of the chat's last message, which went through all of this)
+            let st = self.lock();
             if compacting.is_some() { Some(ask.clone()) } else { lead_ask(ask, run, st.studio_waiting, &st.last_ask) }
         };
-        // a wake or carry-on for a run that was ended in Review goes nowhere
         let Some(ask) = lead else { return };
         let (ask, fallback) = if compacting.is_some() {
             (ask, None)
         } else {
-            let ask = &helper_ask(&ask, is_helper(&self.st.lock().unwrap()));
+            let ask = &helper_ask(&ask, is_helper(&self.lock()));
             let (mut ask, fallback) = studio_fallback(ask, has_project);
-            // a mode this chat's AI cannot keep to by its own rules is not run: the message goes as Ask me (`caps`)
             let (full, studio, mode_note) = crate::caps::mode_for(&self.ai(), ask.full, ask.studio);
             if mode_note.is_some() {
                 ask = Ask { full, studio, overnight: false, autopilot: false, ..ask };
@@ -6410,49 +5275,39 @@ impl Agent {
             (ask, fallback.or(mode_note))
         };
         let ask = &ask;
-        let (selftest, gemini, autopilot) = (ask.selftest, ask.gemini, ask.autopilot || ask.full);
-        // an expert keeps the model it was started on (the user's Setup > Experts row, the Lead's pick or the Lead's own),
-        // even when the user writes in its chat (the page sends the menu's model for every chat); another chat with a
-        // pinned model uses it when a message names none
+        let (selftest, mut gemini, autopilot) = (ask.selftest, ask.gemini, ask.autopilot || ask.full);
         let (pinned, helper) = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             (st.model.clone(), st.parent.is_some())
         };
-        let model = if helper { pinned.as_deref().or(ask.model.as_deref()) } else { ask.model.as_deref().or(pinned.as_deref()) };
+        let asked_model = if helper { pinned.as_deref().or(ask.model.as_deref()) } else { ask.model.as_deref().or(pinned.as_deref()) };
         let (attachments, kickoff) = (ask.attachments.as_slice(), ask.kickoff.as_deref());
         let auto = kickoff == Some("auto");
-        // a carry-on decided before the run was paused (or undone) does not run as it was: see paused_carry_on
         let text: &str = if auto && self.studio_lead() && self.paused_run() {
-            // (a carry-on that was to go again after a rollover is not sent into a paused run: `resend` ends the turn)
             if resend {
                 return;
             }
-            match paused_carry_on(text, &mut self.st.lock().unwrap().pause_told) {
+            match paused_carry_on(text, &mut self.lock().pause_told) {
                 Some(t) => t,
                 None => return,
             }
         } else {
             text
         };
-        // the check that the chat is still free and the claim on it, in one step (it was let go above while the
-        // settings were checked)
         #[cfg(test)]
         if let Some(f) = BEFORE_CLAIM_FOR_TEST.with(|f| f.borrow_mut().take()) {
             f();
         }
         let begun = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let taken = if resend { st.phase == TurnPhase::Running || !st.resend_due } else { compacting.is_none() && !claimed && not_free(&st) };
             if taken { None } else { begin_send(&mut st, ask, auto, paths::now_secs()) }
         };
-        let Some(resumed) = begun else {
-            return;
-        };
+        let Some(resumed) = begun else { return };
         let _sending = Sending::new(self);
-        // (a compaction that some way of ending a turn left open is over by now: it never takes this turn as its own)
         if compacting.is_none() {
             let left = {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.lock();
                 st.compact_then = None;
                 st.compact_turn.take().and_then(|_| st.compacting.take()).filter(|r| r.state == "running")
             };
@@ -6461,141 +5316,58 @@ impl Agent {
                 self.show_row(&row, None, None);
             }
         }
-        // a message sent again on the AI's other account (`roll_over`): the same words, as they went out the first time
-        let resent: Option<(String, String)> = ask.resend.clone();
-        // from here the turn starts or says why it did not, as for any message
-        self.st.lock().unwrap().resend_due = false;
+        let resent = ask.resend.clone();
+        self.lock().resend_due = false;
         let text: &str = resent.as_ref().map(|(raw, _)| raw.as_str()).unwrap_or(text);
         let raw = text.to_string();
         if !resend {
-            self.st.lock().unwrap().tried.clear(); // a new message may go to every account once again
+            self.lock().tried.clear();
         }
         if !resend && let Some(c) = TEXTURE_COMMAND.captures(text.trim()) {
             return self.make_texture(&c[1].to_lowercase(), c[2].trim());
         }
-        // a turn starts here, so a Studio run waiting at a gate goes on (put back below if no AI can be found); a
-        // compaction is not the run going on
-        let was_left = if compacting.is_some() { None } else { resume_from_wait(&mut self.st.lock().unwrap(), paths::now_secs()) };
+        let was_left = if compacting.is_some() { None } else { resume_from_wait(&mut self.lock(), paths::now_secs()) };
         if was_left.is_some() {
-            self.put("studio_waiting", json!({"value": false, "left": 0}));
+            self.put_studio_waiting(false, 0.0);
         }
-        let mut gemini = gemini;
         if !gemini && GEMINI_PHRASE.is_match(text) {
             gemini = true;
-            BUS.put("mode", json!({"gemini": true})); // flip the switch in the window too
+            BUS.put("mode", json!({"gemini": true}));
         }
         if !resend && compacting.is_none() {
             self.name_from(text.split_whitespace().collect::<Vec<_>>().join(" "));
         }
-        // Surface busy + starting immediately before board/plugin/snapshot work runs.
-        self.st.lock().unwrap().start_phase = Some("start");
+        self.lock().start_phase = Some("start");
         self.put("busy", json!({"value": true}));
         if let Some(p) = self.project().filter(|_| !resend && compacting.is_none()) {
-            let task = if auto { None } else { Some(board::gist(text, 90)) };
+            let task = (!auto).then(|| board::gist(text, 90));
+            let note = (!auto).then_some("");
             if cfg!(not(test)) {
-                let id = self.id.clone();
-                let name = self.name();
-                let in_run = self.in_a_run();
-                thread::spawn(move || board::track(&p, &id, &name, "doing", task.as_deref(), if auto { None } else { Some("") }, in_run));
+                let (id, name, in_run) = (self.id.clone(), self.name(), self.in_a_run());
+                thread::spawn(move || board::track(&p, &id, &name, "doing", task.as_deref(), note, in_run));
             } else {
-                board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), if auto { None } else { Some("") }, self.in_a_run());
+                board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), note, self.in_a_run());
             }
         }
-        // each AI has its own models: Claude's four families, or whatever Antigravity, Codex or Cursor lists
-        // each AI starts on a set model rather than whatever its own program defaults to
-        let asked = model;
-        let model: Option<String> = match self.ai().as_str() {
-            "claude" => Some(model.filter(|m| MODELS.contains(m)).unwrap_or("opus").to_string()),
-            "gemini" => model.filter(|m| antigravity::knows(m)).map(str::to_string).or_else(antigravity::default_model),
-            "cursor" => cursor::pick_model(model),
-            // a model OpenCode does not list exactly runs on its nearest twin (`opencode::nearest`)
-            "opencode" => opencode::pick_model(model),
-            _ => model.filter(|m| codex::models().iter().any(|(id, _)| id == m)).map(str::to_string).or_else(codex::default_model),
-        };
-        // a run's Lead plans and splits the work, so its turn never runs on a cheap model (unless the user turned
-        // "Keep the Lead on a strong model" off): the same AI's strong model, else Claude's Opus, else Gemini
-        // (`swarm::lead_model`). Moving to another AI hands the chat over, as a switch in the window does; a message
-        // sent again after a rollover stays on its AI (it is in the chat already)
-        let leads = !helper && self.role().is_none() && ((ask.studio && has_project) || crate::swarm::leads(&self.id));
-        let strong = crate::swarm::lead_model(leads, paths::strong_lead_on(), &self.ai(), model.as_deref(), &crate::swarm::lead_world()).filter(|(ai, _)| *ai == self.ai() || !resend);
-        let lead_swap = strong.map(|(ai, strong_model)| {
-            let (from_ai, from_model) = (self.ai(), model.clone().unwrap_or_default());
-            if ai != from_ai {
-                self.carry_on_with(&ai);
-            }
-            let shown = match strong_model.as_deref() {
-                Some(m) if ai == from_ai => crate::expert_ai::model_name(&ai, m),
-                Some(m) => format!("{} {}", crate::expert_ai::ai_name(&ai), crate::expert_ai::model_name(&ai, m)),
-                None => crate::expert_ai::ai_name(&ai).to_string(),
-            };
-            let swap = crate::expert_ai::Swap {
-                chat: format!("A run's Lead plans the work, so this ran on {shown}, not {}. Setup, Experts can change that.", crate::swarm::cheap_name(&from_model)),
-                lead: format!("it ran on {}, not the cheap \"{from_model}\" as set: a run's Lead never runs on a cheap model.", strong_model.as_deref().unwrap_or(&ai)),
-                free: false,
-            };
-            (strong_model, swap)
-        });
-        let (model, lead_swap) = match lead_swap {
-            Some((m, swap)) => (m, Some(swap)),
-            None => (model, None),
-        };
-        let model = model.as_deref();
-        // never in silence: a turn that runs on another model than the one set for it says so under the message (once),
-        // and a helper's Lead is told with its result. OpenCode has more to say: a model billed per use, a free model
-        // for want of a sign-in or a plan, a remembered pick that was replaced (`opencode::Caveat`, `replaced_pick`)
-        let model_note: Option<ModelLine> = if compacting.is_some() {
-            None
-        } else {
-            let ai = self.ai();
-            // nothing is claimed about an AI whose list has not arrived: it takes the model as set, or falls back to
-            // its default without the app knowing that the model is not one of its own
-            let listed = match ai.as_str() {
-                "claude" => true,
-                "gemini" => !antigravity::models().is_empty(),
-                "cursor" => !cursor::models().is_empty(),
-                "opencode" => !opencode::models().is_empty(),
-                _ => !codex::models().is_empty(),
-            };
-            // a Lead moved off a cheap model is told that, not why its cheap model was not taken
-            let caveat = (ai == "opencode" && lead_swap.is_none()).then(|| opencode::caveat(asked, model)).flatten();
-            let swap = lead_swap.or_else(|| listed.then(|| crate::expert_ai::swap_line(&ai, asked, model, caveat.map(Into::into))).flatten());
-            let replaced = (ai == "opencode" && !helper).then(|| opencode::replaced_pick(model)).flatten();
-            let notes: Vec<(&'static str, String)> = replaced.map(|l| ("pick", l)).into_iter().chain(caveat.and_then(|c| c.alone()).map(|l| ("free", l.to_string()))).collect();
-            let line = model_line(&mut self.st.lock().unwrap(), swap, notes);
-            if let Some(l) = line.as_ref().filter(|l| l.told.contains(&"pick")) {
-                opencode::replaced_said(&l.text);
-            }
-            line
-        };
-        // an AI whose model ids carry their own effort is not given the setting (`caps`)
-        // nor is a model that names its own level (agy's `gemini-4-neon-high`): agy refuses a turn whose `--effort`
-        // differs from it ("--model gemini-3.8-flash-low conflicts with --effort=high", agy 1.5.15); nor an
-        // orchestrator, whose effort is its own (`antigravity::takes_effort`)
+        let (model_owned, model_note) = self.resolve_turn_model(ask, asked_model, helper, has_project, resend, compacting.is_some());
+        let model = model_owned.as_deref();
         let effort = ask.effort.as_deref().filter(|e| EFFORTS.contains(e)).filter(|_| crate::caps::of(&self.ai()).effort).filter(|_| !(self.ai() == "gemini" && model.is_some_and(|m| !antigravity::takes_effort(m))));
         let infos: Vec<attach::Info> = attachments.iter().take(MAX_ATTACH).map(|n| paths::base_name(n)).filter_map(|n| attach::info(&n)).collect();
-        // (a message sent again, or one the user wrote to a busy Lead, is in the chat already)
         if !resend && !ask.shown {
             self.put(
-            "user",
-            json!({
-                "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": autopilot || ask.overnight, "auto": auto, "app": ask.wake || ask.app, "typed": ask.typed,
-                "from": sender_for(ask).as_str(),
-                "overnight": ask.overnight, "full": ask.full, "until": self.st.lock().unwrap().overnight_until,
-                "studio": ask.studio, "studio_waiting": false, "fallback": fallback,
-                // the line about the model, and what it settles (`told_from_log` reads these back in a reopened chat)
-                "model_note": model_note.as_ref().map(|l| l.text.as_str()), "model_swap": model_note.as_ref().map(|l| l.swap), "model_told": model_note.as_ref().map(|l| l.told.clone()),
-                "images": infos.iter().filter(|i| i.kind == "image").map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>(),
-                "files": infos.iter().filter(|i| i.kind != "image").map(|i| i.label.clone()).collect::<Vec<_>>(),
-                // (each attachment's file, which goes with the chat if it moves to another computer)
-                "att": infos.iter().map(|i| i.name.clone()).collect::<Vec<_>>(),
-            }),
+                "user",
+                json!({
+                    "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": autopilot || ask.overnight, "auto": auto, "app": ask.wake || ask.app, "typed": ask.typed,
+                    "from": sender_for(ask).as_str(), "overnight": ask.overnight, "full": ask.full, "until": self.lock().overnight_until,
+                    "studio": ask.studio, "studio_waiting": false, "fallback": fallback,
+                    "model_note": model_note.as_ref().map(|l| l.text.as_str()), "model_swap": model_note.as_ref().map(|l| l.swap), "model_told": model_note.as_ref().map(|l| l.told.clone()),
+                    "images": infos.iter().filter(|i| i.kind == "image").map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>(),
+                    "files": infos.iter().filter(|i| i.kind != "image").map(|i| i.label.clone()).collect::<Vec<_>>(),
+                    "att": infos.iter().map(|i| i.name.clone()).collect::<Vec<_>>(),
+                }),
             );
         }
-        let mut text = text.to_string();
-        // a message sent again goes out as it did: its attachments, kick-off, Studio's note and the app's notes are in it
-        if let Some((_, body)) = &resent {
-            text = body.clone();
-        }
+        let mut text = resent.as_ref().map(|(_, body)| body.clone()).unwrap_or_else(|| text.to_string());
         if !infos.is_empty() && !resend {
             text += &format!("\n\n[The user attached {} file(s). Read each one with the Read tool before answering:\n", infos.len());
             text += &infos.iter().map(|i| format!("- {}  ({})", i.read, i.note)).collect::<Vec<_>>().join("\n");
@@ -6607,70 +5379,54 @@ impl Agent {
             Some("studio") => text += KICKOFF_STUDIO,
             _ => {}
         }
-        // what is selected in Studio and any new errors there, when the Studio plugin is connected (Roblox projects)
         let plugin_begin = {
-            let seen = self.st.lock().unwrap().log_seq;
-            // only for a Roblox project: no other chat has anything to do with Studio
+            let seen = self.lock().log_seq;
             let roblox = roblox_for(&self.id, self.project().as_deref());
             let (note, newest) = if resend || !roblox || compacting.is_some() { (String::new(), seen) } else { plugin::context_note(seen) };
             text += &note;
             let began = {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.lock();
                 st.log_seq = newest;
-                // a message sent again is the same message: it keeps the time it began, so the Studio steps from before
-                // the limit still count as this turn's (an expert's reach its Lead, and Undo covers the whole message).
-                // A compaction is no step of the work
                 (!resend && compacting.is_none()).then(|| {
                     st.turn_started = paths::now_secs();
                     st.turn_started
                 })
             };
-            // Overlap Studio snapshot with prompt/skill/MCP prep on Roblox chats; joined before starting the AI.
-            if let Some(t) = began && roblox {
-                if cfg!(not(test)) {
-                    Some(thread::spawn(move || plugin::begin(t)))
-                } else {
+            match (began, roblox) {
+                (Some(t), true) if cfg!(not(test)) => Some(thread::spawn(move || plugin::begin(t))),
+                (Some(t), true) => {
                     plugin::begin(t);
                     None
                 }
-            } else {
-                None
+                _ => None,
             }
         };
-        // an overnight run starts with a checkpoint, so the whole night can be undone in the morning
-        // (a Studio run going on after a gate is the same run, so it keeps its first checkpoint)
         if !resend && compacting.is_none() && takes_night_checkpoint(ask, auto, resumed, run.started) {
             let start = self.turn_started();
             plugin::pin(start);
-            let project = self.project().filter(|p| std::path::Path::new(p).is_dir());
+            let project = self.project().filter(|p| Path::new(p).is_dir());
             if let Some(p) = project.as_deref().filter(|_| ask.studio) {
-                studio_undo::ensure_gitignore(std::path::Path::new(p)); // review media stays out of the checkpoint commits
+                studio_undo::ensure_gitignore(Path::new(p));
             }
             let commit = project.as_deref().and_then(|p| projects::night_checkpoint(p, ask.studio));
-            // Studio's side of the checkpoint only for a Roblox project
             let studio = plugin::connected() && roblox_for(&self.id, project.as_deref());
-            // a studio run's night is undone with Undo this run, never with Undo the night ("run")
             self.put("night", json!({"start": start, "commit": commit, "project": project, "studio": studio, "run": ask.studio}));
-            // the first checkpoint of a studio run is its start, so "Undo this run" can go all the way back
             if let Some(p) = project.as_deref().filter(|_| ask.studio) {
-                let saved = studio_undo::Saved { git_failed: commit.is_none() && projects::is_repo(p), commit: commit.clone(), studio, at: start };
+                let saved = studio_undo::Saved { git_failed: commit.is_none() && projects::is_repo(p), commit, studio, at: start };
                 studio_undo::record_start(p, &self.id, &saved);
             }
         }
-        // (the app's notes wait for the next message: nothing goes with a compaction's command)
-        let notes = if resend || compacting.is_some() { Vec::new() } else { std::mem::take(&mut self.st.lock().unwrap().notes) };
+        let notes = if resend || compacting.is_some() { Vec::new() } else { std::mem::take(&mut self.lock().notes) };
         if !notes.is_empty() {
             text += &format!("\n\n[{}]", notes.join("\n"));
         }
-        // Capture pre-turn file tree asynchronously (awaits any pending EFFECTS write inside the worker thread so launch never stalls).
         if !resend && compacting.is_none() {
-            let n = crate::turns::next_turn(&self.st.lock().unwrap().log);
+            let n = crate::turns::next_turn(&self.lock().log);
             crate::turns::begin_async(&self.id, self.project().as_deref(), n);
         }
-        // a compaction is shown as its row from now, not as a message
         if let Some(why) = &compacting {
             let row = {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.lock();
                 let row = CompactRow { cid: new_cid(), why: why.clone(), before: st.ctx.used, state: "running" };
                 st.compacting = Some(row.clone());
                 st.compact_turn = Some(row.clone());
@@ -6678,49 +5434,36 @@ impl Agent {
             };
             self.show_row(&row, None, None);
         }
-        // up to three skills that may fit the user's words (`skills::suggest`), after them on the text the AI gets:
-        // never on the stored message (put above), and not on the app's own carry-on or wake messages. (A message sent
-        // again after a rollover has it in its text already.) For Claude on a second account, what Claude Code lists
-        // itself is read for the user's own account: the turn's account is settled further down
         if !resend && !auto && !ask.wake && compacting.is_none() {
-            let project = self.project().filter(|p| std::path::Path::new(p).is_dir());
+            let project = self.project().filter(|p| Path::new(p).is_dir());
             let sort = sort_for(&self.id, project.as_deref());
-            let loaded = self.st.lock().unwrap().loaded_skills.clone();
+            let loaded = self.lock().loaded_skills.clone();
             if let Some(line) = crate::skills::suggest_for(&raw, sort, &self.ai(), &loaded, project.as_deref(), None) {
                 text += &format!("\n\n[{line}]");
             }
         }
-        // kept for the turn: should the account's usage limit end it, this goes out again on the other account (a
-        // compaction does not: nothing moves for it, and no earlier message goes again in its place)
         if compacting.is_some() {
-            self.st.lock().unwrap().sent = None;
+            self.lock().sent = None;
         } else if !resend {
-            self.st.lock().unwrap().sent = Some((raw, text.clone(), ask.clone()));
+            self.lock().sent = Some((raw, text.clone(), ask.clone()));
         }
         let kind = self.ai();
-        // tests start no AI, so they stop a few lines below: what a message goes through before it goes
-        // (`before_it_goes`) is run here for them, and the message noted as it would have gone
         #[cfg(test)]
         {
             if self.before_it_goes_for(&kind, model).is_none() {
                 return self.stopped_before_start();
             }
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let went = with_handover(&st, &text);
             st.went_for_test.push(went);
         }
-        // tests never start an AI, whatever is installed on the computer running them (a test that wants to see what
-        // would be started has one "found", and `kept_turn` notes the launch in place of starting it)
         #[cfg(test)]
-        let found = LAUNCHES_FOR_TEST.with(|l| l.borrow().is_some()).then(|| std::path::PathBuf::from("/bin/sh"));
+        let found = LAUNCHES_FOR_TEST.with(|l| l.borrow().is_some()).then(|| PathBuf::from("/bin/sh"));
         #[cfg(not(test))]
         let found = paths::find_ai(&kind);
         let Some(exe) = found else {
             let missing = match kind.as_str() {
-                // a chat saved on Cursor or OpenCode, reopened where they are not offered (Windows, for now)
-                k if !crate::caps::available(k) => {
-                    "This chat was set to an AI that Fridae does not offer on this computer yet. Pick Claude or Gemini in the message box and send your message again: the chat so far is handed over."
-                }
+                k if !crate::caps::available(k) => "This chat was set to an AI that Fridae does not offer on this computer yet. Pick Claude or Gemini in the message box and send your message again: the chat so far is handed over.",
                 "gemini" => "This chat is set to Gemini, but Google's Antigravity command-line tool (agy) was not found. Install it from https://antigravity.google, run `agy` once to sign in, then reopen Fridae.",
                 "cursor" => "This chat is set to Cursor, but the Cursor Agent command-line tool (cursor-agent) was not found. Install it from https://cursor.com/cli, run `cursor-agent login` once in a terminal, then reopen Fridae.",
                 "opencode" => "This chat is set to OpenCode, but OpenCode's command-line tool (opencode) was not found. Install it from https://opencode.ai, then reopen Fridae. Fridae signs in to it on its own (Setup, Connections).",
@@ -6732,149 +5475,62 @@ impl Agent {
             }
             self.end_send();
             crate::turns::forget(&self.id);
-            self.put("error", json!({"text": missing}));
+            self.put_error(missing);
             #[cfg(not(test))]
-            {
-                team::finished(self, false);
-            }
-            self.put("done", json!({}));
-            if !self.st.lock().unwrap().queue.is_empty() {
+            team::finished(self, false);
+            self.put_done();
+            if !self.lock().queue.is_empty() {
                 self.show_queue();
             }
             if let Some(left) = was_left {
-                back_to_wait(&mut self.st.lock().unwrap(), left);
-                self.put("studio_waiting", json!({"value": true, "left": left.round()}));
+                back_to_wait(&mut self.lock(), left);
+                self.put_studio_waiting(true, left);
             }
             return;
         };
-        if self.st.lock().unwrap().ai.is_none() {
-            self.st.lock().unwrap().ai = Some(kind.clone());
+        if self.lock().ai.is_none() {
+            self.lock().ai = Some(kind.clone());
             self.put("ai", json!({"ai": kind}));
         }
-        // the account it runs on, a conversation its AI has lost, and the summary of a chat too long to hand over
-        // whole (`before_it_goes_for`). Stop while that summary is written: the message does not go
-        let Some((account, account_name)) = self.before_it_goes_for(&kind, model) else {
+        let Some((_account, account_name)) = self.before_it_goes_for(&kind, model) else {
             return self.stopped_before_start();
         };
-        // the second account's folder, read once for the turn. Gone in this very moment (Remove was pressed): the
-        // turn runs on the user's own account, and the chat says so
-        // (by the account's name, as the turn's account was decided: never by its place, which is another account's
-        // when one before it was removed in the meantime)
-        // (ready: for Gemini with the account's own keychain open, so agy never makes the Mac ask for one; and
-        // looked at again before this message goes, to a kept process as well: `accounts::keychain_changed`)
-        let stop = || {
-            let st = self.st.lock().unwrap();
-            st.halted || st.closed || (st.phase == TurnPhase::Running && st.stopped) || shutting()
-        };
+        let stop = || self.stop_requested();
         let second_dir = account_name.as_deref().and_then(|name| crate::accounts::ready_of_until(&kind, name, &stop));
-        let _ = account;
         if account_name.is_some() && second_dir.is_none() && stop() {
-            // Stop while the keychain was being opened: the message does not go, on any account
             return self.stopped_before_start();
         }
         if let (Some(name), None) = (&account_name, &second_dir) {
             self.keychain_warning(&kind, name);
-        }
-        if account_name.is_some() && second_dir.is_none() {
-            // (as `turn_account` does for an account that was removed: the conversation was the second account's,
-            // so this message starts a new one on the user's own, with the chat so far)
             {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.lock();
                 st.account = 1;
                 st.account_name = None;
                 st.session = None;
-                let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
-                if st.handover.is_none() && st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text") {
-                    hand_over(&mut st, upto, ai_label(&kind), true);
-                    st.compact = None; // (the summary's moment has passed for this message: the newest part goes)
+                if handover_before_last_user(&mut st, ai_label(&kind), true, true) {
+                    st.compact = None;
                 }
             }
             self.put("account", json!({"account": 1}));
         }
-        // a compaction of a conversation that is no longer there (the chat moved to another account just now, and
-        // waits to hand the chat over to a new one): nothing to compact
-        if compacting.is_some() && {
-            let st = self.st.lock().unwrap();
-            st.session.is_none() || st.handover.is_some()
-        } {
+        if compacting.is_some() && { let st = self.lock(); st.session.is_none() || st.handover.is_some() } {
             return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
-        // Expand Fridae feature slash commands (/swarm, /goal, /remember, /recall, /plan, /review)
-        // into explicit directives so they work consistently across every AI backend.
         text = expand_feature_command(&text);
-        // the message without the chat so far or the standing instructions, for an AI whose fallback starts a new
-        // conversation and hands the chat over itself (`CursorLaunch::fall_back`)
         let body = text.clone();
-        text = with_handover(&self.st.lock().unwrap(), &text);
-        // what the two switches in the message box add
-        let switches = [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (autopilot || ask.overnight, AUTOPILOT_PROMPT), (ask.overnight, OVERNIGHT_PROMPT), (ask.full, FULL_PROMPT), (ask.studio, STUDIO_PROMPT)].iter().filter(|(on, _)| *on).map(|(_, text)| *text).collect::<String>().replace("{work}", &PATHS.work.display().to_string());
-        let mut prompt = SYSTEM_PROMPT.to_string() + &switches;
-        let (project, role, expert_text) = {
-            let st = self.st.lock().unwrap();
-            (st.project.clone().filter(|p| std::path::Path::new(p).is_dir()), st.role.clone(), st.expert_text.clone())
-        };
-        let roblox = roblox_for(&self.id, project.as_deref());
-        if let Some(p) = &project {
-            prompt = project_prompt(prompt, p, roblox);
-        }
-        match role.as_deref() {
-            Some("critic") => prompt += CRITIC_PROMPT,
-            Some(_) => prompt += WORKER_PROMPT,
-            None => {}
-        }
-        if ask.studio && role.is_none() {
-            // what a run means for this project: the Studio place's rules for a Roblox game, the general stages else
-            prompt += if roblox { STUDIO_ROBLOX_PROMPT } else { STUDIO_PLAIN_PROMPT };
-            prompt += &studio_lead_text(project.as_deref());
-        }
-        if let Some(text) = expert_text.filter(|t| !t.trim().is_empty()) {
-            prompt += &format!("\n\n{}", text.trim());
-        }
-        prompt += &team_prompt(self, roblox);
-        if role.is_none() {
-            prompt += FEATURES_PROMPT;
-        }
-        // permanent always-on server agent standing chat: inject its persona, notepad, reflections & Director role
-        prompt += &crate::server_agents::standing_chat_prompt(&self.id);
-        // a member of a swarm: its name, its own copy, the board, the Studio turn, parking (`swarm::member_prompt`)
-        prompt += &crate::swarm::member_prompt(&self.id);
-        // the user's skills, for every AI (`skills`): the list and how to load one with rbx_skill. Skip redundant
-        // catalog builds on already-started kept sessions (Gemini/Cursor/ChatGPT) where Turn 1 already received it;
-        // Claude kept sessions keep their prompt identical to avoid invalidating ClaudeLaunch::key.
-        let sort = sort_for(&self.id, project.as_deref());
-        let has_session = self.st.lock().unwrap().session.is_some();
-        if !has_session || matches!(kind.as_str(), "claude" | "opencode") {
-            prompt += &crate::skills::catalog(&kind, sort, project.as_deref(), second_dir.as_deref().filter(|_| kind == "claude"));
-        }
-        prompt += &about_you_part(&PATHS.home);
-        // the user's house rules come last, for every agent (the Lead and experts too), read fresh each turn
-        prompt += &house_rules(&PATHS.home, project.as_deref());
-        let _ = fs::create_dir_all(&PATHS.work);
-        let mut servers = mcp_servers(&self.id, &self.name(), project.as_deref(), role.as_deref());
-        if crate::web_ui::ENABLED_ON_THIS_BUILD
-            && let Some(obj) = servers.as_object()
-            && !crate::server_hooks::extra_mcp_servers_for_chat(&self.id).is_empty()
-        {
-            let names: Vec<&str> = obj
-                .keys()
-                .map(String::as_str)
-                .filter(|k| !matches!(*k, "rbxkit" | "Roblox_Studio" | "fridae" | "agy_fast"))
-                .collect();
-            if !names.is_empty() {
-                prompt += &format!(
-                    "\n\nConnected integrations ready in this session: {}.\n\
-                     - Use `browser_*` tools directly for websites (persistent real Chrome) and `web_search` / `web_fetch` for fast web lookup.\n\
-                     - For website logins, call `credentials_list` and `browser_fill_login` — NEVER ask the user to paste passwords in chat; tell them to add/edit logins in Agents -> Connections -> Website Logins or use the Live Chrome Viewer URL (`browser_status`) for CAPTCHA/2FA.\n",
-                    names.join(", ")
-                );
-            }
-        }
-        // Fridae's own toolbox (`app_mcp`): the chat's key, kept alive from every turn's start
-        let toolbox = self.toolbox_wire(&kind);
-        crate::app_mcp::keys::global().touch(&self.id);
-        let (session, last_turn_ai, last_session_seen, last_now_hash, last_switches_hash) = {
-            let st = self.st.lock().unwrap();
+        text = with_handover(&self.lock(), &text);
+        let switches = [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (autopilot || ask.overnight, AUTOPILOT_PROMPT), (ask.overnight, OVERNIGHT_PROMPT), (ask.full, FULL_PROMPT), (ask.studio, STUDIO_PROMPT)]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, t)| *t)
+            .collect::<String>()
+            .replace("{work}", &PATHS.work.display().to_string());
+        let (project, role, expert_text, session, last_turn_ai, last_session_seen, last_now_hash, last_switches_hash) = {
+            let st = self.lock();
             (
+                st.project.clone().filter(|p| Path::new(p).is_dir()),
+                st.role.clone(),
+                st.expert_text.clone(),
                 st.session.clone(),
                 st.last_turn_ai.clone(),
                 st.last_session_seen.clone(),
@@ -6882,46 +5538,20 @@ impl Agent {
                 st.last_switches_hash,
             )
         };
-        let can_reuse_turn = session.is_some()
-            && last_turn_ai.as_deref() == Some(kind.as_str())
-            && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
-        let switches_hash = hash_text(&switches);
-        let send_switches = !switches.is_empty() && (!can_reuse_turn || last_switches_hash != Some(switches_hash));
-        // every AI but Claude Code takes its standing instructions inside the conversation, and works in a folder
-        // of its own (the project, or one made for this chat) because that is where it looks for its tool servers.
-        // Cursor always works in the app's folder for the chat, with the game added, so nothing is written in the game.
+        let _ = fs::create_dir_all(&PATHS.work);
+        let mut servers = mcp_servers(&self.id, &self.name(), project.as_deref(), role.as_deref());
+        let toolbox = self.toolbox_wire(&kind);
+        crate::app_mcp::keys::global().touch(&self.id);
         let workspace = match (kind.as_str(), &project) {
             ("cursor", _) => cursor::workspace(&self.id),
-            (_, Some(p)) => std::path::PathBuf::from(p),
+            (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        if project.is_some() && crate::agy_fast::enabled() {
-            let eff_ws = project.as_deref().map(std::path::Path::new).unwrap_or(&workspace);
-            // Cursor and Codex use `--sandbox` OS sandboxes where external MCP servers run unsandboxed: keep
-            // `agy_fast` strictly read-only on those backends even in Full auto.
-            let agy_full = ask.full && !matches!(kind.as_str(), "cursor" | "chatgpt");
-            if let Some(entry) = crate::agy_fast::mcp_entry(Some(eff_ws), agy_full) {
-                servers[crate::agy_fast::SERVER_NAME] = entry;
-                prompt += crate::agy_fast::prompt_hint(agy_full);
-            }
-        }
+        let prompt = self.build_turn_prompt(ask, &kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some());
+        let can_reuse_turn = session.is_some() && last_turn_ai.as_deref() == Some(kind.as_str()) && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
+        let switches_hash = hash_text(&switches);
+        let send_switches = !switches.is_empty() && (!can_reuse_turn || last_switches_hash != Some(switches_hash));
         if kind != "claude" {
-            let _ = fs::create_dir_all(&workspace);
-            // Cursor has its own text: it may run the programs the user allowed, and a refused one becomes a card
-            // where the AI cuts tool calls off: what a "not finished yet" answer means (Cursor on both its paths,
-            // Gemini on its kept process)
-            if long_calls_told(&kind, self.live_allowed()) {
-                prompt += LONG_CALLS_PROMPT;
-            }
-            if kind == "cursor" {
-                prompt += &cursor::instructions(project.as_deref(), &paths::allowed_commands());
-            } else if kind == "opencode" {
-                prompt += &opencode::instructions(project.as_deref(), &paths::allowed_commands(), ask.full);
-            } else {
-                prompt += &running_text(&kind, ask.full, self.live_allowed(), paths::gemini_images_on());
-            }
-            // OpenCode takes the standing instructions on the session itself, afresh every turn (see `opencode::run`);
-            // a compaction's command goes alone
             text = match &session {
                 _ if kind == "opencode" || compacting.is_some() => text,
                 None => antigravity::with_instructions(&prompt, &text),
@@ -6929,7 +5559,6 @@ impl Agent {
                 Some(_) => text,
             };
         }
-        // the app's projects and open chats with their ids, on Turn 1 or whenever changed (`hash_text` delta gate).
         let mut next_now_hash = last_now_hash;
         if let Some(now) = toolbox.as_ref().filter(|_| !body.trim_start().starts_with('/')).and_then(crate::app_mcp::now_for) {
             let nh = hash_text(&now);
@@ -6939,7 +5568,7 @@ impl Agent {
             }
         }
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             st.last_turn_ai = Some(kind.clone());
             st.last_session_seen = session.clone();
             st.last_switches_hash = Some(switches_hash);
@@ -6948,54 +5577,44 @@ impl Agent {
         if let Some(h) = plugin_begin {
             let _ = h.join();
         }
-        // OpenCode runs on the app's own OpenCode server, not as a program per turn
         if kind == "opencode" {
             {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.lock();
                 if st.halted || st.stopped || st.closed || shutting() {
                     drop(st);
                     return self.stopped_before_start();
                 }
-                now_running(&mut st);
-                st.stopped = false;
-                st.pid = None;
+                start_running(&mut st, None, None);
             }
             let spec = opencode::Spec {
                 agent_id: self.id.clone(),
                 title: format!("Fridae · {}", self.name()),
-                location: workspace.clone(),
-                project: project.as_ref().map(std::path::PathBuf::from),
-                servers: servers.clone(),
-                session: session.clone(),
+                location: workspace,
+                project: project.map(PathBuf::from),
+                servers,
+                session,
                 model: model.map(str::to_string),
                 full: ask.full,
-                instructions: if toolbox.is_some() { format!("{prompt}{}", crate::app_mcp::instructions::system_text()) } else { prompt.clone() },
-                text: text.clone(),
-                toolbox: toolbox.clone(),
+                instructions: if toolbox.is_some() { format!("{prompt}{}", crate::app_mcp::instructions::system_text()) } else { prompt },
+                text,
+                toolbox,
             };
             let me = self.clone();
             thread::spawn(move || me.read_opencode(spec));
             return;
         }
-        // the folder a Gemini turn runs in, where its board hook is (`steer_hook_ready`)
-        self.st.lock().unwrap().hook_workspace = (kind == "gemini").then(|| workspace.clone());
-        let cmd = match kind.as_str() {
+        self.lock().hook_workspace = (kind == "gemini").then(|| workspace.clone());
+        let pictures = PATHS.work.join("tool-pictures").join(format!("{}.jsonl", paths::base_name(&self.id)));
+        let jobs = crate::jobs::file(&self.id);
+        match kind.as_str() {
             "gemini" => {
-                // agy's HOME when it is not the app's: the second account's home, where that account's sign-in is
-                // (never the user's own keychain entry, which is found by the app's HOME alone), or the testing
-                // override. The app's tool server gets the app's HOME back
                 let agy_home = second_dir.clone().or_else(agy_home);
-                let mut servers = servers.clone();
                 if agy_home.is_some() {
                     servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().display().to_string());
-                    // on Windows the home is found by USERPROFILE (Python's too), which a second account's agy has
-                    // set to its own folder (`accounts::home`)
                     if cfg!(windows) {
                         servers["rbxkit"]["env"]["USERPROFILE"] = json!(paths::home_dir().display().to_string());
                     }
                 }
-                // the second account's agy is given no Gemini key (`accounts::home`): the app's own tool server,
-                // whose textures may use one, gets them in its own entry (as OpenCode's launch gives them)
                 if second_dir.is_some() {
                     for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
                         if let Some(v) = std::env::var(k).ok().filter(|v| !v.is_empty()) {
@@ -7003,7 +5622,6 @@ impl Agent {
                         }
                     }
                 }
-                // the one list of what no file tool may write, as OpenCode's rules have it
                 let (mut protected, mut hidden_in) = (Vec::new(), Vec::new());
                 for place in paths::never_written(&paths::home_dir(), &[opencode::own_store()]) {
                     match place {
@@ -7015,130 +5633,77 @@ impl Agent {
                     hidden_in.push(h.clone());
                     protected.push(h.join("Library"));
                 }
-                let pictures = PATHS.work.join("tool-pictures").join(format!("{}.jsonl", paths::base_name(&self.id)));
-                let jobs = crate::jobs::file(&self.id);
                 let mut launch = GeminiLaunch::new(&GeminiSettings {
-                    exe: &exe,
-                    agent_id: &self.id,
-                    workspace: &workspace,
-                    servers: &servers,
-                    model,
-                    effort,
-                    full: ask.full,
-                    kit: &PATHS.kit,
-                    work: &PATHS.work,
-                    protected: &protected,
-                    hidden_in: &hidden_in,
-                    pictures: Some(&pictures),
-                    jobs: Some(&jobs),
-                    allowed: &paths::allowed_commands(),
-                    guarded: &paths::guarded_settings(),
-                    keys_on: paths::env_keys_on(),
+                    exe: &exe, agent_id: &self.id, workspace: &workspace, servers: &servers, model, effort, full: ask.full,
+                    kit: &PATHS.kit, work: &PATHS.work, protected: &protected, hidden_in: &hidden_in,
+                    pictures: Some(&pictures), jobs: Some(&jobs), allowed: &paths::allowed_commands(),
+                    guarded: &paths::guarded_settings(), keys_on: paths::env_keys_on(),
                     home: &agy_home.clone().unwrap_or_else(paths::home_dir),
-                    data_dir: agy_dir().filter(|_| second_dir.is_none()).as_deref(),
-                    home_env: second_dir.as_deref(),
+                    data_dir: agy_dir().filter(|_| second_dir.is_none()).as_deref(), home_env: second_dir.as_deref(),
                 });
-                launch.own_home = agy_home.clone().filter(|_| second_dir.is_none());
-                (launch.prompt, launch.body) = (prompt.clone(), body.clone());
+                launch.own_home = agy_home.filter(|_| second_dir.is_none());
+                (launch.prompt, launch.body) = (prompt, body);
                 launch.toolbox(toolbox.as_ref());
-                return self.kept_turn(&launch, &text);
+                self.kept_turn(&launch, &text);
             }
-            "chatgpt" => codex::command(&exe, &workspace, &servers, session.as_deref(), model, effort, ask.full, toolbox.as_ref()),
-            // its models carry their own effort in the id, so the effort setting is not passed
+            "chatgpt" => {
+                let cmd = codex::command(&exe, &workspace, &servers, session.as_deref(), model, effort, ask.full, toolbox.as_ref());
+                self.spawn_turn(cmd, &kind, &text);
+            }
             "cursor" => {
-                let pictures = PATHS.work.join("tool-pictures").join(format!("{}.jsonl", paths::base_name(&self.id)));
-                let jobs = crate::jobs::file(&self.id);
                 let mut launch = CursorLaunch::new(&CursorSettings {
-                    exe: &exe,
-                    agent_id: &self.id,
-                    workspace: &workspace,
-                    kit: &PATHS.kit,
-                    project: project.as_deref(),
-                    servers: &servers,
-                    model,
-                    full: ask.full,
-                    pictures: Some(&pictures),
-                    jobs: Some(&jobs),
-                    rules: &cursor::rules_now(&servers),
-                    folders: cursor::folders(),
-                    guarded: &paths::guarded_settings(),
-                    keys_on: paths::env_keys_on(),
-                    prompt: &prompt,
-                    body: &body,
+                    exe: &exe, agent_id: &self.id, workspace: &workspace, kit: &PATHS.kit, project: project.as_deref(),
+                    servers: &servers, model, full: ask.full, pictures: Some(&pictures), jobs: Some(&jobs),
+                    rules: &cursor::rules_now(&servers), folders: cursor::folders(), guarded: &paths::guarded_settings(),
+                    keys_on: paths::env_keys_on(), prompt: &prompt, body: &body,
                 });
                 launch.toolbox(toolbox.as_ref());
-                return self.kept_turn(&launch, &text);
+                self.kept_turn(&launch, &text);
             }
             _ => {
-                let mut servers = servers.clone();
                 if claude_home().is_some() {
                     servers["rbxkit"]["env"]["HOME"] = json!(paths::home_dir().display().to_string());
                 }
-                // the toolbox over HTTP, its key named by a placeholder Claude Code fills from the process's
-                // environment: the file (in the app's own folder) never holds the key. 65 minutes a call: an
-                // Allow/Don't card waits up to 10
-                let mut prompt = prompt.clone();
+                let mut prompt = prompt;
                 if let Some(w) = &toolbox {
                     servers[crate::app_mcp::SERVER_NAME] = claude_toolbox_entry(w);
                     prompt += &crate::app_mcp::instructions::system_text();
                 }
-                // Pre-launch Claude transcript validation (Ferrum pattern): if no warm process is held and the stored
-                // session's .jsonl transcript is missing or empty, skip a doomed `--resume` spawn and hand over history
-                // cleanly on the first try.
-                let mut text = text;
                 let missing_transcript = if ask.compact.is_some() {
                     None
                 } else {
-                    let st = self.st.lock().unwrap();
+                    let st = self.lock();
                     let no_live = st.live.as_ref().is_none_or(|l| l.exited());
-                    match st.session.as_deref() {
-                        Some(sid) if no_live && !claude_transcript_valid(second_dir.as_deref(), sid) => {
-                            let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
-                            let history = handover_text(&st.log[..upto], "Claude", HANDOVER_CAP);
-                            Some(history)
-                        }
-                        _ => None,
-                    }
+                    st.session.as_deref().filter(|sid| no_live && !claude_transcript_valid(second_dir.as_deref(), sid)).map(|_| {
+                        let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+                        handover_text(&st.log[..upto], "Claude", HANDOVER_CAP)
+                    })
                 };
                 if let Some(history) = missing_transcript {
-                    self.st.lock().unwrap().session = None;
+                    self.lock().session = None;
                     if !history.trim().is_empty() {
                         text = format!("{}\n\n{text}", same_ai_handover(&history));
                     }
                 }
                 let mut launch = ClaudeLaunch::new(&ClaudeSettings {
-                    exe: &exe,
-                    mcp_config: &write_mcp_config(&self.id, &servers),
-                    servers: &servers,
-                    allowed: &paths::allowed_commands(),
-                    denied: &claude_denied(),
-                    full: ask.full,
-                    prompt: &prompt,
-                    prompt_file: &write_prompt_file(&self.id, &prompt),
-                    kit: &PATHS.kit,
-                    project: project.as_deref(),
-                    model,
-                    effort,
-                    work: &PATHS.work,
-                    keys_on: paths::env_keys_on(),
-                    config_dir: second_dir.as_deref(),
+                    exe: &exe, mcp_config: &write_mcp_config(&self.id, &servers), servers: &servers,
+                    allowed: &paths::allowed_commands(), denied: &claude_denied(), full: ask.full,
+                    prompt: &prompt, prompt_file: &write_prompt_file(&self.id, &prompt),
+                    kit: &PATHS.kit, project: project.as_deref(), model, effort, work: &PATHS.work,
+                    keys_on: paths::env_keys_on(), config_dir: second_dir.as_deref(),
                     settings: crate::swarm::live::claude_settings(&self.id).as_deref(),
                 });
                 launch.toolbox(toolbox.as_ref());
                 launch.auto_compact = paths::compact_after();
-                return self.claude_turn(&launch, &text);
+                self.claude_turn(&launch, &text);
             }
-        };
-        self.spawn_turn(cmd, &kind, &text);
+        }
     }
 
-    /// A Claude Code turn: on the chat's kept process when that works here, on a process of its own otherwise.
     fn claude_turn(self: &Arc<Self>, launch: &ClaudeLaunch, text: &str) {
         self.kept_turn(launch, text)
     }
 
-    /// A turn of an AI that can be kept open (`caps.live`): on the chat's kept process when that works here, on a
-    /// process of its own otherwise.
     fn kept_turn<L: Kept>(self: &Arc<Self>, launch: &L, text: &str) {
         #[cfg(test)]
         if LAUNCHES_FOR_TEST.with(|l| l.borrow().is_some()) {
@@ -7147,12 +5712,11 @@ impl Agent {
             let kept = launch.kept_command_for_test().map(|c| envs(&c));
             let args = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
             LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().as_mut().unwrap().push((launch.key(), envs(&cmd), kept, args, message)));
-            self.put("done", json!({}));
+            self.put_done();
             return;
         }
         let kept_only = self.compacts_kept_only();
         if kept_only && !(self.live_allowed() && launch.fits(self)) {
-            // (a process per message would take the command as words to answer: nothing is sent)
             return self.ended_early(crate::acp::NO_COMPACT, false);
         }
         if self.live_allowed() && launch.fits(self) && self.live_turn(launch, text) {
@@ -7161,18 +5725,11 @@ impl Agent {
         if kept_only {
             return self.ended_early(COMPACT_LOST, false);
         }
-        // a kept process the chat still holds is not left open beside a process per message
         let held = {
-            let mut st = self.st.lock().unwrap();
-            let held = if st.phase == TurnPhase::Running { None } else { st.live.take() };
-            if let Some(l) = &held {
-                retire(&mut st, l);
-            }
-            held
+            let mut st = self.lock();
+            if st.phase == TurnPhase::Running { None } else { take_live(&mut st) }
         };
-        if let Some(l) = held {
-            thread::spawn(move || l.close());
-        }
+        spawn_close(held);
         if launch.alone() {
             self.wait_retired();
         }
@@ -7182,31 +5739,26 @@ impl Agent {
         self.spawn_turn(cmd, launch.ai(), &input);
     }
 
-    /// Waits until the kept processes this chat gave up are gone (or Stop is pressed, or `RETIRE_WAIT` has passed):
-    /// never two processes on one conversation.
     fn wait_retired(&self) {
-        let until = std::time::Instant::now() + RETIRE_WAIT;
+        let until = Instant::now() + RETIRE_WAIT;
         loop {
             {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.lock();
                 st.retiring.retain(|l| !l.reaped());
                 if st.retiring.is_empty() || st.stopped || st.closed {
                     return;
                 }
             }
-            if std::time::Instant::now() >= until {
+            if Instant::now() >= until {
                 return;
             }
             thread::sleep(Duration::from_millis(20));
         }
     }
 
-    /// The step the AI is at while it starts, for the line in the message box (t3code's start labels: "Starting
-    /// Claude", "Resuming Claude session", "Connecting to Claude"). None: its reply has begun, and the steps are
-    /// over for this turn. Said only when it changes, and only steps the AI's own output or the app's launch shows.
     fn starting(&self, phase: Option<&'static str>) {
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if st.start_phase == phase || st.start_phase.is_none() {
                 return;
             }
@@ -7217,77 +5769,53 @@ impl Agent {
         self.put("starting", json!({"phase": phase}));
     }
 
-    /// The turn under way is a compaction that only the AI's kept process can take (Gemini, Cursor: over ACP).
     fn compacts_kept_only(&self) -> bool {
-        let compacting = self.st.lock().unwrap().compact_turn.is_some();
-        compacting && matches!(self.ai().as_str(), "gemini" | "cursor")
+        self.lock().compact_turn.is_some() && matches!(self.ai().as_str(), "gemini" | "cursor")
     }
 
-    /// A turn that ended before its AI took it (Stop as the message was about to be written, or the AI's program
-    /// would not start): the reason in the chat, and "done". A compaction's ends as a compaction turn does
-    /// (`end_compact_turn`), with the reason on its row alone, so it never stays open into the next turn.
     fn ended_early(self: &Arc<Self>, reason: &str, stopped: bool) {
         self.end_send();
-        // what the user wrote to the chat for its next step (`swarm::steer`, Send now) and the hook never gave over
-        // is back first in the queue: no AI is left to give it to
         let before = self.queued();
         crate::swarm::steer_left(self);
         let steered_back = self.queued() > before;
-        if self.st.lock().unwrap().compact_turn.is_some() {
+        if self.lock().compact_turn.is_some() {
             team::release(self);
             return self.end_compact_turn(stopped, (!stopped).then(|| reason.to_string()));
         }
         crate::turns::forget(&self.id);
-        self.put("error", json!({"text": reason}));
+        self.put_error(reason);
         team::finished(self, stopped);
-        self.st.lock().unwrap().jobs_lost = None;
+        self.lock().jobs_lost = None;
         let held = if stopped {
             self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default()
         } else {
-            self.put("done", json!({}));
+            self.put_done();
             Vec::new()
         };
         if !held.is_empty() {
-            if self.studio_lead() && self.paused_run() {
-                self.keep_held(held);
-            } else {
-                self.send_held(held);
-            }
-        } else if steered_back || !self.st.lock().unwrap().queue.is_empty() {
+            self.dispatch_held(held, false);
+        } else if steered_back || !self.lock().queue.is_empty() {
             self.show_queue();
         }
     }
 
-    /// Starts a command-line AI's process for one turn, hands it the message and reads it to its end on a thread of
-    /// its own. False when it could not be started (said in the chat, and the turn is over).
     fn spawn_turn(self: &Arc<Self>, mut cmd: Command, kind: &str, text: &str) -> bool {
         {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             if st.halted || st.stopped || st.closed || shutting() {
                 drop(st);
                 self.stopped_before_start();
                 return false;
             }
         }
-        // a texture request may wait minutes for the user
-        cmd.env("MCP_TOOL_TIMEOUT", "900000").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        paths::quiet(&mut cmd);
-        paths::own_group(&mut cmd); // Stop ends the agent and all it started (Unix), never the app
-        paths::child_env(&mut cmd, kind);
-        // Gemini: its workspace's list of tool servers as the app has just written it. agy starts whatever that list
-        // names, and its deny rule for the file compares case, so on a disk that ignores case another spelling of the
-        // name reaches the same file: whatever the turn did to the list is undone when the turn is over (`read`)
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        configure_child_cmd(&mut cmd, kind);
         let own_list = (kind == "gemini").then(|| cmd.get_current_dir().map(|ws| (ws.to_path_buf(), antigravity::list_now(ws)))).flatten();
-        let spawned = {
-            cmd.start()
-        };
-        let mut child = match spawned {
+        let mut child = match cmd.start() {
             Ok(c) => c,
             Err(e) => {
                 {
-                    // the turn is over (a kept process's turn that was to go on here ran until now) and ends as one
-                    // that never started: ending until its "done", so no message starts a turn that this end lands in
-                    let mut st = self.st.lock().unwrap();
+                    let mut st = self.lock();
                     st.turned = true;
                     st.phase = TurnPhase::Ending;
                     st.pid = None;
@@ -7297,20 +5825,13 @@ impl Agent {
                 return false;
             }
         };
-        crate::procs::record(kind, child.id()); // ended at the next start if the app crashes meanwhile
+        crate::procs::record(kind, child.id());
         let tp = TurnProc::new(child.id());
-        // a process given the chat's conversation to go on with loads it first (named among its arguments)
-        let resumes = {
-            let st = self.st.lock().unwrap();
-            st.session.as_deref().is_some_and(|s| cmd.get_args().any(|a| a == s))
-        };
+        let resumes = self.lock().session.as_deref().is_some_and(|s| cmd.get_args().any(|a| a == s));
         {
-            let mut st = self.st.lock().unwrap();
-            st.start_requested = false; // a new process: its first request is still to come
-            now_running(&mut st);
-            st.stopped = false;
-            st.pid = Some(child.id());
-            st.proc_ = Some(tp.clone());
+            let mut st = self.lock();
+            st.start_requested = false;
+            start_running(&mut st, Some(child.id()), Some(tp.clone()));
             st.own_list = own_list;
         }
         if resumes {
@@ -7324,45 +5845,34 @@ impl Agent {
         true
     }
 
-    /// A Gemini turn on a process of its own is over: its workspace's list of tool servers is put back as it was
-    /// when the turn began, if the turn changed it, and the chat is told.
     fn put_list_back(&self) {
-        let Some((workspace, was)) = self.st.lock().unwrap().own_list.take() else { return };
+        let Some((workspace, was)) = self.lock().own_list.take() else { return };
         if antigravity::put_back(&workspace, &was) {
-            self.put("error", json!({"text": antigravity::LIST_PUT_BACK}));
+            self.put_error(antigravity::LIST_PUT_BACK);
         }
     }
 
-    /// Whether this chat's turns go to one kept process (`live`): an AI the table says works that way (`caps.live`),
-    /// where its Stop was measured (not Windows), when it is the default for that AI or was asked for
-    /// (`KEPT_ON_REQUEST`), unless its switch says a process per turn
-    /// (`FRIDAE_CLAUDE_PER_TURN=1`, `FRIDAE_GEMINI_PER_TURN=1`), and until keeping one has failed twice in this chat.
     fn live_allowed(&self) -> bool {
         let ai = self.ai();
         let wanted = kept_wanted(&ai);
-        // (a test asks for an on-request AI's kept process on its own chat, never through the environment, which
-        // every test shares: so one of them can show that a chat nobody asked it for runs a process per message)
         #[cfg(test)]
-        let wanted = wanted || self.st.lock().unwrap().kept_asked;
-        crate::caps::of(&ai).live && !cfg!(windows) && wanted && !per_turn_forced(&ai) && self.st.lock().unwrap().live_fails < LIVE_FAILS
+        let wanted = wanted || self.lock().kept_asked;
+        crate::caps::of(&ai).live && !cfg!(windows) && wanted && !per_turn_forced(&ai) && self.lock().live_fails < LIVE_FAILS
     }
 
-    /// Sends a turn's message to the chat's kept Claude Code process, starting one when the chat has none, when the
-    /// one it has was started with other arguments (another mode, model, effort, allowed program, house rule, folder:
-    /// it is closed, and the new one resumes the conversation), or when it has died meanwhile. False when that did
-    /// not work: the turn then goes to a process of its own.
     fn live_turn<L: Kept>(self: &Arc<Self>, launch: &L, text: &str) -> bool {
         let key = launch.key();
-        let held = self.st.lock().unwrap().live.take();
+        let held = self.lock().live.take();
         let live = match held {
             Some(l) if l.matches_key(&key) && l.drain() && !l.exited() => Some(l),
             Some(l) => {
-                if l.matches_key(&key) && !l.strayed() {
-                    self.st.lock().unwrap().live_fails += 1; // it died between two turns
+                {
+                    let mut st = self.lock();
+                    if l.matches_key(&key) && !l.strayed() {
+                        st.live_fails += 1;
+                    }
+                    retire(&mut st, &l);
                 }
-                // closed beside the new one, so Stop is never kept waiting for it (the new one's turn waits for it
-                // to be gone before it resumes the conversation, where the AI needs that: `Kept::alone`)
-                retire(&mut self.st.lock().unwrap(), &l);
                 thread::spawn(move || {
                     crate::acp::close_session(&l);
                     l.close();
@@ -7377,16 +5887,18 @@ impl Agent {
         let live = match live {
             Some(l) => l,
             None => {
-                let session = self.st.lock().unwrap().session.clone();
-                self.st.lock().unwrap().start_requested = false; // a new process: its first request is still to come
-                // Claude Code loads the conversation it resumes as it starts (an ACP agent says so itself: `acp::turn`)
+                let session = {
+                    let mut st = self.lock();
+                    st.start_requested = false;
+                    st.session.clone()
+                };
                 if session.is_some() && launch.ai() == "claude" {
                     self.starting(Some("resume"));
                 }
                 match launch.start(session.as_deref(), key) {
                     Ok(l) => l,
                     Err(_) => {
-                        self.st.lock().unwrap().live_fails += 1;
+                        self.lock().live_fails += 1;
                         return false;
                     }
                 }
@@ -7394,26 +5906,20 @@ impl Agent {
         };
         let tp = TurnProc::on(&live);
         {
-            let mut st = self.st.lock().unwrap();
-            // Stop, or the chat closed, since this message began to be sent (`stop_turn` finds no turn then and
-            // notes it): the message is not written, and the turn ends here
+            let mut st = self.lock();
             if st.halted || st.stopped || st.closed || shutting() {
                 st.turned = true;
                 if st.closed {
                     retire(&mut st, &live);
-                    thread::spawn(move || live.close());
+                    spawn_close(Some(live));
                 } else {
-                    st.live = Some(live); // nothing was written to it: it stays for the next message
+                    st.live = Some(live);
                 }
                 drop(st);
                 self.stopped_before_start();
                 return true;
             }
-            // from here Stop finds the turn; the message is written by the turn's own thread
-            now_running(&mut st);
-            st.stopped = false;
-            st.pid = Some(live.pid);
-            st.proc_ = Some(tp.clone());
+            start_running(&mut st, Some(live.pid), Some(tp.clone()));
             st.live = Some(live.clone());
         }
         keep_lives();
@@ -7422,25 +5928,42 @@ impl Agent {
         true
     }
 
-    /// A turn on the chat's kept Claude Code process: its message written, its output read to the `result`.
-    ///
-    /// The process then stays for the next message, unless something says it must not be used again: the turn failed
-    /// (a Claude Code that is signed out, or cannot resume, is not asked twice), Stop landed in a tool call, the turn
-    /// left a task running in the background on an AI whose kept process is not woken for it (Claude Code's is:
-    /// `Kept::wakes`), the chat is an expert's or helper's (it holds nothing between jobs) or was closed. Then it is
-    /// closed, and the next message starts one that resumes.
-    ///
-    /// When its output ends before the `result` it has died or been ended: it is reaped as a per-turn process is. A
-    /// turn that had shown nothing yet and was not stopped is sent again to a process of its own, so the user gets
-    /// the answer and not the failure; one that showed nothing at all within START_WAIT also keeps the chat on a
-    /// process per turn from then on.
+    fn put_images(&self, urls: Vec<String>) {
+        if !urls.is_empty() {
+            self.put("images", json!({"urls": urls}));
+        }
+    }
+
+    fn spawn_stall_watcher(self: &Arc<Self>, tp: &Arc<TurnProc>) -> Arc<Mutex<(Instant, bool, bool)>> {
+        let last = Arc::new(Mutex::new((Instant::now(), false, false)));
+        let (me, tp, l) = (self.clone(), tp.clone(), last.clone());
+        thread::spawn(move || watch_stall(me, tp, l));
+        last
+    }
+
+    fn settle_turn_error(&self, kind: &str, tp: &TurnProc, err: String) -> String {
+        if tp.killed.load(Ordering::SeqCst) {
+            self.put_error(paths::killed_message(ai_label(kind)));
+        }
+        if tp.stalled.load(Ordering::SeqCst) {
+            STALLED.to_string()
+        } else if tp.overpolled.load(Ordering::SeqCst) {
+            POLLED.to_string()
+        } else {
+            err
+        }
+    }
+
+    fn complete_process_turn(self: &Arc<Self>, kind: &str, mut t: TurnEnd, tp: &TurnProc, err: String, exit: Option<(bool, i32)>) {
+        limit_in_error_output(kind, &mut t, &err);
+        let stopped = self.turn_over_at(kind, &t);
+        let err = self.settle_turn_error(kind, tp, err);
+        self.after_turn(kind, t, &err, exit, stopped);
+    }
+
     fn read_live<L: Kept>(self: &Arc<Self>, live: Arc<Live>, tp: Arc<TurnProc>, launch: L, text: &str) {
         let kind = launch.ai();
-        let last = Arc::new(Mutex::new((std::time::Instant::now(), false, false)));
-        {
-            let (me, tp, last) = (self.clone(), tp.clone(), last.clone());
-            thread::spawn(move || watch_stall(me, tp, last));
-        }
+        let last = self.spawn_stall_watcher(&tp);
         {
             let tp = tp.clone();
             thread::spawn(move || watch_start(tp));
@@ -7451,25 +5974,16 @@ impl Agent {
         }
         live.set_in_turn(true);
         let mut t = launch.turn(self, &live, &tp, text, &last, first);
-        // tasks of the turn's left running in the background: Claude Code begins a turn by itself when they end, and
-        // the chat takes it as a turn of its own (`woke`), so the AI can report what it said it would. Said before the
-        // app lets go of the process, so a task that ends this very moment waits for the chat (`Live::expect_adoption`)
         let wakes = launch.wakes().filter(|_| {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             t.background_left && !t.ended && !t.result_error && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.load(Ordering::SeqCst) && !tp.discard.load(Ordering::SeqCst)
         });
         if wakes.is_some() {
             live.expect_adoption();
         }
         live.set_in_turn(false);
-        {
-            // under the gate the stall guard decides under, so a turn that ends now is never called stalled
-            let _gate = tp.reaped.lock().unwrap_or_else(|e| e.into_inner());
-            tp.done.store(true, Ordering::SeqCst);
-        }
-        let asked_to_stop = self.st.lock().unwrap().stopped;
-        // a turn that failed without Stop: the process is given up. Its stdin is closed and its output read to the
-        // end first, so what it says on its error output as it goes ("No conversation found") is the turn's reason
+        mark_tp_done(&tp);
+        let asked_to_stop = self.lock().stopped;
         if !t.ended && t.result_error && !asked_to_stop {
             live.shut(claude_live::CLOSE_WAIT);
             t.ended = true;
@@ -7480,7 +5994,7 @@ impl Agent {
             self.check_settings();
             let killed = tp.killed.load(Ordering::SeqCst);
             let drop_it = {
-                let mut st = self.st.lock().unwrap();
+                let mut st = self.lock();
                 let drop_it = is_helper(&st) || shutting() || st.closed || killed || (t.background_left && wakes.is_none()) || tp.discard.load(Ordering::SeqCst);
                 if drop_it && mine(&st) {
                     st.live = None;
@@ -7495,13 +6009,12 @@ impl Agent {
             }
             let stopped = self.turn_over_at(kind, &t);
             if killed {
-                self.put("error", json!({"text": paths::killed_message(ai_label(kind))}));
+                self.put_error(paths::killed_message(ai_label(kind)));
             }
             self.after_turn(kind, t, "", Some((true, 0)), stopped);
             if drop_it {
-                live.close(); // after the turn is over for the chat: an expert reports without waiting for the exit
+                live.close();
             } else if let Some(w) = wakes {
-                // (weak both ways: the process holds this until it fires, and must not keep the chat or itself alive)
                 let (me, l) = (Arc::downgrade(self), Arc::downgrade(&live));
                 live.adopt_strays(move || match (me.upgrade(), l.upgrade()) {
                     (Some(a), Some(l)) => a.woke(l, w),
@@ -7512,17 +6025,16 @@ impl Agent {
             return;
         }
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if mine(&st) {
                 st.live = None;
             }
         }
-        // as `finish_turn` ends a per-turn process: what is left in its group, its error output, the leader reaped
         let groups = crate::procs::tree_groups(live.pid);
         if paths::leader_exited(live.pid, LEADER_GRACE) {
             paths::end_group_soon(live.pid);
         } else {
-            paths::end_trees(&groups); // it would not go by itself
+            paths::end_trees(&groups);
         }
         let err = live.err_text(paths::STOP_GRACE + Duration::from_secs(2));
         tp.reaping();
@@ -7530,31 +6042,21 @@ impl Agent {
         self.check_settings();
         let (killed, stalled, silent) = (tp.killed.load(Ordering::SeqCst), tp.stalled.load(Ordering::SeqCst), tp.silent.load(Ordering::SeqCst));
         if silent {
-            // it takes no messages: no further turn of this chat is tried on a kept process
-            self.st.lock().unwrap().live_fails = LIVE_FAILS;
+            self.lock().live_fails = LIVE_FAILS;
         }
-        // lost: it went without a result, and not by Stop, the stall guard, quitting, a turn it began by itself, or
-        // to say the conversation is gone
-        let stopped_now = asked_to_stop || self.st.lock().unwrap().stopped;
+        let stopped_now = asked_to_stop || self.lock().stopped;
         let lost = !t.got_result && !stopped_now && !killed && !stalled && !shutting() && !live.strayed() && !launch.woken() && !err.contains("No conversation found");
         if lost {
-            // a message the kept process could not serve at all is no failure of keeping one
             if !silent && !t.unfit {
-                self.st.lock().unwrap().live_fails += 1;
+                self.lock().live_fails += 1;
             }
-            // (each way it ends here, the chat counts as ending until the "done", so nothing gets in before it)
             if !t.began && self.compacts_kept_only() {
-                // a compaction is not sent again to a process per message, which has no such command
                 self.turn_over_with(true);
                 return self.ended_early(COMPACT_LOST, false);
             }
             if !t.began {
                 match launch.fall_back(self, text) {
-                    // (one that cannot be started ends the turn itself, `spawn_turn`)
-                    Some((cmd, input)) => {
-                        self.spawn_turn(cmd, kind, &input);
-                    }
-                    // Stop, while the hand-over's summary was written: the turn is over, and nothing is started
+                    Some((cmd, input)) => { self.spawn_turn(cmd, kind, &input); }
                     None => {
                         self.turn_over_with(true);
                         self.stopped_before_start();
@@ -7563,34 +6065,20 @@ impl Agent {
                 return;
             }
         }
-        limit_in_error_output(kind, &mut t, &err);
-        let stopped = self.turn_over_at(kind, &t);
-        if killed {
-            self.put("error", json!({"text": paths::killed_message(ai_label(kind))}));
-        }
-        let err = if stalled { STALLED.to_string() } else if tp.overpolled.load(Ordering::SeqCst) { POLLED.to_string() } else { err };
-        // a failed result is the turn's end even though the process was then closed by the app (its exit says nothing)
         let exit = if t.got_result { Some((true, 0)) } else { status };
-        self.after_turn(kind, t, &err, exit, stopped);
+        self.complete_process_turn(kind, t, &tp, err, exit);
     }
 
-    /// The chat's kept Claude Code process has begun a turn by itself: the tasks its last turn left in the background
-    /// have ended (`Kept::wakes`). The chat takes it as a turn of its own, as a message would start one: working,
-    /// shown, stoppable, its changes noted, and carried on from by the chat's own way of working (Autopilot's STATUS
-    /// line). It is ended instead, as any stray turn is, when the chat cannot take it: closed, its process replaced,
-    /// or no room for one more working chat. A message of the user's that got there first runs as usual, and what the
-    /// process says before that message's own lines is left over, as always.
     fn woke(self: &Arc<Self>, live: Arc<Live>, launch: Woken) {
-        // the turn that left the tasks may still be ending (its "done" not yet written)
-        let until = std::time::Instant::now() + Duration::from_secs(30);
-        while self.st.lock().unwrap().phase == TurnPhase::Ending && std::time::Instant::now() < until {
+        let until = Instant::now() + Duration::from_secs(30);
+        while self.lock().phase == TurnPhase::Ending && Instant::now() < until {
             thread::sleep(Duration::from_millis(50));
         }
         let tp = TurnProc::on(&live);
         let taken = {
             let all = AGENTS.lock().unwrap();
-            let other_taken = all.iter().filter(|a| a.id != self.id && holds_slot(&a.st.lock().unwrap())).count();
-            let mut st = self.st.lock().unwrap();
+            let other_taken = all.iter().filter(|a| a.id != self.id && holds_slot(&a.lock())).count();
+            let mut st = self.lock();
             let mine = st.live.as_ref().is_some_and(|l| Arc::ptr_eq(l, &live));
             if mine && (working(&st) || st.phase == TurnPhase::Ending) {
                 return;
@@ -7598,12 +6086,8 @@ impl Agent {
             if !mine || st.closed || shutting() || is_helper(&st) || (!holds_slot(&st) && other_taken >= MAX_AGENTS) {
                 false
             } else {
-                now_running(&mut st);
-                st.stopped = false;
-                st.pid = Some(live.pid);
-                st.proc_ = Some(tp.clone());
+                start_running(&mut st, Some(live.pid), Some(tp.clone()));
                 st.start_phase = None;
-                // nothing was sent for it: a usage limit that ends it sends nothing again on the other account
                 st.sent = None;
                 true
             }
@@ -7612,44 +6096,34 @@ impl Agent {
             live.end_strayed();
             return;
         }
-        // one line in the chat says why it is working again with no message of the user's
         self.put("woke", json!({"text": "A background task finished"}));
         self.put("busy", json!({"value": true}));
         crate::orchestrator::EFFECTS.await_pending(&self.id);
-        let n = crate::turns::next_turn(&self.st.lock().unwrap().log);
+        let n = crate::turns::next_turn(&self.lock().log);
         crate::turns::begin(&self.id, self.project().as_deref(), n);
         keep_lives();
         let me = self.clone();
         thread::spawn(move || me.read_live(live, tp, launch, ""));
     }
 
-    /// Closes the chat's kept Claude Code process, when it has one and no turn is running on it. Blocks for as long
-    /// as the process takes to exit (about a second): call it off the page's thread.
     fn close_live(&self) {
         let live = {
-            let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
-            let live = if matches!(st.phase, TurnPhase::Running | TurnPhase::Preparing) { None } else { st.live.take() };
-            if let Some(l) = &live {
-                retire(&mut st, l);
-            }
-            live
+            let mut st = self.lock_unpoisoned();
+            if matches!(st.phase, TurnPhase::Running | TurnPhase::Preparing) { None } else { take_live(&mut st) }
         };
         if let Some(l) = live {
             l.close();
         }
     }
 
-    /// A call to Fridae's own toolbox: counted as every tool call is, but drawn by the server's own rows (`apptool`),
-    /// so no step label. False for any other tool.
     fn toolbox_step(&self, full: &str) -> bool {
         if !is_toolbox_call(full) {
             return false;
         }
-        self.st.lock().unwrap().turn_tools += 1;
+        self.lock().turn_tools += 1;
         true
     }
 
-    /// The chat's toolbox wiring for this turn (`app_mcp::wire_for`): None while the app's local server is not up.
     fn toolbox_wire(&self, kind: &str) -> Option<crate::app_mcp::Wire> {
         #[cfg(test)]
         if let Some(url) = TOOLBOX_FOR_TEST.with(|t| t.borrow().clone()) {
@@ -7659,26 +6133,21 @@ impl Agent {
         crate::app_mcp::wire_for(&self.id, kind, self.is_subagent())
     }
 
-    /// The label shown while a tool runs: a plain phrase for the tools we know, the tool's own name otherwise.
-    /// A tool from Roblox Studio's connector is noted with its time, for a studio run's undo log (`run_log`).
     fn show_tool(&self, name: &str, studio: bool) {
         self.show_step(name, studio, &Value::Null, None);
     }
 
-    /// `show_tool`, with what the tool was asked (the command, the file: `step_detail`) and the AI's own id for the call,
-    /// so the window can open the step to them and to the end of what it printed (`tool_out`).
     fn show_step(&self, name: &str, studio: bool, input: &Value, call: Option<&str>) {
         {
-            let mut st = self.st.lock().unwrap();
-            st.turn_tools += 1; // the no-progress guard counts every tool call, shown or not
-            st.job_polls = if paths::waits_on_job(name) { st.job_polls.or_else(|| Some(std::time::Instant::now())) } else { None };
+            let mut st = self.lock();
+            st.turn_tools += 1;
+            st.job_polls = if paths::waits_on_job(name) { st.job_polls.or_else(|| Some(Instant::now())) } else { None };
         }
         let known = FRIENDLY.iter().filter(|(k, _)| name == k.as_str() || name.ends_with(&format!("_{k}"))).max_by_key(|(k, _)| k.len());
         let label = match known {
             Some((_, v)) => v.as_str().map(str::to_string),
             None => Some(name.replace('_', " ")),
         };
-        // a Studio step is always noted, even one whose label the window hides
         let label = label.filter(|l| !l.is_empty()).or_else(|| studio.then(|| name.replace('_', " ")));
         if let Some(label) = label {
             let mut ev = if studio { json!({"label": label, "studio": true, "t": paths::now_secs()}) } else { json!({"label": label}) };
@@ -7692,10 +6161,30 @@ impl Agent {
         }
     }
 
+    fn emit_blocked(&self, commands: Vec<Value>, allowed: &[String]) {
+        let (card, note) = blocked_or_note(commands, allowed);
+        if !card.is_empty() {
+            self.put("blocked", json!({"commands": card}));
+        }
+        if let Some(n) = note {
+            self.put_error(n);
+        }
+    }
+
+    fn record_result_failure(&self, kind: &str, msg: &str, t: &mut TurnEnd) {
+        t.result_error = true;
+        t.result_said = true;
+        t.result_text = msg.to_string();
+        if account_limit_of(kind, msg) && crate::accounts::any(kind) {
+            t.held_back = true;
+        } else {
+            self.put_failure(kind, msg);
+        }
+    }
+
     fn read(self: &Arc<Self>, mut child: std::process::Child, kind: &str, tp: Arc<TurnProc>) {
-        // the error output is always read to its end (a full pipe would block the AI), and only its tail is kept
         let stderr = child.stderr.take();
-        let err_tail = Arc::new(Mutex::new(std::collections::VecDeque::new()));
+        let err_tail = Arc::new(Mutex::new(VecDeque::new()));
         let err_reader = {
             let kept = err_tail.clone();
             thread::spawn(move || {
@@ -7704,14 +6193,8 @@ impl Agent {
                 }
             })
         };
-        let last = Arc::new(Mutex::new((std::time::Instant::now(), false, false)));
-        {
-            let (me, tp, last) = (self.clone(), tp.clone(), last.clone());
-            thread::spawn(move || watch_stall(me, tp, last));
-        }
+        let last = self.spawn_stall_watcher(&tp);
         let pid = child.id();
-        // noted again at the first line, as it is now: a launcher script (cursor-agent's) has replaced itself with the
-        // real program by then, so the command line the ledger matches on is that one
         let t = match child.stdout.take() {
             Some(out) => self.consume(out, kind, &last, || crate::procs::record(kind, pid)),
             None => TurnEnd::default(),
@@ -7719,505 +6202,345 @@ impl Agent {
         self.finish_turn(child, kind, tp, t, err_reader, err_tail);
     }
 
-    /// A command-line AI's output, line by line, through its parser and into the chat (the real transport is the
-    /// child's stdout; the replay tests hand it recorded output instead).
-    fn consume(self: &Arc<Self>, out: impl std::io::Read, kind: &str, last: &Mutex<(std::time::Instant, bool, bool)>, on_first: impl FnMut()) -> TurnEnd {
+    fn consume(self: &Arc<Self>, out: impl std::io::Read, kind: &str, last: &Mutex<(Instant, bool, bool)>, on_first: impl FnMut()) -> TurnEnd {
         self.consume_lines(&mut paths::CappedLines::new(BufReader::new(out), paths::LINE_CAP), kind, last, on_first, None)
     }
 
-    /// The same from lines already split. With `live` the lines are a kept Claude Code process's (`claude_live`): the
-    /// turn ends at its `result` line instead of at the end of the output, and what an earlier turn left behind is
-    /// passed over. Claude Code marks a turn with the id its message was sent with (`command_lifecycle` lines, the
-    /// `init` line's `user_message_uuids`, the message itself played back): until one of those comes, an answer or a
-    /// good result read from a process that has run a turn before belongs to that earlier turn. A failed result ends
-    /// the turn either way, so a process that fails before it marks anything never leaves the chat waiting.
-    fn consume_lines(self: &Arc<Self>, lines: &mut dyn Iterator<Item = claude_live::Line>, kind: &str, last: &Mutex<(std::time::Instant, bool, bool)>, mut on_first: impl FnMut(), live: Option<LiveTurn>) -> TurnEnd {
+    fn consume_lines(self: &Arc<Self>, lines: &mut dyn Iterator<Item = claude_live::Line>, kind: &str, last: &Mutex<(Instant, bool, bool)>, mut on_first: impl FnMut(), live: Option<LiveTurn>) -> TurnEnd {
         #[cfg(test)]
         self.accounts_here();
         let mut t = TurnEnd::default();
         let mut mine = live.as_ref().is_none_or(|l| l.first || !l.marks.load(Ordering::SeqCst));
         t.ended = live.is_some();
-        let (mut gemini, mut chatgpt, mut cursor_turn) = (antigravity::Turn::default(), codex::Turn::default(), cursor::Turn::default());
-        // (a Gemini turn on the second account: agy's data folder is in that account's home)
-        if kind == "gemini" {
-            let name = self.st.lock().unwrap().account_name.clone();
-            gemini.data = name.and_then(|n| crate::accounts::folder_of("gemini", &n)).map(|h| h.join(".gemini").join("antigravity-cli"));
-        }
+        let gemini_data = (kind == "gemini")
+            .then(|| self.lock().account_name.clone().and_then(|n| crate::accounts::folder_of("gemini", &n)).map(|h| h.join(".gemini").join("antigravity-cli")))
+            .flatten();
+        let mut other = (kind != "claude").then(|| OtherParser::new(kind, gemini_data));
         let mut first = true;
-        // the conversation this turn asked to go on with: an AI that reports another one started afresh
-        let asked = self.st.lock().unwrap().session.clone();
-        {
-            let mut cut_said = false;
-            let mut claude_open: std::collections::HashSet<String> = Default::default();
-            // the turn's model as Claude Code names it, for its context size in the result (`claude_window`)
-            let mut claude_model: Option<String> = None;
-            for raw in lines {
-                if std::mem::take(&mut first) {
-                    on_first();
-                    // the process has answered: whatever it loaded to resume the conversation is loaded
-                    if self.st.lock().unwrap().start_phase == Some("resume") {
-                        self.starting(Some("start"));
-                    }
+        let asked = self.lock().session.clone();
+        let mut cut_said = false;
+        let mut claude_open = HashSet::new();
+        let mut claude_model: Option<String> = None;
+        for raw in lines {
+            if std::mem::take(&mut first) {
+                on_first();
+                if self.lock().start_phase == Some("resume") {
+                    self.starting(Some("start"));
                 }
-                let Some(raw) = raw else {
-                    if !cut_said {
-                        self.put("error", json!({"text": "One step's output was too large to show (over 64 MB), so it was left out."}));
-                        cut_said = true;
-                    }
+            }
+            let Some(raw) = raw else {
+                if !cut_said {
+                    self.put_error("One step's output was too large to show (over 64 MB), so it was left out.");
+                    cut_said = true;
+                }
+                continue;
+            };
+            let Ok(e) = serde_json::from_slice::<Value>(&raw) else { continue };
+            if let Some(parser) = other.as_mut() {
+                let outs = parser.feed(&e);
+                *last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), starts_long_tool(&outs), outs.iter().any(|o| matches!(o, Out::Tool(_) | Out::ToolArgs(..))));
+                for out in outs {
+                    self.take(out, &mut t);
+                }
+                continue;
+            }
+            if let Some(l) = &live {
+                let ek = e["type"].as_str().unwrap_or("");
+                if ek == "command_lifecycle" {
+                    l.marks.store(true, Ordering::SeqCst);
+                }
+                let named = e["command_uuid"] == l.message
+                    || (e["isReplay"] == true && e["uuid"] == l.message)
+                    || e["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == l.message));
+                if named {
+                    l.tp.heard.store(true, Ordering::SeqCst);
+                }
+                if named && !(ek == "command_lifecycle" && e["state"] != "started") {
+                    mine = true;
+                    l.tp.taken();
+                } else if mine && ek == "system" && e["subtype"] == "init" {
+                    l.tp.taken();
+                }
+                if ek == "control_response" && e["response"]["response"]["still_queued"].as_array().is_some_and(|q| !q.is_empty()) {
+                    l.tp.requeued.store(true, Ordering::SeqCst);
+                }
+                if matches!(ek, "command_lifecycle" | "control_response" | "control_request") || e["isReplay"] == true {
+                    *last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), false, !claude_open.is_empty());
                     continue;
-                };
-                let Ok(e) = serde_json::from_slice::<Value>(&raw) else { continue };
-                if kind != "claude" {
-                    let outs = match kind {
-                        "gemini" => gemini.feed(&e),
-                        "cursor" => cursor_turn.feed(&e),
-                        _ => chatgpt.feed(&e),
-                    };
-                    *last.lock().unwrap_or_else(|e| e.into_inner()) = (std::time::Instant::now(), starts_long_tool(&outs), outs.iter().any(|o| matches!(o, Out::Tool(_) | Out::ToolArgs(..))));
-                    for out in outs {
-                        self.take(out, &mut t);
-                    }
+                }
+                if !mine && (matches!(ek, "assistant" | "user" | "stream_event") || (ek == "result" && result_ok(&e))) {
                     continue;
                 }
-                if let Some(l) = &live {
-                    let kind = e["type"].as_str().unwrap_or("");
-                    if kind == "command_lifecycle" {
-                        l.marks.store(true, Ordering::SeqCst);
+                if ek == "system" && e["subtype"] == "background_tasks_changed" {
+                    t.background_left = e["tasks"].as_array().is_some_and(|tasks| !tasks.is_empty());
+                } else if ek == "system" && e["subtype"] == "task_started" && e["is_backgrounded"] == true {
+                    t.background_left = true;
+                }
+            }
+            claude_open_tools(&e, &mut claude_open);
+            if let Some(l) = &live {
+                l.tp.tool_open.store(!claude_open.is_empty(), Ordering::SeqCst);
+            }
+            *last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), claude_starts_long_tool(&e), !claude_open.is_empty());
+            if let Some(s) = e["session_id"].as_str().filter(|s| !s.is_empty()) {
+                got_session(&mut self.lock(), s.to_string());
+            }
+            let clears_start = match e["type"].as_str() {
+                Some("assistant" | "user" | "result") => true,
+                Some("stream_event") => matches!(e["event"]["type"].as_str(), Some("content_block_start" | "content_block_delta")),
+                _ => false,
+            };
+            if clears_start && e["parent_tool_use_id"].is_null() && e["isReplay"] != true {
+                self.starting(None);
+            }
+            match e["type"].as_str().unwrap_or("") {
+                "system" if e["subtype"] == "init" => {
+                    if let Some(m) = e["model"].as_str().filter(|m| !m.is_empty()) {
+                        self.put("model", json!({"name": pretty_model(m)}));
+                        claude_model = Some(m.to_string());
                     }
-                    // Claude Code has read the message: any line with its id (a `queued` mark is only that: the
-                    // message waits behind whatever the process is doing, which is not this turn)
-                    let named = e["command_uuid"] == l.message
-                        || (e["isReplay"] == true && e["uuid"] == l.message)
-                        || e["user_message_uuids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == l.message));
-                    if named {
-                        l.tp.heard.store(true, Ordering::SeqCst);
-                    }
-                    // it has started on it: the `started` mark, the turn's `init` line, the message played back
-                    if named && !(kind == "command_lifecycle" && e["state"] != "started") {
-                        mine = true;
-                        l.tp.taken();
-                    } else if mine && kind == "system" && e["subtype"] == "init" {
-                        l.tp.taken(); // a Claude Code that marks nothing: its `init` line is the turn's start
-                    }
-                    // the answer to Stop's interrupt: a message "still queued" was not stopped (`stop_live`)
-                    if kind == "control_response" && e["response"]["response"]["still_queued"].as_array().is_some_and(|q| !q.is_empty()) {
-                        l.tp.requeued.store(true, Ordering::SeqCst);
-                    }
-                    // the protocol's own lines, and the message played back, are not the conversation
-                    if matches!(kind, "command_lifecycle" | "control_response" | "control_request") || e["isReplay"] == true {
-                        *last.lock().unwrap_or_else(|e| e.into_inner()) = (std::time::Instant::now(), false, !claude_open.is_empty());
-                        continue;
-                    }
-                    // left over from the turn before: its answer, its tools, its good result
-                    if !mine && (matches!(kind, "assistant" | "user" | "stream_event") || (kind == "result" && result_ok(&e))) {
-                        continue;
-                    }
-                    // tasks of the turn's own left running in the background
-                    if kind == "system" && e["subtype"] == "background_tasks_changed" {
-                        t.background_left = e["tasks"].as_array().is_some_and(|tasks| !tasks.is_empty());
-                    } else if kind == "system" && e["subtype"] == "task_started" && e["is_backgrounded"] == true {
-                        t.background_left = true;
+                    let bad: Vec<&str> = e["mcp_servers"].as_array().into_iter().flatten().filter(|s| s["status"] != "connected").filter_map(|s| s["name"].as_str()).collect();
+                    if !bad.is_empty() {
+                        self.put_error(format!("Could not connect to: {}. Open Setup to see what is missing.", bad.join(", ")));
                     }
                 }
-                claude_open_tools(&e, &mut claude_open);
-                if let Some(l) = &live {
-                    l.tp.tool_open.store(!claude_open.is_empty(), Ordering::SeqCst);
+                "system" if e["subtype"] == "thinking_tokens" => {
+                    if let Some(n) = e["tokens"].as_u64().or_else(|| e["thinking_tokens"].as_u64()) {
+                        self.put_thinking_tokens(n);
+                    }
                 }
-                *last.lock().unwrap_or_else(|e| e.into_inner()) = (std::time::Instant::now(), claude_starts_long_tool(&e), !claude_open.is_empty());
-                if let Some(s) = e["session_id"].as_str().filter(|s| !s.is_empty()) {
-                    got_session(&mut self.st.lock().unwrap(), s.to_string());
-                }
-                // the reply has begun: keep `start_phase` through `message_start` so connecting shows until content starts
-                let clears_start = match e["type"].as_str() {
-                    Some("assistant" | "user" | "result") => true,
-                    Some("stream_event") => matches!(e["event"]["type"].as_str(), Some("content_block_start" | "content_block_delta")),
-                    _ => false,
-                };
-                if clears_start && e["parent_tool_use_id"].is_null() && e["isReplay"] != true {
-                    self.starting(None);
-                }
-                match e["type"].as_str().unwrap_or("") {
-                    "system" if e["subtype"] == "init" => {
-                        if let Some(m) = e["model"].as_str().filter(|m| !m.is_empty()) {
-                            self.put("model", json!({"name": pretty_model(m)}));
-                            claude_model = Some(m.to_string());
-                        }
-                        let bad: Vec<&str> = e["mcp_servers"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|s| s["status"] != "connected")
-                            .filter_map(|s| s["name"].as_str())
-                            .collect();
-                        if !bad.is_empty() {
-                            self.put("error", json!({"text": format!("Could not connect to: {}. Open Setup to see what is missing.", bad.join(", "))}));
+                "system" if e["subtype"] == "status" => {
+                    if e["status"] == "requesting" && !std::mem::replace(&mut self.lock().start_requested, true) {
+                        self.starting(Some("connecting"));
+                    }
+                    if e["status"] == "compacting" {
+                        self.ai_compaction("running", None, None, None);
+                    } else if e.get("compact_result").is_some() || (e.get("status").is_some_and(Value::is_null) && e.get("permissionMode").is_none()) {
+                        let (running, stopped) = {
+                            let st = self.lock();
+                            (st.compacting.as_ref().is_some_and(|r| r.state == "running"), st.stopped)
+                        };
+                        if running {
+                            match e["compact_result"].as_str() {
+                                Some("success") => self.ai_compaction("done", None, None, None),
+                                Some("failed") if !stopped => self.ai_compaction("failed", None, None, e["compact_error"].as_str().map(str::to_string)),
+                                _ => self.ai_compaction("stopped", None, None, None),
+                            }
                         }
                     }
-                    "system" if e["subtype"] == "thinking_tokens" => {
-                        if let Some(n) = e["tokens"].as_u64().or_else(|| e["thinking_tokens"].as_u64()) {
-                            self.put_thinking_tokens(n);
-                        }
+                }
+                "system" if e["subtype"] == "compact_boundary" => {
+                    let m = &e["compact_metadata"];
+                    let post = m["post_tokens"].as_f64().filter(|n| n.is_finite() && *n > 0.0).map(|n| n.round() as u64);
+                    self.ai_compaction("done", m["pre_tokens"].as_u64(), post, None);
+                    if let Some(p) = post {
+                        self.set_context(|c| c.used = Some(p));
                     }
-                    // Claude compacting its context (t3code's reading): `status: "compacting"` starts it, a status with
-                    // `compact_result` (or one that clears the status) ends a running one, and the boundary gives its
-                    // numbers
-                    "system" if e["subtype"] == "status" => {
-                        // the process's first request to Claude, until the reply begins (t3code's "connecting": a
-                        // process already used is connected)
-                        if e["status"] == "requesting" && !std::mem::replace(&mut self.st.lock().unwrap().start_requested, true) {
-                            self.starting(Some("connecting"));
+                }
+                "conversation_reset" => self.set_context(|c| c.used = Some(0)),
+                "assistant" if e.get("local_command_source").is_some() && self.lock().compact_turn.is_some() => {
+                    let said = e["message"]["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(" ");
+                    let said = said.trim();
+                    if !said.is_empty() {
+                        self.lock().compact_echo = Some(said.to_string());
+                    }
+                }
+                "stream_event" if e["parent_tool_use_id"].is_null() => {
+                    let ev = &e["event"];
+                    match ev["type"].as_str().unwrap_or("") {
+                        "content_block_start" if ev["content_block"]["type"] == "thinking" => self.put_thinking_tokens(0),
+                        "content_block_delta" if ev["delta"]["type"] == "thinking_delta" => {
+                            if let Some(piece) = ev["delta"]["thinking"].as_str().or_else(|| ev["delta"]["text"].as_str()).filter(|s| !s.is_empty()) {
+                                self.put_thinking_delta(piece);
+                            }
                         }
-                        if e["status"] == "compacting" {
-                            self.ai_compaction("running", None, None, None);
-                        } else if e.get("compact_result").is_some() || (e.get("status").is_some_and(Value::is_null) && e.get("permissionMode").is_none()) {
-                            let (running, stopped) = {
-                                let st = self.st.lock().unwrap();
-                                (st.compacting.as_ref().is_some_and(|r| r.state == "running"), st.stopped)
-                            };
-                            if running {
-                                // (one it gave up because Stop was pressed reports "failed": it was stopped)
-                                match e["compact_result"].as_str() {
-                                    Some("success") => self.ai_compaction("done", None, None, None),
-                                    Some("failed") if !stopped => self.ai_compaction("failed", None, None, e["compact_error"].as_str().map(str::to_string)),
-                                    _ => self.ai_compaction("stopped", None, None, None),
+                        "content_block_delta" if ev["delta"]["type"] == "text_delta" => {
+                            if let Some(piece) = ev["delta"]["text"].as_str().filter(|s| !s.is_empty()) {
+                                self.flush_thinking();
+                                t.began = true;
+                                self.put_delta(piece);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "assistant" => {
+                    t.began = true;
+                    if e["parent_tool_use_id"].is_null()
+                        && let Some((used, ttl)) = claude_context(&e["message"]["usage"])
+                    {
+                        let now = paths::now_secs();
+                        self.set_context(|c| {
+                            c.used = Some(used);
+                            c.cache_until = ttl.map(|t| now + t);
+                        });
+                    }
+                    for b in e["message"]["content"].as_array().into_iter().flatten() {
+                        match b["type"].as_str().unwrap_or("") {
+                            "thinking" => {
+                                if let Some(th) = b["thinking"].as_str().or_else(|| b["text"].as_str()).filter(|t| !t.trim().is_empty()) {
+                                    self.put_thinking(th);
                                 }
                             }
-                        }
-                    }
-                    "system" if e["subtype"] == "compact_boundary" => {
-                        let m = &e["compact_metadata"];
-                        let post = m["post_tokens"].as_f64().filter(|n| n.is_finite() && *n > 0.0).map(|n| n.round() as u64);
-                        self.ai_compaction("done", m["pre_tokens"].as_u64(), post, None);
-                        if let Some(p) = post {
-                            self.set_context(|c| c.used = Some(p));
-                        }
-                    }
-                    // the conversation was emptied: nothing in the context
-                    "conversation_reset" => self.set_context(|c| c.used = Some(0)),
-                    // what Claude Code says of a compaction it did not do ("Not enough messages to compact.") comes as
-                    // a message of its own: the compaction's row says it, it is no reply (t3code)
-                    "assistant" if e.get("local_command_source").is_some() && self.st.lock().unwrap().compact_turn.is_some() => {
-                        let said: String = e["message"]["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(" ");
-                        let said = said.trim();
-                        if !said.is_empty() {
-                            self.st.lock().unwrap().compact_echo = Some(said.to_string());
-                        }
-                    }
-                    "stream_event" if e["parent_tool_use_id"].is_null() => {
-                        let ev = &e["event"];
-                        match ev["type"].as_str().unwrap_or("") {
-                            "content_block_start" if ev["content_block"]["type"] == "thinking" => {
-                                self.put_thinking_tokens(0);
-                            }
-                            "content_block_delta" if ev["delta"]["type"] == "thinking_delta" => {
-                                if let Some(piece) = ev["delta"]["thinking"].as_str().or_else(|| ev["delta"]["text"].as_str()).filter(|s| !s.is_empty()) {
-                                    self.put_thinking_delta(piece);
-                                }
-                            }
-                            "content_block_delta" if ev["delta"]["type"] == "text_delta" => {
-                                if let Some(piece) = ev["delta"]["text"].as_str().filter(|s| !s.is_empty()) {
+                            "text" => {
+                                if let Some(text) = b["text"].as_str().filter(|t| !t.trim().is_empty()) {
                                     self.flush_thinking();
-                                    t.began = true;
-                                    self.put_delta(piece);
+                                    self.put("text", json!({"text": text}));
+                                }
+                            }
+                            "tool_use" => {
+                                self.flush_thinking();
+                                let full = b["name"].as_str().unwrap_or("");
+                                let short = full.rsplit("__").next().unwrap_or("").to_string();
+                                if let Some(id) = b["id"].as_str() {
+                                    let mut st = self.lock();
+                                    if st.tools.len() < 1024 {
+                                        st.tools.insert(id.to_string(), short.clone());
+                                    }
+                                    let loads = crate::skills::skill_loads(full, &b["input"]);
+                                    if !loads.is_empty() {
+                                        st.skill_calls.insert(id.to_string(), loads);
+                                    }
+                                }
+                                if progress_call(full, &b["input"]) {
+                                    self.lock().turn_progress = true;
+                                }
+                                if !self.toolbox_step(full) {
+                                    self.show_step(&short, studio_tool(full), &b["input"], b["id"].as_str());
                                 }
                             }
                             _ => {}
                         }
                     }
-                    "assistant" => {
-                        t.began = true;
-                        // the context the conversation's own request left (a helper's, inside a tool call, is its own)
-                        if e["parent_tool_use_id"].is_null() {
-                            if let Some((used, ttl)) = claude_context(&e["message"]["usage"]) {
-                                let now = paths::now_secs();
-                                self.set_context(|c| {
-                                    c.used = Some(used);
-                                    c.cache_until = ttl.map(|t| now + t);
-                                });
-                            }
-                        }
-                        for b in e["message"]["content"].as_array().into_iter().flatten() {
-                            match b["type"].as_str().unwrap_or("") {
-                                "thinking" => {
-                                    if let Some(th) = b["thinking"].as_str().or_else(|| b["text"].as_str()).filter(|t| !t.trim().is_empty()) {
-                                        self.put_thinking(th);
-                                    }
-                                }
-                                "text" => {
-                                    if let Some(t) = b["text"].as_str().filter(|t| !t.trim().is_empty()) {
-                                        self.flush_thinking();
-                                        self.put("text", json!({"text": t}));
-                                    }
-                                }
-                                "tool_use" => {
-                                    self.flush_thinking();
-                                    let full = b["name"].as_str().unwrap_or("");
-                                    let short = full.rsplit("__").next().unwrap_or("").to_string();
-                                    if let Some(id) = b["id"].as_str() {
-                                        let mut st = self.st.lock().unwrap();
-                                        if st.tools.len() < 1024 {
-                                            st.tools.insert(id.to_string(), short.clone());
-                                        }
-                                        // a skill load counts once its result is no error (below)
-                                        let loads = crate::skills::skill_loads(full, &b["input"]);
-                                        if !loads.is_empty() {
-                                            st.skill_calls.insert(id.to_string(), loads);
-                                        }
-                                    }
-                                    if progress_call(full, &b["input"]) {
-                                        self.st.lock().unwrap().turn_progress = true;
-                                    }
-                                    if !self.toolbox_step(full) {
-                                        self.show_step(&short, studio_tool(full), &b["input"], b["id"].as_str());
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                    "user" => {
-                        for b in e["message"]["content"].as_array().into_iter().flatten() {
-                            if b["type"] == "tool_result" {
-                                if let Some(id) = b["tool_use_id"].as_str() {
-                                    loaded_if_ok(&mut self.st.lock().unwrap(), id, b["is_error"] == true);
-                                    // the end of what the step printed, for the window's opened step
-                                    if let Some(tail) = output_tail(&b["content"]) {
-                                        self.put("tool_out", json!({"call": id, "tail": tail, "error": b["is_error"] == true}));
-                                    }
-                                }
-                            }
-                            let Some(parts) = b["content"].as_array().filter(|_| b["type"] == "tool_result") else { continue };
-                            let tool = b["tool_use_id"].as_str().and_then(|id| self.st.lock().unwrap().tools.get(id).cloned()).unwrap_or_default();
-                            // only pictures from our own tools and Studio screenshots are shown
-                            if !(tool.starts_with("rbx_") || tool.starts_with("screen_capture")) {
-                                continue;
-                            }
-                            let urls: Vec<String> = parts
-                                .iter()
-                                .filter(|c| c["type"] == "image" && c["source"]["type"] == "base64")
-                                .filter_map(|c| c["source"]["data"].as_str())
-                                .filter_map(attach::save_chat_image_b64)
-                                .take(4)
-                                .collect();
-                            if !urls.is_empty() {
-                                self.put("images", json!({"urls": urls}));
-                            }
-                        }
-                    }
-                    "rate_limit_event" => {
-                        // on the account this turn ran on (each account has limits of its own)
-                        let on = self.st.lock().unwrap().account_name.clone();
-                        crate::limits::record(&e, on.as_deref());
-                        // nearing the limit: the hand-over's summary is written once the reply is done (`write_ahead`)
-                        if let Some(w) = claude_near(&e) {
-                            let mut st = self.st.lock().unwrap();
-                            // (with the account it is about: the chat may be on another by the time it is written)
-                            st.near_window = Some((w, st.account.max(1), st.account_name.clone()));
-                        }
-                        // a limit that is reached: when it resets, for the account's "used up until" (`roll_over`)
-                        t.limit_reset = crate::accounts::event_reset(&e).or(t.limit_reset);
-                    }
-                    "result" => {
-                        t.got_result = true;
-                        self.used_in(&usage::Turn::from_claude_session(&e), e["session_id"].as_str());
-                        // the context's size, kept for the chat from the last result that gave it
-                        if let Some(w) = claude_window(&e["modelUsage"], claude_model.as_deref()) {
-                            self.set_context(|c| c.max = Some(w));
-                        }
-                        // commands the agent was not allowed to run: the page offers to allow each program
-                        let allowed = paths::allowed_commands();
-                        let (blocked, note) = blocked_or_note(claude_blocked(&e["permission_denials"], &allowed), &allowed);
-                        if !blocked.is_empty() {
-                            self.put("blocked", json!({"commands": blocked}));
-                        }
-                        if let Some(n) = note {
-                            self.put("error", json!({"text": n}));
-                        }
-                        if !result_ok(&e) {
-                            t.result_error = true;
-                            // its own words when it has some; a bare error kind ("error_during_execution") waits for
-                            // after_turn, which also has what it wrote to its error output
-                            match e["result"].as_str().filter(|s| !s.trim().is_empty()) {
-                                Some(msg) => {
-                                    t.result_text = msg.to_string();
-                                    t.result_said = true;
-                                    // the account's limit, with a second account there: the chat may carry on with
-                                    // it and then says so in one line of its own, so the tool's line waits for
-                                    // `after_turn`, which puts it when the chat does not move
-                                    if account_limit(msg) && crate::accounts::any("claude") {
-                                        t.held_back = true;
-                                    } else {
-                                        self.put_failure("claude", msg);
-                                    }
-                                }
-                                None => t.result_text = e["subtype"].as_str().unwrap_or("error").to_string(),
-                            }
-                        }
-                        // a kept process: the turn is over, and the process waits for the next message
-                        if live.is_some() {
-                            t.ended = false;
-                            break;
-                        }
-                    }
-                    _ => {}
                 }
+                "user" => {
+                    for b in e["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+                        if let Some(id) = b["tool_use_id"].as_str() {
+                            loaded_if_ok(&mut self.lock(), id, b["is_error"] == true);
+                            if let Some(tail) = output_tail(&b["content"]) {
+                                self.put("tool_out", json!({"call": id, "tail": tail, "error": b["is_error"] == true}));
+                            }
+                        }
+                        let Some(parts) = b["content"].as_array() else { continue };
+                        let tool = b["tool_use_id"].as_str().and_then(|id| self.lock().tools.get(id).cloned()).unwrap_or_default();
+                        if !(tool.starts_with("rbx_") || tool.starts_with("screen_capture")) {
+                            continue;
+                        }
+                        self.put_images(parts.iter().filter(|c| c["type"] == "image" && c["source"]["type"] == "base64").filter_map(|c| c["source"]["data"].as_str()).filter_map(attach::save_chat_image_b64).take(4).collect());
+                    }
+                }
+                "rate_limit_event" => {
+                    let on = self.lock().account_name.clone();
+                    crate::limits::record(&e, on.as_deref());
+                    if let Some(w) = claude_near(&e) {
+                        let mut st = self.lock();
+                        st.near_window = Some((w, st.account.max(1), st.account_name.clone()));
+                    }
+                    t.limit_reset = crate::accounts::event_reset(&e).or(t.limit_reset);
+                }
+                "result" => {
+                    t.got_result = true;
+                    self.used_in(&usage::Turn::from_claude_session(&e), e["session_id"].as_str());
+                    if let Some(w) = claude_window(&e["modelUsage"], claude_model.as_deref()) {
+                        self.set_context(|c| c.max = Some(w));
+                    }
+                    let allowed = paths::allowed_commands();
+                    self.emit_blocked(claude_blocked(&e["permission_denials"], &allowed), &allowed);
+                    if !result_ok(&e) {
+                        match e["result"].as_str().filter(|s| !s.trim().is_empty()) {
+                            Some(msg) => self.record_result_failure("claude", msg, &mut t),
+                            None => {
+                                t.result_error = true;
+                                t.result_text = e["subtype"].as_str().unwrap_or("error").to_string();
+                            }
+                        }
+                    }
+                    if live.is_some() {
+                        t.ended = false;
+                        break;
+                    }
+                }
+                _ => {}
             }
         }
-        let now = self.st.lock().unwrap().session.clone();
-        // only where another id is known to mean a new conversation (Antigravity: measured, it starts one silently
-        // for an id it does not have); a Claude Code that gave a fork a new id would otherwise be told off wrongly
-        if let (Some(a), Some(n)) = (&asked, &now) {
-            if a != n && kind == "gemini" {
-                self.put("error", json!({"text": format!("{} could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.", ai_label(kind))}));
-            }
+        let now = self.lock().session.clone();
+        if let (Some(a), Some(n)) = (&asked, &now) && a != n && kind == "gemini" {
+            self.put_error(format!("{} could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.", ai_label(kind)));
         }
         t
     }
 
-    /// The end of a command-line AI's turn, once its output has ended: its error output, Cursor's helpers, the leader
-    /// reaped and forgotten, then `after_turn`.
-    fn finish_turn(self: &Arc<Self>, mut child: std::process::Child, kind: &str, tp: Arc<TurnProc>, t: TurnEnd, err_reader: thread::JoinHandle<()>, err_tail: Arc<Mutex<std::collections::VecDeque<u8>>>) {
-        {
-            // under the gate the stall guard decides under, so a turn that ends now is never called stalled
-            let _gate = tp.reaped.lock().unwrap_or_else(|e| e.into_inner());
-            tp.done.store(true, Ordering::SeqCst);
-        }
-        // whatever is left in the turn's own process group once its output has ended (Cursor's "worker-server" with a
-        // language server, a build tool, a script that ignores SIGTERM) is ended now, for every AI: SIGTERM, then
-        // SIGKILL after STOP_GRACE, before the leader is reaped (so the group's ID cannot have been reused), without
-        // waiting for it. The leader may still be saving the chat after its output closed: it gets a few seconds to
-        // exit by itself first.
+    fn finish_turn(self: &Arc<Self>, mut child: std::process::Child, kind: &str, tp: Arc<TurnProc>, t: TurnEnd, err_reader: thread::JoinHandle<()>, err_tail: Arc<Mutex<VecDeque<u8>>>) {
+        mark_tp_done(&tp);
         paths::leader_exited(child.id(), LEADER_GRACE);
         paths::end_group_soon(child.id());
-        // the error output, waited for only so long: a process outside the group that still holds it never keeps the
-        // turn busy (its reader is left to finish by itself)
-        let until = std::time::Instant::now() + paths::STOP_GRACE + Duration::from_secs(2);
-        while !err_reader.is_finished() && std::time::Instant::now() < until {
+        let until = Instant::now() + paths::STOP_GRACE + Duration::from_secs(2);
+        while !err_reader.is_finished() && Instant::now() < until {
             thread::sleep(Duration::from_millis(50));
         }
-        // what was read so far is kept even when the reader still waits (a holder outside the group)
         let err = paths::tail_text(&err_tail);
         tp.reaping();
         let status = child.wait().ok();
         crate::procs::forget(child.id());
         self.check_settings();
         self.put_list_back();
-        let mut t = t;
-        limit_in_error_output(kind, &mut t, &err);
-        limit_in_error_output(kind, &mut t, &err);
-        let stopped = self.turn_over_at(kind, &t);
-        if tp.killed.load(Ordering::SeqCst) {
-            self.put("error", json!({"text": paths::killed_message(ai_label(kind))}));
-        }
-        let err = if tp.stalled.load(Ordering::SeqCst) { STALLED.to_string() } else if tp.overpolled.load(Ordering::SeqCst) { POLLED.to_string() } else { err };
-        self.after_turn(kind, t, &err, status.map(|s| (s.success(), s.code().unwrap_or(-1))), stopped);
+        self.complete_process_turn(kind, t, &tp, err, status.map(|s| (s.success(), s.code().unwrap_or(-1))));
     }
 
-    /// Puts back any guarded setting changed behind the app's back (`paths::check_settings`), saying so in this chat.
     fn check_settings(&self) {
         let back = paths::check_settings();
         if !back.is_empty() {
-            self.put("error", json!({"text": paths::put_back_line(&back)}));
+            self.put_error(paths::put_back_line(&back));
         }
     }
 
-    /// `turn_over_with` for a turn whose end is known: when it ended on the account's usage limit and may move to the
-    /// other account, the chat goes on counting as working (`roll_hold`) in the same breath in which the turn stops
-    /// counting as running, so a message arriving now is held behind the one that goes again, not sent before it.
-    fn turn_over_at(&self, kind: &str, t: &TurnEnd) -> bool {
+    fn finish_turn_state(&self, phase: TurnPhase, roll: Option<(&str, &TurnEnd)>) -> bool {
         let (stopped, project) = {
-            let mut st = self.st.lock().unwrap();
-            st.phase = TurnPhase::Ending; // until `after_turn` writes the "done"
+            let mut st = self.lock();
+            st.phase = phase;
             st.pid = None;
             st.proc_ = None;
             st.turned = true;
             st.last_used = paths::now_secs();
             let stopped = std::mem::take(&mut st.stopped);
-            if !stopped && !shutting() && t.result_error && account_limit_of(kind, &t.result_text) && crate::accounts::AIS.contains(&kind) {
+            if let Some((kind, t)) = roll
+                && !stopped
+                && !shutting()
+                && t.result_error
+                && account_limit_of(kind, &t.result_text)
+                && crate::accounts::AIS.contains(&kind)
+            {
                 st.phase = TurnPhase::Preparing;
                 st.roll_hold = true;
             }
             (stopped, st.project.clone())
         };
-        // the files the turn changed are in the project's code map before the next turn (`codemap`)
         crate::codemap::after_turn(project.as_deref());
         stopped
     }
 
-    /// Tests: the turn has ended, with nothing of its end to follow (`turn_over_with`).
+    fn turn_over_at(&self, kind: &str, t: &TurnEnd) -> bool { self.finish_turn_state(TurnPhase::Ending, Some((kind, t))) }
     #[cfg(test)]
-    fn turn_over(&self) -> bool {
-        self.turn_over_with(false)
-    }
+    fn turn_over(&self) -> bool { self.turn_over_with(false) }
+    fn turn_over_with(&self, ending: bool) -> bool { self.finish_turn_state(if ending { TurnPhase::Ending } else { TurnPhase::Idle }, None) }
 
-    /// The chat's turn has ended: it is no longer running. Returns whether Stop ended it. `ending`: its end follows
-    /// (`after_turn`, `ended_early`, `stopped_before_start`), and the chat counts as busy until its "done"
-    /// (`TurnPhase::Ending`).
-    fn turn_over_with(&self, ending: bool) -> bool {
-        let (stopped, project) = {
-            let mut st = self.st.lock().unwrap();
-            st.phase = if ending { TurnPhase::Ending } else { TurnPhase::Idle };
-            st.pid = None;
-            st.proc_ = None;
-            st.turned = true;
-            st.last_used = paths::now_secs();
-            (std::mem::take(&mut st.stopped), st.project.clone())
-        };
-        crate::codemap::after_turn(project.as_deref());
-        stopped
-    }
-
-    /// One thing an AI other than Claude Code reported during its turn.
     fn take(self: &Arc<Self>, out: Out, t: &mut TurnEnd) {
-        match out {
-            // the reply has begun: the start steps are over (`starting`)
-            Out::Tool(_) | Out::ToolArgs(..) | Out::ThinkingDelta(_) | Out::Thinking(_) | Out::ThinkingTokens(_) | Out::TextDelta(_) | Out::Text(_) | Out::Failed(_) | Out::Finished => {
-                self.starting(None);
-                self.take_reply(out, t)
-            }
-            other => self.take_reply(other, t),
+        if matches!(out, Out::Tool(_) | Out::ToolArgs(..) | Out::ThinkingDelta(_) | Out::Thinking(_) | Out::ThinkingTokens(_) | Out::TextDelta(_) | Out::Text(_) | Out::Failed(_) | Out::Finished) {
+            self.starting(None);
         }
+        self.take_reply(out, t);
     }
 
-    /// What `take` does with each thing the AI reported.
     fn take_reply(self: &Arc<Self>, out: Out, t: &mut TurnEnd) {
         match out {
-            Out::Conversation(id) => got_session(&mut self.st.lock().unwrap(), id),
-            // Gemini's own helpers, as chats under this one
+            Out::Conversation(id) => got_session(&mut self.lock(), id),
             Out::Helpers(dir, since) => crate::agy_helpers::watch(self, dir, since),
             Out::Model(name) => self.put("model", json!({"name": name})),
             Out::ThinkingDelta(text) => self.put_thinking_delta(&text),
             Out::Thinking(text) => self.put_thinking(&text),
             Out::ThinkingTokens(tokens) => self.put_thinking_tokens(tokens),
-            Out::Tool(name) => {
-                self.flush_thinking();
-                // these AIs do not say what a tool was asked, so any rbxkit, Studio or file tool counts
-                if progress_call(&name, &Value::Null) {
-                    self.st.lock().unwrap().turn_progress = true;
-                }
-                if self.toolbox_step(&name) {
-                    return;
-                }
-                // Cursor and OpenCode name a server's tool as mcp__<server>__<tool>, as Claude Code does
-                let short = name.rsplit("__").next().unwrap_or(&name).to_string();
-                self.show_tool(&short, studio_tool(&name))
-            }
-            Out::ToolArgs(name, input) => {
-                self.flush_thinking();
-                if progress_call(&name, &input) {
-                    self.st.lock().unwrap().turn_progress = true;
-                }
-                // these AIs do not say how a call ended: a skill load counts when it is made
-                let loads = crate::skills::skill_loads(&name, &input);
-                if !loads.is_empty() {
-                    note_loaded(&mut self.st.lock().unwrap(), loads);
-                }
-                if self.toolbox_step(&name) {
-                    return;
-                }
-                let short = name.rsplit("__").next().unwrap_or(&name).to_string();
-                self.show_step(&short, studio_tool(&name), &input, None)
-            }
+            Out::Tool(name) => self.handle_other_tool(&name, &Value::Null, false),
+            Out::ToolArgs(name, input) => self.handle_other_tool(&name, &input, true),
             Out::TextDelta(text) => {
                 self.flush_thinking();
                 self.put_delta(&text);
@@ -8226,59 +6549,28 @@ impl Agent {
                 self.flush_thinking();
                 self.put("text", json!({"text": text}));
             }
-            Out::Pictures(paths) => {
-                let urls: Vec<String> = paths.iter().filter_map(|p| antigravity::read_picture(std::path::Path::new(p))).filter_map(|bytes| attach::save_chat_image(&bytes)).collect();
-                if !urls.is_empty() {
-                    self.put("images", json!({"urls": urls}));
-                }
-            }
-            Out::Encoded(list) => {
-                let urls: Vec<String> = list.iter().filter_map(|d| attach::save_chat_image_b64(d)).collect();
-                if !urls.is_empty() {
-                    self.put("images", json!({"urls": urls}));
-                }
-            }
-            Out::Blocked(commands) => {
-                let (card, note) = blocked_or_note(commands, &paths::allowed_commands());
-                if !card.is_empty() {
-                    self.put("blocked", json!({"commands": card}));
-                }
-                if let Some(n) = note {
-                    self.put("error", json!({"text": n}));
-                }
-            }
+            Out::Pictures(paths) => self.put_images(paths.iter().filter_map(|p| antigravity::read_picture(Path::new(p))).filter_map(|b| attach::save_chat_image(&b)).collect()),
+            Out::Encoded(list) => self.put_images(list.iter().filter_map(|d| attach::save_chat_image_b64(d)).collect()),
+            Out::Blocked(commands) => self.emit_blocked(commands, &paths::allowed_commands()),
             Out::Refused(commands) => self.put("refused", json!({"commands": commands})),
             Out::Error(text) => {
-                if self.st.lock().unwrap().compact_turn.is_some() && !crate::acp::is_conversation_notice(&text) {
-                    // a compaction's error belongs on its row (`end_compact_turn`), never as a phantom reply turn
+                if self.lock().compact_turn.is_some() && !crate::acp::is_conversation_notice(&text) {
                     t.result_error = true;
                     t.result_said = true;
                     if t.result_text.is_empty() {
                         t.result_text = text;
                     }
                 } else {
-                    self.put("error", json!({"text": text}));
+                    self.put_error(text);
                 }
             }
             Out::Failed(text) => {
-                t.result_error = true;
-                t.result_said = true;
-                t.result_text = text.clone();
-                // the account's limit, with a second account there: said in `after_turn`, in one line (as Claude's)
                 let kind = self.ai();
-                if account_limit_of(&kind, &text) && crate::accounts::any(&kind) {
-                    t.held_back = true;
-                } else {
-                    self.put_failure(&kind, &text);
-                }
+                self.record_result_failure(&kind, &text, t);
             }
             Out::Usage(turn) => self.used(&turn),
             Out::Context { used, max } => {
-                let skip = {
-                    let st = self.st.lock().unwrap();
-                    st.compact_turn.as_ref().and_then(|r| r.before).is_some_and(|before| used >= before)
-                };
-                if !skip {
+                if !self.lock().compact_turn.as_ref().and_then(|r| r.before).is_some_and(|before| used >= before) {
                     self.set_context(|c| {
                         c.used = Some(used);
                         c.cache_until = None;
@@ -8289,7 +6581,7 @@ impl Agent {
                 }
             }
             Out::Compaction { state, error } => self.ai_compaction(state, None, None, error),
-            Out::Commands(list) => self.st.lock().unwrap().commands = Some(list),
+            Out::Commands(list) => self.lock().commands = Some(list),
             Out::Starting(phase) => self.starting(Some(phase)),
             Out::Finished => {
                 self.flush_thinking();
@@ -8298,54 +6590,62 @@ impl Agent {
         }
     }
 
-    /// An OpenCode turn, on the app's OpenCode server (see `opencode::run`), then the same ending as any turn.
+    fn handle_other_tool(&self, name: &str, input: &Value, has_args: bool) {
+        self.flush_thinking();
+        if progress_call(name, input) {
+            self.lock().turn_progress = true;
+        }
+        if has_args {
+            let loads = crate::skills::skill_loads(name, input);
+            if !loads.is_empty() {
+                note_loaded(&mut self.lock(), loads);
+            }
+        }
+        if self.toolbox_step(name) {
+            return;
+        }
+        let short = name.rsplit("__").next().unwrap_or(name);
+        if has_args {
+            self.show_step(short, studio_tool(name), input, None);
+        } else {
+            self.show_tool(short, studio_tool(name));
+        }
+    }
+
     fn read_opencode(self: &Arc<Self>, spec: opencode::Spec) {
         let mut t = TurnEnd::default();
         let ended = opencode::run(&spec, |out| self.take(out, &mut t));
         self.check_settings();
         let stopped = self.turn_over_with(true);
         if ended.killed {
-            // after Stop: it did not stop in time; otherwise the turn already said why OpenCode was ended
-            let text = if stopped {
+            self.put_error(if stopped {
                 "OpenCode did not stop when asked within a few seconds, so Fridae ended it (and any other OpenCode chat that was working)."
             } else {
                 "Any other OpenCode chat that was working was ended with it."
-            };
-            self.put("error", json!({"text": text}));
+            });
         }
         let exit = (!ended.err.is_empty()).then_some((false, -1));
         self.after_turn("opencode", t, &ended.err, exit, stopped);
     }
 
-    /// The turn is over, and no job of the app's tool server outlives it (`jobs::end_turn`). When work was still
-    /// going, or finished and never collected, the chat says so in one line: it was thrown away. `kept`: the turn
-    /// ran on a kept process, whose tool server is still there and is told to end its jobs now.
-    fn drop_jobs(&self, notes: Option<&std::path::Path>, kept: bool) {
+    /// End tool jobs still running for this turn (for a kept process, give its tool server `DROP_WAIT`).
+    fn drop_jobs(&self, notes: Option<&Path>, kept: bool) {
         let Some(notes) = notes else { return };
         let tools = crate::jobs::end_turn(notes, kept.then_some(crate::jobs::DROP_WAIT));
         if !tools.is_empty() {
             let text = crate::jobs::dropped_text(&tools);
-            self.put("error", json!({"text": text}));
-            self.st.lock().unwrap().jobs_lost = Some(text);
+            self.put_error(text.clone());
+            self.lock().jobs_lost = Some(text);
         }
     }
 
     /// What this turn's end threw away of its tool work, once: an expert's Lead is told with the expert's result.
-    pub fn take_jobs_lost(&self) -> Option<String> {
-        self.st.lock().unwrap().jobs_lost.take()
-    }
+    pub fn take_jobs_lost(&self) -> Option<String> { self.lock().jobs_lost.take() }
 
-    /// The model this helper really ran on, when not the one set for it (`model_line`): its Lead is told with its result.
-    pub fn model_note(&self) -> Option<String> {
-        self.st.lock().unwrap().model_note.clone()
-    }
+    /// The model this helper really ran on, when not the one set for it (`model_line`).
+    pub fn model_note(&self) -> Option<String> { self.lock().model_note.clone() }
 
-    /// The account this turn runs on (`account_for`), kept for the chat: its place today, for what the user reads,
-    /// and its name (None: the user's own), which is what everything done for the turn goes by. Both from one
-    /// reading of the list. A chat on an added account that is not there for it any more gets a new conversation
-    /// on the account it goes to, handed the chat so far: the account was removed (or removed and added again:
-    /// another folder, which has none of its conversations), or its sign-in is known to be gone and another account
-    /// can take the chat.
+    /// Pick the account for this turn, handing over the chat if ownership moved from another account.
     #[cfg_attr(not(test), allow(dead_code))]
     fn turn_account(&self, kind: &str) -> (u8, Option<String>) {
         self.turn_account_for(kind, None)
@@ -8359,28 +6659,27 @@ impl Agent {
         let now = paths::now_secs();
         let slots = crate::accounts::slots_for(kind, &list, model, now);
         let best = crate::accounts::pick_best(kind, &list, &slots, model, now);
-        let place = |i: usize| u8::try_from(i + 2).unwrap_or(u8::MAX);
         let (account, name, was, picked, reset_switched, spent_switched) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let was = st.account;
-            // where the chat's account is now: by its name (a chat saved before names were kept: by its place)
             let here = match (&st.account_name, was) {
-                (Some(name), 2..) => list.iter().position(|n| n == name).map(place),
+                (Some(name), 2..) => list.iter().position(|n| n == name).map(account_place),
                 (None, 2..) => ((was as usize - 2) < list.len()).then_some(was),
                 _ => None,
             };
             let signed_out = here.is_some_and(|n| crate::accounts::signed_out_of(kind, &list[n as usize - 2]));
-            // an account the user picked by hand (`pick_account`) is where this turn goes, while it is still set up
-            // and is not one this very message already ran out on (a rollover's message sent again: it goes on)
             let pick = st.account_pick.take();
-            let picked: Option<u8> = pick.as_deref().filter(|name| !st.tried.iter().any(|t| t == name)).and_then(|name| match name {
-                "" => Some(1),
-                name => list.iter().position(|n| n == name).map(place).filter(|_| crate::accounts::ready(kind, name)),
-            });
+            let picked = pick
+                .as_deref()
+                .filter(|name| !st.tried.iter().any(|t| t == name))
+                .and_then(|name| match name {
+                    "" => Some(1),
+                    name => list.iter().position(|n| n == name).map(account_place).filter(|_| crate::accounts::ready(kind, name)),
+                });
             let cur = match (was, here) {
                 (2.., Some(n)) => n,
                 (1, _) => 1,
-                _ => st.session.is_some().then_some(1).unwrap_or(0),
+                _ => u8::from(st.session.is_some()),
             };
             let cur_name = (cur >= 2).then(|| list.get(cur as usize - 2).map(String::as_str)).flatten();
             let cur_spent = picked.is_none() && cur > 0 && crate::accounts::probed_spent(kind, cur_name, model, now);
@@ -8399,29 +6698,21 @@ impl Agent {
                     st.account_pinned = false;
                 }
             }
-            // whose the chat's conversation is: its added account (0 when that is gone), the user's own, or nobody's
-            // yet (a chat that has not run; one from before there were accounts, with a conversation, is the user's)
-            let owner: Option<u8> = match was {
+            let owner = match was {
                 2.. => Some(here.unwrap_or(0)),
                 1 => Some(1),
                 _ => st.session.is_some().then_some(1),
             };
             if owner.is_some_and(|o| o != account) {
-                // its conversation was another account's: this message starts a new one, with the chat so far (a
-                // pick on a message sent again after a rollover keeps the hand-over the rollover made for it)
-                let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
-                let fresh = picked.is_none() || st.session.is_some() || st.handover.is_none();
-                if fresh && st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text") {
-                    hand_over(&mut st, upto, ai_label(kind), true);
-                }
+                let only_if_none = picked.is_some() && st.session.is_none();
+                handover_before_last_user(&mut st, ai_label(kind), true, only_if_none);
                 st.session = None;
             }
             st.account = account;
-            st.account_name = (account >= 2).then(|| list.get(account as usize - 2).cloned()).flatten();
+            st.account_name = account_slot_name(&list, account);
             (account, st.account_name.clone(), was, pick.is_some(), reset_switched, spent_switched)
         };
         if picked {
-            // (always, so the window lets go of the pick it showed, whatever came of it)
             self.put("account", json!({"account": account, "picked": was >= 1 && account != was}));
         } else if account != was && (!list.is_empty() || account >= 2 || was >= 2) {
             self.put("account", json!({"account": account}));
@@ -8435,39 +6726,25 @@ impl Agent {
         (account, name)
     }
 
-    /// Tests: this chat's stand-in accounts (`accounts::stand_in`) on the thread a turn of it runs on.
     #[cfg(test)]
     fn accounts_here(&self) {
-        let given = self.st.lock().unwrap().accounts_for_test.clone();
+        let given = self.lock().accounts_for_test.clone();
         if let Some(given) = given {
             crate::accounts::stand_in_here(&given);
         }
     }
 
-    /// The hand-over that waits to go with this message gets a summary in place of the older part it left out
-    /// (`Compaction`), when the chat's own AI can write one in time (`compact::summary`: a few seconds as a rule,
-    /// never longer than its limits): the AI the chat leaves, when its account still can, else the AI it goes to
-    /// (`own_writer`). The chat shows a step meanwhile, naming the writer, and what the writing used is recorded as
-    /// usage. Nobody could: the hand-over goes as it is, the older part left out as before. False: Stop was pressed
-    /// while it was written.
+    /// Summarize the older part of a pending hand-over before sending; returns false if Stop was pressed.
     fn compact_handover(self: &Arc<Self>, kind: &str) -> bool {
         let (due, target) = {
-            let mut st = self.st.lock().unwrap();
-            let due = st.compact.take().filter(|_| st.handover.is_some());
-            (due, Writer { ai: kind.to_string(), session: None, ..Writer::of(&st) })
+            let mut st = self.lock();
+            (st.compact.take().filter(|_| st.handover.is_some()), Writer { ai: kind.to_string(), session: None, ..Writer::of(&st) })
         };
         let Some(due) = due else { return true };
-        // Pre-compaction memory flush: capture any unreviewed preferences/lessons before older turns are compressed away
         crate::learning::flush_before_compaction(self);
-        // Stop, wherever the message is on its way: before a turn runs it halts the chat, while one runs (a kept
-        // process that was lost) it marks the turn stopped
-        let stop = || {
-            let st = self.st.lock().unwrap();
-            st.halted || st.closed || (st.phase == TurnPhase::Running && st.stopped) || shutting()
-        };
-        // the step names each writer as its turn comes; nobody to write: no step at all
+        let stop = || self.stop_requested();
         let step = |writer: &str| self.put("tool", json!({"label": summary_step(writer), "app": true}));
-        let mut writers: Vec<Writer> = Vec::new();
+        let mut writers = Vec::new();
         if due.leaving.can() && due.leaving.runs_without_tools() {
             writers.push(due.leaving.clone());
         }
@@ -8477,11 +6754,10 @@ impl Agent {
         let tries = writers.iter().map(|w| own_writer(w, &due.older)).collect();
         let out = crate::compact::summary(&due.older, tries, &stop, &step);
         if let Some(s) = &out.summary {
-            // (on the account it was written on)
             let name = writers.iter().find(|w| ai_id(&w.ai) == s.ai && w.account == s.account).and_then(|w| w.account_name.clone());
             usage::record(s.ai, (s.account, name.as_deref()), &self.id, self.project().as_deref(), &s.usage, None);
             self.put("usage", s.usage.json());
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if st.handover.is_some() {
                 st.handover = Some(due.with_summary(&s.text));
             }
@@ -8489,17 +6765,10 @@ impl Agent {
         !out.stopped
     }
 
-    /// The chat's account nears its limit (Claude said so during the turn, or the limits page has one of the
-    /// account's windows at 90% or more): the hand-over's summary is written now, after the reply, by the chat's own
-    /// AI on that same account (`own_writer`), once per usage window, and kept with the chat (`Stored`), so the
-    /// hand-over that the limit brings goes with it at once (`with_stored`). Only for a chat too long to go whole.
-    /// Off the chat's way: nothing waits for it.
-    /// `write_ahead`, once the chat has been idle for `AHEAD_IDLE` since this reply with nothing waiting: a user who
-    /// answers sooner never has a summary written beside their next turn (each would be given up, and the account's
-    /// usage spent for nothing).
+    /// Schedule `write_ahead` after `AHEAD_IDLE` of quiet time.
     fn write_ahead_when_idle(self: &Arc<Self>, kind: &str) {
         let (round, wait) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             st.ahead_gen += 1;
             #[cfg(test)]
             let wait = st.ahead_idle_for_test.unwrap_or(AHEAD_IDLE);
@@ -8509,38 +6778,35 @@ impl Agent {
         };
         let (me, kind) = (self.clone(), kind.to_string());
         thread::spawn(move || {
-            // one sleep for the whole wait (nothing joins this thread): a turn that began meanwhile moved `ahead_gen`
             thread::sleep(wait);
-            if shutting() || me.st.lock().unwrap().ahead_gen != round {
-                return;
+            if !shutting() && me.lock().ahead_gen == round {
+                me.write_ahead(&kind);
             }
-            me.write_ahead(&kind);
         });
     }
 
+    /// Pre-compute a handover summary off the hot path when the active account nears its usage limit.
     fn write_ahead(self: &Arc<Self>, kind: &str) {
         let (writer, window, older, upto, cancel) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let writer = Writer::of(&st);
-            if !writer.runs_without_tools() {
+            if !writer.runs_without_tools()
+                || st.writing_ahead
+                || st.halted
+                || st.closed
+                || st.moving
+                || working(&st)
+                || !st.queue.is_empty()
+            {
                 return;
             }
-            // (only for the account the chat is still on)
-            let near = st.near_window.clone().filter(|(_, account, name)| *account == writer.account && *name == writer.account_name).map(|(w, ..)| w);
-            // nothing while the chat is busy, has a message about to go, is closing or moving
-            if st.writing_ahead || st.halted || st.closed || st.moving || working(&st) || !st.queue.is_empty() {
+            let near = st.near_window.clone().filter(|(_, a, n)| *a == writer.account && *n == writer.account_name).map(|(w, ..)| w);
+            let Some(w) = near.or_else(|| crate::limits::near(limits_ai(kind)?, writer.account_name.as_deref().unwrap_or(crate::limits::OWN), 0.9, paths::now_secs())) else {
                 return;
-            }
-            let window = near.or_else(|| crate::limits::near(limits_ai(kind)?, writer.account_name.as_deref().unwrap_or(crate::limits::OWN), 0.9, paths::now_secs()));
-            let Some(window) = window else { return };
-            let window = format!("{}:{}:{window}", writer.ai, writer.account);
-            // the window is done once a summary for it is kept; one given up or thrown away is tried again at the next
-            // idle stretch, at most `AHEAD_TRIES` times (after that the hand-over has its summary written as it goes)
-            if st.handover_summary.as_ref().is_some_and(|s| s.window == window) {
-                return;
-            }
-            let tries = st.ahead_tries.as_ref().filter(|(w, _)| *w == window).map(|(_, n)| *n).unwrap_or(0);
-            if tries >= AHEAD_TRIES {
+            };
+            let window = format!("{}:{}:{w}", writer.ai, writer.account);
+            let tries = st.ahead_tries.as_ref().filter(|(k, _)| *k == window).map(|(_, n)| *n).unwrap_or(0);
+            if st.handover_summary.as_ref().is_some_and(|s| s.window == window) || tries >= AHEAD_TRIES {
                 return;
             }
             let lines = handover_lines(&st.log, ai_label(kind));
@@ -8555,28 +6821,22 @@ impl Agent {
         };
         let me = self.clone();
         crate::learning::flush_before_compaction(self);
-        std::thread::spawn(move || {
-            // Stop, close, delete and a move end it at once (`compact::summary` then tells its writer to give up, which
-            // ends the writer's process), and so does the app's quitting
+        thread::spawn(move || {
             let gone = || cancel.load(Ordering::SeqCst) || shutting() || {
-                let st = me.st.lock().unwrap();
+                let st = me.lock();
                 st.closed || st.moving
             };
             let out = crate::compact::summary(&older, vec![own_writer(&writer, &older)], &gone, &|_| {});
             let s = {
-                let mut st = me.st.lock().unwrap();
+                let mut st = me.lock();
                 st.writing_ahead = false;
                 if st.ahead_cancel.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
                     st.ahead_cancel = None;
                 }
                 let Some(s) = out.summary else { return };
-                // given up, or the chat closed or moved meanwhile: nothing is kept. A message that went while it was
-                // written may be in the summary (the conversation it forked had it) and word for word after it: not
-                // kept either (the next reply writes it again, the window being still unwritten)
                 if out.stopped || cancel.load(Ordering::SeqCst) || st.closed || st.moving || working(&st) || st.log.len() < upto || st.log[upto..].iter().any(is_user) {
                     return;
                 }
-                // (kept in memory: the chat's next save keeps it on disk, never a save of a chat that is gone)
                 st.handover_summary = Some(Stored { text: s.text.clone(), upto, window, ai: writer.ai.clone() });
                 s
             };
@@ -8585,18 +6845,9 @@ impl Agent {
         });
     }
 
-    /// The summary being written ahead gives up (`write_ahead`): its writer's process is ended.
-    fn cancel_ahead(&self) {
-        if let Some(c) = self.st.lock().unwrap().ahead_cancel.take() {
-            c.store(true, Ordering::SeqCst);
-        }
-    }
+    fn cancel_ahead(&self) { cancel_ahead_in(&mut self.lock(), false); }
 
-    /// What a message goes through once its AI is there and before it goes to it: the account it runs on
-    /// (`turn_account`), a conversation its AI no longer has (`stale_chat`: Cursor asked to resume a chat it has
-    /// lost starts an empty one under that id without a word, and OpenCode's server may have been cleared), and
-    /// the summary for a chat too long to hand over whole (`compact_handover`). The account, or None when Stop was
-    /// pressed while the summary was written.
+    /// Prepare account, carried native conversation, stale-session check, and handover summary before a turn.
     #[allow(dead_code)]
     fn before_it_goes(self: &Arc<Self>, kind: &str) -> Option<(u8, Option<String>)> {
         self.before_it_goes_for(kind, None)
@@ -8607,25 +6858,21 @@ impl Agent {
         #[cfg(test)]
         AFTER_ACCOUNT_FOR_TEST.with(|f| {
             if let Some(f) = f.borrow().as_ref() {
-                f()
+                f();
             }
         });
         self.carry_in(kind, account.1.as_deref());
         if matches!(kind, "cursor" | "opencode") {
-            let session = self.st.lock().unwrap().session.clone();
+            let session = self.lock().session.clone();
             let saved = session.as_deref().is_none_or(|s| conversation_saved(kind, s));
-            stale_chat(&mut self.st.lock().unwrap(), ai_label(kind), |_| saved);
+            stale_chat(&mut self.lock(), ai_label(kind), |_| saved);
         }
         self.compact_handover(kind).then_some(account)
     }
 
-    /// A conversation that came with the chat from another computer (`CarryWaiting`) goes into the store of the AI
-    /// and account this message runs on, for the folder it works in, and the chat carries it on: its AI is told of
-    /// the move (`move_note`) but is not handed the chat so far, which it remembers. The hand-over waits in case it
-    /// does not take the conversation up (`carry_lost`). Not for another AI than the one it came from, and not when
-    /// it cannot be put there (a different copy is there already): the hand-over goes then, as without it.
+    /// Install a native conversation carried from another computer into the target AI/account store.
     fn carry_in(&self, kind: &str, account: Option<&str>) {
-        let Some(waiting) = self.st.lock().unwrap().carry.take() else { return };
+        let Some(waiting) = self.lock().carry.take() else { return };
         let dir = carried_dir(&self.id);
         let folder = carry_folder(kind, &self.id, self.project().as_deref());
         let installed = (waiting.ai == kind)
@@ -8636,7 +6883,7 @@ impl Agent {
             .and_then(|n| carry::install(&n, account, &folder));
         let _ = fs::remove_dir_all(&dir);
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if let (Ok(id), None) = (installed, &st.session) {
                 st.carry_fallback = Some((st.handover.take(), st.compact.take()));
                 st.handover = Some(waiting.note);
@@ -8646,53 +6893,34 @@ impl Agent {
         self.save();
     }
 
-    /// Stop was pressed while a message was being made ready (its hand-over's summary was being written): the turn
-    /// ends here as a stopped one, before any AI was started. What the user typed meanwhile goes next, as after
-    /// any other turn.
+    /// End a turn stopped before any AI process started, then dispatch any queued user messages.
     fn stopped_before_start(self: &Arc<Self>) {
-        self.st.lock().unwrap().resend_due = false;
+        self.lock().resend_due = false;
         self.end_send();
-        if self.st.lock().unwrap().compact_turn.is_some() {
+        if self.lock().compact_turn.is_some() {
             return self.end_compact_turn(true, None);
         }
         crate::turns::forget(&self.id);
-        self.put("error", json!({"text": "Stopped."}));
+        self.put_error("Stopped.");
         team::finished(self, true);
-        self.st.lock().unwrap().jobs_lost = None;
-        // (it moves to another computer now: what waits goes with it)
+        self.lock().jobs_lost = None;
         let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
         if let Some(p) = self.project() {
             let (column, note) = if held.is_empty() { ("todo", Some("Stopped before it finished.")) } else { ("doing", None) };
             board::track(&p, &self.id, &self.name(), column, None, note, self.in_a_run());
         }
-        if held.is_empty() {
-            return;
-        }
-        if self.studio_lead() && self.paused_run() {
-            // a paused studio run: what the user sent waits for Resume
-            self.keep_held(held);
-        } else {
-            self.send_held(held);
-        }
+        self.dispatch_held(held, false);
     }
 
-    /// A turn that ends before its AI ran (`stopped_before_start`, `end_compact_turn`): the chat counts as ending
-    /// (`State::ending`) until its "done" (`done_take_held`), in the same step in which the claim of the send that
-    /// was under way (`sending`) is let go, so nothing gets in between; and that send's guards let go of nothing
-    /// after it, when what waited has the chat by then. Called after the turn's end as well, where the chat is
-    /// already ending and nobody can have claimed it.
     fn end_send(&self) {
-        let mut st = self.st.lock().unwrap();
+        let mut st = self.lock();
         st.phase = TurnPhase::Ending;
         st.claim += 1;
     }
 
-    /// Messages taken to be sent (`take_held`) that wait after all: back first in the queue, before anything queued
-    /// meanwhile, and the chat let go. Only ever given what `take_held` took, which claimed the chat for it from
-    /// free: nobody else can have claimed it since, so the claim let go of here is that one.
     fn keep_held(&self, held: Vec<(String, String, Ask)>) {
         {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let later = std::mem::take(&mut st.queue);
             st.queue = held;
             st.queue.extend(later);
@@ -8703,81 +6931,44 @@ impl Agent {
         self.show_queue();
     }
 
-    /// What the user sent while the chat worked goes next, in one message, with the newest settings (a moment
-    /// later, on a thread of its own). The chat was claimed for it when it was taken (`take_held`): nothing else
-    /// starts in that moment, and it is let go however the send ends.
     fn send_held(self: &Arc<Self>, held: Vec<(String, String, Ask)>) {
         self.show_queue();
-        let typed = merged_typed(&held.iter().map(|(_, t, a)| (t.as_str(), a)).collect::<Vec<_>>());
-        let text = held.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>().join("\n\n");
-        let newest = held.last().unwrap().2.clone();
-        let ask = Ask {
-            kickoff: None,
-            attachments: held.iter().flat_map(|(_, _, a)| a.attachments.clone()).collect(),
-            studio: merged_studio(&held, newest.studio),
-            wake: held.iter().all(|(_, _, a)| a.wake), // one typed message among them makes it the user's
-            app: held.iter().all(|(_, _, a)| a.app || a.wake),
-            typed,
-            from: merged_from(&held.iter().map(|(_, _, a)| a).collect::<Vec<_>>()),
-            ..newest
-        };
+        let (text, ask) = merge_held_ask(&held, None);
         let me = self.clone();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(400));
-            me.send_claimed(&text, &ask, true);
-        });
+        spawn_after(400, move || me.send_claimed(&text, &ask, true));
     }
 
-    /// A turn of this chat was ended by its account's usage limit. The account is marked used up until its reset time
-    /// (the tool's own, else an hour). When the AI's other account is signed in and not used up, and this message has
-    /// not been moved before, the chat moves to it: a new conversation there, handed the chat so far, and the same
-    /// message sent again, once. True when it moved (the caller then ends nothing).
+    /// Roll over to another signed-in account after hitting a usage limit and resend the last message once.
     fn roll_over(self: &Arc<Self>, kind: &str, said: &str, event_reset: Option<f64>, held: bool) -> bool {
         if !crate::accounts::AIS.contains(&kind) {
             return false;
         }
         let now = paths::now_secs();
-        // the account that ran out: its name is what the chat keeps, and what it is marked by
         let (from_name, model) = {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             let m = st.sent.as_ref().and_then(|(_, _, ask)| ask.model.clone()).or_else(|| st.model.clone());
             (st.account_name.clone(), m)
         };
         let (until, told) = crate::accounts::back_at(said, event_reset, now, crate::accounts::day_secs(now));
         crate::accounts::mark_used_for(kind, from_name.as_deref(), model.as_deref(), until);
-        // one reading of the list for everything decided here: where the account stands, who can take the chat, and
-        // the name of the one it goes to
         let list = crate::accounts::list(kind);
-        let place = |i: usize| u8::try_from(i + 2).unwrap_or(u8::MAX);
-        let at = |name: &str| list.iter().position(|n| n == name).map(place);
-        // (None: an added account that was removed during its own turn)
-        let from: Option<u8> = match &from_name {
+        let at = |name: &str| list.iter().position(|n| n == name).map(account_place);
+        let from = match &from_name {
             Some(name) => at(name),
             None => Some(1),
         };
         let slots = crate::accounts::slots_for(kind, &list, model.as_deref(), now);
-        // decided, and the chat taken for the message that goes again, under one lock
         let (to, ask) = {
-            let mut st = self.st.lock().unwrap();
-            // a message that got in after the turn ended is on its way (the chat was not held for this one,
-            // `turn_over_at`): nothing is sent over it, and this turn ends as it would with one account
+            let mut st = self.lock();
             if !held && working(&st) {
                 return false;
             }
-            // (nothing moves without the message to send again)
             let Some((raw, body, ask)) = st.sent.clone() else { return false };
-            // the next account in the order that can take the chat, and that this message has not been on
             let tried: Vec<u8> = st.tried.iter().filter_map(|name| if name.is_empty() { Some(1) } else { at(name) }).collect();
             let Some(to) = crate::accounts::next_best(kind, &list, &slots, model.as_deref(), now, from.unwrap_or(0), &tried) else { return false };
-            // the chat so far, without the message that goes out again. A chat whose conversation had not begun (its
-            // first message, or the first after a switch of AI) keeps what it was to be handed, or nothing
             let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
-            let said = st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text");
-            if said && (st.session.is_some() || st.handover.is_none()) {
-                hand_over(&mut st, upto, ai_label(kind), true);
-            }
-            // what the ended turn had begun is not in the hand-over: the AI is told that it may find work done
-            // (the app's own step, a summary being written, is no work of the turn's)
+            let no_session = st.session.is_none();
+            handover_before_last_user(&mut st, ai_label(kind), true, no_session);
             if st.log[upto..].iter().any(|e| e["kind"] == "tool" && e["app"] != true)
                 && let Some(h) = st.handover.as_mut()
             {
@@ -8791,44 +6982,34 @@ impl Agent {
             st.account = to;
             st.account_at = now;
             st.account_pinned = false;
-            st.account_name = (to >= 2).then(|| list.get(to as usize - 2).cloned()).flatten();
-            // working from here until the message is under way again: what the user types now is held behind it
+            st.account_name = account_slot_name(&list, to);
             st.phase = TurnPhase::Preparing;
             st.resend_due = true;
-            // the message goes with the rollover's decision: what a later message leaves in `sent` cannot change it
             (to, Ask { resend: Some((raw, body)), ..ask })
         };
         self.put("account", json!({"account": to}));
-        self.put("rollover", json!({"text": rollover_line(kind, from, to, told.then(|| crate::accounts::in_words(until, now)).as_deref()), "from": from.unwrap_or(0), "to": to}));
+        let wait_text = told.then(|| crate::accounts::in_words(until, now));
+        self.put("rollover", json!({"text": rollover_line(kind, from, to, wait_text.as_deref()), "from": from.unwrap_or(0), "to": to}));
         #[cfg(test)]
-        self.st.lock().unwrap().resent_for_test.push(ask);
+        self.lock().resent_for_test.push(ask);
         #[cfg(not(test))]
         {
             let me = self.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(400)); // (a moment later, as the loop's own carry-ons are)
-                me.resend(&ask);
-            });
+            spawn_after(400, move || me.resend(&ask));
         }
         true
     }
 
-    /// The chat's last message, sent again as it went out. When it cannot go after all (Stop was pressed in the
-    /// moment before, the app is closing, the run it carried on was ended), the turn ends here as a stopped one,
-    /// since `roll_over` kept `after_turn` from ending it: said, an expert's Lead told, and what the user typed
-    /// meanwhile sent next (`stopped_before_start`).
     fn resend(self: &Arc<Self>, ask: &Ask) {
         #[cfg(test)]
         self.accounts_here();
-        let halted = std::mem::take(&mut self.st.lock().unwrap().halted);
-        if !halted {
+        if !std::mem::take(&mut self.lock().halted) {
             self.send("", ask);
         }
         let never = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let never = std::mem::take(&mut st.resend_due);
             if never {
-                // (ending until the stopped turn's "done", `end_send`)
                 st.phase = TurnPhase::Ending;
             }
             never
@@ -8838,94 +7019,67 @@ impl Agent {
         }
     }
 
-    /// The sign-in a failed turn of this chat is about: its AI's own, or the second account's when it runs on that.
     fn sign_in_id(&self, kind: &str) -> String {
-        // (by the chat's account's name: its place may be another account's by now, or nobody's, and "nobody" must
-        // never be read as the user's own sign-in)
-        let name = self.st.lock().unwrap().account_name.clone();
-        match name {
+        match self.lock().account_name.clone() {
             Some(name) if crate::accounts::AIS.contains(&kind) => crate::accounts::id_of(kind, &name),
             _ => kind.to_string(),
         }
     }
 
-    /// Why a turn failed, in the chat (`signin::failure`). When the reason is that nobody is signed in to the chat's
-    /// AI, the line carries the AI's name for the Sign in button beside it, and the tool is asked again who is signed
-    /// in, so the picker and Setup say the same.
     fn put_failure(&self, kind: &str, text: &str) {
         let id = self.sign_in_id(kind);
         let f = crate::signin::failure(&id, text);
         if f.sign_in {
             self.put("error", json!({"text": f.text, "sign_in": id}));
             crate::signin::turn_failed(&id);
-        } else if self.st.lock().unwrap().compact_turn.is_none() {
-            // (a compaction's failure is said on its row, once)
-            self.put("error", json!({"text": f.text}));
+        } else if self.lock().compact_turn.is_none() {
+            self.put_error(f.text);
         }
     }
 
-    /// An added Gemini account's keychain was changed from outside the app (`accounts::keychain_changed`: its list
-    /// file no longer says the app's words, or what it has for a keychain is no longer its own), found at the end
-    /// of a turn on it or before a message goes to it. A command run in that account's home can do that, and agy
-    /// may then have read or written another keychain, the user's own it may be, for the rest of that turn. The
-    /// app cannot undo or even see that, so it does not hide it and does not carry on: the chat is told, once; the
-    /// process kept for the account is closed; and the account is not used again (`accounts` notes it, Setup says
-    /// so). Whether it was.
+    /// Warn once and retire the kept process if an added Gemini account's keychain changed externally.
     fn keychain_warning(self: &Arc<Self>, kind: &str, name: &str) -> bool {
         if !crate::accounts::keychain_changed(kind, name) {
             return false;
         }
         let (said, live) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let said = st.keychain_warned.as_deref() == Some(name);
             st.keychain_warned = Some(name.to_string());
-            // (the kept process: taken from the chat now, and closed beside it, as one started with other arguments is)
-            let live = st.live.take();
-            if let Some(l) = &live {
-                retire(&mut st, l);
-            }
-            (said, live)
+            (said, take_live(&mut st))
         };
-        if let Some(l) = live {
-            thread::spawn(move || l.close());
-        }
+        spawn_close(live);
         if !said {
-            let which = crate::accounts::position(kind, name).map(|n| format!("{} account {n}", ai_label(kind))).unwrap_or_else(|| format!("an added {} account", ai_label(kind)));
-            self.put("error", json!({"text": keychain_line(&which)}));
+            let which = crate::accounts::position(kind, name)
+                .map(|n| format!("{} account {n}", ai_label(kind)))
+                .unwrap_or_else(|| format!("an added {} account", ai_label(kind)));
+            self.put_error(keychain_line(&which));
         }
         true
     }
 
-    /// What follows every turn: a message for how it ended, the board, and whether the chat carries on by itself.
-    /// `exit` is how the AI's program ended (success, code), when there was one.
+    /// Finalize a turn: errors/rollover, compaction row, board/alerts, held messages, autopilot carry-on.
     fn after_turn(self: &Arc<Self>, kind: &str, t: TurnEnd, err: &str, exit: Option<(bool, i32)>, stopped: bool) {
         let TurnEnd { got_result, result_error, result_text, result_said, limit_reset, held_back, .. } = t;
         #[cfg(test)]
         self.accounts_here();
-        // a turn on an added Gemini account: its keychain is looked at again now that the turn's commands have run
         if kind == "gemini" {
-            let name = self.st.lock().unwrap().account_name.clone();
-            if let Some(name) = name {
+            let account_name = self.lock().account_name.clone();
+            if let Some(name) = account_name {
                 self.keychain_warning(kind, &name);
             }
         }
-        self.clear_nudge(); // what waited is sent now (or dropped), so the next wait does not return for it
-        // a process per message took its tool server, and so its jobs, with it (a kept turn has said so already)
+        self.clear_nudge();
         self.drop_jobs(Some(&crate::jobs::file(&self.id)), false);
-        // the account's usage limit ended the turn: it is used up until its reset time, and when the AI's other account
-        // can take the chat, the same message goes out again there. The turn is then not over for anyone: no result
-        // for a waiting Lead, no pause of the studio run, no carry-on, no "done"
-        let held = std::mem::take(&mut self.st.lock().unwrap().roll_hold);
+        let held = std::mem::take(&mut self.lock().roll_hold);
         if !stopped && result_error && account_limit_of(kind, &result_text) && self.roll_over(kind, &result_text, limit_reset, held) {
-            // what waits behind the message that goes again still ends a Lead's wait early
             self.nudge();
             crate::limits::wake_watch();
             return;
         }
         crate::limits::note_activity();
-        // it does not move: the chat is no longer held for it, and the tool's own line is said now
         if held {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if st.phase == TurnPhase::Preparing {
                 st.phase = TurnPhase::Ending;
             }
@@ -8933,25 +7087,22 @@ impl Agent {
         if held_back {
             self.put_failure(kind, &result_text);
         }
-        // a compaction's end is said on its row alone (`end_compact_turn`): not again as a line in the chat
-        // (but for a lost conversation, which the chat must hear of, and a sign-in, which `put_failure` says)
-        let compaction = self.st.lock().unwrap().compact_turn.is_some();
-        let generic = (!got_result && !exit.map(|(ok, _)| ok).unwrap_or(true)) || (result_error && !result_said);
-        // the first turn on a conversation that came from another computer ended before the AI took it up: the chat
-        // goes on with the hand-over it would have had without it
-        let lost_carry = !got_result && !stopped && carry_lost(&mut self.st.lock().unwrap());
+        let compaction = self.lock().compact_turn.is_some();
+        let exit_failed = !exit.map(|(ok, _)| ok).unwrap_or(true);
+        let generic = (!got_result && exit_failed) || (result_error && !result_said);
+        let lost_carry = !got_result && !stopped && carry_lost(&mut self.lock());
         if compaction && (stopped || err == STALLED || err == POLLED) {
         } else if err == STALLED && !stopped {
-            self.put("error", json!({"text": paths::stall_message()}));
+            self.put_error(paths::stall_message());
         } else if err == POLLED && !stopped {
-            self.put("error", json!({"text": paths::polled_message()}));
+            self.put_error(paths::polled_message());
         } else if lost_carry {
-            self.put("error", json!({"text": CARRY_LOST}));
+            self.put_error(CARRY_LOST);
         } else if (!got_result || result_error) && err.contains("No conversation found") {
-            self.st.lock().unwrap().session = None;
-            self.put("error", json!({"text": "The memory of this earlier chat is no longer on this computer, so the agent has lost its context. Send your message again and it will carry on from what you tell it."}));
+            self.lock().session = None;
+            self.put_error("The memory of this earlier chat is no longer on this computer, so the agent has lost its context. Send your message again and it will carry on from what you tell it.");
         } else if stopped {
-            self.put("error", json!({"text": "Stopped."}));
+            self.put_error("Stopped.");
         } else if let Some(why) = match kind {
             "gemini" => antigravity::explain(err, got_result),
             "chatgpt" => codex::explain(err).filter(|_| !got_result).map(str::to_string),
@@ -8960,62 +7111,54 @@ impl Agent {
             _ => None,
         } {
             self.put_failure(kind, &why);
-        } else if held_back {
-            // (the limit's line has just been said: the error output it came from is not said again)
-        } else if generic && !compaction {
-            let tail: String = err.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
+        } else if !held_back && generic && !compaction {
+            let tail = tail_chars(err, 600);
             let code = exit.map(|(_, c)| c).unwrap_or(-1);
-            let plain = if result_error { format!("The agent stopped with an error ({result_text}).") } else { format!("The agent exited unexpectedly (code {code}).") };
-            self.put("error", json!({"text": if tail.is_empty() { plain } else { tail }}));
+            let plain = if result_error {
+                format!("The agent stopped with an error ({result_text}).")
+            } else {
+                format!("The agent exited unexpectedly (code {code}).")
+            };
+            self.put_error(if tail.is_empty() { plain } else { tail });
         }
-        // signed out while a key the app keeps from the AI is set on this computer: say which switch lets it through
-        if !stopped && (!got_result || result_error) {
-            if let Some(note) = key_note(kind, &format!("{err}\n{result_text}"), &paths::env_keys_present(kind), paths::env_keys_on()) {
-                self.put("error", json!({"text": note}));
-            }
+        if !stopped
+            && (!got_result || result_error)
+            && let Some(note) = key_note(kind, &format!("{err}\n{result_text}"), &paths::env_keys_present(kind), paths::env_keys_on())
+        {
+            self.put_error(note);
         }
-        // the sweep that compacts idle chats before their cache expires runs from the first turn on
         keep_lives();
-        // why the turn failed, for a compaction row that is still open
         let failure = if err == STALLED {
             Some(paths::stall_message())
         } else if err == POLLED {
             Some(paths::polled_message())
         } else if result_error {
-            Some(if result_text.trim().is_empty() { "The AI stopped with an error.".to_string() } else { result_text.trim().to_string() })
-        } else if !got_result && !exit.map(|(ok, _)| ok).unwrap_or(true) {
-            let tail: String = err.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
-            Some(if tail.is_empty() { "The AI stopped before it finished.".to_string() } else { tail })
+            let t = result_text.trim();
+            Some(if t.is_empty() { "The AI stopped with an error.".into() } else { t.into() })
+        } else if !got_result && exit_failed {
+            let tail = tail_chars(err.trim(), 300);
+            Some(if tail.is_empty() { "The AI stopped before it finished.".into() } else { tail })
         } else {
             None
         };
-        if self.st.lock().unwrap().compact_turn.is_some() {
+        if self.lock().compact_turn.is_some() {
             return self.end_compact_turn(stopped, failure);
         }
         if !stopped && failure.is_none() {
             self.write_ahead_when_idle(kind);
         }
-        // the AI's own compaction that never said how it ended: it ended with the turn
         let open = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             st.replies += 1;
             st.last_compacted = false;
             st.compacting.take().filter(|r| r.state == "running")
         };
         if let Some(mut row) = open {
-            row.state = if stopped {
-                "stopped"
-            } else if failure.is_some() {
-                "failed"
-            } else {
-                "done"
-            };
+            row.state = if stopped { "stopped" } else if failure.is_some() { "failed" } else { "done" };
             self.show_row(&row, None, failure.as_deref().filter(|_| row.state == "failed"));
         }
         team::finished(self, stopped);
-        self.st.lock().unwrap().jobs_lost = None; // (a chat that is nobody's helper: said in the chat only)
-        // Decouple slow post-turn git diff capture onto the per-chat effect lane so "done" settles immediately;
-        // next-turn begin, rewind, fork, and revert await `EFFECTS.await_pending(&self.id)` first.
+        self.lock().jobs_lost = None;
         if crate::turns::has_pending(&self.id) {
             let me = self.clone();
             crate::orchestrator::EFFECTS.enqueue_capture(&self.id, move || {
@@ -9025,51 +7168,38 @@ impl Agent {
             });
         }
         let mut held = self.done_take_held();
-        // the learning reviewer, when a review is due or was asked for (`learning::after_turn`: on its own thread, never waited for)
-        let end = crate::learning::End { stopped, failed: result_error || !got_result, compaction };
-        crate::learning::after_turn(self, &end);
-        // autopilot: the agent ends each reply by saying whether there is more it can do alone; if so, it is told to carry on
+        crate::learning::after_turn(self, &crate::learning::End { stopped, failed: result_error || !got_result, compaction });
         let reply = self.last_reply();
         let last_line = reply.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
         let mut said = last_line.to_uppercase();
-        // a paused studio run: what the user sent waits for Resume, and the Lead winds down (see pause_step)
         let paused = self.studio_lead() && self.paused_run();
-        // a run ended in Review: nothing carries on (see ended_step)
         let ended = self.studio_lead() && self.project().is_some_and(|p| studio_undo::lead_of(&p, &self.id).ended);
-        // a Lead whose experts are still working is waiting for them, not going round in circles
         let experts_working = !working_helpers_of(&self.id).is_empty();
         {
-            // the no-progress guard: three carry-ons in a row without a tool call count as STATUS: WAITING
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let lead = guarded(st.last_ask.studio && st.role.is_none(), experts_working);
-            let (carry_on, tools) = (st.turn_auto, st.turn_tools);
+            let (carry_on, tools, progress) = (st.turn_auto, st.turn_tools, st.turn_progress);
             let ok = got_result && !result_error;
-            let progress = st.turn_progress;
-            // both counts go on every turn, so neither guard hides the other
             let idle = no_progress(lead, carry_on, ok, tools, &mut st.idle_turns);
             let stuck = no_progress_call(lead, carry_on, ok, progress, &mut st.stuck_turns);
             if idle || stuck {
                 said = "STATUS: WAITING".to_string();
             }
         }
-        // moving to another computer after this reply: what waits goes with it (`move_out`), and nothing carries on
-        let moving = self.st.lock().unwrap().moving;
+        let moving = self.lock().moving;
         if (paused || moving) && !held.is_empty() {
             self.keep_held(std::mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
         let mut waiting: Option<f64> = None;
         let carry_on: Option<(Ask, &str)> = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };
             let now = paths::now_secs();
             let night = st.overnight_until > now;
             let mut ls = LoopState { autopilot_left: st.autopilot_left, fails: st.overnight_fails, done: st.overnight_done, night };
-            // a turn whose result is an error counts as failed, so a signed-out AI ends the loop after three turns
             let step = next_step(loop_mode(stopped, !held.is_empty(), night, st.last_ask.studio), got_result && !result_error, &said, &mut ls);
-            let step = pause_step(step, paused, &mut st.pause_told, &mut ls);
-            let step = ended_step(step, ended, &mut ls);
-            // out of usage: the next turn would only fail the same way, so the run stops here, paused, until Resume
+            let step = ended_step(pause_step(step, paused, &mut st.pause_told, &mut ls), ended, &mut ls);
             let step = if night && st.last_ask.studio && !stopped && !ended && result_error && usage_limit(&result_text) {
                 ls.night = false;
                 Step::End(LIMIT_END)
@@ -9097,13 +7227,12 @@ impl Agent {
             }
         };
         if let Some(left) = waiting {
-            self.put("studio_waiting", json!({"value": true, "left": left.round()}));
+            self.put_studio_waiting(true, left);
         }
         if let Some(why) = night_over {
-            self.put("error", json!({"text": why}));
-            // a run that stopped on failures is paused, with the reason, so Review says why and offers Resume
+            self.put_error(why);
             if why == LIMIT_END {
-                studio_undo::pause_with_note(self, &format!("limit: {}", result_text.chars().take(200).collect::<String>()));
+                studio_undo::pause_with_note(self, &format!("limit: {}", clamp_chars(&result_text, 200)));
                 let now = paths::now_secs();
                 let (until, told) = crate::accounts::back_at(&result_text, limit_reset, now, crate::accounts::day_secs(now));
                 if told
@@ -9116,8 +7245,6 @@ impl Agent {
                 studio_undo::pause_with_note(self, "failed");
             }
         }
-        // how the turn ended: still working, waiting on the user, or finished. The board follows the chat, and a
-        // desktop alert says so when the window is not in front (`alerts`)
         {
             use crate::alerts::Outcome;
             let first = board::gist(reply.trim_start(), 200);
@@ -9140,52 +7267,37 @@ impl Agent {
             if let Some(p) = self.project() {
                 board::track(&p, &self.id, &self.name(), column, None, note.as_deref(), self.in_a_run());
             }
-            // a helper's end goes to its Lead, not to the user; a chat moving to another computer alerts there
             if self.role().is_none() && !moving {
                 crate::alerts::turn_ended(&self.id, &self.name(), &outcome);
             }
         }
-        // "Compact after", for an AI that does not compact by itself at a size it is given (Claude does): a reply
-        // that left the context at or over it, with nothing to follow, is followed by the AI's own compaction
         let quiet = held.is_empty() && (carry_on.is_none() || moving) && !stopped;
         if !held.is_empty() {
             self.send_held(held);
         } else if let Some((ask, say)) = carry_on.filter(|_| !moving) {
-            let me = self.clone();
-            let say = say.to_string();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(800));
-                me.send(&say, &ask);
-            });
+            let (me, say) = (self.clone(), say.to_string());
+            spawn_after(800, move || me.send(&say, &ask));
         }
         if quiet && !moving && self.auto_compact_due(kind, paths::compact_after()) {
             let me = self.clone();
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(400));
-                let _ = me.compact("auto");
-            });
+            spawn_after(400, move || { let _ = me.compact("auto"); });
         }
     }
 
-    /// Whether a reply just left this chat's context at or over "Compact after" (`after`), as its AI reported it in
-    /// that reply, for an AI the app compacts by that setting (all that can compact, but Claude, which is given it).
     fn auto_compact_due(&self, kind: &str, after: Option<u64>) -> bool {
-        let st = self.st.lock().unwrap();
+        let st = self.lock();
         kind != "claude" && compact_command(kind).is_some() && st.ctx_fresh && after.is_some_and(|a| st.ctx.used.is_some_and(|u| u >= a))
     }
 
     /// Stop this chat's turn: the agent's process and everything it started end (see `paths::end_trees`).
     pub fn stop(&self) {
-        // (a summary being written ahead goes too: closing, deleting and moving a chat all stop it)
         self.cancel_ahead();
-        // OpenCode: the server is asked to end the turn, and ended itself if it does not (see `opencode::stop`)
         if self.ai() == "opencode" {
-            let saved = self.st.lock().unwrap().session.clone();
+            let saved = self.lock().session.clone();
             let _ = self.stop_turn();
             let id = self.id.clone();
             thread::spawn(move || opencode::stop(&id, saved));
         } else if let Some(tp) = self.stop_turn() {
-            // Windows: taskkill, there and then, as always. Unix: asked to end, killed after STOP_WAIT, off this thread
             #[cfg(windows)]
             tp.stop();
             #[cfg(not(windows))]
@@ -9193,12 +7305,10 @@ impl Agent {
         }
     }
 
-    /// The Stop button (and the AI's `interrupt`): the turn stops, and so do the helpers it started, unless it leads
-    /// a Studio run, whose experts finish (`studio_undo::pause_if_lead`). "Send now", a restart and a removed account
-    /// stop the turn alone (`stop`): the helpers are still wanted.
+    /// Stop this turn and any non-Studio helpers it started.
     pub fn stop_with_helpers(&self) {
         let helpers_too = !self.studio_lead() && {
-            let st = self.st.lock().unwrap();
+            let st = self.lock();
             st.role.is_none() && !st.last_ask.studio
         };
         self.stop();
@@ -9209,30 +7319,24 @@ impl Agent {
         }
     }
 
-    /// Everything `stop` does but ending the process, which it returns (None when no turn is running).
     fn stop_turn(&self) -> Option<Arc<TurnProc>> {
-        // a side question being answered gives up too
-        if let Some(c) = &self.st.lock().unwrap_or_else(|e| e.into_inner()).btw {
+        if let Some(c) = &self.lock_unpoisoned().btw {
             c.store(true, Ordering::SeqCst);
         }
-        team::release(self); // a stopped expert no longer holds the game
-        // the app's own queued wakes go with the turn; what the user typed stays queued, but for a message sent with
-        // "Compact and send", which was to follow the compaction being stopped
+        team::release(self);
         let dropped = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             let then = st.compact_then.take();
             let before = st.queue.len();
             st.queue.retain(|(id, _, _)| Some(id) != then.as_ref());
-            let woke = drop_wakes(&mut st.queue, false);
-            woke || st.queue.len() != before
+            drop_wakes(&mut st.queue, false) || st.queue.len() != before
         };
         if dropped {
             self.show_queue();
         }
         let (pid, making) = {
-            let mut st = self.st.lock().unwrap();
+            let mut st = self.lock();
             if !matches!(st.phase, TurnPhase::Running | TurnPhase::Making) {
-                // between two turns of full auto or the night: end it there
                 st.overnight_until = 0.0;
                 st.autopilot_left = 0;
                 st.halted = true;
@@ -9240,7 +7344,7 @@ impl Agent {
                 st.overnight_left = 0.0;
                 drop(st);
                 if was_waiting {
-                    self.put("studio_waiting", json!({"value": false, "left": 0}));
+                    self.put_studio_waiting(false, 0.0);
                 }
                 return None;
             }
@@ -9248,10 +7352,63 @@ impl Agent {
             (st.proc_.clone().filter(|_| st.phase == TurnPhase::Running), st.phase == TurnPhase::Making)
         };
         if making {
-            textures::skip_for(&self.id); // the waiting texture tool then ends by itself
+            textures::skip_for(&self.id);
         }
         pid
     }
+
+    // Toolbox (`app_mcp`) and test accessors
+    pub fn last_ask(&self) -> Ask { self.lock().last_ask.clone() }
+    pub(crate) fn chat_writer(&self) -> Writer { Writer::of(&self.lock()) }
+    pub(crate) fn loaded_skills(&self) -> Vec<String> { self.lock().loaded_skills.clone() }
+    pub fn is_subagent(&self) -> bool { is_helper(&self.lock()) }
+    pub fn is_closed(&self) -> bool { self.lock().closed }
+    pub fn is_working(&self) -> bool { working(&self.lock()) }
+    pub fn studio_lead_loop(&self) -> bool {
+        let st = self.lock();
+        st.overnight_until > paths::now_secs() || st.last_ask.studio
+    }
+    fn in_a_run(&self) -> bool {
+        self.studio_lead_loop() || self.parent().and_then(|p| get(&p)).is_some_and(|l| l.studio_lead_loop())
+    }
+    pub fn log_snapshot(&self) -> Vec<Value> { self.lock().log.clone() }
+    pub fn queue_items(&self) -> Vec<(String, String)> {
+        self.lock().queue.iter().map(|(qid, text, _)| (qid.clone(), text.clone())).collect()
+    }
+    pub fn set_mode_for_launch(&self, full: bool) { self.lock().last_ask.full = full; }
+    pub fn parent_id(&self) -> Option<String> { self.parent() }
+
+    #[cfg(test)]
+    pub fn set_parent_for_test(&self, parent: Option<&str>) { self.lock().parent = parent.map(str::to_string); }
+    #[cfg(test)]
+    pub fn finished_helper_for_test(&self, parent: &str) {
+        let mut st = self.lock();
+        st.parent = Some(parent.to_string());
+        st.turned = true;
+        st.phase = TurnPhase::Idle;
+    }
+    #[cfg(test)]
+    pub fn set_last_ask_for_test(&self, ask: Ask) { self.lock().last_ask = ask; }
+    #[cfg(test)]
+    pub fn set_last_used_for_test(&self, t: f64) { self.lock().last_used = t; }
+}
+
+fn account_place(i: usize) -> u8 { u8::try_from(i + 2).unwrap_or(u8::MAX) }
+
+fn account_slot_name(list: &[String], account: u8) -> Option<String> {
+    (account >= 2).then(|| list.get(account as usize - 2).cloned()).flatten()
+}
+
+fn tail_chars(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    s.chars().skip(n.saturating_sub(max)).collect()
+}
+
+fn spawn_after(ms: u64, f: impl FnOnce() + Send + 'static) {
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(ms));
+        f();
+    });
 }
 
 fn capitalize(w: &str) -> String {
@@ -9281,94 +7438,9 @@ pub fn pretty_model(model_id: &str) -> String {
     if out.is_empty() { "Claude".into() } else { out }
 }
 
-/// What the app's toolbox (`app_mcp`) reads of a chat, and the one thing it sets.
-impl Agent {
-    /// The switches and model of the chat's last message: its modes are read from it live on every toolbox call.
-    pub fn last_ask(&self) -> Ask {
-        self.st.lock().unwrap().last_ask.clone()
-    }
-
-    /// The chat's AI as a writer of a run without tools (`Writer::of`): the learning reviewer clones it.
-    pub(crate) fn chat_writer(&self) -> Writer {
-        Writer::of(&self.st.lock().unwrap())
-    }
-
-    /// The skills loaded in this chat, each once (`State::loaded_skills`).
-    pub(crate) fn loaded_skills(&self) -> Vec<String> {
-        self.st.lock().unwrap().loaded_skills.clone()
-    }
-
-    /// An expert, helper or researcher the app started for another chat.
-    pub fn is_subagent(&self) -> bool {
-        is_helper(&self.st.lock().unwrap())
-    }
-
-    /// The chat was closed (`remove_agent`).
-    pub fn is_closed(&self) -> bool {
-        self.st.lock().unwrap().closed
-    }
-
-    /// A turn is being sent or running, or a texture is being made.
-    pub fn is_working(&self) -> bool {
-        let st = self.st.lock().unwrap();
-        working(&st)
-    }
-
-    /// The chat keeps working on its own: overnight, or a studio run's Lead.
-    pub fn studio_lead_loop(&self) -> bool {
-        let st = self.st.lock().unwrap();
-        st.overnight_until > paths::now_secs() || st.last_ask.studio
-    }
-
-    /// Whether this chat's own board card is worth keeping: it works in a run (overnight or Studio), or helps a
-    /// chat that does. An ordinary chat already shows what it is doing, so it makes none (`board::track`).
-    fn in_a_run(&self) -> bool {
-        self.studio_lead_loop() || self.parent().and_then(|p| get(&p)).is_some_and(|l| l.studio_lead_loop())
-    }
-
-    /// The chat's log as it is now.
-    pub fn log_snapshot(&self) -> Vec<Value> {
-        self.st.lock().unwrap().log.clone()
-    }
-
-    /// The messages waiting for the turn to end: (queue id, text), in send order.
-    pub fn queue_items(&self) -> Vec<(String, String)> {
-        self.st.lock().unwrap().queue.iter().map(|(qid, text, _)| (qid.clone(), text.clone())).collect()
-    }
-
-    /// The mode of a chat the toolbox just started and has not given a message: an idle launched chat keeps it.
-    pub fn set_mode_for_launch(&self, full: bool) {
-        self.st.lock().unwrap().last_ask.full = full;
-    }
-
-    /// The chat that started this helper (`parent`).
-    pub fn parent_id(&self) -> Option<String> {
-        self.parent()
-    }
-
-    #[cfg(test)]
-    pub fn set_parent_for_test(&self, parent: Option<&str>) {
-        self.st.lock().unwrap().parent = parent.map(str::to_string);
-    }
-
-    /// A helper of `parent` whose work is over (it holds no slot until it works again), for tests.
-    #[cfg(test)]
-    pub fn finished_helper_for_test(&self, parent: &str) {
-        let mut st = self.st.lock().unwrap();
-        st.parent = Some(parent.to_string());
-        st.turned = true;
-        st.phase = TurnPhase::Idle;
-    }
-
-    #[cfg(test)]
-    pub fn set_last_ask_for_test(&self, ask: Ask) {
-        self.st.lock().unwrap().last_ask = ask;
-    }
-
-    #[cfg(test)]
-    pub fn set_last_used_for_test(&self, t: f64) {
-        self.st.lock().unwrap().last_used = t;
-    }
+fn next_chat_id() -> String {
+    let n = COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+    format!("c{}-{n}", (paths::now_secs() * 1000.0) as u64)
 }
 
 /// Start another chat the user can give its own task to.
@@ -9378,48 +7450,39 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
         if slots_taken(&all) >= MAX_AGENTS {
             return None;
         }
-        let n = COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-        let agent = Agent::new(format!("c{}-{n}", (paths::now_secs() * 1000.0) as u64), "New chat");
+        let agent = Agent::new(next_chat_id(), "New chat");
         all.push(agent.clone());
         agent
     };
-    // a chat made for one AI's list says so from the start; one made without a choice is claimed by the window
     let ai = ai.filter(|a| paths::AIS.contains(a));
-    agent.st.lock().unwrap().ai = ai.map(str::to_string);
+    agent.lock().ai = ai.map(str::to_string);
     agent.put("agent_new", json!({"name": agent.name(), "ai": ai}));
-    crate::skills::warm(None); // its first message finds the skill index made (never waits)
+    crate::skills::warm(None);
     if ai == Some("gemini") && cfg!(not(test)) {
         thread::spawn(warm_gemini_standby);
     }
     Some(agent)
 }
 
-/// Start an agent with a role of its own: a worker or reviewer for another agent (`team_id` is that
-/// request), or the New project page's researcher.
 #[cfg(test)]
 pub fn spawn_helper(team_id: Option<&str>, role: &str, name: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>) -> Option<Arc<Agent>> {
     spawn_named(team_id, Some(role), name, project, ai, None, parent, None, false)
 }
 
-/// A chat for a helper Gemini started on its own (`agy_helpers`): an expert of `parent`'s, in its project, named for
-/// the helper's role, which the app shows but never runs (the role `GEMINI_HELPER` says so: nothing is sent to it).
+/// A mirror-only chat showing one of Gemini's own helpers (`GEMINI_HELPER`).
 pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Option<Arc<Agent>> {
     spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None, false)
 }
 
-/// The role of a chat that shows one of Gemini's own helpers.
 pub const GEMINI_HELPER: &str = "gemini-helper";
-
-/// What a sender is told when it sends to such a chat (`Agent::refuses_messages`).
 pub const MIRROR_ONLY: &str = "This chat shows the work of one of Gemini's own helpers. Gemini runs it, not Fridae, so nothing can be sent to it. Write to the chat that started it.";
 
-/// A helper or expert started by a chat's `rbx_team` spawn, on the AI and model `expert_ai::resolve` chose.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_on(team_id: &str, role: &str, title: &str, project: Option<String>, ai: String, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
     spawn_named(Some(team_id), Some(role), title, project, Some(ai), model, parent, expert, false)
 }
 
-/// A named Studio expert: a helper whose chat also gets the expert's own instructions (`id`, display `name`, `text`).
+/// A named Studio expert (`id`, display `name`, `text`).
 pub struct Expert {
     pub id: String,
     pub name: String,
@@ -9431,42 +7494,35 @@ pub fn spawn_expert(team_id: &str, role: &str, title: &str, project: Option<Stri
     spawn_named(Some(team_id), Some(role), title, project, ai, None, parent, Some(expert), false)
 }
 
-/// Start a chat of the user's own (no role) in the background, already named and in its project: the Promos tab's.
 pub fn new_background_chat(name: &str, project: Option<String>) -> Option<Arc<Agent>> {
     spawn_named(None, None, name, project, None, None, None, None, false)
 }
 
-/// Start a chat for a scheduled routine in the background, already named and pinned to its project, AI, and model.
 pub fn new_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
     spawn_named(None, None, name, project, ai, model, None, None, false)
 }
 
-/// Start a persistent standing routine/Director chat whose `agent_new` event carries `"persistent": true` from birth.
 pub fn new_persistent_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
     spawn_named(None, None, name, project, ai, model, None, None, true)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, persistent: bool) -> Option<Arc<Agent>> {
-    // before an expert or helper starts: a setting changed behind the app's back is put back, and the chat that
-    // started it is told
     let back = paths::check_settings();
-    if !back.is_empty() {
-        if let Some(p) = parent.and_then(get) {
-            p.put("error", json!({"text": paths::put_back_line(&back)}));
-        }
+    if !back.is_empty()
+        && let Some(p) = parent.and_then(get)
+    {
+        p.put_error(paths::put_back_line(&back));
     }
     let agent = {
         let mut all = AGENTS.lock().unwrap();
-        // (a chat that shows one of Gemini's own helpers takes no slot: `holds_slot`)
         if role != Some(GEMINI_HELPER) && slots_taken(&all) >= MAX_AGENTS {
             return None;
         }
-        let n = COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-        let title: String = name.chars().take(34).collect();
-        let agent = Agent::new(format!("c{}-{n}", (paths::now_secs() * 1000.0) as u64), if title.trim().is_empty() { "Helper" } else { &title });
+        let title = clamp_chars(name, 34);
+        let agent = Agent::new(next_chat_id(), if title.trim().is_empty() { "Helper" } else { &title });
         {
-            let mut st = agent.st.lock().unwrap();
+            let mut st = agent.lock();
             st.named = true;
             st.role = role.map(str::to_string);
             st.team = team_id.map(str::to_string);
@@ -9483,16 +7539,17 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
         all.push(agent.clone());
         agent
     };
-    // what it runs on, for its line, when that is not what the chat that started it runs on
     let lead = parent.and_then(get);
     let runs_on = lead.as_ref().and_then(|l| crate::expert_ai::runs_on(&agent.ai(), agent.model().as_deref(), &l.ai(), l.model().as_deref()));
-    let mut event = json!({"agent": agent.id, "name": agent.name(), "role": role, "background": true, "persistent": persistent, "ai": agent.ai(), "parent": parent, "team": team_id, "runs_on": runs_on});
+    let mut event = json!({
+        "agent": agent.id, "name": agent.name(), "role": role, "background": true,
+        "persistent": persistent, "ai": agent.ai(), "parent": parent, "team": team_id, "runs_on": runs_on,
+    });
     if let Some(x) = &expert {
         event["expert"] = json!(x.name);
         event["expert_id"] = json!(x.id);
     }
     BUS.put("agent_new", event);
-    // the chat that started it notes where, so the window shows the expert at that point of its conversation
     if let Some(lead) = lead {
         lead.put("helper_started", json!({"helper": agent.id, "name": agent.name(), "expert": expert.as_ref().map(|x| x.name.clone()), "runs_on": runs_on}));
     }
@@ -9500,15 +7557,12 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
         agent.put("project", projects::describe(&p));
     }
     if role.is_none() {
-        crate::skills::warm(agent.project().as_deref()); // a chat of the user's: its skill index, made behind
+        crate::skills::warm(agent.project().as_deref());
     }
     Some(agent)
 }
 
-/// While any chat is in overnight mode, keep the computer from going to sleep (the screen may still turn off): Windows
-/// asks with SetThreadExecutionState; a Mac and Linux hold a helper that blocks sleep (`paths::awake_command`:
-/// `caffeinate` on a Mac, `systemd-inhibit` on Linux) while it is needed, ended when no chat is overnight. The helper
-/// also ends by itself when the app does, so a crash never leaves the computer awake.
+/// Prevent system sleep while any chat is running in overnight mode.
 pub fn keep_awake() {
     #[cfg(windows)]
     {
@@ -9523,7 +7577,7 @@ pub fn keep_awake() {
             loop {
                 let now = agents().iter().any(|a| a.overnight());
                 if now != was {
-                    // SAFETY: a plain Windows call with constant flags; it only changes this thread's sleep request
+                    // SAFETY: plain Windows call with constant flags affecting only this thread's sleep state.
                     unsafe { SetThreadExecutionState(if now { CONTINUOUS | SYSTEM_REQUIRED } else { CONTINUOUS }) };
                     was = now;
                 }
@@ -9534,7 +7588,7 @@ pub fn keep_awake() {
     #[cfg(unix)]
     thread::spawn(|| {
         let mut held: Option<std::process::Child> = None;
-        let mut failures = 0; // a helper that ends by itself again and again (no logind, say) is not restarted for ever
+        let mut failures = 0;
         loop {
             let now = agents().iter().any(|a| a.overnight());
             let running = held.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
@@ -9542,9 +7596,9 @@ pub fn keep_awake() {
                 if held.take().is_some() {
                     failures += 1;
                 }
-                held = paths::awake_command(std::process::id(), cfg!(target_os = "macos"), |p| std::path::Path::new(p).is_file()).and_then(|(program, args)| {
-                    let mut c = std::process::Command::new(program);
-                    c.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+                held = paths::awake_command(std::process::id(), cfg!(target_os = "macos"), |p| Path::new(p).is_file()).and_then(|(program, args)| {
+                    let mut c = Command::new(program);
+                    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
                     paths::own_group(&mut c);
                     c.start().ok()
                 });
@@ -9560,18 +7614,27 @@ pub fn keep_awake() {
     });
 }
 
-/// Note which chats are open, so they come back when the app is started again.
+/// Persist the list of open top-level chats so they reopen on next startup.
 pub fn remember_open() {
     let dir = paths::work("chats");
     let _ = fs::create_dir_all(&dir);
-    // experts, helpers and the researcher are not reopened as chats: their logs are read when their line is opened
-    let ids: Vec<String> = agents().iter().filter(|a| { let st = a.st.lock().unwrap(); (st.log.iter().any(is_user) || st.persistent) && !is_helper(&st) }).map(|a| a.id.clone()).collect();
+    let ids: Vec<String> = agents()
+        .iter()
+        .filter(|a| {
+            let st = a.lock();
+            (st.log.iter().any(is_user) || st.persistent) && !is_helper(&st)
+        })
+        .map(|a| a.id.clone())
+        .collect();
     let _ = fs::write(dir.join("_open.txt"), ids.join("\n"));
 }
 
-/// Whether a saved chat is an expert, a helper or the researcher (see `is_helper`).
 fn saved_helper(d: &Value) -> bool {
     d["parent"].is_string() || d["team"].is_string()
+}
+
+fn read_chat_json(chat_id: &str) -> Option<Value> {
+    serde_json::from_str(&fs::read_to_string(chat_file(chat_id)).ok()?).ok()
 }
 
 /// Reopen the chats that were open last time.
@@ -9582,17 +7645,13 @@ pub fn restore_open() -> usize {
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .filter_map(|id| {
-            let d: Value = fs::read_to_string(chat_file(id)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
-            // a list written before helpers were left out may still name some: they stay closed
+            let d = read_chat_json(id).unwrap_or(Value::Null);
             (!saved_helper(&d)).then(|| (id.to_string(), true, d["updated"].as_f64().unwrap_or(0.0)))
         })
         .collect();
     restore_order(&listed, MAX_AGENTS).iter().filter(|id| open_chat(id).is_some()).count()
 }
 
-/// Which of the chats listed as open (id, holds a slot, last updated) are reopened, in order: the slot-holding ones
-/// first, then the finished helpers (they take no slot, so all of them). When more slot-holding chats are listed than
-/// there are slots, the newest `slots` of them are reopened (in their listed order); the rest stay under Earlier.
 fn restore_order(listed: &[(String, bool, f64)], slots: usize) -> Vec<String> {
     let mut holders: Vec<(usize, &(String, bool, f64))> = listed.iter().enumerate().filter(|(_, c)| c.1).collect();
     holders.sort_by(|a, b| b.1 .2.total_cmp(&a.1 .2));
@@ -9601,19 +7660,16 @@ fn restore_order(listed: &[(String, bool, f64)], slots: usize) -> Vec<String> {
     holders.iter().map(|(_, c)| c.0.clone()).chain(listed.iter().filter(|c| !c.1).map(|c| c.0.clone())).collect()
 }
 
-fn chat_file(chat_id: &str) -> std::path::PathBuf {
+fn chat_file(chat_id: &str) -> PathBuf {
     paths::work("chats").join(format!("{}.json", paths::base_name(chat_id)))
 }
 
-/// Saved chats that are not open right now, newest first (archived ones too: each says whether it is).
+/// Saved chats that are not open right now, newest first (including archived).
 pub fn history() -> Vec<Value> {
     let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
     saved_in(&paths::work("chats"), &open, None)
 }
 
-/// The saved chats the window lists (under Earlier, in Command+K): those not open and not archived, newest first.
-/// A summary of a saved chat file cached by `(mtime, len)` so repeated `/api/history` listings avoid re-reading
-/// unchanged `.json` files.
 #[cfg(not(test))]
 #[derive(Clone)]
 struct SavedSummary {
@@ -9630,55 +7686,44 @@ pub fn listed_and_archived() -> (Vec<Value>, Vec<Value>) {
     saved_in_split(&paths::work("chats"), &open)
 }
 
-/// The chats pinned to the top of their project in the sidebar: the open ones, and the saved ones (they come back
-/// pinned when they are opened again).
+/// Chats pinned to the top of their project in the sidebar (open and saved).
 pub fn pinned(saved: &[Value]) -> Vec<String> {
-    let open = agents().into_iter().filter(|a| a.st.lock().unwrap().pinned).map(|a| a.id.clone());
+    let open = agents().into_iter().filter(|a| a.lock().pinned).map(|a| a.id.clone());
     open.chain(saved.iter().filter(|c| c["pinned"] == true).filter_map(|c| c["id"].as_str().map(str::to_string))).collect()
 }
 
-/// A saved chat's file with `key` set to `value`, written whole (as `Agent::save` writes it). Only for a chat that is
-/// not open: an open one keeps its own state and saves it itself.
 fn mark_saved(chat_id: &str, key: &str, value: Value) -> bool {
     let file = chat_file(chat_id);
-    let Some(mut d) = fs::read_to_string(&file).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { return false };
-    if !d.is_object() {
-        return false;
-    }
+    let Some(mut d) = read_chat_json(chat_id).filter(Value::is_object) else { return false };
     d[key] = value;
     paths::write_atomic_file(&file, d.to_string().as_bytes(), true).is_ok()
 }
 
+fn update_open_or_saved(chat_id: &str, key: &str, value: Value, on_open: impl FnOnce(&Arc<Agent>)) -> bool {
+    let chat_id = paths::base_name(chat_id);
+    match get(&chat_id) {
+        Some(a) => {
+            on_open(&a);
+            a.save();
+            true
+        }
+        None => mark_saved(&chat_id, key, value),
+    }
+}
+
 /// Updates `agent_owner` on an open or saved chat so server-agent spawned chats stay grouped under their agent.
 pub fn set_chat_agent_owner(chat_id: &str, owner: Option<&str>) -> bool {
-    let chat_id = paths::base_name(chat_id);
     let clean = owner.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    match get(&chat_id) {
-        Some(a) => {
-            a.set_agent_owner(clean.as_deref());
-            a.save();
-            true
-        }
-        None => mark_saved(&chat_id, "agent_owner", match clean { Some(v) => json!(v), None => Value::Null }),
-    }
+    let val = clean.as_deref().map_or(Value::Null, |v| json!(v));
+    update_open_or_saved(chat_id, "agent_owner", val, |a| a.set_agent_owner(clean.as_deref()))
 }
 
-/// Pin a chat to the top of its project in the sidebar, or unpin it. Kept with the chat, open or saved.
+/// Pin or unpin a chat in the sidebar (open or saved).
 pub fn set_pinned(chat_id: &str, on: bool) -> bool {
-    let chat_id = paths::base_name(chat_id);
-    match get(&chat_id) {
-        Some(a) => {
-            a.st.lock().unwrap().pinned = on;
-            // (an empty chat is not saved yet: it keeps the pin until its first message saves it)
-            a.save();
-            true
-        }
-        None => mark_saved(&chat_id, "pinned", json!(on)),
-    }
+    update_open_or_saved(chat_id, "pinned", json!(on), |a| a.lock().pinned = on)
 }
 
-/// The sidebar's move of a chat to another project (`Agent::move_to_project`; `to` empty: out of any project). A saved
-/// chat that is not open is opened for it and closed again after, so it stays as the user left it.
+/// Move a chat to another project (`to` empty removes it from any project).
 pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
@@ -9695,33 +7740,21 @@ pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
 
 pub fn is_protected_standing_chat(chat_id: &str) -> bool {
     let cid = paths::base_name(chat_id);
-    if cid.is_empty() {
-        return false;
-    }
-    if crate::server_agents::is_director_chat(&cid) {
-        return true;
-    }
-    if get(&cid).is_some_and(|a| a.is_persistent()) {
-        return true;
-    }
-    fs::read_to_string(chat_file(&cid))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .is_some_and(|d| d["persistent"] == true)
+    !cid.is_empty()
+        && (crate::server_agents::is_director_chat(&cid)
+            || get(&cid).is_some_and(|a| a.is_persistent())
+            || read_chat_json(&cid).is_some_and(|d| d["persistent"] == true))
 }
 
-/// Clear a chat's conversation in place while keeping the same chat ID (e.g. Director's Clear conversation action).
+/// Clear a chat's conversation in place while keeping the same chat ID.
 pub fn clear_chat(chat_id: &str) -> Result<(), String> {
     let cid = paths::base_name(chat_id);
     let agent = get(&cid).or_else(|| open_chat(&cid)).ok_or_else(|| "That chat was not found.".to_string())?;
-    {
-        let st = agent.st.lock().unwrap();
+    let left = {
+        let mut st = agent.lock();
         if not_free(&st) {
             return Err("Wait until it finishes working before clearing.".into());
         }
-    }
-    let left = {
-        let mut st = agent.st.lock().unwrap();
         st.log.clear();
         st.session = None;
         st.ctx = Context::default();
@@ -9736,9 +7769,7 @@ pub fn clear_chat(chat_id: &str) -> Result<(), String> {
         st.turned = false;
         st.live.take()
     };
-    if let Some(l) = left {
-        thread::spawn(move || l.close());
-    }
+    spawn_close(left);
     agent.save();
     remember_open();
     BUS.put("agent_cleared", json!({"agent": agent.id}));
@@ -9747,16 +7778,11 @@ pub fn clear_chat(chat_id: &str) -> Result<(), String> {
 
 /// Light metadata read of a saved chat JSON file without loading or occupying an open agent slot.
 pub fn saved_chat_meta(chat_id: &str) -> Option<(String, bool, f64)> {
-    let d: Value = serde_json::from_str(&fs::read_to_string(chat_file(chat_id)).ok()?).ok()?;
-    Some((
-        d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat").to_string(),
-        d["persistent"] == true,
-        d["updated"].as_f64().unwrap_or(0.0),
-    ))
+    let d = read_chat_json(chat_id)?;
+    Some((d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat").to_string(), d["persistent"] == true, d["updated"].as_f64().unwrap_or(0.0)))
 }
 
-/// Archive a finished chat: it closes (as Close in the sidebar closes it) and leaves the sidebar and the chat list,
-/// without being deleted. Settings › Chats lists it, to open or put back. Never while it is working.
+/// Archive a finished chat, closing it if open and hiding it from the main list.
 pub fn archive_chat(chat_id: &str) -> Result<(), String> {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
@@ -9764,7 +7790,7 @@ pub fn archive_chat(chat_id: &str) -> Result<(), String> {
     }
     if let Some(a) = get(&chat_id) {
         {
-            let mut st = a.st.lock().unwrap();
+            let mut st = a.lock();
             if not_free(&st) {
                 return Err("It is still working. Stop it or let it finish, then archive it.".into());
             }
@@ -9773,7 +7799,6 @@ pub fn archive_chat(chat_id: &str) -> Result<(), String> {
             }
             st.archived = true;
         }
-        // closing saves it, archived (and a later save of the closed chat keeps it so)
         remove_agent(&chat_id);
         return if chat_file(&chat_id).exists() { Ok(()) } else { Err("The chat could not be saved, so it was not archived.".into()) };
     }
@@ -9783,31 +7808,23 @@ pub fn archive_chat(chat_id: &str) -> Result<(), String> {
     if mark_saved(&chat_id, "archived", json!(true)) { Ok(()) } else { Err("The chat could not be archived.".into()) }
 }
 
-/// Take a chat out of the archive: it is among the saved chats again (under Earlier in the chat list).
+/// Take a chat out of the archive so it appears under Earlier again.
 pub fn unarchive_chat(chat_id: &str) -> bool {
-    let chat_id = paths::base_name(chat_id);
-    match get(&chat_id) {
-        // opened meanwhile: opening it already took it out of the archive
-        Some(a) => {
-            a.st.lock().unwrap().archived = false;
-            a.save();
-            true
-        }
-        None => mark_saved(&chat_id, "archived", json!(false)),
-    }
+    update_open_or_saved(chat_id, "archived", json!(false), |a| a.lock().archived = false)
 }
 
-/// Where deleted chats are kept. Deleting only moves a chat here, so it can be put back.
-fn deleted_dir() -> std::path::PathBuf {
-    paths::work("chats").join("deleted")
-}
+fn deleted_dir() -> PathBuf { paths::work("chats").join("deleted") }
 
 /// Chats that were deleted and can still be put back, newest first.
-pub fn deleted() -> Vec<Value> {
-    saved_in(&deleted_dir(), &[], None)
+pub fn deleted() -> Vec<Value> { saved_in(&deleted_dir(), &[], None) }
+
+fn json_skip_ws(b: &[u8], mut i: usize) -> usize {
+    while b.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
 }
 
-/// Advance past a JSON string starting at the opening `"` and return the index after the closing `"`.
 fn json_skip_string(b: &[u8], mut i: usize) -> Option<usize> {
     if b.get(i) != Some(&b'"') {
         return None;
@@ -9823,7 +7840,6 @@ fn json_skip_string(b: &[u8], mut i: usize) -> Option<usize> {
     None
 }
 
-/// Advance past any JSON value starting at `i` (whitespace already skipped) and return the index after it.
 fn json_skip_value(b: &[u8], mut i: usize) -> Option<usize> {
     match *b.get(i)? {
         b'"' => json_skip_string(b, i),
@@ -9857,213 +7873,190 @@ fn json_skip_value(b: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
+fn json_walk_object(b: &[u8], mut i: usize, mut on_field: impl FnMut(&[u8], (usize, usize)) -> bool) -> Option<usize> {
+    if b.get(i) != Some(&b'{') {
+        return None;
+    }
+    i = json_skip_ws(b, i + 1);
+    while i < b.len() && b[i] != b'}' {
+        let ks = i;
+        let ke = json_skip_string(b, ks)?;
+        i = json_skip_ws(b, ke);
+        if b.get(i) != Some(&b':') {
+            return None;
+        }
+        let vs = json_skip_ws(b, i + 1);
+        let ve = json_skip_value(b, vs)?;
+        if !on_field(&b[ks..ke], (vs, ve)) {
+            return None;
+        }
+        i = json_skip_ws(b, ve);
+        if b.get(i) == Some(&b',') {
+            i = json_skip_ws(b, i + 1);
+        }
+    }
+    (b.get(i) == Some(&b'}')).then_some(i + 1)
+}
+
 /// Count `{"kind":"user",...}` items in a JSON array slice without allocating a DOM for event bodies.
 fn count_user_events_slice(b: &[u8]) -> Option<usize> {
-    let ws = |mut i: usize| {
-        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        }
-        i
-    };
-    let mut i = ws(0);
+    let mut i = json_skip_ws(b, 0);
     if b.get(i) != Some(&b'[') {
         return None;
     }
-    i = ws(i + 1);
+    i = json_skip_ws(b, i + 1);
     let mut count = 0usize;
     while i < b.len() && b[i] != b']' {
         if b[i] == b'{' {
-            i = ws(i + 1);
             let mut is_u = false;
-            while i < b.len() && b[i] != b'}' {
-                let ks = i;
-                let ke = json_skip_string(b, ks)?;
-                i = ws(ke);
-                if b.get(i) != Some(&b':') {
-                    return None;
-                }
-                i = ws(i + 1);
-                let vs = i;
-                let ve = json_skip_value(b, vs)?;
-                if &b[ks..ke] == b"\"kind\"" && &b[vs..ve] == b"\"user\"" {
+            i = json_skip_ws(b, json_walk_object(b, i, |k, (vs, ve)| {
+                if k == b"\"kind\"" && &b[vs..ve] == b"\"user\"" {
                     is_u = true;
                 }
-                i = ws(ve);
-                if b.get(i) == Some(&b',') {
-                    i = ws(i + 1);
-                }
-            }
-            if b.get(i) != Some(&b'}') {
-                return None;
-            }
-            i = ws(i + 1);
+                true
+            })?);
             if is_u {
                 count += 1;
             }
         } else {
-            i = ws(json_skip_value(b, i)?);
+            i = json_skip_ws(b, json_skip_value(b, i)?);
         }
         if b.get(i) == Some(&b',') {
-            i = ws(i + 1);
+            i = json_skip_ws(b, i + 1);
         }
     }
     (b.get(i) == Some(&b']')).then_some(count)
 }
 
-/// Parse only the small header fields of a saved chat JSON file, skipping the multi-MB `events` DOM.
-fn parse_saved_summary_fast(b: &[u8], stem: &str) -> Option<(bool, Value)> {
-    let ws = |mut i: usize| {
-        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
-            i += 1;
-        }
-        i
-    };
-    let mut i = ws(0);
-    if b.get(i) != Some(&b'{') {
-        return None;
-    }
-    i = ws(i + 1);
-    let mut pinned = false;
-    let mut archived = false;
-    let mut persistent = false;
-    let mut agent_owner = Value::Null;
-    let mut id: Option<String> = None;
-    let mut name: Option<String> = None;
-    let mut updated = 0.0f64;
-    let mut ai: Option<String> = None;
-    let mut project = Value::Null;
-    let mut role = Value::Null;
-    let mut parent = Value::Null;
-    let mut team = Value::Null;
-    let mut expert_is_str = false;
-    let mut user_count: Option<usize> = None;
-    let mut events_span: Option<(usize, usize)> = None;
+#[derive(Default)]
+struct SummaryFields {
+    pinned: bool,
+    archived: bool,
+    persistent: bool,
+    agent_owner: Value,
+    id: Option<String>,
+    name: Option<String>,
+    updated: f64,
+    ai: Option<String>,
+    project: Value,
+    role: Value,
+    parent: Value,
+    team: Value,
+    expert_is_str: bool,
+}
 
-    while i < b.len() && b[i] != b'}' {
-        let ks = i;
-        let ke = json_skip_string(b, ks)?;
-        i = ws(ke);
-        if b.get(i) != Some(&b':') {
-            return None;
-        }
-        i = ws(i + 1);
-        let vs = i;
-        let ve = json_skip_value(b, vs)?;
+impl SummaryFields {
+    fn into_summary(self, stem: &str, messages: usize) -> (bool, Value) {
+        let raw_name = self.name.as_deref().unwrap_or("");
+        let shown_name = if raw_name.is_empty() { "Chat" } else { raw_name };
+        let expert = if self.expert_is_str { json!(raw_name.split(':').next().unwrap_or("").trim()) } else { Value::Null };
+        (
+            self.archived,
+            json!({
+                "pinned": self.pinned, "archived": self.archived, "persistent": self.persistent,
+                "agent_owner": self.agent_owner, "id": self.id.as_deref().unwrap_or(stem),
+                "name": shown_name, "updated": self.updated, "messages": messages,
+                "ai": self.ai.as_deref().unwrap_or("claude"), "project": self.project,
+                "role": self.role, "parent": self.parent, "team": self.team, "expert": expert,
+            }),
+        )
+    }
+}
+
+fn parse_saved_summary_fast(b: &[u8], stem: &str) -> Option<(bool, Value)> {
+    let mut f = SummaryFields::default();
+    let (mut user_count, mut events_span) = (None::<usize>, None::<(usize, usize)>);
+    json_walk_object(b, json_skip_ws(b, 0), |k, (vs, ve)| {
         let val = &b[vs..ve];
-        match &b[ks..ke] {
-            b"\"pinned\"" => pinned = val == b"true",
-            b"\"archived\"" => archived = val == b"true",
-            b"\"persistent\"" => persistent = val == b"true",
-            b"\"agent_owner\"" => agent_owner = serde_json::from_slice(val).ok()?,
-            b"\"id\"" => id = serde_json::from_slice::<Option<String>>(val).ok()?,
-            b"\"name\"" => name = serde_json::from_slice::<Option<String>>(val).ok()?,
-            b"\"updated\"" => updated = serde_json::from_slice::<Value>(val).ok()?.as_f64().unwrap_or(0.0),
-            b"\"ai\"" => ai = serde_json::from_slice::<Option<String>>(val).ok()?,
-            b"\"project\"" => project = serde_json::from_slice(val).ok()?,
-            b"\"role\"" => role = serde_json::from_slice(val).ok()?,
-            b"\"parent\"" => parent = serde_json::from_slice(val).ok()?,
-            b"\"team\"" => team = serde_json::from_slice(val).ok()?,
-            b"\"expert\"" => expert_is_str = val.first() == Some(&b'"'),
-            b"\"user_count\"" => user_count = serde_json::from_slice::<Option<usize>>(val).ok()?,
-            b"\"events\"" => events_span = Some((vs, ve)),
-            _ => {}
-        }
-        i = ws(ve);
-        if b.get(i) == Some(&b',') {
-            i = ws(i + 1);
-        }
-    }
-    if b.get(i) != Some(&b'}') {
-        return None;
-    }
-    let messages = match user_count {
-        Some(n) => n,
-        None => match events_span {
-            Some((s, e)) => count_user_events_slice(&b[s..e]).unwrap_or(0),
-            None => 0,
-        },
-    };
-    let raw_name = name.as_deref().unwrap_or("");
-    let shown_name = if raw_name.is_empty() { "Chat" } else { raw_name };
-    let expert = if expert_is_str { json!(raw_name.split(':').next().unwrap_or("").trim()) } else { Value::Null };
-    let summary = json!({
-        "pinned": pinned, "archived": archived, "persistent": persistent,
-        "agent_owner": agent_owner,
-        "id": id.as_deref().unwrap_or(stem),
-        "name": shown_name,
-        "updated": updated,
-        "messages": messages,
-        "ai": ai.as_deref().unwrap_or("claude"),
-        "project": project, "role": role, "parent": parent,
-        "team": team,
-        "expert": expert,
-    });
-    Some((archived, summary))
+        (|| -> Option<()> {
+            match k {
+                b"\"pinned\"" => f.pinned = val == b"true",
+                b"\"archived\"" => f.archived = val == b"true",
+                b"\"persistent\"" => f.persistent = val == b"true",
+                b"\"agent_owner\"" => f.agent_owner = serde_json::from_slice(val).ok()?,
+                b"\"id\"" => f.id = serde_json::from_slice(val).ok()?,
+                b"\"name\"" => f.name = serde_json::from_slice(val).ok()?,
+                b"\"updated\"" => f.updated = serde_json::from_slice::<Value>(val).ok()?.as_f64().unwrap_or(0.0),
+                b"\"ai\"" => f.ai = serde_json::from_slice(val).ok()?,
+                b"\"project\"" => f.project = serde_json::from_slice(val).ok()?,
+                b"\"role\"" => f.role = serde_json::from_slice(val).ok()?,
+                b"\"parent\"" => f.parent = serde_json::from_slice(val).ok()?,
+                b"\"team\"" => f.team = serde_json::from_slice(val).ok()?,
+                b"\"expert\"" => f.expert_is_str = val.first() == Some(&b'"'),
+                b"\"user_count\"" => user_count = serde_json::from_slice(val).ok()?,
+                b"\"events\"" => events_span = Some((vs, ve)),
+                _ => {}
+            }
+            Some(())
+        })()
+        .is_some()
+    })?;
+    let messages = user_count.unwrap_or_else(|| events_span.and_then(|(s, e)| count_user_events_slice(&b[s..e])).unwrap_or(0));
+    Some(f.into_summary(stem, messages))
 }
 
 #[cfg(not(test))]
-fn evict_saved_summary(path: &std::path::Path) {
+fn evict_saved_summary(path: &Path) {
     SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
 }
 
 #[cfg(test)]
-fn evict_saved_summary(_path: &std::path::Path) {}
+fn evict_saved_summary(_path: &Path) {}
 
-/// Parse one saved chat summary from its raw JSON bytes, returning `(archived, summary_json)`.
 fn parse_saved_summary_bytes(bytes: &[u8], stem: &str) -> Option<(bool, Value)> {
     if let Some(fast) = parse_saved_summary_fast(bytes, stem) {
         return Some(fast);
     }
     let d: Value = serde_json::from_slice(bytes).ok()?;
-    let archived = d["archived"] == true;
-    let summary = json!({
-        "pinned": d["pinned"] == true, "archived": archived, "persistent": d["persistent"] == true,
-        "agent_owner": d["agent_owner"],
-        "id": d["id"].as_str().unwrap_or(stem),
-        "name": d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"),
-        "updated": d["updated"].as_f64().unwrap_or(0.0),
-        "messages": d["user_count"].as_u64().map(|n| n as usize).unwrap_or_else(|| d["events"].as_array().map(|e| e.iter().filter(|e| is_user(e)).count()).unwrap_or(0)),
-        "ai": d["ai"].as_str().unwrap_or("claude"),
-        // the window lists a game's earlier chats under the game, and never an expert's
-        "project": d["project"], "role": d["role"], "parent": d["parent"],
-        // an expert's request and name, so a review item that names only the request can still say who made it
-        "team": d["team"],
-        "expert": if d["expert"].is_string() { json!(d["name"].as_str().unwrap_or("").split(':').next().unwrap_or("").trim()) } else { Value::Null },
-    });
-    Some((archived, summary))
+    let messages = d["user_count"]
+        .as_u64()
+        .map(|n| n as usize)
+        .unwrap_or_else(|| d["events"].as_array().map(|e| e.iter().filter(|e| is_user(e)).count()).unwrap_or(0));
+    let f = SummaryFields {
+        pinned: d["pinned"] == true,
+        archived: d["archived"] == true,
+        persistent: d["persistent"] == true,
+        agent_owner: d["agent_owner"].clone(),
+        id: d["id"].as_str().map(str::to_string),
+        name: d["name"].as_str().map(str::to_string),
+        updated: d["updated"].as_f64().unwrap_or(0.0),
+        ai: d["ai"].as_str().map(str::to_string),
+        project: d["project"].clone(),
+        role: d["role"].clone(),
+        parent: d["parent"].clone(),
+        team: d["team"].clone(),
+        expert_is_str: d["expert"].is_string(),
+    };
+    Some(f.into_summary(stem, messages))
 }
 
-/// Parse one saved chat summary, returning `(archived, summary_json)`.
-fn parse_saved_summary(path: &std::path::Path, stem: &str) -> Option<(bool, Value)> {
-    let bytes = fs::read(path).ok()?;
-    parse_saved_summary_bytes(&bytes, stem)
+fn parse_saved_summary(path: &Path, stem: &str) -> Option<(bool, Value)> {
+    parse_saved_summary_bytes(&fs::read(path).ok()?, stem)
 }
 
 fn load_saved_summary(entry: &fs::DirEntry, stem: &str) -> Option<(bool, Value)> {
     let path = entry.path();
     #[cfg(not(test))]
-    {
-        if let Ok(meta) = entry.metadata() {
-            let sig = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
-            if let Some((t, l, cached)) = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned() {
-                if t == sig.0 && l == sig.1 {
-                    return Some((cached.archived, cached.value));
-                }
-            }
-            let parsed = parse_saved_summary(&path, stem)?;
-            let mut cache = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.len() >= 4096 && !cache.contains_key(&path) {
-                // Evict the oldest half by mtime instead of a full cliff clear, then return freed arenas.
-                let mut by_age: Vec<(SystemTime, PathBuf)> = cache.iter().map(|(p, (t, _, _))| (*t, p.clone())).collect();
-                by_age.sort_by_key(|(t, _)| *t);
-                for (_, old_path) in by_age.into_iter().take(cache.len() / 2) {
-                    cache.remove(&old_path);
-                }
-                paths::return_freed_memory();
-            }
-            cache.insert(path, (sig.0, sig.1, SavedSummary { archived: parsed.0, value: parsed.1.clone() }));
-            return Some(parsed);
+    if let Ok(meta) = entry.metadata() {
+        let sig = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
+        if let Some((t, l, cached)) = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned()
+            && t == sig.0
+            && l == sig.1
+        {
+            return Some((cached.archived, cached.value));
         }
+        let parsed = parse_saved_summary(&path, stem)?;
+        let mut cache = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 4096 && !cache.contains_key(&path) {
+            let mut by_age: Vec<(SystemTime, PathBuf)> = cache.iter().map(|(p, (t, _, _))| (*t, p.clone())).collect();
+            by_age.sort_by_key(|(t, _)| *t);
+            for (_, old_path) in by_age.into_iter().take(cache.len() / 2) {
+                cache.remove(&old_path);
+            }
+            paths::return_freed_memory();
+        }
+        cache.insert(path, (sig.0, sig.1, SavedSummary { archived: parsed.0, value: parsed.1.clone() }));
+        return Some(parsed);
     }
     #[cfg(test)]
     let _ = entry;
@@ -10076,10 +8069,7 @@ fn finish_saved(mut list: Vec<Value>) -> Vec<Value> {
     list
 }
 
-/// Single-pass listing over `dir`, returning `(non_archived, archived)` newest first (each truncated to 200).
-fn saved_in_split(dir: &std::path::Path, open: &[String]) -> (Vec<Value>, Vec<Value>) {
-    let mut listed: Vec<Value> = Vec::new();
-    let mut archived_out: Vec<Value> = Vec::new();
+fn scan_saved_dir(dir: &Path, open: &[String], mut on_item: impl FnMut(bool, Value)) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let Some(stem) = name.strip_suffix(".json") else { continue };
@@ -10090,35 +8080,28 @@ fn saved_in_split(dir: &std::path::Path, open: &[String]) -> (Vec<Value>, Vec<Va
         if summary["persistent"] == true || summary["agent_owner"].as_str().is_some_and(|s| !s.trim().is_empty()) {
             continue;
         }
-        if is_arch {
-            archived_out.push(summary);
-        } else {
-            listed.push(summary);
-        }
+        on_item(is_arch, summary);
     }
+}
+
+fn saved_in_split(dir: &Path, open: &[String]) -> (Vec<Value>, Vec<Value>) {
+    let (mut listed, mut archived_out) = (Vec::new(), Vec::new());
+    scan_saved_dir(dir, open, |is_arch, summary| {
+        if is_arch { archived_out.push(summary); } else { listed.push(summary); }
+    });
     (finish_saved(listed), finish_saved(archived_out))
 }
 
-/// The chats saved in `dir` that are not open, newest first; with `archived`, only those archived (true) or not.
-fn saved_in(dir: &std::path::Path, open: &[String], archived: Option<bool>) -> Vec<Value> {
-    let mut out: Vec<Value> = Vec::new();
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let Some(stem) = name.strip_suffix(".json") else { continue };
-        if open.iter().any(|id| id == stem) {
-            continue;
+fn saved_in(dir: &Path, open: &[String], archived: Option<bool>) -> Vec<Value> {
+    let mut out = Vec::new();
+    scan_saved_dir(dir, open, |is_arch, summary| {
+        if archived.is_none_or(|want| want == is_arch) {
+            out.push(summary);
         }
-        let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
-        if summary["persistent"] == true || summary["agent_owner"].as_str().is_some_and(|s| !s.trim().is_empty()) || archived.is_some_and(|want| want != is_arch) {
-            continue;
-        }
-        out.push(summary);
-    }
+    });
     finish_saved(out)
 }
 
-/// The `agent_new` event for a reopened chat: its name and AI, and for a helper its role, the chat that started it,
-/// its request and its expert, so the window can fold it under that chat as it did before the restart.
 fn restored_event(id: &str, name: &str, d: &Value) -> Value {
     let mut e = json!({"agent": id, "name": name, "restored": true, "ai": d["ai"].as_str().unwrap_or("claude"), "persistent": d["persistent"] == true});
     for key in ["role", "parent", "team", "agent_owner"] {
@@ -10128,7 +8111,6 @@ fn restored_event(id: &str, name: &str, d: &Value) -> Value {
     }
     if let Some(x) = d["expert"].as_str().filter(|v| !v.is_empty()) {
         e["expert_id"] = json!(x);
-        // an expert's chat is titled "<expert>: <job>" (team.rs), so its name is the part before the colon
         e["expert"] = json!(name.split(':').next().unwrap_or(name).trim());
     }
     e
@@ -10141,47 +8123,43 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         return Some(a);
     }
     crate::orchestrator::EFFECTS.await_pending(&chat_id);
-    let d: Value = serde_json::from_str(&fs::read_to_string(chat_file(&chat_id)).ok()?).ok()?;
+    let d = read_chat_json(&chat_id)?;
     let agent = Agent::new(chat_id, d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"));
-    let events = d["events"].as_array().cloned().unwrap_or_default();
-    // the whole chat is read in before it is among the open ones: nothing (a message, a save, a move) ever finds it
-    // there half made, without its conversation, its AI or its log
+    let s_opt = |k: &str| d[k].as_str().map(str::to_string);
+    let b_or = |k: &str| d[k].as_bool().unwrap_or(false);
     let (replayed, restored_q) = {
-        // a helper that handed its result back stays finished after a restart, so it takes no agent slot
-        let mut st = agent.st.lock().unwrap();
-        st.team = d["team"].as_str().map(str::to_string);
-        st.result_written = d["result_written"].as_bool().unwrap_or(false);
-        st.turned = true; // a saved chat: whatever it was doing is over
+        let mut st = agent.lock();
+        st.team = s_opt("team");
+        st.result_written = b_or("result_written");
+        st.turned = true;
         st.named = true;
-        st.session = d["session"].as_str().map(str::to_string);
-        st.project = d["project"].as_str().map(str::to_string);
-        st.role = d["role"].as_str().map(str::to_string);
-        st.expert = d["expert"].as_str().map(str::to_string);
-        // a reopened expert keeps its instructions (rbxroster caps them at 16,000 characters)
-        st.expert_text = d["expert_text"].as_str().map(str::to_string);
-        st.parent = d["parent"].as_str().map(str::to_string);
-        // chats saved before there was a choice were all Claude's
+        st.session = s_opt("session");
+        st.project = s_opt("project");
+        st.role = s_opt("role");
+        st.expert = s_opt("expert");
+        st.expert_text = s_opt("expert_text");
+        st.parent = s_opt("parent");
         st.ai = Some(d["ai"].as_str().unwrap_or("claude").to_string());
-        st.model = d["model"].as_str().map(str::to_string);
-        st.handover = d["handover"].as_str().map(str::to_string);
+        st.model = s_opt("model");
+        st.handover = s_opt("handover");
         st.handover_summary = Stored::read(&d["handover_summary"]);
         st.carry = CarryWaiting::read(&d["carry"]);
         st.carry_fallback = d["carry_fallback"].as_str().map(|h| (Some(h.to_string()), None));
-        st.account_name = d["account_name"].as_str().map(str::to_string);
-        // (any place an added account can have: a chat on account 3 or later stays on it after a restart)
+        st.account_name = s_opt("account_name");
         st.account = d["account"].as_u64().filter(|a| *a <= crate::accounts::MOST as u64 + 1).unwrap_or(0) as u8;
-        st.account_at = d["account_at"].as_f64().filter(|t| *t > 0.0).unwrap_or_else(|| if st.account >= 1 { d["updated"].as_f64().filter(|t| *t > 0.0).unwrap_or_else(paths::now_secs) } else { 0.0 });
-        st.account_pinned = d["account_pinned"].as_bool().unwrap_or(false);
-        st.account_pick = d["account_pick"].as_str().map(str::to_string);
-        // (not `archived`: a chat that is opened again is out of the archive)
-        st.pinned = d["pinned"].as_bool().unwrap_or(false);
-        st.persistent = d["persistent"].as_bool().unwrap_or(false);
+        st.account_at = d["account_at"]
+            .as_f64()
+            .filter(|t| *t > 0.0)
+            .unwrap_or_else(|| if st.account >= 1 { d["updated"].as_f64().filter(|t| *t > 0.0).unwrap_or_else(paths::now_secs) } else { 0.0 });
+        st.account_pinned = b_or("account_pinned");
+        st.account_pick = s_opt("account_pick");
+        st.pinned = b_or("pinned");
+        st.persistent = b_or("persistent");
         st.agent_owner = d["agent_owner"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-        st.log = events.iter().filter(|e| e["kind"].is_string()).cloned().collect();
+        st.log = d["events"].as_array().into_iter().flatten().filter(|e| e["kind"].is_string()).cloned().collect();
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);
         st.queue = load_queue(&d["queued"]);
-        // a compaction the app was closed (or ended) in the middle of did not go on without it
         stop_open_rows(&mut st.log);
         let (items, kept) = queue_shown(&st);
         let q = (!items.is_empty()).then_some(json!({"items": items, "paused": false, "kept": kept}));
@@ -10189,7 +8167,6 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     };
     {
         let mut all = AGENTS.lock().unwrap();
-        // opened meanwhile by another request: that one is the chat
         if let Some(a) = all.iter().find(|a| a.id == agent.id) {
             return Some(a.clone());
         }
@@ -10198,58 +8175,44 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         }
         all.push(agent.clone());
     }
-    // with who started it, so the window folds an expert's chat under its Lead's
     let mut batch: Vec<(String, Value)> = Vec::with_capacity(replayed.len() + 3);
+    let push_with_agent = |batch: &mut Vec<(String, Value)>, kind: &str, mut val: Value| {
+        if let Some(o) = val.as_object_mut() {
+            o.insert("agent".into(), json!(agent.id));
+        }
+        batch.push((kind.into(), val));
+    };
     batch.push(("agent_new".into(), restored_event(&agent.id, &agent.name(), &d)));
-    if let Some(pick) = agent.st.lock().unwrap().account_pick.clone() {
-        let ai_now = d["ai"].as_str().unwrap_or("claude");
-        let place = account_pick_place(ai_now, &pick);
+    if let Some(pick) = agent.lock().account_pick.clone() {
+        let place = account_pick_place(d["ai"].as_str().unwrap_or("claude"), &pick);
         if place > 0 {
             batch.push(("account_pick".into(), json!({"agent": agent.id, "account": place})));
         }
     }
-    for e in &replayed {
-        let Some(kind) = e["kind"].as_str() else { continue };
-        let mut shown = e.as_object().cloned().unwrap_or_default();
-        shown.remove("kind");
-        shown.insert("agent".into(), json!(agent.id));
-        batch.push((kind.into(), Value::Object(shown)));
-    }
-    // the chat's project as it is saved, said last: a log may have no "project" event at all (a chat moved in from
-    // another computer, or one tied before its first message was saved), and the window lists a chat by it
+    batch.extend(replayed.iter().filter_map(|e| tag_log_event(e, &agent.id)));
     if let Some(p) = agent.project().filter(|p| !p.is_empty()) {
-        let mut pe = projects::describe(&p);
-        if let Some(o) = pe.as_object_mut() {
-            o.insert("agent".into(), json!(agent.id));
-        }
-        batch.push(("project".into(), pe));
+        push_with_agent(&mut batch, "project", projects::describe(&p));
     }
-    let settled = replayed.last().map(|e| e["kind"] == "done").unwrap_or(false);
-    if !settled {
-        batch.push(("done".into(), json!({"agent": agent.id}))); // it was closed mid-reply: settle the view
+    if !replayed.last().is_some_and(|e| e["kind"] == "done") {
+        batch.push(("done".into(), json!({"agent": agent.id})));
     }
     if let Some(q) = restored_q {
-        let mut shown = q.as_object().cloned().unwrap_or_default();
-        shown.insert("agent".into(), json!(agent.id));
-        batch.push(("queued".into(), Value::Object(shown)));
+        push_with_agent(&mut batch, "queued", q);
     }
     BUS.put_batch(batch);
     if agent.role().is_none() {
-        crate::skills::warm(agent.project().as_deref()); // a reopened chat's skill index, made behind
+        crate::skills::warm(agent.project().as_deref());
         if d["ai"].as_str() == Some("gemini") && cfg!(not(test)) {
             thread::spawn(warm_gemini_standby);
         }
     }
-    if (agent.has_messages() || agent.is_persistent()) && !is_helper(&agent.st.lock().unwrap()) {
+    if (agent.has_messages() || agent.is_persistent()) && !is_helper(&agent.lock()) {
         remember_open();
     }
-    // an idle fresh chat that was only a placeholder makes way for the reopened one: never a chat the app started with
-    // a name (a studio run's Lead or a helper that has not said anything yet: removing it here, bypassing
-    // remove_agent, left its experts open; this was the race behind a flaky test)
     let placeholders: Vec<Arc<Agent>> = agents()
         .into_iter()
         .filter(|o| o.id != agent.id && !o.busy() && {
-            let st = o.st.lock().unwrap();
+            let st = o.lock();
             st.log.is_empty() && !st.named && !st.persistent && !is_helper(&st)
         })
         .collect();
@@ -10262,19 +8225,11 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
 
 // ------------------------------------------------------------------------------- moving a chat to another computer
 
-/// Where a chat that moved to another of the user's computers is kept: out of the lists, never erased.
-fn moved_dir() -> std::path::PathBuf {
-    paths::work("chats").join("moved")
-}
+fn moved_dir() -> PathBuf { paths::work("chats").join("moved") }
+fn carried_dir(chat_id: &str) -> PathBuf { paths::work("chats").join("carried").join(paths::base_name(chat_id)) }
 
-/// Where the AI's own conversation that came with a moved chat (`carry::Native`) waits for the chat's next message.
-fn carried_dir(chat_id: &str) -> std::path::PathBuf {
-    paths::work("chats").join("carried").join(paths::base_name(chat_id))
-}
-
-/// A conversation that came with a moved chat, noted in the chat's file (its files are in `carried_dir`): its AI,
-/// its id, and what the AI is told of the move (`move_note`) when it carries on in it.
-#[derive(Clone, Debug, PartialEq)]
+/// A native conversation carried from another computer (its files wait in `carried_dir`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
 struct CarryWaiting {
     ai: String,
     session: String,
@@ -10282,30 +8237,26 @@ struct CarryWaiting {
 }
 
 impl CarryWaiting {
-    fn json(&self) -> Value {
-        json!({"ai": self.ai, "session": self.session, "note": self.note})
-    }
-
+    fn json(&self) -> Value { serde_json::to_value(self).unwrap_or(Value::Null) }
     fn read(v: &Value) -> Option<CarryWaiting> {
-        Some(CarryWaiting { ai: v["ai"].as_str()?.to_string(), session: v["session"].as_str()?.to_string(), note: v["note"].as_str().unwrap_or("").to_string() })
+        Some(CarryWaiting {
+            ai: v["ai"].as_str()?.to_string(),
+            session: v["session"].as_str()?.to_string(),
+            note: v["note"].as_str().unwrap_or("").to_string(),
+        })
     }
 }
 
-/// The folder the chat's AI works in for its next turn (as `send` picks it), which a carried conversation is put in
-/// the AI's store for: Claude Code's (`claude_folder`), Cursor's per chat, else the project or the chat's own folder.
-fn carry_folder(kind: &str, chat_id: &str, project: Option<&str>) -> std::path::PathBuf {
-    let project = project.filter(|p| std::path::Path::new(p).is_dir());
+fn carry_folder(kind: &str, chat_id: &str, project: Option<&str>) -> PathBuf {
+    let project = project.filter(|p| Path::new(p).is_dir());
     match (kind, project) {
         ("claude", p) => claude_folder(p),
         ("cursor", _) => cursor::workspace(chat_id),
-        (_, Some(p)) => std::path::PathBuf::from(p),
+        (_, Some(p)) => PathBuf::from(p),
         (_, None) => paths::work(kind).join(chat_id),
     }
 }
 
-/// A carried conversation the AI did not take up (Cursor or OpenCode no longer has it, Claude Code found none, or
-/// the first turn on it ended before the AI said it had it): the chat forgets it and goes on with the hand-over it
-/// would have had without it. Whether there was one.
 fn carry_lost(st: &mut State) -> bool {
     let Some((handover, compact)) = st.carry_fallback.take() else { return false };
     st.session = None;
@@ -10314,51 +8265,41 @@ fn carry_lost(st: &mut State) -> bool {
     true
 }
 
-/// What the chat says when its AI did not take up the conversation that came with it.
 const CARRY_LOST: &str = "The agent's own memory of this chat didn't carry over to this computer, so it is given the chat so far as text instead. Send your message again to carry on.";
 
-/// Why a chat cannot move to another computer, if it cannot: an expert's chat stays with the chat that started it,
-/// and a chat with experts of its own (a Lead) keeps them here.
 fn cannot_move(agent: &Agent) -> Option<&'static str> {
-    if is_helper(&agent.st.lock().unwrap()) {
+    if is_helper(&agent.lock()) {
         return Some("An expert's chat stays on the computer of the chat that started it.");
     }
-    if !helpers_of(&agent.id).is_empty() || agent.st.lock().unwrap().team.is_some() {
+    if !helpers_of(&agent.id).is_empty() || agent.lock().team.is_some() {
         return Some("This chat has experts working for it, so it stays on this computer.");
     }
     None
 }
 
-/// How long a hold for a move lasts unless the page renews it (it does while the project's files copy).
 const MOVE_LEASE: f64 = 300.0;
 
-/// The page is moving this chat to another computer (`on`, again to renew the hold), or no longer is. From the first
-/// hold to the end of the move nothing new starts here, working or idle: a turn that ends, or a message sent from any
-/// window, keeps what the user sent for the move. `mv` is the page's id for this move: a hold for another move is
-/// refused, and only this move's own call lets it go.
+/// Hold or release a chat while it is being moved to another computer.
 pub fn hold_for_move(id: &str, on: bool, mv: &str) -> Result<(), String> {
     let agent = get(&paths::base_name(id)).ok_or("That chat is gone.")?;
     if on && let Some(why) = cannot_move(&agent) {
         return Err(why.into());
     }
     {
-        let mut st = agent.st.lock().unwrap();
+        let mut st = agent.lock();
         let live = st.moving && paths::now_secs() < st.move_until;
         if live && !mv.is_empty() && st.move_id.as_deref().is_some_and(|m| m != mv) {
             return Err(if on { "This chat is already moving." } else { "This chat is moving with another window." }.into());
         }
         st.moving = on;
-        st.move_id = if on && !mv.is_empty() { Some(mv.to_string()) } else { None };
+        st.move_id = (on && !mv.is_empty()).then(|| mv.to_string());
         st.move_until = if on { paths::now_secs() + MOVE_LEASE } else { 0.0 };
     }
     if on {
-        // (never holds up the move)
         agent.cancel_ahead();
-    }
-    if !on {
-        // what waited for the move goes now, as after any turn
+    } else {
         let held = {
-            let mut st = agent.st.lock().unwrap();
+            let mut st = agent.lock();
             if not_free(&st) { Vec::new() } else { take_held(&mut st) }
         };
         if !held.is_empty() {
@@ -10368,28 +8309,25 @@ pub fn hold_for_move(id: &str, on: bool, mv: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Before anything moves, asked of the computer the chat goes to: which AI would carry it on here (its own if it is
-/// installed, else this computer's default), whether that one is installed and known to be signed out, and whether
-/// there is room for one more open chat. Nothing is held or copied until this says yes.
+/// Check whether this computer can receive a moved chat on `ai` (or its fallback default AI).
 pub fn move_check(ai: &str) -> Value {
     let was = if paths::AIS.contains(&ai) { ai.to_string() } else { "claude".to_string() };
     let same = paths::find_ai(&was).is_some();
     let runs = if same { was } else { paths::default_ai() };
     json!({
-        "ai": runs, "same_ai": same, "installed": paths::find_ai(&runs).is_some(), "signed_out": crate::signin::known_out(&runs),
+        "ai": runs, "same_ai": same, "installed": paths::find_ai(&runs).is_some(),
+        "signed_out": crate::signin::known_out(&runs),
         "room": slots_taken(&AGENTS.lock().unwrap()) < MAX_AGENTS, "name": ai_label(&runs),
     })
 }
 
-/// The chat as it goes to another computer (`move_in` there): its name, AI and model, every event (so it reads the
-/// same there), the hand-over for the conversation it starts there (the chat so far as text, as for a switch of AI)
-/// and what the user sent while it worked. Refused while it works: the page moves it once the reply is over.
+/// Export an idle chat (events, handover, queued user messages, native session, files) for `move_in`.
 pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
     let agent = get(&paths::base_name(id)).ok_or("That chat is gone.")?;
     if let Some(why) = cannot_move(&agent) {
         return Err(why.into());
     }
-    let st = agent.st.lock().unwrap();
+    let st = agent.lock();
     this_move(&st, mv)?;
     if working(&st) {
         return Err("It is still working. It moves when the reply is over.".into());
@@ -10399,24 +8337,22 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
     }
     let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
     let (handover, _) = handover_plan(&st.log, ai_label(&ai), HANDOVER_CAP);
-    // what the user sent meanwhile, each with how it was to go (model, effort, Full auto, Studio, autopilot,
-    // overnight); the app's own wakes and carry-ons stay (they were for here). Attachments are this computer's files.
-    let queued: Vec<Value> = st.queue.iter().filter(|(_, _, a)| !a.wake && !a.app).map(|(_, t, a)| json!({"text": t, "model": a.model, "effort": a.effort, "full": a.full, "studio": a.studio, "autopilot": a.autopilot, "overnight": a.overnight, "attachments": a.attachments})).collect();
-    // (the summary written ahead goes too: a long chat is handed over there with it, as on a switch of AI here)
+    let queued: Vec<Value> = st
+        .queue
+        .iter()
+        .filter(|(_, _, a)| !a.wake && !a.app)
+        .map(|(_, t, a)| json!({"text": t, "model": a.model, "effort": a.effort, "full": a.full, "studio": a.studio, "autopilot": a.autopilot, "overnight": a.overnight, "attachments": a.attachments}))
+        .collect();
     let summary = st.handover_summary.as_ref().map(Stored::json);
     let mut out = json!({"id": agent.id, "name": st.name, "ai": ai, "model": st.model, "events": st.log, "handover": handover, "handover_summary": summary, "queued": queued});
-    // and the AI's own conversation, so it carries on there with its whole memory (`carry`): one that came here
-    // with the chat and has not been taken up yet goes on as it came
     let (session, account, waiting) = (st.session.clone(), st.account_name.clone(), st.carry.is_some());
     drop(st);
     let native = if waiting { carry::Native::load(&carried_dir(&agent.id)) } else { session.and_then(|s| carry::export(&ai, &s, account.as_deref())) };
-    if let Some(n) = native.map(|n| n.json()) {
-        // (all of it in one request of at most 64 MB: else the hand-over alone)
-        if serde_json::to_string(&out).map_or(0, |t| t.len()) + serde_json::to_string(&n).map_or(0, |t| t.len()) < MOVE_MOST {
-            out["native"] = n;
-        }
+    if let Some(n) = native.map(|n| n.json())
+        && serde_json::to_string(&out).map_or(0, |t| t.len()) + serde_json::to_string(&n).map_or(0, |t| t.len()) < MOVE_MOST
+    {
+        out["native"] = n;
     }
-    // and the pictures and files in it, while they fit in that request too (the oldest first)
     let wanted = chat_files(out["events"].as_array().into_iter().flatten().chain(out["queued"].as_array().into_iter().flatten()));
     let mut room = MOVE_MOST.saturating_sub(serde_json::to_string(&out).map_or(0, |t| t.len()));
     let mut files = Vec::new();
@@ -10432,14 +8368,10 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
     Ok(out)
 }
 
-/// Whether `name` is a plain file name, as attachments and the chat's pictures are named.
 fn plain_file_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 200 && !name.starts_with('.') && !name.contains(['/', '\\', ':', '\0'])
 }
 
-/// The files a chat (its events, and what waits to be sent) shows or was sent, each once, by Fridae's folder for
-/// them: "attachments" for what the user attached (an event's `att` or `attachments`, and pictures shown as `/att/`),
-/// "chat-images" for pictures shown in it (`/img/`).
 fn chat_files<'a>(events: impl Iterator<Item = &'a Value>) -> Vec<(&'static str, String)> {
     let mut out: Vec<(&'static str, String)> = Vec::new();
     let mut add = |dir: &'static str, name: &str| {
@@ -10448,7 +8380,6 @@ fn chat_files<'a>(events: impl Iterator<Item = &'a Value>) -> Vec<(&'static str,
         }
     };
     for e in events {
-        // (`pics`: the pictures an AI's words show, `attach::pictures_in`)
         let pics = e["pics"].as_object().into_iter().flat_map(|m| m.values());
         for u in e["images"].as_array().into_iter().chain(e["urls"].as_array()).flatten().chain(pics).filter_map(Value::as_str) {
             if let Some(n) = u.strip_prefix("/att/") {
@@ -10464,9 +8395,6 @@ fn chat_files<'a>(events: impl Iterator<Item = &'a Value>) -> Vec<(&'static str,
     out
 }
 
-/// The files that came with a moved chat (`move_out` there), saved in this computer's folders for them. A file of
-/// that name already here is kept: unless it is the same, the one that came is saved beside it under a new name.
-/// What was renamed, by (folder, old name): its new name.
 fn take_in_files(files: &Value) -> HashMap<(String, String), String> {
     let mut renamed = HashMap::new();
     for f in files.as_array().into_iter().flatten() {
@@ -10491,21 +8419,17 @@ fn take_in_files(files: &Value) -> HashMap<(String, String), String> {
     renamed
 }
 
-/// An event (or a waiting message) of a moved chat, pointing to its files' new names here (`take_in_files`).
 fn point_to_renamed(e: &mut Value, renamed: &HashMap<(String, String), String>) {
     if renamed.is_empty() {
         return;
     }
     let new = |dir: &str, n: &str| renamed.get(&(dir.to_string(), n.to_string())).cloned();
     let one = |u: &mut Value| {
-        let s = u.as_str().unwrap_or("").to_string();
-        let to = if let Some(n) = s.strip_prefix("/att/") {
-            new("attachments", n).map(|t| format!("/att/{t}"))
-        } else if let Some(n) = s.strip_prefix("/img/") {
-            new("chat-images", n).map(|t| format!("/img/{t}"))
-        } else {
-            None
-        };
+        let s = u.as_str().unwrap_or("");
+        let to = s
+            .strip_prefix("/att/")
+            .and_then(|n| new("attachments", n).map(|t| format!("/att/{t}")))
+            .or_else(|| s.strip_prefix("/img/").and_then(|n| new("chat-images", n).map(|t| format!("/img/{t}"))));
         if let Some(t) = to {
             *u = json!(t);
         }
@@ -10515,7 +8439,6 @@ fn point_to_renamed(e: &mut Value, renamed: &HashMap<(String, String), String>) 
             one(u);
         }
     }
-    // (`pics`: where each picture an AI's words show is kept, by the path the words give)
     for u in e.get_mut("pics").and_then(Value::as_object_mut).into_iter().flat_map(|m| m.values_mut()) {
         one(u);
     }
@@ -10528,48 +8451,34 @@ fn point_to_renamed(e: &mut Value, renamed: &HashMap<(String, String), String>) 
     }
 }
 
-/// The most a moving chat comes to with its AI's own conversation: under the 64 MB a request between two computers
-/// may have (`remote_host::BODY_LIMIT`).
 const MOVE_MOST: usize = 60_000_000;
 
-/// A step of a move (`move_out`, `moved_away`) goes only for the move that holds the chat: not for one taken back
-/// (or whose hold lapsed and the chat went on here), nor one another window started.
 fn this_move(st: &State, mv: &str) -> Result<(), String> {
-    if mv.is_empty() || st.move_id.as_deref() == Some(mv) && st.moving {
-        return Ok(());
+    if mv.is_empty() || (st.move_id.as_deref() == Some(mv) && st.moving) {
+        Ok(())
+    } else {
+        Err("This move was taken back, so the chat stays where it is.".into())
     }
-    Err("This move was taken back, so the chat stays where it is.".into())
 }
 
-/// The chats moved in here, by the page's id for their move: a step asked again (its answer lost on the way) gives
-/// the chat it made, never a second one. Only while the app runs: a move is over in seconds.
 static MOVED_IN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
-/// What a moved chat's events become on this computer: the same, but for the other computer's project lines (its
-/// folders are not here: the chat gets this computer's copy of the project after) and its account picked by hand
-/// (that computer's accounts are not this one's). Its account here is none yet, until its next message: one line
-/// says so to the page, if it had one. Nothing says it moved: the chat is the same chat, only run elsewhere. Only
-/// when its AI isn't set up here does one line say which AI carries it on.
 fn moved_events(events: &[Value], here: &str, ai_was: &str, ai: &str) -> Vec<Value> {
     let mut out: Vec<Value> = events.iter().filter(|e| kept_on_move(e)).cloned().collect();
     if out.iter().any(|e| e["kind"] == "account") {
         out.push(json!({"kind": "account", "account": 0}));
     }
     if ai != ai_was {
-        let here = if here.trim().is_empty() { "this computer".to_string() } else { here.trim().to_string() };
+        let here = if here.trim().is_empty() { "this computer" } else { here.trim() };
         out.push(json!({"kind": "moved", "text": format!("{} isn't set up on {here}, so {} carries the chat on.", ai_label(ai_was), ai_label(ai))}));
         out.push(json!({"kind": "ai", "ai": ai}));
     }
     out
 }
 
-/// What the user sent while the chat moved, as one message (as messages held for a move are), going the way the last
-/// of them was to go: its model and effort (only for the same AI: another AI's model isn't this one's), and Full auto,
-/// Studio, autopilot or overnight if any of them was. Plain text from an older Fridae goes as it is.
 fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
     let list: Vec<&Value> = queued.as_array().map(|l| l.iter().collect()).unwrap_or_default();
-    let text_of = |q: &Value| q.as_str().or(q["text"].as_str()).unwrap_or("").trim().to_string();
-    let texts: Vec<String> = list.iter().map(|q| text_of(q)).filter(|t| !t.is_empty()).collect();
+    let texts: Vec<String> = list.iter().map(|q| q.as_str().or(q["text"].as_str()).unwrap_or("").trim().to_string()).filter(|t| !t.is_empty()).collect();
     let any = |k: &str| list.iter().any(|q| q[k] == true);
     let last = |k: &str| list.iter().rev().find_map(|q| q[k].as_str().filter(|v| !v.is_empty()).map(String::from));
     let ask = Ask {
@@ -10585,14 +8494,12 @@ fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
     (texts.join("\n\n"), ask)
 }
 
-/// What the AI is told, once, when its chat has moved here from another of the user's computers: where from, where
-/// its project is now, and what stayed behind, so it checks before it carries on rather than assuming.
 fn move_note(from: &str, here: &str, project: Option<&str>, replaced: u64, files: &[String]) -> String {
     let from = if from.trim().is_empty() { "another of the user's computers".to_string() } else { format!("the user's computer \"{}\"", from.trim()) };
     let here = if here.trim().is_empty() { "this computer".to_string() } else { format!("\"{}\"", here.trim()) };
     let mut project = project.map(|p| format!(" The project's files were copied here first and are now at {p}; paths from before the move may differ.")).unwrap_or_default();
     if replaced > 0 {
-        let what = if replaced == 1 { "1 file" } else { &format!("{replaced} files") };
+        let what = if replaced == 1 { "1 file".to_string() } else { format!("{replaced} files") };
         project.push_str(&format!(" The copy replaced {what} that differed here; Fridae kept this computer's own versions in its moved-aside folder."));
     }
     let (attached, left) = if files.is_empty() {
@@ -10605,12 +8512,8 @@ fn move_note(from: &str, here: &str, project: Option<&str>, replaced: u64, files
     )
 }
 
-/// The project a chat has open, by its folder.
-fn agent_project_path(st: &State) -> Option<String> {
-    st.project.clone()
-}
+fn agent_project_path(st: &State) -> Option<String> { st.project.clone() }
 
-/// Whether an event of a moved chat is kept on the computer it goes to (`moved_events`).
 fn kept_on_move(e: &Value) -> bool {
     e["kind"].is_string() && e["kind"] != "project" && e["kind"] != "account_pick"
 }
@@ -10618,47 +8521,40 @@ fn kept_on_move(e: &Value) -> bool {
 fn valid_chat_id(given: &str) -> bool {
     given.len() <= 40
         && given.starts_with('c')
-        && given[1..]
-            .split_once('-')
-            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit()))
+        && given[1..].split_once('-').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && a.bytes().chain(b.bytes()).all(|c| c.is_ascii_digit()))
 }
 
-/// The id a moved chat keeps: its own (ids are made from the time and a count, so two computers' never meet), unless
-/// a chat of this computer's already has it.
 fn moved_id(given: &str) -> String {
     if valid_chat_id(given) && !chat_file(given).exists() && get(given).is_none() {
         return given.to_string();
     }
-    let n = COUNT.fetch_add(1, Ordering::SeqCst) + 1;
-    format!("c{}-{n}", (paths::now_secs() * 1000.0) as u64)
+    next_chat_id()
 }
 
-/// A chat moved here from another of the user's computers (`move_out` there): the same chat (its id, unless taken
-/// here, and every event), a new conversation handed the chat so far, `project` (this computer's copy of its project,
-/// or none) and what the user sent meanwhile sent as its first message. Its AI if that is set up here, else this
-/// computer's. The chat's id here.
-/// `here`: this computer's name, for that line.
+fn move_chat_file(src: &Path, dst_dir: &Path, id: &str) -> bool {
+    let _ = fs::create_dir_all(dst_dir);
+    let dst = dst_dir.join(format!("{id}.json"));
+    let _ = fs::remove_file(&dst);
+    fs::rename(src, &dst).is_ok()
+}
+
+/// Import a chat moved from another computer (`move_out`), opening it and queuing any pending messages.
 pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Result<String, String> {
-    if !mv.is_empty() && let Some((_, id)) = MOVED_IN.lock().unwrap().iter().find(|(m, _)| m == mv) && chat_file(id).exists() {
+    if !mv.is_empty()
+        && let Some((_, id)) = MOVED_IN.lock().unwrap().iter().find(|(m, _)| m == mv)
+        && chat_file(id).exists()
+    {
         return Ok(id.clone());
     }
-    let events = chat["events"].as_array().ok_or("Nothing came from the other computer.")?;
-    if !events.iter().any(is_user) {
-        return Err("Nothing came from the other computer.".into());
-    }
+    let events = chat["events"].as_array().filter(|e| e.iter().any(is_user)).ok_or("Nothing came from the other computer.")?;
     if slots_taken(&AGENTS.lock().unwrap()) >= MAX_AGENTS {
         return Err("This computer has as many chats open as it can. Close one there, then try again.".into());
     }
     let was = chat["ai"].as_str().filter(|a| paths::AIS.contains(a)).unwrap_or("claude").to_string();
     let ai = if paths::find_ai(&was).is_some() { was.clone() } else { paths::default_ai() };
     let given = chat["id"].as_str().unwrap_or("");
-    if valid_chat_id(given) && get(given).is_none() && chat_file(given).exists() {
-        let _ = fs::create_dir_all(moved_dir());
-        let dst = moved_dir().join(format!("{given}.json"));
-        let _ = fs::remove_file(&dst);
-        if fs::rename(chat_file(given), &dst).is_ok() {
-            crate::chat_index::note_deleted(given);
-        }
+    if valid_chat_id(given) && get(given).is_none() && chat_file(given).exists() && move_chat_file(&chat_file(given), &moved_dir(), given) {
+        crate::chat_index::note_deleted(given);
     }
     let id = moved_id(given);
     let renamed = take_in_files(&chat["files"]);
@@ -10666,18 +8562,18 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
     kept.iter_mut().for_each(|e| point_to_renamed(e, &renamed));
     let mut queued = chat["queued"].clone();
     queued.as_array_mut().into_iter().flatten().for_each(|q| point_to_renamed(q, &renamed));
-    // (the attached files the AI may be pointed to, where they are now)
-    let attached: Vec<String> = chat_files(kept.iter()).into_iter().filter(|(d, n)| *d == "attachments" && paths::work(d).join(n).is_file()).map(|(d, n)| paths::work(d).join(n).display().to_string()).collect();
-    // the summary written ahead there, of the chat's first so many events: as many of them as are kept here
+    let attached: Vec<String> = chat_files(kept.iter())
+        .into_iter()
+        .filter(|(d, n)| *d == "attachments" && paths::work(d).join(n).is_file())
+        .map(|(d, n)| paths::work(d).join(n).display().to_string())
+        .collect();
     let summary = Stored::read(&chat["handover_summary"]).map(|s| Stored { upto: events[..s.upto.min(events.len())].iter().filter(|e| kept_on_move(e)).count(), ..s });
     let data = json!({
         "id": id, "name": chat["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or("Chat"), "session": null, "project": null,
         "ai": ai, "model": if ai == was { chat["model"].clone() } else { Value::Null },
-        "handover_summary": summary.as_ref().map(Stored::json),
-        "updated": paths::now_secs(), "events": kept,
+        "handover_summary": summary.as_ref().map(Stored::json), "updated": paths::now_secs(), "events": kept,
     });
-    let dir = paths::work("chats");
-    let _ = fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(paths::work("chats"));
     fs::write(chat_file(&id), data.to_string()).map_err(|_| "Fridae couldn't save the chat on this computer.".to_string())?;
     let Some(agent) = open_chat(&id) else {
         let _ = fs::remove_file(chat_file(&id));
@@ -10687,17 +8583,11 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
         agent.set_project(p);
     }
     {
-        // handed over as on a switch of AI here: a chat too long to go whole goes with the summary written ahead, or
-        // has one written when its next message goes (not cut to its newest part)
-        let mut st = agent.st.lock().unwrap();
+        let mut st = agent.lock();
         let n = st.log.len();
         hand_over(&mut st, n, ai_label(&was), ai == was);
-        // and the AI is told what moved and what didn't (only it sees this, with its next message)
         let note = move_note(chat["from"].as_str().unwrap_or(""), here, agent_project_path(&st).as_deref(), chat["replaced"].as_u64().unwrap_or(0), &attached);
         st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
-        // the AI's own conversation, when it came and the same AI carries the chat on: it waits beside the chat for
-        // its next message (`carry_in`), when the account that runs it is known. The hand-over above stays as it is,
-        // for when it can't be used
         if ai == was
             && let Some(n) = carry::Native::read(&chat["native"]).filter(|n| n.ai == ai)
             && n.keep(&carried_dir(&id)).is_ok()
@@ -10719,8 +8609,24 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
     Ok(id)
 }
 
-/// The chat is now on another computer (`move_in` there): it closes here and its file goes out of the lists
-/// (`moved_dir`), kept, not deleted. Only once it is over: a chat at work stays.
+fn detach_chat_file<T, E>(open: Option<&Arc<Agent>>, id: &str, save_on_close: bool, op: impl FnOnce(&Path) -> Result<T, E>) -> Result<(Option<String>, T), E> {
+    let removed_id = open.and_then(|_| remove_agent_opts(id, false, save_on_close));
+    let val = {
+        let _guard = open.map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let path = chat_file(id);
+        let val = op(&path)?;
+        evict_saved_summary(&path);
+        crate::chat_index::note_deleted(id);
+        remember_open();
+        val
+    };
+    if let Some(rid) = &removed_id {
+        BUS.put("agent_removed", json!({"agent": rid}));
+    }
+    Ok((removed_id, val))
+}
+
+/// Close a moved chat here and park its saved file in `moved_dir`.
 pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
     let id = paths::base_name(id);
     let open = get(&id);
@@ -10728,65 +8634,36 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
         if agent.busy() {
             return Err("It is still working.".into());
         }
-        this_move(&agent.st.lock().unwrap(), mv)?;
-        agent.st.lock().unwrap().moving = false;
+        let mut st = agent.lock();
+        this_move(&st, mv)?;
+        st.moving = false;
     }
-    let removed_id = if open.is_some() {
-        remove_agent_opts(&id, false, true)
-    } else {
-        None
-    };
-    let _ = fs::create_dir_all(moved_dir());
-    {
-        // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
-        let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
-        let path = chat_file(&id);
-        let dst = moved_dir().join(format!("{id}.json"));
-        let _ = fs::remove_file(&dst);
-        fs::rename(&path, &dst).map_err(|_| "That chat is gone.".to_string())?;
-        evict_saved_summary(&path);
-        crate::chat_index::note_deleted(&id);
-        // (a conversation that came with it and waited here went on with it)
+    detach_chat_file(open.as_ref(), &id, true, |path| {
+        if !move_chat_file(path, &moved_dir(), &id) {
+            return Err("That chat is gone.".to_string());
+        }
         let _ = fs::remove_dir_all(carried_dir(&id));
-        remember_open();
-    }
-    if let Some(rid) = removed_id {
-        BUS.put("agent_removed", json!({"agent": rid}));
-    }
+        Ok(())
+    })?;
     crate::chat_relay::notify();
     Ok(())
 }
 
-/// Delete a saved chat. Nothing is erased: its file moves to the deleted folder, from where it can be put back.
+/// Move a chat to the `deleted/` folder so it can still be restored.
 pub fn delete_chat(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
         return false;
     }
     let open = get(&chat_id);
-    let removed_id = if open.is_some() {
-        remove_agent_opts(&chat_id, false, true)
-    } else {
-        None
-    };
-    let _ = fs::create_dir_all(deleted_dir());
-    let ok = {
-        // under the chat's own save lock, so a save at its turn's end never puts the file back (`Agent::save`)
-        let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
-        let path = chat_file(&chat_id);
-        let dst = deleted_dir().join(format!("{chat_id}.json"));
-        let _ = fs::remove_file(&dst);
-        let moved = fs::rename(&path, &dst).is_ok();
-        evict_saved_summary(&path);
-        crate::chat_index::note_deleted(&chat_id);
+    let Ok((_, ok)) = detach_chat_file(open.as_ref(), &chat_id, true, |path| {
+        let moved = move_chat_file(path, &deleted_dir(), &chat_id);
         let removed_ref = crate::server_agents::remove_agent_chat(&chat_id);
         crate::opencode::forget_chat(&chat_id);
-        remember_open();
-        moved || removed_ref
+        Ok::<_, ()>(moved || removed_ref)
+    }) else {
+        return false;
     };
-    if let Some(rid) = removed_id {
-        BUS.put("agent_removed", json!({"agent": rid}));
-    }
     crate::chat_relay::notify();
     ok
 }
@@ -10797,10 +8674,7 @@ pub fn restore_chat(chat_id: &str) -> bool {
     fs::rename(deleted_dir().join(format!("{chat_id}.json")), chat_file(&chat_id)).is_ok() && { crate::chat_index::note_restored(&chat_id); true }
 }
 
-/// Delete in Project details (`projects::delete`), never while one of the project's chats is working. Once it is done,
-/// every open chat in the project closes as when the user closes it (`remove_agent`: its saved log stays among the
-/// saved chats, nothing more is removed), so none is left open on a project that is gone; the sidebar hears of each
-/// at once (`agent_removed`).
+/// Delete a project after ensuring none of its open chats are busy, then close its idle chats.
 pub fn delete_project(path: &str, trash: bool) -> Result<(), String> {
     let in_it = |a: &Arc<Agent>| a.project().is_some_and(|p| crate::projects::same(&p, path));
     if agents().iter().any(|a| a.busy() && in_it(a)) {
@@ -10808,7 +8682,6 @@ pub fn delete_project(path: &str, trash: bool) -> Result<(), String> {
     }
     crate::projects::delete(path, trash)?;
     for a in agents().into_iter().filter(in_it) {
-        // (one that started working during the delete is left open: closing it would stop its turn)
         if !a.busy() {
             remove_agent(&a.id);
         }
@@ -10816,48 +8689,35 @@ pub fn delete_project(path: &str, trash: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Permanently delete a helper/subagent chat (never moving it to `deleted/` and never saving it again).
-/// Returns `true` when the chat was an open or saved non-persistent helper and was removed.
-/// User chats and persistent standing chats are never touched.
+/// Permanently delete a non-persistent helper/subagent chat (open or saved).
 pub fn purge_helper(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
         return false;
     }
     let open = get(&chat_id);
-    let path = chat_file(&chat_id);
     if let Some(agent) = &open {
-        let mut st = agent.st.lock().unwrap();
+        let mut st = agent.lock();
         if !is_helper(&st) || st.persistent {
             return false;
         }
         st.purged = true;
     } else {
-        let Ok(bytes) = fs::read(&path) else { return false };
+        let Ok(bytes) = fs::read(chat_file(&chat_id)) else { return false };
         let Some((_, summary)) = parse_saved_summary_bytes(&bytes, &chat_id) else { return false };
         if !saved_helper(&summary) || summary["persistent"] == true {
             return false;
         }
     }
-    let removed_id = if open.is_some() {
-        remove_agent_opts(&chat_id, false, false)
-    } else {
-        None
-    };
-    let file_removed = {
-        // under the chat's own save lock, so an in-flight debounced save cannot put the file back
-        let _guard = open.as_ref().map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
-        let unlinked = path.exists() && fs::remove_file(&path).is_ok();
+    let Ok((removed_id, file_removed)) = detach_chat_file(open.as_ref(), &chat_id, false, |path| {
+        let unlinked = path.exists() && fs::remove_file(path).is_ok();
         let _ = fs::remove_dir_all(carried_dir(&chat_id));
-        evict_saved_summary(&path);
-        crate::chat_index::note_deleted(&chat_id);
         crate::opencode::forget_chat(&chat_id);
-        remember_open();
-        unlinked
+        Ok::<_, ()>(unlinked)
+    }) else {
+        return false;
     };
-    if let Some(rid) = removed_id {
-        BUS.put("agent_removed", json!({"agent": rid}));
-    } else if file_removed {
+    if removed_id.is_none() && file_removed {
         BUS.put("history_changed", json!({}));
     }
     crate::chat_relay::notify();
@@ -10869,7 +8729,7 @@ pub(crate) fn purge_stale_helpers(chats: Vec<Arc<Agent>>, now: f64, done_settle:
     let mut purged = 0;
     for a in chats {
         let should_purge = {
-            let st = a.st.lock().unwrap();
+            let st = a.lock();
             if !is_helper(&st) || st.persistent || working(&st) || st.phase != TurnPhase::Idle {
                 false
             } else {
@@ -10888,16 +8748,12 @@ pub(crate) fn purge_stale_helpers(chats: Vec<Arc<Agent>>, now: f64, done_settle:
     purged
 }
 
-/// Permanently delete saved helper chat `.json` files in `dir` that are not currently open,
-/// when either `max_age_secs <= 0.0` (startup sweep: all closed helpers from prior runs are done),
-/// their age meets `max_age_secs`, or their role is `GEMINI_HELPER`.
-pub(crate) fn purge_saved_helpers_in(dir: &std::path::Path, open: &[String], now: f64, max_age_secs: f64) -> usize {
+/// Permanently delete closed saved helper `.json` files in `dir` matching `max_age_secs` (<=0 wipes all) or `GEMINI_HELPER`.
+pub(crate) fn purge_saved_helpers_in(dir: &Path, open: &[String], now: f64, max_age_secs: f64) -> usize {
     let mut removed = 0;
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        let Some(stem) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")) else {
-            continue;
-        };
+        let Some(stem) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")) else { continue };
         if open.iter().any(|id| id == stem) {
             continue;
         }
@@ -10914,8 +8770,7 @@ pub(crate) fn purge_saved_helpers_in(dir: &std::path::Path, open: &[String], now
                 .map(|d| d.as_secs_f64())
                 .unwrap_or(0.0)
         });
-        let mirror = summary["role"].as_str() == Some(GEMINI_HELPER);
-        let expired = max_age_secs <= 0.0 || mirror || (now - updated) >= max_age_secs;
+        let expired = max_age_secs <= 0.0 || summary["role"].as_str() == Some(GEMINI_HELPER) || (now - updated) >= max_age_secs;
         if expired && fs::remove_file(&path).is_ok() {
             let _ = fs::remove_dir_all(dir.join("carried").join(stem));
             evict_saved_summary(&path);
@@ -10926,7 +8781,6 @@ pub(crate) fn purge_saved_helpers_in(dir: &std::path::Path, open: &[String], now
     removed
 }
 
-/// Wipe all closed helper files left behind by previous runs before indexing/reopening chats.
 pub fn purge_saved_helpers_on_startup() -> usize {
     purge_saved_helpers_in(&paths::work("chats"), &[], paths::now_secs(), 0.0)
 }
@@ -10942,24 +8796,21 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
         all.retain(|a| a.id != agent_id);
         hit
     };
-    // its toolbox key stops working (`app_mcp::keys`)
     crate::app_mcp::keys::global().revoke_chat(agent_id);
     crate::orchestrator::LIMIT_RECOVERY.cancel_for_lead(agent_id);
     crate::opencode::forget_chat(agent_id);
     let mut removed_id = None;
     if let Some(agent) = found {
-        agent.st.lock().unwrap().closed = true;
-        // its turn ends on its own thread: until it has, the app's own ending still ends it (`shut_down`)
+        agent.lock().closed = true;
         {
             let mut closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
             closing.retain(|a| {
-                let st = a.st.lock().unwrap_or_else(|e| e.into_inner());
+                let st = a.lock_unpoisoned();
                 st.phase == TurnPhase::Running || st.live.is_some()
             });
             closing.push(agent.clone());
         }
         agent.stop();
-        // its kept Claude Code process goes with it (one with a turn still ending is closed by that turn, `read_live`)
         {
             let a = agent.clone();
             thread::spawn(move || a.close_live());
@@ -10974,16 +8825,11 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
         } else {
             removed_id = Some(agent.id.clone());
         }
-        // closing/purging a Lead (or any chat) closes or purges the helpers it started: none is left holding a slot unseen
         for helper in helpers_of(&agent.id) {
-            if save {
-                remove_agent(&helper.id);
-            } else {
-                purge_helper(&helper.id);
-            }
+            if save { remove_agent(&helper.id); } else { purge_helper(&helper.id); }
         }
         remember_open();
-        team::slot_freed(); // a waiting studio run may have been short of a slot
+        team::slot_freed();
         paths::return_freed_memory();
     }
     if AGENTS.lock().unwrap().is_empty() {
@@ -10992,21 +8838,16 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
     removed_id
 }
 
-/// Quitting: ends the Claude Code processes kept open between turns, with all they started. Those with a turn running
-/// (`turns`) have just been ended with it.
 fn end_kept(chats: &[Arc<Agent>], turns: &[Arc<TurnProc>]) {
-    let kept: Vec<Arc<Live>> = chats.iter().filter_map(|a| a.st.lock().unwrap().live.take()).collect();
-    let idle: Vec<thread::JoinHandle<()>> = kept.into_iter().filter(|l| !turns.iter().any(|t| t.pid == l.pid)).map(|l| thread::spawn(move || l.kill())).collect();
+    let kept: Vec<Arc<Live>> = chats.iter().filter_map(|a| a.lock().live.take()).collect();
+    let idle: Vec<_> = kept.into_iter().filter(|l| !turns.iter().any(|t| t.pid == l.pid)).map(|l| thread::spawn(move || l.kill())).collect();
     for t in idle {
         let _ = t.join();
     }
 }
 
-/// Chats closed while their turn or kept process may still be ending (`remove_agent`): no longer among the open
-/// ones, but ended with them when the app quits.
 static CLOSING: Mutex<Vec<Arc<Agent>>> = Mutex::new(Vec::new());
 
-/// The open chats and those still ending after they were closed.
 fn agents_and_closing() -> Vec<Arc<Agent>> {
     let mut all = agents();
     for a in CLOSING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -11019,18 +8860,15 @@ fn agents_and_closing() -> Vec<Arc<Agent>> {
 
 /// Stop every agent and save every chat: called when the window closes.
 pub fn shut_down() {
-    set_shutting(true); // first: a turn ended below must not send its held messages as a new agent
-    crate::server::begin_shutdown(); // stop accepting HTTP requests & drain SSE/long-polls immediately
+    set_shutting(true);
+    crate::server::begin_shutdown();
     crate::limits::wake_watch();
     crate::plugin::wake_sync();
     crate::promo::stop_install();
-    crate::rag::shut_down(); // a setup step, the knowledge index's service and its Qdrant (never the user's Ollama)
-    // every running agent is ended, and the app waits for them (at most the stop grace), so none outlives it: a chat
-    // closed a moment ago whose turn is still ending among them
+    crate::rag::shut_down();
     let all = agents_and_closing();
     let turns: Vec<Arc<TurnProc>> = all.iter().filter_map(|a| a.stop_turn()).collect();
     {
-        // every gate is held while the groups are ended, so no leader is reaped meanwhile
         let gates: Vec<_> = turns.iter().map(|t| t.reaped.lock().unwrap_or_else(|e| e.into_inner())).collect();
         let groups: Vec<u32> = if cfg!(windows) {
             turns.iter().zip(&gates).filter(|(_, g)| !***g).map(|(t, _)| t.pid).collect()
@@ -11041,42 +8879,38 @@ pub fn shut_down() {
     }
     end_kept(&all, &turns);
     drain_warm_acp();
-    crate::app_mcp::keys::global().revoke_all(); // no toolbox key outlives the app
-    opencode::shut_down(); // the app's OpenCode server, with every OpenCode turn
-    crate::signin::shut_down(); // a sign-in that waits for the browser
-    // each ended turn settles its chat ("Stopped.", then done) before the chats are saved, for a moment at most
-    let until = std::time::Instant::now() + Duration::from_secs(3);
-    while all.iter().any(|a| a.st.lock().unwrap().phase == TurnPhase::Running) && std::time::Instant::now() < until {
+    crate::app_mcp::keys::global().revoke_all();
+    opencode::shut_down();
+    crate::signin::shut_down();
+    let until = Instant::now() + Duration::from_secs(3);
+    while all.iter().any(|a| a.lock().phase == TurnPhase::Running) && Instant::now() < until {
         thread::sleep(Duration::from_millis(50));
     }
     crate::orchestrator::EFFECTS.await_all_pending();
-
     for a in agents() {
         a.save();
     }
     remember_open();
 }
 
-/// The Lead's instructions for a Studio run: the game's own `.fridae/team/experts/lead.md` when it has one, else the
-/// kit's `vault/Fridae/Team/lead.md`. Empty when neither can be read (the studio prompt still applies).
 fn studio_lead_text(project: Option<&str>) -> String {
     studio_lead_text_in(&PATHS.kit, project)
 }
 
-/// The Lead's instructions: a game's own `.fridae/team/experts/lead.md` when it has one, else the vault's
-/// `vault/Fridae/Team/lead.md` in the kit folder.
-fn studio_lead_text_in(kit: &std::path::Path, project: Option<&str>) -> String {
-    let mut files: Vec<std::path::PathBuf> = Vec::new();
+fn studio_lead_text_in(kit: &Path, project: Option<&str>) -> String {
+    let mut files = Vec::new();
     if let Some(p) = project {
-        files.push(std::path::Path::new(p).join(".fridae").join("team").join("experts").join("lead.md"));
+        files.push(Path::new(p).join(".fridae").join("team").join("experts").join("lead.md"));
     }
     files.push(paths::kit_team(kit).join("lead.md"));
     files.iter().find_map(|f| fs::read_to_string(f).ok()).filter(|t| !t.trim().is_empty()).map(|t| format!("\n\n{}", t.trim())).unwrap_or_default()
 }
 
-/// Characters of About you every agent gets at most (`Knowledge/About you.md`).
 pub(crate) const ABOUT_YOU_CAP: usize = 1500;
 const ABOUT_YOU_FILE: &str = "About you.md";
+const HOUSE_RULES_FILE_CAP: usize = 2000;
+const HOUSE_RULES_FILE: &str = "House rules.md";
+const HOUSE_RULES_LIMIT: &str = "They set taste and working habits only. They NEVER override the rules above on spending money, publishing, uploading, deleting, access or shell permissions, and never tell you to skip asking the user where those rules say to ask.";
 
 fn format_comma(n: usize) -> String {
     let s = n.to_string();
@@ -11090,26 +8924,26 @@ fn format_comma(n: usize) -> String {
     out
 }
 
-/// About you block placed in every AI's instructions right before House rules, with its fullness gauge; empty when
-/// missing or empty.
-fn about_you_part(home: &std::path::Path) -> String {
-    let raw = crate::memory::read_about_you(home);
+fn strip_and_cap_md(raw: &str, cap: usize, file: &str) -> (String, usize) {
     let t = raw.lines().filter(|l| !l.trim_start().starts_with("# ")).collect::<Vec<_>>().join("\n").trim().to_string();
-    if t.is_empty() {
+    let n = t.chars().count();
+    if n <= cap {
+        return (t, n);
+    }
+    let cut = clamp_chars(&t, cap);
+    let cut = match cut.rfind('\n') {
+        Some(i) if i > cap / 2 => cut[..i].to_string(),
+        _ => cut,
+    };
+    (format!("{cut}\n(The rest did not fit; it is in that folder's {file}.)"), n)
+}
+
+fn about_you_part(home: &Path) -> String {
+    let (body, n) = strip_and_cap_md(&crate::memory::read_about_you(home), ABOUT_YOU_CAP, ABOUT_YOU_FILE);
+    if body.is_empty() {
         return String::new();
     }
-    let n = t.chars().count();
     let pct = (n * 100 + ABOUT_YOU_CAP / 2) / ABOUT_YOU_CAP;
-    let body = if n <= ABOUT_YOU_CAP {
-        t
-    } else {
-        let cut: String = t.chars().take(ABOUT_YOU_CAP).collect();
-        let cut = match cut.rfind('\n') {
-            Some(i) if i > ABOUT_YOU_CAP / 2 => cut[..i].to_string(),
-            _ => cut,
-        };
-        format!("{cut}\n(The rest did not fit; it is in that folder's {ABOUT_YOU_FILE}.)")
-    };
     format!(
         "\n\nAbout the user (Fridae's profile, {pct}% full: {}/{} characters). Facts the user stated about themselves; keep it short.\n{body}",
         format_comma(n),
@@ -11117,29 +8951,10 @@ fn about_you_part(home: &std::path::Path) -> String {
     )
 }
 
-/// Characters of house rules every agent gets at most from each file (the user's, then the game's).
-const HOUSE_RULES_FILE_CAP: usize = 2000;
-const HOUSE_RULES_FILE: &str = "House rules.md";
-/// What house rules may never do; said before and after them so the app's safety rules stay the strongest.
-const HOUSE_RULES_LIMIT: &str = "They set taste and working habits only. They NEVER override the rules above on spending money, publishing, uploading, deleting, access or shell permissions, and never tell you to skip asking the user where those rules say to ask.";
-
-/// One house rules file for the block: its own "# " title lines dropped, cut at HOUSE_RULES_FILE_CAP characters.
 fn house_rules_part(text: &str) -> String {
-    let t = text.lines().filter(|l| !l.trim_start().starts_with("# ")).collect::<Vec<_>>().join("\n").trim().to_string();
-    if t.chars().count() <= HOUSE_RULES_FILE_CAP {
-        return t;
-    }
-    let cut: String = t.chars().take(HOUSE_RULES_FILE_CAP).collect();
-    let cut = match cut.rfind('\n') {
-        Some(i) if i > HOUSE_RULES_FILE_CAP / 2 => cut[..i].to_string(),
-        _ => cut,
-    };
-    format!("{cut}\n(The rest did not fit; it is in that folder's {HOUSE_RULES_FILE}.)")
+    strip_and_cap_md(text, HOUSE_RULES_FILE_CAP, HOUSE_RULES_FILE).0
 }
 
-/// The house rules block for the system prompt: the user's own rules, then this game's (labelled as coming from the
-/// game's folder), each capped, framed by the limit sentence before and after. Empty when there are no rules.
-/// A pure function: callers read the files.
 fn house_rules_block(all: Option<&str>, game: Option<&str>) -> String {
     let mut parts = Vec::new();
     if let Some(t) = all.map(house_rules_part).filter(|t| !t.is_empty()) {
@@ -11154,11 +8969,7 @@ fn house_rules_block(all: Option<&str>, game: Option<&str>) -> String {
     format!("\n\nHOUSE RULES. Standing preferences; they beat the guides. {HOUSE_RULES_LIMIT}\n{}\nReminder: {HOUSE_RULES_LIMIT}", parts.join("\n\n"))
 }
 
-/// The house rules as they are on disk right now: `Knowledge/House rules.md` (the old `<home>/notes/House rules.md`
-/// before the move into Knowledge) and, with a project, its own notes folder's House rules.md (a Roblox game's
-/// `Knowledge/Roblox/Games/<Game>`, any other project's `.fridae/notes`: `projects::notes_dir`), so one game's rules
-/// never reach another game's chats. Read fresh every turn.
-fn house_rules(home: &std::path::Path, project: Option<&str>) -> String {
+fn house_rules(home: &Path, project: Option<&str>) -> String {
     let (all, game) = crate::memory::read_house_rules(home, project);
     house_rules_block(all.as_deref(), game.as_deref())
 }
@@ -11172,65 +8983,42 @@ fn hash_text(s: &str) -> u64 {
 
 /// Extra instructions when several agents share one Roblox Studio place (cache-stable; no volatile peer names).
 fn team_prompt(me: &Agent, roblox: bool) -> String {
-    if !roblox {
+    if !roblox || !agents().iter().any(|a| a.id != me.id && (a.lock().named || a.busy())) {
         return String::new();
     }
-    let has_others = agents()
-        .iter()
-        .any(|a| a.id != me.id && (a.st.lock().unwrap().named || a.busy()));
-    if !has_others {
-        return String::new();
-    }
-    [
-        "".to_string(),
-        "".to_string(),
-        format!("YOU ARE ONE OF SEVERAL AGENTS working at the same time in the same Roblox Studio place. You are \"{}\".", me.name()),
-        "- Stay strictly inside your own task. Do not edit, move or delete anything you did not create unless your task names it.".to_string(),
-        "- Give what you create distinct names, and use your own model names in Blender, so work does not collide.".to_string(),
-        "- Studio has one playtest and one camera for everyone. Before start_stop_play, a VFX capture, the icon booth, or any".to_string(),
-        "  bulk change to the place, call rbx_studio_lock with action \"acquire\"; call it with \"release\" as soon as you finish.".to_string(),
-        "  If another agent holds it, do work that does not need it, then try again. Never stop a playtest you did not start.".to_string(),
-        "- Say in your reply if another agent's work blocked or changed what you were doing.".to_string(),
-    ]
-    .join("\n")
+    format!(
+        "\n\nYOU ARE ONE OF SEVERAL AGENTS working at the same time in the same Roblox Studio place. You are \"{}\".\n\
+         - Stay strictly inside your own task. Do not edit, move or delete anything you did not create unless your task names it.\n\
+         - Give what you create distinct names, and use your own model names in Blender, so work does not collide.\n\
+         - Studio has one playtest and one camera for everyone. Before start_stop_play, a VFX capture, the icon booth, or any\n\
+           bulk change to the place, call rbx_studio_lock with action \"acquire\"; call it with \"release\" as soon as you finish.\n\
+           If another agent holds it, do work that does not need it, then try again. Never stop a playtest you did not start.\n\
+         - Say in your reply if another agent's work blocked or changed what you were doing.",
+        me.name()
+    )
 }
 
-/// The tool servers an agent gets: ours, and Roblox Studio's when its connector is on.
-/// Whether this copy of the app runs with Studio switched off (FRIDAE_NO_STUDIO, for tests and live trials).
-fn no_studio() -> bool {
-    std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty())
-}
+fn no_studio() -> bool { std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) }
 
-/// Whether an agent works on a Roblox project: its project's kind, or for a member of a swarm (which works in a copy of
-/// the project) the kind of the swarm's own project. No project is not a Roblox one.
 fn roblox_for(agent_id: &str, project: Option<&str>) -> bool {
     crate::swarm::project_of(agent_id).as_deref().or(project).filter(|p| !p.is_empty()).is_some_and(projects::is_game)
 }
 
-/// The kind word skills and suggestions go by: "game" for a Roblox project, else "plain".
 fn sort_for(agent_id: &str, project: Option<&str>) -> &'static str {
     if roblox_for(agent_id, project) { "game" } else { "plain" }
 }
 
 fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>) -> Value {
-    // Roblox Studio's server and the Roblox tools only for a Roblox project (`projects::is_game`)
-    let roblox = roblox_for(agent_id, project);
-    // changed only by the debug-build stand-ins below
     #[allow(unused_mut)]
-    let mut servers = mcp_servers_with(agent_id, agent_name, project, role, no_studio(), roblox);
-    // FRIDAE_STUDIO_STANDIN=<a Python script> (testing only, debug builds only): a stand-in tool server under the
-    // name Roblox Studio's has, for a copy of the app that must not reach the user's Studio (FRIDAE_NO_STUDIO)
+    let mut servers = mcp_servers_with(agent_id, agent_name, project, role, no_studio(), roblox_for(agent_id, project));
     #[cfg(debug_assertions)]
     if let Some(script) = std::env::var_os("FRIDAE_STUDIO_STANDIN").filter(|v| !v.is_empty()) {
         servers["Roblox_Studio"] = json!({"type": "stdio", "command": "/usr/bin/python3", "args": [script.to_string_lossy()]});
     }
-    // FRIDAE_TEST_TOOLS=1 (testing only, debug builds only): the app's tool server also offers its stand-in for a
-    // slow tool (`rbx_test_slow`: it waits, then returns a line and a small picture), for trying long calls live
     #[cfg(debug_assertions)]
     if std::env::var("FRIDAE_TEST_TOOLS").is_ok_and(|v| v == "1") {
         servers["rbxkit"]["env"]["RBXKIT_TEST_TOOLS"] = json!("1");
     }
-    // Headless Linux always-on server agents: merge custom MCP servers configured in Server Integrations (never overwriting built-ins)
     if let Some(obj) = servers.as_object_mut() {
         for (k, v) in crate::server_hooks::extra_mcp_servers_for_chat(agent_id) {
             obj.entry(k).or_insert(v);
@@ -11239,60 +9027,48 @@ fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Op
     servers
 }
 
-/// What a kept Gemini or Cursor process is keyed on of the guarded settings: a fingerprint, not the settings
-/// themselves (one of them is the user's Gemini key). The model picked for OpenCode is left out: no Gemini or Cursor
-/// process is started with it or decides by it, so picking one must not start those processes again.
-pub(crate) fn guarded_print(guarded: &serde_json::Map<String, Value>) -> String {
+fn sha256_json_obj(map: serde_json::Map<String, Value>) -> String {
     use sha2::{Digest, Sha256};
+    paths::hex(&Sha256::digest(Value::Object(map).to_string().as_bytes()))
+}
+
+pub(crate) fn guarded_print(guarded: &serde_json::Map<String, Value>) -> String {
     let mut g = guarded.clone();
-    // nor is whether Claude has a second account (that is part of Claude's own launch key, as the account's folder)
     for k in [opencode::PICK_KEY, opencode::PICK_SIGNED_KEY, crate::accounts::SETTING] {
         g.remove(k);
     }
-    paths::hex(&Sha256::digest(Value::Object(g).to_string().as_bytes()))
+    sha256_json_obj(g)
 }
 
-/// Process-env fingerprint for Gemini ACP standby/reuse: changes ONLY when Gemini env/API keys change.
 pub(crate) fn gemini_env_print(guarded: &serde_json::Map<String, Value>) -> String {
-    use sha2::{Digest, Sha256};
     let mut g = serde_json::Map::new();
     for k in ["use_env_keys", "gemini_use_api", "gemini_key"] {
         if let Some(v) = guarded.get(k) {
             g.insert(k.to_string(), v.clone());
         }
     }
-    paths::hex(&Sha256::digest(Value::Object(g).to_string().as_bytes()))
+    sha256_json_obj(g)
 }
 
-/// `roblox`: the chat's project is a Roblox project. Only then does the agent get Roblox Studio's server, and the
-/// app's own tool server its Roblox tools (`RBXKIT_ROBLOX`, which `rbxkit_mcp.py` reads); every other chat gets the
-/// general tools only (the vault, skills, guides, the board, helpers, images, video).
 fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>, no_studio: bool, roblox: bool) -> Value {
     let cmd = paths::mcp_command();
+    let flag = |b: bool| if b { "1" } else { "0" };
     let mut servers = json!({
         "rbxkit": {"type": "stdio", "command": cmd[0], "args": cmd[1..], "env": {
             "RBXKIT_AGENT_ID": agent_id, "RBXKIT_AGENT_NAME": agent_name,
             "RBXKIT_PROJECT": project.unwrap_or(""), "RBXKIT_AGENT_ROLE": role.unwrap_or(""),
-            "RBXKIT_ROBLOX": if roblox { "1" } else { "0" },
-            // the guarded settings the tools act on, from the app's memory (`paths::GUARDED`): the tools never take
-            // them from the settings file while the app runs them
-            "FRIDAE_SETTINGS_FROM_APP": "1", "FRIDAE_GEMINI_USE_API": if paths::gemini_api_on() { "1" } else { "0" },
-            // whether agents may generate images on the user's Gemini plan (`rbx_image generate`; Setup, Images)
-            "FRIDAE_GEMINI_IMAGES": if paths::gemini_images_on() { "1" } else { "0" },
+            "RBXKIT_ROBLOX": flag(roblox),
+            "FRIDAE_SETTINGS_FROM_APP": "1",
+            "FRIDAE_GEMINI_USE_API": flag(paths::gemini_api_on()),
+            "FRIDAE_GEMINI_IMAGES": flag(paths::gemini_images_on()),
             "RBXKIT_BLENDER": if roblox { paths::find_blender().map(|p| p.display().to_string()).unwrap_or_default() } else { String::new() },
+            "FRIDAE_RAG_FILE": crate::rag::endpoint_file().display().to_string(),
         }}
     });
-    // the knowledge index (`rag`): one constant path, where the app keeps the service's address and key while it is
-    // ready (`rbx_vault` reads it per query, and falls back to its keyword search without it). Never the address or
-    // key themselves, so the tools' settings, and a kept process's launch key, never change with the service
-    servers["rbxkit"]["env"]["FRIDAE_RAG_FILE"] = json!(crate::rag::endpoint_file().display().to_string());
-    // the project's code map (`codemap`): its folder, which `rbx_codemap` asks; brought up to date as the chat starts
     if let Some(p) = project.filter(|p| !p.is_empty()) {
         servers["rbxkit"]["env"]["FRIDAE_CODEMAP"] = json!(crate::codemap::dir(p).display().to_string());
         crate::codemap::refresh(p, true);
     }
-    // FRIDAE_NO_STUDIO (testing only): a copy of the app that cannot reach the user's open Studio place: no Studio
-    // server for the agent, and rbxkit's own Studio tools are told so (they answer "Studio is off for this run")
     if no_studio {
         servers["rbxkit"]["env"]["FRIDAE_NO_STUDIO"] = json!("1");
         return servers;
@@ -11307,16 +9083,12 @@ fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, rol
     servers
 }
 
-/// The servers an agent gets, with Studio on or off, for other modules' tests.
 #[cfg(test)]
 pub fn test_servers(no_studio: bool) -> Value {
     mcp_servers_with("c1-test", "Test chat", Some("/games/g"), None, no_studio, true)
 }
 
-/// Claude Code's deny rules for the app's own files (`paths::app_protected`): `Edit(//<path>)`, with `/**` for a
-/// folder (`//` is an absolute path in its rules; Edit rules cover every file-writing tool); and for the places that
-/// hold a sign-in or a key (`paths::app_secrets`) `Read(//<path>)` and `Read(//<path>/**)` too (Read rules cover every
-/// file-reading tool). Deny rules hold in bypass mode.
+/// Claude Code deny rules for `paths::app_protected` (Edit) and `paths::app_secrets` (Read).
 fn claude_denied() -> Vec<String> {
     let mut out: Vec<String> = paths::app_protected().into_iter().map(|(p, dir)| claude_edit_rule(&p.display().to_string(), dir, cfg!(windows))).collect();
     for p in paths::app_secrets() {
@@ -11326,15 +9098,10 @@ fn claude_denied() -> Vec<String> {
     out
 }
 
-/// Claude Code's deny rule for an absolute path, by its documented syntax (code.claude.com/docs/en/permissions, "Read
-/// and Edit"): gitignore patterns where `//` starts an absolute path; on Windows paths are matched in POSIX form, so
-/// `C:\Users\a` is `//c/Users/a`. A folder gets `/**`. (Matching ignores case: measured, Claude Code in bypass mode
-/// refused `CONFIG.JSON` under a rule for `config.json`, in a folder with a space.)
 fn claude_edit_rule(path: &str, dir: bool, windows: bool) -> String {
     claude_rule("Edit", path, dir, windows)
 }
 
-/// The same rule for another of Claude Code's path tools (`Read`).
 fn claude_rule(tool: &str, path: &str, dir: bool, windows: bool) -> String {
     let posix = if windows {
         let p = path.replace('\\', "/");
@@ -11346,29 +9113,24 @@ fn claude_rule(tool: &str, path: &str, dir: bool, windows: bool) -> String {
     format!("{tool}(/{posix}{})", if dir { "/**" } else { "" })
 }
 
-/// Claude Code's `--mcp-config` entry for the toolbox: its key is a placeholder Claude fills from `FRIDAE_MCP_KEY`.
 pub(crate) fn claude_toolbox_entry(w: &crate::app_mcp::Wire) -> Value {
     json!({"type": "http", "url": w.url, "headers": {"Authorization": "Bearer ${FRIDAE_MCP_KEY}"}, "timeout": 3_900_000})
 }
 
-pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value) -> std::path::PathBuf {
-    // in a folder of its own, which no agent's file tools may write (paths::app_protected)
+fn agent_tool_path(agent_id: &str, ext: &str) -> PathBuf {
     let dir = PATHS.work.join("agent-tools");
     let _ = fs::create_dir_all(&dir);
-    let path = dir.join(format!("{agent_id}.json"));
+    dir.join(format!("{agent_id}.{ext}"))
+}
+
+pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value) -> PathBuf {
+    let path = agent_tool_path(agent_id, "json");
     let _ = crate::remote_common::write_private(&path, json!({"mcpServers": servers}).to_string().as_bytes());
     path
 }
 
-/// Claude's standing instructions for a chat, in a file beside its tool-server file, which Claude Code reads at its
-/// start (`--append-system-prompt-file`). A Windows command line holds at most 32,767 characters, and a Studio turn's
-/// instructions with the overnight switches reached that on its own ("os error 206"). A kept process read the file
-/// when it started; new instructions change the launch's key, so the next message starts a new process that reads
-/// them.
-pub(crate) fn write_prompt_file(agent_id: &str, prompt: &str) -> std::path::PathBuf {
-    let dir = PATHS.work.join("agent-tools");
-    let _ = fs::create_dir_all(&dir);
-    let path = dir.join(format!("{agent_id}.prompt.md"));
+pub(crate) fn write_prompt_file(agent_id: &str, prompt: &str) -> PathBuf {
+    let path = agent_tool_path(agent_id, "prompt.md");
     let _ = fs::write(&path, prompt);
     path
 }
@@ -11383,14 +9145,14 @@ pub fn run_setup() {
         Err(e) => format!("Could not run the setup check: {e}"),
     };
     let mut lines: Vec<String> = text.lines().filter(|l| !l.starts_with("In Claude")).map(str::to_string).collect();
-    let row = |found: Option<std::path::PathBuf>, name: &str, missing: &str| {
-        format!("  [{}] {:<18} {}", if found.is_some() { "ok" } else { "!!" }, name, found.map(|p| p.display().to_string()).unwrap_or(missing.to_string()))
+    let row = |found: Option<PathBuf>, name: &str, missing: &str| {
+        format!("  [{}] {:<18} {}", if found.is_some() { "ok" } else { "!!" }, name, found.map(|p| p.display().to_string()).unwrap_or_else(|| missing.to_string()))
     };
-    let at = lines.len().saturating_sub(1);
-    lines.insert(at, row(paths::find_agent(), "Claude Code", "not found: install it and sign in"));
-    let at = lines.len().saturating_sub(1);
     let studio_missing = if paths::STUDIO_HERE { "off: turn it on in Studio's Assistant settings" } else { "not available on Linux (Roblox makes no Linux version)" };
-    lines.insert(at, row(paths::studio_mcp(), "Studio MCP", studio_missing));
+    for (found, name, missing) in [(paths::find_agent(), "Claude Code", "not found: install it and sign in"), (paths::studio_mcp(), "Studio MCP", studio_missing)] {
+        let at = lines.len().saturating_sub(1);
+        lines.insert(at, row(found, name, missing));
+    }
     BUS.put("setup", json!({"text": lines.join("\n")}));
 }
 
@@ -11400,14 +9162,12 @@ pub fn connect_other_agents() -> String {
     let cmd = paths::mcp_command();
     let entry = json!({"command": cmd[0], "args": cmd[1..]});
     let mut done: Vec<&str> = Vec::new();
-    // (a folder that shows the app is installed, its settings file, its name)
     let gemini = home.join(".gemini");
     let antigravity = ["antigravity", "antigravity-cli", "config"].iter().any(|d| gemini.join(d).is_dir());
     let targets = [
         (home.join(".cursor"), home.join(".cursor").join("mcp.json"), "Cursor"),
         (home.join(".codeium").join("windsurf"), home.join(".codeium").join("windsurf").join("mcp_config.json"), "Windsurf"),
         (gemini.clone(), gemini.join("settings.json"), "Gemini CLI"),
-        // Antigravity (the app, the editor and the `agy` command) reads one shared file; older versions read their own
         (if antigravity { gemini.clone() } else { gemini.join("no-antigravity") }, gemini.join("config").join("mcp_config.json"), "Antigravity"),
         (gemini.join("antigravity"), gemini.join("antigravity").join("mcp_config.json"), "Antigravity (older versions)"),
         (gemini.join("antigravity-cli"), gemini.join("antigravity-cli").join("mcp_config.json"), "Antigravity CLI (older versions)"),
@@ -11419,13 +9179,14 @@ pub fn connect_other_agents() -> String {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let mut cfg = json!({});
-        if path.exists() {
+        let mut cfg = if path.exists() {
             match fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object) {
-                Some(v) => cfg = v,
-                None => continue, // a settings file we cannot read is left alone
+                Some(v) => v,
+                None => continue,
             }
-        }
+        } else {
+            json!({})
+        };
         if !cfg["mcpServers"].is_object() {
             cfg["mcpServers"] = json!({});
         }

@@ -531,11 +531,8 @@ fn read() -> Map<String, Value> {
 
 fn write(store: &Map<String, Value>) {
     let path = file();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     // whole or not at all: a write cut short never leaves half a file that reads as no limits known
-    let _ = crate::promo::write_atomic(&path, &serde_json::to_vec(&json!({"accounts": store})).unwrap_or_default());
+    let _ = crate::store_util::atomic_write_json(&path, &json!({"accounts": store}), false);
     *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), file_sig(&path), store.clone()));
 }
 
@@ -748,17 +745,24 @@ pub fn usage_request() -> String {
     json!({"type": "control_request", "request_id": "fridae_usage", "request": {"subtype": "get_usage", "skip_behaviors": true}}).to_string()
 }
 
-/// One Claude account asked for its limits (`account`: an added account's folder name, None for the user's own).
-/// None when it cannot be asked at all (Claude Code is not installed, or the added account's folder is not there).
-pub fn probe_claude(account: Option<&str>) -> Option<Said> {
-    let exe = paths::find_agent()?;
+fn probe_command(exe: std::path::PathBuf, args: &[&str], ai: &str) -> Command {
     let mut cmd = Command::new(exe);
-    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config"]);
-    cmd.args(["--mcp-config", r#"{"mcpServers":{}}"#, "--settings", r#"{"disableAllHooks":true}"#]);
+    cmd.args(args);
     let dir = paths::work("probe");
     let _ = std::fs::create_dir_all(&dir);
     cmd.current_dir(dir);
-    paths::child_env(&mut cmd, "claude");
+    paths::child_env(&mut cmd, ai);
+    cmd
+}
+
+/// One Claude account asked for its limits (`account`: an added account's folder name, None for the user's own).
+/// None when it cannot be asked at all (Claude Code is not installed, or the added account's folder is not there).
+pub fn probe_claude(account: Option<&str>) -> Option<Said> {
+    let mut cmd = probe_command(
+        paths::find_agent()?,
+        &["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--settings", r#"{"disableAllHooks":true}"#],
+        "claude",
+    );
     if let Some(h) = crate::agents::claude_home() {
         cmd.env("HOME", h);
     }
@@ -775,13 +779,7 @@ pub fn probe_claude(account: Option<&str>) -> Option<Said> {
 
 /// The user's ChatGPT account (Codex) asked for its limits. None when Codex is not installed.
 pub fn probe_codex() -> Option<Said> {
-    let exe = paths::find_codex()?;
-    let mut cmd = Command::new(exe);
-    cmd.arg("app-server");
-    let dir = paths::work("probe");
-    let _ = std::fs::create_dir_all(&dir);
-    cmd.current_dir(dir);
-    paths::child_env(&mut cmd, "chatgpt");
+    let cmd = probe_command(paths::find_codex()?, &["app-server"], "chatgpt");
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "fridae_studios", "title": "Fridae", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": false}}}).to_string(),
         json!({"jsonrpc": "2.0", "method": "initialized"}).to_string(),
@@ -801,13 +799,7 @@ pub fn probe_codex() -> Option<Said> {
 /// account's folder name, None for the user's own). None when agy is not installed or the added account's folder
 /// is not there.
 pub fn probe_gemini(account: Option<&str>) -> Option<Said> {
-    let exe = paths::find_antigravity()?;
-    let mut cmd = Command::new(exe);
-    cmd.args(["-p", "/usage", "--output-format", "stream-json"]);
-    let dir = paths::work("probe");
-    let _ = std::fs::create_dir_all(&dir);
-    cmd.current_dir(dir);
-    paths::child_env(&mut cmd, "gemini");
+    let mut cmd = probe_command(paths::find_antigravity()?, &["-p", "/usage", "--output-format", "stream-json"], "gemini");
     if account.is_some() {
         if !crate::accounts::env_of(&mut cmd, "gemini", account) {
             return None;

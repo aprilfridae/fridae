@@ -468,19 +468,16 @@ pub fn touch(path: &str) {
     }
 }
 
-/// Make a known project a Roblox project ("game" or "roblox") or a plain one ("plain"); anything else ("auto") lets
-/// its folder decide again.
-pub fn set_kind(path: &str, kind: &str) -> Result<Value, String> {
+fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value, String> {
     if !known(path) {
         return Err("That is not one of your projects.".into());
     }
-    let kind = kind_word(Some(kind));
     save(saved().into_iter().map(|mut p| {
         if same(p["path"].as_str().unwrap_or(""), path) {
-            match (kind, p.as_object_mut()) {
-                (Some(k), _) => p["kind"] = json!(k),
+            match (value, p.as_object_mut()) {
+                (Some(v), _) => p[field] = json!(v),
                 (None, Some(o)) => {
-                    o.remove("kind");
+                    o.remove(field);
                 }
                 (None, None) => {}
             }
@@ -490,26 +487,16 @@ pub fn set_kind(path: &str, kind: &str) -> Result<Value, String> {
     Ok(describe(path))
 }
 
+/// Make a known project a Roblox project ("game" or "roblox") or a plain one ("plain"); anything else ("auto") lets
+/// its folder decide again.
+pub fn set_kind(path: &str, kind: &str) -> Result<Value, String> {
+    set_saved_field(path, "kind", kind_word(Some(kind)))
+}
+
 /// Move a known project to one of the sidebar's boxes ("game", "program", "website"); anything else ("auto") lets its
 /// folder decide again. Only its place in the sidebar changes, never whether it is a Roblox game.
 pub fn set_box(path: &str, place: &str) -> Result<Value, String> {
-    if !known(path) {
-        return Err("That is not one of your projects.".into());
-    }
-    let place = box_word(Some(place));
-    save(saved().into_iter().map(|mut p| {
-        if same(p["path"].as_str().unwrap_or(""), path) {
-            match (place, p.as_object_mut()) {
-                (Some(b), _) => p["box"] = json!(b),
-                (None, Some(o)) => {
-                    o.remove("box");
-                }
-                (None, None) => {}
-            }
-        }
-        p
-    }).collect());
-    Ok(describe(path))
+    set_saved_field(path, "box", box_word(Some(place)))
 }
 
 /// Give a known project another name. It is the name Fridae shows: the folder on disk keeps its own, so the project's

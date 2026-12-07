@@ -135,29 +135,41 @@ pub fn serve(mut req: tiny_http::Request) {
     let _ = req.respond(resp);
 }
 
+fn head_val<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+}
+
+fn admit_headers<'a>(method: &str, headers: &'a [(String, String)]) -> Result<(keys::Scope, String, &'a [(String, String)]), Reply> {
+    if head_val(headers, "origin").is_some() {
+        return Err(empty(403));
+    }
+    let raw = keys::bearer(head_val(headers, "authorization").unwrap_or("")).map_err(unauthorized)?;
+    let scope = keys::global().resolve(raw).map_err(unauthorized)?;
+    let key_hash = keys::hash(raw);
+    match method {
+        "POST" => {}
+        "DELETE" => return Ok((scope, key_hash, headers)),
+        _ => return Err(reply(405, vec![("allow", "POST, DELETE".into())], vec![])),
+    }
+    if !lists(head_val(headers, "content-type").unwrap_or(""), "application/json") {
+        return Err(empty(415));
+    }
+    let accept = head_val(headers, "accept").unwrap_or("");
+    if !(lists(accept, "application/json") && lists(accept, "text/event-stream")) {
+        return Err(empty(406));
+    }
+    Ok((scope, key_hash, headers))
+}
+
 /// Admission's steps that need only the headers, in the same order as `handle_parts` (Origin 403, key 401, method 405,
 /// 415, 406, and a declared body over the limit 413); None when the request goes on to its body.
 pub(crate) fn early_refusal(method: &str, headers: &[(String, String)]) -> Option<Reply> {
-    let head = |name: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
-    if head("origin").is_some() {
-        return Some(empty(403));
+    if let Err(rep) = admit_headers(method, headers) {
+        return Some(rep);
     }
-    if let Err(r) = keys::bearer(head("authorization").unwrap_or("")).and_then(|raw| keys::global().resolve(raw)) {
-        return Some(unauthorized(r));
-    }
-    match method {
-        "POST" => {}
-        "DELETE" => return None,
-        _ => return Some(reply(405, vec![("allow", "POST, DELETE".into())], vec![])),
-    }
-    if !lists(head("content-type").unwrap_or(""), "application/json") {
-        return Some(empty(415));
-    }
-    let accept = head("accept").unwrap_or("");
-    if !(lists(accept, "application/json") && lists(accept, "text/event-stream")) {
-        return Some(empty(406));
-    }
-    if head("content-length").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_BODY) {
+    if method == "POST"
+        && head_val(headers, "content-length").and_then(|n| n.trim().parse::<usize>().ok()).is_some_and(|n| n > MAX_BODY)
+    {
         return Some(empty(413));
     }
     None
@@ -165,35 +177,18 @@ pub(crate) fn early_refusal(method: &str, headers: &[(String, String)]) -> Optio
 
 /// The whole of admission and dispatch, for one request.
 pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u8]) -> Reply {
-    let head = |name: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str());
-    // (1) the transport allows no browser Origin: refused before credentials, as the MCP spec requires
-    if head("origin").is_some() {
-        return empty(403);
-    }
-    // (2) a chat's key
-    let (scope, key_hash) = match keys::bearer(head("authorization").unwrap_or("")).and_then(|raw| keys::global().resolve(raw).map(|s| (s, keys::hash(raw)))) {
-        Ok(found) => found,
-        Err(r) => return unauthorized(r),
+    let (scope, key_hash, _) = match admit_headers(method, headers) {
+        Ok(ok) => ok,
+        Err(rep) => return rep,
     };
-    let sid = head("mcp-session-id").map(str::to_string);
-    // (3) method
-    match method {
-        "POST" => {}
-        "DELETE" => return end_session(sid.as_deref(), &key_hash),
-        _ => return reply(405, vec![("allow", "POST, DELETE".into())], vec![]),
-    }
-    // (4) content type and accept
-    if !lists(head("content-type").unwrap_or(""), "application/json") {
-        return empty(415);
-    }
-    let accept = head("accept").unwrap_or("");
-    if !(lists(accept, "application/json") && lists(accept, "text/event-stream")) {
-        return empty(406);
+    let sid = head_val(headers, "mcp-session-id").map(str::to_string);
+    if method == "DELETE" {
+        return end_session(sid.as_deref(), &key_hash);
     }
     if body.len() > MAX_BODY {
         return empty(413);
     }
-    let version = head("mcp-protocol-version").map(str::trim).map(str::to_string);
+    let version = head_val(headers, "mcp-protocol-version").map(str::trim).map(str::to_string);
     // the session named, if it is this key's: (protocol, exposure)
     let known = sid.as_deref().and_then(|s| sessions(|all| all.get(s).filter(|x| x.key_hash == key_hash).map(|x| (x.protocol.clone(), x.exposure))));
     let session_missing = sid.is_some() && known.is_none();
@@ -253,7 +248,7 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
         return invalid_request(400, &id, "MCP-Session-Id header is required; send initialize to start a session");
     }
     if is_init {
-        return initialize(&id, &key_hash, head("fridae-tool-exposure").unwrap_or(""));
+        return initialize(&id, &key_hash, head_val(headers, "fridae-tool-exposure").unwrap_or(""));
     }
     let sid = sid.unwrap_or_default();
     let exposure = known.map(|(_, e)| e).unwrap_or(exposure::Mode::Full);

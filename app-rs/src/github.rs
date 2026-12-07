@@ -145,28 +145,13 @@ fn targets_file() -> PathBuf {
 
 /// Write a file only its owner can read (0600), in a folder only its owner can open (0700), replaced whole.
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    // a temporary name of its own: two saves at once never write into, or remove, each other's file
-    let tmp = path.with_extension(format!("{}.tmp", crate::paths::random_hex(1)));
-    let mut open = fs::OpenOptions::new();
-    open.write(true).create_new(true);
+    paths::write_atomic_file(path, text.as_bytes(), true)?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        open.mode(0o600);
+    if let Some(dir) = path.parent() {
+        use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
     }
-    let written = (|| {
-        let mut f = open.open(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    Ok(())
 }
 
 pub(crate) fn save_token(token: &str) -> std::io::Result<()> {
@@ -193,7 +178,7 @@ struct Trade {
 }
 
 fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    crate::remote_common::same(a, b)
 }
 
 fn open_trade(token: String) -> Option<Trade> {
@@ -370,7 +355,7 @@ pub(crate) fn api(method: &str, path: &str, token: &str, body: Option<Value>) ->
 /// GitHub's own words, plain and short, when it gives some.
 pub(crate) fn said(v: &Value) -> String {
     let text = v["error_description"].as_str().or(v["message"].as_str()).or(v["error"].as_str()).unwrap_or("");
-    text.chars().filter(|c| !c.is_control()).take(200).collect::<String>().trim().to_string()
+    crate::store_util::sanitize_single_line(text, 200)
 }
 
 /// What one answer to "was it approved?" means.
@@ -832,7 +817,7 @@ fn push_branch(dir: &Path, repo: &str, remote: &str, branch: &str, token: String
     } else if low.contains("could not resolve host") || low.contains("unable to access") || low.contains("timed out") {
         OFFLINE.to_string()
     } else {
-        let last = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().chars().take(200).collect::<String>();
+        let last = crate::store_util::clamp_chars(out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim(), 200);
         format!("The push did not work. Git said: {last}")
     };
     (false, line)

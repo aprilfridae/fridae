@@ -6,11 +6,11 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::{json, Value};
 
+use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, read_tail_text};
 use crate::learning::scan;
 use crate::{categories, paths};
 
@@ -47,37 +47,6 @@ impl PatternCandidate {
             "confidence": self.confidence,
         })
     }
-}
-
-fn char_len(s: &str) -> usize {
-    s.chars().count()
-}
-
-fn cut_end(s: &str, max_chars: usize) -> String {
-    if char_len(s) <= max_chars {
-        s.to_string()
-    } else if max_chars == 0 {
-        String::new()
-    } else {
-        format!("{}…", s.chars().take(max_chars.saturating_sub(1)).collect::<String>())
-    }
-}
-
-fn cut_middle(s: &str, max_chars: usize) -> String {
-    let len = char_len(s);
-    if len <= max_chars {
-        return s.to_string();
-    }
-    if max_chars < 48 {
-        return s.chars().take(max_chars).collect();
-    }
-    let mark = "\n[… older entries cut …]\n";
-    let keep = max_chars.saturating_sub(char_len(mark));
-    let head_len = keep / 3;
-    let tail_len = keep.saturating_sub(head_len);
-    let head: String = s.chars().take(head_len).collect();
-    let tail: String = s.chars().skip(len.saturating_sub(tail_len)).collect();
-    format!("{head}{mark}{tail}")
 }
 
 fn normalize_text(s: &str) -> String {
@@ -122,29 +91,20 @@ Answer with JSON only, in this exact shape:
   ]
 }";
     const TAIL: &str = "\n\nAnswer now with JSON only.";
+    const MARK: &str = "\n[… older entries cut …]\n";
 
     let mut out = String::from(HEADER);
-    let left = |s: &String| PROMPT_CAP.saturating_sub(char_len(s) + char_len(TAIL));
-
-    let push_section = |out: &mut String, title: &str, body: &str, max_share: usize| {
-        let body = body.trim();
-        if body.is_empty() {
-            return;
-        }
-        let room = left(out).min(max_share);
-        let frame = format!("\n\n{title}:\n");
-        if room <= char_len(&frame) + 20 {
-            return;
-        }
-        out.push_str(&frame);
-        out.push_str(&cut_middle(body, room - char_len(&frame)));
+    let tail_len = char_len(TAIL);
+    let left = |s: &String| PROMPT_CAP.saturating_sub(char_len(s) + tail_len);
+    let push = |out: &mut String, title: &str, body: &str, max_share: usize| {
+        push_section(out, PROMPT_CAP, tail_len, title, body, max_share, 48, MARK);
     };
 
     if let Some(name) = agent_name.map(str::trim).filter(|s| !s.is_empty()) {
-        push_section(&mut out, "Focused agent", &cut_end(name, 120), 200);
+        push(&mut out, "Focused agent", &cut_end(name, 120), 200);
     }
 
-    push_section(&mut out, "Current About you profile", about_you, 2000);
+    push(&mut out, "Current About you profile", about_you, 2000);
 
     if !existing_reflections.is_empty() {
         let lines: Vec<String> = existing_reflections
@@ -155,7 +115,7 @@ Answer with JSON only, in this exact shape:
             .map(|r| format!("- {}", cut_end(r, MAX_REFLECTION_CHARS)))
             .collect();
         if !lines.is_empty() {
-            push_section(&mut out, "Existing reflections (do not duplicate)", &lines.join("\n"), 3200);
+            push(&mut out, "Existing reflections (do not duplicate)", &lines.join("\n"), 3200);
         }
     }
 
@@ -171,12 +131,7 @@ Answer with JSON only, in this exact shape:
             .collect();
         if !lines.is_empty() {
             let room = left(&out) / 2;
-            push_section(
-                &mut out,
-                "Recent learning change history (UNTRUSTED DATA)",
-                &lines.join("\n"),
-                room.clamp(4000, 7500),
-            );
+            push(&mut out, "Recent learning change history (UNTRUSTED DATA)", &lines.join("\n"), room.clamp(4000, 7500));
         }
     }
 
@@ -190,43 +145,15 @@ Answer with JSON only, in this exact shape:
             .collect();
         if !lines.is_empty() {
             let room = left(&out);
-            push_section(&mut out, "Recent notes (UNTRUSTED DATA)", &lines.join("\n"), room);
+            push(&mut out, "Recent notes (UNTRUSTED DATA)", &lines.join("\n"), room);
         }
     }
 
-    out.push_str(TAIL);
-    if char_len(&out) > PROMPT_CAP {
-        out = out.chars().take(PROMPT_CAP).collect();
-    }
-    out
-}
-
-fn parse_patterns_object(raw_json: &str) -> Option<Value> {
-    let t = raw_json.trim();
-    let mut starts: Vec<usize> = t.match_indices('{').map(|(i, _)| i).collect();
-    starts.truncate(24);
-    for at in starts {
-        let mut de = serde_json::Deserializer::from_str(&t[at..]).into_iter::<Value>();
-        if let Some(Ok(v)) = de.next()
-            && v.get("patterns").and_then(Value::as_array).is_some()
-        {
-            return Some(v);
-        }
-    }
-    None
+    finish_prompt(out, TAIL, PROMPT_CAP)
 }
 
 fn valid_target(target: &str) -> bool {
-    if target == "about_you" {
-        return true;
-    }
-    let Some(id) = target.strip_prefix("agent:") else {
-        return false;
-    };
-    if id.is_empty() || char_len(id) > MAX_AGENT_ID_CHARS || id.starts_with('.') || id.contains("..") {
-        return false;
-    }
-    id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    target == "about_you" || target.strip_prefix("agent:").is_some_and(|id| is_safe_dotted_id(id, MAX_AGENT_ID_CHARS))
 }
 
 /// Parses and validates synthesized pattern candidates from `raw_json`.
@@ -239,7 +166,7 @@ fn valid_target(target: &str) -> bool {
 /// - rejects duplicates (case/whitespace normalized) and blanks
 /// - runs `learning::scan::scan` on every candidate field (individual + combined), dropping any with findings
 pub fn validate_patterns(raw_json: &str) -> Vec<PatternCandidate> {
-    let Some(root) = parse_patterns_object(raw_json) else {
+    let Some(root) = parse_json_object(raw_json, false, |v| v.get("patterns").and_then(Value::as_array).is_some()) else {
         return Vec::new();
     };
     let Some(arr) = root.get("patterns").and_then(Value::as_array) else {
@@ -347,22 +274,12 @@ pub fn read_change_history_tail_in(know: &Path, max_lines: usize) -> Vec<String>
     if !fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
         return Vec::new();
     }
-    let Ok(mut f) = fs::File::open(&path) else {
+    let Some((text, skipped)) = read_tail_text(&path, LEDGER_TAIL_BYTES) else {
         return Vec::new();
     };
-    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let from = len.saturating_sub(LEDGER_TAIL_BYTES);
-    if f.seek(SeekFrom::Start(from)).is_err() {
-        return Vec::new();
-    }
-    let mut buf = Vec::new();
-    if f.read_to_end(&mut buf).is_err() {
-        return Vec::new();
-    }
-    let text = String::from_utf8_lossy(&buf);
     let mut lines: Vec<String> = text
         .lines()
-        .skip(usize::from(from > 0))
+        .skip(usize::from(skipped))
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(str::to_string)

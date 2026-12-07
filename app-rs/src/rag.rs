@@ -26,7 +26,7 @@ use crate::paths::{self, Start};
 use std::{
     collections::HashMap,
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -124,28 +124,8 @@ fn new_token() -> Option<String> {
 /// Write a file only the user can read (0600 from the moment it exists), whole or not at all: a temporary file beside
 /// it, renamed over any old one. For the key file and the endpoint file.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let why = |e: std::io::Error| format!("Fridae could not write {}: {e}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
-    if let Some(d) = path.parent() {
-        fs::create_dir_all(d).map_err(why)?;
-    }
-    let tmp = path.with_extension("tmp");
-    let _ = fs::remove_file(&tmp);
-    let mut open = fs::OpenOptions::new();
-    open.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        open.mode(0o600);
-    }
-    let written = open.open(&tmp).and_then(|mut f| {
-        f.write_all(bytes)?;
-        f.sync_all()
-    });
-    if let Err(e) = written.and_then(|_| fs::rename(&tmp, path)) {
-        let _ = fs::remove_file(&tmp);
-        return Err(why(e));
-    }
-    Ok(())
+    paths::write_atomic_file(path, bytes, true)
+        .map_err(|e| format!("Fridae could not write {}: {e}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()))
 }
 
 /// `<rag>/endpoint.json`: `{"url", "token"}` while the service is ready, gone otherwise. Every tool server is

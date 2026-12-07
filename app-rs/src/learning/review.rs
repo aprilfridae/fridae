@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::{char_len, cut_end, finish_prompt, push_section};
 use crate::agents::Writer;
 use crate::learning::validate::{self, Span};
 use crate::paths::{self, PATHS};
@@ -122,61 +123,25 @@ pub fn model_label(model: Option<&str>, ai: &str) -> String {
     }).collect::<Vec<_>>().join(" ")
 }
 
-fn chars(s: &str) -> usize {
-    s.chars().count()
-}
-
-/// `s` cut to `n` characters from the middle (its start and end kept).
-fn cut_middle(s: &str, n: usize) -> String {
-    let len = chars(s);
-    if len <= n {
-        return s.to_string();
-    }
-    if n < 40 {
-        return s.chars().take(n).collect();
-    }
-    let mark = "\n[… older part cut …]\n";
-    let keep = n.saturating_sub(chars(mark));
-    let head: String = s.chars().take(keep / 3).collect();
-    let tail: String = s.chars().skip(len - (keep - keep / 3)).collect();
-    format!("{head}{mark}{tail}")
-}
-
-fn cut_end(s: &str, n: usize) -> String {
-    if chars(s) <= n { s.to_string() } else { format!("{}…", s.chars().take(n.saturating_sub(1)).collect::<String>()) }
-}
-
-/// The reviewer's prompt, at most `PROMPT_CAP` characters: the rules, then the user's own messages kept whole first
-/// (the oldest dropped only when they alone would not fit), then About you, the House rules, the loaded skills in
-/// full, the conversation (older text cut from the middle), the notes found and the skills nearby, each given what is
-/// left.
 #[allow(clippy::too_many_arguments)]
 pub fn build_prompt_with(span: &Span, about: &str, rules: &str, notes: &[(String, String)], loaded: &[(String, String)], nearby: &[(String, String)], extra: &str, categories: &str) -> String {
-    let tail = "\n\nAnswer now with the JSON only.";
+    const TAIL: &str = "\n\nAnswer now with the JSON only.";
+    const MARK: &str = "\n[… older part cut …]\n";
     let mut out = String::from(RULES.trim());
-    let head_len = chars(&out) + chars(tail);
+    let tail_len = char_len(TAIL);
+    let head_len = char_len(&out) + tail_len;
     // the user's own messages, whole; the oldest go first when even they do not fit
     let mut msgs: Vec<String> = span.user.iter().enumerate().map(|(i, m)| format!("[{}] {}", i + 1, m.trim())).collect();
     let frame = "\n\nThe user's own messages (quote only from these):\n";
-    while !msgs.is_empty() && head_len + chars(frame) + msgs.iter().map(|m| chars(m) + 1).sum::<usize>() > PROMPT_CAP - 200 {
+    while !msgs.is_empty() && head_len + char_len(frame) + msgs.iter().map(|m| char_len(m) + 1).sum::<usize>() > PROMPT_CAP - 200 {
         msgs.remove(0);
     }
     out.push_str(frame);
     out.push_str(if msgs.is_empty() { "(none)" } else { "" });
     out.push_str(&msgs.join("\n"));
-    let left = |out: &String| PROMPT_CAP.saturating_sub(chars(out) + chars(tail));
+    let left = |out: &String| PROMPT_CAP.saturating_sub(char_len(out) + tail_len);
     let push = |out: &mut String, title: &str, body: &str, share: usize| {
-        let body = body.trim();
-        if body.is_empty() {
-            return;
-        }
-        let room = left(out).min(share);
-        let frame = format!("\n\n{title}:\n");
-        if room <= chars(&frame) + 20 {
-            return;
-        }
-        out.push_str(&frame);
-        out.push_str(&cut_middle(body, room - chars(&frame)));
+        push_section(out, PROMPT_CAP, tail_len, title, body, share, 40, MARK);
     };
     if !extra.trim().is_empty() {
         push(&mut out, "Told by the app", extra, 1200);
@@ -203,11 +168,7 @@ pub fn build_prompt_with(span: &Span, about: &str, rules: &str, notes: &[(String
         let body: Vec<String> = nearby.iter().take(NEARBY_MAX).map(|(n, d)| format!("- {n}: {}", cut_end(d, 80))).collect();
         push(&mut out, "Other skills (by name; not loaded, so not patchable)", &body.join("\n"), 2400);
     }
-    out.push_str(tail);
-    if chars(&out) > PROMPT_CAP {
-        out = out.chars().take(PROMPT_CAP).collect();
-    }
-    out
+    finish_prompt(out, TAIL, PROMPT_CAP)
 }
 
 // ---------------------------------------------------------------- the run
@@ -542,7 +503,7 @@ fn merge_item_valid(item: &Value) -> bool {
     if name.trim().is_empty() || text.trim().is_empty() {
         return false;
     }
-    if chars(name) > validate::TITLE_CAP || chars(text) > validate::SKILL_CAP {
+    if char_len(name) > validate::TITLE_CAP || char_len(text) > validate::SKILL_CAP {
         return false;
     }
     let kept: String = ["title", "name", "description", "text", "new"]

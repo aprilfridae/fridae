@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use crate::{
     agents::{self, Agent, Ask},
     board, fridae_lock, paths, projects,
-    promo::{valid_id, write_atomic},
+    promo::valid_id,
 };
 
 pub const STAGES: [&str; 6] = ["idea", "design", "build", "test", "launch", "promote"];
@@ -56,8 +56,7 @@ pub(crate) fn mtime(path: &Path) -> Option<SystemTime> {
 }
 
 pub(crate) fn write_json(path: &Path, v: &Value) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(v).map_err(|e| e.to_string())?;
-    if write_atomic(path, &bytes) { Ok(()) } else { Err("Could not save the project's studio run files.".into()) }
+    crate::store_util::atomic_write_json_pretty(path, v, false).map_err(|_| "Could not save the project's studio run files.".into())
 }
 
 /// Change studio.json under the project's lock: `f` gets the run (Null when there is none or it does not read) and

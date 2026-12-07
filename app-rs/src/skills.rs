@@ -120,11 +120,18 @@ fn vault_dir() -> PathBuf {
     PATHS.home.join("Knowledge").join("Skills")
 }
 
+fn hash_names(mut names: Vec<String>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    names.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    names.hash(&mut h);
+    h.finish()
+}
+
 /// The skills in a Knowledge folder, as one number: each category's `Skills/<name>` (and the old flat `Skills/<name>`),
 /// by name, so a skill that comes, goes, is renamed or moves to another category changes it, and nothing else does.
 fn knowledge_names(know: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut names: Vec<String> = Vec::new();
+    let mut names = Vec::new();
     for c in std::fs::read_dir(know).into_iter().flatten().flatten() {
         let cat = c.file_name().to_string_lossy().to_string();
         if cat.starts_with('.') || !c.path().is_dir() {
@@ -138,10 +145,7 @@ fn knowledge_names(know: &Path) -> u64 {
             }
         }
     }
-    names.sort();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    names.hash(&mut h);
-    h.finish()
+    hash_names(names)
 }
 
 fn fingerprint(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
@@ -151,12 +155,8 @@ fn fingerprint(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
 /// The names in a skills library folder that are no dot file, as one number: a skill that comes, goes or is renamed
 /// changes it; the import's `.lock`, `.imported`, `.decisions.json` and `.incoming` never do.
 fn library_names(dir: &Path) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
-    names.sort();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    names.hash(&mut h);
-    h.finish()
+    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+    hash_names(names)
 }
 
 /// The print of the skills for a project: taken after a list or the index was made, so what the making itself wrote
@@ -964,30 +964,34 @@ fn masked_with_mark(a: &str, b: &str) -> (String, String, String) {
 
 /// The recommender's prompt for a note decision: the older note (`a`) and the newer (`b`) that say much the same
 /// (relation "duplicate") or may disagree ("conflict"), masked and framed as `advice_prompt` frames two skills.
+fn advice_prompt_body(kind: &str, intro: &str, keep_line: &str, replace_line: &str, merge_line: &str, better: &str, tail: &str, a: &str, b: &str, mark: &str) -> String {
+    format!(
+        "{intro}\n\n\
+         Recommend one of:\n\
+         - \"keep\": {keep_line}\n\
+         - \"replace\": {replace_line}\n\
+         - \"merge\": {merge_line}\n\
+         Better means: {better}\n\n\
+         Answer with one JSON object and nothing else, no code fence: {{\"choice\": \"keep\" or \"replace\" or \
+         \"merge\", \"why\": \"one short paragraph in plain words a non-programmer understands\", \"merged\": \"{tail}\"}}\n\n{}",
+        frame(kind, a, b, mark)
+    )
+}
+
 pub fn note_advice_prompt(relation: &str, a: &str, b: &str) -> String {
     let (a, b, mark) = masked_with_mark(a, b);
-    let how = if relation == "conflict" {
-        "These two may disagree: a number, a yes or no, or a name differs between them."
-    } else {
-        "These two say much the same thing."
-    };
-    format!(
-        "You are comparing two notes for a user of the app Fridae. A note is a short Markdown file their AI \
-         assistants wrote to remember something for them: a fact, a preference, a decision (front matter with its \
-         title and date, then the text). The user keeps one note per fact. {how} Note A is the older one, note B the \
-         newer. You have no tools.\n\n\
-         Recommend one of:\n\
-         - \"keep\": A stays; B goes to the notes folder's trash.\n\
-         - \"replace\": B stays; A goes to the trash.\n\
-         - \"merge\": one note with everything true from both, under A's title. Write its whole text, without front \
-         matter or a title line: every fact worth keeping from either, and where they disagree, what holds (when both \
-         can be true, say when each one does).\n\
-         Better means: correct, specific, newer, and in the user's own words. Neither is ever deleted: the one moved \
-         to the trash can be put back.\n\n\
-         Answer with one JSON object and nothing else, no code fence: {{\"choice\": \"keep\" or \"replace\" or \
-         \"merge\", \"why\": \"one short paragraph in plain words a non-programmer understands\", \"merged\": \"the \
-         merged note's text, or an empty string unless the choice is merge\"}}\n\n{}",
-        frame("note", &a, &b, &mark)
+    let how = if relation == "conflict" { "These two may disagree: a number, a yes or no, or a name differs between them." } else { "These two say much the same thing." };
+    advice_prompt_body(
+        "note",
+        &format!("You are comparing two notes for a user of the app Fridae. A note is a short Markdown file their AI assistants wrote to remember something for them: a fact, a preference, a decision (front matter with its title and date, then the text). The user keeps one note per fact. {how} Note A is the older one, note B the newer. You have no tools."),
+        "A stays; B goes to the notes folder's trash.",
+        "B stays; A goes to the trash.",
+        "one note with everything true from both, under A's title. Write its whole text, without front matter or a title line: every fact worth keeping from either, and where they disagree, what holds (when both can be true, say when each one does).",
+        "correct, specific, newer, and in the user's own words. Neither is ever deleted: the one moved to the trash can be put back.",
+        "the merged note's text, or an empty string unless the choice is merge",
+        &a,
+        &b,
+        &mark,
     )
 }
 
@@ -1012,22 +1016,17 @@ fn prompt_for(dec: &Value, a: &str, b: &str) -> String {
 }
 
 fn advice_prompt_with(a: &str, b: &str, mark: &str) -> String {
-    format!(
-        "You are comparing two skills for a user of the app Fridae. A skill is a SKILL.md file of instructions \
-         an AI assistant follows for one kind of task (front matter with its name and description, then the \
-         instructions). The user keeps one library of skills for every AI they use, one skill per job. Skill A is in \
-         their library and in use. Skill B is a newcomer that overlaps it. You have no tools.\n\n\
-         Recommend one of:\n\
-         - \"keep\": A stays; B is set aside.\n\
-         - \"replace\": B takes A's place; A is set aside.\n\
-         - \"merge\": one skill with the best of both, under A's name. Write its whole SKILL.md: the front matter (name \
-         and description), then every instruction worth keeping from either.\n\
-         Better means: covers more of the real task; specific and correct; scripts and commands that work; newer; an \
-         open licence. Neither is ever deleted: the one set aside can be put back.\n\n\
-         Answer with one JSON object and nothing else, no code fence: {{\"choice\": \"keep\" or \"replace\" or \
-         \"merge\", \"why\": \"one short paragraph in plain words a non-programmer understands\", \"merged\": \"the \
-         merged SKILL.md, or an empty string unless the choice is merge\"}}\n\n{}",
-        frame("skill", a, b, mark)
+    advice_prompt_body(
+        "skill",
+        "You are comparing two skills for a user of the app Fridae. A skill is a SKILL.md file of instructions an AI assistant follows for one kind of task (front matter with its name and description, then the instructions). The user keeps one library of skills for every AI they use, one skill per job. Skill A is in their library and in use. Skill B is a newcomer that overlaps it. You have no tools.",
+        "A stays; B is set aside.",
+        "B takes A's place; A is set aside.",
+        "one skill with the best of both, under A's name. Write its whole SKILL.md: the front matter (name and description), then every instruction worth keeping from either.",
+        "covers more of the real task; specific and correct; scripts and commands that work; newer; an open licence. Neither is ever deleted: the one set aside can be put back.",
+        "the merged SKILL.md, or an empty string unless the choice is merge",
+        a,
+        b,
+        mark,
     )
 }
 
