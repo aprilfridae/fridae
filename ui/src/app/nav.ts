@@ -142,7 +142,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
     let id = reuse?.id, createdProject: any = null;
     if (!id) {
       const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: wantAi, project: there || undefined, account: account || undefined });
-      if (!r.ok) { say("All eight agents are busy. Close a chat you are done with, then try again."); return; }
+      if (!r.ok) { say((r && r.error) || "Could not start a new chat. Try again."); return; }
       id = r.agent; createdProject = r.project || null;
     }
     if (there) app.wantProj[id] = key;

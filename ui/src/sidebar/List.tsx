@@ -9,6 +9,7 @@ import { nameKey, rowsOf, type Row } from "./model";
 import { groupProjects, resolveActiveScope } from "./ProjectBar";
 import { ALL_PROJECTS, projectScope, setProjectScope, sidebarSearch } from "./scope";
 import { closeMenu, openRowMenu } from "./ProjectMenu";
+import { ProjectBadgeMark } from "../ui/projectIcon";
 import { ExpertRowView, MoreRowView, ThreadCardRowView } from "./rows";
 
 function draw(r: Row): any {
@@ -116,7 +117,7 @@ export function List() {
             : !projects.length ? (
               <><p class="t3-empty-msg">Create a project to get started.</p><button type="button" class="pill sm main" onClick={() => host.showNewProject()}>New project</button></>
             ) : activeGroup ? (
-              <><span class="t3-badge lg" style={{ background: activeGroup.badge.bg }}>{activeGroup.badge.initials}</span><p class="t3-empty-msg">No chats in {activeGroup.name} yet.</p><button type="button" class="pill sm main" onClick={() => host.newChat(activeGroup.primary.path)}>New chat</button></>
+              <><ProjectBadgeMark badge={activeGroup.badge} size="lg" /><p class="t3-empty-msg">No chats in {activeGroup.name} yet.</p><button type="button" class="pill sm main" onClick={() => host.newChat(activeGroup.primary.path)}>New chat</button></>
             ) : <p class="t3-empty-msg">No chats yet.</p>}
         </div>
       )}

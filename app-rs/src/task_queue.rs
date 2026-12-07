@@ -2171,7 +2171,8 @@ fn retry_or_block_verify(
     if verify_attempts < task.max_verify_attempts {
         mark_running(task_id, Some(&chat.id), wt_branch, wt_path, now_unix(), DEFAULT_LEASE_SECS);
         notify_queue_changed();
-        if chat.try_ask_with(feedback_prompt, ask, || {}) {
+        let retry_ask = crate::agents::Ask { silent: true, ..ask.clone() };
+        if chat.try_ask_with(feedback_prompt, &retry_ask, || {}) {
             return true;
         }
     }

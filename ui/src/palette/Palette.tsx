@@ -18,6 +18,7 @@ import { head } from "../chat/Head";
 import { chatHasChanges, changesClose } from "../changes/Changes";
 import { sayInTab } from "../chat/PullBar";
 import { isGame } from "../project/kind";
+import { ProjectIcon } from "../ui/projectIcon";
 import { unarchive } from "../settings/Chats";
 import { bare } from "../remote/route";
 import { groupProjects } from "../sidebar/ProjectBar";
@@ -59,7 +60,6 @@ const I = {
   chat: svg(<path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z" />),
   plus: svg(<path d="M8 3v10M3 8h10" />),
   folder: svg(<path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.5 1.5h4.5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z" />),
-  game: svg(<><path d="M5 4h6a3 3 0 0 1 2.93 2.36l.83 3.86a1.6 1.6 0 0 1-2.76 1.38L10.2 9.8H5.8l-1.8 1.8a1.6 1.6 0 0 1-2.76-1.38l.83-3.86A3 3 0 0 1 5 4z" /><path d="M4.9 5.9v2.4M3.7 7.1h2.4" /><circle cx="10.5" cy="6.4" r="0.7" fill="currentColor" stroke="none" /><circle cx="11.9" cy="7.8" r="0.7" fill="currentColor" stroke="none" /></>),
   find: svg(<><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></>),
   changes: svg(<><path d="M5 2.5v7M2 6.5l3 3 3-3" /><path d="M11 13.5v-7M8 9.5l3-3 3 3" /></>),
   overview: svg(<><circle cx="4" cy="4.5" r="1.8" /><circle cx="12" cy="4.5" r="1.8" /><circle cx="8" cy="12" r="1.8" /><path d="M5.5 5.5 7 10.5M10.5 5.5 9 10.5M5.8 4.5h4.4" /></>),
@@ -139,7 +139,7 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
   const st = store.get(), best = (xs: Item[]) => xs.sort((a, b) => b.score - a.score);
   const acts = actions().map((x: any) => ({ ...x, score: score(x.title, typed, x.also) })).filter((x) => x.score > 0);
   const named = chats().map((c) => chatItem(c, score(c.name, typed, projName(c.project)))).filter((x) => x.score > 0);
-  const projs: Item[] = groupProjects(st.projects, st.machines).map((g) => ({ key: "p:" + g.primary.path, group: "Projects", title: g.name, icon: isGame(g.primary) ? I.game : I.folder, sub: g.where ? "On " + g.where : "Project", score: score(g.name, typed), say: g.name, go: () => { leaveWindows(); host.showProject(g.primary.path, "chat"); } })).filter((x) => x.score > 0);
+  const projs: Item[] = groupProjects(st.projects, st.machines).map((g) => ({ key: "p:" + g.primary.path, group: "Projects", title: g.name, icon: <ProjectIcon game={isGame(g.primary)} icon={g.primary.icon} color={g.primary.icon_color} name={g.name} w={1.5} />, sub: g.where ? "On " + g.where : "Project", score: score(g.name, typed), say: g.name, go: () => { leaveWindows(); host.showProject(g.primary.path, "chat"); } })).filter((x) => x.score > 0);
   const kept: Item[] = (((st.saved as any).archived || []) as any[]).map((c) => ({ key: "r:" + c.id, group: "Archived chats", title: "Archived: " + (c.name || "Chat"), icon: I.chat, say: c.name || "Chat", sub: `${projName(c.project || "")}${c.updated ? " · " + ago(c.updated) : ""} · Opens it and puts it back in the sidebar`, score: score(c.name || "", typed), go: () => { leaveWindows(); unarchive(c.id, true); } })).filter((x) => x.score > 0);
   const pages: Item[] = PAGES.map((p) => ({ key: "s:" + p.id, group: "Settings", title: p.name, icon: p.icon, sub: "Settings", score: score(p.name, typed, "settings"), go: () => openSetup(p.id) })).filter((x) => x.score > 0);
   const few = named.length ? 3 : 8;

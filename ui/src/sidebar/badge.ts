@@ -1,20 +1,30 @@
-const BADGE_PALETTE = [
+export const BADGE_PALETTE = [
   "#D9463E", "#3B82F6", "#10B981", "#D97706",
   "#8B5CF6", "#E11D48", "#0D9488", "#6366F1",
 ];
 
-export type ProjectBadge = { initials: string; bg: string };
+export type ProjectBadge = { initials: string; bg: string; icon?: string };
 
-export function projectBadge(name?: string | null): ProjectBadge {
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+export function projectBadge(name?: string | null, icon?: string | null, color?: string | null): ProjectBadge {
+  const customColor = (color || "").trim();
+  const customIcon = (icon || "").trim() || undefined;
   const clean = (name || "").trim();
-  if (!clean) return { initials: "—", bg: "#52525B" };
+  if (!clean) return { initials: "—", bg: HEX_COLOR.test(customColor) ? customColor : "#52525B", icon: customIcon };
   const words = clean.split(/[\s._\-/]+/).filter(Boolean);
   const raw = words.length >= 2
     ? (words[0][0] || "") + (words[1][0] || "")
     : clean.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2) || clean.slice(0, 2);
-  let h = 2166136261;
-  for (const ch of clean.toLowerCase()) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
-  return { initials: raw.toUpperCase() || "PR", bg: BADGE_PALETTE[Math.abs(h) % BADGE_PALETTE.length] };
+  let bg: string;
+  if (HEX_COLOR.test(customColor)) {
+    bg = customColor;
+  } else {
+    let h = 2166136261;
+    for (const ch of clean.toLowerCase()) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+    bg = BADGE_PALETTE[Math.abs(h) % BADGE_PALETTE.length];
+  }
+  return { initials: raw.toUpperCase() || "PR", bg, icon: customIcon };
 }
 
 export function shortAgo(tsSec: number): string {

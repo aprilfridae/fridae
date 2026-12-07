@@ -7,6 +7,7 @@ import { HERE } from "../remote/route";
 import { openSetup } from "../windows";
 import { AiLogo } from "../ui/AiLogo";
 import { Brand } from "../ui/Brand";
+import { Grip } from "../sidebar/Grip";
 import { Group } from "../ui/Group";
 import { Grow, hueOf, initialOf, MorphPane } from "../ui/MorphPane";
 import { SlideTabs } from "../ui/SlideTabs";
@@ -120,6 +121,7 @@ export function UsageWindow() {
             </div>
           </div>
         </div>
+        <Grip />
       </nav>
       <div class="st-main">
         <header class="st-head" data-drag>

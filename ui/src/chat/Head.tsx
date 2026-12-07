@@ -20,6 +20,8 @@ import { Chevron, ChangesIcon, MoreDots } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
+import { projectBadge } from "../sidebar/badge";
+import { ProjectBadgeMark } from "../ui/projectIcon";
 
 const chatActOpen = cell(false);
 export const head = { closeConv: () => {}, closeRun: (_refocus?: boolean) => {} };
@@ -36,14 +38,14 @@ async function studioRunApi(path: string, body: Record<string, unknown>) {
 export function TopBar() {
   useTick(); promoPick.use(); lib.use();
   const mode = ovMode.use(), actOpen = chatActOpen.use(), csOpen = changesShown(sheet.use());
-  const nav = useStore((s) => s.nav), directorChatIds = useStore((s) => s.directorChatIds);
+  const nav = useStore((s) => s.nav), projectsList = useStore((s) => s.projects), directorChatIds = useStore((s) => s.directorChatIds);
   const autonomous = useAutonomousAgentsEnabled(), { primary, servers } = useHeadlessServers();
   const view = H.view, curProj = H.curProj, page = H.isPage(view), cur = nav.chat ? H.agents.get(nav.chat) : null;
   const isDir = view === "chat" && isDirectorPane(cur, directorChatIds);
   const srvId = isDir ? directorSrvId(cur, primary?.id) : "";
   const dirSrvName = (srvId && servers.find((s) => s.id === srvId)?.name) || primary?.name || (srvId ? "Server" : "This server");
   const r = view === "chat" && curProj ? H.rvAll[curProj] : null, going = !!(r?.run && H.runActive(r.run));
-  const pr = (H.projects.projects || []).find((x: any) => x.path === curProj);
+  const pr = projectsList.find((x: any) => x.path === curProj) || (H.projects.projects || []).find((x: any) => x.path === curProj);
   const name = view === "newproj" ? "New project" : view === "all" ? "3D Map" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "Chat";
   const crumb = view === "all" ? ["3D Map", mode === "knowledge" ? "Knowledge" : mode === "about" ? "What Fridae knows" : "Chats"] : view === "promos" ? [name, "Promos", promoTitle()] : null;
 
@@ -55,7 +57,7 @@ export function TopBar() {
     ) : isDir ? (
       <div class="dir-top-badge" id="dir-top-badge"><span class={"dot-live" + (cur.busy ? " busy" : "")} aria-hidden="true" /><b>Director</b><span class="dir-top-meta">· {dirSrvName} · 24/7</span></div>
     ) : curProj && !isHome(curProj) && !page ? (
-      <button class="pname" id="b-proj" title="The project's folder, notes and git history" onClick={() => H.openProject()}>{name}</button>
+      <button class="pname with-ico" id="b-proj" title="Project details, icon, folder and git" onClick={() => H.openProject()}><ProjectBadgeMark badge={projectBadge(name, pr?.icon, pr?.icon_color)} size="sm" /><span>{name}</span></button>
     ) : <span class="pname loose" id="b-proj">{name}</span>}
     <span class="grow" />
     {isDir && autonomous && <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>Open Agent Panel</button>}

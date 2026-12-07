@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::{
-    agents::{self, MAX_AGENTS, MODELS},
+    agents::{self, MODELS},
     antigravity, attach, board, codex, cursor, expert_ai, media, opencode,
     paths::{self, PATHS, VERSION},
     plugin, projects, promo, promo_tab, remote_common as rc, studio_run, studio_watch, team, textures, update, usage,
@@ -306,7 +306,7 @@ pub(crate) fn status() -> Value {
             "default_models": {"claude": "opus", "gemini": gem_default, "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()},
         },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
-        "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
+        "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": Value::Null, "slots_used": agents::slots_used(), "models": MODELS,
         "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "strong_lead": guarded.strong_lead, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
@@ -656,6 +656,7 @@ fn build_ask(body: &Value) -> agents::Ask {
         kickoff: str_opt("kickoff"),
         studio,
         app: flag("app"),
+        silent: false,
         steer: body["steer"].as_bool(),
         // what the page sends is the user's (an app-marked one is logged as the app's, `agents::sender_for`)
         from: agents::Sender::You,
@@ -896,6 +897,7 @@ fn post(path: &str, body: Value) -> Reply {
                 "add" | "use" => done(projects::add(&path, body["kind"].as_str())),
                 "kind" => done(projects::set_kind(&path, &text_of("kind"))),
                 "box" => done(projects::set_box(&path, &text_of("box"))),
+                "icon" => done(projects::set_icon(&path, body.get("icon").and_then(Value::as_str), body.get("color").and_then(Value::as_str))),
                 "rename" => done(projects::rename(&path, &text_of("name"))),
                 "pick" => send_json(json!({"ok": true, "path": projects::pick_folder()})),
                 "open" => json_bool(projects::open(&path, &text_of("what"))),
@@ -1445,7 +1447,10 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
     if allowed {
         if path.starts_with("/m/") { return crate::remote_client::serve(req, &url); }
         if *req.method() == Method::Get && path == "/api/events/stream" { return serve_events_stream(req, &url, web.is_some()); }
-        if *req.method() == Method::Get && path == "/api/remote/events/stream" { return crate::remote_client::serve_events_stream(req, web.is_some()); }
+        if *req.method() == Method::Get && path == "/api/remote/events/stream" {
+            let cursors = rc::query_param(&url, "cursors").map(|v| rc::unescape_url(v, false));
+            return crate::remote_client::serve_events_stream(req, cursors.as_deref(), web.is_some());
+        }
         if is_read && !path.starts_with("/api/") {
             let head_only = *req.method() == Method::Head;
             if path.starts_with("/media/")

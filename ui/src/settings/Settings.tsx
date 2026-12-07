@@ -24,6 +24,7 @@ import { About, Guide } from "./About";
 import { MemoryPanel } from "../routines/MemoryPanel";
 import { useHeadlessServers } from "../agents/servers";
 import { Brand } from "../ui/Brand";
+import { Grip } from "../sidebar/Grip";
 
 const Adv = ({ id, title, children }: { id?: string; title: string; children: any }) => (
   <details class="st-adv" id={id}><summary>{title}</summary><div class="st-adv-body">{children}</div></details>
@@ -82,6 +83,7 @@ export function Settings() {
           </div>
         </div>
         <div class="st-nav-foot"><span class="ver" id="su-ver">{version}</span></div>
+        <Grip />
       </nav>
       <div class="st-main">
         <header class="st-head" data-drag>

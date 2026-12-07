@@ -30,7 +30,7 @@ export function Sidebar() {
       {sideAlt && <div class="pr-side">{promos ? <PromoNav /> : <OvNav />}</div>}
       <Foot />
       <RenameBox />
-      <Grip />
+      <Grip id="side-grip" />
     </>
   );
 }

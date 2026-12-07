@@ -318,8 +318,11 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
 function handleText(p: any, e: any) {
   closeStreaming(p, "thinking");
   p.lastCompacted = false;
-  const said = /(?:^|\n)[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*)\s*$/i.exec(e.text) || /(?:^|\n)[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*)?)\.?\s*$/.exec(e.text);
-  const text = said ? e.text.slice(0, said.index).trimEnd() : e.text;
+  const cleaned = String(e.text || "")
+    .replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "")
+    .trimEnd();
+  const said = /(?:^|\n)[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*)\s*$/i.exec(cleaned) || /(?:^|\n)[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*)?)\.?\s*$/.exec(cleaned);
+  const text = said ? cleaned.slice(0, said.index).trimEnd() : cleaned;
   let plain = "";
   if (said) {
     const st = said[1].trim(), up = st.toUpperCase(), colon = st.indexOf(":");
@@ -345,6 +348,7 @@ function handleText(p: any, e: any) {
 
 export function event(p: any, e: any): string | void {
   const tl = tlOf(p), live = e.id > H.bootMark;
+  let queueGrew = false;
   if (e.kind === "user") p.userN = (p.userN || 0) + 1;
   if (C.startingRun && e.agent === C.startingRun && ["user", "busy", "error", "done"].includes(e.kind)) C.startingRun = "";
 
@@ -417,7 +421,13 @@ export function event(p: any, e: any): string | void {
     case "learned": learnedEvent(p, e); break;
     case "learned_item": learnedItem(p, e); break;
     case "btw": btwEvent(p, e, live && !p.replay); break;
-    case "queued": paintQueue(p, e.items || [], !!e.paused, !!e.kept); break;
+    case "queued": {
+      const prevQ = p.q && Array.isArray(p.q.items) ? p.q.items.length : 0;
+      const nextItems = Array.isArray(e.items) ? e.items : [];
+      queueGrew = nextItems.length > prevQ;
+      paintQueue(p, nextItems, !!e.paused, !!e.kept);
+      break;
+    }
     case "context":
       if (typeof e.used === "number") { p.ctx = { used: e.used, max: e.max ?? null, threshold: e.threshold ?? null, cache_until: e.cache_until ?? null, at: e.at || Date.now() / 1000 }; p.keepHistory = false; }
       break;
@@ -543,7 +553,7 @@ export function event(p: any, e: any): string | void {
   if (H.isHelper(p)) paintExpert(p);
   if (p.nightRow) paintNightTag(p);
   if (STATUS_TICK_KINDS.has(e.kind)) statusTick(p);
-  const goEnd = e.kind === "user" || (e.kind === "queued" && Array.isArray(e.items) && e.items.length > 0);
+  const goEnd = e.kind === "user" || (e.kind === "queued" && queueGrew);
   if (e.agent === H.current) { poke(); if (goEnd) toLatest(tl); }
   else if (live && tl.subs.size > 0 && goEnd) toLatest(tl);
 }

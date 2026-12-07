@@ -2,7 +2,7 @@
 import { type RoutinesSnapshot } from "./routines/routines";
 import { useEffect, useReducer, useRef } from "preact/hooks";
 
-export type Project = { path: string; name: string; type?: string; kind?: string; bible?: boolean; kind_set?: boolean; machine?: string; box?: string; box_set?: boolean };
+export type Project = { path: string; name: string; type?: string; kind?: string; bible?: boolean; kind_set?: boolean; machine?: string; box?: string; box_set?: boolean; icon?: string; icon_color?: string };
 export type Machine = { id: string; name: string; addr: string; port: number; fp: string; online: boolean; last_seen?: number; paired?: boolean; trouble?: string };
 export type ProjReply = { projects: Project[]; default_parent?: string; default_parent_plain?: string; git?: boolean };
 export type ReviewItem = { id: string; title?: string; summary?: string; status: string; blocking?: boolean; created?: number; media?: string[] };

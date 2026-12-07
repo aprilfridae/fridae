@@ -4,6 +4,7 @@ import { foldSide } from "./ease";
 import { setXpOpen, xpOld } from "./fold";
 import type { ExpertRow, MoreRow, ThreadCardRow } from "./model";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
+import { ProjectBadgeMark } from "../ui/projectIcon";
 import { Stars } from "../chat/Twinkle";
 
 const WorkAtom = () => <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>;
@@ -60,7 +61,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
       >
         <div class="t3-top">
           <span class="t3-proj">
-            <span class="t3-badge" style={{ background: badge.bg }}>{badge.initials}</span>
+            <ProjectBadgeMark badge={badge} />
             <span class="t3-proj-name">{projectName}</span>
           </span>
           <span class="t3-meta">

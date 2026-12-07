@@ -62,7 +62,11 @@ export const btwOpen = (p: any) => !!p?.btw?.open;
 
 function Answer({ text, from }: { text: string; from: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { ref.current!.innerHTML = md(text); wireChips(ref.current!, from); }, [text, from]);
+  const cleaned = String(text || "")
+    .replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "")
+    .replace(/[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*/gi, "")
+    .trimEnd();
+  useLayoutEffect(() => { ref.current!.innerHTML = md(cleaned); wireChips(ref.current!, from); }, [cleaned, from]);
   return <div class="btw-a md" ref={ref} />;
 }
 

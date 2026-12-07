@@ -9,6 +9,7 @@ import { renameChat, renameProject } from "./Rename";
 import { machineOf } from "../remote/route";
 import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
+import { openProject } from "../project/Project";
 import { moveChat, moveTargets } from "./moveChat";
 import { isDirectorChatId } from "../agents/servers";
 
@@ -145,6 +146,7 @@ export function ProjectMenu() {
     body = path !== "" && (
       <>
         {item("Rename", () => renameProject(path))}
+        {item("Change icon…", () => openProject({ path, pickIcon: true }))}
         {local && item("Open folder", () => { void api("/api/project", { action: "open", path, what: "folder" }); projRow(path)?.focus(); })}
         {local && openWith.map((a) => item("Open in " + a.name, () => { openIn(path, a.id); projRow(path)?.focus(); }))}
         <hr />

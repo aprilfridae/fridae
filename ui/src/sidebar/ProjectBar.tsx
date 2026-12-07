@@ -3,6 +3,7 @@ import { useStore } from "../store";
 import { host } from "../host";
 import { cssZoom } from "../util";
 import { projectBadge, type ProjectBadge } from "./badge";
+import { ProjectBadgeMark } from "../ui/projectIcon";
 import { nameKey } from "./model";
 import { ALL_PROJECTS, projectScope, projectSwitcherOpen, setProjectScope, sidebarSearch } from "./scope";
 import { openMenu } from "./ProjectMenu";
@@ -27,7 +28,7 @@ export function groupProjects(projects: any[], machines: any[]): ProjectGroup[] 
     const m = mId ? (machines || []).find((x: any) => x.id === mId) : null;
     const where = m ? m.name + (troubleOf(mId) ? " · offline" : "") : "";
     const name = primary.name || primary.path;
-    out.push({ key, name, primary, paths: sorted.map((y) => y.path), badge: projectBadge(name), where });
+    out.push({ key, name, primary, paths: sorted.map((y) => y.path), badge: projectBadge(name, primary.icon, primary.icon_color), where });
   }
   return out;
 }
@@ -203,7 +204,7 @@ export function ProjectSwitcher() {
                 title={g.where ? `${g.primary.path} (${g.where})` : g.primary.path}
                 onClick={() => pickProject(g)}
               >
-                <span class="t3-badge sm" style={{ background: g.badge.bg }}>{g.badge.initials}</span>
+                <ProjectBadgeMark badge={g.badge} size="sm" />
                 <span class="t3-pop-name">{g.name}</span>
                 {g.where && <span class="t3-pop-where">{g.where}</span>}
                 {waitCount > 0 && <span class={"need sm" + (strong ? " strong" : "")}>{waitCount}</span>}

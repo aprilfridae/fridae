@@ -836,27 +836,21 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_with_no_free_slot_is_refused_and_the_item_stays_waiting() {
+    fn a_refused_approval_leaves_the_item_waiting() {
         let d = game("no-slot");
-        let parent = agents::new_background_chat("Parent of a finished helper", Some(d.display().to_string())).unwrap();
-        let lead = agents::new_background_chat("Lead: no-slot", Some(d.display().to_string())).unwrap();
-        // the run's Lead is a helper whose work is over: it holds no slot, and all are held by busy chats
-        lead.finished_helper_for_test(&parent.id);
+        let parent = agents::new_background_chat("Parent of a mirror helper", Some(d.display().to_string())).unwrap();
+        let lead = agents::new_background_chat("Lead: refused", Some(d.display().to_string())).unwrap();
+        // a chat that refuses messages rejects decisions cleanly and leaves the review item waiting
+        lead.mirror_only_for_test();
         let mut r = todo_run(&lead.id);
         r["paused"] = json!(false);
         put_run(&d, r);
         put_item(&d, "aa", json!({"title": "Shop screen", "by_chat": lead.id}));
-        let out = {
-            let _full = agents::slots_full_for_test();
-            review_in(&d, &json!({"action": "approve", "id": "aa"}))
-        };
+        let out = review_in(&d, &json!({"action": "approve", "id": "aa"}));
         assert_eq!(out["ok"], false, "{out}");
         assert_eq!(item(&d, "aa")["status"], "waiting", "nothing was decided");
         // Not right now: refused alike, and the item is not marked put off
-        let out = {
-            let _full = agents::slots_full_for_test();
-            review_in(&d, &json!({"action": "not_now", "id": "aa"}))
-        };
+        let out = review_in(&d, &json!({"action": "not_now", "id": "aa"}));
         assert_eq!(out["ok"], false, "{out}");
         assert!(item(&d, "aa").get("deferred").is_none(), "{}", item(&d, "aa"));
         assert!(lead.last_user_text_for_test().is_none(), "nothing was sent");

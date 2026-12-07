@@ -55,7 +55,7 @@ fn experts_limit(working: usize, max: u64) -> Option<String> {
 }
 
 fn expert_max(run: Option<&Value>, ceiling: usize) -> u64 {
-    run.and_then(|r| r["max_experts"].as_u64()).filter(|n| (1..=agents::MAX_AGENTS as u64).contains(n)).map_or(ceiling as u64, |n| n.min(ceiling as u64))
+    run.and_then(|r| r["max_experts"].as_u64()).filter(|n| (1..=crate::swarm::MAX_CEILING as u64).contains(n)).map_or(ceiling as u64, |n| n.min(ceiling as u64))
 }
 
 fn over_expert_limit(lead: &Agent, project: &str) -> Option<String> {

@@ -20,6 +20,7 @@ import { useAgain, useStore } from "../store";
 import { cssZoom } from "../util";
 import { closeRoutines, openSetup } from "../windows";
 import { Brand } from "../ui/Brand";
+import { Grip } from "../sidebar/Grip";
 import { AgentIcon, Chevron, MoreDots, X } from "../ui/icons";
 import { SideDrawer } from "../ui/SideDrawer";
 import { SlideTabs } from "../ui/SlideTabs";
@@ -899,6 +900,7 @@ export function RoutinesWindow() {
         <div class="st-nav-foot">
           <span class="ver">{hasServer ? `${serverAgents.length} ${serverAgents.length === 1 ? "agent" : "agents"}` : serversLoading ? "Checking…" : "No server"}</span>
         </div>
+        <Grip />
       </nav>
 
       <div class="st-main agp-main" id="dir-shell">

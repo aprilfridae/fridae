@@ -362,8 +362,13 @@ function FieldList(p: {
         const fid = f.id || p.prefix + f.key;
         return (
           <FormField key={f.key} id={fid} label={f.label}>
-            <input id={fid} type={f.secret ? "password" : "text"} class="field" placeholder={f.placeholder}
-              value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
+            {f.secret ? (
+              <input id={fid} type="password" class="field" placeholder={f.placeholder}
+                value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
+            ) : (
+              <input id={fid} type="text" class="field" placeholder={f.placeholder}
+                value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
+            )}
           </FormField>
         );
       })}

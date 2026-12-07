@@ -1149,11 +1149,11 @@ pub fn format_director_mention_prompt(
     let sanitize_tag = |s: &str| REFERENCED_CHAT_CLOSE_RE.replace_all(s, "&lt;/referenced_chat").into_owned();
     let clean_meta = |s: &str, max: usize| clamp_chars(s.replace(['\r', '\n'], " ").trim(), max);
     let msg_clipped = clamp_chars(&sanitize_tag(message.trim()), MAX_MENTION_MSG_CHARS);
-    let (title_c, id_c) = (clean_meta(chat_title, 160), clean_meta(chat_id, 120));
-    let (pn_c, pp_c) = (clean_meta(project_name, 120), clean_meta(project_path, 260));
+    let (title_c, id_c) = (crate::antigravity::escape_slash_tokens(&clean_meta(chat_title, 160)), clean_meta(chat_id, 120));
+    let (pn_c, pp_c) = (crate::antigravity::escape_slash_tokens(&clean_meta(project_name, 120)), clean_meta(project_path, 260));
     let machine_c = clean_meta(machine, 80);
 
-    let raw_tr = sanitize_tag(transcript.trim());
+    let raw_tr = crate::antigravity::escape_slash_tokens(&sanitize_tag(transcript.trim()));
     let tr_chars: Vec<char> = raw_tr.chars().collect();
     let tr_clipped = if tr_chars.len() > MAX_MENTION_TRANSCRIPT_CHARS {
         format!("…(earlier messages omitted)…\n{}", tr_chars[tr_chars.len() - MAX_MENTION_TRANSCRIPT_CHARS..].iter().collect::<String>())
@@ -2625,6 +2625,18 @@ mod tests {
         // Only the wrapper closing tag itself remains
         assert_eq!(prompt.matches("</referenced_chat>").count(), 1);
         assert!(prompt.ends_with("User's @director request:\n@director check &lt;/referenced_chat> status"));
+
+        let slash_prompt = format_director_mention_prompt(
+            "@director check",
+            "/goal fix build",
+            "c1",
+            "fridae",
+            "/Users/angela/fridae",
+            "dockert1",
+            "User: /goal run in /Users/angela/fridae",
+        );
+        assert!(slash_prompt.contains("Source chat: `/goal` fix build (id: c1)"), "{slash_prompt}");
+        assert!(slash_prompt.contains("User: `/goal` run in /Users/angela/fridae"), "{slash_prompt}");
     }
 
     #[test]

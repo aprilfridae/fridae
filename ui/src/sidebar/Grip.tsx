@@ -3,7 +3,7 @@ import { useStore } from "../store";
 import { cssZoom } from "../util";
 import { BASE, MAX, MIN, setSideW, sideW } from "./width";
 
-export function Grip() {
+export function Grip({ id }: { id?: string } = {}) {
   const w = useStore((s) => s.sideW), ref = useRef<HTMLDivElement>(null);
   const down = (ev: PointerEvent) => {
     const grip = ref.current!;
@@ -44,7 +44,7 @@ export function Grip() {
   };
   return (
     <div
-      class="side-grip" id="side-grip" ref={ref} role="separator" aria-orientation="vertical"
+      class="side-grip" id={id} ref={ref} role="separator" aria-orientation="vertical"
       aria-label="Sidebar width" aria-valuemin={MIN} aria-valuemax={MAX} aria-valuenow={w} tabIndex={0}
       title="Drag to resize. Double-click to reset."
       onPointerDown={down} onDblClick={() => setSideW(BASE, true)} onKeyDown={key}

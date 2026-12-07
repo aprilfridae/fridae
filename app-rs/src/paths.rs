@@ -1046,7 +1046,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         "learning_save" => v.as_str().filter(|m| matches!(*m, "now" | "ask")).map(Value::from),
         "learning_models" => v.as_object().filter(|m| m.iter().all(|(ai, model)| matches!(ai.as_str(), "claude" | "gemini" | "cursor" | "opencode" | "chatgpt") && model.as_str().is_some_and(|m| m.is_empty() || crate::expert_ai::model_id_ok(m)))).map(|_| v.clone()),
         "expert_ai" => v.as_object().map(|_| v.clone()),
-        "swarm_ceiling" => v.as_i64().filter(|n| (1..=crate::agents::MAX_AGENTS as i64).contains(n)).map(Value::from),
+        "swarm_ceiling" => v.as_i64().filter(|n| (1..=crate::swarm::MAX_CEILING as i64).contains(n)).map(Value::from),
         "second_accounts" => crate::accounts::checked_setting(v),
         _ => None,
     };
@@ -4032,7 +4032,7 @@ mod tests {
         assert!(GUARDED.contains(&crate::swarm::CEILING_KEY));
         assert_eq!(checked("swarm_ceiling", &serde_json::json!(2)).0, Some(serde_json::json!(2)));
         assert!(checked("swarm_ceiling", &serde_json::json!(0)).0.is_none(), "at least one");
-        assert!(checked("swarm_ceiling", &serde_json::json!(crate::agents::MAX_AGENTS + 1)).0.is_none(), "at most the app's own limit");
+        assert!(checked("swarm_ceiling", &serde_json::json!(crate::swarm::MAX_CEILING + 1)).0.is_none(), "at most the app's own limit");
         assert!(checked("swarm_ceiling", &serde_json::json!("4")).0.is_none(), "only a number");
     }
 

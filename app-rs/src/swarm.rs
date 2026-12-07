@@ -7,7 +7,7 @@
 //!   WORK/swarm-trees/<run>/_integration   integration worktree on `fridae/swarm-<run>`
 
 use crate::{
-    agents::{self, Agent, MAX_AGENTS},
+    agents::{self, Agent},
     paths::{self, Start},
     projects,
 };
@@ -29,7 +29,8 @@ static WATCH_WAKE: LazyLock<(Mutex<bool>, Condvar)> = LazyLock::new(|| (Mutex::n
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 fn wake_watch() { *lock(&WATCH_WAKE.0) = true; WATCH_WAKE.1.notify_one(); }
 
-/// Setting: most experts working at once (1..=MAX_AGENTS).
+/// Setting: most experts working at once (1..=MAX_CEILING).
+pub const MAX_CEILING: usize = 8;
 pub const CEILING_KEY: &str = "swarm_ceiling";
 pub const DEFAULT_CEILING: usize = 4;
 /// Seconds without output before a working member is nudged, and again before it is stopped.
@@ -46,10 +47,10 @@ thread_local! {
 }
 
 fn clamp_ceiling(v: Option<i64>) -> usize {
-    v.map(|n| n.clamp(1, MAX_AGENTS as i64) as usize).unwrap_or(DEFAULT_CEILING)
+    v.map(|n| n.clamp(1, MAX_CEILING as i64) as usize).unwrap_or(DEFAULT_CEILING)
 }
 
-/// The user's ceiling on members working at once (default 4, at most MAX_AGENTS).
+/// The user's ceiling on members working at once (default 4, at most MAX_CEILING).
 pub fn ceiling() -> usize {
     #[cfg(test)]
     if let Some(n) = TEST_CEILING.with(|c| c.get()) { return n; }
@@ -483,7 +484,6 @@ fn busy(m: &Member) -> bool { !m.id.is_empty() && agents::get(&m.id).is_some_and
 fn holds(m: &Member) -> bool { !m.id.is_empty() && agents::get(&m.id).is_some_and(|a| a.holds_slot()) }
 fn starting(m: &Member) -> bool { m.woken_at.is_some_and(|t| paths::now_secs() - t < STARTING_FOR) && !holds(m) }
 fn at_work(run: &Run) -> usize { run.members.iter().filter(|m| m.role != "librarian" && (holds(m) || starting(m))).count() }
-fn slot_free(run: &Run) -> bool { agents::slots_used() + run.members.iter().filter(|m| starting(m)).count() < MAX_AGENTS }
 
 fn shown_status(m: &Member) -> &'static str {
     match m.state {
@@ -829,7 +829,7 @@ fn pump(run: &mut Run) {
     for m in run.members.iter_mut().filter(|m| m.woken_at.is_some() && holds(m)) { m.woken_at = None; }
     for i in 0..run.members.len() {
         let m = &run.members[i];
-        if m.verify_wanted && !busy(m) && at_work(run) < ceiling && slot_free(run) && start_verifier(run, i) {
+        if m.verify_wanted && !busy(m) && at_work(run) < ceiling && start_verifier(run, i) {
             run.members[i].verify_wanted = false;
         }
         let m = &run.members[i];
@@ -841,7 +841,7 @@ fn pump(run: &mut Run) {
         let m = &run.members[i];
         if m.pending.is_empty() { continue; }
         let librarian = m.role == "librarian";
-        if !librarian && (at_work(run) >= ceiling || !(holds(m) || slot_free(run))) { continue; }
+        if !librarian && at_work(run) >= ceiling { continue; }
         let text = format!(
             "New on the swarm's board for you:\n{}\n\nAnswer or act on it (reply with rbx_team action 'post'), then end your turn.",
             m.pending.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n")
@@ -867,9 +867,7 @@ fn resume(run_id: &str, agent: &Arc<Agent>, text: &str, lines: Vec<(f64, String)
     #[cfg(not(test))] {
         let (run_id, a, t) = (run_id.to_string(), agent.clone(), text.to_string());
         thread::spawn(move || {
-            if (!a.holds_slot() && agents::slots_used() >= MAX_AGENTS)
-                || !a.try_ask_with(&t, &Ask { app: true, ..Default::default() }, || live::mark_seen(&run_id, &a.id, last))
-            {
+            if !a.try_ask_with(&t, &Ask { app: true, ..Default::default() }, || live::mark_seen(&run_id, &a.id, last)) {
                 put_back(&run_id, &a.id, lines);
             }
         });

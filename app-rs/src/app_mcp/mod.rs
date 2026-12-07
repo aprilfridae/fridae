@@ -356,15 +356,10 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cance
     }
 }
 
-/// Tests: wait up to a minute for a free chat slot on `ai`.
+/// Tests: a new open chat on `ai`.
 #[cfg(test)]
 pub(crate) fn test_chat(ai: &str) -> std::sync::Arc<crate::agents::Agent> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        if let Some(a) = crate::agents::new_agent(Some(ai)) { return a; }
-        assert!(std::time::Instant::now() < until, "no free chat slot for a minute");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    crate::agents::new_agent(Some(ai)).expect("new chat")
 }
 
 /// Tests: close a test chat and revoke its key.

@@ -139,8 +139,9 @@ export function rowsOf(s: Slice): Row[] {
     if (!projPath || isHome(projPath)) return { key: "__loose__", name: "No project", badge: projectBadge("") };
     const hit = pathMeta.get(projPath) || pathMeta.get(normPath(projPath));
     if (hit) return hit;
-    const rawName = projects.find((x) => x.path === projPath || normPath(x.path) === normPath(projPath))?.name || bare(projPath).split(/[\\/]/).filter(Boolean).pop() || "Project";
-    return { key: rawName.trim().toLowerCase() || projPath, name: rawName, badge: projectBadge(rawName) };
+    const pr = projects.find((x) => x.path === projPath || normPath(x.path) === normPath(projPath));
+    const rawName = pr?.name || bare(projPath).split(/[\\/]/).filter(Boolean).pop() || "Project";
+    return { key: rawName.trim().toLowerCase() || projPath, name: rawName, badge: projectBadge(rawName, pr?.icon, pr?.icon_color) };
   };
 
   const pins = new Set<string>((s.saved as any).pinned || []);
