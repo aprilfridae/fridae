@@ -28,6 +28,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 native-tls = "0.2.18"
 open = "5.4.5"
 regex = "1.13.1"
+serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
 tao = { version = "0.37.2", optional = true }

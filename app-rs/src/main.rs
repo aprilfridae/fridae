@@ -69,6 +69,7 @@ mod server_hooks;
 mod skill_marketplace;
 #[cfg(feature = "window")]
 mod splash;
+mod store_util;
 mod studio_run;
 mod studio_undo;
 mod studio_watch;
