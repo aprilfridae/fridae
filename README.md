@@ -10,6 +10,8 @@ Claude Code, Gemini, Cursor, Codex and OpenCode in one place: projects, chats, a
 the same time, your notes and skills, and a map of everything you know. You say what you want in plain words,
 and it shows you what it did.
 
+A clean-room Rust + Preact fork of [T3 Code](https://github.com/pingdotgg/t3code) (not affiliated with T3 Tools Inc.; see [`THIRD_PARTY.md`](THIRD_PARTY.md)).
+
 ps. this shit is completely vibe coded
 
 [![Latest release](https://img.shields.io/github/v/release/aprilfridae/fridae?style=flat-square&label=release&color=111112)](../../releases/latest)
@@ -22,7 +24,7 @@ ps. this shit is completely vibe coded
 
 <br />
 
-<img src="docs/screenshots/chat.webp" alt="Asking for a double jump in a chat: the agent's steps tick by, then its reply says what changed, with the code" width="100%" />
+<img src="docs/screenshots/chat.png" alt="A chat in Fridae: asking for a lava stage and seeing what changed, with syntax-highlighted code" width="100%" />
 
 <sub>Say what you want in plain words. The steps tick by as it works, then the reply says what changed.</sub>
 
@@ -34,30 +36,28 @@ ps. this shit is completely vibe coded
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/map.webp" alt="Overview's star map being turned and zoomed, then the Knowledge map" /></td>
-    <td width="50%"><img src="docs/screenshots/palette.webp" alt="Command+K: typing a chat's name and jumping to it" /></td>
+    <td width="50%"><img src="docs/screenshots/overview.jpg" alt="Overview: every project and its chats as a 3D star map" /></td>
+    <td width="50%"><img src="docs/screenshots/palette.png" alt="Command+K palette floating over a chat" /></td>
   </tr>
   <tr>
-    <td><b>Overview.</b> Every project and its chats on one star map, and your notes on the Knowledge map. Drag to turn, scroll to zoom, press a star to jump to it.</td>
+    <td><b>Overview.</b> Every project and its chats on one 3D star map, from this computer and the ones you've paired. Drag to turn, scroll to zoom, press a star to jump to it.</td>
     <td><b>Everything is a keystroke away.</b> <kbd>⌘</kbd> <kbd>K</kbd> goes to any chat, project, setting or action.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/settings.webp" alt="Settings: trying three colour themes, then each computer's AI accounts under Connections" /></td>
+    <td width="50%"><img src="docs/screenshots/settings.png" alt="Settings: twelve colour themes, light or dark, text size and sidebar width" /></td>
     <td width="50%"><img src="docs/screenshots/chat-light.png" alt="A chat in the light theme" /></td>
   </tr>
   <tr>
-    <td><b>Settings.</b> Twelve colour themes, light or dark, and every AI's account on each of your computers in one place.</td>
+    <td><b>Settings.</b> Twelve colour themes, light or dark, text size, sidebar width, and every AI's account on each of your computers in one place.</td>
     <td><b>Light or dark,</b> with the text size you like.</td>
   </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/knowledge.jpg" alt="The Knowledge map: every note and skill drawn as stars, each category a nebula" /></td>
-    <td width="50%"><img src="docs/screenshots/overview.jpg" alt="Overview: every project and its chats as a star map" /></td>
-  </tr>
-  <tr>
-    <td><b>Knowledge.</b> Every note and skill is a star, each category a nebula, and the links between notes are the lines.</td>
-    <td><b>Your projects.</b> Each project is a star with its chats around it, from this computer and the ones you've paired.</td>
-  </tr>
 </table>
+
+<p align="center">
+  <img src="docs/screenshots/knowledge.jpg" alt="The Knowledge map: every note and skill drawn as stars, each category a nebula" width="100%" />
+  <br />
+  <sub><b>Knowledge.</b> Every note and skill is a star, each category a nebula, and the links between notes are the lines.</sub>
+</p>
 
 ## What it does
 
