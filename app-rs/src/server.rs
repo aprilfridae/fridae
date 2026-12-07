@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::{
-    agents::{self, MAX_AGENTS, MODELS},
+    agents::{self, MODELS},
     antigravity,
     attach, board, codex, cursor, expert_ai, media, opencode,
     paths::{self, PATHS, VERSION},
@@ -404,7 +404,7 @@ fn status() -> Value {
                "models_by_place": {"gemini": antigravity::models_by_place()},
                "default_models": {"claude": "opus", "gemini": antigravity::default_model(), "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()}},
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
-        "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": MAX_AGENTS, "slots_used": agents::slots_used(), "models": MODELS,
+        "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": Value::Null, "slots_used": agents::slots_used(), "models": MODELS,
         "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": !paths::gemini_key().is_empty(), "gemini_api": paths::gemini_api_on(), "gemini_images": paths::gemini_images_on(), "strong_lead": paths::strong_lead_on(), "compact_idle": paths::compact_idle(), "compact_after": paths::compact_after(), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": paths::env_keys_on(), "settings_put_back": paths::put_back_at_start(), "alerts": crate::alerts::on(), "background_mode": paths::background_mode_on(), "version": VERSION, "update": update::state(), "commands": paths::allowed_commands(), "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
@@ -866,6 +866,7 @@ fn build_ask(body: &Value) -> agents::Ask {
         typed: None,
         resend: None,
         shown: false,
+        silent: false,
         compact: None,
         steer: body["steer"].as_bool(),
         // what the page sends is the user's (an app-marked one is logged as the app's, `agents::sender_for`)
@@ -1008,6 +1009,11 @@ fn post(path: &str, body: Value) -> Reply {
                 "add" | "use" => done(projects::add(&path, body["kind"].as_str())),
                 "kind" => done(projects::set_kind(&path, &text_of("kind"))),
                 "box" => done(projects::set_box(&path, &text_of("box"))),
+                "icon" => done(projects::set_icon(
+                    &path,
+                    body.get("icon").and_then(Value::as_str),
+                    body.get("color").and_then(Value::as_str),
+                )),
                 // the name Fridae shows; the folder keeps its own
                 "rename" => done(projects::rename(&path, &text_of("name"))),
                 "pick" => send_json(json!({"ok": true, "path": projects::pick_folder()})),
@@ -1962,7 +1968,8 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
         return;
     }
     if allowed && *req.method() == Method::Get && path == "/api/remote/events/stream" {
-        crate::remote_client::serve_events_stream(req, web.is_some());
+        let cursors = query(&url, "cursors").map(|s| unescape(&s));
+        crate::remote_client::serve_events_stream(req, cursors.as_deref(), web.is_some());
         return;
     }
     let media_path = ["/media/promo/", "/media/promo-style/", "/media/review/"].iter().any(|p| path.starts_with(p));

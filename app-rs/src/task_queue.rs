@@ -2814,7 +2814,8 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                             DEFAULT_LEASE_SECS,
                         );
                         notify_queue_changed();
-                        if chat.try_ask_with(&fb, &ask, || {}) {
+                        let retry_ask = crate::agents::Ask { silent: true, ..ask.clone() };
+                        if chat.try_ask_with(&fb, &retry_ask, || {}) {
                             continue;
                         }
                     }
@@ -2871,7 +2872,8 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                             DEFAULT_LEASE_SECS,
                         );
                         notify_queue_changed();
-                        if chat.try_ask_with(&fb, &ask, || {}) {
+                        let retry_ask = crate::agents::Ask { silent: true, ..ask.clone() };
+                        if chat.try_ask_with(&fb, &retry_ask, || {}) {
                             continue;
                         }
                     }

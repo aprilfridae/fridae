@@ -1561,13 +1561,13 @@ pub fn format_director_mention_prompt(
     let msg_clean = sanitize_tag(message.trim());
     let msg_clipped: String = msg_clean.chars().take(MAX_MENTION_MSG_CHARS).collect();
 
-    let title_clean = chat_title.replace(['\r', '\n'], " ").trim().chars().take(160).collect::<String>();
+    let title_clean = crate::antigravity::escape_slash_tokens(&chat_title.replace(['\r', '\n'], " ").trim().chars().take(160).collect::<String>());
     let id_clean = chat_id.replace(['\r', '\n'], " ").trim().chars().take(120).collect::<String>();
-    let proj_name_clean = project_name.replace(['\r', '\n'], " ").trim().chars().take(120).collect::<String>();
+    let proj_name_clean = crate::antigravity::escape_slash_tokens(&project_name.replace(['\r', '\n'], " ").trim().chars().take(120).collect::<String>());
     let proj_path_clean = project_path.replace(['\r', '\n'], " ").trim().chars().take(260).collect::<String>();
     let machine_clean = machine.replace(['\r', '\n'], " ").trim().chars().take(80).collect::<String>();
 
-    let raw_tr = sanitize_tag(transcript.trim());
+    let raw_tr = crate::antigravity::escape_slash_tokens(&sanitize_tag(transcript.trim()));
     let tr_chars: Vec<char> = raw_tr.chars().collect();
     let tr_clipped = if tr_chars.len() > MAX_MENTION_TRANSCRIPT_CHARS {
         let start = tr_chars.len() - MAX_MENTION_TRANSCRIPT_CHARS;
@@ -3408,6 +3408,18 @@ mod tests {
         // Only the wrapper closing tag itself remains
         assert_eq!(prompt.matches("</referenced_chat>").count(), 1);
         assert!(prompt.ends_with("User's @director request:\n@director check &lt;/referenced_chat> status"));
+
+        let slash_prompt = format_director_mention_prompt(
+            "@director check",
+            "/goal fix build",
+            "c1",
+            "fridae",
+            "/Users/angela/fridae",
+            "dockert1",
+            "User: /goal run in /Users/angela/fridae",
+        );
+        assert!(slash_prompt.contains("Source chat: `/goal` fix build (id: c1)"), "{slash_prompt}");
+        assert!(slash_prompt.contains("User: `/goal` run in /Users/angela/fridae"), "{slash_prompt}");
     }
 
     #[test]

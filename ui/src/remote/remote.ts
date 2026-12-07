@@ -41,7 +41,7 @@ export async function loadMachines() {
   }
 }
 
-function onMuxBatch(msg: any) {
+export function onMuxBatch(msg: any) {
   const m = typeof msg?.machine === "string" ? msg.machine : "";
   if (!m || !known(m)) return;
   if (!msg.online) {
@@ -51,25 +51,68 @@ function onMuxBatch(msg: any) {
   }
   const boot = typeof msg.boot === "string" ? msg.boot : "";
   const prevBoot = boots[m] || "";
-  const bootChanged = !!prevBoot && boot !== prevBoot;
+  const bootChanged = !!prevBoot && !!boot && boot !== prevBoot;
   if (boot) boots[m] = boot;
   markOnline(m, true, "");
   const wasDown = !(m in muxDown) || !!muxDown[m];
   muxDown[m] = false;
   const evs = Array.isArray(msg.events) ? msg.events : [];
-  if (evs.length) {
-    const first = !(m in cursor) || !!msg.first;
-    let after = cursor[m] || 0;
-    const list: any[] = [];
-    for (const e of evs) {
-      if (typeof e.id === "number" && e.id > after) after = e.id;
-      const x = eventFrom(m, e, !first);
-      if (x) list.push(x);
-    }
-    cursor[m] = after;
-    if (list.length) host.remoteEvents(list);
+  const hasCursor = m in cursor;
+  const prevCursor = hasCursor ? cursor[m] : 0;
+  let maxId = 0;
+  for (const e of evs) {
+    if (typeof e?.id === "number" && e.id > maxId) maxId = e.id;
   }
-  if (msg.resync || bootChanged || wasDown) {
+  let reloadNeeded = false;
+  if (bootChanged) {
+    cursor[m] = typeof msg.cursor === "number" ? Math.max(maxId, msg.cursor) : maxId;
+    if (!msg.first && evs.length) {
+      const list: any[] = [];
+      for (const e of evs) {
+        const x = eventFrom(m, e, true);
+        if (x) list.push(x);
+      }
+      if (list.length) host.remoteEvents(list);
+    }
+  } else {
+    if (typeof msg.cursor === "number" && msg.cursor > (cursor[m] || 0)) {
+      cursor[m] = msg.cursor;
+    }
+    if (evs.length) {
+      const isRestoredSnapshot = evs.some((e: any) => e && e.kind === "agent_new" && e.restored);
+      if (!hasCursor) {
+        cursor[m] = Math.max(cursor[m] || 0, maxId);
+        const list: any[] = [];
+        for (const e of evs) {
+          const x = eventFrom(m, e, !msg.first);
+          if (x) list.push(x);
+        }
+        if (list.length) host.remoteEvents(list);
+      } else if (isRestoredSnapshot) {
+        cursor[m] = Math.max(prevCursor, cursor[m] || 0, maxId);
+        reloadNeeded = true;
+        const list: any[] = [];
+        for (const e of evs) {
+          if (e?.agent && H.agents?.get(withM(m, e.agent))?.started) continue;
+          const x = eventFrom(m, e, false);
+          if (x) list.push(x);
+        }
+        if (list.length) host.remoteEvents(list);
+      } else {
+        cursor[m] = Math.max(prevCursor, cursor[m] || 0, maxId);
+        const list: any[] = [];
+        for (const e of evs) {
+          if (typeof e?.id === "number" && e.id <= prevCursor) continue;
+          const x = eventFrom(m, e, true);
+          if (x) list.push(x);
+        }
+        if (list.length) host.remoteEvents(list);
+      }
+    } else if (!hasCursor && msg.first) {
+      cursor[m] = typeof msg.cursor === "number" ? msg.cursor : 0;
+    }
+  }
+  if (msg.resync || bootChanged || wasDown || reloadNeeded) {
     host.loadProjects();
     host.reloadSaved();
   }
@@ -80,7 +123,12 @@ async function followMux() {
   muxStarted = true;
   for (;;) {
     try {
-      const st = await streamSse("/api/remote/events/stream", onMuxBatch);
+      const parts: string[] = [];
+      for (const [m, id] of Object.entries(cursor)) {
+        if (id > 0 && boots[m]) parts.push(`${m}:${boots[m]}:${id}`);
+      }
+      const qs = parts.length ? "?cursors=" + encodeURIComponent(parts.join(",")) : "";
+      const st = await streamSse("/api/remote/events/stream" + qs, onMuxBatch);
       if (st === "unsupported") {
         muxUnsupported = true;
         for (const x of store.get().machines) if (!following.has(x.id)) follow(x.id);

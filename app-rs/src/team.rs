@@ -113,7 +113,7 @@ fn experts_limit(working: usize, max: u64) -> Option<String> {
 /// How many of a Lead's experts may work at once: the user's ceiling (`swarm::ceiling`, Setup > Experts), or a
 /// running studio run's own "max_experts" when that is lower.
 fn expert_max(run: Option<&Value>, ceiling: usize) -> u64 {
-    let own = run.and_then(|r| r["max_experts"].as_u64()).filter(|n| (1..=agents::MAX_AGENTS as u64).contains(n));
+    let own = run.and_then(|r| r["max_experts"].as_u64()).filter(|n| (1..=crate::swarm::MAX_CEILING as u64).contains(n));
     own.map_or(ceiling as u64, |n| n.min(ceiling as u64))
 }
 

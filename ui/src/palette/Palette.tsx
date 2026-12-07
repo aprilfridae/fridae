@@ -136,7 +136,7 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
       key: "p:" + g.primary.path,
       group: "Projects",
       title: g.name,
-      icon: <ProjectIcon game={isGame(g.primary)} w={1.5} />,
+      icon: <ProjectIcon game={isGame(g.primary)} icon={g.primary.icon} color={g.primary.icon_color} name={g.name} w={1.5} />,
       sub: g.where ? "On " + g.where : "Project",
       score: score(g.name, typed),
       say: g.name,

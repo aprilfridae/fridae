@@ -409,10 +409,13 @@ fn describe_with(path: &str, saved_list: &[Value]) -> Value {
     let kind = set.unwrap_or_else(|| detected_kind(&dir));
     let box_set = entry.and_then(|p| box_word(p["box"].as_str()));
     let place = box_set.unwrap_or_else(|| detected_box(&dir, kind));
+    let icon = entry.and_then(|p| p["icon"].as_str()).filter(|s| !s.is_empty()).unwrap_or("");
+    let icon_color = entry.and_then(|p| p["icon_color"].as_str()).filter(|s| !s.is_empty()).unwrap_or("");
     // `type` too: an agent's "project" event puts its own `kind` over this one. `roblox`: the same as kind "game";
     // `kind_set`: the user chose it (else the folder decided)
     // `box`: the sidebar's box it is listed in (game, program, website); `box_set`: the user moved it there
     json!({"name": name, "path": path, "kind": kind, "type": kind, "roblox": kind == "game", "kind_set": set.is_some(), "box": place, "box_set": box_set.is_some(),
+           "icon": icon, "icon_color": icon_color,
            "exists": dir.is_dir(), "git": dir.join(".git").exists(), "bible": bible_path(&dir).is_some(),
            // the id the AIs' toolbox names it by (`fridae://project/<id>` links); as `projectId` too, because an event
            // (a chat's "project" event is this) has its own number put over `id`
@@ -446,15 +449,23 @@ fn remember(name: &str, path: &str, kind: Option<&str>) {
 fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> Vec<Value> {
     let old = list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
     let (was, place) = (old.and_then(|p| kind_word(p["kind"].as_str())), old.and_then(|p| box_word(p["box"].as_str())));
+    let old_icon = old.and_then(|p| p["icon"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+    let old_color = old.and_then(|p| p["icon_color"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
     let kind = kind_word(kind).or(was);
     let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p["path"].as_str().unwrap_or(""), path)).collect();
     let mut entry = json!({"name": name, "path": path});
     if let Some(k) = kind {
         entry["kind"] = json!(k);
     }
-    // the box the user moved it to stays with it
+    // the box and custom icon stay with the project when moved to the front
     if let Some(b) = place {
         entry["box"] = json!(b);
+    }
+    if let Some(ic) = old_icon {
+        entry["icon"] = json!(ic);
+    }
+    if let Some(col) = old_color {
+        entry["icon_color"] = json!(col);
     }
     list.insert(0, entry);
     list
@@ -509,6 +520,83 @@ pub fn set_box(path: &str, place: &str) -> Result<Value, String> {
         }
         p
     }).collect());
+    Ok(describe(path))
+}
+
+const MAX_ICON_DATA_BYTES: usize = 131_072;
+
+fn valid_icon(raw: &str) -> Result<Option<String>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    if let Some(id) = t.strip_prefix("preset:") {
+        if (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+            return Ok(Some(t.to_string()));
+        }
+        return Err("Unsupported preset icon.".into());
+    }
+    let prefix = ["data:image/png;base64,", "data:image/webp;base64,", "data:image/jpeg;base64,"]
+        .into_iter()
+        .find(|p| t.starts_with(p));
+    if let Some(pre) = prefix {
+        if t.len() > MAX_ICON_DATA_BYTES {
+            return Err("Icon image is too large (max 128 KB).".into());
+        }
+        let body = &t[pre.len()..];
+        if !body.is_empty() && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+            return Ok(Some(t.to_string()));
+        }
+        return Err("Invalid icon image data.".into());
+    }
+    Err("Unsupported icon format.".into())
+}
+
+fn valid_icon_color(raw: &str) -> Result<Option<String>, String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Ok(None);
+    }
+    if t.len() == 7 && t.starts_with('#') && t[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(Some(t.to_string()));
+    }
+    Err("Color must be a #RRGGBB hex value.".into())
+}
+
+fn with_icon(list: Vec<Value>, path: &str, icon: Option<&str>, color: Option<&str>) -> Result<Vec<Value>, String> {
+    let next_icon = match icon {
+        Some(v) => Some(valid_icon(v)?),
+        None => None,
+    };
+    let next_color = match color {
+        Some(v) => Some(valid_icon_color(v)?),
+        None => None,
+    };
+    Ok(list.into_iter().map(|mut p| {
+        if same(p["path"].as_str().unwrap_or(""), path) {
+            if let Some(ref ic) = next_icon {
+                match ic {
+                    Some(v) => p["icon"] = json!(v),
+                    None => { if let Some(o) = p.as_object_mut() { o.remove("icon"); } }
+                }
+            }
+            if let Some(ref col) = next_color {
+                match col {
+                    Some(v) => p["icon_color"] = json!(v),
+                    None => { if let Some(o) = p.as_object_mut() { o.remove("icon_color"); } }
+                }
+            }
+        }
+        p
+    }).collect())
+}
+
+/// Set or clear a known project's icon (`preset:<id>` or `data:image/{png,webp,jpeg};base64,...`) and/or `#RRGGBB` badge color.
+pub fn set_icon(path: &str, icon: Option<&str>, color: Option<&str>) -> Result<Value, String> {
+    if !known(path) {
+        return Err("That is not one of your projects.".into());
+    }
+    save(with_icon(saved(), path, icon, color)?);
     Ok(describe(path))
 }
 
@@ -1686,5 +1774,42 @@ mod tests {
         assert_eq!(linux_opener("vscode", &lin), Some(Opener::Program { exe: "/usr/bin/code".into(), args: vec![], folder: true }));
         assert_eq!(linux_opener("cursor", &lin), None);
         assert_eq!(linux_opener("terminal", &lin), Some(Opener::Program { exe: "/usr/bin/konsole".into(), args: vec![], folder: false }));
+    }
+
+    #[test]
+    fn project_icon_validation_and_persistence() {
+        assert_eq!(valid_icon(""), Ok(None));
+        assert_eq!(valid_icon("preset:music"), Ok(Some("preset:music".into())));
+        assert!(valid_icon("preset:BAD_CAPS").is_err());
+        assert!(valid_icon("preset:").is_err());
+        assert!(valid_icon("data:image/svg+xml;base64,PHN2Zz4=").is_err(), "SVG data URLs are never persisted directly");
+        let tiny_png = "data:image/png;base64,iVBORw0KGgo=";
+        assert_eq!(valid_icon(tiny_png), Ok(Some(tiny_png.into())));
+        let huge = format!("data:image/png;base64,{}", "A".repeat(MAX_ICON_DATA_BYTES));
+        assert!(valid_icon(&huge).is_err());
+
+        assert_eq!(valid_icon_color(""), Ok(None));
+        assert_eq!(valid_icon_color("#3B82F6"), Ok(Some("#3B82F6".into())));
+        assert!(valid_icon_color("red").is_err());
+        assert!(valid_icon_color("#12345G").is_err());
+
+        let base = vec![json!({"name": "fl studio", "path": "/tmp/fl-studio"})];
+        let with_preset = with_icon(base, "/tmp/fl-studio", Some("preset:music"), Some("#D97706")).unwrap();
+        assert_eq!(with_preset[0]["icon"], "preset:music");
+        assert_eq!(with_preset[0]["icon_color"], "#D97706");
+
+        // Touch / remember must preserve icon and icon_color
+        let after_touch = remembered(with_preset, "fl studio", "/tmp/fl-studio", None);
+        assert_eq!(after_touch[0]["icon"], "preset:music");
+        assert_eq!(after_touch[0]["icon_color"], "#D97706");
+
+        let desc = describe_with("/tmp/fl-studio", &after_touch);
+        assert_eq!(desc["icon"], "preset:music");
+        assert_eq!(desc["icon_color"], "#D97706");
+
+        // Reset clears both fields
+        let cleared = with_icon(after_touch, "/tmp/fl-studio", Some(""), Some("")).unwrap();
+        assert!(cleared[0].get("icon").is_none());
+        assert!(cleared[0].get("icon_color").is_none());
     }
 }

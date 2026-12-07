@@ -5,7 +5,7 @@ import { type RoutinesSnapshot } from "./routines/routines";
 import { useEffect, useReducer, useRef } from "preact/hooks";
 
 /* `machine`: the paired computer it is on (ui/src/remote); its `path` is then "<machine>~<its path there>" */
-export type Project = { path: string; name: string; type?: string; kind?: string; bible?: boolean; kind_set?: boolean; machine?: string; box?: string; box_set?: boolean };
+export type Project = { path: string; name: string; type?: string; kind?: string; bible?: boolean; kind_set?: boolean; machine?: string; box?: string; box_set?: boolean; icon?: string; icon_color?: string };
 /* a computer this one is paired with (GET /api/remote/machines); `online` as the last call to it went;
    `paired` false: the client found it no longer knows this computer; `trouble`: see remote/route.ts troubleOf */
 export type Machine = { id: string; name: string; addr: string; port: number; fp: string; online: boolean; last_seen?: number; paired?: boolean; trouble?: string };

@@ -44,7 +44,7 @@ function ExpertRow({ x, list }: { x: any; list: any }) {
     </div>
   );
 }
-/* Most experts working at once, 1 to 8 (4 unless changed). The app's agent limit is 8. */
+/* Most experts working at once, 1 to 8 (4 unless changed). */
 function Ceiling() {
   const status = useStore((s) => s.status), [want, setWant] = useState(0), [note, setNote] = useState("");
   const v = want || (typeof status.swarm_ceiling === "number" ? status.swarm_ceiling : 4);

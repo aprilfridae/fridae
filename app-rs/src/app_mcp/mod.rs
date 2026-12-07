@@ -473,18 +473,10 @@ fn agents_get(id: &str) -> Option<std::sync::Arc<crate::agents::Agent>> {
     crate::agents::get(id)
 }
 
-/// Tests: a new open chat on `ai`. The open chats of all tests share `agents::MAX_AGENTS` slots, so this waits (up
-/// to a minute) for one to be free rather than fail.
+/// Tests: a new open chat on `ai`.
 #[cfg(test)]
 pub(crate) fn test_chat(ai: &str) -> std::sync::Arc<crate::agents::Agent> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    loop {
-        if let Some(a) = crate::agents::new_agent(Some(ai)) {
-            return a;
-        }
-        assert!(std::time::Instant::now() < until, "no free chat slot for a minute");
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+    crate::agents::new_agent(Some(ai)).expect("new chat")
 }
 
 /// Tests: close a chat a test made (its run marked over first) and revoke its key.

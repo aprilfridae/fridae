@@ -197,7 +197,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
         project: there || undefined,
         account: account || undefined,
       });
-      if (!r.ok) { note("All eight agents are busy. Close a chat you are done with, then try again."); return; }
+      if (!r.ok) { note((r && r.error) || "Could not start a new chat. Try again."); return; }
       id = r.agent;
       createdProject = r.project || null;
       if (there) app.wantProj[id] = key;

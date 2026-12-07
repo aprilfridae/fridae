@@ -116,7 +116,10 @@ export function LearnedChip({ row }: { row: Row }) {
     detachCancel();
     const cancel = () => { sp.current.followMode = "none"; detachCancel(); };
     const onWheel = (e: WheelEvent) => { if (e.deltaY < 0) cancel(); };
-    const onDown = (e: PointerEvent) => { if (e.target === sc && e.offsetX > sc.clientWidth) cancel(); };
+    const onDown = (e: PointerEvent) => {
+      const r = sc.getBoundingClientRect();
+      if (e.clientX >= r.right - 18 && !(e.target as HTMLElement | null)?.closest?.("button,a,input,textarea")) cancel();
+    };
     sc.addEventListener("wheel", onWheel, { passive: true });
     sc.addEventListener("pointerdown", onDown);
     sp.current.offCancel = () => {

@@ -265,20 +265,16 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_with_no_free_slot_is_refused_and_the_card_stays_open() {
+    fn a_refused_answer_leaves_the_card_open() {
         let _serial = serial();
         let a = caller(false);
         ok(&ask_once(&a, "Which palette?"));
-        // a helper whose work is over holds no slot: answering it needs one, and all are held by busy chats
-        a.finished_helper_for_test("lead-x");
-        assert!(!a.holds_slot());
+        // a mirror-only Gemini helper refuses messages: answering it is refused cleanly and leaves the card open
+        a.mirror_only_for_test();
         let id = a.open_question().unwrap()["card"].as_str().unwrap().to_string();
-        let out = {
-            let _full = agents::slots_full_for_test();
-            answer(&json!({"chat": a.id, "card": id, "choice": "Use the blue palette"}))
-        };
+        let out = answer(&json!({"chat": a.id, "card": id, "choice": "Use the blue palette"}));
         assert_eq!(out["ok"], false, "{out}");
-        assert!(out["error"].as_str().unwrap_or("").contains(crate::team::NO_SLOT), "{out}");
+        assert!(out["error"].as_str().unwrap_or("").contains(agents::MIRROR_ONLY), "{out}");
         assert_eq!(a.open_question().expect("the card is still open")["state"], "open");
         assert!(a.last_user_text_for_test().is_none(), "nothing was sent");
         cleanup(&a);

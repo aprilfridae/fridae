@@ -14,6 +14,7 @@ import { renameChat, renameProject } from "./Rename";
 import { machineOf } from "../remote/route";
 import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
+import { openProject } from "../project/Project";
 import { moveChat, moveTargets } from "./moveChat";
 import { clearDirectorChat, isDirectorChatId, openDirectorChat } from "../agents/servers";
 import { openRoutines } from "../windows";
@@ -194,6 +195,7 @@ export function ProjectMenu() {
   return (
     <div class={"menu ctx" + (m.on ? " on" : "")} id="proj-menu" ref={ref} role="menu" aria-label={m.name} onKeyDown={keys}>
       {path !== "" && item("Rename", () => renameProject(path))}
+      {path !== "" && item("Change icon…", () => openProject({ path, pickIcon: true }))}
       {/* a project on another computer would open on that computer's screen, where nobody is looking */}
       {path !== "" && !machineOf(path) && item("Open folder", () => { api("/api/project", { action: "open", path, what: "folder" }); const row = projRow(path); if (row) row.focus(); })}
       {path !== "" && !machineOf(path) && openWith.map((a) => item("Open in " + a.name, () => { openIn(path, a.id); const row = projRow(path); if (row) row.focus(); }))}

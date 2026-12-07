@@ -29,7 +29,6 @@ use crate::{
     plugin, projects, studio_undo, team, textures, usage,
 };
 
-pub const MAX_AGENTS: usize = 8;
 pub const MAX_ATTACH: usize = 10;
 /// How long an unused helper/subagent stays alive before permanent deletion (15 minutes).
 pub const HELPER_IDLE_TTL_SECS: f64 = 15.0 * 60.0;
@@ -215,6 +214,9 @@ pub struct Ask {
     /// The message is in the chat already: what the user wrote to a busy Lead for its next step (`swarm::steer`),
     /// which its turn ended before it was given, and goes now as a message of its own. It is not shown again.
     pub shown: bool,
+    /// Backend-only prompt (such as `/goal` verification retry feedback): emits `"auto": true` and `from: "app"`
+    /// so the UI hides the user bubble, while `begin_send` still grants a fresh `AUTOPILOT_TURNS` allowance.
+    pub silent: bool,
     /// The turn is a compaction of the AI's context, and why ("manual", "auto", "before_send", "idle"): the AI's own
     /// command alone (`compact_command`), with nothing added to it, shown as one compaction row, not as a message.
     pub compact: Option<String>,
@@ -265,7 +267,7 @@ pub fn sender_of(ev: &Value) -> Sender {
 /// Who a message is from as it is logged: as the ask says, except that a message the ask marks as the app's (a
 /// carry-on, a wake, what the page sends for the user) is never the user's, whoever built the ask.
 fn sender_for(ask: &Ask) -> Sender {
-    let app = ask.kickoff.as_deref() == Some("auto") || ask.wake || ask.app;
+    let app = ask.kickoff.as_deref() == Some("auto") || ask.wake || ask.app || ask.silent;
     if ask.from == Sender::You && app { Sender::App } else { ask.from.clone() }
 }
 
@@ -395,7 +397,7 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
         st.overnight_fails = 0;
         st.overnight_done = 0;
     }
-    st.last_ask = Ask { attachments: Vec::new(), kickoff: None, resend: None, ..ask.clone() };
+    st.last_ask = Ask { attachments: Vec::new(), kickoff: None, resend: None, silent: false, ..ask.clone() };
     st.turn_auto = auto;
     st.turn_tools = 0;
     st.job_polls = None;
@@ -475,7 +477,7 @@ fn rewind_state(st: &mut State, at: usize) -> (Vec<Value>, Option<Arc<Live>>) {
 /// process-bound so they are never replayed unexpectedly across restarts.
 fn saved_queue(q: &[(String, String, Ask)]) -> Vec<Value> {
     q.iter()
-        .filter(|(_, _, a)| !a.wake && !a.app && a.kickoff.as_deref() != Some("auto") && a.resend.is_none() && a.compact.is_none())
+        .filter(|(_, _, a)| !a.wake && !a.app && !a.silent && a.kickoff.as_deref() != Some("auto") && a.resend.is_none() && a.compact.is_none())
         .map(|(qid, text, a)| {
             json!({
                 "qid": qid,
@@ -1504,51 +1506,12 @@ fn is_helper(st: &State) -> bool {
     st.parent.is_some() || st.team.is_some()
 }
 
-/// Whether a chat counts toward MAX_AGENTS. A helper that is not working (finished, failed or stopped) holds none: it
-/// stays open to read, and takes a slot again only while it works. One just started holds a slot until its first turn.
-/// A chat that only shows one of Gemini's own helpers (`GEMINI_HELPER`) never holds one: the app runs nothing for it.
+/// Whether a chat counts as active in `swarm_ceiling` and `over_expert_limit`. A helper that is not working
+/// (finished, failed or stopped) holds none: it stays open to read, and counts again only while it works.
+/// One just started counts until its first turn. A chat that only shows one of Gemini's own helpers
+/// (`GEMINI_HELPER`) never counts: the app runs nothing for it.
 fn holds_slot(st: &State) -> bool {
     st.role.as_deref() != Some(GEMINI_HELPER) && !(is_helper(st) && !working(st) && (st.turned || st.result_written))
-}
-
-/// Whether a message to a chat must be refused for want of a slot: a chat that holds none now (a finished helper)
-/// takes one to work, and there is none free. `taken` is only counted when it matters.
-#[cfg(test)]
-fn no_slot_for(holds: bool, taken: impl FnOnce() -> usize) -> bool {
-    !holds && taken() >= MAX_AGENTS
-}
-
-// Tests only: on this thread, every agent slot but a chat's own counts as held by a busy chat (`slots_full_for_test`).
-// Per thread, so a test that fills the slots takes none from the tests running beside it.
-#[cfg(test)]
-thread_local! {
-    static SLOTS_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Tests only: while the guard lives, this thread finds all `MAX_AGENTS` slots held by other, busy chats.
-#[cfg(test)]
-pub(crate) struct SlotsFullForTest(());
-
-#[cfg(test)]
-impl Drop for SlotsFullForTest {
-    fn drop(&mut self) {
-        SLOTS_FULL.with(|f| f.set(false));
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn slots_full_for_test() -> SlotsFullForTest {
-    SLOTS_FULL.with(|f| f.set(true));
-    SlotsFullForTest(())
-}
-
-/// How many agent slots the chats other than `me` hold now.
-fn others_taken(all: &[Arc<Agent>], me: &str) -> usize {
-    #[cfg(test)]
-    if SLOTS_FULL.with(|f| f.get()) {
-        return MAX_AGENTS;
-    }
-    all.iter().filter(|a| a.id != me && holds_slot(&a.st.lock().unwrap())).count()
 }
 
 /// How many agent slots are taken now.
@@ -2433,7 +2396,7 @@ fn newest_lines(lines: &[String], cap: usize) -> Newest {
 }
 
 fn handover_body(kept: &[String]) -> String {
-    if kept.is_empty() { "(nothing was said yet)".to_string() } else { kept.join("\n\n") }
+    if kept.is_empty() { "(nothing was said yet)".to_string() } else { antigravity::escape_slash_tokens(&kept.join("\n\n")) }
 }
 
 /// The hand-over around the chat's text. Without a summary: as it always was (`cut`: older messages are left out).
@@ -2728,7 +2691,12 @@ fn btw_prompt(question: &str, chat: Option<&str>, steps: &[String], working: boo
     } else {
         "You are not working on anything right now.".to_string()
     };
-    let chat = chat.map(|c| format!("The conversation so far, as text (the user's messages and the replies; older ones may be left out):\n\n<<<conversation\n{c}\nconversation>>>\n\n")).unwrap_or_default();
+    let chat = chat
+        .map(|c| {
+            let safe = antigravity::escape_slash_tokens(c);
+            format!("The conversation so far, as text (the user's messages and the replies; older ones may be left out):\n\n<<<conversation\n{safe}\nconversation>>>\n\n")
+        })
+        .unwrap_or_default();
     format!(
         "{chat}The user asks you a side question (\"by the way\"), while the conversation goes on. {now}\n\nAnswer it in a few short sentences, \
          from what you know of the conversation. You have no tools here: do not try to read, run or change anything, and do not carry on \
@@ -4545,7 +4513,7 @@ impl Agent {
         self.put("handed_back", json!({})); // the window shows the chat as finished, never as needing the user
     }
 
-    /// Whether this chat takes one of the MAX_AGENTS slots now (see `holds_slot`).
+    /// Whether this helper/swarm member is currently counted as active (see `holds_slot`).
     pub fn holds_slot(&self) -> bool {
         holds_slot(&self.st.lock().unwrap())
     }
@@ -4829,12 +4797,7 @@ impl Agent {
         }
         crate::orchestrator::EFFECTS.await_pending(&self.id);
         let (kept, left) = {
-            let all = AGENTS.lock().unwrap();
-            let other_taken = all.iter().filter(|a| a.id != self.id && holds_slot(&a.st.lock().unwrap())).count();
             let mut st = self.st.lock().unwrap();
-            if !holds_slot(&st) && other_taken >= MAX_AGENTS {
-                return Err(crate::team::NO_SLOT.into());
-            }
             if not_free(&st) {
                 return Err("Wait until it finishes (or stop it), then try again.".into());
             }
@@ -4884,7 +4847,7 @@ impl Agent {
         if !kept.iter().any(is_user) {
             return Err("There is nothing to fork yet.".into());
         }
-        let chat = new_agent(Some(&ai)).ok_or("Too many chats are open. Close one, then fork.")?;
+        let chat = new_agent(Some(&ai)).ok_or("Could not start a forked chat.")?;
         let named = format!("{} (fork)", name.trim_end_matches(" (fork)"));
         {
             let mut st = chat.st.lock().unwrap();
@@ -5569,8 +5532,8 @@ impl Agent {
         let _ = self.try_ask_with(text, ask, || {});
     }
 
-    /// Atomically validate/claim a slot and enqueue or start `text` (`on_accept` runs once accepted). Returns `false`
-    /// when refused (mirror-only helper or `MAX_AGENTS` full), with the reason shown in the chat.
+    /// Atomically validate and enqueue or start `text` (`on_accept` runs once accepted). Returns `false`
+    /// when refused (e.g. mirror-only helper), with the reason shown in the chat.
     pub(crate) fn try_ask_with(self: &Arc<Self>, text: &str, ask: &Ask, on_accept: impl FnOnce()) -> bool {
         match self.accept_ask(text, ask, on_accept) {
             Err(why) => {
@@ -5585,17 +5548,11 @@ impl Agent {
         }
     }
 
-    /// Whether a message sent now would be taken (sent, queued or steered) rather than refused: the chat takes
-    /// messages and, if it holds no slot, one is free. Asked before a decision is recorded that a message must carry.
+    /// Whether a message sent now would be taken (sent, queued or steered) rather than refused.
+    /// Asked before a decision is recorded that a message must carry.
     pub(crate) fn can_accept_now(&self) -> Result<(), String> {
         if let Some(why) = self.refuses_messages() {
             return Err(why.to_string());
-        }
-        let all = AGENTS.lock().unwrap();
-        let other_taken = others_taken(&all, &self.id);
-        let st = self.st.lock().unwrap();
-        if !holds_slot(&st) && other_taken >= MAX_AGENTS {
-            return Err(crate::team::NO_SLOT.to_string());
         }
         Ok(())
     }
@@ -5631,7 +5588,7 @@ impl Agent {
         // (any message to a run's Lead is a Studio message: see studio_message)
         let hold = !auto && !self.busy() && self.paused_run();
         // Default behavior (`steer: None`) preserves Studio Lead auto-steering via `--board-hook`.
-        let typed = !auto && !ask.wake && !ask.app && ask.resend.is_none() && ask.attachments.is_empty();
+        let typed = !auto && !ask.wake && !ask.app && !ask.silent && ask.resend.is_none() && ask.attachments.is_empty();
         if ask.steer.is_none() && typed && !hold && self.busy() && self.holds_slot() && crate::swarm::steer(self, text, ask) {
             on_accept();
             self.put("user", json!({"text": text, "steered": true, "from": sender_for(ask).as_str()}));
@@ -5640,18 +5597,13 @@ impl Agent {
         let want_steer = ask.steer == Some(true) && !hold && !auto && ask.resend.is_none() && ask.compact.is_none();
         let hook_ready = want_steer && crate::swarm::steerable_now(self);
         enum Outcome {
-            Refused,
             SteeredHook,
             Queued { stop_running: bool },
             Claimed(Vec<(String, String, Ask)>),
         }
         let outcome = {
-            let all = AGENTS.lock().unwrap();
-            let other_taken = others_taken(&all, &self.id);
             let mut st = self.st.lock().unwrap();
-            if !holds_slot(&st) && other_taken >= MAX_AGENTS {
-                Outcome::Refused
-            } else if working(&st) || st.phase == TurnPhase::Ending || hold || (st.moving && paths::now_secs() < st.move_until) {
+            if working(&st) || st.phase == TurnPhase::Ending || hold || (st.moving && paths::now_secs() < st.move_until) {
                 let live_steered = want_steer && ask.attachments.is_empty() && try_steer_claude_live(&st, text);
                 if live_steered || (want_steer && hook_ready && ask.attachments.is_empty() && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, text, ask)) {
                     Outcome::SteeredHook
@@ -5661,7 +5613,7 @@ impl Agent {
                         (0, matches!(st.phase, TurnPhase::Running | TurnPhase::Making))
                     } else {
                         // what the user typed goes before the app's own messages (wakes, carry-ons) waiting there
-                        let pos = if typed { st.queue.iter().position(|(_, _, a)| a.wake || a.app || a.kickoff.as_deref() == Some("auto")).unwrap_or(st.queue.len()) } else { st.queue.len() };
+                        let pos = if typed { st.queue.iter().position(|(_, _, a)| a.wake || a.app || a.silent || a.kickoff.as_deref() == Some("auto")).unwrap_or(st.queue.len()) } else { st.queue.len() };
                         (pos, false)
                     };
                     let queued_ask = if want_steer { Ask { wake: false, ..ask.clone() } } else { ask.clone() };
@@ -5680,7 +5632,6 @@ impl Agent {
             }
         };
         let held = match outcome {
-            Outcome::Refused => return Err(crate::team::NO_SLOT.to_string()),
             Outcome::SteeredHook => {
                 on_accept();
                 self.put("user", json!({"text": text, "steered": true, "from": sender_for(ask).as_str()}));
@@ -5715,6 +5666,7 @@ impl Agent {
             studio: merged_studio(&held, ask.studio),
             wake: ask.wake && held.iter().all(|(_, _, a)| a.wake),
             app: (ask.app || ask.wake) && held.iter().all(|(_, _, a)| a.app || a.wake),
+            silent: ask.silent && held.iter().all(|(_, _, a)| a.silent || a.kickoff.as_deref() == Some("auto")),
             typed,
             from,
             ..ask.clone()
@@ -5834,11 +5786,15 @@ impl Agent {
             #[cfg(not(test))]
             let got = if !writer.can() { Err("Its account has reached its limit for now.".into()) } else { own_writes_within(&writer, fork.as_deref(), &prompt, &cancel, BTW_LIMIT) };
             match got {
-                Ok((text, used)) if !text.trim().is_empty() => {
-                    usage::record(ai_id(&writer.ai), (writer.account, writer.account_name.as_deref()), &me.id, me.project().as_deref(), &used, None);
-                    me.put("btw", json!({"bid": id, "state": "done", "answer": crate::compact::mask(text.trim())}));
+                Ok((text, used)) => {
+                    let cleaned = antigravity::strip_goal_markers(&text);
+                    if cleaned.trim().is_empty() {
+                        me.put("btw", json!({"bid": id, "state": "failed", "error": "It answered with nothing."}));
+                    } else {
+                        usage::record(ai_id(&writer.ai), (writer.account, writer.account_name.as_deref()), &me.id, me.project().as_deref(), &used, None);
+                        me.put("btw", json!({"bid": id, "state": "done", "answer": crate::compact::mask(cleaned.trim())}));
+                    }
                 }
-                Ok(_) => me.put("btw", json!({"bid": id, "state": "failed", "error": "It answered with nothing."})),
                 Err(e) => me.put("btw", json!({"bid": id, "state": "failed", "error": e.why.chars().take(300).collect::<String>()})),
             }
         });
@@ -6421,6 +6377,7 @@ impl Agent {
         let model = if helper { pinned.as_deref().or(ask.model.as_deref()) } else { ask.model.as_deref().or(pinned.as_deref()) };
         let (attachments, kickoff) = (ask.attachments.as_slice(), ask.kickoff.as_deref());
         let auto = kickoff == Some("auto");
+        let silent = auto || ask.silent;
         // a carry-on decided before the run was paused (or undone) does not run as it was: see paused_carry_on
         let text: &str = if auto && self.studio_lead() && self.paused_run() {
             // (a carry-on that was to go again after a rollover is not sent into a paused run: `resend` ends the turn)
@@ -6484,21 +6441,21 @@ impl Agent {
             gemini = true;
             BUS.put("mode", json!({"gemini": true})); // flip the switch in the window too
         }
-        if !resend && compacting.is_none() {
+        if !resend && !silent && compacting.is_none() {
             self.name_from(text.split_whitespace().collect::<Vec<_>>().join(" "));
         }
         // Surface busy + starting immediately before board/plugin/snapshot work runs.
         self.st.lock().unwrap().start_phase = Some("start");
         self.put("busy", json!({"value": true}));
         if let Some(p) = self.project().filter(|_| !resend && compacting.is_none()) {
-            let task = if auto { None } else { Some(board::gist(text, 90)) };
+            let task = if silent { None } else { Some(board::gist(text, 90)) };
             if cfg!(not(test)) {
                 let id = self.id.clone();
                 let name = self.name();
                 let in_run = self.in_a_run();
-                thread::spawn(move || board::track(&p, &id, &name, "doing", task.as_deref(), if auto { None } else { Some("") }, in_run));
+                thread::spawn(move || board::track(&p, &id, &name, "doing", task.as_deref(), if silent { None } else { Some("") }, in_run));
             } else {
-                board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), if auto { None } else { Some("") }, self.in_a_run());
+                board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), if silent { None } else { Some("") }, self.in_a_run());
             }
         }
         // each AI has its own models: Claude's four families, or whatever Antigravity, Codex or Cursor lists
@@ -6578,7 +6535,7 @@ impl Agent {
             self.put(
             "user",
             json!({
-                "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": autopilot || ask.overnight, "auto": auto, "app": ask.wake || ask.app, "typed": ask.typed,
+                "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": autopilot || ask.overnight, "auto": silent, "app": ask.wake || ask.app, "typed": ask.typed,
                 "from": sender_for(ask).as_str(),
                 "overnight": ask.overnight, "full": ask.full, "until": self.st.lock().unwrap().overnight_until,
                 "studio": ask.studio, "studio_waiting": false, "fallback": fallback,
@@ -6682,7 +6639,7 @@ impl Agent {
         // never on the stored message (put above), and not on the app's own carry-on or wake messages. (A message sent
         // again after a rollover has it in its text already.) For Claude on a second account, what Claude Code lists
         // itself is read for the user's own account: the turn's account is settled further down
-        if !resend && !auto && !ask.wake && compacting.is_none() {
+        if !resend && !silent && !ask.wake && compacting.is_none() {
             let project = self.project().filter(|p| std::path::Path::new(p).is_dir());
             let sort = sort_for(&self.id, project.as_deref());
             let loaded = self.st.lock().unwrap().loaded_skills.clone();
@@ -7588,14 +7545,12 @@ impl Agent {
         }
         let tp = TurnProc::on(&live);
         let taken = {
-            let all = AGENTS.lock().unwrap();
-            let other_taken = all.iter().filter(|a| a.id != self.id && holds_slot(&a.st.lock().unwrap())).count();
             let mut st = self.st.lock().unwrap();
             let mine = st.live.as_ref().is_some_and(|l| Arc::ptr_eq(l, &live));
             if mine && (working(&st) || st.phase == TurnPhase::Ending) {
                 return;
             }
-            if !mine || st.closed || shutting() || is_helper(&st) || (!holds_slot(&st) && other_taken >= MAX_AGENTS) {
+            if !mine || st.closed || shutting() || is_helper(&st) {
                 false
             } else {
                 now_running(&mut st);
@@ -8717,6 +8672,7 @@ impl Agent {
             studio: merged_studio(&held, newest.studio),
             wake: held.iter().all(|(_, _, a)| a.wake), // one typed message among them makes it the user's
             app: held.iter().all(|(_, _, a)| a.app || a.wake),
+            silent: held.iter().all(|(_, _, a)| a.silent || a.kickoff.as_deref() == Some("auto")),
             typed,
             from: merged_from(&held.iter().map(|(_, _, a)| a).collect::<Vec<_>>()),
             ..newest
@@ -9351,13 +9307,10 @@ impl Agent {
         self.st.lock().unwrap().parent = parent.map(str::to_string);
     }
 
-    /// A helper of `parent` whose work is over (it holds no slot until it works again), for tests.
+    /// Marks this chat as a mirror-only Gemini helper (refuses messages), for tests.
     #[cfg(test)]
-    pub fn finished_helper_for_test(&self, parent: &str) {
-        let mut st = self.st.lock().unwrap();
-        st.parent = Some(parent.to_string());
-        st.turned = true;
-        st.phase = TurnPhase::Idle;
+    pub fn mirror_only_for_test(&self) {
+        self.st.lock().unwrap().role = Some(GEMINI_HELPER.to_string());
     }
 
     #[cfg(test)]
@@ -9375,9 +9328,6 @@ impl Agent {
 pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
     let agent = {
         let mut all = AGENTS.lock().unwrap();
-        if slots_taken(&all) >= MAX_AGENTS {
-            return None;
-        }
         let n = COUNT.fetch_add(1, Ordering::SeqCst) + 1;
         let agent = Agent::new(format!("c{}-{n}", (paths::now_secs() * 1000.0) as u64), "New chat");
         all.push(agent.clone());
@@ -9458,10 +9408,6 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
     }
     let agent = {
         let mut all = AGENTS.lock().unwrap();
-        // (a chat that shows one of Gemini's own helpers takes no slot: `holds_slot`)
-        if role != Some(GEMINI_HELPER) && slots_taken(&all) >= MAX_AGENTS {
-            return None;
-        }
         let n = COUNT.fetch_add(1, Ordering::SeqCst) + 1;
         let title: String = name.chars().take(34).collect();
         let agent = Agent::new(format!("c{}-{n}", (paths::now_secs() * 1000.0) as u64), if title.trim().is_empty() { "Helper" } else { &title });
@@ -9577,28 +9523,18 @@ fn saved_helper(d: &Value) -> bool {
 /// Reopen the chats that were open last time.
 pub fn restore_open() -> usize {
     let Ok(text) = fs::read_to_string(paths::work("chats").join("_open.txt")) else { return 0 };
-    let listed: Vec<(String, bool, f64)> = text
+    let listed: Vec<String> = text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .filter_map(|id| {
+        .filter(|id| {
             let d: Value = fs::read_to_string(chat_file(id)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
             // a list written before helpers were left out may still name some: they stay closed
-            (!saved_helper(&d)).then(|| (id.to_string(), true, d["updated"].as_f64().unwrap_or(0.0)))
+            !saved_helper(&d)
         })
+        .map(str::to_string)
         .collect();
-    restore_order(&listed, MAX_AGENTS).iter().filter(|id| open_chat(id).is_some()).count()
-}
-
-/// Which of the chats listed as open (id, holds a slot, last updated) are reopened, in order: the slot-holding ones
-/// first, then the finished helpers (they take no slot, so all of them). When more slot-holding chats are listed than
-/// there are slots, the newest `slots` of them are reopened (in their listed order); the rest stay under Earlier.
-fn restore_order(listed: &[(String, bool, f64)], slots: usize) -> Vec<String> {
-    let mut holders: Vec<(usize, &(String, bool, f64))> = listed.iter().enumerate().filter(|(_, c)| c.1).collect();
-    holders.sort_by(|a, b| b.1 .2.total_cmp(&a.1 .2));
-    holders.truncate(slots);
-    holders.sort_by_key(|(i, _)| *i);
-    holders.iter().map(|(_, c)| c.0.clone()).chain(listed.iter().filter(|c| !c.1).map(|c| c.0.clone())).collect()
+    listed.iter().filter(|id| open_chat(id).is_some()).count()
 }
 
 fn chat_file(chat_id: &str) -> std::path::PathBuf {
@@ -10193,9 +10129,6 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         if let Some(a) = all.iter().find(|a| a.id == agent.id) {
             return Some(a.clone());
         }
-        if agent.holds_slot() && slots_taken(&all) >= MAX_AGENTS {
-            return None;
-        }
         all.push(agent.clone());
     }
     // with who started it, so the window folds an expert's chat under its Lead's
@@ -10377,7 +10310,7 @@ pub fn move_check(ai: &str) -> Value {
     let runs = if same { was } else { paths::default_ai() };
     json!({
         "ai": runs, "same_ai": same, "installed": paths::find_ai(&runs).is_some(), "signed_out": crate::signin::known_out(&runs),
-        "room": slots_taken(&AGENTS.lock().unwrap()) < MAX_AGENTS, "name": ai_label(&runs),
+        "room": true, "name": ai_label(&runs),
     })
 }
 
@@ -10646,9 +10579,6 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
     if !events.iter().any(is_user) {
         return Err("Nothing came from the other computer.".into());
     }
-    if slots_taken(&AGENTS.lock().unwrap()) >= MAX_AGENTS {
-        return Err("This computer has as many chats open as it can. Close one there, then try again.".into());
-    }
     let was = chat["ai"].as_str().filter(|a| paths::AIS.contains(a)).unwrap_or("claude").to_string();
     let ai = if paths::find_ai(&was).is_some() { was.clone() } else { paths::default_ai() };
     let given = chat["id"].as_str().unwrap_or("");
@@ -10681,7 +10611,7 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
     fs::write(chat_file(&id), data.to_string()).map_err(|_| "Fridae couldn't save the chat on this computer.".to_string())?;
     let Some(agent) = open_chat(&id) else {
         let _ = fs::remove_file(chat_file(&id));
-        return Err("This computer has as many chats open as it can. Close one there, then try again.".into());
+        return Err("Fridae couldn't reopen the moved chat on this computer.".into());
     };
     if let Some(p) = project.filter(|p| !p.is_empty()) {
         agent.set_project(p);
@@ -11663,6 +11593,9 @@ mod tests {
         assert!(!h.contains("left out"), "nothing was cut");
         assert!(h.ends_with("follows.]\n\n"), "the user's new message goes right after it");
         assert!(handover_text(&[], "Gemini", 100).contains("(nothing was said yet)"));
+        let slash_log = vec![json!({"kind": "user", "text": "/goal inspect /Users/angela/fridae"})];
+        let sh = handover_text(&slash_log, "Gemini", HANDOVER_CAP);
+        assert!(sh.contains("User: `/goal` inspect /Users/angela/fridae"), "{sh}");
     }
 
     #[test]
@@ -12635,15 +12568,19 @@ mod tests {
     }
 
     #[test]
-    fn restore_reopens_every_chat_slot_holders_first_and_newest() {
-        let c = |id: &str, holds: bool, t: f64| (id.to_string(), holds, t);
-        // finished helpers take no slot: all are reopened, after the slot holders
-        let listed = vec![c("a", true, 1.0), c("h1", false, 2.0), c("b", true, 3.0), c("h2", false, 4.0)];
-        assert_eq!(restore_order(&listed, 8), vec!["a", "b", "h1", "h2"]);
-        // more slot holders than slots: the newest ones, in their listed order; the rest stay under Earlier
-        let listed = vec![c("old", true, 1.0), c("h", false, 9.0), c("new1", true, 5.0), c("mid", true, 3.0), c("new2", true, 6.0)];
-        assert_eq!(restore_order(&listed, 2), vec!["new1", "new2", "h"]);
-        assert_eq!(restore_order(&[], 8), Vec::<String>::new());
+    fn opening_and_moving_more_than_eight_chats_has_no_cap() {
+        let made: Vec<Arc<Agent>> = (0..12).map(|_| new_agent(Some("claude")).expect("no open chat cap")).collect();
+        assert_eq!(move_check("claude")["room"], true);
+        let target = &made[0];
+        target.put("user", json!({"text": "keep me"}));
+        let id = target.id.clone();
+        remove_agent(&id);
+        let reopened = open_chat(&id).expect("reopen while 11 others stay open");
+        assert_eq!(reopened.id, id);
+        for a in made.into_iter().skip(1) {
+            remove_agent(&a.id);
+        }
+        remove_agent(&reopened.id);
     }
 
     #[test]
@@ -12666,19 +12603,6 @@ mod tests {
         assert!(!b.holds_slot(), "a finished helper holds no slot after a restart");
         assert_eq!(b.team().map(|t| t.0).as_deref(), Some("w-restart"));
         remove_agent(&id);
-    }
-
-    #[test]
-    fn a_message_to_a_finished_helper_needs_a_free_slot() {
-        assert!(!no_slot_for(true, || MAX_AGENTS), "a chat holding a slot is never refused");
-        assert!(!no_slot_for(false, || MAX_AGENTS - 1), "a free slot: it takes it");
-        assert!(no_slot_for(false, || MAX_AGENTS), "none free: refused");
-        let mut counted = false;
-        assert!(!no_slot_for(true, || {
-            counted = true;
-            0
-        }));
-        assert!(!counted, "the slots are only counted for a chat that holds none");
     }
 
     #[test]
@@ -13072,9 +12996,9 @@ mod tests {
 
     #[test]
     fn finished_experts_free_their_slots_one_after_another() {
-        // more experts than MAX_AGENTS, one after another: each one's slot is free once its result is handed back
+        // each expert stops holding a slot once its result is handed back
         let mut made = Vec::new();
-        for n in 0..(MAX_AGENTS + 4) {
+        for n in 0..12 {
             let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
             let a = spawn_expert(&format!("w-slots-{n}"), "worker", &format!("Coder: task {n}"), None, None, Some("c-slots-lead"), x).expect("a free slot");
             assert!(a.holds_slot());
@@ -13082,7 +13006,6 @@ mod tests {
             assert!(!a.holds_slot());
             made.push(a);
         }
-        assert!(slots_used() < MAX_AGENTS, "finished helpers are not counted");
         for a in made {
             remove_agent(&a.id);
         }
@@ -13252,19 +13175,10 @@ mod tests {
         set_shutting(false);
     }
 
-    /// The tests that move a chat, one at a time: each opens two chats, and together they would be more than a
-    /// computer may have open.
+    /// Move tests share temporary attachment names; run one at a time.
     fn one_move_at_a_time() -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
-        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        // (and room for its two chats, while other tests have chats open)
-        for _ in 0..200 {
-            if slots_taken(&AGENTS.lock().unwrap()) + 2 <= MAX_AGENTS {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        one
+        ONE.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A chat that moves takes the pictures and files the user attached, and the pictures shown in it: there they
@@ -16032,7 +15946,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             st.phase = TurnPhase::Idle;
             st.stopped = false;
         }
-        // the slots they hold are given back: every test shares MAX_AGENTS
+        // clean up test chats
         remove_agent(&on_it.id);
         remove_agent(&other.id);
     }
@@ -17103,6 +17017,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let p = btw_prompt("what now?", Some("user: Build the shop"), &["Reading a file".into()], true);
         assert!(p.contains("Reading a file") && p.contains("no tools") && p.contains("user: Build the shop") && p.ends_with("what now?"));
         assert!(!btw_prompt("q", None, &[], false).contains("<<<conversation"), "Claude's fork has the conversation itself");
+        let slash_prompt = btw_prompt("status?", Some("User: /goal shrink /Users/angela/fridae"), &[], true);
+        assert!(slash_prompt.contains("User: `/goal` shrink /Users/angela/fridae"), "{slash_prompt}");
     }
 
     #[test]
@@ -17257,7 +17173,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     #[test]
     fn mirrored_helpers_never_use_up_the_slots() {
         let lead = new_background_chat("Lead of many helpers", None).unwrap();
-        let helpers: Vec<Arc<Agent>> = (0..MAX_AGENTS + 2).map(|n| gemini_helper(&lead, &format!("Helper {n}")).expect("a helper's chat is always made")).collect();
+        let helpers: Vec<Arc<Agent>> = (0..10).map(|n| gemini_helper(&lead, &format!("Helper {n}")).expect("a helper's chat is always made")).collect();
         for h in &helpers {
             h.mirror_working(true);
         }
@@ -17532,6 +17448,34 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let e = a.last_user_event_for_test().unwrap();
             assert_eq!((e["text"].as_str(), e["from"].as_str()), (Some(text), Some("app")));
         }
+        crate::app_mcp::drop_chat(&a);
+    }
+
+    #[test]
+    fn silent_ask_logs_auto_and_app_without_renaming_or_exhausting_autopilot() {
+        let a = Agent::detached_for_test("silent-ask", None);
+        a.send("Background retry first", &Ask { silent: true, full: true, autopilot: true, ..Default::default() });
+        assert_eq!(a.name(), "Lead", "silent prompt must not auto-rename an unnamed chat");
+        assert!(!a.st.lock().unwrap().named);
+
+        a.send("Initial task", &Ask { full: true, autopilot: true, ..Default::default() });
+        assert_eq!(a.name(), "Initial task");
+        assert_eq!(a.st.lock().unwrap().autopilot_left, AUTOPILOT_TURNS);
+
+        a.st.lock().unwrap().autopilot_left = 1;
+        a.send("Verification failed (attempt 1/3).", &Ask { silent: true, full: true, autopilot: true, ..Default::default() });
+        let e = a.last_user_event_for_test().unwrap();
+        assert_eq!(e["auto"], json!(true));
+        assert_eq!(e["from"], json!("app"));
+        assert_eq!(sender_of(&e), Sender::App);
+        assert!(!typed_by_user(&e));
+        assert_eq!(a.name(), "Initial task");
+        let st = a.st.lock().unwrap();
+        assert!(!st.last_ask.silent, "last_ask.silent must reset to false after turn starts");
+        assert_eq!(st.autopilot_left, AUTOPILOT_TURNS, "silent retry must refresh autopilot turns");
+        let went = st.went_for_test.last().unwrap();
+        assert!(!went.contains("Skills that may fit"), "silent retry must skip skill suggestions");
+        drop(st);
         crate::app_mcp::drop_chat(&a);
     }
 

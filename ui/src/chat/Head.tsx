@@ -22,6 +22,8 @@ import { Chevron, ChangesIcon, MoreDots } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
+import { projectBadge } from "../sidebar/badge";
+import { ProjectBadgeMark } from "../ui/projectIcon";
 
 /* Shared open state between TopBar's ··· button and PullBar's right-aligned morphing menu */
 const chatActOpen = cell(false);
@@ -34,6 +36,7 @@ export function TopBar() {
   const actOpen = chatActOpen.use();
   const csOpen = changesShown(sheet.use());
   const nav = useStore((s) => s.nav);
+  const projectsList = useStore((s) => s.projects);
   const directorChatIds = useStore((s) => s.directorChatIds);
   const autonomous = useAutonomousAgentsEnabled();
   const { primary, servers } = useHeadlessServers();
@@ -43,7 +46,7 @@ export function TopBar() {
   const dirSrvId = isDir ? (directorForChat(cur.id) ?? (machineOf(cur.id) || (primary ? primary.id : ""))) : null;
   const dirSrvName = dirSrvId ? (servers.find((s) => s.id === dirSrvId)?.name || primary?.name || "Server") : (primary?.name || "This server");
   const r = view === "chat" && curProj ? H.rvAll[curProj] : null, going = !!(r && r.run && H.runActive(r.run));
-  const pr = (H.projects.projects || []).find((x: any) => x.path === curProj);
+  const pr = projectsList.find((x: any) => x.path === curProj) || (H.projects.projects || []).find((x: any) => x.path === curProj);
   const name = view === "newproj" ? "New project" : view === "all" ? "3D Map" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "Chat";
   const ovCrumb = mode === "knowledge" ? "Knowledge" : mode === "about" ? "What Fridae knows" : "Chats";
   const crumb = view === "all" ? ["3D Map", ovCrumb] : view === "promos" ? [name, "Promos", promoTitle()] : null;
@@ -54,7 +57,7 @@ export function TopBar() {
         : <li aria-current="page">{c}</li>)}
     </ol></nav>
       : isDir ? <div class="dir-top-badge" id="dir-top-badge"><span class={"dot-live" + (cur.busy ? " busy" : "")} aria-hidden="true" /><b>Director</b><span class="dir-top-meta">· {dirSrvName} · 24/7</span></div>
-      : curProj && !isHome(curProj) && !page ? <button class="pname" id="b-proj" title="The project's folder, notes and git history" onClick={() => H.openProject()}>{name}</button>
+      : curProj && !isHome(curProj) && !page ? <button class="pname with-ico" id="b-proj" title="Project details, icon, folder and git" onClick={() => H.openProject()}><ProjectBadgeMark badge={projectBadge(name, pr?.icon, pr?.icon_color)} size="sm" /><span>{name}</span></button>
       : <span class="pname loose" id="b-proj">{name}</span>}
     <span class="grow" />
     {isDir && autonomous && <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>Open Agent Panel</button>}

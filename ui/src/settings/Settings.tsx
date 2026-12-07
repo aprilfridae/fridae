@@ -27,6 +27,7 @@ import { About } from "./About";
 import { MemoryPanel } from "../routines/MemoryPanel";
 import { useHeadlessServers } from "../agents/servers";
 import { Brand } from "../ui/Brand";
+import { Grip } from "../sidebar/Grip";
 
 function AIsPage() {
   return (
@@ -133,6 +134,7 @@ export function Settings() {
           </div>
         </div>
         <div class="st-nav-foot"><span class="ver" id="su-ver">{version}</span></div>
+        <Grip />
       </nav>
       <div class="st-main">
         <header class="st-head" data-drag>

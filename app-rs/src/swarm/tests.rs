@@ -97,7 +97,7 @@ fn names_recipients_and_verdicts() {
     assert_eq!(verifier_model("claude", Some("opus"), Some("opus")), ("claude".to_string(), Some("opus".to_string())));
     assert_eq!(clamp_ceiling(None), 4);
     assert_eq!(clamp_ceiling(Some(0)), 1);
-    assert_eq!(clamp_ceiling(Some(99)), MAX_AGENTS);
+    assert_eq!(clamp_ceiling(Some(99)), MAX_CEILING);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 /* The chat's own additions to the page's CSS (the rest of the chat's look is still in ui/index.html). */
 /* the rows in view are placed by the list itself, so the browser's own scroll anchoring stays out of it; rows are
    measured from the scrolling box */
-.scroll-frame > .scroll { position: relative; overflow-anchor: none; contain: layout paint style; will-change: scroll-position; }
+.scroll-frame > .scroll { position: relative; overflow-anchor: none; }
 .main > .dock { position: relative; }
 /* Jump to latest, in the drawer grown out of the chat bar's tab (Head.tsx Latest) */
 .hf-peek { display: flex; align-items: center; justify-content: center; align-self: stretch; height: 100%; padding: 0 6px 3px; }
@@ -93,6 +93,8 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .dir-top-badge b { font-weight: 600; }
 .dir-top-meta { color: var(--dim); font-size: 12px; }
 .pname.loose { color: var(--dim); cursor: default; }
+button.pname.with-ico { display: inline-flex; align-items: center; gap: 8px; }
+button.pname.with-ico > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chathead .conv { flex: 1 1 auto; min-width: 0; }
 .chat-title-text { display: flex; align-items: center; min-width: 0; max-width: 100%; font-size: 14px; font-weight: 500; padding: 4px 0; color: var(--text); }
 .chat-title-text span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -153,9 +155,10 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .compact-line .cl-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compact-line.failed { color: var(--bad-ink); }
 .compact-line.failed::before, .compact-line.failed::after { background: color-mix(in srgb, var(--bad) 30%, transparent); }
-.compact-line.running .cl-t { color: var(--dim); will-change: opacity; animation: cl-shimmer 2s ease-in-out infinite; }
-@keyframes cl-shimmer { 0%, 100% { opacity: 0.56; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .compact-line.running .cl-t { animation: none; opacity: 1; color: var(--dim); } }
+.compact-line.running .cl-t { color: transparent; background: linear-gradient(90deg, var(--faint) 0%, var(--faint) 35%, var(--text) 50%, var(--faint) 65%, var(--faint) 100%) 0 0 / 250% 100%;
+  -webkit-background-clip: text; background-clip: text; animation: cl-shimmer 2.2s linear infinite; }
+@keyframes cl-shimmer { from { background-position: 100% 0; } to { background-position: 0% 0; } }
+@media (prefers-reduced-motion: reduce) { .compact-line.running .cl-t { animation: none; color: var(--dim); background: none; } }
 .turn .compact-line { margin: 8px 0; }
 
 /* something growing up out of the message box's top edge (Sprout.tsx): the box's glass cut to the outline, the box's
@@ -228,7 +231,7 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .prose .md-pic { display: block; width: fit-content; max-width: 100%; margin: 10px 0 14px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-m); overflow: hidden; background: var(--raised); cursor: zoom-in; transition: border-color 160ms ease; }
 .prose .md-pic:hover { border-color: var(--line-strong); }
 .prose .md-pic:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.prose .md-pic img { display: block; max-width: 100%; max-height: 420px; height: auto; }
+.prose .md-pic img { display: block; max-width: 100%; max-height: 420px; width: auto; height: auto; object-fit: contain; }
 /* a quote, italics and struck-out words in the agent's words, a side answer and a note */
 .prose blockquote, .btw-a blockquote { margin: 0 0 10px; padding: 1px 0 1px 14px; border-left: 2px solid var(--line-strong); color: var(--dim); }
 .prose blockquote > :last-child, .btw-a blockquote > :last-child { margin-bottom: 0; }
@@ -364,8 +367,7 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 }
 .thinking-ephemeral-text {
   max-height: 168px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow-y: hidden;
   scrollbar-width: none;
   padding: 2px 0;
   font-size: 13px;
@@ -394,7 +396,7 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .app-tool.past .step-t svg { opacity: .6; }
 .app-tool.past.open .step-t svg { opacity: 1; transform: rotate(90deg); }
 .app-tool.past > .step-more { flex-basis: 100%; margin: 2px 0 6px 20px; }
-.pc-list { container-type: inline-size; display: grid; gap: 2px; padding: 4px; max-width: 70ch; max-height: 420px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+.pc-list { container-type: inline-size; display: grid; gap: 2px; padding: 4px; max-width: 70ch; max-height: 420px; overflow: auto; scrollbar-width: thin;
   border-radius: var(--r-s); background: var(--code-bg); border: 1px solid var(--line); }
 .pc-note { padding: 6px 10px 2px; font-size: 12px; line-height: 1.5; color: var(--faint); }
 .pc { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 10px; border-radius: 6px; transition: background var(--t-fast) ease; }
@@ -475,11 +477,13 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .now-line.leaving { overflow: hidden; animation: now-out 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards; pointer-events: none; }
 @keyframes now-in { from { opacity: 0; max-height: 0; min-height: 0; margin: 0; padding: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; max-height: 36px; min-height: var(--h-s); margin: 2px 0 10px; padding: 2px 0; transform: none; } }
 @keyframes now-out { from { opacity: 1; max-height: 36px; min-height: var(--h-s); padding: 2px 0; transform: none; } to { opacity: 0; max-height: 0; min-height: 0; padding: 0; margin: 0; transform: translate3d(0, -4px, 0); } }
-.now-words { display: inline-grid; min-width: 0; will-change: opacity; animation: cl-shimmer 2s ease-in-out infinite; }
+.now-words { display: inline-grid; min-width: 0; }
 .now-words > .now-t { grid-area: 1 / 1; }
-.now-line .now-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
-.now-line .now-t.in { animation: now-t-in 300ms var(--ease) both; }
-.now-line .now-t.out { animation: now-t-out 300ms ease both; }
+.now-line .now-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: transparent;
+  background: linear-gradient(90deg, var(--faint) 0%, var(--faint) 35%, var(--text) 50%, var(--faint) 65%, var(--faint) 100%) 0 0 / 250% 100%;
+  -webkit-background-clip: text; background-clip: text; animation: cl-shimmer 2.2s linear infinite; }
+.now-line .now-t.in { animation: cl-shimmer 2.2s linear infinite, now-t-in 300ms var(--ease) both; }
+.now-line .now-t.out { animation: cl-shimmer 2.2s linear infinite, now-t-out 300ms ease both; }
 @keyframes now-t-in { from { opacity: 0; transform: translateY(4px); } }
 @keyframes now-t-out { to { opacity: 0; transform: translateY(-4px); } }
 .now-line .now-time { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
@@ -518,8 +522,7 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 
 @media (prefers-reduced-motion: reduce) {
   .now-line, .now-words, .now-line .now-t, .thinking-ephemeral, .thinking-stage, .thinking-para, .you.morph-in > div, .you.morph-in > .qmeta, .qitem-wrap { animation: none; transition: none; }
-  .now-words { opacity: 1; }
-  .now-line .now-t { color: var(--dim); }
+  .now-line .now-t { color: var(--dim); background: none; }
   .now-line .now-t.out { display: none; }
   .prose .stream-in, .prose .stream-block-in, .prose .stream-dot { animation: none; }
 }

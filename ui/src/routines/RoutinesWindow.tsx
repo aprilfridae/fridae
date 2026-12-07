@@ -20,6 +20,7 @@ import { useAgain, useStore } from "../store";
 import { cssZoom } from "../util";
 import { closeRoutines, openSetup } from "../windows";
 import { Brand } from "../ui/Brand";
+import { Grip } from "../sidebar/Grip";
 import { AgentIcon, Chevron, MoreDots, X } from "../ui/icons";
 import { SideDrawer } from "../ui/SideDrawer";
 import { SlideTabs } from "../ui/SlideTabs";
@@ -1176,6 +1177,7 @@ export function RoutinesWindow() {
               : serversLoading ? "Checking…" : "No server"}
           </span>
         </div>
+        <Grip />
       </nav>
 
       {/* Right .st-main: Exact same .top + PullBar component as Chat, over conversation + SideDrawer */}

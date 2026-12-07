@@ -648,3 +648,50 @@ fn live_asking_with_no_code() {
     assert_eq!(done["ok"], true, "the second collects its pairing: {done}");
     println!("second: allowed from the first, then paired");
 }
+
+#[test]
+fn parse_remote_cursors_handles_valid_malformed_zero_and_cap() {
+    assert!(parse_remote_cursors(None).is_empty());
+    assert!(parse_remote_cursors(Some("")).is_empty());
+    let parsed = parse_remote_cursors(Some("m1:bootA:42,m2:bootB:7,bad,,m3::5,m4:b4:0,m5:b5:nope,:b6:9"));
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed.get("m1"), Some(&("bootA".to_string(), 42)));
+    assert_eq!(parsed.get("m2"), Some(&("bootB".to_string(), 7)));
+
+    let many = (1..=80).map(|i| format!("m{i}:b{i}:{i}")).collect::<Vec<_>>().join(",");
+    let capped = parse_remote_cursors(Some(&many));
+    assert_eq!(capped.len(), 64);
+    assert!(capped.contains_key("m1"));
+    assert!(capped.contains_key("m64"));
+    assert!(!capped.contains_key("m65"));
+}
+
+#[test]
+#[cfg(any(windows, unix))]
+fn ensure_remote_followers_never_rehydrates_when_hydrate_existing_is_false() {
+    let h = fake_host();
+    h.state.lock().unwrap().token = Some("t-no-rehydrate".into());
+    let test_id = format!("m-no-rehydrate-{}", random_hex(4));
+    let mut m = saved(&test_id, "127.0.0.1", Some("t-no-rehydrate"));
+    m.port = h.port;
+    super::book().add(m);
+    REMOTE_FOLLOWERS.lock().unwrap_or_else(|e| e.into_inner()).insert(test_id.clone(), Arc::new(AtomicBool::new(false)));
+
+    let pending_false = ensure_remote_followers(1001, false, &HashMap::new());
+    assert!(pending_false.is_empty());
+    thread::sleep(Duration::from_millis(80));
+    assert_eq!(h.state.lock().unwrap().requests, 0, "periodic sync must never re-fetch /api/events?after=0");
+
+    let pending_true = ensure_remote_followers(1002, true, &HashMap::new());
+    assert!(pending_true.contains(&test_id));
+    for _ in 0..40 {
+        if h.state.lock().unwrap().requests > 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(h.state.lock().unwrap().requests >= 1, "initial connect must hydrate already-running follower once");
+
+    REMOTE_FOLLOWERS.lock().unwrap_or_else(|e| e.into_inner()).remove(&test_id);
+    super::book().change(|list| list.retain(|x| x.id != test_id));
+}

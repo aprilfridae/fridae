@@ -367,6 +367,7 @@ export function leadLine(p: any, text: string, go: string, press: () => void) {
    Returns "auto" for a message the app sent itself (the page then repaints the sidebar and nothing else). ---------- */
 export function event(p: any, e: any): string | void {
   const tl = tlOf(p), live = e.id > H.bootMark;
+  let queueGrew = false;
   /* every message counts, as the app counts them in the chat's log (agents.rs user_at): Edit and resend, Retry and
      Fork name a message by its place */
   if (e.kind === "user") p.userN = (p.userN || 0) + 1;
@@ -483,7 +484,10 @@ export function event(p: any, e: any): string | void {
   } else if (e.kind === "btw") {
     btwEvent(p, e, live && !p.replay);
   } else if (e.kind === "queued") {
-    paintQueue(p, e.items || [], !!e.paused, !!e.kept);
+    const prevQ = p.q && Array.isArray(p.q.items) ? p.q.items.length : 0;
+    const nextItems = Array.isArray(e.items) ? e.items : [];
+    queueGrew = nextItems.length > prevQ;
+    paintQueue(p, nextItems, !!e.paused, !!e.kept);
   } else if (e.kind === "context") {
     /* how full the AI's context is, as it last said (the meter under the message box: compact.ts); the newest wins */
     if (typeof e.used === "number") { p.ctx = { used: e.used, max: e.max ?? null, threshold: e.threshold ?? null, cache_until: e.cache_until ?? null, at: e.at || Date.now() / 1000 }; p.keepHistory = false; }
@@ -690,8 +694,11 @@ export function event(p: any, e: any): string | void {
        chat keeps it). DONE, CONTINUE, and bare WAITING stay hidden from the turn body/tags, while NEEDS YOU and any
        custom status word or reason ("WAITING: ...", "BLOCKED: ...") are shown as plain-word tags so nothing the agent
        communicated is lost. */
-    const said = /(?:^|\n)[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*)\s*$/i.exec(e.text) || /(?:^|\n)[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*)?)\.?\s*$/.exec(e.text);
-    const text = said ? e.text.slice(0, said.index).trimEnd() : e.text;
+    const cleaned = String(e.text || "")
+      .replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "")
+      .trimEnd();
+    const said = /(?:^|\n)[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*)\s*$/i.exec(cleaned) || /(?:^|\n)[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*)?)\.?\s*$/.exec(cleaned);
+    const text = said ? cleaned.slice(0, said.index).trimEnd() : cleaned;
     let plain = "";
     if (said) {
       const st = said[1].trim(), up = st.toUpperCase(), colon = st.indexOf(":");
@@ -782,7 +789,7 @@ export function event(p: any, e: any): string | void {
   if (H.isHelper(p)) paintExpert(p);
   if (p.nightRow) paintNightTag(p);   /* where its undo is depends on its project, and on whether it is at work */
   if (e.kind === "busy" || e.kind === "done" || e.kind === "user" || e.kind === "queued" || e.kind === "starting" || e.kind === "compact" || e.kind === "moved" || e.kind === "rollover" || e.kind === "woke" || e.kind === "account" || e.kind === "handed_back" || e.kind === "rewound" || e.kind === "error" || e.kind === "agent_new") statusTick(p);
-  const goEnd = e.kind === "user" || (e.kind === "queued" && Array.isArray(e.items) && e.items.length > 0);
+  const goEnd = e.kind === "user" || (e.kind === "queued" && queueGrew);
   if (e.agent === H.current) { poke(); if (goEnd) toLatest(tl); }
   else if (live && tl.subs.size > 0 && goEnd) { toLatest(tl); }
 }

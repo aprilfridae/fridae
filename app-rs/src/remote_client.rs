@@ -1669,7 +1669,29 @@ fn follow_remote_machine(machine_id: String, stop: Arc<AtomicBool>) {
     }
 }
 
-fn ensure_remote_followers(sub_id: u64) {
+fn parse_remote_cursors(raw: Option<&str>) -> HashMap<String, (String, u64)> {
+    let mut out = HashMap::new();
+    let Some(raw) = raw.filter(|s| !s.is_empty()) else {
+        return out;
+    };
+    for part in raw.split(',').take(64) {
+        let mut it = part.splitn(3, ':');
+        let (Some(id), Some(boot), Some(cur)) = (it.next(), it.next(), it.next()) else {
+            continue;
+        };
+        if id.is_empty() || boot.is_empty() {
+            continue;
+        }
+        if let Ok(n) = cur.parse::<u64>()
+            && n > 0
+        {
+            out.insert(id.to_string(), (boot.to_string(), n));
+        }
+    }
+    out
+}
+
+fn ensure_remote_followers(sub_id: u64, hydrate_existing: bool, client_cursors: &HashMap<String, (String, u64)>) -> HashSet<String> {
     let ids: Vec<String> = book().list.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|m| m.id.clone()).collect();
     let active_set: HashSet<String> = ids.iter().cloned().collect();
     let mut already_running: Vec<String> = Vec::new();
@@ -1685,7 +1707,9 @@ fn ensure_remote_followers(sub_id: u64) {
         });
         for id in ids {
             if map.contains_key(&id) {
-                already_running.push(id);
+                if hydrate_existing {
+                    already_running.push(id);
+                }
             } else {
                 let stop = Arc::new(AtomicBool::new(false));
                 map.insert(id.clone(), stop.clone());
@@ -1693,10 +1717,51 @@ fn ensure_remote_followers(sub_id: u64) {
             }
         }
     }
+    if !hydrate_existing {
+        return HashSet::new();
+    }
+    let pending: HashSet<String> = already_running.iter().cloned().collect();
     // Warm reload hydration for followers that were already active before this browser subscriber connected.
     for id in already_running {
+        let cursor_hint = client_cursors.get(&id).cloned();
         thread::spawn(move || {
-            if let Some(r) = fetch_remote_json(&id, "/api/events?after=0&wait=0", QUICK_WAIT) {
+            if let Some((expected_boot, after)) = cursor_hint {
+                if let Some(r) = fetch_remote_json(&id, &format!("/api/events?after={after}&wait=0"), QUICK_WAIT) {
+                    let new_boot = r["boot"].as_str().unwrap_or("").to_string();
+                    let evs = r["events"].as_array().cloned().unwrap_or_default();
+                    if !expected_boot.is_empty() && new_boot == expected_boot {
+                        REMOTE_BUS.push(json!({
+                            "to_sub": sub_id,
+                            "machine": id,
+                            "online": true,
+                            "first": false,
+                            "boot": new_boot,
+                            "events": evs,
+                        }));
+                    } else {
+                        let mut newest = evs.iter().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0);
+                        if newest == 0
+                            && let Some(fresh) = fetch_remote_json(&id, "/api/events?after=0&wait=0", QUICK_WAIT)
+                        {
+                            newest = fresh["events"].as_array().into_iter().flatten().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0);
+                        }
+                        REMOTE_BUS.push(json!({
+                            "to_sub": sub_id,
+                            "machine": id,
+                            "online": true,
+                            "resync": true,
+                            "boot": new_boot,
+                            "cursor": newest,
+                        }));
+                    }
+                } else {
+                    REMOTE_BUS.push(json!({
+                        "to_sub": sub_id,
+                        "machine": id,
+                        "online": false,
+                    }));
+                }
+            } else if let Some(r) = fetch_remote_json(&id, "/api/events?after=0&wait=0", QUICK_WAIT) {
                 let boot = r["boot"].as_str().unwrap_or("").to_string();
                 let evs = r["events"].as_array().cloned().unwrap_or_default();
                 REMOTE_BUS.push(json!({
@@ -1716,6 +1781,7 @@ fn ensure_remote_followers(sub_id: u64) {
             }
         });
     }
+    pending
 }
 
 /// Multiplexed SSE stream (`GET /api/remote/events/stream`) replacing per-machine browser long-polls.
@@ -1724,7 +1790,7 @@ pub fn wake_events() {
     REMOTE_BUS.wake_all();
 }
 
-pub fn serve_events_stream(req: tiny_http::Request, web_mode: bool) {
+pub fn serve_events_stream(req: tiny_http::Request, cursors_raw: Option<&str>, web_mode: bool) {
     let sub_id = NEXT_REMOTE_SUB.fetch_add(1, Ordering::Relaxed);
     struct SubGuard;
     impl Drop for SubGuard {
@@ -1744,34 +1810,77 @@ pub fn serve_events_stream(req: tiny_http::Request, web_mode: bool) {
     }
 
     let mut cursor = REMOTE_BUS.current_id();
-    ensure_remote_followers(sub_id);
+    let client_cursors = parse_remote_cursors(cursors_raw);
+    let mut pending_hydrate = ensure_remote_followers(sub_id, true, &client_cursors);
+    let hydrate_started = Instant::now();
+    let mut buffered: HashMap<String, Vec<Value>> = HashMap::new();
 
     let mut last_sync = Instant::now();
     while !crate::agents::shutting() {
         if last_sync.elapsed() >= CHECK_EVERY {
             last_sync = Instant::now();
-            ensure_remote_followers(sub_id);
+            let _ = ensure_remote_followers(sub_id, false, &HashMap::new());
         }
-        let (next_cursor, batch) = REMOTE_BUS.wait_after(cursor, Duration::from_secs(15));
+        let wait = if pending_hydrate.is_empty() { Duration::from_secs(15) } else { Duration::from_secs(2) };
+        let (next_cursor, batch) = REMOTE_BUS.wait_after(cursor, wait);
         cursor = next_cursor;
         if crate::agents::shutting() {
             break;
         }
         let mut wrote = false;
+        if !pending_hydrate.is_empty() && hydrate_started.elapsed() >= QUICK_WAIT + Duration::from_secs(2) {
+            for m in pending_hydrate.drain() {
+                if let Some(items) = buffered.remove(&m) {
+                    for b in items {
+                        let frame = format!("data: {}\n\n", b);
+                        if crate::server::write_sse_chunk(&mut *w, frame.as_bytes()).is_err() {
+                            return;
+                        }
+                        wrote = true;
+                    }
+                }
+            }
+        }
         for mut item in batch {
-            if let Some(target) = item.get("to_sub").and_then(Value::as_u64) {
-                if target != sub_id {
-                    continue;
+            let targeted_to_me = match item.get("to_sub").and_then(Value::as_u64) {
+                Some(target) if target != sub_id => continue,
+                Some(_) => {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.remove("to_sub");
+                    }
+                    true
                 }
-                if let Some(obj) = item.as_object_mut() {
-                    obj.remove("to_sub");
+                None => false,
+            };
+            let m = item["machine"].as_str().unwrap_or("").to_string();
+            if targeted_to_me {
+                pending_hydrate.remove(&m);
+                let frame = format!("data: {}\n\n", item);
+                if crate::server::write_sse_chunk(&mut *w, frame.as_bytes()).is_err() {
+                    return;
                 }
+                wrote = true;
+                if let Some(items) = buffered.remove(&m) {
+                    for b in items {
+                        let frame = format!("data: {}\n\n", b);
+                        if crate::server::write_sse_chunk(&mut *w, frame.as_bytes()).is_err() {
+                            return;
+                        }
+                        wrote = true;
+                    }
+                }
+            } else if !m.is_empty() && pending_hydrate.contains(&m) {
+                let buf = buffered.entry(m).or_default();
+                if buf.len() < 256 {
+                    buf.push(item);
+                }
+            } else {
+                let frame = format!("data: {}\n\n", item);
+                if crate::server::write_sse_chunk(&mut *w, frame.as_bytes()).is_err() {
+                    return;
+                }
+                wrote = true;
             }
-            let frame = format!("data: {}\n\n", item);
-            if crate::server::write_sse_chunk(&mut *w, frame.as_bytes()).is_err() {
-                return;
-            }
-            wrote = true;
         }
         if !wrote && crate::server::write_sse_chunk(&mut *w, b": ping\n\n").is_err() {
             return;

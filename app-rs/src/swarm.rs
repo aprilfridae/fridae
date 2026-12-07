@@ -48,11 +48,12 @@ use serde_json::{Value, json};
 #[cfg_attr(test, allow(unused_imports))]
 use crate::agents::Ask;
 use crate::{
-    agents::{self, Agent, MAX_AGENTS},
+    agents::{self, Agent},
     paths, projects,
 };
 
-/// The setting: most experts working at once (Setup > Experts), 1 to MAX_AGENTS.
+/// The setting: most experts working at once (Setup > Experts), 1 to MAX_CEILING.
+pub const MAX_CEILING: usize = 8;
 pub const CEILING_KEY: &str = "swarm_ceiling";
 pub const DEFAULT_CEILING: usize = 4;
 /// Seconds without any output before a working member is nudged, and again before it is stopped.
@@ -74,10 +75,10 @@ thread_local! {
 }
 
 fn clamp_ceiling(v: Option<i64>) -> usize {
-    v.map(|n| n.clamp(1, MAX_AGENTS as i64) as usize).unwrap_or(DEFAULT_CEILING)
+    v.map(|n| n.clamp(1, MAX_CEILING as i64) as usize).unwrap_or(DEFAULT_CEILING)
 }
 
-/// The user's ceiling on members working at once (default 4, at most MAX_AGENTS). 1 is one at a time.
+/// The user's ceiling on members working at once (default 4, at most MAX_CEILING). 1 is one at a time.
 pub fn ceiling() -> usize {
     #[cfg(test)]
     if let Some(n) = TEST_CEILING.with(|c| c.get()) {
@@ -701,12 +702,6 @@ fn at_work(run: &Run) -> usize {
     run.members.iter().filter(|m| m.role != "librarian" && (holds(m) || starting(m))).count()
 }
 
-/// Whether one more of this run's members may take an agent slot: the app's slots in use and this run's members
-/// about to take one stay under `MAX_AGENTS`.
-fn slot_free(run: &Run) -> bool {
-    agents::slots_used() + run.members.iter().filter(|m| starting(m)).count() < MAX_AGENTS
-}
-
 fn shown_status(m: &Member) -> &'static str {
     match m.state {
         "stopped" => "stopped",
@@ -1152,9 +1147,8 @@ pub fn turn_ended(agent: &Agent, stopped: bool) {
     write_index(&all);
 }
 
-/// Resume parked members that posts mention, and start waiting verifiers, while the ceiling and the app's agent
-/// slots allow. A member resumed here counts as at work until its turn takes a slot (`starting`), in this pass and
-/// the next ones alike.
+/// Resume parked members that posts mention, and start waiting verifiers, while the ceiling allows. A member
+/// resumed here counts as at work until its turn starts (`starting`), in this pass and the next ones alike.
 fn pump(run: &mut Run) {
     let ceiling = ceiling();
     // a member whose turn has taken its slot is counted by the slot from now on, not as about to take one
@@ -1164,7 +1158,7 @@ fn pump(run: &mut Run) {
     for i in 0..run.members.len() {
         let m = &run.members[i];
         // the verifier works in the writer's copy: never while the writer is still in it (it posted done mid-turn)
-        if m.verify_wanted && !busy(m) && at_work(run) < ceiling && slot_free(run) && start_verifier(run, i) {
+        if m.verify_wanted && !busy(m) && at_work(run) < ceiling && start_verifier(run, i) {
             run.members[i].verify_wanted = false;
         }
         let m = &run.members[i];
@@ -1181,7 +1175,7 @@ fn pump(run: &mut Run) {
             continue;
         }
         let librarian = m.role == "librarian";
-        if !librarian && (at_work(run) >= ceiling || !(holds(m) || slot_free(run))) {
+        if !librarian && at_work(run) >= ceiling {
             continue;
         }
         let text = format!(
@@ -1206,8 +1200,8 @@ fn pump(run: &mut Run) {
 }
 
 /// Resume a parked member with the posts waiting for it (`lines`, the newest at `last`). Off this thread (a turn's
-/// prompt reads the swarm). When no agent slot is free by then (another chat took the last one), the posts go back
-/// to wait for the next `pump`, never lost; only once it is resumed are they marked seen.
+/// prompt reads the swarm). If resuming fails, the posts go back to wait for the next `pump`, never lost; only
+/// once it is resumed are they marked seen.
 fn resume(run_id: &str, agent: &Arc<Agent>, text: &str, lines: Vec<(f64, String)>, last: f64) {
     #[cfg(test)]
     {
@@ -1219,10 +1213,6 @@ fn resume(run_id: &str, agent: &Arc<Agent>, text: &str, lines: Vec<(f64, String)
     {
         let (run_id, a, t) = (run_id.to_string(), agent.clone(), text.to_string());
         thread::spawn(move || {
-            if !a.holds_slot() && agents::slots_used() >= MAX_AGENTS {
-                put_back(&run_id, &a.id, lines);
-                return;
-            }
             if !a.try_ask_with(&t, &Ask { app: true, ..Default::default() }, || live::mark_seen(&run_id, &a.id, last)) {
                 put_back(&run_id, &a.id, lines);
             }

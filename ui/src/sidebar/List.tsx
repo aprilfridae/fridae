@@ -11,6 +11,7 @@ import { autoXpOpen, grow, redraw, xpTab } from "./fold";
 import { nameKey, rowsOf, type Row } from "./model";
 import { groupProjects, resolveActiveScope } from "./ProjectBar";
 import { ALL_PROJECTS, projectScope, setProjectScope, sidebarSearch } from "./scope";
+import { ProjectBadgeMark } from "../ui/projectIcon";
 import { closeMenu, menu, openRowMenu } from "./ProjectMenu";
 import { keyMove, startDrag } from "./drag";
 import { CatRow, ChatRow, EarlierToggleRowView, ExpertRowView, MoreRowView, PastChatRowView, ProjectRow, SecHeaderRow, ThreadCardRowView } from "./rows";
@@ -144,7 +145,7 @@ export function List() {
             </>
           ) : activeGroup ? (
             <>
-              <span class="t3-badge lg" style={{ background: activeGroup.badge.bg }}>{activeGroup.badge.initials}</span>
+              <ProjectBadgeMark badge={activeGroup.badge} size="lg" />
               <p class="t3-empty-msg">No chats in {activeGroup.name} yet.</p>
               <button type="button" class="pill sm main" onClick={() => host.newChat(activeGroup.primary.path)}>New chat</button>
             </>

@@ -344,12 +344,83 @@ pub fn turn_args_allowing(workspace: &Path, servers: &Value, conversation: Optio
 /// `agents::own_writes`): no tool servers, nothing read or written, no command, and no `accept-edits` (agy's default
 /// mode asks, and headless agy is never answered). Unlike `turn_args`, nothing is written in its folder.
 pub fn aside_args(model: Option<&str>) -> Vec<String> {
-    let mut args: Vec<String> = ["--input-format", "stream-json", "--output-format", "stream-json", "--settings"].iter().map(|a| a.to_string()).collect();
+    let mut args: Vec<String> = ["--input-format", "stream-json", "--output-format", "stream-json", "--disable-slash-commands", "--settings"].iter().map(|a| a.to_string()).collect();
     args.push(json!({"permissions": {"allow": [], "deny": ASIDE_DENIED}}).to_string());
     if let Some(m) = model {
         args.extend(["--model".to_string(), m.to_string()]);
     }
     args
+}
+
+/// Backtick-escape standalone whitespace-bounded slash tokens (like `/goal`) while preserving exact
+/// whitespace/newlines and leaving multi-segment paths (`/Users/angela/fridae`) or already-backticked
+/// tokens (`` `/goal` ``) untouched.
+pub fn escape_slash_tokens(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut rest = raw;
+    while !rest.is_empty() {
+        if let Some(ws) = rest.find(|c: char| !c.is_whitespace()) {
+            out.push_str(&rest[..ws]);
+            rest = &rest[ws..];
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let tok = &rest[..end];
+            let is_slash_cmd = tok
+                .strip_prefix('/')
+                .is_some_and(|cmd| !cmd.is_empty() && cmd.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+            if is_slash_cmd {
+                out.push('`');
+                out.push_str(tok);
+                out.push('`');
+            } else {
+                out.push_str(tok);
+            }
+            rest = &rest[end..];
+        } else {
+            out.push_str(rest);
+            break;
+        }
+    }
+    out
+}
+
+/// Strip `<!-- GOAL_COMPLETE -->` and `<!-- GOAL_CANCELLED -->` HTML comment markers emitted by
+/// `agy`'s internal `/goal` mode without altering normal HTML comments or surrounding paragraphs.
+pub fn strip_goal_markers(raw: &str) -> String {
+    if !raw.contains("<!--") {
+        return raw.trim_end().to_string();
+    }
+    let mut kept_lines: Vec<String> = Vec::new();
+    for orig in raw.split('\n') {
+        let line = orig.strip_suffix('\r').unwrap_or(orig);
+        let mut rebuilt = String::with_capacity(line.len());
+        let mut rest = line;
+        let mut removed = false;
+        while let Some(open) = rest.find("<!--") {
+            let after_open = &rest[open + 4..];
+            let Some(close_rel) = after_open.find("-->") else { break };
+            let inner = after_open[..close_rel].trim();
+            if inner.eq_ignore_ascii_case("GOAL_COMPLETE") || inner.eq_ignore_ascii_case("GOAL_CANCELLED") {
+                let before = rest[..open].trim_end_matches([' ', '\t']);
+                let tail = after_open[close_rel + 3..].trim_start_matches([' ', '\t']);
+                rebuilt.push_str(before);
+                if !rebuilt.is_empty() && !tail.is_empty() {
+                    rebuilt.push(' ');
+                }
+                rest = tail;
+                removed = true;
+            } else {
+                let split_at = open + 4 + close_rel + 3;
+                rebuilt.push_str(&rest[..split_at]);
+                rest = &rest[split_at..];
+            }
+        }
+        rebuilt.push_str(rest);
+        if removed && rebuilt.trim_matches([' ', '\t']).is_empty() {
+            continue;
+        }
+        kept_lines.push(rebuilt);
+    }
+    kept_lines.join("\n").trim_end().to_string()
 }
 
 /// What a one-off run without tools is refused (`aside_args`): everything, by every kind of rule agy has (its own
@@ -1117,6 +1188,7 @@ mod tests {
     fn a_run_without_tools_reads_writes_and_runs_nothing_and_writes_nothing_in_its_folder() {
         let args = aside_args(Some("gemini-3.8-flash-low"));
         assert!(!args.iter().any(|a| a == "accept-edits" || a == "--mode" || a == "--dangerously-skip-permissions"), "{args:?}");
+        assert!(args.iter().any(|a| a == "--disable-slash-commands"), "{args:?}");
         let at = args.iter().position(|a| a == "--settings").unwrap();
         let settings: Value = serde_json::from_str(&args[at + 1]).unwrap();
         assert_eq!(settings["permissions"]["allow"], json!([]), "nothing allowed, not even reading");
@@ -1125,6 +1197,24 @@ mod tests {
             assert!(settings["permissions"]["deny"].as_array().unwrap().iter().any(|r| r == rule), "{rule}");
         }
         assert_eq!(&args[args.len() - 2..], ["--model", "gemini-3.8-flash-low"]);
+    }
+
+    #[test]
+    fn escape_slash_tokens_disarms_commands_and_keeps_paths_and_newlines() {
+        let input = "User: /goal fix bug\nTry /grill-me on /Users/angela/fridae or `/goal` and https://x.dev/goal";
+        let escaped = escape_slash_tokens(input);
+        assert_eq!(
+            escaped,
+            "User: `/goal` fix bug\nTry `/grill-me` on /Users/angela/fridae or `/goal` and https://x.dev/goal"
+        );
+    }
+
+    #[test]
+    fn strip_goal_markers_removes_goal_html_comments_only() {
+        assert_eq!(strip_goal_markers("Going well!\n<!-- GOAL_COMPLETE -->\n"), "Going well!");
+        assert_eq!(strip_goal_markers("OK <!-- GOAL_COMPLETE -->\n"), "OK");
+        assert_eq!(strip_goal_markers("Para 1\n\nPara 2\n<!--   goal_cancelled  -->\r\n"), "Para 1\n\nPara 2");
+        assert_eq!(strip_goal_markers("Keep <!-- normal comment --> intact."), "Keep <!-- normal comment --> intact.");
     }
 
     #[test]
