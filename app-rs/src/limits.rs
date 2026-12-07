@@ -253,6 +253,7 @@ static STORE_CACHE: Mutex<Option<(PathBuf, crate::store_util::FileSig, Map<Strin
 static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 static WATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WATCH_FORCE: AtomicBool = AtomicBool::new(false);
+static WATCH_RECOVERY: AtomicBool = AtomicBool::new(false);
 static WATCH_PARKED: AtomicBool = AtomicBool::new(false);
 static LAST_PROBE: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -271,6 +272,7 @@ pub fn note_activity() {
 
 pub fn wake_recovery() {
     let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+    WATCH_RECOVERY.store(true, Ordering::SeqCst);
     WATCH_WAKE.1.notify_all();
 }
 
@@ -397,7 +399,7 @@ fn read() -> Map<String, Value> {
 
 fn write(store: &Map<String, Value>) {
     let path = file();
-    let _ = crate::store_util::atomic_write_json(&path, &json!({"accounts": store}), false);
+    let _ = crate::store_util::atomic_write_json_fast(&path, &json!({"accounts": store}), false);
     *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), crate::store_util::FileSig::of(&path), store.clone()));
 }
 
@@ -668,7 +670,11 @@ fn any_exhausted() -> bool {
 pub fn watch() {
     {
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-        if !WATCH_ACTIVE.swap(false, Ordering::SeqCst) && !WATCH_FORCE.load(Ordering::SeqCst) && !crate::agents::shutting() {
+        if !WATCH_ACTIVE.swap(false, Ordering::SeqCst)
+            && !WATCH_FORCE.load(Ordering::SeqCst)
+            && !WATCH_RECOVERY.load(Ordering::SeqCst)
+            && !crate::agents::shutting()
+        {
             drop(WATCH_WAKE.1.wait_timeout(g, Duration::from_secs(12)));
         }
     }
@@ -676,27 +682,44 @@ pub fn watch() {
     while !crate::agents::shutting() {
         run_due_recoveries();
         let forced = WATCH_FORCE.swap(false, Ordering::SeqCst);
+        let _ = WATCH_RECOVERY.swap(false, Ordering::SeqCst);
         let rec_hint = crate::orchestrator::LIMIT_RECOVERY.next_delay(paths::now_secs());
         if !forced && let Some(rem) = probe_remaining(wait) {
             let sleep_for = rec_hint.map_or(rem, |d| rem.min(d));
             if !sleep_for.is_zero() {
                 let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-                drop(WATCH_WAKE.1.wait_timeout(g, sleep_for));
+                if !WATCH_FORCE.load(Ordering::SeqCst)
+                    && !WATCH_RECOVERY.load(Ordering::SeqCst)
+                    && !crate::agents::shutting()
+                {
+                    drop(WATCH_WAKE.1.wait_timeout(g, sleep_for));
+                }
             }
             continue;
         }
         wait = if probe_all() { fails = 0; EVERY } else { fails += 1; RETRY.saturating_mul(1 << (fails - 1).min(6)).min(EVERY) };
         run_due_recoveries();
+        let _ = WATCH_RECOVERY.swap(false, Ordering::SeqCst);
         let rec_hint = crate::orchestrator::LIMIT_RECOVERY.next_delay(paths::now_secs());
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
         let active = WATCH_ACTIVE.swap(false, Ordering::SeqCst)
             || crate::agents::agents().iter().any(|a| a.busy()) || any_exhausted() || fails > 0;
         let sleep_for = if active { Some(rec_hint.map_or(wait, |d| wait.min(d))) } else { rec_hint };
         if let Some(d) = sleep_for {
-            if !d.is_zero() { drop(WATCH_WAKE.1.wait_timeout(g, d)); }
+            if !d.is_zero()
+                && !WATCH_FORCE.load(Ordering::SeqCst)
+                && !WATCH_RECOVERY.load(Ordering::SeqCst)
+                && !crate::agents::shutting()
+            {
+                drop(WATCH_WAKE.1.wait_timeout(g, d));
+            }
         } else {
             WATCH_PARKED.store(true, Ordering::SeqCst);
-            if !WATCH_ACTIVE.load(Ordering::SeqCst) && !WATCH_FORCE.load(Ordering::SeqCst) && !crate::agents::shutting() {
+            if !WATCH_ACTIVE.load(Ordering::SeqCst)
+                && !WATCH_FORCE.load(Ordering::SeqCst)
+                && !WATCH_RECOVERY.load(Ordering::SeqCst)
+                && !crate::agents::shutting()
+            {
                 drop(WATCH_WAKE.1.wait(g));
             }
             WATCH_PARKED.store(false, Ordering::SeqCst);

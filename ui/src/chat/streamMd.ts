@@ -594,6 +594,7 @@ export function patchStreamingProse(container: HTMLElement, raw: string, pics: R
     if (lc === 42 || lc === 126 || lc === 96 || lc === 91 || lc === 33 || lc === 92 || lc === 93) return false;
     const nl = text.lastIndexOf("\n", text.length - 1);
     const curLine = nl < 0 ? text : text.slice(nl + 1);
+    if (tag === "P" && /^\s*(?:#{1,4}|[-*•]|\d+[.)]?)$/.test(curLine)) return false;
     const c0 = curLine.trimStart().charCodeAt(0);
     return curLine.trim().length > 0 && c0 !== 124 && c0 !== 62;
   };

@@ -53,7 +53,7 @@ macro_rules! str_enum {
     (
         $(#[$meta:meta])*
         $vis:vis enum $Name:ident {
-            $($(#[$vmeta:meta])* $Variant:ident => $str:literal),* $(,)?
+            $($(#[$vmeta:meta])* $Variant:ident => $str:literal $(| $alias:literal)*),* $(,)?
         }
     ) => {
         $(#[$meta])*
@@ -72,7 +72,7 @@ macro_rules! str_enum {
             /// Parses a trimmed, case-insensitive string into this enum variant.
             pub fn parse(raw: &str) -> Option<Self> {
                 match raw.trim().to_ascii_lowercase().as_str() {
-                    $($str => Some(Self::$Variant),)*
+                    $($str $(| $alias)* => Some(Self::$Variant),)*
                     _ => None,
                 }
             }
@@ -102,15 +102,19 @@ thread_local! {
     static JSON_WRITE_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(8192));
 }
 
-#[allow(clippy::too_many_arguments)]
-fn write_json_inner<T: Serialize>(path: &Path, val: &T, private: bool, pretty: bool) -> Result<(), String> {
+fn write_json_inner<T: Serialize>(path: &Path, val: &T, private: bool, pretty: bool, durable: bool) -> Result<(), String> {
     JSON_WRITE_BUF.with(|cell| {
         let mut buf = cell.borrow_mut();
         buf.clear();
         if pretty { serde_json::to_writer_pretty(&mut *buf, val) } else { serde_json::to_writer(&mut *buf, val) }
             .map_err(|e| format!("write {} failed: {e}", path.display()))?;
-        let res = paths::write_atomic_fast_with(path, private, false, |file| file.write_all(&buf))
-            .map_err(|e| format!("write {} failed: {e}", path.display()));
+        let write = |file: &mut fs::File| file.write_all(&buf);
+        let io_res = if durable {
+            paths::write_atomic_with(path, private, false, write)
+        } else {
+            paths::write_atomic_fast_with(path, private, false, write)
+        };
+        let res = io_res.map_err(|e| format!("write {} failed: {e}", path.display()));
         if buf.capacity() > 512 * 1024 {
             *buf = Vec::new();
         }
@@ -118,14 +122,19 @@ fn write_json_inner<T: Serialize>(path: &Path, val: &T, private: bool, pretty: b
     })
 }
 
-/// Atomically serializes `val` as compact JSON to `path` (with `0o600` permissions when `private` is true).
+/// Atomically serializes `val` as compact JSON to `path` with full sync durability.
 pub fn atomic_write_json<T: Serialize>(path: &Path, val: &T, private: bool) -> Result<(), String> {
-    write_json_inner(path, val, private, false)
+    write_json_inner(path, val, private, false, true)
 }
 
-/// Atomically serializes `val` as pretty-printed JSON to `path` (with `0o600` permissions when `private` is true).
+/// Atomically serializes `val` as pretty-printed JSON to `path` with full sync durability.
 pub fn atomic_write_json_pretty<T: Serialize>(path: &Path, val: &T, private: bool) -> Result<(), String> {
-    write_json_inner(path, val, private, true)
+    write_json_inner(path, val, private, true, true)
+}
+
+/// Atomically serializes rebuildable cache/metadata JSON to `path` without `sync_all`.
+pub(crate) fn atomic_write_json_fast<T: Serialize>(path: &Path, val: &T, private: bool) -> Result<(), String> {
+    write_json_inner(path, val, private, false, false)
 }
 
 /// Reads and deserializes JSON from `path`, returning `T::default()` if missing or invalid.
@@ -287,11 +296,91 @@ pub fn parse_string_list(v: &Value, max_items: usize, max_item_chars: usize) -> 
     out
 }
 
-/// Parses `v` as `T` while dropping explicit `null` properties so `#[serde(default)]` applies.
+fn strip_nested_nulls(v: &Value) -> Value {
+    match v {
+        Value::Array(arr) => Value::Array(arr.iter().filter(|x| !x.is_null()).map(strip_nested_nulls).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter().filter(|(_, x)| !x.is_null()).map(|(k, x)| (k.clone(), strip_nested_nulls(x))).collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn probe_field<T: DeserializeOwned>(key: &str, val: Value) -> bool {
+    let mut m = serde_json::Map::with_capacity(1);
+    m.insert(key.to_string(), val);
+    serde_json::from_value::<T>(Value::Object(m)).is_ok()
+}
+
+fn clean_field<T: DeserializeOwned>(key: &str, val: Value) -> Option<Value> {
+    if probe_field::<T>(key, val.clone()) {
+        return Some(val);
+    }
+    match val {
+        Value::String(s) => {
+            let lc = Value::String(s.trim().to_ascii_lowercase());
+            probe_field::<T>(key, lc.clone()).then_some(lc)
+        }
+        Value::Array(arr) => {
+            let kept: Vec<Value> = arr
+                .into_iter()
+                .filter_map(|el| {
+                    if probe_field::<T>(key, Value::Array(vec![el.clone()])) {
+                        return Some(el);
+                    }
+                    let obj = el.as_object()?;
+                    let sub: serde_json::Map<String, Value> = obj
+                        .iter()
+                        .filter_map(|(sk, sv)| {
+                            let one = Value::Object(serde_json::Map::from_iter([(sk.clone(), sv.clone())]));
+                            if probe_field::<T>(key, Value::Array(vec![one])) {
+                                Some((sk.clone(), sv.clone()))
+                            } else if let Some(s) = sv.as_str() {
+                                let lc = Value::String(s.trim().to_ascii_lowercase());
+                                let one_lc = Value::Object(serde_json::Map::from_iter([(sk.clone(), lc.clone())]));
+                                probe_field::<T>(key, Value::Array(vec![one_lc])).then(|| (sk.clone(), lc))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    let cleaned = Value::Object(sub);
+                    probe_field::<T>(key, Value::Array(vec![cleaned.clone()])).then_some(cleaned)
+                })
+                .collect();
+            probe_field::<T>(key, Value::Array(kept.clone())).then_some(Value::Array(kept))
+        }
+        Value::Object(map) => {
+            let kept: serde_json::Map<String, Value> = map
+                .into_iter()
+                .filter(|(mk, mv)| probe_field::<T>(key, Value::Object(serde_json::Map::from_iter([(mk.clone(), mv.clone())]))))
+                .collect();
+            probe_field::<T>(key, Value::Object(kept.clone())).then_some(Value::Object(kept))
+        }
+        _ => None,
+    }
+}
+
+#[cold]
+fn recover_json_object<T: DeserializeOwned>(raw: &serde_json::Map<String, Value>) -> Option<T> {
+    let cleaned = match strip_nested_nulls(&Value::Object(raw.clone())) {
+        Value::Object(m) => m,
+        _ => return None,
+    };
+    if let Ok(parsed) = serde_json::from_value(Value::Object(cleaned.clone())) {
+        return Some(parsed);
+    }
+    let out: serde_json::Map<String, Value> = cleaned
+        .into_iter()
+        .filter_map(|(k, val)| clean_field::<T>(&k, val).map(|c| (k, c)))
+        .collect();
+    serde_json::from_value(Value::Object(out)).ok()
+}
+
+/// Parses `v` as `T`, tolerating `null`s, nested `null`s, uppercase enums, and invalid individual fields.
 pub(crate) fn from_json_lenient<T: DeserializeOwned>(v: &Value) -> Option<T> {
-    let mut obj = v.as_object()?.clone();
-    obj.retain(|_, val| !val.is_null());
-    serde_json::from_value(Value::Object(obj)).ok()
+    let raw = v.as_object()?;
+    serde_json::from_value(v.clone()).ok().or_else(|| recover_json_object(raw))
 }
 
 /// Builds a canonical `{"ok": false, "error": ...}` JSON payload.
@@ -341,7 +430,7 @@ mod tests {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case")]
         enum SampleMode {
-            Fast => "fast",
+            Fast => "fast" | "f",
             #[default]
             Normal => "normal",
             FullCheck => "full_check",
@@ -357,6 +446,7 @@ mod tests {
     #[test]
     fn str_enum_roundtrips() {
         assert_eq!(SampleMode::Fast.as_str(), "fast");
+        assert_eq!(SampleMode::parse("f"), Some(SampleMode::Fast));
         assert_eq!(SampleMode::parse("  FULL_CHECK "), Some(SampleMode::FullCheck));
         assert_eq!(SampleMode::parse("unknown"), None);
         assert_eq!(SampleMode::FullCheck.to_string(), "full_check");
@@ -439,5 +529,50 @@ mod tests {
             parse_string_list(&json!([" x ", "y\n", "x"]), 5, 10),
             vec!["x", "y"]
         );
+    }
+
+    #[test]
+    fn from_json_lenient_recovers_partial_and_nested_records() {
+        #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(default)]
+        struct NestedEntry {
+            id: String,
+            label: String,
+        }
+
+        #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(default)]
+        struct RecoverDoc {
+            count: u32,
+            items: Vec<String>,
+            mode: SampleMode,
+            nested: Vec<NestedEntry>,
+            meta: BTreeMap<String, String>,
+        }
+
+        let doc: RecoverDoc = from_json_lenient(&json!({
+            "count": "bad",
+            "mode": "FULL_CHECK",
+            "items": ["ok", 99, null, "two"],
+            "nested": [
+                {"id": "n1", "label": null},
+                {"id": "n2", "label": 123},
+                "junk"
+            ],
+            "meta": {"keep": "yes", "drop": 42}
+        }))
+        .unwrap();
+        assert_eq!(doc.count, 0);
+        assert_eq!(doc.mode, SampleMode::FullCheck);
+        assert_eq!(doc.items, vec!["ok", "two"]);
+        assert_eq!(
+            doc.nested,
+            vec![
+                NestedEntry { id: "n1".into(), label: String::new() },
+                NestedEntry { id: "n2".into(), label: String::new() },
+            ]
+        );
+        assert_eq!(doc.meta.get("keep").map(String::as_str), Some("yes"));
+        assert!(!doc.meta.contains_key("drop"));
     }
 }

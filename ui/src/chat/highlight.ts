@@ -333,8 +333,7 @@ export function highlightStreamInto(codeEl: HTMLElement, code: string, lang: str
     return;
   }
 
-  let startPos = 0, lastSafePos = 0;
-  const prevPos = cp.pos;
+  let startPos = 0, lastSafePos = 0, prevPos = cp.pos;
   if (cp.lang === resolved && cp.pos > 0 && code.length >= cp.pos && code.startsWith(cp.prefix)) {
     if (cp.childCount === 0) codeEl.textContent = "";
     else while (codeEl.childNodes.length > cp.childCount) codeEl.lastChild!.remove();
@@ -346,6 +345,7 @@ export function highlightStreamInto(codeEl: HTMLElement, code: string, lang: str
     cp.pos = 0;
     cp.childCount = 0;
     cp.prefix = "";
+    prevPos = 0;
     startPos = midComment(code, L);
     if (startPos) {
       const sp = document.createElement("span");

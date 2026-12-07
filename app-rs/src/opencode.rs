@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     antigravity::Out, compact::Failed,
     live::{app_data_dir, backoff_secs, debug_env, is_http_server, is_picture_tool, lock, push_blocked, push_tool_out, push_unique, run_captured, under_key},
-    paths, procs, store_util::{atomic_write_json, atomic_write_json_pretty, clamp_chars},
+    paths, procs, store_util::{atomic_write_json_fast, atomic_write_json_pretty, clamp_chars},
 };
 
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
@@ -336,7 +336,7 @@ fn keep_prices(p: Prices) {
     if g.as_ref() == Some(&p) {
         return;
     }
-    let _ = atomic_write_json(&prices_file(), &json!({"free": p.free, "default": p.default}), false);
+    let _ = atomic_write_json_fast(&prices_file(), &json!({"free": p.free, "default": p.default}), false);
     *g = Some(p);
 }
 

@@ -14,6 +14,7 @@ _FRONT_SIMPLE_RE = re.compile(r"^---\r?\n(.*?)\r?\n---\r?\n?", re.S)
 _CONT_LINE_RE = re.compile(r"^[ \t]+-|^[ \t]+\S")
 _PROFILE_BULLET_RE = re.compile(r"^[-*]\s+")
 _SIDE_CACHE = {}
+_SIDE_LOCK = threading.Lock()
 
 def old_home_notes(): return os.path.join(rbxpaths.HOME_DIR, "notes")
 def old_game_notes(project): return os.path.join(project, ".fridae", "notes")
@@ -196,12 +197,15 @@ def yours_files():
 # ------------------------------------------------------------------ superseded notes
 def sidecar_read(root):
     path = os.path.join(root, SIDECAR)
-    try: st = os.stat(path)
-    except OSError: return {}
-    sig = (st.st_mtime_ns, st.st_size)
-    if (hit := _SIDE_CACHE.get(path)) and hit[0] == sig: return hit[1]
+    sig = rbxpaths.path_sig(path, with_size=True)
+    if sig is None: return {}
+    with _SIDE_LOCK:
+        hit = _SIDE_CACHE.get(path)
+    if hit and hit[0] == sig: return hit[1]
     data = {str(k): v for k, v in rbxpaths.read_json(path, {}).items() if isinstance(v, dict) and str(v.get("by") or "").strip()}
-    _SIDE_CACHE[path] = (sig, data)
+    with _SIDE_LOCK:
+        if len(_SIDE_CACHE) > 64: _SIDE_CACHE.clear()
+        _SIDE_CACHE[path] = (sig, data)
     return data
 
 def sidecars(project=None):

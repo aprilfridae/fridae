@@ -99,7 +99,7 @@ str_enum! {
     pub enum VerifyMode {
         #[default]
         #[serde(alias = "")]
-        None => "none",
+        None => "none" | "",
         Command => "command",
         Critic => "critic",
         CommandThenCritic => "command_then_critic",

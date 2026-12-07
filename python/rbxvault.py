@@ -1095,11 +1095,7 @@ def team_files(folder):
 
 def _team_label(expert_id):
     rpath = os.path.join(TEAM, "roster.json")
-    try:
-        st = os.stat(rpath)
-        rsig = (rpath, st.st_mtime_ns, st.st_size)
-    except OSError:
-        rsig = (rpath, None, None)
+    rsig = rbxpaths.path_sig(rpath, with_size=True)
     with _CACHE_LOCK:
         hit = _TEAM_ROSTER_CACHE.get(rpath)
     if hit and hit[0] == rsig:
@@ -1107,6 +1103,7 @@ def _team_label(expert_id):
     else:
         names = {e.get("id"): e.get("name") for e in rbxpaths.read_json(rpath, []) if isinstance(e, dict)}
         with _CACHE_LOCK:
+            if len(_TEAM_ROSTER_CACHE) > 32: _TEAM_ROSTER_CACHE.clear()
             _TEAM_ROSTER_CACHE[rpath] = (rsig, names)
     return "%s (team expert)" % (names.get(expert_id) or expert_id)
 

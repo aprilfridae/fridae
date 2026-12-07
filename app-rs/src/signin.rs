@@ -282,7 +282,7 @@ fn save_boot_cache() {
         m
     };
     if !map.is_empty() {
-        let _ = crate::store_util::atomic_write_json(&paths::work("signin-cache.json"), &map, true);
+        let _ = crate::store_util::atomic_write_json_fast(&paths::work("signin-cache.json"), &map, true);
     }
 }
 

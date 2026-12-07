@@ -660,9 +660,13 @@ impl LogCache {
     }
 }
 
-fn load_or_build(chats_dir: &Path, cache_dir: &Path, id: &str, stamp: Stamp) -> Option<Built> {
+fn load_or_build(chats_dir: &Path, cache_dir: &Path, id: &str, stamp: Stamp, force: bool) -> Option<Built> {
     let cache = cache_dir.join(format!("{id}.json"));
-    if let Some(b) = read_json(&cache).and_then(|v| from_json(&v)).filter(|b| b.stamp == stamp) { return Some(b); }
+    if !force
+        && let Some(b) = read_json(&cache).and_then(|v| from_json(&v)).filter(|b| b.stamp == stamp)
+    {
+        return Some(b);
+    }
     let path = chats_dir.join(format!("{id}.json"));
     let d = read_json(&path).filter(Value::is_object)?;
     let b = build(id, &d, stamp_of(&path).unwrap_or(stamp));
@@ -677,12 +681,12 @@ fn worker_threads(count: usize) -> usize {
 fn load_many(chats_dir: &Path, cache_dir: &Path, todo: Vec<(String, Stamp)>) -> Vec<(String, Option<Built>)> {
     let threads = worker_threads(todo.len());
     if threads == 1 {
-        return todo.into_iter().map(|(id, st)| { let b = load_or_build(chats_dir, cache_dir, &id, st); (id, b) }).collect();
+        return todo.into_iter().map(|(id, st)| { let b = load_or_build(chats_dir, cache_dir, &id, st, false); (id, b) }).collect();
     }
     let per = todo.len().div_ceil(threads);
     std::thread::scope(|sc| {
         let handles: Vec<_> = todo.chunks(per)
-            .map(|c| sc.spawn(move || c.iter().map(|(id, st)| (id.clone(), load_or_build(chats_dir, cache_dir, id, *st))).collect::<Vec<_>>()))
+            .map(|c| sc.spawn(move || c.iter().map(|(id, st)| (id.clone(), load_or_build(chats_dir, cache_dir, id, *st, false))).collect::<Vec<_>>()))
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     })
@@ -783,13 +787,19 @@ impl Index {
     }
 
     pub(crate) fn reindex(&mut self, id: &str) {
+        self.reindex_inner(id, false);
+    }
+
+    fn reindex_inner(&mut self, id: &str, force: bool) {
         if !id_ok(id) { return; }
         match stamp_of(&self.chat_path(id)) {
             None => self.remove(id),
-            Some(stamp) if !self.slot_matches(id, stamp) => match load_or_build(&self.chats_dir, &self.cache_dir, id, stamp) {
-                Some(b) => self.insert(id, b),
-                None => self.remove(id),
-            },
+            Some(stamp) if force || !self.slot_matches(id, stamp) => {
+                match load_or_build(&self.chats_dir, &self.cache_dir, id, stamp, force) {
+                    Some(b) => self.insert(id, b),
+                    None => self.remove(id),
+                }
+            }
             Some(_) => {}
         }
     }
@@ -801,7 +811,7 @@ impl Index {
                 match w.drain() {
                     WatchDelta::Clean => return,
                     WatchDelta::Changed(ids) => {
-                        for id in ids { self.reindex(&id); }
+                        for id in ids { self.reindex_inner(&id, true); }
                         return;
                     }
                     WatchDelta::FullRescan => {
