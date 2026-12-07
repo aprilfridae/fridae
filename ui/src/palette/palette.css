@@ -1,19 +1,8 @@
-/* The palette (ui/src/palette/Palette.tsx): grown out of the tab at the top of the page (in the tab's drawer, PullBar.tsx,
-   which dims the page under it), or with no tab in view, one box near the top of the window, over a dimmed page, coming
-   down a few pixels as it opens. The row under the keyboard is tinted in the theme's main colour; each kind of thing has
-   its own small coloured mark, so a glance tells a chat from a project from a setting. */
-.pal-wrap { position: fixed; inset: 0; z-index: 60; display: flex; justify-content: center; align-items: flex-start; padding: max(56px, 11vh) 16px 16px;
-  background: color-mix(in srgb, var(--bg, #000) 52%, transparent); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); animation: pal-fade 120ms ease-out both; }
+/* Command palette styles (ui/src/palette/Palette.tsx). */
+.pal-wrap { position: fixed; inset: 0; z-index: 60; display: flex; justify-content: center; align-items: flex-start; padding: max(56px, 11vh) 16px 16px; background: color-mix(in srgb, var(--bg, #000) 52%, transparent); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); animation: pal-fade 120ms ease-out both; }
 .pal { display: flex; flex-direction: column; overflow: hidden; color: var(--text); font-family: var(--sans); }
-.pal.boxed { width: min(640px, 100%); max-height: min(560px, calc(100vh - 140px));
-  border-radius: var(--r-l);
-  background: var(--lg-sheen), color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
-  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
-  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
-  border: 1px solid var(--outline); box-shadow: var(--shadow-dialog);
-  animation: pal-drop 180ms cubic-bezier(0.2, 0.9, 0.3, 1.1) both; }
+.pal.boxed { width: min(640px, 100%); max-height: min(560px, calc(100vh - 140px)); border-radius: var(--r-l); background: var(--lg-sheen), color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent)); -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); border: 1px solid var(--outline); box-shadow: var(--shadow-dialog); animation: pal-drop 180ms cubic-bezier(0.2, 0.9, 0.3, 1.1) both; }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .pal.boxed { background: var(--raised); } }
-/* in the tab's drawer: its glass and outline are the drawer's; kept inside the drawer's rounded sides */
 .pal.in-drawer { height: 100%; padding: 0 13px; }
 @keyframes pal-fade { from { opacity: 0; } }
 @keyframes pal-drop { from { opacity: 0; transform: translateY(-10px) scale(0.985); } }
@@ -22,15 +11,11 @@
 .pal-in > svg { flex: none; width: 18px; height: 18px; }
 .pal-in input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; color: var(--text); font: 400 16px/1 var(--sans); }
 .pal-in input::placeholder { color: var(--placeholder, var(--dim)); }
-/* where it looks, when not everywhere: grows out of the box's left edge, and goes back into it */
-.pal-chip { flex: none; width: 0; height: 24px; margin-right: -10px; padding: 0; overflow: hidden; border-radius: 999px; border: 0; background: color-mix(in srgb, var(--main) 18%, transparent);
-  color: var(--text); font: 500 12px/1 var(--sans); white-space: nowrap; cursor: pointer; opacity: 0; transform: scale(0.6); transform-origin: left center; pointer-events: none;
-  transition: width 460ms cubic-bezier(0.34, 1.5, 0.55, 1), margin-right 460ms cubic-bezier(0.34, 1.5, 0.55, 1), transform 460ms cubic-bezier(0.34, 1.5, 0.55, 1), opacity 180ms ease; }
+.pal-chip { flex: none; width: 0; height: 24px; margin-right: -10px; padding: 0; overflow: hidden; border-radius: 999px; border: 0; background: color-mix(in srgb, var(--main) 18%, transparent); color: var(--text); font: 500 12px/1 var(--sans); white-space: nowrap; cursor: pointer; opacity: 0; transform: scale(0.6); transform-origin: left center; pointer-events: none; transition: width 460ms cubic-bezier(0.34, 1.5, 0.55, 1), margin-right 460ms cubic-bezier(0.34, 1.5, 0.55, 1), transform 460ms cubic-bezier(0.34, 1.5, 0.55, 1), opacity 180ms ease; }
 .pal-chip > span { display: inline-block; padding: 0 10px; }
 .pal-chip.on { margin-right: 0; opacity: 1; transform: none; pointer-events: auto; }
 .pal-chip:hover { background: color-mix(in srgb, var(--main) 28%, transparent); }
-.pal kbd { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: calc(var(--r-s) * 0.625);
-  background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); font: 500 11.5px/1 var(--sans); color: var(--dim); letter-spacing: 0.02em; }
+.pal kbd { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: calc(var(--r-s) * 0.625); background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); font: 500 11.5px/1 var(--sans); color: var(--dim); letter-spacing: 0.02em; }
 .pal-spin { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--main) 30%, transparent); border-top-color: var(--main); animation: pal-spin 700ms linear infinite; }
 @keyframes pal-spin { to { transform: rotate(360deg); } }
 
@@ -40,18 +25,17 @@
 .pal-group + .pal-group { margin-top: 6px; }
 .pal-group h6 { margin: 0; padding: 8px 10px 4px; font: 600 11.5px/16px var(--sans); color: var(--dim); }
 .pal-row { position: relative; width: 100%; display: flex; align-items: center; gap: 12px; padding: 7px 10px; min-height: 44px; border: 0; border-radius: var(--r-s); background: none; color: var(--text); text-align: left; cursor: pointer; font: inherit; }
-.pal-ico { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-s);
-  color: var(--ico, var(--main)); background: color-mix(in srgb, var(--ico, var(--main)) 16%, transparent); }
+.pal-ico { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-s); color: var(--ico, var(--main)); background: color-mix(in srgb, var(--ico, var(--main)) 16%, transparent); }
 .pal-ico.g-chats, .pal-ico.g-recent { --ico: #5aa9e6; }
 .pal-ico.g-projects { --ico: #e0a43a; }
 .pal-ico.g-settings { --ico: #9b8cf0; }
 .pal-ico.g-in { --ico: #3fbf8f; }
 .pal-ico.g-keyboard { --ico: var(--dim); }
 .pal-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.pal-txt b { font-weight: 500; font-size: 14px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pal-txt small { font-size: 12.5px; line-height: 17px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pal-txt b, .pal-txt small, .pal-where { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pal-txt b { font-weight: 500; font-size: 14px; line-height: 20px; }
+.pal-txt small { font-size: 12.5px; line-height: 17px; color: var(--dim); }
 .pal-said i { font-style: normal; font-weight: 600; color: var(--text); }
-/* a word found in a message: on the row the keyboard is on, the one line gives way to more of what was said */
 .pal-row.opens { align-items: flex-start; }
 .pal-row.opens .pal-ico, .pal-row.opens .pal-where, .pal-row.opens > kbd { margin-top: 3px; }
 .pal-said-x { display: grid; grid-template-rows: 1fr 0fr; transition: grid-template-rows 300ms cubic-bezier(0.2, 0.9, 0.3, 1); }
@@ -62,9 +46,8 @@
 .pal-row.on .pal-said-x { grid-template-rows: 0fr 1fr; }
 .pal-row.on .pal-said.one { opacity: 0; }
 .pal-row.on .pal-said.full { opacity: 1; }
-/* picked: the other rows fade as the drawer goes back into the tab */
 .pal-inner.picking h6, .pal-inner.picking .pal-row:not(.chosen), .pal-inner.picking .pal-none { opacity: 0; transition: opacity 110ms ease; }
-.pal-where { flex: none; max-width: 32%; font-size: 12px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pal-where { flex: none; max-width: 32%; font-size: 12px; color: var(--dim); }
 .pal mark { background: none; color: inherit; font-weight: 700; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--main) 70%, transparent); text-decoration-thickness: 2px; text-underline-offset: 2px; }
 .pal-none { margin: 0; padding: 20px 12px; text-align: center; font-size: 13.5px; color: var(--dim); }
 
@@ -73,5 +56,7 @@
 .pal-foot .grow { flex: 1; }
 .pal-foot .linkish { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
 .pal-foot .linkish:hover { color: var(--text); }
-@media (prefers-reduced-motion: reduce) { .pal, .pal-wrap { animation: none; }
-  .pal-chip, .pal-said-x, .pal-said-x > small { transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .pal, .pal-wrap { animation: none; }
+  .pal-chip, .pal-said-x, .pal-said-x > small { transition: none; }
+}

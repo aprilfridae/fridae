@@ -1,14 +1,6 @@
-/* Project monogram badges & compact T3 Code relative timestamps for the sidebar. */
-
 const BADGE_PALETTE = [
-  "#D9463E", /* coral red */
-  "#3B82F6", /* cobalt blue */
-  "#10B981", /* emerald */
-  "#D97706", /* amber */
-  "#8B5CF6", /* violet */
-  "#E11D48", /* crimson rose */
-  "#0D9488", /* deep teal */
-  "#6366F1", /* indigo */
+  "#D9463E", "#3B82F6", "#10B981", "#D97706",
+  "#8B5CF6", "#E11D48", "#0D9488", "#6366F1",
 ];
 
 export type ProjectBadge = { initials: string; bg: string };
@@ -17,23 +9,12 @@ export function projectBadge(name?: string | null): ProjectBadge {
   const clean = (name || "").trim();
   if (!clean) return { initials: "—", bg: "#52525B" };
   const words = clean.split(/[\s._\-/]+/).filter(Boolean);
-  let initials = "";
-  if (words.length >= 2) {
-    initials = (words[0][0] || "") + (words[1][0] || "");
-  } else {
-    const alnum = clean.replace(/[^a-zA-Z0-9]/g, "");
-    initials = (alnum.slice(0, 2) || clean.slice(0, 2));
-  }
-  initials = initials.toUpperCase() || "PR";
-
+  const raw = words.length >= 2
+    ? (words[0][0] || "") + (words[1][0] || "")
+    : clean.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2) || clean.slice(0, 2);
   let h = 2166136261;
-  const low = clean.toLowerCase();
-  for (let i = 0; i < low.length; i++) {
-    h ^= low.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  const bg = BADGE_PALETTE[Math.abs(h) % BADGE_PALETTE.length];
-  return { initials, bg };
+  for (const ch of clean.toLowerCase()) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return { initials: raw.toUpperCase() || "PR", bg: BADGE_PALETTE[Math.abs(h) % BADGE_PALETTE.length] };
 }
 
 export function shortAgo(tsSec: number): string {

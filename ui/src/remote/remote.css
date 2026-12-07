@@ -1,43 +1,33 @@
-/* The machine chip and its menu (the message box's chip and menu styles, in ui/index.html), and the pairing dialog
-   (the sidebar's .dlg). Nothing new in colour: the dots are the page's own .dot. */
+/* Machine chip, machine menu, Settings › Other computers pairing card, and incoming connection asks. */
 .chip.mc .mc-icon { width: 16px; height: 16px; color: var(--dim); }
 .chip.mc:hover .mc-icon, .chip.mc[aria-expanded="true"] .mc-icon { color: var(--text); }
-/* an expert's chat stays with the chat that started it: the chip only names the computer */
 .chip.mc.fixed { cursor: default; }
 .chip.mc.fixed:hover { color: color-mix(in srgb, var(--text) 80%, transparent); background: none; }
 .chip.mc.fixed:hover .mc-icon { color: var(--dim); }
 #machine-menu { width: 260px; }
-/* a started chat's menu says what a pick does, and asks for a project when the other computer has none of that name */
 #machine-menu .mc-q { margin: 0; padding: 6px 8px 8px; font-size: 12px; line-height: 1.45; color: var(--dim); text-wrap: pretty; }
-/* waiting to move when the reply is over: both computers, the arrow between them, the way there in the text colour */
 .chip.mc.moving { color: var(--text); }
 .chip.mc .mc-to { flex: none; color: var(--dim); }
 .chip.mc.moving .mc-to { animation: mc-nudge 1.6s var(--ease) infinite; }
-/* how much of the project's files have gone, while they copy: quiet, and its width steady as it counts */
 .chip.mc .mc-pct { color: var(--dim); font-variant-numeric: tabular-nums; min-width: 3.2ch; text-align: right; }
 @keyframes mc-nudge { 0%, 100% { transform: translateX(0); opacity: 0.6; } 50% { transform: translateX(2px); opacity: 1; } }
 #machine-menu .mc-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 #machine-menu .mc-t { display: grid; min-width: 0; }
 #machine-menu .mc-row b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #machine-menu hr { margin: 4px; border: 0; border-top: 1px solid var(--line); }
-/* what went wrong with a pick (remote/notice.ts), on top of the list: the menu's outline grows taller on its spring to
-   take it, and the words fade up into the room it makes; a hairline keeps them apart from the computers below */
 #machine-menu .mc-note { margin: 0 4px 6px; padding: 4px 4px 9px; border-bottom: 1px solid var(--line); animation: mc-note-in 240ms var(--ease) 80ms both; }
 #machine-menu .mc-note p { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text); text-wrap: pretty; }
 #machine-menu .mc-note .linkish { margin-top: 6px; font-size: 12.5px; }
 @keyframes mc-note-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { #machine-menu .mc-note { animation: none; } }
 
-/* Settings › Other computers: pairing, in one box of the page's own kind */
-/* Your computers: rows in the card, like Connections' rows; a step for one computer (asking, its code) is padded */
 .sg.pair { padding: 0; }
 .sg.pair.stepping { padding: 16px 18px 18px; }
 .sg.pair.stepping > * + * { border-top: 0; }
 .sg.pair.stepping .pair-step { font-size: 14px; font-weight: 600; }
 .sg.pair.stepping > .sub { margin: 0; font-size: 13px; line-height: 1.5; color: var(--dim); }
 .sg.pair .act { display: flex; gap: 8px; margin-top: 16px; }
-.pair-h3.pair-step { margin-top: 0; }
 .pair-h3 { margin: 20px 0 8px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--text); }
+.pair-h3.pair-step { margin-top: 0; }
 .pair-list { display: grid; }
 .pair-list > .pair-row + .pair-row { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
 .pair-row { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 14px 8px 16px; }
@@ -45,13 +35,13 @@
 .pair-dot.trouble { background: var(--warn); }
 .pair-dot.new { background: transparent; box-shadow: inset 0 0 0 1.5px var(--quiet); }
 .pair-t { display: grid; flex: 1; min-width: 0; }
-.pair-t b { font-size: 14px; line-height: 20px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pair-t small { font-size: 12px; line-height: 1.4; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pair-t b, .pair-t small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pair-t b { font-size: 14px; line-height: 20px; font-weight: 500; }
+.pair-t small { font-size: 12px; line-height: 1.4; color: var(--dim); }
 .pair-q { flex: 1; min-width: 0; font-size: 13px; line-height: 1.45; color: var(--text); }
 .pair-acts { display: flex; flex-shrink: 0; gap: 6px; }
 .pair-done { padding-right: 4px; font-size: 12px; color: var(--faint); }
 .pair-none { margin: 0; padding: 14px 16px; font-size: 13px; line-height: 1.45; color: var(--dim); }
-/* the dashed row at the bottom, and the field it grows into (in place, like the sidebar's panels) */
 .pair-add-box { padding: 10px 14px 12px; }
 .pair-add { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 12px; border: 1px dashed color-mix(in srgb, var(--line) 100%, var(--dim) 25%); border-radius: var(--r-s, 10px); background: transparent; color: var(--dim); font-size: 13px; text-align: left; cursor: pointer; transition: color var(--t-fast, .15s) ease, border-color var(--t-fast, .15s) ease; }
 .pair-add:hover { color: var(--text); border-color: var(--dim); }
@@ -59,27 +49,21 @@
 .pair-grow { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .22s ease, opacity .18s ease; }
 .pair-grow > div { overflow: hidden; min-height: 0; }
 .pair-add-box.open .pair-grow { grid-template-rows: 1fr; opacity: 1; }
-@media (prefers-reduced-motion: reduce) { .pair-grow { transition: none; } }
 .pair-hint { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: var(--faint); }
 .sg.pair .keyrow { display: flex; gap: 8px; padding: 2px; }
 .sg.pair .keyrow .field { flex: 1; min-width: 0; }
 .sg.pair .pair-code { display: block; width: 100%; margin: 16px 0 0; height: 40px; font: 500 18px/1 var(--mono); letter-spacing: 0.12em; text-align: center; }
 .pair-err { margin: 12px 0 0; padding-left: 8px; border-left: 2px solid var(--bad); font-size: 13px; line-height: 1.45; color: var(--text); }
 .pair-err:empty { display: none; }
-/* no code: waiting for the other computer's Allow */
 .pair-wait { display: flex; align-items: center; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-s); font-size: 13px; line-height: 1.45; color: var(--dim); }
 .pair-dots { display: inline-flex; gap: 4px; flex: none; }
 .pair-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--text); opacity: .3; animation: pair-dot 1.2s infinite ease-in-out; }
-.pair-dots i:nth-child(2) { animation-delay: .15s; } .pair-dots i:nth-child(3) { animation-delay: .3s; }
+.pair-dots i:nth-child(2) { animation-delay: .15s; }
+.pair-dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes pair-dot { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
-@media (prefers-reduced-motion: reduce) { .pair-dots i { animation: none; opacity: .6; } }
-/* a computer asks to connect: a card that drops down from the top, over everything, until it is answered */
+
 .asks { position: fixed; top: 12px; left: 50%; z-index: 60; display: flex; flex-direction: column; gap: 8px; width: min(520px, calc(100vw - 32px)); transform: translateX(-50%); }
-.ask-card { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 14px 16px; border: 1px solid var(--outline); border-radius: var(--r-l);
-  background: var(--lg-sheen), color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent));
-  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
-  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
-  box-shadow: var(--shadow-pop); animation: ask-in .32s cubic-bezier(.2, .8, .2, 1); }
+.ask-card { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 14px 16px; border: 1px solid var(--outline); border-radius: var(--r-l); background: var(--lg-sheen), color-mix(in srgb, var(--raised) 18%, color-mix(in srgb, var(--raised) var(--glass-opacity), transparent)); -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); box-shadow: var(--shadow-pop); animation: ask-in .32s cubic-bezier(.2, .8, .2, 1); }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .ask-card { background: var(--raised, var(--card, var(--bg))); } }
 .ask-t { display: flex; flex: 1 1 240px; flex-direction: column; gap: 3px; min-width: 0; }
 .ask-t b { font-size: 14px; font-weight: 600; }
@@ -87,4 +71,8 @@
 .ask-err { flex-basis: 100%; color: var(--warn-ink, var(--text)); }
 .ask-acts { display: flex; gap: 8px; margin-left: auto; }
 @keyframes ask-in { from { opacity: 0; transform: translateY(-14px) scale(.98); } }
-@media (prefers-reduced-motion: reduce) { .ask-card { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  #machine-menu .mc-note, .ask-card { animation: none; }
+  .pair-grow { transition: none; }
+  .pair-dots i { animation: none; opacity: .6; }
+}

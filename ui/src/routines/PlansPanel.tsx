@@ -1,6 +1,7 @@
 /* Plans & Watches list inside Director's fold-away side drawer (view-only; ask Director to create or change plans). */
 import { useEffect, useState } from "preact/hooks";
 import { aiName } from "../ai";
+import { MetaItems, usePending } from "../agents/shared";
 import { Switch } from "../ui/Switch";
 import {
   clearRoutineRuns,
@@ -17,15 +18,17 @@ import {
 
 type ProjectRef = { path: string; name: string; machine?: string };
 
-const statusLabel = (s?: string | null) =>
-  s === "running" ? "Running"
-  : s === "ok" ? "Done"
-  : s === "skipped" ? "Skipped"
-  : s === "quota_hold" ? "Paused on limit"
-  : s === "circuit_open" ? "Circuit open"
-  : s === "stopped" ? "Stopped"
-  : s === "error" ? "Failed"
-  : "Ready";
+const STATUS_LABELS: Record<string, string> = {
+  running: "Running",
+  ok: "Done",
+  skipped: "Skipped",
+  quota_hold: "Paused on limit",
+  circuit_open: "Circuit open",
+  stopped: "Stopped",
+  error: "Failed",
+};
+
+const statusLabel = (s?: string | null) => (s && STATUS_LABELS[s]) || "Ready";
 
 const statusClass = (r: Routine) =>
   r.running_chat_id || r.last_status === "running" ? "running"
@@ -38,18 +41,15 @@ const statusClass = (r: Routine) =>
   : "idle";
 
 export function PlansPanel({
-  machine,
-  routines,
-  projects,
-  onOpenChat,
+  machine, routines, projects, onOpenChat,
 }: {
   machine: string;
   routines: Routine[];
   projects: ProjectRef[];
   onOpenChat: (chatId?: string | null) => void;
 }) {
+  const { pending, run: runPending } = usePending();
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
-  const [pendingIds, setPendingIds] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState("");
   const [nowSecs, setNowSecs] = useState(() => Date.now() / 1000);
@@ -65,19 +65,17 @@ export function PlansPanel({
     return found ? found.name : path.split(/[\\/]/).pop() || path;
   };
 
-  const runAction = async (id: string, fn: () => Promise<{ ok?: boolean; error?: string } | null>) => {
-    setPendingIds((p) => ({ ...p, [id]: true }));
-    setActionErr("");
-    try {
-      const r = await fn();
-      if (r && r.ok === false) setActionErr(r.error || "Action failed.");
-      else if (confirmDeleteId === id) setConfirmDeleteId(null);
-    } catch {
-      setActionErr("Could not reach the server.");
-    } finally {
-      setPendingIds((p) => { const next = { ...p }; delete next[id]; return next; });
-    }
-  };
+  const runAction = (id: string, fn: () => Promise<{ ok?: boolean; error?: string } | null>) =>
+    runPending(id, async () => {
+      setActionErr("");
+      try {
+        const r = await fn();
+        if (r && r.ok === false) setActionErr(r.error || "Action failed.");
+        else if (confirmDeleteId === id) setConfirmDeleteId(null);
+      } catch {
+        setActionErr("Could not reach the server.");
+      }
+    });
 
   return (
     <div class="dir-plans">
@@ -92,7 +90,7 @@ export function PlansPanel({
             const st = statusClass(r);
             const runs = r.runs || [];
             const runsOpen = !!expandedRuns[r.id];
-            const busy = !!pendingIds[r.id];
+            const busy = !!pending[r.id];
             const confirming = confirmDeleteId === r.id;
             const nextTxt = r.circuit_open ? "Circuit tripped"
               : !r.enabled ? "Paused"
@@ -112,11 +110,10 @@ export function PlansPanel({
                     {r.circuit_open && !running && (
                       <button type="button" class="pill sm main" disabled={busy} onClick={() => void runAction(r.id, () => resetRoutineCircuit(r.id, machine))}>Reset</button>
                     )}
-                    {running ? (
-                      <button type="button" class="pill sm" disabled={busy} onClick={() => void runAction(r.id, () => stopRoutine(r.id, machine))}>Stop</button>
-                    ) : (
-                      <button type="button" class="pill sm" disabled={busy} onClick={() => void runAction(r.id, () => runRoutineNow(r.id, machine))}>Run</button>
-                    )}
+                    <button type="button" class="pill sm" disabled={busy}
+                      onClick={() => void runAction(r.id, () => (running ? stopRoutine : runRoutineNow)(r.id, machine))}>
+                      {running ? "Stop" : "Run"}
+                    </button>
                     {confirming ? (
                       <>
                         <button type="button" class="pill danger sm" disabled={busy} onClick={() => void runAction(r.id, () => deleteRoutine(r.id, machine))}>Confirm</button>
@@ -130,20 +127,19 @@ export function PlansPanel({
                 </div>
                 <p class="rt-card-prompt">{r.prompt}</p>
                 <div class="rt-card-meta">
-                  <span>{r.schedule_label || r.schedule.kind}</span>
-                  <span>·</span>
-                  <span>{nextTxt}</span>
-                  <span>·</span>
-                  <span>{projName(r.project)}</span>
-                  {r.ai && <><span>·</span><span>{aiName(r.ai)}</span></>}
-                  {runs.length > 0 && (
-                    <>
-                      <span>·</span>
-                      <button type="button" class="rt-link-btn" onClick={() => setExpandedRuns((p) => ({ ...p, [r.id]: !p[r.id] }))}>
-                        {runsOpen ? "Hide runs" : `${runs.length} run${runs.length === 1 ? "" : "s"}`}
-                      </button>
-                    </>
-                  )}
+                  <MetaItems
+                    items={[
+                      <span>{r.schedule_label || r.schedule.kind}</span>,
+                      <span>{nextTxt}</span>,
+                      <span>{projName(r.project)}</span>,
+                      r.ai && <span>{aiName(r.ai)}</span>,
+                      runs.length > 0 && (
+                        <button type="button" class="rt-link-btn" onClick={() => setExpandedRuns((p) => ({ ...p, [r.id]: !p[r.id] }))}>
+                          {runsOpen ? "Hide runs" : `${runs.length} run${runs.length === 1 ? "" : "s"}`}
+                        </button>
+                      ),
+                    ]}
+                  />
                 </div>
                 {r.last_error && <p class="rt-card-err">{r.last_error}</p>}
                 {runsOpen && runs.length > 0 && (
@@ -152,19 +148,20 @@ export function PlansPanel({
                       <span>Recent runs</span>
                       <button type="button" class="rt-link-btn" onClick={() => void runAction(r.id, () => clearRoutineRuns(r.id, machine))}>Clear</button>
                     </div>
-                    {runs.slice(0, 6).map((run) => (
-                      <div class="rt-run-row" key={run.id + ":" + run.started_at}>
-                        <div class="rt-run-main">
-                          <div class="rt-run-head">
-                            <span class="rt-run-time">{formatClockStamp(run.started_at)} · {statusLabel(run.status)}{formatDuration(run.started_at, run.finished_at) ? ` · ${formatDuration(run.started_at, run.finished_at)}` : ""}</span>
+                    {runs.slice(0, 6).map((run) => {
+                      const dur = formatDuration(run.started_at, run.finished_at);
+                      return (
+                        <div class="rt-run-row" key={run.id + ":" + run.started_at}>
+                          <div class="rt-run-main">
+                            <div class="rt-run-head">
+                              <span class="rt-run-time">{formatClockStamp(run.started_at)} · {statusLabel(run.status)}{dur ? ` · ${dur}` : ""}</span>
+                            </div>
+                            {(run.error || run.summary) && <p class="rt-run-snippet">{run.error || run.summary}</p>}
                           </div>
-                          {(run.error || run.summary) && <p class="rt-run-snippet">{run.error || run.summary}</p>}
+                          {run.chat_id && <button type="button" class="pill sm" onClick={() => onOpenChat(run.chat_id)}>Open</button>}
                         </div>
-                        {run.chat_id && (
-                          <button type="button" class="pill sm" onClick={() => onOpenChat(run.chat_id)}>Open</button>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </article>

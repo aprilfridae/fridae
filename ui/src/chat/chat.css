@@ -1,66 +1,44 @@
-/* The chat's own additions to the page's CSS (the rest of the chat's look is still in ui/index.html). */
-/* the rows in view are placed by the list itself, so the browser's own scroll anchoring stays out of it; rows are
-   measured from the scrolling box */
 .scroll-frame > .scroll { position: relative; overflow-anchor: none; contain: layout paint style; will-change: scroll-position; }
 .main > .dock { position: relative; }
-/* Jump to latest, in the drawer grown out of the chat bar's tab (Head.tsx Latest) */
+
+/* Pull-down bar, Jump to latest, and top bar actions */
 .hf-peek { display: flex; align-items: center; justify-content: center; align-self: stretch; height: 100%; padding: 0 6px 3px; }
 .hf-peek .see-changes { display: inline-flex; align-items: center; justify-content: center; height: 24px; padding: 0 8px; font: 500 12px/1 var(--sans); white-space: nowrap; color: var(--dim); background: none; transition: color var(--t-fast) ease; }
-.hf-peek .see-changes:hover, .hf-peek .see-changes:active { color: var(--text); background: none; }
-/* the close tab hanging from a menu out of the top bar (PullBar.tsx): drawn in the drawer's outline, its arrow up */
-.hf-foot { position: absolute; z-index: 2; width: 64px; height: 0; padding: 0; display: grid; place-items: center; overflow: hidden; opacity: 0;
-  color: var(--dim); background: none; border: 0; pointer-events: none; }
-.hf-foot:hover, .hf-foot:active { color: var(--text); background: none; }
+.hf-peek .see-changes:hover, .hf-peek .see-changes:active, .hf-foot:hover, .hf-foot:active, .hf-latest button:hover, .hf-latest button:active { color: var(--text); background: none; }
+.hf-foot { position: absolute; z-index: 2; width: 64px; height: 0; padding: 0; display: grid; place-items: center; overflow: hidden; opacity: 0; color: var(--dim); background: none; border: 0; pointer-events: none; }
 .hf-foot:focus-visible { outline-offset: 1px; border-radius: 6px; }
-/* the project's chats menu (Head.tsx ConvMenu), flush to the chat bar's left edge so its text aligns directly under the chat's name (24px text, 16px hover box) */
-.cv-sheet { padding: 6px 16px 10px 16px; overflow-y: auto; overscroll-behavior: contain; }
-.cv-sheet h5 { margin: 0; padding: 6px 8px 4px; font: 500 12px/1.4 var(--sans, inherit); color: var(--dim); }
 .hf-latest { display: flex; align-items: center; align-self: stretch; height: 100%; padding: 0 6px 2px; }
 .hf-latest button { display: inline-flex; align-items: center; justify-content: center; height: 28px; color: var(--dim); background: none; transition: color var(--t-fast) ease; }
-.hf-latest button:hover, .hf-latest button:active { color: var(--text); background: none; }
 .hf-latest .jl { flex: 1; font: 500 12px/1 var(--sans); white-space: nowrap; }
-/* while the chat writes: three enlarged glowing dots filling the tab (Twinkle.tsx `variant="dots"`), with no words.
-   When it finishes, the dots shrink into the arrow as it comes up, and "Jump to latest" opens out beside it. */
 .jl-mark { position: relative; display: grid; place-items: center; width: 10px; height: 10px; flex: none; }
-.jl-dots { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(0.3); opacity: 0; pointer-events: none;
-  transition: transform 260ms var(--ease), opacity 180ms ease; }
+.jl-dots { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) scale(0.3); opacity: 0; pointer-events: none; transition: transform 260ms var(--ease), opacity 180ms ease; }
 .jl-arrow { display: grid; transition: transform 300ms var(--ease) 90ms, opacity 200ms ease 90ms; }
-.jl-text { display: inline-block; overflow: hidden; max-width: 110px; margin-left: 7px; opacity: 1;
-  transition: max-width 360ms var(--ease) 40ms, margin-left 360ms var(--ease) 40ms, opacity 240ms ease 140ms; }
+.jl-text { display: inline-block; overflow: hidden; max-width: 110px; margin-left: 7px; opacity: 1; transition: max-width 360ms var(--ease) 40ms, margin-left 360ms var(--ease) 40ms, opacity 240ms ease 140ms; }
 .hf-latest.busy .jl { color: var(--text); }
 .hf-latest.busy .jl-dots { opacity: 1; transform: translate(-50%, -50%) scale(1); transition-delay: 0s; }
 .hf-latest.busy .jl-arrow { opacity: 0; transform: scale(0.4) translateY(-3px); transition-delay: 0s; }
 .hf-latest.busy .jl-text { max-width: 0; margin-left: 0; opacity: 0; transition-delay: 0s; transition-duration: 260ms, 260ms, 120ms; }
-@media (prefers-reduced-motion: reduce) { .jl-dots, .jl-arrow, .jl-text { transition: none; } }
-/* the box's glass covers its (see-through) outline row too; its outline is drawn over it */
+
+/* Composer outline mask & picker accounts */
 .composer { border-color: transparent; --gap1l: calc(100% + 2px); --gap1r: calc(100% + 2px); --gap2l: calc(100% + 2px); --gap2r: calc(100% + 2px); }
 .composer::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; border: 1px solid var(--cm-line); pointer-events: none; transition: border-color 160ms ease;
-  /* where something grows out of the box (Sprout.tsx), its top line is left out and the grown shape's outline carries
-     it on: up to two stretches, --gap1l to --gap1r and --gap2l to --gap2r, set by the shapes themselves */
-  -webkit-mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r)) 0 0 / 100% 1px no-repeat,
-    linear-gradient(#000, #000) 0 1px / 100% calc(100% - 1px) no-repeat;
-  mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r)) 0 0 / 100% 1px no-repeat,
-    linear-gradient(#000, #000) 0 1px / 100% calc(100% - 1px) no-repeat; }
-/* the AI's logo on the model chip, so it is known at a glance (the picker's rail is in ui/index.html) */
+  -webkit-mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r)) 0 0 / 100% 1px no-repeat, linear-gradient(#000, #000) 0 1px / 100% calc(100% - 1px) no-repeat;
+  mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r)) 0 0 / 100% 1px no-repeat, linear-gradient(#000, #000) 0 1px / 100% calc(100% - 1px) no-repeat; }
 #model .ai-logo, .chip.model-chip .ai-logo { margin-left: -2px; }
 #model #model-name, .chip.model-chip .model-name { overflow: hidden; text-overflow: ellipsis; }
-
-/* the account part of the model picker (AccountChip.tsx AccountSection), under the effort; and the account a reply ran
-   on, beside its model */
 .picker:has(.pk-acct) { max-height: min(488px, 78vh); }
 .pk-effort { overflow-y: auto; scrollbar-width: thin; }
 .pk-effort > .pk-er-list { flex: none; }
 .pk-acct { display: flex; flex-direction: column; flex: none; }
 .pk-acct .pk-er { height: auto; min-height: 32px; padding: 4px 8px; }
 .pk-acct .pk-er > span { display: flex; flex-direction: column; overflow: hidden; }
-.pk-acct .pk-er b { font-weight: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pk-acct .pk-er small { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-acct .pk-er b, .pk-acct .pk-er small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-acct .pk-er b { font-weight: inherit; }
+.pk-acct .pk-er small { font-size: 12px; color: var(--dim); }
 .pk-acct .ac-note { margin: 0 12px 10px; font-size: 12px; line-height: 1.35; color: var(--dim); }
 .turn .label .acct { color: var(--faint); }
 
-/* The app toolbox in a chat (appTools.ts, AppCard.tsx). A call is one line in the turn, in the steps' type: Fridae's
-   mark, what it is doing or did, and a chip for each chat or project it named; one that failed or was declined is in
-   the error words' colour. A finished turn's run of the same calls is one counted line that opens to each. */
+/* App toolbox rows and links */
 .app-tool { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0; padding: 2px 0; font-size: 13px; line-height: 20px; color: var(--faint); }
 .app-tool + .app-tool, .app-tool + .steps { margin-top: 0; }
 .app-tool .at-mark { flex: none; display: block; width: 12px; height: 12px; }
@@ -72,21 +50,17 @@
 .app-tool .at-fold svg { flex: none; transition: transform 180ms var(--ease); }
 .app-tool.group.open .at-fold svg { transform: rotate(90deg); }
 .app-tool .at-items { padding-left: 20px; }
-/* a chat or project named by the toolbox, in a call's line or in the agent's words: a small chip that opens it */
-.chip.app-link { display: inline-flex; align-items: center; vertical-align: -2px; height: auto; max-width: 260px; padding: 1px 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 0.92em; font-weight: 500; line-height: 1.35; color: var(--text); text-decoration: none; background: var(--hover); border: 1px solid var(--line); border-radius: 6px; }
+.chip.app-link { display: inline-flex; align-items: center; vertical-align: -2px; height: auto; max-width: 260px; padding: 1px 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.92em; font-weight: 500; line-height: 1.35; color: var(--text); text-decoration: none; background: var(--hover); border: 1px solid var(--line); border-radius: 6px; }
 .chip.app-link:hover { background: var(--press); border-color: var(--line-strong); }
 .chip.app-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .app-tool .chip.app-link { font-size: 12px; line-height: 18px; }
-/* a web page or a file named in the agent's words (md.ts): its title, underlined; the address or path on hover */
 a.ext-link, a.file-link, span.file-link { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 2px; cursor: pointer; }
 a.ext-link:hover, a.file-link:hover { text-decoration-color: currentColor; }
 span.file-link { cursor: default; text-decoration-style: dotted; }
 a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-radius: 3px; }
-/* a card once answered: one short line, like the turn's other notes */
 .tag.appcard-done { margin-bottom: 4px; }
 
-/* Decluttered top bar Director status badge & single-chat ··· actions menu */
+/* Top bar Director badge & morph menu */
 .dir-top-badge { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text); }
 .dir-top-badge .dot-live { flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 22%, transparent); }
 .dir-top-badge .dot-live.busy { background: var(--warn); box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 24%, transparent); }
@@ -96,7 +70,6 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .chathead .conv { flex: 1 1 auto; min-width: 0; }
 .chat-title-text { display: flex; align-items: center; min-width: 0; max-width: 100%; font-size: 14px; font-weight: 500; padding: 4px 0; color: var(--text); }
 .chat-title-text span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* Shared morphing top-bar ··· menu list (reused by Chat TopBar PullBar and Agents/Director Sprout) */
 .top .icon.on, .st-head .icon.on { color: var(--text); background: var(--ctl-hover); }
 .top-morph-menu { display: flex; flex-direction: column; width: 100%; min-width: 188px; padding: 6px 6px 8px; }
 .top-morph-menu button { display: flex; align-items: center; width: 100%; height: 30px; padding: 0 10px; border-radius: calc(var(--r-s) * 0.75); font-size: 13px; text-align: left; color: var(--text); white-space: nowrap; transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
@@ -106,9 +79,7 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .top-morph-menu button.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--bad-ink) 12%, transparent); }
 .top-morph-menu hr { margin: 4px 6px; border: 0; border-top: 1px solid var(--line); }
 
-/* How full the chat's context is, in the chat's pull-down bar (Context.tsx, compact.ts): T3 Code's context row (MIT; see
-   THIRD_PARTY.md), a 3px bar with a tick where it compacts by itself and "{used} / {max}", amber from 80 % and red
-   from 90 %; then Compact, a ghost button like the chips beside it. */
+/* Context meter, cache pill, and compaction divider */
 .ctx-wrap { flex: none; display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
 .ctx-meter { display: inline-flex; align-items: center; gap: 8px; height: var(--h-s); padding: 0 6px; border-radius: var(--r-s); cursor: default; outline: none; transition: background-color var(--t-fast) ease; }
 .ctx-meter:hover, .ctx-meter:focus-visible { background: var(--ctl-hover); }
@@ -126,26 +97,20 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .ctx-btn:hover:not(:disabled) { color: var(--text); background: var(--ctl-hover); }
 .ctx-btn:active:not(:disabled) { transform: scale(0.97); }
 .ctx-btn:disabled { opacity: 0.45; }
-/* When you return: "Compact 640k" or "Keep 640k", pressed while the next message compacts first */
-/* in the chat's pull-down bar (Head.tsx): T3's "Context" row, its label muted, at the bar's right before the chat's state */
 .chathead .ctx-top { margin-left: auto; gap: 6px; }
 .chathead .ctx-top:last-child, .chathead .ctx-top:has(+ .meta:empty) { margin-right: -8px; }
 .chathead .ctx-top + .meta { margin-left: 0; }
 .ctx-l { font-size: 12px; color: var(--faint); white-space: nowrap; }
-.ctx-cache { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: var(--r-s); border: 1px solid var(--line);
-  font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--dim); background: var(--muted-bg); }
+.ctx-cache { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: var(--r-s); border: 1px solid var(--line); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--dim); background: var(--muted-bg); }
 .ctx-cache-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--faint); }
 .ctx-cache.warm { border-color: color-mix(in srgb, var(--accent) 32%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--text); }
 .ctx-cache.warm .ctx-cache-dot { background: var(--accent); }
 .ctx-cache.expiring { border-color: color-mix(in srgb, var(--warn) 42%, transparent); background: var(--warn-bg); color: var(--warn-ink); }
 .ctx-cache.expiring .ctx-cache-dot { background: var(--warn); }
 .ctx-cache.cold { color: var(--faint); }
-/* a narrow window drops the numbers first, then the buttons' words (the tooltips still say it all) */
 @media (max-width: 900px) { .ctx-meter .ctx-v, .ctx-cache { display: none; } }
-@media (max-width: 760px) { .ctx-btn > span:not(.ct-n) { display: none; } }
+@media (max-width: 760px) { .ctx-btn > span { display: none; } .app-tool.past > .step-more { margin-left: 0; } }
 
-/* A compaction in the chat: T3 Code's divider (ContextCompactionTimelineRow), its words in the middle of a hairline
-   across the chat. A gentle shimmer runs over the words while it compacts; one that failed is in the error colour. */
 .compact-line { display: flex; align-items: center; gap: 12px; margin: 8px 0; padding: 4px 0; font-size: 12px; line-height: 18px; color: var(--faint); }
 .compact-line::before, .compact-line::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--line-strong) 70%, transparent); }
 .compact-line .cl-in { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 80%; }
@@ -155,28 +120,19 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .compact-line.failed::before, .compact-line.failed::after { background: color-mix(in srgb, var(--bad) 30%, transparent); }
 .compact-line.running .cl-t { color: var(--dim); will-change: opacity; animation: cl-shimmer 2s ease-in-out infinite; }
 @keyframes cl-shimmer { 0%, 100% { opacity: 0.56; } 50% { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .compact-line.running .cl-t { animation: none; opacity: 1; color: var(--dim); } }
-.turn .compact-line { margin: 8px 0; }
 
-/* something growing up out of the message box's top edge (Sprout.tsx): the box's glass cut to the outline, the box's
-   line drawn round it, and the stretch of the box's edge under it covered so the two are one shape */
+/* Sprout, /btw card, and composer popovers */
 .sprout { position: absolute; left: var(--r-l); bottom: 100%; z-index: 5; pointer-events: none; }
 .sprout.down { top: 100%; bottom: auto; }
 .sprout.on { z-index: 6; pointer-events: auto; }
-.sprout.down .sp-glass { position: absolute; inset: 0; pointer-events: none;
-  background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent);
-  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
-  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); }
+.sprout.down .sp-glass { position: absolute; inset: 0; pointer-events: none; background: color-mix(in srgb, var(--panel) var(--glass-opacity), transparent); -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); }
 .sprout .sp-shape { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .sprout .sp-shape .s { fill: none; stroke: var(--cm-line, var(--outline)); stroke-width: 1; transition: stroke 160ms ease; }
-/* what it holds is cut to the outline with the glass; it stands on the box's edge, in the middle (Sprout.tsx sets its
-   left), as wide as it needs, never as wide as the outline happens to be while it reshapes */
 .sprout .sp-clip { position: absolute; inset: 0; overflow: hidden; }
 .sprout .sp-body { position: absolute; left: 0; bottom: 0; width: max-content; opacity: 0; will-change: opacity, transform; }
 .sprout.down .sp-body { top: 0; bottom: auto; }
 .sprout .sp-leaving { pointer-events: none; }
 
-/* /btw's answers (Btw.tsx), in the shape that grows out of the message box */
 .btw-card { width: min(560px, calc(100vw - 120px)); padding: 10px 8px 8px; }
 .btw-head { display: flex; align-items: baseline; gap: 10px; padding: 0 6px 6px; }
 .btw-title { font-weight: 600; font-size: 13px; }
@@ -194,65 +150,34 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .btw-a.err { color: var(--warn); font-size: 13px; }
 .btw-empty { font-size: 13px; line-height: 1.45; color: var(--faint); padding: 2px 0 4px; }
 .btw-empty code { font-family: var(--mono); font-size: 12px; color: var(--dim); background: var(--hover); padding: 1px 5px; border-radius: 4px; }
-/* Code colours (highlight.ts), for code in the chat and lines in the changes sheet. Each is a hue mixed with the
-   theme's own text colour, so it comes out light on a dark theme and deep on a light one and keeps its contrast in both;
-   comments are the quiet text colour. */
-:root {
-  --hl-k: color-mix(in oklab, #b083f0 68%, var(--text));
-  --hl-s: color-mix(in oklab, #4fae78 68%, var(--text));
-  --hl-c: var(--faint);
-  --hl-n: color-mix(in oklab, #e08a4f 70%, var(--text));
-  --hl-f: color-mix(in oklab, #4f9de8 68%, var(--text));
-  --hl-t: color-mix(in oklab, #d0a33c 66%, var(--text));
-}
-:root[data-appearance="light"] {
-  --hl-k: color-mix(in oklab, #8a4fd6 82%, var(--text));
-  --hl-s: color-mix(in oklab, #2f8a55 82%, var(--text));
-  --hl-n: color-mix(in oklab, #b8602a 82%, var(--text));
-  --hl-f: color-mix(in oklab, #2a72c0 82%, var(--text));
-  --hl-t: color-mix(in oklab, #96700f 84%, var(--text));
-}
+
+/* Syntax highlighting & prose media */
+:root { --hl-k: color-mix(in oklab, #b083f0 68%, var(--text)); --hl-s: color-mix(in oklab, #4fae78 68%, var(--text)); --hl-c: var(--faint); --hl-n: color-mix(in oklab, #e08a4f 70%, var(--text)); --hl-f: color-mix(in oklab, #4f9de8 68%, var(--text)); --hl-t: color-mix(in oklab, #d0a33c 66%, var(--text)); }
+:root[data-appearance="light"] { --hl-k: color-mix(in oklab, #8a4fd6 82%, var(--text)); --hl-s: color-mix(in oklab, #2f8a55 82%, var(--text)); --hl-n: color-mix(in oklab, #b8602a 82%, var(--text)); --hl-f: color-mix(in oklab, #2a72c0 82%, var(--text)); --hl-t: color-mix(in oklab, #96700f 84%, var(--text)); }
 .hl-k { color: var(--hl-k); }
 .hl-s { color: var(--hl-s); }
 .hl-c { color: var(--hl-c); font-style: italic; }
 .hl-n { color: var(--hl-n); }
 .hl-f { color: var(--hl-f); }
 .hl-t { color: var(--hl-t); }
-/* a code block's language, small in its top corner; it makes way for the copy button under the pointer */
-.prose pre code[data-lang]::before { content: attr(data-lang); position: absolute; top: 9px; right: 12px; font: 500 10.5px/1 var(--mono);
-  letter-spacing: 0.02em; color: var(--faint); pointer-events: none; user-select: none; transition: opacity var(--t-fast) ease; }
+.prose pre code[data-lang]::before { content: attr(data-lang); position: absolute; top: 9px; right: 12px; font: 500 10.5px/1 var(--mono); letter-spacing: 0.02em; color: var(--faint); pointer-events: none; user-select: none; transition: opacity var(--t-fast) ease; }
 .prose pre:hover code[data-lang]::before { opacity: 0; }
 .prose pre { tab-size: 4; }
-/* a picture the AI's words show (md.ts picture): the picture itself, at most as wide as the words and a screen's
-   comfortable height, on a hairline like the turn's other pictures; pressed, seen large */
 .prose .md-pic { display: block; width: fit-content; max-width: 100%; margin: 10px 0 14px; padding: 0; border: 1px solid var(--line); border-radius: var(--r-m); overflow: hidden; background: var(--raised); cursor: zoom-in; transition: border-color 160ms ease; }
 .prose .md-pic:hover { border-color: var(--line-strong); }
 .prose .md-pic:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .prose .md-pic img { display: block; max-width: 100%; max-height: 420px; height: auto; }
-/* a quote, italics and struck-out words in the agent's words, a side answer and a note */
 .prose blockquote, .btw-a blockquote { margin: 0 0 10px; padding: 1px 0 1px 14px; border-left: 2px solid var(--line-strong); color: var(--dim); }
 .prose blockquote > :last-child, .btw-a blockquote > :last-child { margin-bottom: 0; }
 .prose em, .btw-a em { font-style: italic; }
 .prose del, .btw-a del { color: var(--faint); text-decoration-color: color-mix(in srgb, var(--faint) 70%, transparent); }
 
-/* The message box's menus (what to add, which computer, which AI and model, how it works: Composer.tsx), grown out
-   of the middle of the box's top edge in the same shape as the commands (Sprout.tsx #pop-wrap). Inside it a menu is no
-   longer a card of its own: no border, shadow or glass (the shape has the box's), and it is simply there; a menu
-   taking another's place fades in as the shape reshapes round it, the last fading out. */
-#pop-wrap .menu, .sprout.pop .menu { position: relative; left: auto; bottom: auto; z-index: auto; opacity: 1; transform: none; visibility: visible; pointer-events: auto;
-  background: none; border: 0; border-radius: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; transition: none; }
+#pop-wrap .menu, .sprout.pop .menu { position: relative; left: auto; bottom: auto; z-index: auto; opacity: 1; transform: none; visibility: visible; pointer-events: auto; background: none; border: 0; border-radius: 0; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; transition: none; }
 #pop-wrap .menu:not(.picker), .sprout.pop .menu:not(.picker) { padding: 8px 4px 6px; }
-/* never wider than the box has room for between its rounded ends (Sprout.tsx sets --sp-room on the box) */
 .composer .sprout .sp-body > *, #pop-wrap .pop-in > .menu, .sprout.pop .pop-in > .menu { max-width: var(--sp-room, none); }
-/* the picker in the shape: its columns on the shape's own glass (no tints of their own), and its dividers ending short
-   of the top edge and of the feet */
 #pop-wrap .picker, .sprout.pop .picker { padding: 8px 0; }
-#pop-wrap .pk-ais, #pop-wrap .pk-models, #pop-wrap .pk-effort,
-.sprout.pop .pk-ais, .sprout.pop .pk-models, .sprout.pop .pk-effort { background: none; }
+#pop-wrap .pk-ais, #pop-wrap .pk-models, #pop-wrap .pk-effort, .sprout.pop .pk-ais, .sprout.pop .pk-models, .sprout.pop .pk-effort { background: none; }
 
-/* the "/" and "@" lists: one column for the names, as wide as the longest (within reason), and the words after
-   them; a short heading where the commands give way to the user's skills, or the files to the notes. A long list
-   scrolls in its own box, the hint staying under it. */
 .slash .sl-list { position: relative; display: grid; grid-template-columns: minmax(84px, max-content) minmax(0, 1fr); max-height: min(40vh, 360px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .slash .sl-list > button { grid-column: 1 / -1; grid-template-columns: subgrid; }
 .slash .sl-list code.nt { font-family: inherit; font-size: 13px; }
@@ -260,142 +185,43 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .slash .sl-list button > span { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .slash .sl-h { grid-column: 1 / -1; margin: 0; padding: 8px 12px 2px; font-size: 12px; font-weight: 500; color: var(--faint); }
 .slash .slide-hi + .sl-h { padding-top: 2px; }
-/* Tactile morphing entrance for newly sent user & queued bubbles: lifts and morphs out of the composer geometry */
-@keyframes you-bubble-morph {
-  0% {
-    opacity: 0;
-    transform: translate3d(0, 24px, 0) scale(1.06, 0.72);
-    border-radius: 26px;
-  }
-  55% {
-    opacity: 1;
-    transform: translate3d(0, -2.5px, 0) scale(0.985, 1.025);
-    border-radius: calc(var(--r-l) + 2px);
-  }
-  100% {
-    opacity: 1;
-    transform: none;
-    border-radius: var(--r-l);
-  }
-}
-@keyframes you-meta-in {
-  0% { opacity: 0; transform: translate3d(0, 8px, 0); }
-  100% { opacity: 1; transform: none; }
-}
-.you.morph-in > div {
-  transform-origin: 85% 100%;
-  animation: you-bubble-morph 400ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
-}
-.you.morph-in > .qmeta,
-.you.morph-in > .pics,
-.you.morph-in > .docs {
-  animation: you-meta-in 320ms cubic-bezier(0.22, 1, 0.36, 1) 60ms backwards;
-}
-/* Queued message collapse-out wrapper so sent/removed items glide away cleanly */
-.qitem-wrap {
-  display: grid;
-  grid-template-rows: 1fr;
-  opacity: 1;
-  transform: none;
-  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.qitem-wrap.leaving {
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transform: translate3d(0, -8px, 0) scale(0.97);
-  pointer-events: none;
-}
-.qitem-in {
-  min-height: 0;
-  overflow: hidden;
-}
 
-/* Ephemeral live thinking block: state-driven smooth expand-in, vertical paragraph-to-paragraph slide, and collapse-out. */
-.thinking-ephemeral {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  margin: 0;
-  transform: translate3d(0, 8px, 0);
-  transition: grid-template-rows 300ms cubic-bezier(0.22, 1, 0.36, 1),
-              opacity 240ms ease,
-              margin 300ms cubic-bezier(0.22, 1, 0.36, 1),
-              transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+/* Message morph, queued collapse, and ephemeral live thinking */
+@keyframes you-bubble-morph {
+  0% { opacity: 0; transform: translate3d(0, 24px, 0) scale(1.06, 0.72); border-radius: 26px; }
+  55% { opacity: 1; transform: translate3d(0, -2.5px, 0) scale(0.985, 1.025); border-radius: calc(var(--r-l) + 2px); }
+  100% { opacity: 1; transform: none; border-radius: var(--r-l); }
 }
-.thinking-ephemeral.open {
-  grid-template-rows: 1fr;
-  opacity: 1;
-  margin: 4px 0 10px;
-  transform: none;
-}
-.thinking-ephemeral.leaving {
-  grid-template-rows: 0fr;
-  opacity: 0;
-  margin: 0;
-  transform: translate3d(0, -6px, 0);
-  pointer-events: none;
-}
-.thinking-ephemeral-in {
-  min-height: 0;
-  overflow: hidden;
-}
-.thinking-stage {
-  position: relative;
-  overflow: hidden;
-  transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.thinking-para.cur {
-  position: relative;
-}
-.thinking-para.cur.slide-in {
-  animation: thinking-para-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-.thinking-para.out {
-  position: absolute;
-  inset: 0 0 auto 0;
-  pointer-events: none;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--faint);
-  white-space: pre-wrap;
-  word-break: break-word;
-  padding: 2px 0;
-  animation: thinking-para-out 280ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
-}
-.thinking-ephemeral-text {
-  max-height: 168px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: none;
-  padding: 2px 0;
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--faint);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
+@keyframes you-meta-in { from { opacity: 0; transform: translate3d(0, 8px, 0); } to { opacity: 1; transform: none; } }
+.you.morph-in > div { transform-origin: 85% 100%; animation: you-bubble-morph 400ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.you.morph-in > .qmeta, .you.morph-in > .pics, .you.morph-in > .docs { animation: you-meta-in 320ms cubic-bezier(0.22, 1, 0.36, 1) 60ms backwards; }
+.qitem-wrap { display: grid; grid-template-rows: 1fr; opacity: 1; transform: none; transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 190ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+.qitem-wrap.leaving { grid-template-rows: 0fr; opacity: 0; transform: translate3d(0, -8px, 0) scale(0.97); pointer-events: none; }
+.qitem-in, .thinking-ephemeral-in { min-height: 0; overflow: hidden; }
+.thinking-ephemeral { display: grid; grid-template-rows: 0fr; opacity: 0; margin: 0; transform: translate3d(0, 8px, 0); transition: grid-template-rows 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease, margin 300ms cubic-bezier(0.22, 1, 0.36, 1), transform 300ms cubic-bezier(0.22, 1, 0.36, 1); }
+.thinking-ephemeral.open { grid-template-rows: 1fr; opacity: 1; margin: 4px 0 10px; transform: none; }
+.thinking-ephemeral.leaving { grid-template-rows: 0fr; opacity: 0; margin: 0; transform: translate3d(0, -6px, 0); pointer-events: none; }
+.thinking-stage { position: relative; overflow: hidden; transition: height 280ms cubic-bezier(0.22, 1, 0.36, 1); }
+.thinking-para.cur { position: relative; }
+.thinking-para.cur.slide-in { animation: thinking-para-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.thinking-para.out, .thinking-ephemeral-text { padding: 2px 0; font-size: 13px; line-height: 1.55; color: var(--faint); white-space: pre-wrap; word-break: break-word; }
+.thinking-para.out { position: absolute; inset: 0 0 auto 0; pointer-events: none; animation: thinking-para-out 280ms cubic-bezier(0.4, 0, 0.2, 1) forwards; }
+.thinking-ephemeral-text { max-height: 168px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
 .thinking-ephemeral-text::-webkit-scrollbar { display: none; }
-@keyframes thinking-para-in {
-  from { opacity: 0; transform: translate3d(0, 14px, 0); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes thinking-para-out {
-  from { opacity: 1; transform: none; }
-  to { opacity: 0; transform: translate3d(0, -14px, 0); }
-}
+@keyframes thinking-para-in { from { opacity: 0; transform: translate3d(0, 14px, 0); } to { opacity: 1; transform: none; } }
+@keyframes thinking-para-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translate3d(0, -14px, 0); } }
+
+/* Steps, past-chat search, actions, @director handoff, and live working line */
 .step-t { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; border: 0; background: none; padding: 1px 0; font: inherit; color: inherit; text-align: left; border-radius: 4px; cursor: pointer; }
 .step-t:hover { color: var(--text); }
 .step-t svg { flex: none; opacity: 0.5; transition: opacity var(--t-fast) ease, transform 180ms var(--ease); }
 .step-t:hover svg, .step-t:focus-visible svg { opacity: 1; }
 .step-more { margin: 4px 0 6px; display: grid; gap: 4px; animation: arrive var(--t-mid) var(--ease) backwards; }
-/* Past-chat search in a reply (PastChats.tsx): chat_search's step line opens to the chats it found, best first, the
-   top one with the messages around the match; the matched words in --text, the rest --dim */
 .app-tool.past .step-t { padding: 0; font-size: inherit; line-height: inherit; }
-.app-tool.past .step-t svg { opacity: .6; }
+.app-tool.past .step-t svg { opacity: 0.6; }
 .app-tool.past.open .step-t svg { opacity: 1; transform: rotate(90deg); }
 .app-tool.past > .step-more { flex-basis: 100%; margin: 2px 0 6px 20px; }
-.pc-list { container-type: inline-size; display: grid; gap: 2px; padding: 4px; max-width: 70ch; max-height: 420px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
-  border-radius: var(--r-s); background: var(--code-bg); border: 1px solid var(--line); }
+.pc-list { container-type: inline-size; display: grid; gap: 2px; padding: 4px; max-width: 70ch; max-height: 420px; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; border-radius: var(--r-s); background: var(--code-bg); border: 1px solid var(--line); }
 .pc-note { padding: 6px 10px 2px; font-size: 12px; line-height: 1.5; color: var(--faint); }
 .pc { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 10px; border-radius: 6px; transition: background var(--t-fast) ease; }
 .pc:hover { background: var(--hover); }
@@ -409,68 +235,42 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 .pc .ctx span.m { color: var(--dim); }
 .pc .ctx i { font-style: normal; color: var(--quiet); margin-right: 6px; }
 .pc > .linkish { grid-column: 1 / -1; justify-self: start; margin-top: 2px; font-size: 12px; color: var(--dim); }
-.pc > .linkish:hover { color: var(--text); }
-/* a narrow chat: the project and date go under the title, and the list starts under the mark */
+.pc > .linkish:hover, .dm-open:hover { color: var(--text); }
 @container (max-width: 420px) { .pc { grid-template-columns: minmax(0, 1fr); } .pc > em { max-width: none; text-align: left; } }
-@media (max-width: 760px) { .app-tool.past > .step-more { margin-left: 0; } }
-/* A message's and a reply's own controls, quiet words that come under the pointer (Rows.tsx You and TurnActs): they sit
-   in the space between rows, so nothing moves when they show */
+
 .you, .turn { position: relative; }
-/* (drawn over the row after, which starts in that space; and kept a moment after the pointer leaves the row, with a
-   little more room round it, so the pointer can always get from the message down onto them) */
-.you > .you-acts, .turn-acts { position: absolute; z-index: 2; bottom: -22px; display: flex; gap: 14px; height: 20px; align-items: center;
-  opacity: 0; visibility: hidden; transition: opacity var(--t-fast) ease, visibility 0s linear 300ms; }
+.you > .you-acts, .turn-acts { position: absolute; z-index: 2; bottom: -22px; display: flex; gap: 14px; height: 20px; align-items: center; opacity: 0; visibility: hidden; transition: opacity var(--t-fast) ease, visibility 0s linear 300ms; }
 .you > .you-acts::before, .turn-acts::before { content: ""; position: absolute; inset: -6px -10px -4px; }
 .you-acts > *, .turn-acts > * { position: relative; }
 .you > .you-acts { right: 6px; max-width: none; padding: 0; background: none; border-radius: 0; white-space: nowrap; }
 .turn-acts { left: 0; bottom: -20px; }
-/* a reply whose links stay out (it failed: Retry) keeps room for them, so what follows never sits on them */
 .turn:has(> .turn-acts.shown) { margin-bottom: 34px; }
 .turn:has(+ .tag), .you:has(+ .tag) { margin-bottom: 26px; }
 .tag + .tag { margin-top: 4px; }
+.you:hover > .you-acts, .you > .you-acts:focus-within, .turn:hover > .turn-acts, .turn-acts:focus-within, .turn-acts.shown { opacity: 1; visibility: visible; transition-delay: 0s; }
+.you-acts .linkish, .turn-acts .linkish { font-size: 12px; color: var(--faint); text-decoration: none; }
+.you-acts .linkish:hover, .turn-acts .linkish:hover, .turn-acts.shown .retry { color: var(--text); text-decoration: none; }
+.you > .you-edit { width: min(80%, 680px); max-width: 80%; padding: 0; background: none; border-radius: 0; white-space: normal; animation: arrive var(--t-mid) var(--ease) backwards; }
+.you-edit textarea { display: block; width: 100%; min-height: 44px; padding: 10px 16px; border-radius: var(--r-l); border: 1px solid var(--outline); background: var(--msg-bg); color: var(--msg-ink); font: inherit; line-height: 1.6; resize: none; outline: none; transition: border-color var(--t-fast) ease; }
+.you-edit textarea:focus { border-color: color-mix(in srgb, var(--text) 35%, transparent); }
+.you-note { margin: 6px 4px 0; font-size: 12px; line-height: 1.5; color: var(--faint); text-align: right; }
+.you-edit .act { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
-/* Inline @director handoff card inside regular chats */
-.dir-mention-card {
-  margin: 12px 0;
-  padding: 12px 14px;
-  border-radius: var(--r-m);
-  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
-  background: color-mix(in srgb, var(--accent) 6%, var(--card));
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+.dir-mention-card { margin: 12px 0; padding: 12px 14px; border-radius: var(--r-m); border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line)); background: color-mix(in srgb, var(--accent) 6%, var(--card)); display: flex; flex-direction: column; gap: 8px; }
 .dm-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .dm-dot { width: 7px; height: 7px; flex: none; border-radius: 999px; background: var(--ok); }
 .dm-dot.busy { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); animation: pulse 1.1s ease-in-out infinite; }
 .dm-dot.is-err { background: var(--bad); }
 .dm-badge { font-family: var(--mono); font-size: 11.5px; font-weight: 600; color: var(--text); padding: 1px 7px; border-radius: var(--r-s); background: color-mix(in srgb, var(--accent) 16%, transparent); }
-.dm-status { font-size: 12px; color: var(--dim); }
-.dm-open { font-size: 12px; color: var(--dim); }
-.dm-open:hover { color: var(--text); }
+.dm-status, .dm-open { font-size: 12px; color: var(--dim); }
 .dm-req { font-size: 13px; color: var(--dim); padding-left: 10px; border-left: 2px solid var(--line-strong); white-space: pre-wrap; word-break: break-word; }
 .dm-err { margin: 0; font-size: 12.5px; color: var(--bad); }
 .dm-body { font-size: 13.5px; line-height: 1.55; color: var(--text); }
 .dm-body > :first-child { margin-top: 0; }
 .dm-body > :last-child { margin-bottom: 0; }
-.you:hover > .you-acts, .you > .you-acts:focus-within, .turn:hover > .turn-acts, .turn-acts:focus-within, .turn-acts.shown { opacity: 1; visibility: visible; transition-delay: 0s; }
-.you-acts .linkish, .turn-acts .linkish { font-size: 12px; color: var(--faint); text-decoration: none; }
-.you-acts .linkish:hover, .turn-acts .linkish:hover, .turn-acts.shown .retry { color: var(--text); text-decoration: none; }
-/* the bubble opened for editing: the same bubble, grown to take the words, with what will happen said under it */
-.you > .you-edit { width: min(80%, 680px); max-width: 80%; padding: 0; background: none; border-radius: 0; white-space: normal; animation: arrive var(--t-mid) var(--ease) backwards; }
-.you-edit textarea { display: block; width: 100%; min-height: 44px; padding: 10px 16px; border-radius: var(--r-l); border: 1px solid var(--outline);
-  background: var(--msg-bg); color: var(--msg-ink); font: inherit; line-height: 1.6; resize: none; outline: none; transition: border-color var(--t-fast) ease; }
-.you-edit textarea:focus { border-color: color-mix(in srgb, var(--text) 35%, transparent); }
-.you-note { margin: 6px 4px 0; font-size: 12px; line-height: 1.5; color: var(--faint); text-align: right; }
-.you-edit .act { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
-/* The atom (Twinkle.tsx) is drawn on a small canvas of its own. */
 .stars { display: inline-block; flex: none; }
-
-/* the line while a chat works (Twinkle.tsx): the atom, what it is doing with a sheen of light running over the words
-   (each new step fading in over the last), and how long. It fades in, and fades away as the message comes. */
-.now-line { display: flex; align-items: center; gap: 8px; min-height: var(--h-s); margin: 2px 0 10px; padding: 2px 0; font-size: 13px; color: var(--dim); max-width: 100%;
-  animation: now-in 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.now-line { display: flex; align-items: center; gap: 8px; min-height: var(--h-s); margin: 2px 0 10px; padding: 2px 0; font-size: 13px; color: var(--dim); max-width: 100%; animation: now-in 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 .now-line .stars { margin: 0 -4px; }
 .now-line.leaving { overflow: hidden; animation: now-out 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards; pointer-events: none; }
 @keyframes now-in { from { opacity: 0; max-height: 0; min-height: 0; margin: 0; padding: 0; transform: translate3d(0, 6px, 0); } to { opacity: 1; max-height: 36px; min-height: var(--h-s); margin: 2px 0 10px; padding: 2px 0; transform: none; } }
@@ -484,42 +284,16 @@ a.ext-link:focus-visible, a.file-link:focus-visible { outline: 2px solid var(--f
 @keyframes now-t-out { to { opacity: 0; transform: translateY(-4px); } }
 .now-line .now-time { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
 
-/* Incremental streaming reveal: newly appended tokens and blocks settle smoothly without re-animating settled text */
-@keyframes stream-in-kf {
-  from { opacity: 0; transform: translateY(2px); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes stream-block-kf {
-  from { opacity: 0; transform: translateY(3px); }
-  to { opacity: 1; transform: none; }
-}
-@keyframes stream-dot-pulse {
-  0%, 100% { opacity: 0.28; transform: scale(0.86); }
-  50% { opacity: 0.85; transform: scale(1); }
-}
-.prose .stream-in {
-  display: inline;
-  animation: stream-in-kf 180ms cubic-bezier(.22, 1, .36, 1) both;
-}
-.prose .stream-block-in {
-  animation: stream-block-kf 200ms cubic-bezier(.22, 1, .36, 1) both;
-}
-.prose .stream-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-left: 5px;
-  border-radius: 50%;
-  background: var(--dim);
-  vertical-align: 1px;
-  animation: stream-dot-pulse 1.1s ease-in-out infinite;
-  pointer-events: none;
-}
+@keyframes stream-in-kf { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+@keyframes stream-block-kf { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@keyframes stream-dot-pulse { 0%, 100% { opacity: 0.28; transform: scale(0.86); } 50% { opacity: 0.85; transform: scale(1); } }
+.prose .stream-in { display: inline; animation: stream-in-kf 180ms cubic-bezier(.22, 1, .36, 1) both; }
+.prose .stream-block-in { animation: stream-block-kf 200ms cubic-bezier(.22, 1, .36, 1) both; }
+.prose .stream-dot { display: inline-block; width: 6px; height: 6px; margin-left: 5px; border-radius: 50%; background: var(--dim); vertical-align: 1px; animation: stream-dot-pulse 1.1s ease-in-out infinite; pointer-events: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .now-line, .now-words, .now-line .now-t, .thinking-ephemeral, .thinking-stage, .thinking-para, .you.morph-in > div, .you.morph-in > .qmeta, .qitem-wrap { animation: none; transition: none; }
-  .now-words { opacity: 1; }
-  .now-line .now-t { color: var(--dim); }
+  .jl-dots, .jl-arrow, .jl-text, .now-line, .now-words, .now-line .now-t, .thinking-ephemeral, .thinking-stage, .thinking-para, .you.morph-in > div, .you.morph-in > .qmeta, .qitem-wrap, .compact-line.running .cl-t, .prose .stream-in, .prose .stream-block-in, .prose .stream-dot { animation: none; transition: none; }
+  .now-words, .compact-line.running .cl-t { opacity: 1; }
+  .now-line .now-t, .compact-line.running .cl-t { color: var(--dim); }
   .now-line .now-t.out { display: none; }
-  .prose .stream-in, .prose .stream-block-in, .prose .stream-dot { animation: none; }
 }

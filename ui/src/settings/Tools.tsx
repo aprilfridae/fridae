@@ -1,6 +1,4 @@
-/* Settings, Tools: what Fridae works with besides the AIs. GitHub (Fridae keeps the sign-in to itself), Roblox Studio
-   with its plugin and Blender (for Roblox projects), the promo engine, and the full check. They were on Connections,
-   which is now about the AIs and their accounts alone. */
+/* Settings, Tools: GitHub, Roblox Studio + plugin + Blender, promo engine, agy-fast, and full check. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store, useStore } from "../store";
@@ -10,19 +8,13 @@ import { ghAct } from "../project/github";
 import { engineInstall } from "../promos/engine";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
-import { DotRow } from "../ui/Row";
+import { CopyBtn, DotRow } from "../ui/controls";
 import { Switch } from "../ui/Switch";
 
-/* GitHub's row, laid out like the AIs' rows. Fridae keeps the sign-in to itself: agents never get it, and nothing is
-   sent to GitHub unless you press a button in a project. Connecting is a one-time code entered on GitHub. */
 function GitHub() {
-  const gh = useStore((s) => s.gh), note = useStore((s) => s.ghNote), busy = useStore((s) => s.ghBusy), [copied, setCopied] = useState("");
+  const gh = useStore((s) => s.gh), note = useStore((s) => s.ghNote), busy = useStore((s) => s.ghBusy);
   if (!gh) return <div class="sg-list" id="gh-row"><DotRow dot="" name="GitHub"><small>Checking…</small></DotRow></div>;
   const p = gh.pending, act = (label: string, f: () => void, off?: boolean) => <button class="pill sm" disabled={busy || off} onClick={f}>{label}</button>;
-  const copy = async () => {
-    let ok = false; try { ok = !!(await api("/api/copy", { text: p.user_code })).ok; } catch (e) {}
-    setCopied(ok ? "Copied" : "Could not copy"); setTimeout(() => setCopied(""), 1500);
-  };
   return (
     <div class="sg-list" id="gh-row">
       <DotRow dot={gh.connected ? "ok" : p ? "live" : ""} name="GitHub">
@@ -31,38 +23,36 @@ function GitHub() {
             : gh.configured === false ? "GitHub sign-in isn't set up in this copy of Fridae yet."
             : "Not connected. Connect to put your projects on GitHub and send your work there when you press a button. Fridae asks GitHub to let it make and update your repositories (private ones too) and to see your username."}</small>}
         <div class="gh-code" hidden={gh.connected || !p}>{!gh.connected && p ? p.user_code : ""}</div>
-        {/* what an AI could do with it, said plainly: in Full auto an AI runs commands as you */}
         <small class="gh-note">{gh.configured !== false ? "In Full auto, an AI runs commands as you and could read this sign-in." : ""}</small>
         <div class="notice">{note || gh.error ? note || gh.error : gh.forgot ? <><span>Fridae forgot your sign-in. To fully remove access, revoke Fridae Studios on GitHub.</span>{act("Open GitHub settings", () => api("/api/github/open", { what: "settings" }))}</> : null}</div>
         <div class="act">
           {gh.connected ? act("Disconnect", () => ghAct("disconnect"))
-            : p ? <>{act(copied || "Copy", copy)}{act("Open GitHub", () => api("/api/github/open", { what: "device" }))}{act("Cancel", () => ghAct("cancel"))}</>
-            : gh.configured === false ? act("Connect", () => {}, true)
-            : act("Connect", () => ghAct("connect"))}
+            : p ? <><CopyBtn text={p.user_code} disabled={busy} />{act("Open GitHub", () => api("/api/github/open", { what: "device" }))}{act("Cancel", () => ghAct("cancel"))}</>
+            : act("Connect", () => ghAct("connect"), gh.configured === false)}
         </div>
       </DotRow>
     </div>
   );
 }
-/* The Studio plugin, as one line. `note`: what the last press of Install or Remove said, shown until the app's status
-   is asked again. */
+
 const plugNote = cell<{ text: string; at: number }>({ text: "", at: -1 });
 function pluginLine(pl: any, note: string) {
   if (note) return note;
   if (!pl.listening) return "Another copy of Fridae is already linked to Studio, so this window is not.";
-  if (pl.connected) return "Connected" + (pl.place && pl.place.name ? " to " + pl.place.name : "") + "." + (pl.running_version && pl.running_version !== pl.wanted_version ? " Studio runs an older copy: press Update plugin, then restart Studio." : "");
+  if (pl.connected) return "Connected" + (pl.place?.name ? " to " + pl.place.name : "") + "." + (pl.running_version && pl.running_version !== pl.wanted_version ? " Studio runs an older copy: press Update plugin, then restart Studio." : "");
   if (pl.installed) return "Installed" + (pl.current ? "" : " (an older copy: press Update plugin)") + ", not connected. " + (pl.studio_running ? "Restart Studio so it loads the plugin, and allow it to talk to this app." : "It connects when Studio is open.");
   return "Not installed. It tells the agent what you have selected, and lets you undo a turn.";
 }
 const Need = ({ ok, name, what }: { ok: boolean; name: string; what: string }) => <DotRow dot={ok ? "ok" : ""} name={name}><small>{what}</small></DotRow>;
+
 function Studio() {
   const status = useStore((s) => s.status), polls = useStore((s) => s.polls), note = plugNote.use(), pl = status.plugin || {};
   const known = status.studio !== undefined, said = (text: string) => plugNote.set({ text, at: store.get().polls });
-  /* Linux: Roblox makes no Studio for it, so say that once instead of offering what cannot work */
+  const blender = <div class="sg-list" id="needs-blender">{known && <Need ok={!!status.blender} name="Blender" what={status.blender ? "Found. Roblox projects use it for 3D models, icons and animations." : "For Roblox projects. Not found: install Blender, then open Settings again."} />}</div>;
   if (pl.studio_here === false) return (
     <Group id="set-studio" find="plugin roblox blender" title="Roblox">
       <div class="sg-list" id="needs"><Need ok={false} name="Roblox Studio" what={pl.studio_note || "Roblox Studio isn't available on this system."} /></div>
-      <Blender />
+      {blender}
     </Group>
   );
   return (
@@ -77,20 +67,11 @@ function Studio() {
             onClick={async () => { const r = await api("/api/plugin", { action: "install" }); await host.refresh(); if (!r.ok) said(r.error || "Could not install the plugin."); }}>{pl.installed ? (pl.current ? "Reinstall plugin" : "Update plugin") : "Install plugin"}</button>
           <button class="pill" id="plug-remove" hidden={!pl.installed} onClick={async () => { await api("/api/plugin", { action: "remove" }); await host.refresh(); said("Removed. Studio stops using it the next time it starts."); }}>Remove plugin</button>
         </>} />
-      <Blender />
+      {blender}
     </Group>
   );
 }
-/* Blender's row, in the Roblox section (Roblox projects use it) */
-function Blender() {
-  const status = useStore((s) => s.status);
-  return (
-    <div class="sg-list" id="needs-blender">
-      {status.studio !== undefined && <Need ok={!!status.blender} name="Blender" what={status.blender ? "Found. Roblox projects use it for 3D models, icons and animations." : "For Roblox projects. Not found: install Blender, then open Settings again."} />}
-    </div>
-  );
-}
-/* The promo engine: the same row the Promos tab shows, shorter, at its top. The old page works out what it says. */
+
 function Engine() {
   const e = useStore((s) => s.engine) || { text: "Checking...", button: "", error: "", bar: -1, ready: false, running: false, title: undefined as string | undefined };
   const bar = useRef(-1); if (e.bar >= 0) bar.current = e.bar;
@@ -98,93 +79,55 @@ function Engine() {
     <Group id="set-engine" find="promo video" title="Promo videos">
       <SettingsRow cls={"eng-row" + (e.ready ? " ready" : "")} title="Promo engine" desc={e.text} descCls="eng-state" descTitle={e.title} ctlCls="act"
         ctl={<button class="pill eng-install" hidden={!e.button} disabled={e.running} onClick={() => engineInstall()}>{e.button || "Install"}</button>}>
-        <div class="eng-bar" hidden={e.bar < 0}><i style={bar.current >= 0 ? "width: " + bar.current + "%" : undefined}></i></div><pre class="eng-error">{e.error}</pre>
+        <div class="eng-bar" hidden={e.bar < 0}><i style={bar.current >= 0 ? `width: ${bar.current}%` : undefined}></i></div><pre class="eng-error">{e.error}</pre>
       </SettingsRow>
     </Group>
   );
 }
-function AgyFast() {
-  const _s = useStore((s) => s.settings);
-  const open = !!_s && shown("tools");
-  const polls = useStore((s) => s.polls);
-  const [st, setSt] = useState<any>(null);
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const busyRef = useRef(false);
-  const reqRef = useRef(0);
 
-  const load = async () => {
-    const req = ++reqRef.current;
-    try {
-      const r = await api("/api/agy-fast");
-      if (req !== reqRef.current || busyRef.current) return;
-      if (r && r.ok) setSt(r);
-      else setSt({ ok: false, error: true });
-    } catch {
-      if (req === reqRef.current && !busyRef.current) setSt({ ok: false, error: true });
-    }
-  };
+function AgyFast() {
+  const open = !!useStore((s) => s.settings) && shown("tools"), polls = useStore((s) => s.polls);
+  const [st, setSt] = useState<any>(null), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
+  const busyRef = useRef(false), reqRef = useRef(0);
+
   useEffect(() => {
-    if (open && !busyRef.current) void load();
+    if (!open || busyRef.current) return;
+    const req = ++reqRef.current;
+    const set = (v: any) => { if (req === reqRef.current && !busyRef.current) setSt(v); };
+    api("/api/agy-fast").then((r) => set(r?.ok ? r : { ok: false, error: true }), () => set({ ok: false, error: true }));
   }, [open, polls]);
 
   const act = async (action: string, extra?: Record<string, unknown>) => {
     if (busyRef.current) return;
-    busyRef.current = true;
-    reqRef.current++;
-    setBusy(true);
-    setNote("");
+    busyRef.current = true; reqRef.current++; setBusy(true); setNote("");
     try {
       const r = await api("/api/agy-fast", { action, ...(extra || {}) });
-      if (r && "enabled" in r) setSt(r);
-      else if (r && r.status) setSt(r.status);
-      if (action === "check") {
-        setNote(r && r.ok ? `Connected in ${r.latency_ms} ms (${(r.tools || []).length} tools ready).` : (r && r.error) || "Check failed.");
-      } else if (r && r.note) {
-        setNote(r.note);
-      } else if (r && r.ok === false && r.error) {
-        setNote(r.error);
-      }
-    } catch {
-      setNote("Could not reach the app.");
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
+      if (r && ("enabled" in r || r.status)) setSt("enabled" in r ? r : r.status);
+      if (action === "check") setNote(r?.ok ? `Connected in ${r.latency_ms} ms (${(r.tools || []).length} tools ready).` : r?.error || "Check failed.");
+      else if (r?.note || (r?.ok === false && r.error)) setNote(r.note || r.error);
+    } catch { setNote("Could not reach the app."); }
+    finally { busyRef.current = false; setBusy(false); }
   };
 
-  const ready = !!(st && st.available && st.node_ok);
-  const dot = ready && st.enabled ? "ok" : ready ? "live" : "";
-  const summary = !st ? "Checking..."
-    : st.error ? "Could not read agy-fast status."
+  const ready = !!(st?.available && st.node_ok);
+  const summary = !st ? "Checking..." : st.error ? "Could not read agy-fast status."
     : !st.available ? "Bundled agy-fast runtime was not found."
     : !st.node_ok ? `Requires Node.js >= 20${st.node_version ? ` (found ${st.node_version})` : ""}.`
     : `v${st.version || "0.3.4"} · Node ${st.node_version}${st.has_rg ? " · ripgrep found" : " · pure Node search"}${st.cli_installed ? " · Antigravity CLI plugin installed" : ""}`;
 
   return (
     <Group id="set-agy-fast" find="agy-fast accelerator mcp batch search speed tokens" title="Accelerator (agy-fast)">
-      <div class="sg-list"><DotRow dot={dot} name="agy-fast MCP"><small>{summary}</small></DotRow></div>
-      <SettingsRow
-        id="set-agy-fast-on"
-        labelFor="agy-fast-toggle"
-        title="Use agy-fast in Fridae chats"
+      <div class="sg-list"><DotRow dot={ready && st.enabled ? "ok" : ready ? "live" : ""} name="agy-fast MCP"><small>{summary}</small></DotRow></div>
+      <SettingsRow id="set-agy-fast-on" labelFor="agy-fast-toggle" title="Use agy-fast in Fridae chats"
         desc="Batches multi-query code search, symbol outlines, and slices via Fridae's secret/workspace guard (Full auto also unlocks multi-file edits and concurrent checks)."
-        ctl={<Switch id="agy-fast-toggle" on={!!(st && st.enabled)} onChange={(on) => act("toggle", { enabled: on })} />}
-      />
-      <SettingsRow
-        id="set-agy-fast-cli"
-        title="Health check & Antigravity CLI"
+        ctl={<Switch id="agy-fast-toggle" on={!!st?.enabled} onChange={(on) => act("toggle", { enabled: on })} />} />
+      <SettingsRow id="set-agy-fast-cli" title="Health check & Antigravity CLI"
         desc="Verify the local MCP handshake or install the official agy-fast plugin into Antigravity CLI (~/.gemini/config/plugins/agy-fast)."
-        ctl={
-          <>
-            <button type="button" class="pill" disabled={busy || !ready} onClick={() => void act("check")}>Test connection</button>
-            <button type="button" class="pill" disabled={busy || !(st && st.available)} onClick={() => void act(st && st.cli_installed ? "remove_cli" : "install_cli")}>
-              {st && st.cli_installed ? "Remove CLI plugin" : "Install CLI plugin"}
-            </button>
-          </>
-        }
-        after={<p class="sr-status" role="status" aria-live="polite">{note}</p>}
-      />
+        ctl={<>
+          <button type="button" class="pill" disabled={busy || !ready} onClick={() => void act("check")}>Test connection</button>
+          <button type="button" class="pill" disabled={busy || !st?.available} onClick={() => void act(st?.cli_installed ? "remove_cli" : "install_cli")}>{st?.cli_installed ? "Remove CLI plugin" : "Install CLI plugin"}</button>
+        </>}
+        after={<p class="sr-status" role="status" aria-live="polite">{note}</p>} />
     </Group>
   );
 }
@@ -202,13 +145,5 @@ function Check() {
 }
 
 export function Tools() {
-  return (
-    <>
-      <Group id="set-github" find="github repository push" title="GitHub"><GitHub /></Group>
-      <Studio />
-      <Engine />
-      <AgyFast />
-      <Check />
-    </>
-  );
+  return <><Group id="set-github" find="github repository push" title="GitHub"><GitHub /></Group><Studio /><Engine /><AgyFast /><Check /></>;
 }

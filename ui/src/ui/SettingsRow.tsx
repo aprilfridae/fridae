@@ -1,6 +1,6 @@
 /* One row of a settings page: a title and a line about it on the left, its control on the right. */
 import type { ComponentChildren } from "preact";
-import { More } from "./More";
+import { More } from "./controls";
 
 type Props = {
   id?: string; find?: string; cls?: string; hidden?: boolean;

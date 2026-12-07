@@ -1,12 +1,5 @@
-"""The game's board: what is being worked on, what is done, and what the user needs to do.
-
-One board per game project, kept in <project>/.fridae/board.json so it travels with the game (and its git history).
-The Fridae app shows it as a board the user can move cards on; agents read and update it with rbx_board.
-"""
-import json
-import os
-import time
-import uuid
+"""Per-project Kanban board in <project>/.fridae/board.json."""
+import json, os, shutil, time, uuid
 
 import rbxpaths
 from rbxpaths import KitError
@@ -15,22 +8,16 @@ COLUMNS = {"todo": "To do", "doing": "Working on", "needs": "Needs you", "done":
 ALIASES = {"to do": "todo", "backlog": "todo", "working": "doing", "in progress": "doing", "working on": "doing",
            "needs you": "needs", "needs_you": "needs", "blocked": "needs", "finished": "done"}
 
-
 def _column(name, default):
-    c = (name or default or "").strip().lower()
-    c = ALIASES.get(c, c)
+    c = ALIASES.get((name or default or "").strip().lower(), (name or default or "").strip().lower())
     if c not in COLUMNS:
         raise KitError("column must be one of: " + ", ".join(COLUMNS) + ".")
     return c
 
-
 def board_file(project):
     return os.path.join(project, ".fridae", "board.json")
 
-
 def load(project):
-    """The board's cards. A board file that is there but does not read is copied to board.json.bad and refused, so a
-    change never writes an empty board over the cards that were in it."""
     path = board_file(project)
     try:
         with open(path, encoding="utf-8") as f:
@@ -43,7 +30,6 @@ def load(project):
         return data
     if os.path.exists(path):
         try:
-            import shutil
             shutil.copyfile(path, path + ".bad")
         except OSError:
             pass
@@ -51,12 +37,8 @@ def load(project):
                        "Fix or delete it, then try again." % path)
     return {"cards": []}
 
-
 def save(project, data):
-    path = board_file(project)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    rbxpaths.write_json(path, data, indent=1)       # a temporary file of its own: another writer never shares it
-
+    rbxpaths.write_json(board_file(project), data, indent=1)
 
 def _text(val, name):
     if val is None:
@@ -65,7 +47,6 @@ def _text(val, name):
         return str(val).strip()
     raise KitError("%s must be text." % name)
 
-
 def _find(data, card_id):
     card_id = _text(card_id, "id")
     for c in data["cards"]:
@@ -73,54 +54,38 @@ def _find(data, card_id):
             return c
     raise KitError("No card with id %r. Call with action 'list' to see the ids." % card_id)
 
-
 def _show(data):
-    lines = []
-    valid = [c for c in data["cards"] if isinstance(c, dict)]
+    lines, valid = [], [c for c in data["cards"] if isinstance(c, dict)]
     for col, title in COLUMNS.items():
         all_in_col = [c for c in valid if c.get("column") == col]
-        cards = all_in_col[-12:] if col == "done" else all_in_col
         lines.append("%s (%d)" % (title, len(all_in_col)))
-        for c in cards:
-            cid = str(c.get("id") or "?")
-            ctitle = str(c.get("title") or "(untitled)")
-            cnote = str(c.get("note")) if c.get("note") else ""
-            cby = str(c.get("by")) if c.get("by") else ""
-            lines.append("  [%s] %s%s%s" % (cid, ctitle, " - " + cnote if cnote else "",
-                                          "  (" + cby + ")" if cby else ""))
+        for c in (all_in_col[-12:] if col == "done" else all_in_col):
+            cnote, cby = (str(c["note"]) if c.get("note") else ""), (str(c["by"]) if c.get("by") else "")
+            lines.append("  [%s] %s%s%s" % (str(c.get("id") or "?"), str(c.get("title") or "(untitled)"),
+                                            " - " + cnote if cnote else "", "  (" + cby + ")" if cby else ""))
     return "\n".join(lines)
-
 
 def run(action, a):
     project = (a.get("project") or os.environ.get("RBXKIT_PROJECT") or "").strip()
     if not project or not os.path.isdir(project):
         raise KitError("This chat has no project, so there is no board. Boards belong to project folders.")
     if action in ("add", "move", "update"):
-        # the card is read, changed and written back under a lock, so two agents' changes never undo each other
-        path = board_file(project) + ".lock"
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        mine = rbxpaths.wait_lock(path, 5.0, 10.0, KitError("Another agent is changing the board. Try again in a moment."))
-        try:
+        with rbxpaths.locked(board_file(project) + ".lock", 5.0, 10.0,
+                             KitError("Another agent is changing the board. Try again in a moment.")):
             return _change(project, action, a)
-        finally:
-            rbxpaths.free_lock(path, mine)
     return _change(project, action, a)
 
-
 def _change(project, action, a):
-    data = load(project)
-    me = os.environ.get("RBXKIT_AGENT_NAME") or "agent"
-    chat = os.environ.get("RBXKIT_AGENT_ID") or ""
-    now = time.time()
+    data, now = load(project), time.time()
     if action == "list":
         return _show(data)
     if action == "add":
         title = _text(a.get("title"), "title")
         if not title:
             raise KitError("Give the card a short title: what is being done, or what the user needs to do.")
-        note = _text(a.get("note"), "note")
-        card = {"id": uuid.uuid4().hex[:6], "title": title[:120], "note": note[:600],
-                "column": _column(a.get("column"), "doing"), "by": me, "chat": chat, "created": now, "updated": now}
+        card = {"id": uuid.uuid4().hex[:6], "title": title[:120], "note": _text(a.get("note"), "note")[:600],
+                "column": _column(a.get("column"), "doing"), "by": os.environ.get("RBXKIT_AGENT_NAME") or "agent",
+                "chat": os.environ.get("RBXKIT_AGENT_ID") or "", "created": now, "updated": now}
         data["cards"].append(card)
         save(project, data)
         return "Added [%s] to %s.\n\n%s" % (card["id"], COLUMNS[card["column"]], _show(data))
@@ -135,10 +100,8 @@ def _change(project, action, a):
         if a.get("note") is not None:
             card["note"] = _text(a.get("note"), "note")[:600]
         card["updated"] = now
-        # a card moved to the end of the list keeps the columns in the order work happened
         data["cards"].remove(card)
         data["cards"].append(card)
         save(project, data)
-        col_label = COLUMNS.get(card.get("column"), str(card.get("column") or ""))
-        return "Card [%s] is now in %s.\n\n%s" % (card.get("id", "?"), col_label, _show(data))
+        return "Card [%s] is now in %s.\n\n%s" % (card.get("id", "?"), COLUMNS.get(card.get("column"), str(card.get("column") or "")), _show(data))
     raise KitError("action must be list, add, move or update.")

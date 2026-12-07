@@ -3,23 +3,12 @@
    seamlessly and Headless Linux Web UI hits its local host when `machine === ""`. */
 import { api } from "../api";
 import { at, SEP, withM } from "../remote/route";
+import { postApiJson } from "./shared";
 
 export type TaskPriority = "urgent" | "high" | "normal" | "low";
-
-export type TaskState =
-  | "queued"
-  | "claimed"
-  | "running"
-  | "verifying"
-  | "blocked"
-  | "done"
-  | "failed"
-  | "cancelled";
-
+export type TaskState = "queued" | "claimed" | "running" | "verifying" | "blocked" | "done" | "failed" | "cancelled";
 export type VerifyMode = "none" | "command" | "critic" | "command_then_critic";
-
 export type WorktreeMode = "per_task" | "always" | "off";
-
 export type ServerAgentStatus = "working" | "idle" | "paused" | "circuit_open";
 
 export type ServerAgentLimits = {
@@ -249,29 +238,14 @@ export async function loadServerAgents(machine: string): Promise<ServerAgentsRep
     if (!r || r.ok === false) {
       return { ok: false, capable: r && r.capable === false ? false : undefined, agents: [], error: (r && r.error) || "Could not load server agents." };
     }
-    return {
-      ok: true,
-      capable: r.capable !== false,
-      agents: Array.isArray(r.agents) ? r.agents : [],
-      limits: r.limits,
-    };
+    return { ok: true, capable: r.capable !== false, agents: Array.isArray(r.agents) ? r.agents : [], limits: r.limits };
   } catch {
     return { ok: false, agents: [], error: "Could not reach server." };
   }
 }
 
-export async function postServerAgent(
-  machine: string,
-  body: Record<string, unknown>
-): Promise<ServerAgentActionReply> {
-  try {
-    const r = await api(at(machine, "/api/server-agents"), body);
-    if (!r) return { ok: false, error: "Could not reach server." };
-    return r as ServerAgentActionReply;
-  } catch {
-    return { ok: false, error: "Could not reach server." };
-  }
-}
+export const postServerAgent = (machine: string, body: Record<string, unknown>) =>
+  postApiJson<ServerAgentActionReply>(machine, "/api/server-agents", body);
 
 export async function loadTasks(machine: string): Promise<TasksReply> {
   try {
@@ -279,55 +253,31 @@ export async function loadTasks(machine: string): Promise<TasksReply> {
     if (!r || r.ok === false) {
       return { ok: false, capable: r && r.capable === false ? false : undefined, tasks: [], error: (r && r.error) || "Could not load task queue." };
     }
-    return {
-      ok: true,
-      capable: r.capable !== false,
-      tasks: Array.isArray(r.tasks) ? r.tasks : [],
-    };
+    return { ok: true, capable: r.capable !== false, tasks: Array.isArray(r.tasks) ? r.tasks : [] };
   } catch {
     return { ok: false, tasks: [], error: "Could not reach server." };
   }
 }
 
-export async function postTask(
-  machine: string,
-  body: Record<string, unknown>
-): Promise<TaskActionReply> {
-  try {
-    const r = await api(at(machine, "/api/tasks"), body);
-    if (!r) return { ok: false, error: "Could not reach server." };
-    return r as TaskActionReply;
-  } catch {
-    return { ok: false, error: "Could not reach server." };
-  }
-}
+export const postTask = (machine: string, body: Record<string, unknown>) =>
+  postApiJson<TaskActionReply>(machine, "/api/tasks", body);
 
-export async function triggerSynthesis(machine: string): Promise<SynthesizeReply> {
-  try {
-    const r = await api(at(machine, "/api/learning/synthesize"), {});
-    if (!r) return { ok: false, error: "Could not reach server." };
-    return r as SynthesizeReply;
-  } catch {
-    return { ok: false, error: "Could not run synthesis." };
-  }
-}
+export const triggerSynthesis = (machine: string) =>
+  postApiJson<SynthesizeReply>(machine, "/api/learning/synthesize", {}, "Could not run synthesis.");
 
 /* Status & presentation helpers */
 
-export function isTaskActive(state: TaskState): boolean {
-  return state === "claimed" || state === "running" || state === "verifying";
-}
+export const isTaskActive = (state: TaskState): boolean =>
+  state === "claimed" || state === "running" || state === "verifying";
 
-export function isTaskTerminal(state: TaskState): boolean {
-  return state === "done" || state === "failed" || state === "cancelled";
-}
+export const isTaskTerminal = (state: TaskState): boolean =>
+  state === "done" || state === "failed" || state === "cancelled";
 
 export function activeTaskCountForAgent(agent: ServerAgent, tasks: TaskItem[]): number {
   const fromList = tasks.filter(
     (t) => isTaskActive(t.state) && (t.claimed_by === agent.id || (!t.claimed_by && t.agent_id === agent.id))
   ).length;
-  const fromField = Math.max(agent.active_tasks || 0, agent.active_task_ids?.length || 0);
-  return Math.max(fromList, fromField);
+  return Math.max(fromList, agent.active_tasks || 0, agent.active_task_ids?.length || 0);
 }
 
 export function deriveAgentStatus(agent: ServerAgent, tasks: TaskItem[]): ServerAgentStatus {
@@ -339,77 +289,56 @@ export function deriveAgentStatus(agent: ServerAgent, tasks: TaskItem[]): Server
   return "idle";
 }
 
-export function agentStatusLabel(s: ServerAgentStatus): string {
-  switch (s) {
-    case "working": return "Working";
-    case "paused": return "Paused";
-    case "circuit_open": return "Circuit open";
-    default: return "Idle";
-  }
-}
+const AGENT_STATUS_META: Record<ServerAgentStatus, [string, string]> = {
+  working: ["Working", "working"],
+  paused: ["Paused", "paused"],
+  circuit_open: ["Circuit open", "is-err"],
+  idle: ["Idle", "idle"],
+};
 
-export function agentStatusClass(s: ServerAgentStatus): string {
-  switch (s) {
-    case "working": return "working";
-    case "paused": return "paused";
-    case "circuit_open": return "is-err";
-    default: return "idle";
-  }
-}
+const TASK_STATE_LABELS: Record<Exclude<TaskState, "verifying">, string> = {
+  queued: "Queued",
+  claimed: "Claimed",
+  running: "Running",
+  blocked: "Blocked",
+  done: "Done",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+const TASK_STATE_CLASSES: Record<TaskState, string> = {
+  running: "working",
+  claimed: "working",
+  verifying: "working",
+  done: "ok",
+  blocked: "warn",
+  failed: "is-err",
+  cancelled: "paused",
+  queued: "idle",
+};
+
+const PRIORITY_META: Record<TaskPriority, [number, string]> = {
+  urgent: [0, "Urgent"],
+  high: [1, "High"],
+  normal: [2, "Normal"],
+  low: [3, "Low"],
+};
+
+export const agentStatusLabel = (s: ServerAgentStatus): string => (AGENT_STATUS_META[s] || AGENT_STATUS_META.idle)[0];
+export const agentStatusClass = (s: ServerAgentStatus): string => (AGENT_STATUS_META[s] || AGENT_STATUS_META.idle)[1];
 
 export function taskStateLabel(t: TaskItem): string {
-  switch (t.state) {
-    case "queued": return "Queued";
-    case "claimed": return "Claimed";
-    case "running": return "Running";
-    case "verifying": {
-      const attempt = t.verify_attempts || 1;
-      const max = t.max_verify_attempts || 1;
-      return max > 1 ? `Verifying ${attempt}/${max}` : "Verifying";
-    }
-    case "blocked": return "Blocked";
-    case "done": return "Done";
-    case "failed": return "Failed";
-    case "cancelled": return "Cancelled";
+  if (t.state === "verifying") {
+    const attempt = t.verify_attempts || 1;
+    const max = t.max_verify_attempts || 1;
+    return max > 1 ? `Verifying ${attempt}/${max}` : "Verifying";
   }
+  return TASK_STATE_LABELS[t.state];
 }
 
-export function taskStateClass(state: TaskState): string {
-  switch (state) {
-    case "running":
-    case "claimed":
-    case "verifying":
-      return "working";
-    case "done":
-      return "ok";
-    case "blocked":
-      return "warn";
-    case "failed":
-      return "is-err";
-    case "cancelled":
-      return "paused";
-    default:
-      return "idle";
-  }
-}
-
-export function priorityRank(p: TaskPriority): number {
-  switch (p) {
-    case "urgent": return 0;
-    case "high": return 1;
-    case "normal": return 2;
-    case "low": return 3;
-  }
-}
-
-export function priorityLabel(p: TaskPriority): string {
-  switch (p) {
-    case "urgent": return "Urgent";
-    case "high": return "High";
-    case "normal": return "Normal";
-    case "low": return "Low";
-  }
-}
+export const taskStateClass = (state: TaskState): string => TASK_STATE_CLASSES[state] || "idle";
+export const priorityRank = (p: TaskPriority): number => PRIORITY_META[p][0];
+export const priorityLabel = (p: TaskPriority): string => PRIORITY_META[p][1];
 
 export function formatShortTime(ts?: number | null): string {
   if (!ts || ts <= 0) return "";

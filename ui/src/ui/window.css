@@ -1,5 +1,4 @@
-/* The window's own bar (Windows): its controls sit at the right end of the top bar, over the page, and the top bar
-   leaves them room. The empty parts of the top bar and the sidebar's head move the window. */
+/* Custom window frame controls (Windows), sliding highlight pill (.slide-hi), and right-edge SideDrawer helpers. */
 #win-bar { display: contents; }
 .win-ctl { position: fixed; z-index: 80; top: 0; right: 0; display: flex; height: 48px; }
 .win-b { width: 46px; height: 100%; display: grid; place-items: center; color: var(--dim); background: transparent; border-radius: 0; transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
@@ -8,16 +7,22 @@
 .win-b.close:hover { background: #c42b1c; color: #fff; }
 .win-b.close:active { background: #b22a1b; color: #fff; }
 .win-b:focus-visible { outline-offset: -2px; }
-/* a thin strip along the top edge resizes the window (the sides and the bottom are the frame's own) */
 .win-edge { position: fixed; z-index: 81; top: 0; left: 0; right: 138px; height: 4px; cursor: ns-resize; }
 body.win-max .win-edge { display: none; }
-body.framed .top { padding-right: 154px; }
-body.framed [data-drag] { -webkit-user-select: none; user-select: none; }
-/* the project panel and windows over the page keep clear of the controls */
+body.framed .top, body.framed .modal .st-head { padding-right: 154px; }
+body.framed [data-drag], body.mac-frame [data-drag] { -webkit-user-select: none; user-select: none; }
 body.framed .drawer { top: 52px; }
-/* The Mac: one window with no title bar of its own. The system's close, minimise and zoom buttons sit at the left of the
-   sidebar's head (app-rs/src/main.rs puts them there); the top bar and the sidebar's head move the window. */
-body.mac-frame [data-drag] { -webkit-user-select: none; user-select: none; }
-/* Settings and Usage take the whole window as the page does: on the Mac their way back sits beside the window's
-   buttons, where the logo was; on Windows their Close keeps clear of the window's controls */
-body.framed .modal .st-head { padding-right: 154px; }
+.slide-hi { position: absolute; z-index: 0; left: 0; top: 0; height: 0; opacity: 0; border-radius: var(--r-s); pointer-events: none; will-change: transform, height; background: color-mix(in srgb, var(--text) 10%, transparent); }
+.bd-panel.sd-panel { display: flex; flex-direction: column; will-change: transform; }
+.sd-tab { pointer-events: auto; }
+.sd-tab svg { flex: none; will-change: transform; }
+.pd-grow { display: grid; grid-template-rows: 0fr; opacity: 0; transform: translateY(-4px); transition: grid-template-rows 300ms cubic-bezier(0.32, 0.72, 0, 1), opacity 200ms ease, transform 300ms cubic-bezier(0.32, 0.72, 0, 1); }
+.pd-grow.open { grid-template-rows: 1fr; opacity: 1; transform: none; }
+.pd-grow > .pd-in { min-height: 0; overflow: hidden; }
+.pd-grow .pd-in > :first-child { margin-top: 4px; }
+.pd-brs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+.pd-brs .pill { font-family: var(--mono); }
+#pd-branch > .act { margin-top: 10px; }
+#pd-msg { display: block; width: 100%; height: var(--h-m); min-height: var(--h-m); padding: 8px 12px; line-height: 1.4; resize: none; overflow-y: auto; font-family: inherit; }
+#pd-ab { margin: 0 0 0 4px; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .pd-grow { transition: none; transform: none; } }

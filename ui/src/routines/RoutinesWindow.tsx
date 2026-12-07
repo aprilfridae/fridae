@@ -1,6 +1,6 @@
 /* Agent Panel (#rd): Pure Agents sidebar on the left (Director pinned at top + specialist agents
    expanding directly into their own chats) + selected agent chat + fold-away Jobs | Plans side drawer. */
-import type { JSX, ComponentType } from "preact";
+import type { ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, reqId } from "../api";
 import { host } from "../host";
@@ -62,18 +62,31 @@ import {
   useServerAiCatalog,
   type ServerAiCatalog,
 } from "../agents/serverModels";
+import { AG_ICONS as I } from "../agents/shared";
 import { at, bare } from "../remote/route";
 import { loadRoutines, setRoutinesMachine } from "./routines";
 import { PlansPanel } from "./PlansPanel";
 import { closePalette } from "../palette/state";
 
-function LazyChunk<P extends Record<string, any>>({
-  load,
-  props,
-}: {
-  load: () => Promise<ComponentType<P>>;
-  props: P;
-}) {
+type SideTab = "jobs" | "plans";
+type Drawer = "connections" | "skills" | "agent-new" | "agent-edit" | null;
+type ChatEntry = { chatId: string; rawId: string; label: string; busy: boolean; standing: boolean };
+type ChatCtxMenu = {
+  kind: "chat" | "dir-standing";
+  agentId: string;
+  chatId: string;
+  label: string;
+  busy: boolean;
+  x: number;
+  y: number;
+  confirmAction: boolean;
+  acting: boolean;
+} | null;
+
+const cachedAgentsByMachine = new Map<string, ServerAgent[]>();
+const MOD_KEY_LABEL = MAC ? "⌘↵" : "Ctrl+Enter";
+
+function LazyChunk<P extends Record<string, any>>({ load, props }: { load: () => Promise<ComponentType<P>>; props: P }) {
   const [Comp, setComp] = useState<ComponentType<P> | null>(null);
   useEffect(() => {
     let alive = true;
@@ -92,31 +105,16 @@ function ServerNotice({ machine, ai, cat }: { machine: string; ai: string; cat: 
         <span class="nt">
           <span>{s.text}</span>
           {s.buttons.map(([label, action]) => (
-            <button
-              type="button"
-              key={action}
-              class="pill sm"
-              disabled={off}
-              onClick={async () => {
-                setOff(true);
-                try {
-                  await pressServerAiNotice(machine, ai, action, cat);
-                } finally {
-                  setOff(false);
-                }
-              }}
-            >
-              {label}
-            </button>
+            <button type="button" key={action} class="pill sm" disabled={off} onClick={async () => {
+              setOff(true);
+              try { await pressServerAiNotice(machine, ai, action, cat); } finally { setOff(false); }
+            }}>{label}</button>
           ))}
         </span>
       )}
     </div>
   );
 }
-
-type SideTab = "jobs" | "plans";
-type Drawer = "connections" | "skills" | "agent-new" | "agent-edit" | null;
 
 function routeInitialView(raw: string | null | undefined, hasServer: boolean): { side: SideTab; drawer: Drawer } {
   if (raw === "skills" || raw === "marketplace") return { side: "jobs", drawer: "skills" };
@@ -125,19 +123,7 @@ function routeInitialView(raw: string | null | undefined, hasServer: boolean): {
   return { side: "jobs", drawer: null };
 }
 
-const svg = (d: JSX.Element) => (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    {d}
-  </svg>
-);
-
-const I = {
-  plus: svg(<path d="M8 3.5v9M3.5 8h9" />),
-};
-
-const cachedAgentsByMachine = new Map<string, ServerAgent[]>();
-
-function agentChatsList(agent: ServerAgent, machine: string): { chatId: string; rawId: string; label: string; busy: boolean; standing: boolean }[] {
+function agentChatsList(agent: ServerAgent, machine: string): ChatEntry[] {
   const standingRaw = bare(agent.standing_chat_id || "");
   const list: AgentChatSummary[] = Array.isArray(agent.chats) ? agent.chats : [];
   if (list.length > 0) {
@@ -157,17 +143,69 @@ function agentChatsList(agent: ServerAgent, machine: string): { chatId: string; 
   return [{ chatId: qualifyId(machine, fallbackRaw), rawId: fallbackRaw, label: `${agent.name} chat`, busy: false, standing: !!standingRaw && fallbackRaw === standingRaw }];
 }
 
-type ChatCtxMenu = {
-  kind: "chat" | "dir-standing";
-  agentId: string;
-  chatId: string;
-  label: string;
-  busy: boolean;
-  x: number;
-  y: number;
-  confirmAction: boolean;
-  acting: boolean;
-} | null;
+function cycleMenuKey(
+  el: HTMLElement | null,
+  ev: KeyboardEvent,
+  opts?: { onEscape?: () => void; onTab?: () => void; preventTab?: boolean }
+) {
+  if (ev.key === "Escape" && opts?.onEscape) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    opts.onEscape();
+    return;
+  }
+  if (ev.key === "Tab" && opts?.onTab) {
+    if (opts.preventTab) ev.preventDefault();
+    opts.onTab();
+    return;
+  }
+  const items = [...(el?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") || [])];
+  if (!items.length) return;
+  const i = items.indexOf(document.activeElement as HTMLButtonElement);
+  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    ev.preventDefault();
+    items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+  } else if (ev.key === "Home" || ev.key === "End") {
+    ev.preventDefault();
+    items[ev.key === "Home" ? 0 : items.length - 1].focus();
+  }
+}
+
+function ChatNavItems(p: {
+  items: ChatEntry[];
+  isParentSelected: boolean;
+  activeChatId: string | null;
+  skipStandingMenu?: boolean;
+  onSelect: (chatId: string) => void;
+  onContextMenu: (ev: MouseEvent, chatId: string, label: string, busy: boolean) => void;
+}) {
+  return (
+    <>
+      {p.items.map((c) => {
+        const isChatOn = p.isParentSelected && p.activeChatId === c.chatId;
+        const livePane = H.agents.get(c.chatId);
+        const isBusy = c.busy || !!livePane?.busy;
+        const displayName = livePane?.name && livePane.name !== "New chat" ? livePane.name : c.label;
+        return (
+          <button
+            key={c.chatId}
+            type="button"
+            class={"agp-chat-btn" + (isChatOn ? " on agp-hi-on" : "")}
+            aria-current={isChatOn ? "page" : undefined}
+            onClick={() => p.onSelect(c.chatId)}
+            onContextMenu={(ev) => {
+              if (p.skipStandingMenu && c.standing) return;
+              p.onContextMenu(ev as unknown as MouseEvent, c.chatId, displayName, isBusy);
+            }}
+          >
+            <span>{displayName}</span>
+            {isBusy && <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>}
+          </button>
+        );
+      })}
+    </>
+  );
+}
 
 export function RoutinesWindow() {
   useTick();
@@ -184,11 +222,7 @@ export function RoutinesWindow() {
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
   const activeServer = useMemo(() => {
     if (!servers.length) return null;
-    if (selectedServerId !== null) {
-      const found = servers.find((s) => s.id === selectedServerId);
-      if (found) return found;
-    }
-    return primary;
+    return (selectedServerId !== null && servers.find((s) => s.id === selectedServerId)) || primary;
   }, [servers, primary, selectedServerId]);
 
   const hasServer = !!activeServer;
@@ -216,7 +250,9 @@ export function RoutinesWindow() {
   const [askBusy, setAskBusy] = useState(false);
   const [askErr, setAskErr] = useState("");
   const [modelPopOpen, setModelPopOpen] = useState(false);
+  const [modelSaving, setModelSaving] = useState(false);
   const [chatMenu, setChatMenu] = useState<ChatCtxMenu>(null);
+
   const chatPaneRef = useRef<HTMLElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
   const tlRelayoutRef = useRef<() => void>(() => {});
@@ -237,37 +273,26 @@ export function RoutinesWindow() {
   };
 
   useEffect(() => {
-    if (!open) {
-      setMenuOpen(false);
-      setModelPopOpen(false);
-      setChatMenu(null);
-      return;
-    }
+    if (!open) { setMenuOpen(false); setModelPopOpen(false); setChatMenu(null); return; }
     const routed = routeInitialView(requestedTab, hasServer);
     setSideTab(routed.side);
     setDrawer(routed.drawer);
   }, [open, requestedTab, hasServer]);
 
-  /* Keyboard focus on first menuitem when opened via keyboard (PullBar owns outside-click & Escape dismiss) */
+  /* Keyboard focus on first menuitem when opened via keyboard */
   useEffect(() => {
-    if (!menuOpen) return;
-    if (menuByKeyRef.current) {
-      menuByKeyRef.current = false;
-      requestAnimationFrame(() => {
-        const first = moreMenuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])");
-        first?.focus({ preventScroll: true });
-      });
-    }
+    if (!menuOpen || !menuByKeyRef.current) return;
+    menuByKeyRef.current = false;
+    requestAnimationFrame(() => {
+      moreMenuRef.current?.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus({ preventScroll: true });
+    });
   }, [menuOpen]);
 
   const reloadHub = async (targetMachine: string, quiet = false) => {
     const req = ++hubReqRef.current;
     if (!quiet) setHubLoading(true);
     try {
-      const [agRes, tRes] = await Promise.all([
-        loadServerAgents(targetMachine),
-        loadTasks(targetMachine),
-      ]);
+      const [agRes, tRes] = await Promise.all([loadServerAgents(targetMachine), loadTasks(targetMachine)]);
       if (hubReqRef.current !== req) return;
       if (agRes.ok) {
         cachedAgentsByMachine.set(targetMachine, agRes.agents);
@@ -293,10 +318,15 @@ export function RoutinesWindow() {
     const existing = H.agents.get(chatId);
     if (existing && (existing.started || existing.busy || (existing.tl && existing.tl.rows.length > 1))) return;
     const r = await api("/api/open-chat", { id: chatId }).catch(() => null);
-    if (r && r.ok && r.snapshot) {
-      host.hydrateSnapshot(r.agent || chatId, r.snapshot);
-    }
+    if (r && r.ok && r.snapshot) host.hydrateSnapshot(r.agent || chatId, r.snapshot);
     again();
+  };
+
+  const hydrateAndScroll = async (chatId: string) => {
+    const pane = H.agents.get(chatId);
+    if (!pane || (!pane.started && !pane.busy)) await ensureChatHydrated(chatId);
+    const refreshed = H.agents.get(chatId);
+    if (refreshed?.tl) toLatest(refreshed.tl);
   };
 
   useEffect(() => {
@@ -317,15 +347,10 @@ export function RoutinesWindow() {
     void reloadHub(machine);
     void ensureDirectorChat(machine).then((res) => {
       if (!alive) return;
-      if (!res.ok || !res.chatId) {
-        setChatBootErr(res.error || "");
-        return;
-      }
+      if (!res.ok || !res.chatId) { setChatBootErr(res.error || ""); return; }
       setChatBootErr("");
       setDirChatId(res.chatId);
-      if (res.snapshot && res.snapshot.length) {
-        host.hydrateSnapshot(res.chatId, res.snapshot);
-      }
+      if (res.snapshot?.length) host.hydrateSnapshot(res.chatId, res.snapshot);
       if (res.snapshotAi) {
         const pane = H.agents.get(res.chatId);
         if (pane) pane.ai = res.snapshotAi;
@@ -350,46 +375,28 @@ export function RoutinesWindow() {
   }, [open, hasServer, machine]);
 
   const director = useMemo(() => findDirectorAgent(serverAgents), [serverAgents]);
-  const directorChats = useMemo(
-    () => (director ? agentChatsList(director, machine) : []),
-    [director, machine]
-  );
-  const directorSpawnedChats = useMemo(
-    () => directorChats.filter((c) => c.chatId !== dirChatId),
-    [directorChats, dirChatId]
-  );
-  const specialistAgents = useMemo(
-    () => (director ? serverAgents.filter((a) => a.id !== director.id) : serverAgents),
-    [serverAgents, director]
-  );
+  const directorChats = useMemo(() => (director ? agentChatsList(director, machine) : []), [director, machine]);
+  const directorSpawnedChats = useMemo(() => directorChats.filter((c) => c.chatId !== dirChatId), [directorChats, dirChatId]);
+  const specialistAgents = useMemo(() => (director ? serverAgents.filter((a) => a.id !== director.id) : serverAgents), [serverAgents, director]);
 
-  /* Resolve currently selected agent (defaults to Director). */
   const isDirectorSelected =
-    selectedAgentId === null ||
-    selectedAgentId === "__director__" ||
-    (!!director && selectedAgentId === director.id);
-
+    selectedAgentId === null || selectedAgentId === "__director__" || (!!director && selectedAgentId === director.id);
   const selectedAgent: ServerAgent | null = isDirectorSelected
     ? director
     : specialistAgents.find((a) => a.id === selectedAgentId) || director;
 
   const activeChatId: string | null = useMemo(() => {
     if (isDirectorSelected) {
-      if (selectedChatId && (selectedChatId === dirChatId || directorChats.some((c) => c.chatId === selectedChatId))) {
-        return selectedChatId;
-      }
+      if (selectedChatId && (selectedChatId === dirChatId || directorChats.some((c) => c.chatId === selectedChatId))) return selectedChatId;
       return dirChatId;
     }
     if (!selectedAgent) return null;
     const list = agentChatsList(selectedAgent, machine);
-    if (selectedChatId && list.some((c) => c.chatId === selectedChatId)) return selectedChatId;
-    return list[0]?.chatId || null;
+    return (selectedChatId && list.some((c) => c.chatId === selectedChatId)) ? selectedChatId : (list[0]?.chatId || null);
   }, [isDirectorSelected, dirChatId, directorChats, selectedAgent, selectedChatId, machine]);
 
-  /* Hydrate active chat pane immediately on selection if not yet populated locally. */
   useEffect(() => {
-    if (!open || !hasServer || !activeChatId) return;
-    void ensureChatHydrated(activeChatId);
+    if (open && hasServer && activeChatId) void ensureChatHydrated(activeChatId);
   }, [open, hasServer, activeChatId, chats.length]);
 
   const activeChatPane = activeChatId ? H.agents.get(activeChatId) || null : null;
@@ -401,34 +408,22 @@ export function RoutinesWindow() {
     return () => { activeTl.subs.delete(again); };
   }, [open, activeTl, again]);
 
-  /* Clamp sidebar chat context menu within the viewport and focus its first item. */
+  /* Clamp sidebar chat context menu within the viewport and focus its first item */
   useLayoutEffect(() => {
     const el = chatMenuRef.current;
     if (!open || !chatMenu || !el) return;
     const z = cssZoom();
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    el.style.left = Math.max(8, Math.min(chatMenu.x / z, innerWidth / z - w - 8)) + "px";
-    el.style.top = Math.max(8, Math.min(chatMenu.y / z, innerHeight / z - h - 8)) + "px";
+    el.style.left = Math.max(8, Math.min(chatMenu.x / z, innerWidth / z - el.offsetWidth - 8)) + "px";
+    el.style.top = Math.max(8, Math.min(chatMenu.y / z, innerHeight / z - el.offsetHeight - 8)) + "px";
     el.querySelector<HTMLButtonElement>("button:not([disabled])")?.focus({ preventScroll: true });
   }, [open, chatMenu?.chatId, chatMenu?.x, chatMenu?.y]);
 
-  /* Dismiss sidebar chat context menu on outside click, Escape, blur, or resize. */
+  /* Dismiss sidebar chat context menu on outside click, Escape, blur, or resize */
   useEffect(() => {
     if (!open || !chatMenu) return;
-    const onDown = (ev: MouseEvent) => {
-      const t = ev.target as Element | null;
-      if (t && t.closest("#agp-chat-menu")) return;
-      setChatMenu(null);
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setChatMenu(null);
-      }
-    };
     const shut = () => setChatMenu(null);
+    const onDown = (ev: MouseEvent) => { if (!(ev.target as Element | null)?.closest("#agp-chat-menu")) shut(); };
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); shut(); } };
     document.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("blur", shut);
@@ -441,55 +436,35 @@ export function RoutinesWindow() {
     };
   }, [open, !!chatMenu]);
 
-  useEffect(() => {
-    fitComposer();
-  }, [askText, open, activeChatId]);
+  useEffect(() => { fitComposer(); }, [askText, open, activeChatId]);
 
-  /* Keep the chat timeline's bottom padding synced with the floating frosted-glass composer height (same as Dock) */
+  /* Sync timeline bottom padding with floating composer height */
   useLayoutEffect(() => {
     const d = dockRef.current, pane = chatPaneRef.current;
     if (!open || !hasServer || !d || !pane || typeof ResizeObserver === "undefined") return;
-    const sync = () => {
-      pane.style.setProperty("--dock-h", d.offsetHeight + "px");
-      tlRelayoutRef.current();
-    };
+    const sync = () => { pane.style.setProperty("--dock-h", d.offsetHeight + "px"); tlRelayoutRef.current(); };
     const ro = new ResizeObserver(sync);
     ro.observe(d);
     sync();
     return () => ro.disconnect();
   }, [open, hasServer]);
 
-  /* Close the morphing model picker on outside click or Escape (same as main chat Composer) */
+  /* Close morphing model picker on outside click or Escape */
   useEffect(() => {
     if (!open || !modelPopOpen) return;
     const onOut = (ev: MouseEvent) => {
-      if (
-        !ev.composedPath().some(
-          (n: any) =>
-            n === modelBtnRef.current ||
-            (n && n.classList && (n.classList.contains("dir-model-pick") || n.classList.contains("dir-pop-wrap")))
-        )
-      ) {
+      if (!ev.composedPath().some((n: any) => n === modelBtnRef.current || n?.classList?.contains("dir-model-pick") || n?.classList?.contains("dir-pop-wrap"))) {
         setModelPopOpen(false);
       }
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        setModelPopOpen(false);
-        modelBtnRef.current?.focus();
-      }
+      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); setModelPopOpen(false); modelBtnRef.current?.focus(); }
     };
     document.addEventListener("click", onOut);
     window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("click", onOut);
-      window.removeEventListener("keydown", onKey, true);
-    };
+    return () => { document.removeEventListener("click", onOut); window.removeEventListener("keydown", onKey, true); };
   }, [open, modelPopOpen]);
 
-  /* Scroll the selected model row into view when the morphing picker opens */
   useEffect(() => {
     if (!modelPopOpen) return;
     const m = modelPopRef.current?.querySelector(".model-menu");
@@ -501,10 +476,7 @@ export function RoutinesWindow() {
     if (!open || !el || typeof ResizeObserver === "undefined") return;
     let lastW = el.clientWidth;
     const ro = new ResizeObserver(() => {
-      if (el.clientWidth !== lastW) {
-        lastW = el.clientWidth;
-        fitComposer();
-      }
+      if (el.clientWidth !== lastW) { lastW = el.clientWidth; fitComposer(); }
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -512,12 +484,7 @@ export function RoutinesWindow() {
 
   useEffect(() => {
     if (!open || !drawer) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        setDrawer(null);
-      }
-    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); setDrawer(null); } };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, drawer]);
@@ -525,20 +492,8 @@ export function RoutinesWindow() {
   const editorAgent = drawer === "agent-edit" ? selectedAgent : null;
   const editorAgentId = editorAgent ? editorAgent.id : null;
   const editorRequest = useMemo(() => {
-    if (drawer === "agent-new") {
-      return {
-        mode: "create" as const,
-        agent: null,
-        onDone: () => setDrawer(null),
-      };
-    }
-    if (drawer === "agent-edit" && editorAgent) {
-      return {
-        mode: "edit" as const,
-        agent: editorAgent,
-        onDone: () => setDrawer(null),
-      };
-    }
+    if (drawer === "agent-new") return { mode: "create" as const, agent: null, onDone: () => setDrawer(null) };
+    if (drawer === "agent-edit" && editorAgent) return { mode: "edit" as const, agent: editorAgent, onDone: () => setDrawer(null) };
     return null;
   }, [drawer, editorAgentId]);
 
@@ -547,18 +502,18 @@ export function RoutinesWindow() {
     : isDirectorSelected
       ? (activeChatId && activeChatId !== dirChatId ? `dc:${activeChatId}` : "dir")
       : selectedAgent
-        ? (((expandedAgents[selectedAgent.id] !== undefined ? expandedAgents[selectedAgent.id] : true) &&
-            agentChatsList(selectedAgent, machine).some((c) => c.chatId === activeChatId))
+        ? ((expandedAgents[selectedAgent.id] ?? true) && agentChatsList(selectedAgent, machine).some((c) => c.chatId === activeChatId)
             ? `ac:${selectedAgent.id}:${activeChatId}`
             : `ag:${selectedAgent.id}`)
         : null;
+
   useNavSlide(navListRef, navPillRef, ".agp-hi-on", activeNavKey, {
     open,
     freshKey: `${machine}:${hasServer ? 1 : 0}`,
-    onRow: (row) => {
-      if (navPillRef.current) navPillRef.current.classList.toggle("is-pin", !!row && row.classList.contains("agp-dir-pin"));
-    },
+    onRow: (row) => { navPillRef.current?.classList.toggle("is-pin", !!row && row.classList.contains("agp-dir-pin")); },
   });
+
+  const aiCatalog = useServerAiCatalog(machine);
 
   if (!open) return null;
 
@@ -572,9 +527,9 @@ export function RoutinesWindow() {
   const selPaused = selStatus === "paused";
   const selTripped = selStatus === "circuit_open";
 
-  const selectDirector = () => {
+  const selectDirector = (chatId = dirChatId) => {
     setSelectedAgentId(director?.id || "__director__");
-    setSelectedChatId(dirChatId);
+    setSelectedChatId(chatId);
     setAskErr("");
     setChatBootErr("");
   };
@@ -582,18 +537,20 @@ export function RoutinesWindow() {
   const selectAgent = (agent: ServerAgent, explicitChatId?: string) => {
     setSelectedAgentId(agent.id);
     setExpandedAgents((prev) => ({ ...prev, [agent.id]: true }));
-    const chatsFor = agentChatsList(agent, machine);
-    const nextChat = explicitChatId || chatsFor[0]?.chatId || null;
-    setSelectedChatId(nextChat);
+    setSelectedChatId(explicitChatId || agentChatsList(agent, machine)[0]?.chatId || null);
     setAskErr("");
     setChatBootErr("");
   };
 
-  const handleNewAgentChat = async (agent: ServerAgent) => {
+  const runBusy = async (fn: () => Promise<void>) => {
     if (actionBusy) return;
     setActionBusy(true);
-    setChatBootErr("");
-    try {
+    try { await fn(); } finally { setActionBusy(false); }
+  };
+
+  const handleNewAgentChat = (agent: ServerAgent) =>
+    runBusy(async () => {
+      setChatBootErr("");
       const res = await createAgentChat(machine, agent.id);
       if (res.ok && res.chatId) {
         setExpandedAgents((prev) => ({ ...prev, [agent.id]: true }));
@@ -603,32 +560,14 @@ export function RoutinesWindow() {
       } else {
         setChatBootErr(res.error || "Could not start new chat.");
       }
-    } finally {
-      setActionBusy(false);
-    }
-  };
+    });
 
-  const togglePaused = async () => {
-    if (!selectedAgent || actionBusy) return;
-    setActionBusy(true);
-    try {
-      await postServerAgent(machine, { action: selPaused ? "resume" : "pause", id: selectedAgent.id });
+  const postSelectedAgentAction = (action: string) =>
+    runBusy(async () => {
+      if (!selectedAgent) return;
+      await postServerAgent(machine, { action, id: selectedAgent.id });
       await reloadHub(machine, true);
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const resetCircuit = async () => {
-    if (!selectedAgent || actionBusy) return;
-    setActionBusy(true);
-    try {
-      await postServerAgent(machine, { action: "reset_circuit", id: selectedAgent.id });
-      await reloadHub(machine, true);
-    } finally {
-      setActionBusy(false);
-    }
-  };
+    });
 
   const openChatFull = (chatId?: string | null) => {
     if (!chatId) return;
@@ -637,67 +576,31 @@ export function RoutinesWindow() {
     host.openChatById(chatId);
   };
 
-  const openChatCtxMenu = (
-    ev: MouseEvent,
-    kind: "chat" | "dir-standing",
-    agentId: string,
-    chatId: string,
-    label: string,
-    busy: boolean
-  ) => {
+  const openChatCtxMenu = (ev: MouseEvent, kind: "chat" | "dir-standing", agentId: string, chatId: string, label: string, busy: boolean) => {
     ev.preventDefault();
     ev.stopPropagation();
     setChatMenu({ kind, agentId, chatId, label, busy, x: ev.clientX, y: ev.clientY, confirmAction: false, acting: false });
   };
 
-  const handleCtxMenuKey = (ev: KeyboardEvent) => {
-    const el = chatMenuRef.current;
-    if (!el) return;
-    const items = [...el.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
-    if (!items.length) return;
-    const i = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-      ev.preventDefault();
-      items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
-    } else if (ev.key === "Home" || ev.key === "End") {
-      ev.preventDefault();
-      items[ev.key === "Home" ? 0 : items.length - 1].focus();
-    } else if (ev.key === "Tab") {
-      ev.preventDefault();
-      setChatMenu(null);
-    }
-  };
-
   const handleDeleteChatFromMenu = async () => {
     if (!chatMenu || chatMenu.kind !== "chat" || chatMenu.acting) return;
-    if (!chatMenu.confirmAction) {
-      setChatMenu((m) => (m ? { ...m, confirmAction: true } : null));
-      return;
-    }
+    if (!chatMenu.confirmAction) return setChatMenu((m) => (m ? { ...m, confirmAction: true } : null));
     const target = chatMenu;
     const rawId = bare(target.chatId);
     setChatMenu((m) => (m ? { ...m, acting: true } : null));
     try {
       const r = await api(at(machine, "/api/delete-chat"), { id: rawId, confirm: "delete" }).catch(() => null);
-      if (!r || !r.ok) {
-        setHubErr("Could not delete chat. It may be a standing chat or already removed.");
-        setChatMenu(null);
-        return;
-      }
-      setServerAgents((prev) =>
-        prev.map((a) => ({
-          ...a,
-          chat_ids: Array.isArray(a.chat_ids) ? a.chat_ids.filter((id) => bare(id) !== rawId) : a.chat_ids,
-          chats: Array.isArray(a.chats) ? a.chats.filter((c) => bare(c.id) !== rawId) : a.chats,
-        }))
-      );
+      if (!r || !r.ok) { setHubErr("Could not delete chat. It may be a standing chat or already removed."); setChatMenu(null); return; }
+      setServerAgents((prev) => prev.map((a) => ({
+        ...a,
+        chat_ids: Array.isArray(a.chat_ids) ? a.chat_ids.filter((id) => bare(id) !== rawId) : a.chat_ids,
+        chats: Array.isArray(a.chats) ? a.chats.filter((c) => bare(c.id) !== rawId) : a.chats,
+      })));
       if (selectedChatId === target.chatId || activeChatId === target.chatId) {
-        if (director && target.agentId === director.id) {
-          setSelectedChatId(dirChatId);
-        } else {
+        if (director && target.agentId === director.id) setSelectedChatId(dirChatId);
+        else {
           const owner = serverAgents.find((a) => a.id === target.agentId);
-          const next = owner ? agentChatsList(owner, machine).find((c) => c.chatId !== target.chatId) : null;
-          setSelectedChatId(next ? next.chatId : null);
+          setSelectedChatId(owner ? agentChatsList(owner, machine).find((c) => c.chatId !== target.chatId)?.chatId || null : null);
         }
       }
       setChatMenu(null);
@@ -711,10 +614,7 @@ export function RoutinesWindow() {
 
   const handleClearDirectorFromMenu = async () => {
     if (!chatMenu || chatMenu.kind !== "dir-standing" || chatMenu.acting) return;
-    if (!chatMenu.confirmAction) {
-      setChatMenu((m) => (m ? { ...m, confirmAction: true } : null));
-      return;
-    }
+    if (!chatMenu.confirmAction) return setChatMenu((m) => (m ? { ...m, confirmAction: true } : null));
     setChatMenu((m) => (m ? { ...m, acting: true } : null));
     const res = await clearDirectorChat(machine);
     setChatMenu(null);
@@ -724,7 +624,7 @@ export function RoutinesWindow() {
 
   const editNewestQueuedLocal = async () => {
     const p = activeChatPane;
-    if (!p || !p.q || !Array.isArray(p.q.items) || !p.q.items.length) return false;
+    if (!p?.q?.items?.length) return false;
     const last = p.q.items[p.q.items.length - 1];
     try {
       const r = await api("/api/unqueue", { agent: p.id, qid: last.qid });
@@ -734,9 +634,7 @@ export function RoutinesWindow() {
         requestAnimationFrame(() => composerRef.current?.focus());
         return true;
       }
-    } catch {
-      /* ignore unqueue errors; queue box remains visible */
-    }
+    } catch {}
     return false;
   };
 
@@ -760,22 +658,12 @@ export function RoutinesWindow() {
       if (isDirectorSelected && (!activeChatId || activeChatId === dirChatId)) {
         maybeOptimistic(activeChatId || dirChatId);
         const res = await sendToDirector(machine, msg, false, wantSteer);
-        if (res.ok) {
-          if (res.chat_id) {
-            setDirChatId(res.chat_id);
-            setSelectedChatId(res.chat_id);
-            const targetPane = H.agents.get(res.chat_id);
-            if (!targetPane || (!targetPane.started && !targetPane.busy)) {
-              await ensureChatHydrated(res.chat_id);
-            }
-            const refreshed = H.agents.get(res.chat_id);
-            if (refreshed?.tl) toLatest(refreshed.tl);
-          } else if (activeTl) {
-            toLatest(activeTl);
-          }
-        } else {
-          restoreOnErr(res.error || "Could not send message.");
-        }
+        if (!res.ok) return restoreOnErr(res.error || "Could not send message.");
+        if (res.chat_id) {
+          setDirChatId(res.chat_id);
+          setSelectedChatId(res.chat_id);
+          await hydrateAndScroll(res.chat_id);
+        } else if (activeTl) toLatest(activeTl);
         return;
       }
 
@@ -784,10 +672,7 @@ export function RoutinesWindow() {
       let targetChatId = activeChatId;
       if (!targetChatId) {
         const created = await createAgentChat(machine, selectedAgent.id);
-        if (!created.ok || !created.chatId) {
-          restoreOnErr(created.error || `Could not open chat for ${selectedAgent.name}.`);
-          return;
-        }
+        if (!created.ok || !created.chatId) return restoreOnErr(created.error || `Could not open chat for ${selectedAgent.name}.`);
         targetChatId = created.chatId;
         setExpandedAgents((prev) => ({ ...prev, [selectedAgent.id]: true }));
         setSelectedChatId(targetChatId);
@@ -804,98 +689,68 @@ export function RoutinesWindow() {
         attachments: [],
         client_request_id: reqId(),
       });
-      if (!sendRes || sendRes.ok === false) {
-        restoreOnErr((sendRes && sendRes.error) || "Could not send message.");
-        return;
-      }
-      const targetPane = H.agents.get(targetChatId);
-      if (!targetPane || (!targetPane.started && !targetPane.busy)) {
-        await ensureChatHydrated(targetChatId);
-      }
-      const refreshed = H.agents.get(targetChatId);
-      if (refreshed?.tl) toLatest(refreshed.tl);
+      if (!sendRes || sendRes.ok === false) return restoreOnErr((sendRes && sendRes.error) || "Could not send message.");
+      await hydrateAndScroll(targetChatId);
       void reloadHub(machine, true);
     } finally {
       setAskBusy(false);
     }
   };
 
-  const stopActive = async () => {
-    if (!activeChatId) return;
-    await api(at(machine, "/api/stop"), { agent: bare(activeChatId) }).catch(() => null);
+  const stopActive = () => {
+    if (activeChatId) void api(at(machine, "/api/stop"), { agent: bare(activeChatId) }).catch(() => null);
   };
 
-  const onMoreMenuKey = (ev: KeyboardEvent) => {
-    if (!menuOpen) return;
-    const items = [...(moreMenuRef.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") || [])];
-    const i = items.indexOf(document.activeElement as HTMLButtonElement);
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      setMenuOpen(false);
-      moreBtnRef.current?.focus({ preventScroll: true });
-    } else if (ev.key === "Tab") {
-      setMenuOpen(false);
-    } else if (items.length && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
-      ev.preventDefault();
-      items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
-    } else if (items.length && (ev.key === "Home" || ev.key === "End")) {
-      ev.preventDefault();
-      items[ev.key === "Home" ? 0 : items.length - 1].focus();
+  const optimisticAgentUpdate = async (
+    patch: Partial<ServerAgent>,
+    payload: Record<string, unknown>,
+    fallbackErr: string,
+    beforeUpdate?: () => Promise<{ ok?: boolean; error?: string } | null>,
+    afterOk?: () => void
+  ) => {
+    if (!selectedAgent || modelSaving) return;
+    const targetId = selectedAgent.id;
+    const prevAgents = serverAgents;
+    setServerAgents((list) => list.map((a) => (a.id === targetId ? { ...a, ...patch } : a)));
+    setModelSaving(true);
+    setAskErr("");
+    try {
+      if (beforeUpdate) {
+        const pre = await beforeUpdate();
+        if (pre && pre.ok === false) { setServerAgents(prevAgents); setAskErr(pre.error || fallbackErr); return; }
+      }
+      const res = await postServerAgent(machine, { action: "update", id: targetId, ...payload });
+      if (!res || res.ok === false) { setServerAgents(prevAgents); setAskErr((res && res.error) || fallbackErr); return; }
+      afterOk?.();
+      await reloadHub(machine, true);
+    } finally {
+      setModelSaving(false);
     }
   };
 
-  const quickPrompts = isDirectorSelected
-    ? ["What's running?", "Summarize today"]
-    : ["Summarize status", "Check open jobs"];
-
-  const aiCatalog = useServerAiCatalog(machine);
-  const [modelSaving, setModelSaving] = useState(false);
+  const updateAgentModel = (nextAi: string, nextModel: string | null, nextEffort?: string | null) => {
+    const effVal = nextEffort === undefined ? (selectedAgent?.effort || null) : nextEffort;
+    const payload: Record<string, unknown> = { ai: nextAi || null, model: nextModel || null };
+    if (nextEffort !== undefined) payload.effort = nextEffort;
+    return optimisticAgentUpdate(
+      { ai: nextAi || null, model: nextModel || null, effort: effVal },
+      payload,
+      "Could not update model.",
+      undefined,
+      () => {
+        if (activeChatId && nextAi) {
+          const pane = H.agents.get(activeChatId);
+          if (pane) pane.ai = nextAi;
+        }
+      }
+    );
+  };
 
   const resolvedModel = resolveAgentAiModel(selectedAgent, activeChatPane?.ai || null, aiCatalog);
   const availableAis = serverAis(aiCatalog);
   const pickerRows = serverModelRowsFor(aiCatalog, resolvedModel.effectiveAi);
   const currentEffort = selectedAgent?.effort || "high";
   const curModelRow = rowOf(resolvedModel.effectiveAi, resolvedModel.effectiveModelId, aiCatalog?.rawAi);
-
-  const updateAgentModel = async (nextAi: string, nextModel: string | null, nextEffort?: string | null) => {
-    if (!selectedAgent || modelSaving) return;
-    const targetId = selectedAgent.id;
-    const prevAgents = serverAgents;
-    const effVal = nextEffort === undefined ? (selectedAgent.effort || null) : nextEffort;
-    /* Optimistic update so switching AI/model/effort inside the morphing picker feels instant. */
-    setServerAgents((list) =>
-      list.map((a) =>
-        a.id === targetId
-          ? { ...a, ai: nextAi || null, model: nextModel || null, effort: effVal }
-          : a
-      )
-    );
-    setModelSaving(true);
-    setAskErr("");
-    try {
-      const payload: Record<string, any> = {
-        action: "update",
-        id: targetId,
-        ai: nextAi || null,
-        model: nextModel || null,
-      };
-      if (nextEffort !== undefined) payload.effort = nextEffort;
-      const res = await postServerAgent(machine, payload);
-      if (!res || res.ok === false) {
-        setServerAgents(prevAgents);
-        setAskErr((res && res.error) || "Could not update model.");
-        return;
-      }
-      if (activeChatId && nextAi) {
-        const pane = H.agents.get(activeChatId);
-        if (pane) pane.ai = nextAi;
-      }
-      await reloadHub(machine, true);
-    } finally {
-      setModelSaving(false);
-    }
-  };
 
   const effChoice = effortChoiceFor(
     resolvedModel.effectiveAi,
@@ -906,29 +761,23 @@ export function RoutinesWindow() {
       const lv = way.split("-").find((w) => w === "low" || w === "medium" || w === "high" || w === "xhigh" || w === "max") || null;
       void updateAgentModel(resolvedModel.effectiveAi, id, lv);
     },
-    (id) => {
-      void updateAgentModel(resolvedModel.effectiveAi, selectedAgent?.model || null, id);
-    }
+    (id) => { void updateAgentModel(resolvedModel.effectiveAi, selectedAgent?.model || null, id); }
   );
-
   const acctChoice = accountChoice(activeChatPane || null, resolvedModel.effectiveAi, aiCatalog?.rawAi || {}, machine, selectedAgent?.account);
 
   const dirSpawnedActive = isDirectorSelected && activeChatId ? directorSpawnedChats.find((c) => c.chatId === activeChatId) || null : null;
   const agentNameTitle = dirSpawnedActive
-    ? ((activeChatPane?.name && activeChatPane.name !== "New chat" ? activeChatPane.name : dirSpawnedActive.label) || (director?.name || "Director"))
-    : isDirectorSelected
-      ? (director?.name || "Director")
-      : (selectedAgent?.name || "Agent");
+    ? ((activeChatPane?.name && activeChatPane.name !== "New chat" ? activeChatPane.name : dirSpawnedActive.label) || director?.name || "Director")
+    : isDirectorSelected ? (director?.name || "Director") : (selectedAgent?.name || "Agent");
+
   const metaParts: string[] = [];
   if (hasServer) metaParts.push(activeChatPane?.busy ? "Working" : agentStatusLabel(selStatus));
   if (hasServer && selectedAgent) {
     metaParts.push(
-      resolvedModel.effectiveModelLabel
-        ? `${resolvedModel.effectiveAiLabel} · ${resolvedModel.effectiveModelLabel}`
-        : resolvedModel.effectiveAiLabel
+      resolvedModel.effectiveModelLabel ? `${resolvedModel.effectiveAiLabel} · ${resolvedModel.effectiveModelLabel}` : resolvedModel.effectiveAiLabel
     );
   }
-  const hasAgentMenuItems = !!(hasServer && selectedAgent);
+
   const chatBusy = !!activeChatPane?.busy;
   const hasAskText = !!askText.trim();
   const showStop = chatBusy && !hasAskText;
@@ -939,9 +788,17 @@ export function RoutinesWindow() {
     ? (activeChatPane?.now && activeChatPane.now === activeChatPane.startLabel
         ? <span class="now starting"><AiLogo ai={resolvedModel.effectiveAi} size={14} />{activeChatPane.now}</span>
         : <span class="now">{activeChatPane?.now || "Starting"}</span>)
-    : modelSaving
-      ? <span class="now">Saving</span>
-      : null;
+    : modelSaving ? <span class="now">Saving</span> : null;
+  const quickPrompts = isDirectorSelected ? ["What's running?", "Summarize today"] : ["Summarize status", "Check open jobs"];
+
+  const drawerMeta = drawer
+    ? ({
+        connections: { aria: "Connections", title: "Connections" },
+        skills: { aria: "Skills", title: "Skills" },
+        "agent-new": { aria: "New agent", title: "New agent" },
+        "agent-edit": { aria: "Edit agent", title: `Edit ${selectedAgent?.name || "agent"}` },
+      })[drawer]
+    : null;
 
   return (
     <>
@@ -959,20 +816,13 @@ export function RoutinesWindow() {
           )}
           {hasServer && servers.length > 1 && (
             <div class="agp-srv-pick">
-              <select
-                class="r-sel dir-srv-sel"
-                aria-label="Target server"
-                value={machine}
-                onChange={(e) => {
-                  setDirChatId(null);
-                  setSelectedAgentId(null);
-                  setSelectedChatId(null);
-                  setSelectedServerId((e.target as HTMLSelectElement).value);
-                }}
-              >
-                {servers.map((srv) => (
-                  <option key={srv.id || "local"} value={srv.id}>{srv.name}</option>
-                ))}
+              <select class="r-sel dir-srv-sel" aria-label="Target server" value={machine} onChange={(e) => {
+                setDirChatId(null);
+                setSelectedAgentId(null);
+                setSelectedChatId(null);
+                setSelectedServerId((e.target as HTMLSelectElement).value);
+              }}>
+                {servers.map((srv) => <option key={srv.id || "local"} value={srv.id}>{srv.name}</option>)}
               </select>
             </div>
           )}
@@ -984,16 +834,12 @@ export function RoutinesWindow() {
                 id="agp-dir-pin"
                 class={"agp-dir-pin" + (isDirectorSelected && activeChatId === dirChatId ? " on agp-hi-on" : "")}
                 aria-current={isDirectorSelected && activeChatId === dirChatId ? "page" : undefined}
-                onClick={selectDirector}
+                onClick={() => selectDirector()}
                 onContextMenu={(ev) => {
                   if (!dirChatId) return;
                   openChatCtxMenu(
-                    ev as unknown as MouseEvent,
-                    "dir-standing",
-                    director?.id || "__director__",
-                    dirChatId,
-                    director?.name || "Director",
-                    directorStatus === "working" || !!H.agents.get(dirChatId)?.busy
+                    ev as unknown as MouseEvent, "dir-standing", director?.id || "__director__", dirChatId,
+                    director?.name || "Director", directorStatus === "working" || !!H.agents.get(dirChatId)?.busy
                   );
                 }}
               >
@@ -1001,163 +847,78 @@ export function RoutinesWindow() {
                   <b>{director?.name || "Director"}</b>
                   <small>{dirActiveJobs > 0 ? `${dirActiveJobs} active` : "Standing chat"}</small>
                 </span>
-                {(directorStatus === "working" || (isDirectorSelected && activeChatId === dirChatId && !!activeChatPane?.busy)) ? (
-                  <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
-                ) : (
-                  <span class="dot-live" aria-hidden="true"></span>
-                )}
+                {directorStatus === "working" || (isDirectorSelected && activeChatId === dirChatId && !!activeChatPane?.busy)
+                  ? <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
+                  : <span class="dot-live" aria-hidden="true"></span>}
               </button>
 
               {directorSpawnedChats.length > 0 && (
                 <div id="agp-dir-chats" class="agp-agent-chats" role="group" aria-label="Director chats">
-                  {directorSpawnedChats.map((c) => {
-                    const isChatOn = isDirectorSelected && activeChatId === c.chatId;
-                    const livePane = H.agents.get(c.chatId);
-                    const isBusy = c.busy || !!livePane?.busy;
-                    const displayName = livePane?.name && livePane.name !== "New chat" ? livePane.name : c.label;
-                    return (
-                      <button
-                        key={c.chatId}
-                        type="button"
-                        class={"agp-chat-btn" + (isChatOn ? " on agp-hi-on" : "")}
-                        aria-current={isChatOn ? "page" : undefined}
-                        onClick={() => {
-                          setSelectedAgentId(director?.id || "__director__");
-                          setSelectedChatId(c.chatId);
-                          setAskErr("");
-                          setChatBootErr("");
-                        }}
-                        onContextMenu={(ev) =>
-                          openChatCtxMenu(
-                            ev as unknown as MouseEvent,
-                            "chat",
-                            director?.id || "__director__",
-                            c.chatId,
-                            displayName,
-                            isBusy
-                          )
-                        }
-                      >
-                        <span>{displayName}</span>
-                        {isBusy && <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>}
-                      </button>
-                    );
-                  })}
+                  <ChatNavItems
+                    items={directorSpawnedChats}
+                    isParentSelected={isDirectorSelected}
+                    activeChatId={activeChatId}
+                    onSelect={(cid) => selectDirector(cid)}
+                    onContextMenu={(ev, cid, lbl, b) => openChatCtxMenu(ev, "chat", director?.id || "__director__", cid, lbl, b)}
+                  />
                 </div>
               )}
 
               <div class="agp-sec-head">
                 <span>Agents</span>
-                <button
-                  type="button"
-                  id="agp-add-agent"
-                  class="agp-sec-add"
-                  title="New agent"
-                  aria-label="New agent"
-                  onClick={() => setDrawer("agent-new")}
-                >
-                  {I.plus}
-                </button>
+                <button type="button" id="agp-add-agent" class="agp-sec-add" title="New agent" aria-label="New agent"
+                  onClick={() => setDrawer("agent-new")}>{I.plusSm}</button>
               </div>
 
               <ul class="agp-agent-list" role="list">
                 {specialistAgents.length === 0 ? (
-                  <li class="agp-empty-nav">
-                    <span>No agents yet.</span>
-                  </li>
+                  <li class="agp-empty-nav"><span>No agents yet.</span></li>
                 ) : (
                   specialistAgents.map((agent) => {
                     const st = deriveAgentStatus(agent, tasks);
-                    const cls = agentStatusClass(st);
                     const agentChats = agentChatsList(agent, machine);
                     const isSelected = !isDirectorSelected && selectedAgent?.id === agent.id;
                     const isExpanded = expandedAgents[agent.id] !== undefined ? expandedAgents[agent.id] : isSelected;
                     const activeJobs = activeTaskCountForAgent(agent, tasks);
-
                     const rowHiOn = isSelected && !(isExpanded && agentChats.some((c) => c.chatId === activeChatId));
                     return (
                       <li key={agent.id} class={"agp-agent-item" + (isSelected ? " sel" : "")}>
                         <div class={"agp-agent-row" + (isSelected ? " on" : "") + (rowHiOn ? " agp-hi-on" : "")}>
-                          <button
-                            type="button"
-                            class="agp-tw"
-                            aria-expanded={isExpanded ? "true" : "false"}
+                          <button type="button" class="agp-tw" aria-expanded={isExpanded ? "true" : "false"}
                             aria-label={(isExpanded ? "Collapse " : "Expand ") + agent.name}
-                            onClick={() => setExpandedAgents((prev) => ({ ...prev, [agent.id]: !isExpanded }))}
-                          >
+                            onClick={() => setExpandedAgents((prev) => ({ ...prev, [agent.id]: !isExpanded }))}>
                             {Chevron}
                           </button>
-                          <button
-                            type="button"
-                            class="agp-agent-btn"
-                            title={agent.role_summary || agent.name}
-                            onClick={() => selectAgent(agent)}
-                          >
+                          <button type="button" class="agp-agent-btn" title={agent.role_summary || agent.name} onClick={() => selectAgent(agent)}>
                             <b>{agent.name}</b>
                             {activeJobs > 0 && <small class="agp-badge">{activeJobs}</small>}
-                            {st === "working" ? (
-                              <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
-                            ) : (
-                              <span class={"ag-dot " + cls} aria-hidden="true"></span>
-                            )}
+                            {st === "working"
+                              ? <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>
+                              : <span class={"ag-dot " + agentStatusClass(st)} aria-hidden="true"></span>}
                             <span class="agp-ai" aria-hidden="true"><AiLogo ai={agent.ai || aiCatalog?.defaultAi || "claude"} size={12} /></span>
                           </button>
-                          <button
-                            type="button"
-                            class="agp-chat-add"
-                            title={"New chat with " + agent.name}
-                            aria-label={"New chat with " + agent.name}
-                            disabled={actionBusy}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleNewAgentChat(agent);
-                            }}
-                          >
-                            {I.plus}
+                          <button type="button" class="agp-chat-add" title={"New chat with " + agent.name}
+                            aria-label={"New chat with " + agent.name} disabled={actionBusy}
+                            onClick={(e) => { e.stopPropagation(); void handleNewAgentChat(agent); }}>
+                            {I.plusSm}
                           </button>
                         </div>
 
                         {isExpanded && (
                           <div class="agp-agent-chats" role="group" aria-label={`Chats with ${agent.name}`}>
                             {agentChats.length === 0 ? (
-                              <button
-                                type="button"
-                                class="agp-chat-empty"
-                                disabled={actionBusy}
-                                onClick={() => void handleNewAgentChat(agent)}
-                              >
+                              <button type="button" class="agp-chat-empty" disabled={actionBusy} onClick={() => void handleNewAgentChat(agent)}>
                                 + New chat
                               </button>
                             ) : (
-                              agentChats.map((c) => {
-                                const isChatOn = isSelected && activeChatId === c.chatId;
-                                const livePane = H.agents.get(c.chatId);
-                                const isBusy = c.busy || !!livePane?.busy;
-                                const displayName = livePane?.name && livePane.name !== "New chat" ? livePane.name : c.label;
-                                return (
-                                  <button
-                                    key={c.chatId}
-                                    type="button"
-                                    class={"agp-chat-btn" + (isChatOn ? " on agp-hi-on" : "")}
-                                    aria-current={isChatOn ? "page" : undefined}
-                                    onClick={() => selectAgent(agent, c.chatId)}
-                                    onContextMenu={(ev) => {
-                                      if (c.standing) return;
-                                      openChatCtxMenu(
-                                        ev as unknown as MouseEvent,
-                                        "chat",
-                                        agent.id,
-                                        c.chatId,
-                                        displayName,
-                                        isBusy
-                                      );
-                                    }}
-                                  >
-                                    <span>{displayName}</span>
-                                    {isBusy && <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>}
-                                  </button>
-                                );
-                              })
+                              <ChatNavItems
+                                items={agentChats}
+                                isParentSelected={isSelected}
+                                activeChatId={activeChatId}
+                                skipStandingMenu
+                                onSelect={(cid) => selectAgent(agent, cid)}
+                                onContextMenu={(ev, cid, lbl, b) => openChatCtxMenu(ev, "chat", agent.id, cid, lbl, b)}
+                              />
                             )}
                           </div>
                         )}
@@ -1171,9 +932,7 @@ export function RoutinesWindow() {
         </div>
         <div class="st-nav-foot">
           <span class="ver">
-            {hasServer
-              ? `${serverAgents.length} ${serverAgents.length === 1 ? "agent" : "agents"}`
-              : serversLoading ? "Checking…" : "No server"}
+            {hasServer ? `${serverAgents.length} ${serverAgents.length === 1 ? "agent" : "agents"}` : serversLoading ? "Checking…" : "No server"}
           </span>
         </div>
       </nav>
@@ -1182,21 +941,16 @@ export function RoutinesWindow() {
       <div class="st-main agp-main" id="dir-shell">
         <header class="top agp-topbar" data-drag>
           <div class="dir-top-left">
-            <span class={"ag-dot " + (activeChatPane?.busy ? "working" : selStatusCls)} aria-hidden="true"></span>
+            <span class={"ag-dot " + (chatBusy ? "working" : selStatusCls)} aria-hidden="true"></span>
             <span class="pname dir-title">{agentNameTitle}</span>
-            {metaParts.length > 0 && (
-              <span class="dir-top-meta">{metaParts.join(" · ")}</span>
-            )}
+            {metaParts.length > 0 && <span class="dir-top-meta">{metaParts.join(" · ")}</span>}
           </div>
-
           <span class="grow" />
-
           {hasServer && selectedAgent && selTripped && (
-            <button type="button" class="pill sm main" disabled={actionBusy} onClick={() => void resetCircuit()}>
+            <button type="button" class="pill sm main" disabled={actionBusy} onClick={() => void postSelectedAgentAction("reset_circuit")}>
               Reset circuit
             </button>
           )}
-
           <button
             type="button"
             ref={moreBtnRef}
@@ -1206,11 +960,7 @@ export function RoutinesWindow() {
             title="More actions"
             aria-haspopup="menu"
             aria-expanded={menuOpen ? "true" : "false"}
-            onClick={(ev) => {
-              ev.stopPropagation();
-              menuByKeyRef.current = ev.detail === 0;
-              setMenuOpen((v) => !v);
-            }}
+            onClick={(ev) => { ev.stopPropagation(); menuByKeyRef.current = ev.detail === 0; setMenuOpen((v) => !v); }}
           >
             {MoreDots}
           </button>
@@ -1233,48 +983,31 @@ export function RoutinesWindow() {
                 class="top-morph-menu"
                 role="menu"
                 aria-label="Agent actions"
-                onKeyDown={onMoreMenuKey}
+                onKeyDown={(ev) => cycleMenuKey(moreMenuRef.current, ev, {
+                  onEscape: () => { setMenuOpen(false); moreBtnRef.current?.focus({ preventScroll: true }); },
+                  onTab: () => setMenuOpen(false),
+                })}
               >
                 {hasServer && selectedAgent && !isDirectorSelected && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabIndex={-1}
-                    disabled={actionBusy}
-                    onClick={() => { setMenuOpen(false); void togglePaused(); }}
-                  >
+                  <button type="button" role="menuitem" tabIndex={-1} disabled={actionBusy}
+                    onClick={() => { setMenuOpen(false); void postSelectedAgentAction(selPaused ? "resume" : "pause"); }}>
                     {selPaused ? "Resume" : "Pause"}
                   </button>
                 )}
                 {hasServer && selectedAgent && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabIndex={-1}
-                    onClick={() => { setMenuOpen(false); setDrawer("agent-edit"); }}
-                  >
+                  <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setMenuOpen(false); setDrawer("agent-edit"); }}>
                     Edit
                   </button>
                 )}
-                {hasAgentMenuItems && <hr />}
+                {hasServer && selectedAgent && <hr />}
                 {hasServer && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    tabIndex={-1}
-                    id="rt-tab-connections"
-                    onClick={() => { setMenuOpen(false); setDrawer(drawer === "connections" ? null : "connections"); }}
-                  >
+                  <button type="button" role="menuitem" tabIndex={-1} id="rt-tab-connections"
+                    onClick={() => { setMenuOpen(false); setDrawer(drawer === "connections" ? null : "connections"); }}>
                     Connections
                   </button>
                 )}
-                <button
-                  type="button"
-                  role="menuitem"
-                  tabIndex={-1}
-                  id="rt-tab-skills"
-                  onClick={() => { setMenuOpen(false); setDrawer(drawer === "skills" ? null : "skills"); }}
-                >
+                <button type="button" role="menuitem" tabIndex={-1} id="rt-tab-skills"
+                  onClick={() => { setMenuOpen(false); setDrawer(drawer === "skills" ? null : "skills"); }}>
                   Skills
                 </button>
               </div>
@@ -1283,11 +1016,7 @@ export function RoutinesWindow() {
         >
           <div class="conv">
             <span class="chat-title-text">
-              <span>
-                {activeChatPane?.name && activeChatPane.name !== "New chat"
-                  ? activeChatPane.name
-                  : agentNameTitle}
-              </span>
+              <span>{activeChatPane?.name && activeChatPane.name !== "New chat" ? activeChatPane.name : agentNameTitle}</span>
             </span>
           </div>
           {activeChatPane && <ContextTop p={activeChatPane} />}
@@ -1297,7 +1026,6 @@ export function RoutinesWindow() {
         {hubErr && <div class="rt-err-banner dir-banner" role="alert">{hubErr}</div>}
 
         <div class={"dir-workspace agp-workspace" + (hasServer ? " with-side" : "")}>
-          {/* Center pane: Active conversation (exact main chat Timeline + floating frosted-glass Composer + Sprout morphing picker) */}
           <section class="dir-chat-pane" ref={chatPaneRef} aria-label={`${agentNameTitle} conversation`}>
             {hasServer ? (
               <>
@@ -1311,20 +1039,11 @@ export function RoutinesWindow() {
                       <h2>{agentNameTitle}</h2>
                       <p>
                         {selectedAgent?.role_summary ||
-                          (isDirectorSelected
-                            ? "Run jobs, schedule plans, or manage agents."
-                            : `Start a thread with ${agentNameTitle}.`)}
+                          (isDirectorSelected ? "Run jobs, schedule plans, or manage agents." : `Start a thread with ${agentNameTitle}.`)}
                       </p>
                       <div class="dir-suggestions">
                         {quickPrompts.map((p) => (
-                          <button
-                            key={p}
-                            type="button"
-                            class="rt-chip"
-                            onClick={() => void submitMessage(p)}
-                          >
-                            {p}
-                          </button>
+                          <button key={p} type="button" class="rt-chip" onClick={() => void submitMessage(p)}>{p}</button>
                         ))}
                       </div>
                     </div>
@@ -1335,7 +1054,6 @@ export function RoutinesWindow() {
                   {askErr && <p class="rt-card-err dir-ask-err" role="alert">{askErr}</p>}
                   <div class="composer">
                     <div class="cm-glass" aria-hidden="true" />
-                    {/* Top bar of the composer: ONLY the model button (no computer selection) + live status */}
                     <div class="c-bar">
                       <span class="c-picks">
                         <span class="pick dir-model-pick">
@@ -1349,21 +1067,17 @@ export function RoutinesWindow() {
                             disabled={!selectedAgent}
                             onClick={(ev) => {
                               ev.stopPropagation();
-                              setModelPopOpen((v) => {
-                                const next = !v;
-                                if (next) void refreshServerAiCatalog(machine);
-                                return next;
-                              });
+                              setModelPopOpen((v) => { if (!v) void refreshServerAiCatalog(machine); return !v; });
                             }}
                             title={[
                               resolvedModel.effectiveAiLabel,
                               curModelRow ? curModelRow.name : resolvedModel.effectiveModelLabel,
-                              effChoice && effChoice.on ? EFFORT_NAMES[effChoice.on] || wayName(effChoice.on) : "",
+                              effChoice?.on ? EFFORT_NAMES[effChoice.on] || wayName(effChoice.on) : "",
                             ].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort."}
                           >
                             <AiLogo ai={resolvedModel.effectiveAi} size={16} />
                             <span class="model-name">{chipLabel}</span>
-                            {effChoice && effChoice.on && <span class="m-eff">{effortWord(effChoice.on)}</span>}
+                            {effChoice?.on && <span class="m-eff">{effortWord(effChoice.on)}</span>}
                           </button>
                         </span>
                       </span>
@@ -1377,17 +1091,12 @@ export function RoutinesWindow() {
                         aria-label={isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`}
                         placeholder={
                           chatBusy
-                            ? (followUp === "steer"
-                                ? "Steer while working (" + (MAC ? "⌘↵" : "Ctrl+Enter") + " to queue)"
-                                : "Queue while working (" + (MAC ? "⌘↵" : "Ctrl+Enter") + " to steer)")
+                            ? (followUp === "steer" ? `Steer while working (${MOD_KEY_LABEL} to queue)` : `Queue while working (${MOD_KEY_LABEL} to steer)`)
                             : (isDirectorSelected ? "Message Director" : `Message ${agentNameTitle}`)
                         }
                         value={askText}
                         disabled={askBusy}
-                        onInput={(e) => {
-                          setAskText((e.target as HTMLTextAreaElement).value);
-                          fitComposer();
-                        }}
+                        onInput={(e) => { setAskText((e.target as HTMLTextAreaElement).value); fitComposer(); }}
                         onKeyDown={(e) => {
                           if (e.isComposing) return;
                           const mod = MAC ? e.metaKey : e.ctrlKey;
@@ -1395,32 +1104,22 @@ export function RoutinesWindow() {
                           if (e.key === "Enter" && mod && e.shiftKey && !e.altKey && Array.isArray(qItems) && qItems.length && !activeChatPane?.q?.paused) {
                             e.preventDefault();
                             void steerOldestQueued(activeChatPane);
-                            return;
-                          }
-                          if (e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey && composerRef.current && composerRef.current.selectionStart === 0 && composerRef.current.selectionEnd === 0 && Array.isArray(qItems) && qItems.length) {
+                          } else if (e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey && composerRef.current?.selectionStart === 0 && composerRef.current?.selectionEnd === 0 && Array.isArray(qItems) && qItems.length) {
                             e.preventDefault();
                             void editNewestQueuedLocal();
-                            return;
-                          }
-                          if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && chatBusy && hasAskText) {
+                          } else if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && chatBusy && hasAskText) {
                             e.preventDefault();
                             void submitMessage(undefined, followUp !== "steer");
-                            return;
-                          }
-                          if (e.key === "Enter" && !e.shiftKey && !mod) {
+                          } else if (e.key === "Enter" && !e.shiftKey && !mod) {
                             e.preventDefault();
                             void submitMessage();
                           }
                         }}
                       />
                       {chatBusy && hasAskText && (
-                        <button
-                          type="button"
-                          class="c-alt-send"
-                          disabled={askBusy}
-                          title={(followUp === "steer" ? "Queue for next turn" : "Steer right now") + " (" + (MAC ? "⌘↵" : "Ctrl+Enter") + ")"}
-                          onClick={() => void submitMessage(undefined, followUp !== "steer")}
-                        >
+                        <button type="button" class="c-alt-send" disabled={askBusy}
+                          title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${MOD_KEY_LABEL})`}
+                          onClick={() => void submitMessage(undefined, followUp !== "steer")}>
                           {followUp === "steer" ? "Queue" : "Steer"}
                         </button>
                       )}
@@ -1429,19 +1128,15 @@ export function RoutinesWindow() {
                         class={"send" + (showStop ? " stop" : chatBusy && followUp === "steer" ? " steer" : "")}
                         aria-label={showStop ? "Stop" : chatBusy ? (followUp === "steer" ? "Steer now" : "Queue message") : "Send"}
                         title={
-                          showStop
-                            ? "Stop"
-                            : chatBusy
-                              ? (followUp === "steer"
-                                  ? "Steer right now (Enter). " + (MAC ? "⌘↵" : "Ctrl+Enter") + " queues instead."
-                                  : "Queue until it finishes (Enter). " + (MAC ? "⌘↵" : "Ctrl+Enter") + " steers now.")
-                              : "Send"
+                          showStop ? "Stop"
+                          : chatBusy
+                            ? (followUp === "steer"
+                                ? `Steer right now (Enter). ${MOD_KEY_LABEL} queues instead.`
+                                : `Queue until it finishes (Enter). ${MOD_KEY_LABEL} steers now.`)
+                            : "Send"
                         }
                         disabled={!showStop && (askBusy || !hasAskText)}
-                        onClick={() => {
-                          if (showStop) void stopActive();
-                          else void submitMessage();
-                        }}
+                        onClick={() => { if (showStop) stopActive(); else void submitMessage(); }}
                       >
                         <span class="stars" aria-hidden="true"></span>
                         <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1453,7 +1148,6 @@ export function RoutinesWindow() {
                       </button>
                     </div>
 
-                    {/* Exact same Sprout morphing UI as the main chat composer */}
                     <Sprout open={modelPopOpen && !!selectedAgent} cls="pop dir-pop-wrap" kind="model">
                       {modelPopOpen && selectedAgent && (
                         <div class="pop-in" ref={modelPopRef}>
@@ -1474,42 +1168,14 @@ export function RoutinesWindow() {
                                     aiStatus={aiCatalog?.rawAi || {}}
                                     machine={machine}
                                     selectedName={selectedAgent?.account}
-                                    onPicked={async (acct: Acct) => {
-                                      if (!selectedAgent || modelSaving) return;
-                                      const targetId = selectedAgent.id;
-                                      const prevAgents = serverAgents;
-                                      setServerAgents((list) =>
-                                        list.map((a) => (a.id === targetId ? { ...a, account: acct.name } : a))
-                                      );
-                                      setModelSaving(true);
-                                      setAskErr("");
-                                      try {
-                                        if (activeChatId) {
-                                          const rc = await api(at(machine, "/api/chat-account"), {
-                                            agent: bare(activeChatId),
-                                            account: acct.name,
-                                          }).catch(() => ({ ok: false }));
-                                          if (rc && rc.ok === false) {
-                                            setServerAgents(prevAgents);
-                                            setAskErr(rc.error || "Could not switch account.");
-                                            return;
-                                          }
-                                        }
-                                        const res = await postServerAgent(machine, {
-                                          action: "update",
-                                          id: targetId,
-                                          account: acct.name,
-                                        });
-                                        if (!res || res.ok === false) {
-                                          setServerAgents(prevAgents);
-                                          setAskErr((res && res.error) || "Could not save agent account.");
-                                          return;
-                                        }
-                                        await reloadHub(machine, true);
-                                      } finally {
-                                        setModelSaving(false);
-                                      }
-                                    }}
+                                    onPicked={(acct: Acct) => optimisticAgentUpdate(
+                                      { account: acct.name },
+                                      { account: acct.name },
+                                      "Could not save agent account.",
+                                      activeChatId
+                                        ? () => api(at(machine, "/api/chat-account"), { agent: bare(activeChatId), account: acct.name }).catch(() => ({ ok: false, error: "Could not switch account." }))
+                                        : undefined
+                                    )}
                                   />
                                 ) : null
                               }
@@ -1534,9 +1200,7 @@ export function RoutinesWindow() {
                                   picked.effort !== undefined ? picked.effort : (selectedAgent.effort || null)
                                 );
                               }}
-                              onPickEffort={(id) => {
-                                if (effChoice) effChoice.pick(id);
-                              }}
+                              onPickEffort={(id) => effChoice?.pick(id)}
                               aiTitle={(id, name, missing) =>
                                 (id === resolvedModel.effectiveAi ? `${agentNameTitle} uses ${name}.` : `Use ${name} for ${agentNameTitle}.`) +
                                 (chatBusy && id !== resolvedModel.effectiveAi ? " Wait for the current reply to finish before switching AI." : "") +
@@ -1553,23 +1217,14 @@ export function RoutinesWindow() {
             ) : (
               <div class="dir-local-empty">
                 <div class="dir-welcome-orb">{AgentIcon}</div>
-                <p>
-                  {serversLoading
-                    ? "Checking servers…"
-                    : webMode
-                      ? "Starting agents…"
-                      : "Pair a Linux server to run agents."}
-                </p>
+                <p>{serversLoading ? "Checking servers…" : webMode ? "Starting agents…" : "Pair a Linux server to run agents."}</p>
                 <div class="dir-local-actions">
-                  <button type="button" class="pill sm main" onClick={() => { closeRoutines(); openSetup("computers"); }}>
-                    Pair server
-                  </button>
+                  <button type="button" class="pill sm main" onClick={() => { closeRoutines(); openSetup("computers"); }}>Pair server</button>
                 </div>
               </div>
             )}
           </section>
 
-          {/* Right pane: Fold-away Jobs | Plans side drawer (team board look & spring) */}
           {hasServer && (
             <SideDrawer
               storageKey="dir-side-shut"
@@ -1592,25 +1247,13 @@ export function RoutinesWindow() {
                   ]}
                 />
               </div>
-
               <div class="dir-side-body">
                 {sideTab === "jobs" && (
-                  <TaskQueueTab
-                    machine={machine}
-                    agents={serverAgents}
-                    tasks={tasks}
-                    loading={hubLoading}
-                    onReload={() => reloadHub(machine)}
-                    onOpenChat={openChatFull}
-                  />
+                  <TaskQueueTab machine={machine} agents={serverAgents} tasks={tasks} loading={hubLoading}
+                    onReload={() => reloadHub(machine)} onOpenChat={openChatFull} />
                 )}
                 {sideTab === "plans" && (
-                  <PlansPanel
-                    machine={machine}
-                    routines={routines}
-                    projects={projects}
-                    onOpenChat={openChatFull}
-                  />
+                  <PlansPanel machine={machine} routines={routines} projects={projects} onOpenChat={openChatFull} />
                 )}
               </div>
             </SideDrawer>
@@ -1618,37 +1261,14 @@ export function RoutinesWindow() {
         </div>
 
         {/* Slide-over drawers: Agent Editor, Connections, Skills */}
-        {drawer && (
-          <div
-            class="dir-drawer-backdrop"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setDrawer(null);
-            }}
-          >
-            <section
-              class="dir-drawer"
-              role="dialog"
-              aria-modal="true"
-              aria-label={
-                drawer === "connections" ? "Connections"
-                : drawer === "skills" ? "Skills"
-                : drawer === "agent-new" ? "New agent"
-                : "Edit agent"
-              }
-            >
+        {drawer && drawerMeta && (
+          <div class="dir-drawer-backdrop" onClick={(e) => { if (e.target === e.currentTarget) setDrawer(null); }}>
+            <section class="dir-drawer" role="dialog" aria-modal="true" aria-label={drawerMeta.aria}>
               <header class="dir-drawer-head">
-                <h2>
-                  {drawer === "connections" ? "Connections"
-                  : drawer === "skills" ? "Skills"
-                  : drawer === "agent-new" ? "New agent"
-                  : `Edit ${selectedAgent?.name || "agent"}`}
-                </h2>
+                <h2>{drawerMeta.title}</h2>
                 <span class="grow"></span>
-                <button type="button" class="icon" aria-label="Close" title="Close" onClick={() => setDrawer(null)}>
-                  {X}
-                </button>
+                <button type="button" class="icon" aria-label="Close" title="Close" onClick={() => setDrawer(null)}>{X}</button>
               </header>
-
               <div class="dir-drawer-body">
                 {drawer === "connections" && hasServer && (
                   <LazyChunk<IntegrationsTabProps>
@@ -1663,21 +1283,14 @@ export function RoutinesWindow() {
                   />
                 )}
                 {(drawer === "agent-new" || drawer === "agent-edit") && hasServer && (
-                  <AgentsTab
-                    machine={machine}
-                    agents={serverAgents}
-                    tasks={tasks}
-                    loading={hubLoading}
-                    limits={agentLimits}
-                    onReload={() => reloadHub(machine)}
-                    onOpenChat={openChatFull}
-                    editorRequest={editorRequest}
-                  />
+                  <AgentsTab machine={machine} agents={serverAgents} tasks={tasks} loading={hubLoading}
+                    limits={agentLimits} onReload={() => reloadHub(machine)} onOpenChat={openChatFull} editorRequest={editorRequest} />
                 )}
               </div>
             </section>
           </div>
         )}
+
         {/* Sidebar chat right-click menu */}
         {chatMenu && (
           <div
@@ -1686,51 +1299,25 @@ export function RoutinesWindow() {
             class="menu ctx on"
             role="menu"
             aria-label={chatMenu.label}
-            onKeyDown={handleCtxMenuKey}
+            onKeyDown={(ev) => cycleMenuKey(chatMenuRef.current, ev, { onTab: () => setChatMenu(null), preventTab: true })}
           >
-            <button
-              type="button"
-              role="menuitem"
-              tabIndex={-1}
-              onClick={() => {
-                const cid = chatMenu.chatId;
-                setChatMenu(null);
-                openChatFull(cid);
-              }}
-            >
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => { const cid = chatMenu.chatId; setChatMenu(null); openChatFull(cid); }}>
               Open in Chat
             </button>
             <hr />
             {chatMenu.kind === "chat" ? (
-              <button
-                type="button"
-                role="menuitem"
-                class="danger"
-                tabIndex={-1}
-                disabled={chatMenu.acting}
-                onClick={() => void handleDeleteChatFromMenu()}
-              >
+              <button type="button" role="menuitem" class="danger" tabIndex={-1} disabled={chatMenu.acting}
+                onClick={() => void handleDeleteChatFromMenu()}>
                 {chatMenu.acting
                   ? "Deleting…"
-                  : chatMenu.confirmAction
-                    ? (chatMenu.busy ? "Confirm stop & delete" : "Confirm delete")
-                    : (chatMenu.busy ? "Stop & delete chat…" : "Delete chat…")}
+                  : chatMenu.confirmAction ? (chatMenu.busy ? "Confirm stop & delete" : "Confirm delete")
+                  : (chatMenu.busy ? "Stop & delete chat…" : "Delete chat…")}
               </button>
             ) : (
-              <button
-                type="button"
-                role="menuitem"
-                class="danger"
-                tabIndex={-1}
-                disabled={chatMenu.acting || chatMenu.busy}
+              <button type="button" role="menuitem" class="danger" tabIndex={-1} disabled={chatMenu.acting || chatMenu.busy}
                 title={chatMenu.busy ? "Wait until Director finishes before clearing" : undefined}
-                onClick={() => void handleClearDirectorFromMenu()}
-              >
-                {chatMenu.acting
-                  ? "Clearing…"
-                  : chatMenu.confirmAction
-                    ? "Confirm clear conversation"
-                    : "Clear conversation…"}
+                onClick={() => void handleClearDirectorFromMenu()}>
+                {chatMenu.acting ? "Clearing…" : chatMenu.confirmAction ? "Confirm clear conversation" : "Clear conversation…"}
               </button>
             )}
           </div>

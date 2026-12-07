@@ -1,11 +1,8 @@
-/* What waits for the user on a project, as one box at the end of its Lead's chat (with no Lead, the chat it came
-   from: ui/src/chat/chatStore.ts placeWaiting): finished work to Approve or Ask for changes on, and to-dos only the
-   user can do. Something answered stays as one line until the next refresh; with nothing left the box goes. Past
-   the first few (what stops the run comes first) the rest wait behind one button, so the chat is not buried. */
+/* Waiting-for-you review box shown at the end of a Lead's (or source) chat. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { things } from "./model";
-import { ItemsBox } from "./ItemsBox";
+import { ItemsBox } from "./Card";
 import { H } from "../chat/host";
 
 const FEW = 3;
@@ -16,20 +13,16 @@ export function Waiting({ path }: { path: string }) {
   const [flash, setFlash] = useState(""), [all, setAll] = useState(false);
   const list = things(path, r, done);
 
-  /* sent here (the sidebar's count, a line in a chat): to the thing asked for, or the first, marked for a moment */
   useEffect(() => {
     if (!jump || jump.path !== path) return;
     const t = (jump.id && list.find((x) => x.id === jump.id)) || list.find((x) => x.media.length) || list[0];
     if (!t) return;
     if (list.indexOf(t) >= FEW) setAll(true);
     setFlash(t.key);
-    const go = setTimeout(() => {
-      const el = box.current && box.current.querySelector(".rv-card.flash");
-      if (el) el.scrollIntoView({ block: "nearest" });
-    }, 60);
+    const go = setTimeout(() => box.current?.querySelector(".rv-card.flash")?.scrollIntoView({ block: "nearest" }), 60);
     const off = setTimeout(() => setFlash(""), 1400);
     return () => { clearTimeout(go); clearTimeout(off); };
-  }, [jump && jump.n]);
+  }, [jump?.n]);
 
   if (!list.length) return null;
   const left = list.filter((t) => t.said === null).length, shown = all ? list : list.slice(0, FEW), more = list.length - shown.length;

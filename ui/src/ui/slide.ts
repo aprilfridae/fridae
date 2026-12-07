@@ -1,14 +1,22 @@
-/* The highlight that slides from row to row in every list the keyboard moves through: Command+K's, Find a note's,
-   Settings' search and the message box's "/" commands. One pill under the rows (a `.slide-hi` element inside the list,
-   which is positioned), on a spring: the edge leading the way moves fast, the other follows, so it stretches toward
-   the next row and settles there. With reduced motion it just moves. `row` picks the row the keyboard is on. */
+/* Spring-sliding row highlight (.slide-hi) and roving keyboard focus for lists and panel navbars. */
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import "./slide.css";
 
 type Ref<T> = { current: T | null };
 const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/* where the row is in the pill's own box (offsets added up to it, borders and all, so the page's zoom does not matter) */
+export function navListKey(wrap: Ref<HTMLElement>, sel: string) {
+  return (e: KeyboardEvent) => {
+    const t = e.target;
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || !(t instanceof HTMLElement) || !t.matches(sel)) return;
+    const all = [...(wrap.current?.querySelectorAll<HTMLElement>(sel) || [])], i = all.indexOf(t);
+    const next = e.key === "ArrowDown" ? Math.min(i + 1, all.length - 1) : e.key === "ArrowUp" ? Math.max(i - 1, 0) : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : -1;
+    if (next < 0) return;
+    e.preventDefault();
+    all[next].scrollIntoView({ block: "nearest" });
+    all[next].focus({ preventScroll: true });
+  };
+}
+
 function placeIn(row: HTMLElement, base: Element | null) {
   let t = 0, l = 0, el: HTMLElement | null = row;
   while (el && el !== base) {
@@ -19,8 +27,6 @@ function placeIn(row: HTMLElement, base: Element | null) {
   return el ? { t, l } : { t: row.offsetTop, l: row.offsetLeft };
 }
 
-/* whether the pointer really moved: the browser also reports a move when the list scrolls or a row grows under a
-   pointer held still, and taking that as the pointer choosing a row would pull the selection away from the keyboard */
 let lx = NaN, ly = NaN;
 export function pointerMoved(ev: MouseEvent) {
   if (ev.screenX === lx && ev.screenY === ly) return false;
@@ -33,11 +39,10 @@ export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: st
   useEffect(() => () => cancelAnimationFrame(s.current.raf), []);
   const step = (now: number) => {
     const h = s.current; h.raf = 0;
-    const el = pill.current, r = list.current && (list.current.querySelector(row) as HTMLElement | null);
+    const el = pill.current, r = list.current?.querySelector<HTMLElement>(row);
     if (!el) return;
     if (!r || !r.offsetHeight) { el.style.opacity = "0"; el.style.height = "0px"; el.style.transform = "none"; h.on = false; return; }
     const at = placeIn(r, el.offsetParent), T = at.t, B = T + r.offsetHeight, rw = r.offsetWidth;
-    /* (a frame held up moves it a 30th of a second at most, so it slides rather than jumps) */
     let left = Math.min(1 / 30, Math.max(0, (now - h.then) / 1000)); h.then = now;
     if (!h.on || still()) { h.t = T; h.b = B; h.vt = h.vb = 0; h.on = true; }
     else while (left > 0) {
@@ -50,10 +55,8 @@ export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: st
     if (!moving) { h.t = T; h.b = B; h.vt = h.vb = 0; }
     el.style.opacity = "1"; el.style.left = at.l + "px"; el.style.width = rw + "px";
     el.style.transform = `translateY(${h.t.toFixed(2)}px)`; el.style.height = Math.max(10, h.b - h.t).toFixed(2) + "px";
-    /* (kept going a moment after a change: a row opening in place grows) */
     if (moving || now < h.until) h.raf = requestAnimationFrame(step);
   };
-  /* `fresh`: the list itself changed, so the pill is put on its row at once; `dir`: which way the keyboard went */
   return (fresh: boolean, dir?: number) => {
     const h = s.current;
     if (fresh) h.on = false;
@@ -63,49 +66,31 @@ export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: st
   };
 }
 
-/* the usual wiring: put on its row afresh when the list changes (`items`), slid when the selection (`sel`) moves, and
-   the row kept in view */
 export function useSlideOn(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: string, sel: number, items: unknown) {
   const slide = useSlide(list, pill, row), was = useRef(sel);
   useLayoutEffect(() => slide(true), [items]);
   useLayoutEffect(() => {
     slide(false, sel > was.current ? 1 : sel < was.current ? -1 : 0); was.current = sel;
-    const r = list.current && (list.current.querySelector(row) as HTMLElement | null);
-    if (r) r.scrollIntoView({ block: "nearest" });
+    list.current?.querySelector<HTMLElement>(row)?.scrollIntoView({ block: "nearest" });
   }, [sel]);
   return slide;
 }
 
-/* Shared panel-navbar wiring: snaps on initial open, list reset (`freshKey`), or pure container-width resize;
-   glides with bidirectional spring stretch when switching rows or when `track` signals rows shifted. */
 export function useNavSlide(
-  list: Ref<HTMLElement>,
-  pill: Ref<HTMLElement>,
-  row: string,
-  activeKey?: string | null,
+  list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: string, activeKey?: string | null,
   opts?: { open?: boolean; freshKey?: unknown; track?: boolean | (() => boolean); onRow?: (el: HTMLElement | null) => void },
 ) {
-  const open = opts?.open ?? true;
-  const slide = useSlide(list, pill, row);
-  const prev = useRef<{ key: string | null; top: number; h: number; w: number; fresh: unknown }>({
-    key: null, top: 0, h: 0, w: 0, fresh: opts?.freshKey,
-  });
+  const open = opts?.open ?? true, slide = useSlide(list, pill, row);
+  const prev = useRef({ key: null as string | null, top: 0, h: 0, w: 0, fresh: opts?.freshKey });
 
   useEffect(() => {
-    if (!open) {
-      prev.current.key = null;
-      return;
-    }
+    if (!open) { prev.current.key = null; return; }
     const el = list.current;
     if (!el || typeof ResizeObserver !== "function") return;
     let lastW = el.clientWidth;
     const ro = new ResizeObserver(() => {
-      if (!list.current) return;
-      const nowW = list.current.clientWidth;
-      if (nowW !== lastW) {
-        lastW = nowW;
-        slide(true);
-      }
+      const nowW = list.current?.clientWidth;
+      if (nowW !== undefined && nowW !== lastW) { lastW = nowW; slide(true); }
     });
     ro.observe(el);
     return () => ro.disconnect();
@@ -113,33 +98,24 @@ export function useNavSlide(
 
   useLayoutEffect(() => {
     const el = list.current;
-    if (!open || !el) {
-      prev.current = { key: null, top: 0, h: 0, w: 0, fresh: opts?.freshKey };
-      return;
-    }
+    if (!open || !el) { prev.current = { key: null, top: 0, h: 0, w: 0, fresh: opts?.freshKey }; return; }
     const activeRow = el.querySelector<HTMLElement>(row);
     opts?.onRow?.(activeRow);
-    const p = prev.current;
-    const freshChanged = p.fresh !== opts?.freshKey;
+    const p = prev.current, freshChanged = p.fresh !== opts?.freshKey;
     if (!activeRow) {
       if (p.key !== null || freshChanged) slide(true);
       prev.current = { key: null, top: 0, h: 0, w: 0, fresh: opts?.freshKey };
       return;
     }
     const key = activeKey ?? activeRow.dataset.k ?? activeRow.id ?? "__on__";
-    const at = placeIn(activeRow, pill.current ? pill.current.offsetParent : el);
-    const top = at.t, h = activeRow.offsetHeight, w = activeRow.offsetWidth;
+    const top = placeIn(activeRow, pill.current ? pill.current.offsetParent : el).t;
+    const h = activeRow.offsetHeight, w = activeRow.offsetWidth;
     const dir = top > p.top ? 1 : top < p.top ? -1 : 0;
     const tracking = typeof opts?.track === "function" ? opts.track() : !!opts?.track;
-    if (freshChanged || p.key === null) {
-      slide(true);
-    } else if (key !== p.key) {
-      slide(false, dir);
-    } else if (Math.abs(w - p.w) > 0.5 && Math.abs(top - p.top) <= 0.5 && Math.abs(h - p.h) <= 0.5) {
-      slide(true);
-    } else if (tracking || Math.abs(top - p.top) > 0.5 || Math.abs(h - p.h) > 0.5) {
-      slide(false, dir);
-    }
+    if (freshChanged || p.key === null) slide(true);
+    else if (key !== p.key) slide(false, dir);
+    else if (Math.abs(w - p.w) > 0.5 && Math.abs(top - p.top) <= 0.5 && Math.abs(h - p.h) <= 0.5) slide(true);
+    else if (tracking || Math.abs(top - p.top) > 0.5 || Math.abs(h - p.h) > 0.5) slide(false, dir);
     prev.current = { key, top, h, w, fresh: opts?.freshKey };
   });
 

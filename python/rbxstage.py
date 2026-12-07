@@ -1,24 +1,8 @@
-"""Studio mode, the agents' side: the run, review items for the user to sign off, decisions and lessons.
-
-Everything is small JSON in <project>/.fridae/ (studio.json, review/<id>.json, review/<id>/ media), so it travels
-with the game; lessons are the user's notes (rbxnotes.py: a Roblox game's Knowledge/Roblox/Games/<Game>/, any other project's
-.fridae/notes/). The Fridae app shows the review
-items; agents use rbx_stage. Nothing here prints: functions return text, because the MCP server speaks JSON-RPC over
-stdout.
-
-A finished stage also asks the app for a checkpoint: WORK/stage-requests/<id>.json {"project", "stage", "lead"}. The
-app takes it and appends {"stage", "commit", "studio", "at"} to studio.json "checkpoints" (see app-rs/src/studio_undo.rs).
-"""
-import json
-import os
-import shutil
-import tempfile
-import time
+"""Studio mode: run state, review items for user sign-off, decisions, and lessons in <project>/.fridae/."""
+import os, shutil, tempfile, time, uuid
 from contextlib import contextmanager
-import uuid
 
-import rbxpaths
-import rbxroster
+import rbxpaths, rbxroster
 from rbxpaths import KitError
 
 STAGES = ["idea", "design", "build", "test", "launch", "promote"]
@@ -27,104 +11,53 @@ MEDIA_EXT = (".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov")
 MAX_MEDIA = 8
 MAX_MEDIA_BYTES = 200 * 1024 * 1024
 OPEN = ("waiting", "changes")
-
+LOCK_WAIT, LOCK_STALE = 5.0, 10.0
 
 def _dir(project):
     return os.path.join(project, ".fridae")
 
-
-def _write_atomic(path, write):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = "%s.%d.%s.tmp" % (path, os.getpid(), uuid.uuid4().hex[:8])
-    try:
-        write(tmp)
-        rbxpaths.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-
-
-LOCK_WAIT = 5.0
-LOCK_STALE = 10.0
-
-
 def lock_file(project):
     return os.path.join(_dir(project), ".lock")
 
-
 @contextmanager
 def locked(project):
-    """One lock per project for every read-modify-write of studio.json and review items.
-
-    The lock is <project>/.fridae/.lock, made exclusively with this process's name and a token only it knows. It is
-    retried for about 5 seconds, taken over only when its holder is gone (rbxpaths.wait_lock), and removed on the way
-    out only while it is still ours. Not re-entrant.
-    """
-    path = lock_file(project)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    mine = rbxpaths.wait_lock(path, LOCK_WAIT, LOCK_STALE,
-                              KitError("Another Fridae process is updating this project's studio run files. Try again in a moment."))
-    try:
+    with rbxpaths.locked(lock_file(project), LOCK_WAIT, LOCK_STALE,
+                         KitError("Another Fridae process is updating this project's studio run files. Try again in a moment.")):
         yield
-    finally:
-        rbxpaths.free_lock(path, mine)
-
 
 def _write_json(path, data):
-    def w(tmp):
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=1, ensure_ascii=False)
-    _write_atomic(path, w)
-
+    rbxpaths.write_json(path, data, indent=1, ensure_ascii=False)
 
 def _read_json(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _new_run():
-    return {"on": False, "stage": "", "stages": [{"id": s, "status": "todo", "started": 0, "ended": 0} for s in STAGES],
-            "gates": list(DEFAULT_GATES), "max_experts": 2, "lead": "", "idea": "", "started": 0, "paused": False,
-            "read_decisions": []}
-
+    data = rbxpaths.read_json(path)
+    return data if isinstance(data, dict) else None
 
 def run_file(project):
     return os.path.join(_dir(project), "studio.json")
 
-
 def load_run(project):
-    run = _new_run()
+    run = {"on": False, "stage": "", "stages": [{"id": s, "status": "todo", "started": 0, "ended": 0} for s in STAGES],
+           "gates": list(DEFAULT_GATES), "max_experts": 2, "lead": "", "idea": "", "started": 0, "paused": False,
+           "read_decisions": []}
     data = _read_json(run_file(project))
     if data:
         run.update(data)
         have = {s.get("id") for s in run["stages"] if isinstance(s, dict)}
-        run["stages"] = [s for s in run["stages"] if isinstance(s, dict)] + \
-            [{"id": s, "status": "todo", "started": 0, "ended": 0} for s in STAGES if s not in have]
+        run["stages"] = ([s for s in run["stages"] if isinstance(s, dict)]
+                         + [{"id": s, "status": "todo", "started": 0, "ended": 0} for s in STAGES if s not in have])
     return run
-
 
 def save_run(project, run):
     _write_json(run_file(project), run)
 
-
 def _review_dir(project):
     return os.path.join(_dir(project), "review")
 
-
-def _check_id(item_id):
+def _item_path(project, item_id):
     item_id = (item_id or "").strip()
     if not item_id or item_id in (".", "..") or any(c in item_id for c in "/\\\0") or os.path.basename(item_id) != item_id:
         raise KitError("%r is not a review item id. Call with action 'status' to see the ids." % item_id)
-    return item_id
-
-
-def _item_path(project, item_id):
-    return os.path.join(_review_dir(project), _check_id(item_id) + ".json")
-
+    return os.path.join(_review_dir(project), item_id + ".json")
 
 def load_items(project):
     items = []
@@ -140,136 +73,102 @@ def load_items(project):
     items.sort(key=lambda i: i.get("created") or 0)
     return items
 
-
 def _find_project(a):
     project = (a.get("project") or os.environ.get("RBXKIT_PROJECT") or "").strip()
     if not project or not os.path.isdir(project):
         raise KitError("This chat has no project, so there is no studio run. Studio mode belongs to project folders.")
     return project
 
-
-def _roster_names(project):
-    return ["%s [%s, %s%s]" % (e["name"] or e["id"], e["id"], e["stage"], ", changes the place" if e["writes"] else "")
-            for e in rbxroster.load(project)]
-
-
-def _unread(project, run, items):
+def _unread(run, items):
     read = set(run.get("read_decisions") or [])
     return [i for i in items if i.get("status") in ("approved", "changes") and "%s:%s" % (i["id"], i["status"]) not in read]
 
-
 def _status(project):
-    run = load_run(project)
-    items = load_items(project)
-    lines = []
-    if not run.get("on") and not run.get("started"):
-        lines.append("No run yet. Start the first stage with action 'stage'.")
-    else:
-        lines.append("Run: %s%s. Current stage: %s." % ("on" if run.get("on") else "off",
-                                                      ", paused" if run.get("paused") else "", run.get("stage") or "none"))
-    lines.append("Stages: " + "  ".join("%s (%s)" % (s["id"], s.get("status", "todo")) for s in run["stages"]))
-    lines.append("Experts at once (max_experts): %s. Gates (the run waits for you to approve): %s" % (
-        run.get("max_experts") or 2, ", ".join(run.get("gates") or []) or "none"))
-    roster = _roster_names(project)
+    run, items = load_run(project), load_items(project)
+    lines = ["No run yet. Start the first stage with action 'stage'." if not run.get("on") and not run.get("started") else
+             "Run: %s%s. Current stage: %s." % ("on" if run.get("on") else "off",
+                                                ", paused" if run.get("paused") else "", run.get("stage") or "none"),
+             "Stages: " + "  ".join("%s (%s)" % (s["id"], s.get("status", "todo")) for s in run["stages"]),
+             "Experts at once (max_experts): %s. Gates (the run waits for you to approve): %s" % (
+                 run.get("max_experts") or 2, ", ".join(run.get("gates") or []) or "none")]
+    roster = ["%s [%s, %s%s]" % (e["name"] or e["id"], e["id"], e["stage"], ", changes the place" if e["writes"] else "")
+              for e in rbxroster.load(project)]
     if roster:
         lines.append("Team (name [id for rbx_team, stage]): " + ", ".join(roster))
-    open_items = [i for i in items if i.get("status") in OPEN]
+    open_items, read = [i for i in items if i.get("status") in OPEN], set(run.get("read_decisions") or [])
     lines.append("Open review items (%d):" % len(open_items) if open_items else "No open review items.")
-    read = set(run.get("read_decisions") or [])
     for i in open_items:
         line = "  [%s] %s (%s%s, %s)" % (i["id"], i.get("title", ""), i.get("stage", ""),
                                          ", blocking" if i.get("blocking") else "", i.get("status"))
         if i.get("status") == "changes":
-            # the user's note stays here until the redo is filed, so a turn that failed after 'decisions' loses nothing
             line += ". Note: %s%s" % (i.get("note") or "(no note)",
                                       " (already handed over by 'decisions')" if "%s:changes" % i["id"] in read else "")
         lines.append(line)
-    unread = _unread(project, run, items)
+    unread = _unread(run, items)
     if unread:
         lines.append("%d decision%s not read yet (call 'decisions'):" % (len(unread), "" if len(unread) == 1 else "s"))
         lines += ["  [%s] %s: %s" % (i["id"], i.get("title", ""), i["status"]) for i in unread]
     return "\n".join(lines)
 
-
-def _stage(project, a):
-    sid = (a.get("id") or "").strip().lower()
-    if sid not in STAGES:
-        raise KitError("Stage id must be one of: " + ", ".join(STAGES) + ".")
-    status = (a.get("status") or "").strip().lower()
-    if status not in ("start", "done"):
-        raise KitError("status must be 'start' or 'done'.")
-    with locked(project):
-        return _stage_locked(project, sid, status)
-
-
-def _stage_locked(project, sid, status):
-    run = load_run(project)
-    if run.get("ended") and not run.get("on"):
-        raise KitError("This studio run was ended in the app, so its stages no longer change. Stop here; a "
-                       "new run starts from the app.")
-    entry = [s for s in run["stages"] if s["id"] == sid][0]
-    now = time.time()
-    if status == "start":
-        run["on"] = True
-        run["stage"] = sid
-        run["started"] = run.get("started") or now
-        entry.update(status="doing", started=now, ended=0)
-        msg = "Stage %s started." % sid
-    else:
-        if sid in (run.get("gates") or []):
-            mine = _supersede_old_changes(project, sid)
-            if not any(i.get("status") == "approved" for i in mine) or any(i.get("status") in OPEN for i in mine):
-                msg = ("The %s stage is a gate: the user has to approve its blocking review item first, and none of its "
-                       "blocking items may still be waiting or need changes. File one with action 'review' "
-                       "(blocking true), wait for the decision, then finish the stage." % sid)
-                for i in mine:
-                    if i.get("status") == "changes":
-                        msg += (" [%s] %s still has changes wanted: file the redo with action 'review', blocking true and "
-                                "replaces=%s." % (i["id"], i.get("title", ""), i["id"]))
-                raise KitError(msg)
-        entry.update(status="done", ended=now)
-        msg = "Stage %s done." % sid
-    save_run(project, run)
-    if status == "done":
-        _request_checkpoint(project, sid, run.get("lead") or os.environ.get("RBXKIT_AGENT_ID") or "")
-    return msg
-
-
 def _supersede_old_changes(project, sid):
-    """The stage's blocking items that count, after a newer approved blocking item of the stage has superseded every
-    older one still marked "changes" (a redo filed without `replaces`). Call under the lock."""
     mine = [i for i in load_items(project) if i.get("stage") == sid and i.get("blocking") and i.get("status") != "superseded"]
-    approved = [i for i in mine if i.get("status") == "approved"]
-    keep = []
+    approved, keep = [i for i in mine if i.get("status") == "approved"], []
     for i in mine:
         newer = [a for a in approved if (a.get("created") or 0) > (i.get("created") or 0)]
         if i.get("status") == "changes" and newer:
-            i["status"] = "superseded"
-            i["superseded_by"] = newer[-1]["id"]
+            i.update(status="superseded", superseded_by=newer[-1]["id"])
             _write_json(_item_path(project, i["id"]), i)
-            continue
-        keep.append(i)
+        else:
+            keep.append(i)
     return keep
 
-
 def _request_checkpoint(project, stage, lead):
-    """Ask the app for a checkpoint of the game as it is now, so "Undo this run" can come back here. The app takes it
-    (git commit of the project, Studio's script snapshot) and adds it to studio.json "checkpoints". Nothing waits for
-    it: when the app is not running, or the work folder cannot be written, the stage is done all the same."""
-    folder = os.path.join(rbxpaths.WORK, "stage-requests")
     rid = "s%d%s" % (int(time.time() * 1000), uuid.uuid4().hex[:6])
     try:
-        _write_json(os.path.join(folder, rid + ".json"), {"project": project, "stage": stage, "lead": lead})
+        _write_json(os.path.join(rbxpaths.WORK, "stage-requests", rid + ".json"),
+                    {"project": project, "stage": stage, "lead": lead})
         return True
     except OSError:
         return False
 
+def _stage(project, a):
+    sid, status = (a.get("id") or "").strip().lower(), (a.get("status") or "").strip().lower()
+    if sid not in STAGES:
+        raise KitError("Stage id must be one of: " + ", ".join(STAGES) + ".")
+    if status not in ("start", "done"):
+        raise KitError("status must be 'start' or 'done'.")
+    with locked(project):
+        run = load_run(project)
+        if run.get("ended") and not run.get("on"):
+            raise KitError("This studio run was ended in the app, so its stages no longer change. Stop here; a "
+                           "new run starts from the app.")
+        entry, now = [s for s in run["stages"] if s["id"] == sid][0], time.time()
+        if status == "start":
+            run.update(on=True, stage=sid, started=run.get("started") or now)
+            entry.update(status="doing", started=now, ended=0)
+            msg = "Stage %s started." % sid
+        else:
+            if sid in (run.get("gates") or []):
+                mine = _supersede_old_changes(project, sid)
+                if not any(i.get("status") == "approved" for i in mine) or any(i.get("status") in OPEN for i in mine):
+                    msg = ("The %s stage is a gate: the user has to approve its blocking review item first, and none of its "
+                           "blocking items may still be waiting or need changes. File one with action 'review' "
+                           "(blocking true), wait for the decision, then finish the stage." % sid)
+                    for i in mine:
+                        if i.get("status") == "changes":
+                            msg += (" [%s] %s still has changes wanted: file the redo with action 'review', blocking true and "
+                                    "replaces=%s." % (i["id"], i.get("title", ""), i["id"]))
+                    raise KitError(msg)
+            entry.update(status="done", ended=now)
+            msg = "Stage %s done." % sid
+        save_run(project, run)
+        if status == "done":
+            _request_checkpoint(project, sid, run.get("lead") or os.environ.get("RBXKIT_AGENT_ID") or "")
+        return msg
 
 def _copy_media(project, item_id, paths):
     kept, skipped, used = [], [], set()
-    folder = os.path.join(_review_dir(project), item_id)
-    # only pictures and videos the project, the app's work folder or the temporary folder hold are attached
-    roots = [project, rbxpaths.WORK, tempfile.gettempdir()]
+    folder, roots = os.path.join(_review_dir(project), item_id), [project, rbxpaths.WORK, tempfile.gettempdir()]
     protected = list(rbxpaths.protected_places()) + [os.path.join(project, n) for n in rbxpaths.PROJECT_PROTECTED]
     for p in paths or []:
         p = os.path.expanduser(str(p))
@@ -282,10 +181,8 @@ def _copy_media(project, item_id, paths):
             skipped.append("%s (only files in the project or the app's work folder)" % (name or p))
             continue
         real_folded = rbxpaths._folded(real)
-        in_git = any(
-            rbxpaths.is_inside(real, r) and ".git" in os.path.relpath(real_folded, rbxpaths._folded(r)).split(os.sep)
-            for r in roots
-        )
+        in_git = any(rbxpaths.is_inside(real, r) and ".git" in os.path.relpath(real_folded, rbxpaths._folded(r)).split(os.sep)
+                     for r in roots)
         if in_git or any(rbxpaths.is_inside(real, place) for place in protected):
             skipped.append("%s (protected app or git folder)" % (name or p))
             continue
@@ -312,9 +209,8 @@ def _copy_media(project, item_id, paths):
         while final.casefold() in used:
             n += 1
             final = "%s-%d%s" % (base, n, ext)
-        dest = os.path.join(folder, final)
         try:
-            _write_atomic(dest, lambda tmp, src=real: shutil.copyfile(src, tmp))
+            rbxpaths.copy_atomic(real, os.path.join(folder, final))
         except OSError as e:
             skipped.append("%s (could not copy: %s)" % (name, e.strerror or e))
             continue
@@ -322,83 +218,62 @@ def _copy_media(project, item_id, paths):
         used.add(final.casefold())
     return kept, skipped
 
-
 def _refuse_approved(old, a):
-    """Replacing an item the user already approved would make them approve twice: refused unless `force`."""
     if old.get("status") == "approved" and not rbxpaths.truthy(a.get("force")):
         raise KitError("Not filed: [%s] %s was already approved by the user, so it is not replaced. Call 'decisions' and "
                        "carry on from the approval; record small additions in PROJECT.md's decision log. Give 'force' true "
                        "only when the plan itself must change." % (old.get("id") or "?", old.get("title") or ""))
 
-
 def _review(project, a):
-    title = (a.get("title") or "").strip()
+    title, replaces, old = (a.get("title") or "").strip(), (a.get("replaces") or "").strip(), None
     if not title:
         raise KitError("Give the review item a short title.")
-    replaces = (a.get("replaces") or "").strip()
-    old = None
     if replaces:
         old = _read_json(_item_path(project, replaces))
         if not old:
             raise KitError("No review item with id %r to replace." % replaces)
         _refuse_approved(old, a)
-    run = load_run(project)
-    item_id = uuid.uuid4().hex[:8]
+    run, item_id = load_run(project), uuid.uuid4().hex[:8]
     kept, skipped = _copy_media(project, item_id, a.get("media"))
-    now = time.time()
     item = {"id": item_id, "stage": (a.get("stage") or run.get("stage") or "").strip(), "expert": (a.get("expert") or "").strip(),
-            "title": title[:120], "summary": (a.get("summary") or "").strip()[:4000],
-            "media": kept,
-            "blocking": rbxpaths.truthy(a.get("blocking")), "status": "waiting", "note": "", "created": now, "decided": 0,
-            "replaces": replaces, "by_chat": os.environ.get("RBXKIT_AGENT_ID") or ""}
+            "title": title[:120], "summary": (a.get("summary") or "").strip()[:4000], "media": kept,
+            "blocking": rbxpaths.truthy(a.get("blocking")), "status": "waiting", "note": "", "created": time.time(),
+            "decided": 0, "replaces": replaces, "by_chat": os.environ.get("RBXKIT_AGENT_ID") or ""}
     note = ""
     with locked(project):
         if old:
             try:
-                _refuse_approved(_read_json(_item_path(project, replaces)) or {}, a)  # approved while the media copied
+                _refuse_approved(_read_json(_item_path(project, replaces)) or {}, a)
             except KitError:
                 shutil.rmtree(os.path.join(_review_dir(project), item_id), ignore_errors=True)
                 raise
         _write_json(_item_path(project, item_id), item)
         if old:
-            cur = _read_json(_item_path(project, replaces))  # re-read: the user may have decided it meanwhile
+            cur = _read_json(_item_path(project, replaces))
             if cur and cur.get("status") in OPEN:
-                cur["status"] = "superseded"
-                cur["superseded_by"] = item_id
+                cur.update(status="superseded", superseded_by=item_id)
                 _write_json(_item_path(project, replaces), cur)
             elif cur:
                 note = " The old item [%s] was already %s, so it was left as it is." % (replaces, cur.get("status"))
     msg = "Filed review item [%s] %s%s." % (item_id, title, " (blocking)" if item["blocking"] else "")
     if replaces:
         msg += " It replaces [%s]." % replaces + note
-    if skipped:
-        msg += "\nNot attached: " + "; ".join(skipped) + "."
-    return msg
-
+    return msg + ("\nNot attached: " + "; ".join(skipped) + "." if skipped else "")
 
 def _decisions(project):
     with locked(project):
-        return _decisions_locked(project)
-
-
-def _decisions_locked(project):
-    run = load_run(project)
-    new = _unread(project, run, load_items(project))
-    if not new:
-        return "No new decisions."
-    lines = []
-    for i in new:
-        if i["status"] == "approved":
-            lines.append("[%s] %s: approved.%s" % (i["id"], i.get("title", ""), " Note: " + i["note"] if i.get("note") else ""))
-        else:
-            lines.append("[%s] %s: changes wanted. %s" % (i["id"], i.get("title", ""), i.get("note") or "(no note)"))
-    run["read_decisions"] = list(run.get("read_decisions") or []) + ["%s:%s" % (i["id"], i["status"]) for i in new]
-    save_run(project, run)
-    return "\n".join(lines)
-
+        run = load_run(project)
+        new = _unread(run, load_items(project))
+        if not new:
+            return "No new decisions."
+        lines = ["[%s] %s: approved.%s" % (i["id"], i.get("title", ""), " Note: " + i["note"] if i.get("note") else "")
+                 if i["status"] == "approved" else
+                 "[%s] %s: changes wanted. %s" % (i["id"], i.get("title", ""), i.get("note") or "(no note)") for i in new]
+        run["read_decisions"] = list(run.get("read_decisions") or []) + ["%s:%s" % (i["id"], i["status"]) for i in new]
+        save_run(project, run)
+        return "\n".join(lines)
 
 def _lesson(project, a):
-    """A lesson is one of the user's notes (rbxnotes): this game's own notes folder, or the notes for everything."""
     import rbxnotes
     scope = (a.get("scope") or "game").strip().lower()
     if scope not in ("game", "all"):
@@ -406,7 +281,6 @@ def _lesson(project, a):
     title, _ = rbxnotes.lesson(a.get("text"), scope, project)
     return ("Lesson saved for %s as the note '%s'. Notes are searchable: rbx_vault action 'search' with shelf '%s'." % (
         "this project" if scope == "game" else "all projects", title, "game" if scope == "game" else "yours"))
-
 
 def run(action, a):
     project = _find_project(a)
@@ -422,13 +296,10 @@ def run(action, a):
         return _lesson(project, a)
     raise KitError("action must be status, stage, review, decisions or lesson.")
 
-
 def _cmd(args):
-    a = {"project": args.project, "id": args.id, "status": args.state, "title": args.title, "summary": args.summary,
-         "media": args.media, "expert": args.expert, "blocking": args.blocking,
-         "replaces": args.replaces, "text": args.text, "scope": args.scope}
-    print(run(args.action, a))
-
+    print(run(args.action, {"project": args.project, "id": args.id, "status": args.state, "title": args.title,
+                            "summary": args.summary, "media": args.media, "expert": args.expert,
+                            "blocking": args.blocking, "replaces": args.replaces, "text": args.text, "scope": args.scope}))
 
 def register(sub):
     g = sub.add_parser("stage", help="Studio mode: the run, review items, decisions and lessons")

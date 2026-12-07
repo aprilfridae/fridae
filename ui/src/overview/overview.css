@@ -1,68 +1,40 @@
-/* overview: the live graph of every game, its chats and its experts, in 3D over the whole page (or, by the switch in
-   the top bar, the map of the user's notes). One quiet line over its top edge says how much is going, with the way
-   to stop it all. */
+/* Overview 3D graph, Knowledge map panel/chip, pull-down bar, and What Fridae knows view */
 #allproj { padding: 0; overflow: hidden; container: overview / size; }
 .ov { position: relative; height: 100%; display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .o-graph { position: relative; min-width: 0; min-height: 0; }
-/* the 3D views (ui/src/graph3d): the theme's own plain background (the far specks of the sky are drawn on the
-   canvas), the canvas on it and the names laid over it */
-.g3 { position: absolute; inset: 0; overflow: hidden; background: transparent; }
-/* the dark theme's sky: a subtle radial vignette over --bg (keeps custom --bg visible; off in transparent mode so the WebGL canvas stays transparent) */
+.g3, .g3-labels, .kn { position: absolute; inset: 0; }
+.g3 { overflow: hidden; background: transparent; }
 .g3.g3-space { background: radial-gradient(ellipse 120% 90% at 50% 45%, transparent 0%, rgba(0, 0, 0, 0.32) 58%, rgba(0, 0, 0, 0.62) 100%); }
 html[data-transparent="1"] .g3.g3-space { background: transparent; }
-/* a name's second line (how many notes a category holds); on the night sky the names glow out of the dark */
 .g3-l small { display: block; font-size: 11px; line-height: 14px; font-weight: 400; opacity: 0.62; text-align: center; letter-spacing: 0; }
 .g3.g3-space .g3-l.l-cat { text-shadow: 0 1px 10px #000, 0 0 2px #000; }
 .g3-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 .g3-canvas:active { cursor: grabbing; }
 .g3-canvas.over { cursor: pointer; }
-.g3-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-.g3-l { position: absolute; left: 0; top: 0; width: max-content; white-space: nowrap; font-size: 12px; line-height: 16px; color: color-mix(in srgb, var(--text) 72%, transparent);
-  text-shadow: 0 0 3px var(--bg), 0 0 6px var(--bg), 0 0 10px var(--bg); transition: opacity 180ms ease; }
-@media (prefers-reduced-motion: reduce) { .g3-l { transition: none; } }
-/* a name that can be pressed (a category's or a section's on the Knowledge map) */
+.g3-labels { pointer-events: none; overflow: hidden; }
+.g3-l { position: absolute; left: 0; top: 0; width: max-content; white-space: nowrap; font-size: 12px; line-height: 16px; color: color-mix(in srgb, var(--text) 72%, transparent); text-shadow: 0 0 3px var(--bg), 0 0 6px var(--bg), 0 0 10px var(--bg); transition: opacity 180ms ease; }
 .g3-hit { pointer-events: auto; cursor: pointer; border-radius: 999px; }
-.g3-hit:hover { color: var(--text); }
+.g3-hit:hover, .g3-l:is(.l-proj, .l-hover, .l-sel) { color: var(--text); }
 .g3-hit:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; color: var(--text); }
-.g3-l.l-proj { font-size: 13px; font-weight: 500; color: var(--text); }
-.g3-l.l-hover { color: var(--text); font-weight: 600; }
+.g3-l.l-proj { font-size: 13px; font-weight: 500; }
+.g3-l.l-hover { font-weight: 600; }
 .g3-l.l-near { color: color-mix(in srgb, var(--text) 82%, transparent); }
-.g3-l.l-sel { color: var(--text); font-weight: 500; }
-.g3-l.l-hub { font-size: 11px; color: color-mix(in srgb, var(--text) 48%, transparent); }
-/* the Knowledge map's names by level: a category's, soft and large; a section's (a game's in italics), smaller; the
-   big notes' and those near the pointer, small */
-.g3-l.l-cat { font-size: 16px; line-height: 22px; font-weight: 600; letter-spacing: 0.01em; padding: 2px 10px; color: color-mix(in srgb, var(--text) 90%, transparent);
-  text-shadow: 0 0 4px var(--bg), 0 0 9px var(--bg); }
-.g3-l.l-sec { font-size: 12.5px; line-height: 18px; font-weight: 500; padding: 1px 8px; color: color-mix(in srgb, var(--text) 80%, transparent);
-  text-shadow: 0 0 3px var(--bg), 0 0 8px var(--bg), 0 0 14px var(--bg); }
+.g3-l.l-sel { font-weight: 500; }
+.g3-l.l-cat { font-size: 16px; line-height: 22px; font-weight: 600; letter-spacing: 0.01em; padding: 2px 10px; color: color-mix(in srgb, var(--text) 90%, transparent); text-shadow: 0 0 4px var(--bg), 0 0 9px var(--bg); }
+.g3-l.l-sec { font-size: 12.5px; line-height: 18px; font-weight: 500; padding: 1px 8px; color: color-mix(in srgb, var(--text) 80%, transparent); text-shadow: 0 0 3px var(--bg), 0 0 8px var(--bg), 0 0 14px var(--bg); }
 .g3-l.l-sec.l-game { font-style: italic; }
-.g3-l.l-cat:hover, .g3-l.l-sec:hover { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 40%, transparent); text-underline-offset: 3px; }
-.g3-l.l-big { font-size: 11.5px; color: color-mix(in srgb, var(--text) 62%, transparent); }
+.g3-l:is(.l-cat, .l-sec):hover { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 40%, transparent); text-underline-offset: 3px; }
 .g3-l.l-ptr { font-size: 11.5px; color: color-mix(in srgb, var(--text) 78%, transparent); }
 .g3-failed::after { content: "This window cannot draw the graph in 3D."; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); color: var(--dim); font-size: 13px; }
-/* the two-way switch in the top bar: the chats, or the map of the user's knowledge */
-/* (in the same place as a project's Chat/Promos switch, which is the same pill) */
-
-/* ---- the Knowledge map ---- */
-.kn { position: absolute; inset: 0; }
 .kn-state { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); margin: 0; max-width: 360px; text-align: center; color: var(--dim); font-size: 13px; line-height: 1.6; }
-/* Find a note, in the drawer that grows out of the Overview's tab (Knowledge.tsx NoteFind): Command+K's own list
-   (palette.css), each note just its name and where it is */
 .kn-where i { width: 8px; height: 8px; border-radius: 50%; }
 .kn-where i.skill { border-radius: 1px; transform: rotate(45deg) scale(0.85); }
-/* the note that is open, beside the map on the right */
-.kn-panel { position: absolute; z-index: 2; top: 60px; right: 12px; bottom: 12px; width: min(440px, calc(100% - 340px)); min-width: 280px; display: flex; flex-direction: column;
-  border-radius: var(--r-l); border: 1px solid var(--outline); box-shadow: var(--shadow-pop);
-  background: var(--lg-sheen), color-mix(in srgb, var(--bg) 18%, color-mix(in srgb, var(--bg) var(--glass-opacity), transparent));
-  -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
-  backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation)));
-  animation: arrive var(--t-mid) var(--ease) backwards; }
+.kn-panel { position: absolute; z-index: 2; top: 60px; right: 12px; bottom: 12px; width: min(440px, calc(100% - 340px)); min-width: 280px; display: flex; flex-direction: column; border-radius: var(--r-l); border: 1px solid var(--outline); box-shadow: var(--shadow-pop); background: var(--lg-sheen), color-mix(in srgb, var(--bg) 18%, color-mix(in srgb, var(--bg) var(--glass-opacity), transparent)); -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); animation: arrive var(--t-mid) var(--ease) backwards; }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .kn-panel { background: var(--bg); } }
 @container overview (max-width: 640px) { .kn-panel { left: 12px; width: auto; min-width: 0; top: 104px; } }
 .kn-head { display: flex; align-items: flex-start; gap: 8px; padding: 16px 12px 0 20px; }
 .kn-title { flex: 1; min-width: 0; }
 .kn-title h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.3; word-break: break-word; }
-/* where the note lies: its category (with its colour), its section, and whether it is a skill */
 .kn-where { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 0; font-size: 12px; }
 .kn-where div { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .kn-where dt { color: var(--faint); }
@@ -70,10 +42,10 @@ html[data-transparent="1"] .g3.g3-space { background: transparent; }
 .kn-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 20px 0; }
 .kn-confirm { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dim); }
 .kn-said, .kn-wait { margin: 12px 20px 0; font-size: 13px; color: var(--dim); }
-/* below the buttons, one scrolling column: the linked notes (each flies to its note), then the note's words */
-.kn-scroll { flex: 1; min-height: 0; overflow-y: auto; margin-top: 8px; border-top: 1px solid var(--line); }
-.kn-edit { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--line); }
-.kn-ta { flex: 1; min-height: 160px; width: 100%; resize: none; overflow-x: hidden; overflow-y: auto; overflow-wrap: anywhere; white-space: pre-wrap; padding: 10px 12px; border-radius: var(--r-m); border: 1px solid var(--line-strong); background: var(--panel); color: var(--text); font-size: 13.5px; line-height: 1.6; outline: none; -webkit-user-select: text; user-select: text; }
+.kn-scroll, .kn-edit { flex: 1; min-height: 0; margin-top: 8px; border-top: 1px solid var(--line); }
+.kn-scroll { overflow-y: auto; }
+.kn-edit { display: flex; flex-direction: column; gap: 10px; padding: 12px 20px 16px; }
+.kn-ta { flex: 1; min-height: 160px; width: 100%; resize: none; overflow: hidden auto; overflow-wrap: anywhere; white-space: pre-wrap; padding: 10px 12px; border-radius: var(--r-m); border: 1px solid var(--line-strong); background: var(--panel); color: var(--text); font-size: 13.5px; line-height: 1.6; outline: none; -webkit-user-select: text; user-select: text; }
 .kn-ta:focus { border-color: var(--focus); }
 .kn-edit-acts { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .kn-linked { padding: 8px 20px 0; }
@@ -87,37 +59,26 @@ html[data-transparent="1"] .g3.g3-space { background: transparent; }
 .kn-link { color: var(--text); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 2px; cursor: pointer; }
 .kn-link:hover { text-decoration-color: var(--text); }
 .kn-miss { color: var(--dim); }
-/* what the graph shows, behind one small "?" in its corner */
 .o-key { position: absolute; left: 16px; bottom: 16px; z-index: 1; }
 .o-key summary { width: var(--h-s); height: var(--h-s); display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); background: var(--bg); color: var(--dim); font-size: 13px; cursor: pointer; list-style: none; transition: background-color 140ms ease, color 140ms ease; }
 .o-key summary::-webkit-details-marker { display: none; }
-.o-key summary:hover, .o-key[open] summary { color: var(--text); background: var(--raised); }
+.o-key summary:hover, .o-key[open] summary, .kn-chip:hover { color: var(--text); background: var(--raised); }
 .o-key p { position: absolute; left: 0; bottom: calc(100% + 8px); width: max-content; max-width: min(460px, calc(100vw - 280px)); max-width: min(460px, calc(100cqw - 32px)); margin: 0; padding: 8px 12px; border-radius: var(--r-m); background: var(--raised); border: 1px solid var(--outline); font-size: 12px; line-height: 1.6; color: var(--dim); }
-/* the pull-down bar at the top (chat/PullBar.tsx; its look is in ui/index.html): over the graph, just under the top bar
-   (the graph runs up under both) */
 .ov-fold { position: absolute; top: 48px; left: 0; right: 0; }
-/* inside: a line saying how much is going (and the way to stop it all), then one row of project pills (ui/index.html) */
 .ovbar { display: grid; gap: 8px; padding: 10px 0; }
 .ob-head { display: flex; align-items: center; gap: 12px; min-height: var(--h-s); padding: 0 24px; }
 .ob-head .sub { margin: 0; flex: 1; font-size: 13px; }
 #ap-sk-go { font-size: inherit; }
-/* "Learned by Fridae" (Knowledge.tsx): one quiet chip beside the map's "?", filled with the text colour when on */
-.kn-chip { position: absolute; z-index: 1; left: calc(16px + var(--h-s) + 8px); bottom: 16px; display: inline-flex; align-items: center; gap: 6px; height: var(--h-s); padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--dim); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
-/* on a narrow map the words give way, never the count: it stays inside the map */
-.kn-chip { max-width: calc(100% - 16px - var(--h-s) - 8px - 16px); }
+.kn-chip { position: absolute; z-index: 1; left: calc(16px + var(--h-s) + 8px); bottom: 16px; max-width: calc(100% - 16px - var(--h-s) - 8px - 16px); display: inline-flex; align-items: center; gap: 6px; height: var(--h-s); padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--dim); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
 .kn-chip svg, .kn-chip-n { flex: none; }
 .kn-chip-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.kn-chip:hover { color: var(--text); background: var(--raised); }
 .kn-chip.on { color: var(--bg); background: var(--text); border-color: var(--text); }
 .kn-chip-n { font-variant-numeric: tabular-nums; color: var(--faint); }
 .kn-chip.on .kn-chip-n { color: color-mix(in srgb, var(--bg) 65%, transparent); }
-@media (prefers-reduced-motion: reduce) { .kn-chip { transition: none; } }
-
-/* Standalone 3D Viewer "About me & Memory" button + "What Fridae knows" integrated view */
-
 .ov-about-wrap { height: 100%; overflow-y: auto; padding: 68px 28px 48px; background: var(--bg); color: var(--text); }
 .ov-about-inner { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
 .ov-about-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .ov-about-head h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; }
 .ov-about-head .sub { margin: 4px 0 0; }
 .ov-about-col { min-width: 0; }
+@media (prefers-reduced-motion: reduce) { .g3-l, .kn-chip { transition: none; } }

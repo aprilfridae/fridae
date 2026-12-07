@@ -31,6 +31,17 @@ type SyncInfo = {
   source?: string | null;
 };
 
+type MemoryFormState = {
+  open: boolean;
+  editId: string | null;
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  proj: string;
+};
+
+const EMPTY_FORM: MemoryFormState = { open: false, editId: null, kind: "note", title: "", content: "", proj: "" };
+
 const KIND_LABELS: Record<string, string> = {
   all: "All",
   about: "About you",
@@ -39,23 +50,23 @@ const KIND_LABELS: Record<string, string> = {
   reflection: "Reflections",
 };
 
+const FORM_KINDS: [MemoryKind, string][] = [
+  ["note", "Note"],
+  ["rule", "House rule"],
+  ["about", "About you"],
+  ["reflection", "Reflection"],
+];
+
 export function MemoryPanel({ machine = "", serverName = "", compact = false }: { machine?: string; serverName?: string; compact?: boolean }) {
   const isServerHost = useStore((s) => !!s.status?.web_mode || !!s.status?.always_on_capable);
-  const [kind, setKind] = useState<string>("all");
+  const [kind, setKind] = useState("all");
   const [query, setQuery] = useState("");
   const [entries, setEntries] = useState<MemoryItem[]>([]);
   const [byKind, setByKind] = useState<Record<string, number>>({});
-  const [total, setTotal] = useState(0);
   const [sync, setSync] = useState<SyncInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
-
-  const [adding, setAdding] = useState(false);
-  const [editId, setEditId] = useState<string | null>(null);
-  const [formKind, setFormKind] = useState<MemoryKind>("note");
-  const [formTitle, setFormTitle] = useState("");
-  const [formContent, setFormContent] = useState("");
-  const [formProj, setFormProj] = useState("");
+  const [form, setForm] = useState<MemoryFormState>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
   const reqSeq = useRef(0);
 
@@ -75,18 +86,9 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
       }
       const r: any = await api(at(machine, "/api/memory?" + qs.toString()));
       if (seq !== reqSeq.current) return;
-      if (!r || r.ok === false) {
-        setErr((r && r.error) || "Could not load memory.");
-        return;
-      }
-      const rows: MemoryItem[] = Array.isArray(r.hits)
-        ? r.hits
-        : Array.isArray(r.entries)
-          ? r.entries
-          : [];
-      setEntries(rows);
+      if (!r || r.ok === false) { setErr((r && r.error) || "Could not load memory."); return; }
+      setEntries(Array.isArray(r.hits) ? r.hits : Array.isArray(r.entries) ? r.entries : []);
       if (r.by_kind && typeof r.by_kind === "object") setByKind(r.by_kind);
-      if (typeof r.total === "number") setTotal(r.total);
       if (r.sync && typeof r.sync === "object") setSync(r.sync);
     } catch {
       if (seq === reqSeq.current) setErr("Could not reach unified memory.");
@@ -100,93 +102,57 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
     return () => clearTimeout(t);
   }, [query, kind, machine]);
 
-  const startNew = () => {
-    setEditId(null);
-    setFormKind("note");
-    setFormTitle("");
-    setFormContent("");
-    setFormProj("");
-    setAdding(true);
+  const mutateMemory = async (payload: Record<string, unknown>, fallbackErr: string, onOk?: () => void) => {
+    setBusy(true);
     setErr("");
-  };
-
-  const startEdit = (item: MemoryItem) => {
-    setEditId(item.id);
-    setFormKind(item.kind || "note");
-    setFormTitle(item.title || "");
-    setFormContent(item.content ?? item.snippet ?? "");
-    setFormProj(item.project || "");
-    setAdding(true);
-    setErr("");
+    try {
+      const r: any = await api(at(machine, "/api/memory"), payload);
+      if (!r || r.ok === false) { setErr((r && r.error) || fallbackErr); return; }
+      onOk?.();
+      await load(query, kind);
+    } catch {
+      setErr(fallbackErr);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSave = async (e: Event) => {
     e.preventDefault();
-    const content = formContent.trim();
-    if (!content) {
-      setErr("Write something to remember.");
-      return;
-    }
-    setBusy(true);
-    setErr("");
-    try {
-      const r: any = await api(at(machine, "/api/memory"), {
+    const content = form.content.trim();
+    if (!content) return setErr("Write something to remember.");
+    await mutateMemory(
+      {
         action: "upsert",
-        id: editId || undefined,
-        kind: formKind,
-        title: formTitle.trim() || (formKind === "about" ? "About you" : "Note"),
+        id: form.editId || undefined,
+        kind: form.kind,
+        title: form.title.trim() || (form.kind === "about" ? "About you" : "Note"),
         content,
-        project: formProj.trim() || undefined,
-      });
-      if (!r || r.ok === false) {
-        setErr((r && r.error) || "Could not save memory entry.");
-        return;
-      }
-      setAdding(false);
-      setEditId(null);
-      await load(query, kind);
-    } catch {
-      setErr("Could not save memory entry.");
-    } finally {
-      setBusy(false);
-    }
+        project: form.proj.trim() || undefined,
+      },
+      "Could not save memory entry.",
+      () => setForm(EMPTY_FORM)
+    );
   };
 
-  const handleDelete = async (id: string) => {
-    setBusy(true);
-    setErr("");
-    try {
-      const r: any = await api(at(machine, "/api/memory"), { action: "delete", id });
-      if (!r || r.ok === false) {
-        setErr((r && r.error) || "Could not remove memory entry.");
-        return;
-      }
-      await load(query, kind);
-    } catch {
-      setErr("Could not remove memory entry.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const filtered = query.trim() && kind !== "all"
-    ? entries.filter((e) => e.kind === kind)
-    : entries;
+  const filtered = query.trim() && kind !== "all" ? entries.filter((e) => e.kind === kind) : entries;
+  const remoteName = machine ? (serverName || machine) : (sync?.server || "");
+  const onServer = !!remoteName || isServerHost;
+  const syncLabel = remoteName ? `Server · ${remoteName}` : isServerHost ? "Server memory" : "Local fallback · offline";
+  const syncTitle = onServer
+    ? "Memory lives on the server and desktop clients read it over the network"
+    : "No paired server is online right now; showing local fallback";
 
   return (
     <div class={"mem-panel" + (compact ? " is-compact" : "")} id="mem-panel">
       <div class="mem-top">
         <div class="mem-search-wrap">
-          <input
-            type="search"
-            class="field mem-search"
-            aria-label="Search unified memory"
-            placeholder="Search notes, facts, rules, or guides…"
-            value={query}
-            onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-          />
-          <button type="button" class="pill main" onClick={() => (adding ? setAdding(false) : startNew())}>
-            {adding ? "Cancel" : "+ Remember"}
+          <input type="search" class="field mem-search" aria-label="Search unified memory"
+            placeholder="Search notes, facts, rules, or guides…" value={query}
+            onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
+          <button type="button" class="pill main"
+            onClick={() => { setErr(""); setForm(form.open ? EMPTY_FORM : { ...EMPTY_FORM, open: true }); }}>
+            {form.open ? "Cancel" : "+ Remember"}
           </button>
         </div>
 
@@ -198,81 +164,39 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
             onChange={setKind}
             items={(["all", "about", "rule", "note", "reflection"] as const).map((k) => {
               const count = k === "all" ? 0 : (byKind[k] ?? 0);
-              return {
-                id: k,
-                label: KIND_LABELS[k],
-                count: count > 0 ? count : undefined,
-              };
+              return { id: k, label: KIND_LABELS[k], count: count > 0 ? count : undefined };
             })}
           />
-          {(() => {
-            const remoteName = machine ? (serverName || machine) : (sync?.server || "");
-            const onServer = !!remoteName || isServerHost;
-            const label = remoteName
-              ? `Server · ${remoteName}`
-              : isServerHost
-                ? "Server memory"
-                : "Local fallback · offline";
-            const title = onServer
-              ? "Memory lives on the server and desktop clients read it over the network"
-              : "No paired server is online right now; showing local fallback";
-            return (
-              <span class="mem-sync-quiet" title={title}>
-                <span class={"rt-dot " + (onServer ? "ok" : "warn")} aria-hidden="true"></span>
-                {label}
-              </span>
-            );
-          })()}
+          <span class="mem-sync-quiet" title={syncTitle}>
+            <span class={"rt-dot " + (onServer ? "ok" : "warn")} aria-hidden="true"></span>
+            {syncLabel}
+          </span>
         </div>
       </div>
 
       {err && <div class="rt-err-banner" role="alert">{err}</div>}
 
-      {adding && (
+      {form.open && (
         <form class="sg mem-form" onSubmit={handleSave}>
           <div class="mem-form-row">
-            <select
-              class="r-sel"
-              aria-label="Memory kind"
-              value={formKind}
-              disabled={!!editId}
-              onChange={(e) => setFormKind((e.target as HTMLSelectElement).value as MemoryKind)}
-            >
-              <option value="note">Note</option>
-              <option value="rule">House rule</option>
-              <option value="about">About you</option>
-              <option value="reflection">Reflection</option>
+            <select class="r-sel" aria-label="Memory kind" value={form.kind} disabled={!!form.editId}
+              onChange={(e) => setForm((f) => ({ ...f, kind: (e.target as HTMLSelectElement).value as MemoryKind }))}>
+              {FORM_KINDS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select>
-            <input
-              type="text"
-              class="field"
-              aria-label="Memory title"
-              placeholder="Short title"
-              value={formTitle}
-              onInput={(e) => setFormTitle((e.target as HTMLInputElement).value)}
-            />
+            <input type="text" class="field" aria-label="Memory title" placeholder="Short title" value={form.title}
+              onInput={(e) => setForm((f) => ({ ...f, title: (e.target as HTMLInputElement).value }))} />
           </div>
-          {formKind === "rule" && (
-            <input
-              type="text"
-              class="field"
-              aria-label="Project path (optional)"
-              placeholder="Project path (leave blank for global rule)"
-              value={formProj}
-              onInput={(e) => setFormProj((e.target as HTMLInputElement).value)}
-            />
+          {form.kind === "rule" && (
+            <input type="text" class="field" aria-label="Project path (optional)" placeholder="Project path (leave blank for global rule)"
+              value={form.proj} onInput={(e) => setForm((f) => ({ ...f, proj: (e.target as HTMLInputElement).value }))} />
           )}
-          <textarea
-            class="field rt-textarea"
-            aria-label="Memory content"
-            placeholder="What should Fridae remember across every session and machine?"
-            value={formContent}
-            onInput={(e) => setFormContent((e.target as HTMLTextAreaElement).value)}
-          />
+          <textarea class="field rt-textarea" aria-label="Memory content"
+            placeholder="What should Fridae remember across every session and machine?" value={form.content}
+            onInput={(e) => setForm((f) => ({ ...f, content: (e.target as HTMLTextAreaElement).value }))} />
           <div class="mem-form-actions">
             <span class="grow"></span>
             <button type="submit" class="pill sm main" disabled={busy}>
-              {busy ? "Saving…" : editId ? "Save changes" : "Save memory"}
+              {busy ? "Saving…" : form.editId ? "Save changes" : "Save memory"}
             </button>
           </div>
         </form>
@@ -282,9 +206,7 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
         <p class="mem-empty">Loading unified memory…</p>
       ) : filtered.length === 0 ? (
         <p class="mem-empty">
-          {query.trim()
-            ? "No matching memories found."
-            : "Nothing saved yet. Tell Fridae what you prefer or add a note above."}
+          {query.trim() ? "No matching memories found." : "Nothing saved yet. Tell Fridae what you prefer or add a note above."}
         </p>
       ) : (
         <ul class="mem-list">
@@ -298,8 +220,15 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
                 <span class="grow"></span>
                 {!item.readonly && (
                   <div class="mem-actions">
-                    <button type="button" class="rt-link-btn" onClick={() => startEdit(item)}>Edit</button>
-                    <button type="button" class="rt-link-btn danger" disabled={busy} onClick={() => void handleDelete(item.id)}>Delete</button>
+                    <button type="button" class="rt-link-btn" onClick={() => {
+                      setErr("");
+                      setForm({
+                        open: true, editId: item.id, kind: item.kind || "note",
+                        title: item.title || "", content: item.content ?? item.snippet ?? "", proj: item.project || "",
+                      });
+                    }}>Edit</button>
+                    <button type="button" class="rt-link-btn danger" disabled={busy}
+                      onClick={() => void mutateMemory({ action: "delete", id: item.id }, "Could not remove memory entry.")}>Delete</button>
                   </div>
                 )}
               </div>

@@ -1,24 +1,66 @@
-/* Settings, Skills: import and tidy up, the decisions waiting for you (two skills or notes that cover the same thing,
-   and vault files that clash with yours), and your library. */
+/* Settings, Skills: import/tidy actions, overlapping skill/note decision cards, and searchable skills library. */
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
+import { ago } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
-import { Lens, Pin } from "../ui/icons";
-import { DecisionCard } from "./Cards";
+import { Lens, Pin, ScriptsMark } from "../ui/icons";
 import { shown } from "./state";
-import { SK_APPLIES, SK_OWNER, changed, sk, skAcceptAll, skCheckNotes, skImport, skOpen, skPinned, skSortedClose, skSortedShown } from "./skills-data";
+import { SK_APPLIES, SK_OWNER, changed, sk, skAcceptAll, skCheckNotes, skDecide, skFrom, skHeadline, skHome, skImport, skLabels, skOpen, skPinned, skSideInfo, skSortedClose, skSortedShown } from "./skills-data";
 
-/* Your skills opens by default so Settings > Skills immediately shows your library; fold preference persists. */
+function Side(p: { tag: string; name: string; who?: string; desc?: string; where?: string; whereTitle?: string; scripts?: boolean; children?: ComponentChildren }) {
+  return (
+    <div class="sk-side">
+      {p.scripts && <p class="sk-scripts" title="This skill carries programs an AI may run on this computer. Read them before you keep it.">{ScriptsMark}<span>Has scripts: runs on your Mac</span></p>}
+      <em>{p.tag}</em><b>{p.name || "Untitled"}</b>
+      {p.who && <p class="sk-who">{p.who}</p>}{p.desc && <p class="sk-desc">{p.desc}</p>}{p.where && <code title={p.whereTitle || p.where}>{p.where}</code>}
+      {p.children}
+    </div>
+  );
+}
+const when = (made: any) => { const t = made ? Date.parse(made) : NaN; return isNaN(t) ? "" : ago(t / 1000); };
+
+function DecisionCard({ d, said }: { d: any; said?: string }) {
+  const note = d.kind === "note", a = note ? null : skSideInfo(d, "a"), b = note ? null : skSideInfo(d, "b");
+  const app = !note && a.owner === "app", labels = skLabels(d, a), rec = d.recommendation || null;
+  const canMerge = !app && typeof rec?.merged === "string" && !!rec.merged.trim();
+  const from = note ? "" : skFrom(d.source), lines = d.lines || {};
+  const who = (x: any, extra: string) => [SK_OWNER[x.owner] || x.owner, extra, x.licence ? "licence " + x.licence : ""].filter(Boolean).join(" · ");
+  const pick = rec?.choice && labels[rec.choice] && !(app && rec.choice !== "keep") && (rec.choice !== "merge" || canMerge) ? rec.choice : "";
+  return (
+    <div class={"ask rv-item sk-dec enter" + (said ? " done" : "")} data-id={d.id}>
+      <div class="meta">{[note ? "Note" : "Skill", when(d.made)].filter(Boolean).join("  ·  ")}</div>
+      <h4>{skHeadline(d)}</h4>
+      <div class="sk-sides">
+        {note ? <><Side tag="First" name={d.a} desc={lines.a || ""} where={skHome(d.a_dir)} whereTitle={d.a_dir} /><Side tag="Second" name={d.b} desc={lines.b || ""} where={skHome(d.b_dir)} whereTitle={d.b_dir} /></>
+          : <><Side tag="In use" name={d.a} who={who(a, a.origin === "project" ? "this project's" : "")} desc={a.description} where={a.source || skHome(d.a_dir)} whereTitle={[a.source, d.a_dir].filter(Boolean).join("\n")} scripts={a.scripts} />
+            <Side tag="New" name={d.b} who={who(b, from ? "from " + from : "")} desc={b.description} where={b.source || skHome(d.source || d.b_dir)} whereTitle={[b.source, d.source || d.b_dir].filter(Boolean).join("\n")} scripts={b.scripts} /></>}
+      </div>
+      {!rec ? <div class="plain-words sk-rec none"><b>No suggestion yet</b><p>A cheap AI reads both and suggests one when one is connected (Settings, Connections). You can decide without it.</p><small class="sk-by"></small></div>
+        : <div class={"plain-words sk-rec" + (pick ? "" : " none")}><b>{pick ? "Suggested: " + labels[pick] : "No clear pick"}</b>{rec.why && <p>{rec.why}</p>}<small class="sk-by">{rec.by ? "by " + rec.by : ""}</small></div>}
+      {canMerge && <details class="moreinfo sk-merged"><summary>See the merged version</summary><pre>{rec.merged}</pre></details>}
+      <div class="act">
+        {["keep", "replace", "merge", "keep_both"].filter((c) => !(app && (c === "replace" || c === "merge")) && !(c === "merge" && !canMerge)).map((c) => (
+          <button class={"pill" + (c === pick ? " main" : "")} disabled={sk.busy} title={c === pick ? "The suggestion" : undefined} onClick={() => skDecide(d, c)}>{labels[c]}</button>
+        ))}
+      </div>
+      <p class="sub sk-own" hidden={!app}>This is one of Fridae's own skills, so it stays as it is: keep it, or keep both.</p>
+      <p class="rv-err">{sk.cardErr.get(d.id) || ""}</p>
+      <div class="rv-said">{said || ""}</div>
+    </div>
+  );
+}
+
 function Library() {
-  const [open, setOpen] = useState(() => { try { return localStorage.getItem("skills-shown") !== "0"; } catch (e) { return true; } });
+  const [open, setOpen] = useState(() => { try { return localStorage.getItem("skills-shown") !== "0"; } catch { return true; } });
   const [filter, setFilter] = useState("");
-  const fold = () => { try { localStorage.setItem("skills-shown", open ? "0" : "1"); } catch (e) {} setOpen(!open); };
+  const fold = () => { try { localStorage.setItem("skills-shown", open ? "0" : "1"); } catch {} setOpen(!open); };
   const all: any[] = sk.data ? (sk.data.skills || []).slice().sort((x: any, y: any) => (+skPinned(y) - +skPinned(x)) || (x.name || x.id || "").localeCompare(y.name || y.id || "")) : [];
   const words = filter.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const hay = (s: any) => [s.name, s.id, s.description, SK_OWNER[s.owner], s.owner, SK_APPLIES[s.applies], skPinned(s) ? "pinned" : "", (s.examples || []).join(" ")].join(" ").toLowerCase();
   const list = words.length ? all.filter((s) => { const h = hay(s); return words.every((w) => h.includes(w)); }) : all;
   return (
-    <Group id="set-your-skills" find="library pinned" titleCls="sk-h" title={<>Your skills <span id="sk-n">{sk.data ? (list.length === all.length ? String(all.length) : list.length + " of " + all.length) : ""}</span></>}
+    <Group id="set-your-skills" find="library pinned" titleCls="sk-h" title={<>Your skills <span id="sk-n">{sk.data ? (list.length === all.length ? String(all.length) : `${list.length} of ${all.length}`) : ""}</span></>}
       act={<button class="pill sm" id="sk-fold" aria-expanded={open} aria-controls="sk-body" onClick={fold}>{open ? "Hide" : "Show"}</button>} boxId="sk-body" boxHidden={!open}>
       <div class="sk-search-wrap">
         <span class="sk-search-ico" aria-hidden="true">{Lens}</span>
@@ -26,16 +68,12 @@ function Library() {
       </div>
       <div class="sk-grid" id="sk-list">
         {!sk.data ? <p class="sub">Loading...</p>
-          : !list.length ? <p class="sub">{all.length ? "No skill matches “" + words.join(" ") + "”." : "No skills yet."}</p>
+          : !list.length ? <p class="sub">{all.length ? `No skill matches “${words.join(" ")}”.` : "No skills yet."}</p>
           : list.map((s) => {
             const meta = [SK_OWNER[s.owner] || s.owner, SK_APPLIES[s.applies] || ""].filter(Boolean).join(" · ");
             return (
               <div class="sk-card" key={s.id || s.name}>
-                <div class="sk-card-top">
-                  <b>{s.name || s.id}</b>
-                  {skPinned(s) && <span class="sk-pin" title="Pinned in every AI's instructions">{Pin}</span>}
-                  {meta && <span class="sk-badge">{meta}</span>}
-                </div>
+                <div class="sk-card-top"><b>{s.name || s.id}</b>{skPinned(s) && <span class="sk-pin" title="Pinned in every AI's instructions">{Pin}</span>}{meta && <span class="sk-badge">{meta}</span>}</div>
                 {s.description ? <small title={s.description}>{s.description}</small> : null}
               </div>
             );
@@ -44,15 +82,13 @@ function Library() {
     </Group>
   );
 }
-/* Needs your decision holds the decision cards and the clash cards: shown when either has a card, counting both.
-   The open cards first (the first 20 clashes unless Show all was pressed), then the ones just decided, one line each. */
+
 function Decisions() {
-  const open = skOpen();
-  const cards = open.length + sk.done.size, n = open.length;
+  const open = skOpen(), n = open.length;
   return (
-    <section class="st-sec" id="sk-dec-wrap" hidden={!cards}>
+    <section class="st-sec" id="sk-dec-wrap" hidden={!(n + sk.done.size)}>
       <div class="st-sec-head"><h2 class="sk-h">Needs your decision <span id="sk-dec-n">{n ? String(n) : ""}</span></h2><div class="st-sec-act">
-        <button class="pill sm" id="sk-all" hidden={open.length < 2} disabled={sk.busy} title={open.some((d) => d.recommendation && d.recommendation.choice) ? "Take every suggestion; those without one stay here" : "No suggestions yet"} onClick={skAcceptAll}>Accept all recommendations</button></div></div>
+        <button class="pill sm" id="sk-all" hidden={n < 2} disabled={sk.busy} title={open.some((d) => d.recommendation?.choice) ? "Take every suggestion; those without one stay here" : "No suggestions yet"} onClick={skAcceptAll}>Accept all recommendations</button></div></div>
       <p class="sub sk-err" id="sk-all-err" role="status">{sk.allErr}</p>
       <div class="rv-list sk-decs" id="sk-decs">
         {open.map((d) => <DecisionCard key={d.id} d={d} />)}
@@ -61,32 +97,21 @@ function Decisions() {
     </section>
   );
 }
-/* the one-time line saying how the skills and notes were sorted into categories, until it is closed */
-function Sorted() {
-  /* told to the app only once the Skills page is really in front (it is drawn, hidden, before that) */
-  useEffect(() => { if (sk.sorted && shown("skills")) skSortedShown(); });
-  if (!sk.sorted) return null;
-  return <div class="notice sk-sorted" id="sk-sorted" role="status"><span style={{ flex: 1 }}>{sk.sorted}</span><button class="pill sm" onClick={skSortedClose}>Got it</button></div>;
-}
-/* what the move into Knowledge could not move, with where it still is: listed for as long as it stays there */
-function LeftBehind() {
-  if (!sk.left.length) return null;
-  const n = sk.left.length;
-  return (
-    <div class="notice sk-left" id="sk-left" role="status">
-      <div style={{ flex: 1 }}>
-        <p>{n === 1 ? "1 item could not be moved into Knowledge and is still where it was." : n + " items could not be moved into Knowledge and are still where they were."} Fridae tries again each time it starts; nothing was lost.</p>
-        <ul class="sk-left-list">{sk.left.map((x) => <li key={x.path}><code>{x.path}</code>{x.reason ? <span class="sub"> · {x.reason}</span> : null}</li>)}</ul>
-      </div>
-    </div>
-  );
-}
+
 export function Skills() {
   changed.use();
+  useEffect(() => { if (sk.sorted && shown("skills")) skSortedShown(); });
   return (
     <>
-      <Sorted />
-      <LeftBehind />
+      {sk.sorted && <div class="notice sk-sorted" id="sk-sorted" role="status"><span style={{ flex: 1 }}>{sk.sorted}</span><button class="pill sm" onClick={skSortedClose}>Got it</button></div>}
+      {sk.left.length > 0 && (
+        <div class="notice sk-left" id="sk-left" role="status">
+          <div style={{ flex: 1 }}>
+            <p>{sk.left.length === 1 ? "1 item could not be moved into Knowledge and is still where it was." : `${sk.left.length} items could not be moved into Knowledge and are still where they were.`} Fridae tries again each time it starts; nothing was lost.</p>
+            <ul class="sk-left-list">{sk.left.map((x) => <li key={x.path}><code>{x.path}</code>{x.reason ? <span class="sub"> · {x.reason}</span> : null}</li>)}</ul>
+          </div>
+        </div>
+      )}
       <Group id="set-import" title="Import and tidy up">
         <SettingsRow id="set-sk-import" title="Import skills" desc="Scan Claude Code, Codex, Cursor, OpenCode, and Gemini folders for new skills."
           ctl={<button class="pill sm" id="sk-import" disabled={sk.importing} onClick={skImport}>Import now</button>}>

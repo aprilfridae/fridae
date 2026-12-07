@@ -1,26 +1,18 @@
-"""Promo recipe: load a JSON recipe and check it before anything renders.
-
-  load_recipe("promo.json")   -> dict, or raises RecipeError with .problems
-  validate(recipe, base_dir)  -> list of problems (empty = valid)
-"""
+"""Promo recipe: load and validate promo.json before rendering."""
 import json, math, ntpath, os
 
 _FALLBACK_STYLES = ("hype", "cinematic", "meme", "countdown", "update-log", "lyric", "showcase", "pov")
 
-
 def _style_names():
-    """Style names = the JSON files in promo/src/styles (one per style); the built-in list if that folder is missing."""
     try:
         import rbxpaths
-        folder = os.path.join(rbxpaths.KIT, "promo", "src", "styles")
-        names = sorted(f[:-5] for f in os.listdir(folder) if f.endswith(".json"))
+        names = sorted(f[:-5] for f in os.listdir(os.path.join(rbxpaths.KIT, "promo", "src", "styles")) if f.endswith(".json"))
     except (ImportError, OSError):
         names = []
     if not names:
         return _FALLBACK_STYLES
-    order = [s for s in _FALLBACK_STYLES if s in names]  # keep the familiar order, new styles after
+    order = [s for s in _FALLBACK_STYLES if s in names]
     return tuple(order + [s for s in names if s not in order])
-
 
 STYLES = _style_names()
 CAPTION_SOURCES = ("voice", "music", "none", "words")
@@ -32,46 +24,32 @@ class RecipeError(Exception):
         self.problems = list(problems)
         super().__init__("; ".join(self.problems))
 
-
 def _num(v):
-    """A real number: not a yes/no, and never NaN or infinity."""
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
-
 def _resolve(path, base_dir):
-    # a Windows drive path like C:\\Users\\x is absolute on any OS
     return path if os.path.isabs(path) or ntpath.isabs(path) else os.path.join(base_dir, path)
 
-
 def scene_duration(scene):
-    """Seconds a scene takes on screen."""
-    if "title" in scene:
-        return float(scene.get("duration", 0))
-    return (float(scene["out"]) - float(scene["in"])) / float(scene.get("speed", 1))
-
+    return float(scene.get("duration", 0)) if "title" in scene else (float(scene["out"]) - float(scene["in"])) / float(scene.get("speed", 1))
 
 def recipe_duration(recipe):
-    """Total seconds of all scenes."""
     return sum(scene_duration(s) for s in recipe.get("scenes", []))
 
-
 def _tolerant_total(scenes):
-    """Total of the scenes that parse, so one bad scene does not hide other checks."""
     total = 0.0
     for s in scenes:
         try:
             d = scene_duration(s)
+            if d > 0:
+                total += d
         except (TypeError, ValueError, KeyError, ZeroDivisionError, AttributeError):
-            continue
-        if d > 0:
-            total += d
+            pass
     return total
-
 
 def _check_scene(i, s, base_dir, problems):
     if not isinstance(s, dict):
-        problems.append("scene %d: must be an object with 'clip' or 'title'." % i)
-        return
+        return problems.append("scene %d: must be an object with 'clip' or 'title'." % i)
     if "clip" in s:
         clip = s["clip"]
         if not isinstance(clip, str) or not clip:
@@ -107,25 +85,19 @@ def _check_scene(i, s, base_dir, problems):
     else:
         problems.append("scene %d: needs either 'clip' or 'title'." % i)
 
-
 def _audio_length(path, base_dir, durations):
     if durations is not None:
-        for key in (path, _resolve(path, base_dir)):
-            if key in durations:
-                return durations[key]
-        return None
+        return next((durations[k] for k in (path, _resolve(path, base_dir)) if k in durations), None)
     try:
         from rbxpromo.probe import probe_file
         return float(probe_file(_resolve(path, base_dir))["duration"])
     except Exception:
         return None
 
-
 def validate(recipe, base_dir, durations=None):
-    """Return a list of problems (full sentences); empty means the recipe is valid."""
-    problems = []
     if not isinstance(recipe, dict):
         return ["The recipe must be a JSON object."]
+    problems = []
     if recipe.get("version") != 1:
         problems.append("'version' must be 1.")
     if recipe.get("size") != [1080, 1920]:
@@ -140,7 +112,6 @@ def validate(recipe, base_dir, durations=None):
         scenes = []
     for i, s in enumerate(scenes):
         _check_scene(i, s, base_dir, problems)
-
     audio = recipe.get("audio") or {}
     if not isinstance(audio, dict):
         problems.append("'audio' must be an object.")
@@ -171,7 +142,6 @@ def validate(recipe, base_dir, durations=None):
         if key == "voice" and length is not None and total > 0 and length > total + 0.05:
             problems.append("The voice is %.1f s but the video is %.1f s; the voice would be cut off. "
                             "Lengthen the scenes or shorten the voice." % (length, total))
-
     caps = recipe.get("captions")
     if caps is not None:
         if not isinstance(caps, dict):
@@ -187,14 +157,11 @@ def validate(recipe, base_dir, durations=None):
                     problems.append("captions words file not found: %s" % w)
     for key, fields in (("end_card", ("title", "cta")), ("post", ("caption",))):
         v = recipe.get(key)
-        if v is not None:
-            if not isinstance(v, dict) or not all(isinstance(v.get(f), str) for f in fields):
-                problems.append("'%s' must be an object with text fields: %s." % (key, ", ".join(fields)))
+        if v is not None and (not isinstance(v, dict) or not all(isinstance(v.get(f), str) for f in fields)):
+            problems.append("'%s' must be an object with text fields: %s." % (key, ", ".join(fields)))
     return problems
 
-
 def load_recipe(path):
-    """Read a recipe file and validate it; paths inside resolve against its folder."""
     try:
         with open(path, encoding="utf-8") as f:
             recipe = json.load(f)

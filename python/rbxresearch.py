@@ -1,17 +1,4 @@
-"""What is working on Roblox right now: the public charts, summarised for finding a game to build.
-
-  rbx.py research snapshot              the summary: genres, openings, rising games, the top of each chart
-  rbx.py research snapshot --out f.json also save everything as JSON (the app's New project page reads this)
-  rbx.py research chart top-earning     one chart in full
-
-It reads the charts the Roblox website shows a visitor who is not signed in (Top Playing Now, Top Trending,
-Up-and-Coming, Top Earning, Top Rated, and the trending list of each genre), then looks up each game's age,
-visits and genre. Nothing is sent but a random session id.
-
-What the numbers can and cannot say: "players" is how many are in a game at this moment, not an average; each
-chart shows only about its top hundred; a game that is in a chart has already succeeded, so the failures are
-invisible; nothing here measures how long players stay or what a game earns, only that it is in Top Earning.
-"""
+"""Public Roblox charts summarised into genres, market signals, rising games, and full chart listings."""
 import datetime, statistics, time, uuid
 
 from rbxmarket import GAMES, MarketError, _get
@@ -20,12 +7,10 @@ EXPLORE = "https://apis.roblox.com/explore-api/v1/get-sorts"
 MAIN = ["top-playing-now", "top-trending", "up-and-coming", "top-earning", "top-rated", "top-revisited"]
 YOUNG_DAYS, NEW_DAYS = 365, 120
 
-
 def _charts():
-    """Every chart Roblox lists, in its order: {id: {"name", "games": [raw rows]}}."""
     session, token, out = str(uuid.uuid4()), None, {}
     for _ in range(8):
-        page = _get(EXPLORE, dict({"sessionId": session}, **({"sortsPageToken": token} if token else {})))
+        page = _get(EXPLORE, {"sessionId": session, **({"sortsPageToken": token} if token else {})})
         for s in page.get("sorts", []):
             if s.get("games"):
                 out[s["sortId"]] = {"name": s.get("sortDisplayName") or s["sortId"], "games": s["games"]}
@@ -36,10 +21,7 @@ def _charts():
         raise MarketError("Roblox's charts came back empty. The endpoint may have changed.")
     return out
 
-
 def _details(ids):
-    """Age, visits and genre for many games. Roblox limits how fast this may be asked, so the requests are
-    spaced out and retried; whatever could not be fetched is simply left out (those games show "?" for age)."""
     out = {}
     for i in range(0, len(ids), 50):
         for attempt in range(4):
@@ -49,40 +31,33 @@ def _details(ids):
                 break
             except MarketError as e:
                 if "rate-limiting" not in str(e):
-                    break  # this batch cannot be read; carry on with the rest
+                    break
                 if attempt == 3:
-                    return out  # still limited after waiting: stop asking
+                    return out
                 time.sleep(8 * (attempt + 1))
         time.sleep(1.0)
     return out
 
-
 def _days_since(stamp, now):
     try:
-        then = datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
-        return max(0, int((now - then).total_seconds() // 86400))
+        return max(0, int((now - datetime.datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))).total_seconds() // 86400))
     except ValueError:
         return None
 
-
 def _game(raw, extra, now):
     up, down = raw.get("totalUpVotes") or 0, raw.get("totalDownVotes") or 0
-    return {
-        "id": raw["universeId"], "place": raw.get("rootPlaceId"), "name": (raw.get("name") or "").strip(),
-        "players": raw.get("playerCount") or 0, "likes": round(100 * up / (up + down)) if up + down else None, "votes": up + down,
-        "genre": extra.get("genre_l1") or raw.get("genreL1") or "Unsorted", "subgenre": extra.get("genre_l2") or "",
-        "age_days": _days_since(extra.get("created"), now), "updated_days": _days_since(extra.get("updated"), now),
-        "visits": extra.get("visits"), "favorites": extra.get("favoritedCount"),
-    }
-
+    return {"id": raw["universeId"], "place": raw.get("rootPlaceId"), "name": (raw.get("name") or "").strip(),
+            "players": raw.get("playerCount") or 0, "likes": round(100 * up / (up + down)) if up + down else None,
+            "votes": up + down, "genre": extra.get("genre_l1") or raw.get("genreL1") or "Unsorted",
+            "subgenre": extra.get("genre_l2") or "", "age_days": _days_since(extra.get("created"), now),
+            "updated_days": _days_since(extra.get("updated"), now), "visits": extra.get("visits"),
+            "favorites": extra.get("favoritedCount")}
 
 def _median(values):
-    values = [v for v in values if v is not None]
-    return round(statistics.median(values)) if values else None
-
+    vals = [v for v in values if v is not None]
+    return round(statistics.median(vals)) if vals else None
 
 def _genres(charts):
-    """One row per genre, from the Top Playing Now chart: where the players are and how open it looks."""
     top = charts["top-playing-now"]["games"]
     total = sum(g["players"] for g in top) or 1
     in_chart = lambda chart, genre: sum(1 for g in charts.get(chart, {}).get("games", []) if g["genre"] == genre)
@@ -91,17 +66,14 @@ def _genres(charts):
         games = sorted((g for g in top if g["genre"] == genre), key=lambda g: -g["players"])
         players = sum(g["players"] for g in games)
         young = [g for g in games if g["age_days"] is not None and g["age_days"] <= YOUNG_DAYS]
-        rows.append({
-            "genre": genre, "games": len(games), "players": players, "share": round(100 * players / total, 1),
-            "likes": _median(g["likes"] for g in games), "leader": games[0]["name"], "leader_share": round(100 * games[0]["players"] / (players or 1)),
-            "young_games": len(young), "young_share": round(100 * sum(g["players"] for g in young) / (players or 1)),
-            "earning": in_chart("top-earning", genre), "rising": in_chart("up-and-coming", genre),
-        })
+        rows.append({"genre": genre, "games": len(games), "players": players, "share": round(100 * players / total, 1),
+                     "likes": _median(g["likes"] for g in games), "leader": games[0]["name"],
+                     "leader_share": round(100 * games[0]["players"] / (players or 1)), "young_games": len(young),
+                     "young_share": round(100 * sum(g["players"] for g in young) / (players or 1)),
+                     "earning": in_chart("top-earning", genre), "rising": in_chart("up-and-coming", genre)})
     return sorted(rows, key=lambda r: -r["players"])
 
-
 def _signals(genres, overall_likes):
-    """Plain observations worth a second look. Each one is a reason to dig, not a conclusion."""
     out = []
     for r in genres:
         if r["games"] < 3:
@@ -123,19 +95,16 @@ def _signals(genres, overall_likes):
             out.append("%s has %d games in Up-and-Coming: a lot of new releases are landing here." % (g, r["rising"]))
     return out
 
-
 def snapshot():
-    """Fetch the charts and work out the summary. Returns one dict (see the keys at the end)."""
-    now = datetime.datetime.now(datetime.timezone.utc)
-    raw = _charts()
+    now, raw = datetime.datetime.now(datetime.timezone.utc), _charts()
     if "top-playing-now" not in raw:
         raise MarketError("Roblox's charts no longer include Top Playing Now. The endpoint has changed.")
     ids = list(dict.fromkeys(g["universeId"] for c in raw.values() for g in c["games"]))
     extra = _details(ids)
-    charts = {cid: {"name": c["name"], "games": [_game(g, extra.get(g["universeId"], {}), now) for g in c["games"] if not g.get("isSponsored")]}
+    charts = {cid: {"name": c["name"], "games": [_game(g, extra.get(g["universeId"], {}), now)
+                                                 for g in c["games"] if not g.get("isSponsored")]}
               for cid, c in raw.items()}
-    genres = _genres(charts)
-    seen, rising = set(), []
+    genres, seen, rising = _genres(charts), set(), []
     for cid, c in charts.items():
         if cid in ("up-and-coming", "top-trending") or cid.startswith("trending-in-"):
             for g in c["games"]:
@@ -148,7 +117,6 @@ def snapshot():
             "players_in_top": sum(g["players"] for g in charts["top-playing-now"]["games"]), "median_likes": overall,
             "genres": genres, "signals": _signals(genres, overall), "rising": rising[:40], "charts": charts}
 
-
 def _count(n):
     if n is None:
         return "?"
@@ -157,18 +125,14 @@ def _count(n):
             return "%.1f%s" % (n / size, unit)
     return str(int(n))
 
-
 def _age(days):
-    if days is None:
-        return "?"
-    return "%dd" % days if days < 60 else "%dmo" % (days // 30) if days < 730 else "%dy" % (days // 365)
-
+    return "?" if days is None else ("%dd" % days if days < 60 else "%dmo" % (days // 30) if days < 730 else "%dy" % (days // 365))
 
 def _line(k, g):
     kind = g["genre"] + (" / " + g["subgenre"] if g["subgenre"] else "")
     return "%2d. %s | %s playing | %s%% likes | %s | %s old | %s visits | id %d" % (
-        k, g["name"][:60], _count(g["players"]), "?" if g["likes"] is None else g["likes"], kind, _age(g["age_days"]), _count(g["visits"]), g["id"])
-
+        k, g["name"][:60], _count(g["players"]), "?" if g["likes"] is None else g["likes"], kind, _age(g["age_days"]),
+        _count(g["visits"]), g["id"])
 
 def chart_text(snap, chart, limit=100):
     c = snap["charts"].get(chart)
@@ -176,9 +140,7 @@ def chart_text(snap, chart, limit=100):
         raise MarketError("There is no chart called \"%s\". Charts: %s" % (chart, ", ".join(snap["charts"])))
     return "%s (%s), as of %s\n" % (c["name"], chart, snap["date"]) + "\n".join(_line(k, g) for k, g in enumerate(c["games"][:limit], 1))
 
-
 def digest(snap):
-    """The summary an agent reads: small enough to take in at once, with ids for looking closer."""
     out = ["Roblox public charts, %s. %d games seen across %d charts. Top Playing Now holds %s players; median like ratio %s%%."
            % (snap["date"], snap["games_seen"], len(snap["charts"]), _count(snap["players_in_top"]),
               "?" if snap["median_likes"] is None else snap["median_likes"]),
@@ -186,10 +148,9 @@ def digest(snap):
              if snap["details_for"] < snap["games_seen"] else []),
            "", "GENRES (from Top Playing Now; young = under a year old; earning / rising = how many of the genre are in those charts)",
            "genre | games | players | share | median likes | leader (its share of the genre) | young games (their share) | earning | rising"]
-    for r in snap["genres"]:
-        out.append("%s | %d | %s | %s%% | %s%% | %s (%d%%) | %d (%d%%) | %d | %d" % (
-            r["genre"], r["games"], _count(r["players"]), r["share"], "?" if r["likes"] is None else r["likes"], r["leader"][:40],
-            r["leader_share"], r["young_games"], r["young_share"], r["earning"], r["rising"]))
+    out += ["%s | %d | %s | %s%% | %s%% | %s (%d%%) | %d (%d%%) | %d | %d" % (
+        r["genre"], r["games"], _count(r["players"]), r["share"], "?" if r["likes"] is None else r["likes"], r["leader"][:40],
+        r["leader_share"], r["young_games"], r["young_share"], r["earning"], r["rising"]) for r in snap["genres"]]
     out += ["", "WORTH A SECOND LOOK (reasons to dig, not conclusions)"] + ["- " + s for s in snap["signals"] or ["nothing stood out by the rules used"]]
     out += ["", "NEW GAMES ALREADY CHARTING (under %d days old, from the trending and up-and-coming lists)" % NEW_DAYS]
     out += [_line(k, g) for k, g in enumerate(snap["rising"][:20], 1)] or ["none"]
@@ -203,26 +164,20 @@ def digest(snap):
             "succeeded, so failures are invisible; nothing here measures retention or revenue."]
     return "\n".join(out)
 
-
 def run(action, a=None, snap=None):
-    a = a or {}
-    if snap is None:
-        snap = snapshot()
+    a, snap = a or {}, snapshot() if snap is None else snap
     if action == "chart":
         return chart_text(snap, str(a.get("chart") or ""))
     if action == "snapshot":
         return digest(snap)
     raise MarketError("action must be \"snapshot\" or \"chart\"")
 
-
 def _cmd(a):
-    # --out is the command line's: the tool itself (rbx_research) writes no file
     snap = snapshot()
     if a.out:
         from rbxpaths import write_json
         write_json(a.out, snap)
     print(run(a.action, {"chart": a.chart}, snap=snap))
-
 
 def register(sub):
     r = sub.add_parser("research", help="Roblox's public charts summarised: genres, openings, rising games")

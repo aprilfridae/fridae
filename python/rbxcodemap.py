@@ -1,45 +1,32 @@
-"""Code map: a map of a project's code (which file uses which, and what each one holds) that every chat can ask
-before it opens files, and that Overview > Chats draws around the project.
-
-  rbx.py codemap build --project <folder> --out <map folder>
-  rbx.py codemap ask --out <map folder> --what query|path|explain|affected|report --text "..." [--to "..."]
-
-The map is built by Graphify (github.com/Graphify-Labs/graphify, Apache-2.0; see THIRD_PARTY.md) from the code
-alone: no AI, no tokens. It never writes into the project: a copy of the project's code and notes is kept in the
-map folder (the app's own folder, one per project), and Graphify reads that copy. Roblox code gets a pass of its
-own first (Graphify reads Luau with a plain Lua reader, which stops at Luau's types), and afterwards the map gets
-what Graphify cannot see in a Roblox game: which script require()s which module (from the Rojo project file or the
-service folders), and which scripts fire or answer each RemoteEvent and RemoteFunction.
-
-The map folder holds:
-  shadow/     the copy Graphify reads (Luau cleaned, line numbers kept)
-  out/        Graphify's own files (graph.json, GRAPH_REPORT.md, its cache)
-  files.json  the slim per-file map Overview draws
-  state.json  when it was built, how big it is, or why it failed
-"""
-import fnmatch, io, json, os, re, sys, threading, time
+"""Code map: Graphify-based code graph + Roblox require()/remote links."""
+import contextlib, fnmatch, io, json, os, re, sys, time
 from collections import deque
-from contextlib import redirect_stdout, redirect_stderr
-
+from contextlib import redirect_stderr, redirect_stdout
 import rbxpaths
 
-CLEANER = 4                     # bump when clean_luau or walk filters change, so copies stay in step
-MAX_FILES = 3000                # files copied into the map
-MAX_DOCS = 80                   # markdown/doc cap (shallowest first) so doc vaults do not crowd out code
-MAX_BYTES = 512 * 1024          # a bigger file is left out (generated or data)
-DRAW_FILES = 140                # files Overview draws, the most connected first
-SKIP_DIRS = {"node_modules", "Packages", "DevPackages", "ServerPackages", "venv", ".venv", "env", "__pycache__",
-             "build", "dist", "target", "out", "art", "promo", "store_art", "work", "mockups", "vendor",
-             "graphify-out", "site-packages", "Pods", "DerivedData",
-             "build-out", "_internal", "coverage", "obj", "bin", "Intermediate", "Saved", "Library",
-             "logs", "tmp", "temp", "__pypackages__", "storybook-static", "wheels", "htmlcov"}
+CLEANER, MAX_FILES, MAX_DOCS, MAX_BYTES, DRAW_FILES = 4, 3000, 80, 512 * 1024, 140
+SKIP_DIRS = {
+    "node_modules", "Packages", "DevPackages", "ServerPackages", "venv", ".venv", "env", "__pycache__",
+    "build", "dist", "target", "out", "art", "promo", "store_art", "work", "mockups", "vendor",
+    "graphify-out", "site-packages", "Pods", "DerivedData", "build-out", "_internal", "coverage",
+    "obj", "bin", "Intermediate", "Saved", "Library", "logs", "tmp", "temp", "__pypackages__",
+    "storybook-static", "wheels", "htmlcov",
+}
 SKIP_DIR_SUFFIXES = (".egg-info", ".dist-info", ".app", ".framework", ".xcframework", ".dSYM",
                      ".xcarchive", ".xcodeproj", ".xcworkspace", ".bundle")
 MINIFIED_SUFFIXES = (".min.js", ".min.mjs", ".min.cjs", ".bundle.js", ".bundle.mjs", ".chunk.js")
-DOC_EXTS = {".md", ".mdx"}
+DOC_EXTS, LUAU = {".md", ".mdx"}, {".lua", ".luau"}
 LEAVE_OUT = {".json", ".yaml", ".yml", ".txt", ".css", ".sql", ".sln", ".csproj", ".xaml", ".html"}
-LUAU = {".lua", ".luau"}
-
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_NUM = re.compile(r"0[xX][0-9A-Fa-f_]+|0[bB][01_]+|(\d[\d_]*\.?[\d_]*|\.\d[\d_]*)([eE][+-]?\d+)?")
+_OPS = ["...", "..=", "//=", "::", "->", "==", "~=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=", "^=", "//"]
+_EXPR_BEFORE = {"=", "(", ",", "{", "[", "return", "and", "or", "not", "==", "~=", "<", ">", "<=", ">=", "..", "+",
+                "-", "*", "/", "//", "%", "^", "#", "then", "else", "do", "in", ":", ";"}
+SERVICES = {"ReplicatedStorage", "ServerScriptService", "StarterGui", "StarterPlayer", "ServerStorage",
+            "ReplicatedFirst", "Workspace", "StarterPack", "Lighting", "SoundService", "Teams", "Chat"}
+_FIRE = {"FireServer", "FireClient", "FireAllClients", "InvokeServer", "InvokeClient"}
+_ANSWER = {"OnServerEvent", "OnClientEvent", "OnServerInvoke", "OnClientInvoke"}
+_REMOTE_SUFFIX = re.compile(r"(Remote|RemoteEvent|RemoteFunction|Event|Function|RE|RF)$")
 
 def code_exts():
     try:
@@ -49,39 +36,25 @@ def code_exts():
         return {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".hpp",
                 ".cs", ".rb", ".swift", ".kt", ".lua", ".luau", ".php", ".dart", ".vue", ".svelte", ".sh"}
 
-
-# ---------------------------------------------------------------------------------------------------------------
-# Luau -> Lua the reader understands. Every newline stays where it was, so line numbers in the map are the real ones.
-
-_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_NUM = re.compile(r"0[xX][0-9A-Fa-f_]+|0[bB][01_]+|(\d[\d_]*\.?[\d_]*|\.\d[\d_]*)([eE][+-]?\d+)?")
-_OPS = ["...", "..=", "//=", "::", "->", "==", "~=", "<=", ">=", "..", "+=", "-=", "*=", "/=", "%=", "^=", "//"]
-_EXPR_BEFORE = {"=", "(", ",", "{", "[", "return", "and", "or", "not", "==", "~=", "<", ">", "<=", ">=", "..", "+",
-                "-", "*", "/", "//", "%", "^", "#", "then", "else", "do", "in", ":", ";"}
-
-
+# ------------------------------------------------------------------ Luau -> Lua cleaner (preserves line numbers)
 class Tok:
     __slots__ = ("kind", "text", "pre", "line")
-
-    def __init__(self, kind, text, pre, line):
-        self.kind, self.text, self.pre, self.line = kind, text, pre, line
-
-    def __repr__(self):
-        return "Tok(%s,%r)" % (self.kind, self.text)
-
+    def __init__(self, kind, text, pre, line): self.kind, self.text, self.pre, self.line = kind, text, pre, line
+    def __repr__(self): return "Tok(%s,%r)" % (self.kind, self.text)
 
 def _long_bracket(src, i):
-    """At '[', the end of a [[...]] or [==[...]==] long bracket, or -1."""
-    m = re.match(r"\[(=*)\[", src[i:])
-    if not m:
+    if not (m := re.match(r"\[(=*)\[", src[i:])):
         return -1
     close = "]" + m.group(1) + "]"
     j = src.find(close, i + len(m.group(0)))
     return len(src) if j < 0 else j + len(close)
 
+def _skip_quoted(src, j, quote, n):
+    while j < n and src[j] != quote and src[j] != "\n":
+        j += 2 if src[j] == "\\" else 1
+    return j
 
 def _istr_end(src, i):
-    """At a backtick: the end of its string, an interpolation's {...} (with strings and backticks of its own) inside."""
     n, j = len(src), i + 1
     while j < n and src[j] != "`":
         if src[j] == "\\":
@@ -92,22 +65,16 @@ def _istr_end(src, i):
                 c = src[j]
                 if c == "`":
                     j = _istr_end(src, j)
-                    continue
-                if c in "\"'":
-                    k = j + 1
-                    while k < n and src[k] != c and src[k] != "\n":
-                        k += 2 if src[k] == "\\" else 1
-                    j = k + 1
-                    continue
-                depth += 1 if c == "{" else -1 if c == "}" else 0
-                j += 1
+                elif c in "\"'":
+                    j = _skip_quoted(src, j + 1, c, n) + 1
+                else:
+                    depth += 1 if c == "{" else (-1 if c == "}" else 0)
+                    j += 1
         else:
             j += 1
     return min(j + 1, n)
 
-
 def tokenize(src):
-    """Lua/Luau tokens; comments and spaces ride along in each token's .pre, so join(pre+text) gives the file back."""
     toks, i, n, pre, line = [], 0, len(src), "", 1
     while i < n:
         c = src[i]
@@ -115,70 +82,46 @@ def tokenize(src):
             j = i
             while j < n and src[j] in " \t\r\n\f\v":
                 j += 1
-            pre += src[i:j]
-            i = j
+            pre, i = pre + src[i:j], j
             continue
         if src.startswith("--", i):
             j = _long_bracket(src, i + 2) if src.startswith("[", i + 2) else -1
             if j < 0:
                 j = src.find("\n", i)
                 j = n if j < 0 else j
-            pre += src[i:j]
-            i = j
+            pre, i = pre + src[i:j], j
             continue
         line += pre.count("\n")
         start = i
         if c in "\"'":
-            j = i + 1
-            while j < n and src[j] != c and src[j] != "\n":
-                j += 2 if src[j] == "\\" else 1
-            i, kind = min(j + 1, n), "str"
+            i, kind = min(_skip_quoted(src, i + 1, c, n) + 1, n), "str"
         elif c == "`":
             i, kind = _istr_end(src, i), "istr"
-        elif c == "[" and _long_bracket(src, i) > 0:
-            i, kind = _long_bracket(src, i), "str"
-        elif (c.isalpha() or c == "_") and _NAME.match(src, i):
-            i, kind = _NAME.match(src, i).end(), "name"
-        elif (c.isdigit() or (c == "." and i + 1 < n and src[i + 1].isdigit())) and _NUM.match(src, i):
-            i, kind = _NUM.match(src, i).end(), "num"
+        elif c == "[" and (lb := _long_bracket(src, i)) > 0:
+            i, kind = lb, "str"
+        elif (c.isalpha() or c == "_") and (m := _NAME.match(src, i)):
+            i, kind = m.end(), "name"
+        elif (c.isdigit() or (c == "." and i + 1 < n and src[i + 1].isdigit())) and (m := _NUM.match(src, i)):
+            i, kind = m.end(), "num"
         else:
-            for op in _OPS:
-                if src.startswith(op, i):
-                    i += len(op)
-                    break
-            else:
-                i += 1
-            kind = "op"
+            op = next((o for o in _OPS if src.startswith(o, i)), None)
+            i, kind = i + (len(op) if op else 1), "op"
         toks.append(Tok(kind, src[start:i], pre, line))
-        line += src[start:i].count("\n")
-        pre = ""
+        line, pre = line + src[start:i].count("\n"), ""
     toks.append(Tok("eof", "", pre, line + pre.count("\n")))
-    toks += [Tok("eof", "", "", toks[-1].line) for _ in range(4)]  # room to look a few tokens past the end
-    return toks
-
+    return toks + [Tok("eof", "", "", toks[-1].line) for _ in range(4)]
 
 def _blank(text):
     return re.sub(r"[^\n]", " ", text)
 
-
 class _Cleaner:
-    def __init__(self, toks):
-        self.t = toks
+    def __init__(self, toks): self.t = toks
+    def at(self, i, text): return i < len(self.t) and self.t[i].text == text and self.t[i].kind in ("op", "name")
 
     def kill(self, a, b):
-        """Blank tokens a..b-1 (their comments and spaces stay)."""
         for k in range(a, b):
             if self.t[k].kind != "eof":
                 self.t[k].text = _blank(self.t[k].text)
-
-    def at(self, i, text):
-        return i < len(self.t) and self.t[i].text == text and self.t[i].kind in ("op", "name")
-
-    def split(self, i):
-        """'>=' read as one token closes a generic: make it '>' then '='."""
-        tok = self.t[i]
-        tok.text = ">"
-        self.t.insert(i + 1, Tok("op", "=", "", tok.line))
 
     def balanced(self, i, open_, close):
         depth = 0
@@ -187,7 +130,8 @@ class _Cleaner:
                 depth += 1
             elif self.at(i, close) or (close == ">" and depth == 1 and self.at(i, ">=")):
                 if self.t[i].text == ">=":
-                    self.split(i)
+                    self.t[i].text = ">"
+                    self.t.insert(i + 1, Tok("op", "=", "", self.t[i].line))
                 depth -= 1
                 if depth == 0:
                     return i + 1
@@ -195,10 +139,8 @@ class _Cleaner:
         return i
 
     def skip_type(self, i):
-        """The index just past a type starting at i."""
         t = self.t
-        if self.at(i, "|") or self.at(i, "&"):
-            i += 1
+        i += int(self.at(i, "|") or self.at(i, "&"))
         while i < len(t) and t[i].kind != "eof":
             if self.at(i, "<"):
                 i = self.balanced(i, "<", ">")
@@ -222,37 +164,29 @@ class _Cleaner:
                 return i
             while self.at(i, "?"):
                 i += 1
-            if self.at(i, "->"):
-                i += 1
-                continue
-            if self.at(i, "|") or self.at(i, "&"):
+            if self.at(i, "->") or self.at(i, "|") or self.at(i, "&"):
                 i += 1
                 continue
             return i
         return i
 
-    def names(self, i, stop_paren=False):
-        """A name list with optional ': type' after each (local, for, parameters); blanks the types."""
+    def names(self, i):
         t = self.t
-        while i < len(t):
-            if t[i].kind == "name" or self.at(i, "..."):
-                i += 1
-                if self.at(i, ":"):
-                    j = self.skip_type(i + 1)
-                    self.kill(i, j)
-                    i = j
-                if self.at(i, "<") and t[i + 1].kind == "name" and self.at(i + 2, ">"):  # <const>/<close> attribs
-                    i += 3
-                if self.at(i, ","):
-                    i += 1
-                    continue
-            return i
+        while i < len(t) and (t[i].kind == "name" or self.at(i, "...")):
+            i += 1
+            if self.at(i, ":"):
+                j = self.skip_type(i + 1)
+                self.kill(i, j)
+                i = j
+            if self.at(i, "<") and t[i + 1].kind == "name" and self.at(i + 2, ">"):
+                i += 3
+            if not self.at(i, ","):
+                break
+            i += 1
         return i
 
     def function(self, i):
-        """At 'function': blank generics, parameter types and the return type."""
-        t = self.t
-        i += 1
+        t, i = self.t, i + 1
         while t[i].kind == "name" or self.at(i, ".") or self.at(i, ":"):
             i += 1
         if self.at(i, "<"):
@@ -262,69 +196,50 @@ class _Cleaner:
         if not self.at(i, "("):
             return
         i = self.names(i + 1)
-        if self.at(i, ")"):
-            i += 1
-            if self.at(i, ":"):
-                self.kill(i, self.skip_type(i + 1))
+        if self.at(i, ")") and self.at(i + 1, ":"):
+            self.kill(i + 1, self.skip_type(i + 2))
 
     def type_statement(self, i):
-        """At 'type' (or 'export'): blank the whole 'type Name<...> = ...' declaration."""
-        t = self.t
-        j = i + (1 if t[i].text == "export" else 0)
+        t, j = self.t, i + int(self.t[i].text == "export")
         if not (self.at(j, "type") and t[j + 1].kind == "name"):
             return False
-        k = j + 2
-        if self.at(k, "<"):
-            k = self.balanced(k, "<", ">")
-        if self.at(k, "="):
-            self.kill(i, self.skip_type(k + 1))
-            return True
-        return False
+        k = self.balanced(j + 2, "<", ">") if self.at(j + 2, "<") else j + 2
+        if not self.at(k, "="):
+            return False
+        self.kill(i, self.skip_type(k + 1))
+        return True
 
     def run(self):
-        t = self.t
-        # if-expressions open, each waiting for its 'then' or 'else'; and ["block", depth] for a function written inside
-        # one, whose own if..then..else..end statements are left alone until its 'end'
-        ifx = []
-        prev = None
-        i = 0
+        t, ifx, prev, i = self.t, [], None, 0
         while i < len(t) and t[i].kind != "eof":
             tok = t[i]
-            if tok.kind == "op" and tok.text == "@" and t[i + 1].kind == "name":  # @native, @checked
+            if tok.kind == "op" and tok.text == "@" and t[i + 1].kind == "name":
                 self.kill(i, i + 2)
                 i += 2
                 continue
             if tok.kind == "name":
                 first = prev is None or "\n" in tok.pre or (prev.kind == "op" and prev.text == ";")
                 if tok.text in ("type", "export") and first and self.type_statement(i):
-                    while i < len(t) and t[i].text.strip() == "" and t[i].kind != "eof":
+                    while i < len(t) and not t[i].text.strip() and t[i].kind != "eof":
                         i += 1
                     continue
-                if tok.text == "local" and not self.at(i + 1, "function"):
-                    i = self.names(i + 1)
-                    prev = t[i - 1]
-                    continue
-                if tok.text == "for":
+                if (tok.text == "local" and not self.at(i + 1, "function")) or tok.text == "for":
                     i = self.names(i + 1)
                     prev = t[i - 1]
                     continue
                 if tok.text == "function":
                     self.function(i)
-                # Luau's continue statement (a statement of its own, ending there); never a variable called continue
                 if tok.text == "continue" and (prev is None or "\n" in tok.pre or prev.text in ("then", "do", "else", ";", "end")) \
                         and ("\n" in t[i + 1].pre or t[i + 1].kind == "eof" or t[i + 1].text in ("end", ";", "else", "elseif", "until")):
                     tok.text = "break"
                 block = bool(ifx) and isinstance(ifx[-1], list)
-                expr_if = tok.text == "if" and prev is not None and prev.text in _EXPR_BEFORE and prev.text not in (
-                    "then", "else", "do", ";") and not ("\n" in tok.pre and prev.text in (")",))
-                if expr_if:
+                if tok.text == "if" and prev is not None and prev.text in _EXPR_BEFORE and prev.text not in ("then", "else", "do", ";") \
+                        and not ("\n" in tok.pre and prev.text == ")"):
                     tok.text = "  "
                     ifx.append("then")
                 elif tok.text == "function" and ifx:
-                    if block:
-                        ifx[-1][1] += 1
-                    else:
-                        ifx.append(["block", 1])
+                    if block: ifx[-1][1] += 1
+                    else: ifx.append(["block", 1])
                 elif block and tok.text in ("if", "do", "repeat"):
                     ifx[-1][1] += 1
                 elif block and tok.text in ("end", "until"):
@@ -340,8 +255,7 @@ class _Cleaner:
                     ifx.pop()
             elif tok.kind == "op":
                 if tok.text == "::" and t[i + 1].kind == "name" and self.at(i + 2, "::"):
-                    i += 3  # a plain Lua label, ::name::
-                    prev = t[i - 1]
+                    i, prev = i + 3, t[i + 2]
                     continue
                 if tok.text == "::":
                     j = self.skip_type(i + 1)
@@ -351,35 +265,24 @@ class _Cleaner:
                 if tok.text in ("+=", "-=", "*=", "/=", "%=", "^=", "//=", "..="):
                     tok.text = {"..=": '= "" ..', "+=": "= 0 +", "-=": "= 0 -"}.get(tok.text, "= 1 " + tok.text[0])
             elif tok.kind == "istr":
-                tok.text = "[[" + _blank(tok.text[1:-1]) + "]]" if len(tok.text) >= 2 else '""'  # may span lines
+                tok.text = "[[" + _blank(tok.text[1:-1]) + "]]" if len(tok.text) >= 2 else '""'
             elif tok.kind == "num" and ("_" in tok.text or tok.text[:2] in ("0b", "0B")):
                 s = tok.text.replace("_", "")
                 if s[:2] in ("0b", "0B"):
-                    try:
-                        s = str(int(s[2:] or "0", 2))
-                    except ValueError:
-                        s = "0"
+                    try: s = str(int(s[2:] or "0", 2))
+                    except ValueError: s = "0"
                 tok.text = s
             if tok.text.strip():
                 prev = tok
             i += 1
         return "".join(x.pre + x.text for x in t)
 
-
 def clean_luau(src):
-    """Luau source the plain Lua reader can read: types, casts, generics, compound assignment, continue, if-expressions
-    and backtick strings made into plain Lua. Every line stays on its line."""
     out = _Cleaner(tokenize(src)).run()
-    if out.count("\n") != src.count("\n"):  # never move a line: keep the original if anything went wrong
-        return src
-    return out
+    return out if out.count("\n") == src.count("\n") else src
 
-
-# ---------------------------------------------------------------------------------------------------------------
-# The copy Graphify reads
-
+# ------------------------------------------------------------------ shadow copy & walk
 def _is_minified(path, name, ext, size):
-    """Skip generated/minified JS bundles that bloat AST extraction without helping code navigation."""
     if ext not in (".js", ".mjs", ".cjs"):
         return False
     if name.lower().endswith(MINIFIED_SUFFIXES):
@@ -393,14 +296,10 @@ def _is_minified(path, name, ext, size):
         return False
     if not sample:
         return False
-    newlines = sample.count("\n")
-    if newlines == 0 or (len(sample) / (newlines + 1)) > 400:
-        return True
-    return any(len(line) > 2000 for line in sample.splitlines())
-
+    nl = sample.count("\n")
+    return nl == 0 or (len(sample) / (nl + 1)) > 400 or any(len(line) > 2000 for line in sample.splitlines())
 
 def _load_gitignore(dirpath):
-    """Parse one .gitignore file into (negated, dir_only, has_slash, pattern) rules."""
     p = os.path.join(dirpath, ".gitignore")
     if not os.path.isfile(p):
         return ()
@@ -414,41 +313,25 @@ def _load_gitignore(dirpath):
                 if not line.endswith("\\ "):
                     line = line.rstrip(" \t")
                 line = line.replace("\\#", "#").replace("\\!", "!").replace("\\ ", " ")
-                negated = line.startswith("!")
-                if negated:
-                    line = line[1:]
-                dir_only = line.endswith("/")
-                if dir_only:
-                    line = line.rstrip("/")
-                anchored = line.startswith("/")
-                if anchored:
-                    line = line.lstrip("/")
-                if not line:
-                    continue
-                has_slash = anchored or ("/" in line)
-                rules.append((negated, dir_only, has_slash, line))
+                neg, line = (True, line[1:]) if line.startswith("!") else (False, line)
+                dir_only, line = (True, line.rstrip("/")) if line.endswith("/") else (False, line)
+                anchored, line = (True, line.lstrip("/")) if line.startswith("/") else (False, line)
+                if line:
+                    rules.append((neg, dir_only, anchored or ("/" in line), line))
     except OSError:
         return ()
     return tuple(rules)
 
-
 def _match_pattern(target, pat):
     fn = fnmatch.fnmatchcase if os.name != "nt" else fnmatch.fnmatch
-    if fn(target, pat):
-        return True
-    if pat.startswith("**/") and fn(target, pat[3:]):
+    if fn(target, pat) or (pat.startswith("**/") and fn(target, pat[3:])):
         return True
     if pat.endswith("/**"):
         prefix = pat[:-3]
-        if target == prefix or target.startswith(prefix + "/"):
-            return True
+        return target == prefix or target.startswith(prefix + "/")
     return False
 
-
 def _gitignored(rel_from_root, is_dir, rule_stack):
-    """Whether `rel_from_root` is ignored by the active .gitignore stack (last matching rule wins)."""
-    if not rule_stack:
-        return False
     ignored = False
     for base_prefix, rules in rule_stack:
         if base_prefix:
@@ -459,25 +342,16 @@ def _gitignored(rel_from_root, is_dir, rule_stack):
             sub = rel_from_root
         base = sub.rsplit("/", 1)[-1]
         for negated, dir_only, has_slash, pat in rules:
-            if dir_only and not is_dir:
-                continue
-            target = sub if has_slash else base
-            if _match_pattern(target, pat):
+            if (not dir_only or is_dir) and _match_pattern(sub if has_slash else base, pat):
                 ignored = not negated
     return ignored
 
-
 def _walk(project):
-    """Breadth-first project scan returning [(rel, os.stat_result)], bounded by MAX_FILES and MAX_DOCS."""
-    exts = code_exts() | DOC_EXTS
-    found = []
-    docs_count = 0
-    q = deque([("", ())])
+    exts, found, docs_count, q = code_exts() | DOC_EXTS, [], 0, deque([("", ())])
     while q:
         rel_dir, stack = q.popleft()
-        cur_dir = project if not rel_dir else os.path.join(project, rel_dir)
-        rules = _load_gitignore(cur_dir)
-        if rules:
+        cur_dir = os.path.join(project, rel_dir) if rel_dir else project
+        if rules := _load_gitignore(cur_dir):
             stack = stack + ((rel_dir, rules),)
         try:
             with os.scandir(cur_dir) as it:
@@ -486,8 +360,7 @@ def _walk(project):
             continue
         subdirs = []
         for e in entries:
-            name = e.name
-            if name.startswith("."):
+            if e.name.startswith("."):
                 continue
             try:
                 if e.is_symlink():
@@ -495,84 +368,52 @@ def _walk(project):
                 is_dir = e.is_dir(follow_symlinks=False)
             except OSError:
                 continue
-            rel = name if not rel_dir else (rel_dir + "/" + name)
+            rel = (rel_dir + "/" + e.name) if rel_dir else e.name
             if is_dir:
-                if name in SKIP_DIRS or name.endswith(SKIP_DIR_SUFFIXES):
-                    continue
-                if _gitignored(rel, True, stack):
-                    continue
-                subdirs.append((rel, stack))
+                if e.name not in SKIP_DIRS and not e.name.endswith(SKIP_DIR_SUFFIXES) and not _gitignored(rel, True, stack):
+                    subdirs.append((rel, stack))
                 continue
-            ext = os.path.splitext(name)[1].lower()
-            if ext not in exts:
+            ext = os.path.splitext(e.name)[1].lower()
+            if ext not in exts or (ext in DOC_EXTS and docs_count >= MAX_DOCS) or _gitignored(rel, False, stack):
                 continue
-            if ext in DOC_EXTS and docs_count >= MAX_DOCS:
+            try: st = e.stat(follow_symlinks=False)
+            except OSError: continue
+            if st.st_size > MAX_BYTES or _is_minified(e.path, e.name, ext, st.st_size):
                 continue
-            if _gitignored(rel, False, stack):
-                continue
-            try:
-                st = e.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            if st.st_size > MAX_BYTES:
-                continue
-            if _is_minified(e.path, name, ext, st.st_size):
-                continue
-            if ext in DOC_EXTS:
-                docs_count += 1
+            docs_count += ext in DOC_EXTS
             found.append((rel, st))
             if len(found) >= MAX_FILES:
                 return found
-        for item in subdirs:
-            q.append(item)
+        q.extend(subdirs)
     return found
 
-
 def _prune_empty_parents(path, stop_dir):
-    cur = os.path.dirname(path)
-    stop_abs = os.path.abspath(stop_dir)
+    cur, stop_abs = os.path.dirname(path), os.path.abspath(stop_dir)
     while os.path.abspath(cur) != stop_abs and os.path.abspath(cur).startswith(stop_abs + os.sep):
-        try:
-            os.rmdir(cur)
-        except OSError:
-            break
+        try: os.rmdir(cur)
+        except OSError: break
         cur = os.path.dirname(cur)
-
 
 def _rojo_sig(project):
     try:
         names = sorted(f for f in os.listdir(project) if f.endswith(".project.json"))
     except OSError:
         return []
-    out = []
     for n in names[:1]:
-        try:
+        with contextlib.suppress(OSError):
             st = os.stat(os.path.join(project, n))
-            out.append([n, st.st_size, int(st.st_mtime)])
-        except OSError:
-            pass
-    return out
-
+            return [[n, st.st_size, int(st.st_mtime)]]
+    return []
 
 def _sync_shadow(project, out_dir):
-    """Bring shadow/ up to date with the project's code and notes. Returns (total, changed, rels)."""
-    shadow = os.path.join(out_dir, "shadow")
-    record_path = os.path.join(out_dir, "sync.json")
-    try:
-        with open(record_path, encoding="utf-8") as f:
-            old_record = json.load(f)
-    except (OSError, ValueError):
-        old_record = {}
+    shadow, record_path = os.path.join(out_dir, "shadow"), os.path.join(out_dir, "sync.json")
+    old_record = rbxpaths.read_json(record_path, {})
     upgrade = bool(old_record) and old_record.get("cleaner") != CLEANER
-    record = {} if upgrade else old_record
-    prev_files = set(old_record.get("files", ()))
-    seen = record.get("files", {})
-    now, rels, changed = {}, [], 0
+    seen, now, rels, changed = ({} if upgrade else old_record.get("files", {})), {}, [], 0
     for rel, st in _walk(project):
         rels.append(rel)
-        key = "%d:%d" % (st.st_size, int(st.st_mtime))
+        key, dst = "%d:%d" % (st.st_size, int(st.st_mtime)), os.path.join(shadow, rel)
         now[rel] = key
-        dst = os.path.join(shadow, rel)
         if seen.get(rel) == key and os.path.exists(dst):
             continue
         try:
@@ -586,71 +427,47 @@ def _sync_shadow(project, out_dir):
         with open(dst, "w", encoding="utf-8") as f:
             f.write(text)
         changed += 1
-    stale = set(prev_files) - set(now)
+    stale = set(old_record.get("files", ())) - set(now)
     if upgrade and os.path.isdir(shadow):
-        for root, _, fs in os.walk(shadow):
-            for f in fs:
-                p = os.path.join(root, f)
-                rel = os.path.relpath(p, shadow).replace(os.sep, "/")
-                if rel not in now:
-                    stale.add(rel)
+        stale |= {rel for root, _, fs in os.walk(shadow) for f in fs
+                  if (rel := os.path.relpath(os.path.join(root, f), shadow).replace(os.sep, "/")) not in now}
     for rel in stale:
         dst = os.path.join(shadow, rel)
-        try:
+        with contextlib.suppress(OSError):
             os.remove(dst)
             changed += 1
             _prune_empty_parents(dst, shadow)
-        except OSError:
-            pass
     rojo = _rojo_sig(project)
-    if old_record and old_record.get("rojo", []) != rojo:
-        changed += 1
+    changed += int(bool(old_record) and old_record.get("rojo", []) != rojo)
     os.makedirs(shadow, exist_ok=True)
-    tmp = "%s.%d.%d.tmp" % (record_path, os.getpid(), threading.get_ident())
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"cleaner": CLEANER, "rojo": rojo, "files": now}, f)
-    # (another build saving its record at the same moment makes Windows refuse for an instant: retried there)
-    rbxpaths.replace(tmp, record_path)
+    rbxpaths.write_json(record_path, {"cleaner": CLEANER, "rojo": rojo, "files": now})
     return len(now), changed, rels
 
-
 def sync_shadow(project, out_dir):
-    """Bring shadow/ up to date with the project's code and notes. Returns (files copied in total, files changed)."""
-    total, changed, _ = _sync_shadow(project, out_dir)
-    return total, changed
+    return _sync_shadow(project, out_dir)[:2]
 
-
-# ---------------------------------------------------------------------------------------------------------------
-# Running Graphify (in this process, quietly; never its installer, its update check or its query log)
-
+# ------------------------------------------------------------------ Graphify runner
 def _graphify_env(out_dir):
     out_val = os.path.join(out_dir, "out")
     os.environ["GRAPHIFY_OUT"] = out_val
     out_name = os.path.basename(os.path.normpath(out_val))
     for name, mod in list(sys.modules.items()):
         if name == "graphify" or name.startswith("graphify."):
-            if hasattr(mod, "GRAPHIFY_OUT"):
-                setattr(mod, "GRAPHIFY_OUT", out_val)
-            if hasattr(mod, "_GRAPHIFY_OUT"):
-                setattr(mod, "_GRAPHIFY_OUT", out_val)
-            if hasattr(mod, "GRAPHIFY_OUT_NAME"):
-                setattr(mod, "GRAPHIFY_OUT_NAME", out_name)
-    for k, v in {"GRAPHIFY_BACKEND": "none", "GRAPHIFY_QUERY_LOG_DISABLE": "1", "GRAPHIFY_NO_CTA": "1",
-                 "GRAPHIFY_NO_TIPS": "1", "GRAPHIFY_NO_AUTO_REFRESH": "1", "GRAPHIFY_VIZ_NODE_LIMIT": "0",
-                 "GRAPHIFY_MAX_WORKERS": "1", "PYTHONHASHSEED": os.environ.get("PYTHONHASHSEED", "0")}.items():
-        os.environ[k] = v
-    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "MOONSHOT_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY",
-              "OPENAI_API_KEY"):
-        os.environ.pop(k, None)  # the map is built from the code alone: no AI is ever asked
-
+            for attr, val in (("GRAPHIFY_OUT", out_val), ("_GRAPHIFY_OUT", out_val), ("GRAPHIFY_OUT_NAME", out_name)):
+                if hasattr(mod, attr):
+                    setattr(mod, attr, val)
+    os.environ.update({
+        "GRAPHIFY_BACKEND": "none", "GRAPHIFY_QUERY_LOG_DISABLE": "1", "GRAPHIFY_NO_CTA": "1",
+        "GRAPHIFY_NO_TIPS": "1", "GRAPHIFY_NO_AUTO_REFRESH": "1", "GRAPHIFY_VIZ_NODE_LIMIT": "0",
+        "GRAPHIFY_MAX_WORKERS": "1", "PYTHONHASHSEED": os.environ.get("PYTHONHASHSEED", "0"),
+    })
+    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "MOONSHOT_API_KEY", "DEEPSEEK_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        os.environ.pop(k, None)
 
 def run_graphify(argv):
-    """Graphify's own command line, run here; returns (exit code, what it printed)."""
     from graphify.__main__ import _run_cli
-    buf = io.StringIO()
-    old = sys.argv
+    buf, old, code = io.StringIO(), sys.argv, 0
     sys.argv = ["graphify"] + list(argv)
-    code = 0
     try:
         with redirect_stdout(buf), redirect_stderr(buf):
             _run_cli()
@@ -660,250 +477,171 @@ def run_graphify(argv):
         sys.argv = old
     return code, buf.getvalue()
 
-
-# ---------------------------------------------------------------------------------------------------------------
-# Roblox: which script requires which module, and who fires and answers each remote
-
-SERVICES = {"ReplicatedStorage", "ServerScriptService", "StarterGui", "StarterPlayer", "ServerStorage",
-            "ReplicatedFirst", "Workspace", "StarterPack", "Lighting", "SoundService", "Teams", "Chat"}
-_FIRE = {"FireServer", "FireClient", "FireAllClients", "InvokeServer", "InvokeClient"}
-_ANSWER = {"OnServerEvent", "OnClientEvent", "OnServerInvoke", "OnClientInvoke"}
-_REMOTE_SUFFIX = re.compile(r"(Remote|RemoteEvent|RemoteFunction|Event|Function|RE|RF)$")
-
-
+# ------------------------------------------------------------------ Roblox require() & remotes
 def _rojo_roots(project):
-    """{folder relative to the project: instance path} from a Rojo project file, or the service folders."""
     roots = {}
-    cands = [f for f in os.listdir(project) if f.endswith(".project.json")] if os.path.isdir(project) else []
-    cands.sort(key=lambda f: (f != "default.project.json", f))
+    cands = sorted((f for f in os.listdir(project) if f.endswith(".project.json")),
+                   key=lambda f: (f != "default.project.json", f)) if os.path.isdir(project) else []
     for name in cands[:1]:
-        try:
-            with open(os.path.join(project, name), encoding="utf-8") as f:
-                tree = json.load(f).get("tree") or {}
-        except (OSError, ValueError, AttributeError):
-            continue
-
         def walk(node, inst):
-            if not isinstance(node, dict):
-                return
-            p = node.get("$path")
-            if isinstance(p, str):
-                roots[os.path.normpath(p).replace(os.sep, "/").strip("./") or "."] = inst
-            for k, v in node.items():
-                if not k.startswith("$"):
-                    walk(v, inst + [k])
-        walk(tree, [])
+            if isinstance(node, dict):
+                if isinstance(node.get("$path"), str):
+                    roots[os.path.normpath(node["$path"]).replace(os.sep, "/").strip("./") or "."] = inst
+                for k, v in node.items():
+                    if not k.startswith("$"):
+                        walk(v, inst + [k])
+        walk(rbxpaths.read_json(os.path.join(project, name), {}).get("tree") or {}, [])
     if roots:
         return roots
     for base in ("src", "."):
         d = os.path.join(project, base)
-        if os.path.isdir(d):
-            svcs = [s for s in os.listdir(d) if s in SERVICES and os.path.isdir(os.path.join(d, s))]
-            if svcs:
-                return {(s if base == "." else base + "/" + s): [s] for s in svcs}
+        if os.path.isdir(d) and (svcs := [s for s in os.listdir(d) if s in SERVICES and os.path.isdir(os.path.join(d, s))]):
+            return {(s if base == "." else base + "/" + s): [s] for s in svcs}
     return {}
 
-
 def instance_path(rel, roots):
-    """A Luau file's place in the game (ReplicatedStorage/Shared/Config.luau -> ReplicatedStorage.Shared.Config)."""
-    best = None
-    for folder, inst in roots.items():
-        if folder == "." or rel == folder or rel.startswith(folder + "/"):
-            if best is None or len(folder) > len(best[0]):
-                best = (folder, inst)
-    if best is None:
+    cands = [(f, inst) for f, inst in roots.items() if f == "." or rel == f or rel.startswith(f + "/")]
+    if not cands:
         return None
-    folder, inst = best
-    rest = rel if folder == "." else rel[len(folder):].lstrip("/")
-    parts = [p for p in rest.split("/") if p]
+    folder, inst = max(cands, key=lambda x: len(x[0]))
+    parts = [p for p in (rel if folder == "." else rel[len(folder):].lstrip("/")).split("/") if p]
     if not parts:
         return list(inst)
     name = re.sub(r"(\.server|\.client)?\.(luau|lua)$", "", parts[-1])
-    parts = parts[:-1] + ([] if name == "init" else [name])
-    return list(inst) + parts
-
+    return list(inst) + parts[:-1] + ([] if name == "init" else [name])
 
 class _Chains:
-    """Reads one Luau file's tokens: what each local names in the game, its require()s and its remotes."""
-
     def __init__(self, toks, me):
         self.t = [x for x in toks if x.kind != "eof"] + [toks[-1]]
-        self.me = me            # this script's instance path (or None)
-        self.vars = {}          # local name -> ("inst", path) | ("name", remote name)
-        self.requires = []      # (instance path with '?' for unknown, line)
-        self.remotes = []       # (remote name or var name, 'fires'|'answers', line, guessed)
+        self.me, self.vars, self.requires, self.remotes = me, {}, [], []
 
-    def at(self, i, text):
-        return self.t[i].text == text and self.t[i].kind in ("op", "name")
+    def at(self, i, text): return self.t[i].text == text and self.t[i].kind in ("op", "name")
 
     def chain(self, i):
-        """Evaluate a chain like game:GetService("X").Y:WaitForChild("Z") at i. Returns (path, end, steps) or None.
-        path uses '?' for a start it cannot place; steps lists every step name (for remotes)."""
         t = self.t
         if t[i].kind != "name" or (i > 0 and t[i - 1].text in (".", ":")):
             return None
-        base = t[i].text
-        known = True
-        if base == "game":
-            path = []
-        elif base == "workspace":
-            path = ["Workspace"]
-        elif base == "script":
-            path = list(self.me) if self.me else ["?"]
-        elif base in self.vars and self.vars[base][0] == "inst":
-            path = list(self.vars[base][1])
-        elif base in SERVICES:
-            path = [base]
-        else:
-            path, known = ["?"], False
-        steps = [base]
-        i += 1
+        base, known = t[i].text, True
+        if base == "game": path = []
+        elif base == "workspace": path = ["Workspace"]
+        elif base == "script": path = list(self.me) if self.me else ["?"]
+        elif base in self.vars and self.vars[base][0] == "inst": path = list(self.vars[base][1])
+        elif base in SERVICES: path = [base]
+        else: path, known = ["?"], False
+        steps, i = [base], i + 1
         while True:
             if self.at(i, ".") and t[i + 1].kind == "name":
-                n = t[i + 1].text
-                i += 2
-            elif self.at(i, ":") and t[i + 1].kind == "name" and t[i + 1].text in (
-                    "WaitForChild", "FindFirstChild", "GetService") and self.at(i + 2, "(") and t[i + 3].kind == "str":
-                n = t[i + 3].text[1:-1]
-                i += 4
-                depth = 1
+                n, i = t[i + 1].text, i + 2
+            elif self.at(i, ":") and t[i + 1].kind == "name" and t[i + 1].text in ("WaitForChild", "FindFirstChild", "GetService") \
+                    and self.at(i + 2, "(") and t[i + 3].kind == "str":
+                n, i, depth = t[i + 3].text[1:-1], i + 4, 1
                 while depth and t[i].kind != "eof":
-                    depth += 1 if self.at(i, "(") else -1 if self.at(i, ")") else 0
+                    depth += 1 if self.at(i, "(") else (-1 if self.at(i, ")") else 0)
                     i += 1
             elif self.at(i, "[") and t[i + 1].kind == "str" and self.at(i + 2, "]"):
-                n = t[i + 1].text[1:-1]
-                i += 3
+                n, i = t[i + 1].text[1:-1], i + 3
             else:
                 break
             steps.append(n)
             if n == "Parent":
-                if path and path[-1] != "?":
-                    path.pop()
-                else:
-                    path.append("?")
-            elif n == "PlayerGui":
-                path, known = ["StarterGui"], True
-            elif n == "PlayerScripts":
-                path, known = ["StarterPlayer", "StarterPlayerScripts"], True
-            elif n in ("LocalPlayer", "Character", "Backpack"):
-                path = ["?"]
-            else:
-                path.append(n)
+                if path and path[-1] != "?": path.pop()
+                else: path.append("?")
+            elif n == "PlayerGui": path, known = ["StarterGui"], True
+            elif n == "PlayerScripts": path, known = ["StarterPlayer", "StarterPlayerScripts"], True
+            elif n in ("LocalPlayer", "Character", "Backpack"): path = ["?"]
+            else: path.append(n)
         return path, i, steps, known
 
     def scan(self):
-        t = self.t
-        i = 0
+        t, i = self.t, 0
         while t[i].kind != "eof":
             tok = t[i]
-            # local a, b = <rhs>: bind each name to what the rhs names in the game
             if tok.kind == "name" and tok.text == "local" and t[i + 1].kind == "name" and t[i + 1].text != "function":
                 names, j = [], i + 1
                 while t[j].kind == "name":
                     names.append(t[j].text)
                     j += 1
-                    if self.at(j, ","):
-                        j += 1
-                    else:
+                    if not self.at(j, ","):
                         break
+                    j += 1
                 if self.at(j, "="):
                     self._bind(names[0], j + 1)
                 i = j
                 continue
-            if tok.kind == "name" and t[i + 1].kind == "op" and t[i + 1].text == "=" and (
-                    i == 0 or t[i - 1].text not in (".", ":", ",", "{", ";")) and not (i > 0 and t[i - 1].text == "local"):
-                self._bind(tok.text, i + 2)  # plain assignment (e.g. a module-level variable set later)
+            if tok.kind == "name" and t[i + 1].kind == "op" and t[i + 1].text == "=" \
+                    and (i == 0 or t[i - 1].text not in (".", ":", ",", "{", ";", "local")):
+                self._bind(tok.text, i + 2)
             if tok.kind == "name" and tok.text == "require" and self.at(i + 1, "("):
-                c = self.chain(i + 2)
-                if c and len(c[0]) and c[0] != ["?"]:
+                if (c := self.chain(i + 2)) and c[0] and c[0] != ["?"]:
                     self.requires.append((c[0], tok.line))
-            # remotes: <x>:FireServer(...), <x>.OnServerEvent:Connect(...), <x>.OnServerInvoke = ...
             if tok.kind == "name" and t[i - 1].text in (":", ".") and (tok.text in _FIRE or tok.text in _ANSWER):
                 how = "fires" if tok.text in _FIRE else "answers"
-                if (how == "fires" and t[i - 1].text == ":" and self.at(i + 1, "(")) or (
-                        how == "answers" and t[i - 1].text == "." and (self.at(i + 1, ":") or self.at(i + 1, "="))):
-                    who = self._subject(i - 1)
-                    if who:
+                if ((how == "fires" and t[i - 1].text == ":" and self.at(i + 1, "(")) or
+                        (how == "answers" and t[i - 1].text == "." and (self.at(i + 1, ":") or self.at(i + 1, "=")))):
+                    if who := self._subject(i - 1):
                         self.remotes.append((who[0], how, tok.line, who[1]))
             i += 1
         return self
 
     def _bind(self, name, j):
-        """Bind name to the last chain on the rhs's first line that names something (a game path or a remote)."""
-        t = self.t
-        line, found = t[j].line, None
-        k = j
+        t, line, found, k = self.t, self.t[j].line, None, j
         while t[k].kind != "eof" and t[k].line == line:
             if t[k].kind == "name" and t[k].text == "require" and self.at(k + 1, "("):
-                c = self.chain(k + 2)
-                if c and c[3]:
+                if (c := self.chain(k + 2)) and c[3]:
                     found = ("inst", c[0])
                 k += 2
                 continue
-            c = self.chain(k)
-            if c and c[1] > k + 1 and (c[3] or len(c[2]) > 1):
-                if c[3]:
-                    found = ("inst", c[0])
-                elif c[2][-1] not in ("Parent",):
-                    found = ("name", c[2][-1])
+            if (c := self.chain(k)) and c[1] > k + 1 and (c[3] or len(c[2]) > 1):
+                if c[3]: found = ("inst", c[0])
+                elif c[2][-1] != "Parent": found = ("name", c[2][-1])
                 k = c[1]
                 continue
-            if t[k].kind == "str" and t[k - 1].text in ("(", ","):
-                s = t[k].text[1:-1]
-                if _NAME.fullmatch(s or "-"):
-                    found = ("name", s)  # remote("RemoteEvent", "Throw") and the like: the last plain-name string
+            if t[k].kind == "str" and t[k - 1].text in ("(", ",") and _NAME.fullmatch(t[k].text[1:-1] or "-"):
+                found = ("name", t[k].text[1:-1])
             k += 1
-        if found is None:
-            self.vars.pop(name, None)
-        else:
-            self.vars[name] = found
+        if found is None: self.vars.pop(name, None)
+        else: self.vars[name] = found
 
     def _subject(self, k):
-        """What sits before the '.' or ':' at k: (remote name, guessed)."""
-        t = self.t
-        j = k - 1
+        t, j = self.t, k - 1
         if self.at(j, "]") and t[j - 1].kind == "str":
-            return t[j - 1].text[1:-1], False                 # Remotes["Throw"]:FireServer()
+            return t[j - 1].text[1:-1], False
         if self.at(j, ")"):
             depth, j2 = 0, j
             while j2 > 0:
-                depth += 1 if self.at(j2, ")") else -1 if self.at(j2, "(") else 0
+                depth += 1 if self.at(j2, ")") else (-1 if self.at(j2, "(") else 0)
                 if depth == 0:
                     break
                 j2 -= 1
             inner = [x for x in t[j2 + 1:j] if x.text.strip()]
             if inner and inner[0].kind == "str" and t[j2 - 1].kind == "name":
-                return inner[0].text[1:-1], False             # Remotes:WaitForChild("Throw"):FireServer()
+                return inner[0].text[1:-1], False
             if len(inner) == 1 and inner[0].kind == "name":
-                return self._named(inner[0].text)            # (remote :: RemoteFunction):InvokeServer()
-            c = self.chain(j2 + 1) if self.t[j2 + 1].kind == "name" else None
-            if c and len(c[2]) > 1 and not [x for x in t[c[1]:j] if x.text.strip()]:
-                return c[2][-1], False                        # (remotes:WaitForChild("Buy") :: RemoteFunction):...
-            return None
+                return self._named(inner[0].text)
+            c = self.chain(j2 + 1) if t[j2 + 1].kind == "name" else None
+            return (c[2][-1], False) if c and len(c[2]) > 1 and not any(x.text.strip() for x in t[c[1]:j]) else None
         if t[j].kind == "name":
-            if self.at(j - 1, "."):
-                return t[j].text, False                       # Remotes.Throw.OnServerEvent
-            return self._named(t[j].text)
+            return (t[j].text, False) if self.at(j - 1, ".") else self._named(t[j].text)
         return None
 
     def _named(self, var):
         v = self.vars.get(var)
-        if v and v[0] == "name":
-            return v[1], False
-        if v and v[0] == "inst" and v[1] and v[1][-1] != "?":
-            return v[1][-1], False
+        if v and v[0] == "name": return v[1], False
+        if v and v[0] == "inst" and v[1] and v[1][-1] != "?": return v[1][-1], False
         return var, True
 
+def _resolve(path, by_path, inst):
+    if "?" not in path and (hit := by_path.get(tuple(path))):
+        return hit[0]
+    tail = path[len(path) - path[::-1].index("?"):] if "?" in path else path
+    for n in (len(tail), 2, 1):
+        if 0 < n <= len(tail) and len(hits := [rels[0] for p, rels in by_path.items() if p[-n:] == tuple(tail[-n:])]) == 1:
+            return hits[0]
+    return None
 
 def roblox_links(project, rels):
-    """(requires, remotes) for the project's Luau files. requires: [(from rel, to rel, line)];
-    remotes: {name: {"fires": {rel: line}, "answers": {rel: line}}}."""
     roots = _rojo_roots(project)
-    inst = {}
-    for rel in rels:
-        if os.path.splitext(rel)[1].lower() in LUAU:
-            p = instance_path(rel, roots) if roots else None
-            inst[rel] = p
+    inst = {r: (instance_path(r, roots) if roots else None) for r in rels if os.path.splitext(r)[1].lower() in LUAU}
     by_path = {}
     for rel, p in inst.items():
         if p:
@@ -916,76 +654,36 @@ def roblox_links(project, rels):
         except OSError:
             continue
         c = _Chains(toks, inst[rel]).scan()
-        for path, line in c.requires:
-            to = _resolve(path, by_path, inst)
-            if to and to != rel:
-                requires.append((rel, to, line))
-        for name, how, line, guessed in c.remotes:
-            raw.append((rel, name, how, line, guessed))
-    # a remote is a name some script reaches by name; a guessed one (a variable's own name) counts only when it
-    # matches one of those, ignoring case and a Remote/Event ending (trickResultRemote -> TrickResult)
-    sure = {n for _, n, _, _, g in raw if not g}
-    lower = {n.lower(): n for n in sure}
-    remotes = {}
+        requires += [(rel, to, line) for path, line in c.requires if (to := _resolve(path, by_path, inst)) and to != rel]
+        raw += [(rel, name, how, line, guessed) for name, how, line, guessed in c.remotes]
+    lower, remotes = {n.lower(): n for _, n, _, _, g in raw if not g}, {}
     for rel, name, how, line, guessed in raw:
-        if guessed:
-            name = lower.get(name.lower()) or lower.get(_REMOTE_SUFFIX.sub("", name).lower())
-            if not name:
-                continue
-        side = remotes.setdefault(name, {"fires": {}, "answers": {}})[how]
-        side.setdefault(rel, line)
-    remotes = {n: s for n, s in remotes.items() if s["fires"] or s["answers"]}
-    return sorted(set(requires)), remotes
-
-
-def _resolve(path, by_path, inst):
-    if "?" not in path:
-        hit = by_path.get(tuple(path))
-        if hit:
-            return hit[0]
-    tail = path[len(path) - path[::-1].index("?"):] if "?" in path else path
-    for n in (len(tail), 2, 1):
-        if n <= 0 or n > len(tail):
+        if guessed and not (name := lower.get(name.lower()) or lower.get(_REMOTE_SUFFIX.sub("", name).lower())):
             continue
-        want = tuple(tail[-n:])
-        hits = [rels[0] for p, rels in by_path.items() if p[-n:] == want]
-        if len(hits) == 1:
-            return hits[0]
-    return None
+        remotes.setdefault(name, {"fires": {}, "answers": {}})[how].setdefault(rel, line)
+    return sorted(set(requires)), {n: s for n, s in remotes.items() if s["fires"] or s["answers"]}
 
-
-# ---------------------------------------------------------------------------------------------------------------
-# Adding the Roblox links to Graphify's map, and the slim map Overview draws
-
-def _file_nodes(graph):
-    """{source file: id of its file node}."""
-    out = {}
-    for n in graph.get("nodes", []):
-        sf = n.get("source_file")
-        if sf and n.get("label") == os.path.basename(sf) and sf not in out:
-            out[sf] = n["id"]
-    return out
-
-
+# ------------------------------------------------------------------ graph augmentation, slim map & build
 def add_roblox(graph, requires, remotes):
     nodes = [n for n in graph.get("nodes", []) if n.get("_origin") != "fridae"]
     links = [l for l in graph.get("links", []) if l.get("_origin") != "fridae"]
     ids = {n["id"]: n for n in nodes}
-    # Graphify reads require(Shared:WaitForChild("X")) as an import of a thing called "waitforchild": drop those
     luau_ids = {n["id"] for n in nodes if os.path.splitext(n.get("source_file") or "")[1].lower() in LUAU}
     links = [l for l in links if not (l.get("relation") == "imports" and l.get("source") in luau_ids
-                                       and ids.get(l.get("target"), {}).get("file_type") == "concept")]
+                                      and ids.get(l.get("target"), {}).get("file_type") == "concept")]
     used = {l["source"] for l in links} | {l["target"] for l in links}
-    nodes = [n for n in nodes if not (n.get("file_type") == "concept" and n.get("type") == "external"
-                                       and n["id"] not in used)]
+    nodes = [n for n in nodes if not (n.get("file_type") == "concept" and n.get("type") == "external" and n["id"] not in used)]
     graph["nodes"], graph["links"] = nodes, links
-    files = _file_nodes(graph)
+    files = {}
+    for n in nodes:
+        if (sf := n.get("source_file")) and n.get("label") == os.path.basename(sf):
+            files.setdefault(sf, n["id"])
 
     def file_id(rel):
         if rel not in files:
             fid = "fridae_file_" + re.sub(r"[^a-z0-9]+", "_", rel.lower()).strip("_")
-            nodes.append({"id": fid, "label": os.path.basename(rel), "file_type": "code", "source_file": rel,
-                          "source_location": "L1", "_origin": "fridae"})
+            nodes.append({"id": fid, "label": os.path.basename(rel), "file_type": "code",
+                          "source_file": rel, "source_location": "L1", "_origin": "fridae"})
             files[rel] = fid
         return files[rel]
 
@@ -997,78 +695,41 @@ def add_roblox(graph, requires, remotes):
         link(file_id(a), file_id(b), "requires", a, line)
     for name, sides in remotes.items():
         rid = "fridae_remote_" + re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
-        where = next(iter(sides["answers"] or sides["fires"]))
+        primary = sides["answers"] or sides["fires"]
+        where = next(iter(primary))
         nodes.append({"id": rid, "label": name + " (remote)", "file_type": "code", "node_kind": "remote",
-                      "source_file": where, "source_location": "L%d" % (sides["answers"] or sides["fires"])[where],
-                      "_origin": "fridae"})
-        for rel, line in sides["fires"].items():
-            link(file_id(rel), rid, "fires", rel, line)
-        for rel, line in sides["answers"].items():
-            link(rid, file_id(rel), "handled_by", rel, line)
+                      "source_file": where, "source_location": "L%d" % primary[where], "_origin": "fridae"})
+        for rel, line in sides["fires"].items(): link(file_id(rel), rid, "fires", rel, line)
+        for rel, line in sides["answers"].items(): link(rid, file_id(rel), "handled_by", rel, line)
     return graph
 
-
 def slim(graph):
-    """The per-file map Overview draws: files (and remotes), and which file uses which."""
-    by_id = {n["id"]: n for n in graph.get("nodes", [])}
-    files = {}
+    by_id, files, pairs, degree = {n["id"]: n for n in graph.get("nodes", [])}, {}, {}, {}
     for n in graph.get("nodes", []):
-        sf = n.get("source_file")
-        if sf and n.get("file_type") == "code" and n.get("node_kind") != "remote":
-            files.setdefault(sf, 0)
-            files[sf] += 1
-
+        if (sf := n.get("source_file")) and n.get("file_type") == "code" and n.get("node_kind") != "remote":
+            files[sf] = files.get(sf, 0) + 1
     def owner(nid):
         n = by_id.get(nid) or {}
         if n.get("node_kind") == "remote":
             return "remote:" + n["label"].replace(" (remote)", "")
-        sf = n.get("source_file")
-        return sf if sf in files else None
-
-    pairs = {}
+        return n.get("source_file") if n.get("source_file") in files else None
     for l in graph.get("links", []):
-        if l.get("relation") == "contains":
-            continue
-        a, b = owner(l.get("source")), owner(l.get("target"))
-        if not a or not b or a == b:
-            continue
-        kind = "remote" if a.startswith("remote:") or b.startswith("remote:") else "uses"
-        key = (a, b) if a < b else (b, a)
-        cur = pairs.get(key)
-        pairs[key] = (cur[0] + 1 if cur else 1, kind)
-    degree = {}
+        if l.get("relation") != "contains" and (a := owner(l.get("source"))) and (b := owner(l.get("target"))) and a != b:
+            key = (a, b) if a < b else (b, a)
+            pairs[key] = ((pairs[key][0] + 1) if key in pairs else 1, "remote" if a.startswith("remote:") or b.startswith("remote:") else "uses")
     for (a, b), (w, _) in pairs.items():
-        degree[a] = degree.get(a, 0) + w
-        degree[b] = degree.get(b, 0) + w
+        degree[a], degree[b] = degree.get(a, 0) + w, degree.get(b, 0) + w
     keep_files = sorted(files, key=lambda f: (-degree.get(f, 0), -files[f], f))[:DRAW_FILES]
     keep = set(keep_files) | {k for k in degree if k.startswith("remote:")}
-    out_files = [{"id": f, "label": os.path.basename(f), "size": files[f]} for f in keep_files]
-    out_files += [{"id": k, "label": k[7:], "kind": "remote"} for k in sorted(keep) if k.startswith("remote:")]
-    out_links = [[a, b, w, kind] for (a, b), (w, kind) in sorted(pairs.items()) if a in keep and b in keep]
-    return {"files": out_files, "links": out_links, "total_files": len(files)}
-
+    out_files = ([{"id": f, "label": os.path.basename(f), "size": files[f]} for f in keep_files]
+                 + [{"id": k, "label": k[7:], "kind": "remote"} for k in sorted(keep) if k.startswith("remote:")])
+    return {"files": out_files, "links": [[a, b, w, kind] for (a, b), (w, kind) in sorted(pairs.items()) if a in keep and b in keep],
+            "total_files": len(files)}
 
 def _write_json(path, data, compact=False):
-    tmp = "%s.%d.%d.tmp" % (path, os.getpid(), threading.get_ident())
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            if compact:
-                json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-            else:
-                json.dump(data, f, ensure_ascii=False)
-        rbxpaths.replace(tmp, path)
-    except BaseException:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
-
+    rbxpaths.write_json(path, data, ensure_ascii=False, **({"separators": (",", ":")} if compact else {}))
 
 class _Lock:
-    """One build at a time in a map folder, across processes (the app's own build, and a chat's tool building a map
-    that is not there yet): the second waits for the first, then only brings the map up to date."""
-
     def __init__(self, out_dir):
         os.makedirs(out_dir, exist_ok=True)
         self.f = open(os.path.join(out_dir, "build.lock"), "a+")
@@ -1083,7 +744,7 @@ class _Lock:
                     msvcrt.locking(self.f.fileno(), msvcrt.LK_LOCK, 1)
                     return self
                 except OSError:
-                    if time.monotonic() > give_up:      # not for ever: the file is closed and the error raised
+                    if time.monotonic() > give_up:
                         self.f.close()
                         raise
                     time.sleep(0.5)
@@ -1103,46 +764,29 @@ class _Lock:
         finally:
             self.f.close()
 
-
 def build(project, out_dir):
-    """Build (or bring up to date) the project's map, one build at a time per map folder. Returns the state."""
     with _Lock(out_dir):
         return _build(project, out_dir)
 
-
 def _build(project, out_dir):
-    project = os.path.abspath(project)
+    project, started = os.path.abspath(project), time.time()
     os.makedirs(out_dir, exist_ok=True)
-    started = time.time()
     state = {"project": project, "ok": False, "started": int(started)}
-    _graphify_env(out_dir)  # before anything imports Graphify: it reads where to write once, when first imported
+    _graphify_env(out_dir)
     try:
         if not os.path.isdir(project):
             raise RuntimeError("The project folder is not on this computer.")
         total, changed, rels = _sync_shadow(project, out_dir)
         shadow = os.path.join(out_dir, "shadow")
-        graph_path = os.path.join(out_dir, "out", "graph.json")
-        files_path = os.path.join(out_dir, "files.json")
-        state_path = os.path.join(out_dir, "state.json")
+        graph_path, files_path, state_path = (os.path.join(out_dir, "out", "graph.json"),
+                                              os.path.join(out_dir, "files.json"), os.path.join(out_dir, "state.json"))
         if changed == 0 and total > 0 and os.path.exists(graph_path) and os.path.exists(files_path):
-            try:
-                with open(state_path, encoding="utf-8") as f:
-                    prev_state = json.load(f)
-            except (OSError, ValueError):
-                prev_state = None
-            if isinstance(prev_state, dict) and prev_state.get("ok") is True and prev_state.get("cleaner") == CLEANER:
-                prev_state["started"] = int(started)
-                prev_state["built"] = int(time.time())
-                prev_state["changed"] = 0
-                prev_state["seconds"] = round(time.time() - started, 2)
-                _write_json(state_path, prev_state)
-                return prev_state
-        tmp_graph = os.path.join(out_dir, "out", ".graph.tmp.json")
-        if os.path.exists(tmp_graph):
-            try:
-                os.remove(tmp_graph)
-            except OSError:
-                pass
+            prev = rbxpaths.read_json(state_path)
+            if isinstance(prev, dict) and prev.get("ok") is True and prev.get("cleaner") == CLEANER:
+                prev.update(started=int(started), built=int(time.time()), changed=0, seconds=round(time.time() - started, 2))
+                _write_json(state_path, prev)
+                return prev
+        rbxpaths.rm_quiet(os.path.join(out_dir, "out", ".graph.tmp.json"))
         if total == 0:
             graph = {"nodes": [], "links": []}
         else:
@@ -1151,56 +795,38 @@ def _build(project, out_dir):
                 code, said = run_graphify(["update", shadow, "--force"])
             if code != 0 or not os.path.exists(graph_path):
                 raise RuntimeError("Graphify could not read the code: " + said.strip()[-400:])
-            with open(graph_path, encoding="utf-8") as f:
-                graph = json.load(f)
+            graph = json.loads(rbxpaths.slurp(graph_path))
         has_luau = any(os.path.splitext(r)[1].lower() in LUAU for r in rels)
-        had_fridae = any(n.get("_origin") == "fridae" for n in graph.get("nodes", [])) or any(
-            l.get("_origin") == "fridae" for l in graph.get("links", []))
-        if has_luau or had_fridae:
+        if has_luau or any(x.get("_origin") == "fridae" for x in graph.get("nodes", []) + graph.get("links", [])):
             requires, remotes = roblox_links(project, rels) if has_luau else ([], {})
             graph = add_roblox(graph, requires, remotes)
             if has_luau:
                 state["requires"], state["remotes"] = len(requires), len(remotes)
             if total:
                 _write_json(graph_path, graph, compact=True)
-        s = slim(graph)
-        _write_json(files_path, s)
+        _write_json(files_path, slim(graph))
         state.update(ok=True, cleaner=CLEANER, files=total, nodes=len(graph.get("nodes", [])),
                      links=len(graph.get("links", [])), changed=changed)
-    except Exception as e:  # the map is a help, never a reason for a chat to fail: say why and carry on
+    except Exception as e:
         state["error"] = str(e) or e.__class__.__name__
-    state["built"] = int(time.time())
-    state["seconds"] = round(time.time() - started, 2)
+    state.update(built=int(time.time()), seconds=round(time.time() - started, 2))
     _write_json(os.path.join(out_dir, "state.json"), state)
     return state
 
-
 def ask(out_dir, what, text, to=None, budget=1500):
-    """Ask the map. Returns plain text for a chat."""
     graph = os.path.join(out_dir, "out", "graph.json")
     if what == "report":
-        try:
-            with open(os.path.join(out_dir, "out", "GRAPH_REPORT.md"), encoding="utf-8") as f:
-                return f.read()[:12000]
-        except OSError:
-            return "This project has no code map yet."
+        try: return rbxpaths.slurp(os.path.join(out_dir, "out", "GRAPH_REPORT.md"))[:12000]
+        except OSError: return "This project has no code map yet."
     if not os.path.exists(graph):
         return "This project has no code map yet."
     _graphify_env(out_dir)
-    if what == "query":
-        argv = ["query", text, "--graph", graph, "--budget", str(budget)]
-    elif what == "path":
-        argv = ["path", text, to or "", "--graph", graph]
-    elif what == "explain":
-        argv = ["explain", text, "--graph", graph]
-    elif what == "affected":
-        argv = ["affected", text, "--graph", graph]
-    else:
+    argvs = {"query": ["query", text, "--graph", graph, "--budget", str(budget)], "path": ["path", text, to or "", "--graph", graph],
+             "explain": ["explain", text, "--graph", graph], "affected": ["affected", text, "--graph", graph]}
+    if what not in argvs:
         return "Unknown question kind '%s': use query, path, explain, affected or report." % what
-    code, said = run_graphify(argv)
-    said = said.strip()
+    said = run_graphify(argvs[what])[1].strip()
     return said[:20000] if said else ("Nothing in the map matches '%s'." % text)
-
 
 def _cmd_build(a):
     rbxpaths.lower_priority(qos=True)
@@ -1209,22 +835,14 @@ def _cmd_build(a):
     if not st.get("ok"):
         sys.exit(1)
 
-
-def _cmd_ask(a):
-    print(ask(a.out, a.what, a.text, a.to, a.budget))
-
-
 def register(sub):
-    g = sub.add_parser("codemap", help="the project's code map (built by Graphify from the code alone)")
-    s = g.add_subparsers(dest="codemap_cmd", required=True)
+    s = sub.add_parser("codemap", help="the project's code map (built by Graphify from the code alone)").add_subparsers(dest="codemap_cmd", required=True)
     b = s.add_parser("build", help="build or update a project's map")
     b.add_argument("--project", required=True)
     b.add_argument("--out", required=True, help="the map's own folder (never inside the project)")
     b.set_defaults(fn=_cmd_build)
     k = s.add_parser("ask", help="ask a project's map")
-    k.add_argument("--out", required=True)
-    k.add_argument("--what", required=True, choices=["query", "path", "explain", "affected", "report"])
-    k.add_argument("--text", default="")
-    k.add_argument("--to", default=None)
-    k.add_argument("--budget", type=int, default=1500)
-    k.set_defaults(fn=_cmd_ask)
+    for flag, kw in (("--out", {"required": True}), ("--what", {"required": True, "choices": ["query", "path", "explain", "affected", "report"]}),
+                     ("--text", {"default": ""}), ("--to", {"default": None}), ("--budget", {"type": int, "default": 1500})):
+        k.add_argument(flag, **kw)
+    k.set_defaults(fn=lambda a: print(ask(a.out, a.what, a.text, a.to, a.budget)))

@@ -4,9 +4,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { at } from "../remote/route";
-import { Lens, X } from "../ui/icons";
+import { X } from "../ui/icons";
 import "./agents.css";
 import type { ServerAgent } from "./agents";
+import { AG_ICONS as I, Banners, copyText, postApiJson, SearchBox, usePending } from "./shared";
 
 export type MarketSkill = {
   id: string;
@@ -30,10 +31,7 @@ export type MarketCategory = {
   count?: number;
 };
 
-export type ScanFinding = {
-  kind: string;
-  what: string;
-};
+export type ScanFinding = { kind: string; what: string };
 
 export type SkillPreviewReply = {
   ok: boolean;
@@ -77,54 +75,6 @@ export type MarketplaceTabProps = {
   onSkillsChanged?: () => void;
 };
 
-const I = {
-  refresh: (
-    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 7a5 5 0 1 1-1.3-3.4M12 2.5v2.6H9.4" />
-    </svg>
-  ),
-  shieldOk: (
-    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M7 1.4L11.8 3.2V6.7C11.8 9.6 9.8 11.7 7 12.6C4.2 11.7 2.2 9.6 2.2 6.7V3.2L7 1.4Z" />
-      <path d="M4.8 7.1L6.3 8.6L9.4 5.4" />
-    </svg>
-  ),
-  shieldWarn: (
-    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M7 1.4L11.8 3.2V6.7C11.8 9.6 9.8 11.7 7 12.6C4.2 11.7 2.2 9.6 2.2 6.7V3.2L7 1.4Z" />
-      <path d="M7 4.7V7.4M7 9.6h.01" />
-    </svg>
-  ),
-  eye: (
-    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M1.4 7s2.1-3.6 5.6-3.6S12.6 7 12.6 7s-2.1 3.6-5.6 3.6S1.4 7 1.4 7Z" />
-      <circle cx="7" cy="7" r="1.6" />
-    </svg>
-  ),
-  download: (
-    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M7 2v7.2M4.3 6.7L7 9.4l2.7-2.7M2.2 11.5h9.6" />
-    </svg>
-  ),
-  copy: (
-    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="4.5" y="4.5" width="7.5" height="7.5" rx="1.4" />
-      <path d="M9.5 4.5V2.8A1.3 1.3 0 0 0 8.2 1.5H2.8A1.3 1.3 0 0 0 1.5 2.8v5.4a1.3 1.3 0 0 0 1.3 1.3h1.7" />
-    </svg>
-  ),
-  check: (
-    <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M2.5 7.3L5.6 10.4L11.5 3.6" />
-    </svg>
-  ),
-  pkg: (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M8 1.8L13.5 4.8v6.4L8 14.2 2.5 11.2V4.8L8 1.8Z" />
-      <path d="M2.5 4.8L8 7.8l5.5-3M8 7.8v6.4" />
-    </svg>
-  ),
-};
-
 const HARD_BLOCK_BANNER_TEXT =
   "Blocked by Fridae security scan (secret or exfiltration pattern detected). Cannot be overridden.";
 
@@ -155,28 +105,13 @@ function normalizeCategories(raw: unknown): MarketCategory[] {
       const id = item.trim();
       if (id) cat = { id, label: formatCategoryLabel(id) };
     } else if (item && typeof item === "object") {
-      const obj = item as {
-        id?: unknown;
-        label?: unknown;
-        fridae_category?: unknown;
-        count?: unknown;
-      };
-      const id =
-        typeof obj.id === "string"
-          ? obj.id.trim()
-          : typeof obj.label === "string"
-            ? obj.label.trim()
-            : "";
+      const obj = item as { id?: unknown; label?: unknown; fridae_category?: unknown; count?: unknown };
+      const id = typeof obj.id === "string" ? obj.id.trim() : typeof obj.label === "string" ? obj.label.trim() : "";
       if (id) {
-        const label =
-          typeof obj.label === "string" && obj.label.trim()
-            ? obj.label.trim()
-            : formatCategoryLabel(id);
         cat = {
           id,
-          label,
-          fridae_category:
-            typeof obj.fridae_category === "string" ? obj.fridae_category : undefined,
+          label: typeof obj.label === "string" && obj.label.trim() ? obj.label.trim() : formatCategoryLabel(id),
+          fridae_category: typeof obj.fridae_category === "string" ? obj.fridae_category : undefined,
           count: typeof obj.count === "number" ? obj.count : undefined,
         };
       }
@@ -192,39 +127,25 @@ function extractFindings(r: unknown): ScanFinding[] {
   if (!r || typeof r !== "object") return [];
   const obj = r as { scan_findings?: unknown; findings?: unknown };
   if (Array.isArray(obj.scan_findings)) return obj.scan_findings as ScanFinding[];
-  if (Array.isArray(obj.findings)) return obj.findings as ScanFinding[];
-  return [];
+  return Array.isArray(obj.findings) ? (obj.findings as ScanFinding[]) : [];
 }
 
-function hasHardBlockFinding(findings: ScanFinding[]): boolean {
-  return findings.some((f) => !!f && (f.kind === "secret" || f.kind === "exfil"));
-}
+const hasHardBlockFinding = (findings: ScanFinding[]) =>
+  findings.some((f) => !!f && (f.kind === "secret" || f.kind === "exfil"));
 
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    /* fallback below */
-  }
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(ta);
-    return ok;
-  } catch {
-    return false;
-  }
+function FindingsList({ findings, style }: { findings: ScanFinding[]; style?: string }) {
+  if (!findings.length) return null;
+  return (
+    <ul class="mp-findings-list" style={style}>
+      {findings.map((f, idx) => (
+        <li key={idx}><code>{f.kind}</code><span>{f.what}</span></li>
+      ))}
+    </ul>
+  );
 }
 
 export function MarketplaceTab({ machine, agents, onSkillsChanged }: MarketplaceTabProps) {
+  const { pending: pendingKeys, run: runPending } = usePending();
   const [skills, setSkills] = useState<MarketSkill[]>([]);
   const [categories, setCategories] = useState<MarketCategory[]>([]);
   const [installedCount, setInstalledCount] = useState(0);
@@ -243,23 +164,17 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
   const [actionWarn, setActionWarn] = useState("");
   const [actionNotice, setActionNotice] = useState("");
 
-  /* Install from GitHub / URL bar (toggled behind + From URL button) */
+  /* Install from GitHub / URL bar */
   const [showUrlForm, setShowUrlForm] = useState(false);
   const [urlSpec, setUrlSpec] = useState("");
   const [urlAgentId, setUrlAgentId] = useState("");
   const [urlBusy, setUrlBusy] = useState(false);
   const [urlErr, setUrlErr] = useState("");
-  const [urlFlagged, setUrlFlagged] = useState<{
-    spec: string;
-    findings: ScanFinding[];
-    blocked: boolean;
-  } | null>(null);
+  const [urlFlagged, setUrlFlagged] = useState<{ spec: string; findings: ScanFinding[]; blocked: boolean } | null>(null);
 
-  /* Per-card optional agent attachment & pending flags */
   const [cardAgents, setCardAgents] = useState<Record<string, string>>({});
-  const [pendingKeys, setPendingKeys] = useState<Record<string, boolean>>({});
 
-  /* Preview & Security Scan Drawer / Modal */
+  /* Preview & Security Scan Modal */
   const [previewSkill, setPreviewSkill] = useState<MarketSkill | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState<SkillPreviewReply | null>(null);
@@ -269,23 +184,20 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
   const [copiedContent, setCopiedContent] = useState(false);
 
   const reqSeqRef = useRef(0);
+  const clearMessages = () => { setActionErr(""); setActionWarn(""); setActionNotice(""); };
 
-  /* Debounce search query for server filtering */
   useEffect(() => {
     const id = window.setTimeout(() => setDebouncedQuery(query.trim()), 200);
     return () => window.clearTimeout(id);
   }, [query]);
 
-  /* Reset machine-scoped transient state when switching paired server */
   useEffect(() => {
     setPreviewSkill(null);
     setPreviewData(null);
     setPreviewErr("");
     setUrlFlagged(null);
     setUrlErr("");
-    setActionErr("");
-    setActionWarn("");
-    setActionNotice("");
+    clearMessages();
     setCardAgents({});
   }, [machine]);
 
@@ -305,10 +217,7 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
       try {
         const r = (await api(at(machine, "/api/marketplace") + qs)) as MarketplaceReply | null;
         if (seq !== reqSeqRef.current) return;
-        if (!r || r.ok === false) {
-          setLoadErr((r && r.error) || "Could not load Hermes Skills Marketplace.");
-          return;
-        }
+        if (!r || r.ok === false) { setLoadErr((r && r.error) || "Could not load Hermes Skills Marketplace."); return; }
         const list = Array.isArray(r.skills) ? r.skills : [];
         setSkills(list);
         const normalizedCats = normalizeCategories(r.categories);
@@ -317,28 +226,18 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
         } else {
           const counts = new Map<string, number>();
           for (const s of list) {
-            if (typeof s.category === "string" && s.category.trim()) {
-              const id = s.category.trim();
-              counts.set(id, (counts.get(id) || 0) + 1);
-            }
+            const id = typeof s.category === "string" ? s.category.trim() : "";
+            if (id) counts.set(id, (counts.get(id) || 0) + 1);
           }
-          const derived: MarketCategory[] = Array.from(counts.entries()).map(([id, count]) => ({
-            id,
-            label: formatCategoryLabel(id),
-            count,
-          }));
-          if (derived.length > 0) setCategories(derived);
+          if (counts.size > 0) {
+            setCategories(Array.from(counts.entries()).map(([id, count]) => ({ id, label: formatCategoryLabel(id), count })));
+          }
         }
-        setInstalledCount(
-          typeof r.installed_count === "number"
-            ? r.installed_count
-            : list.filter((s) => s.installed).length
-        );
+        setInstalledCount(typeof r.installed_count === "number" ? r.installed_count : list.filter((s) => s.installed).length);
         setTotalCount(typeof r.total_count === "number" ? r.total_count : list.length);
         setSource(r.source || "");
       } catch {
-        if (seq !== reqSeqRef.current) return;
-        setLoadErr("Could not reach server for skills marketplace.");
+        if (seq === reqSeqRef.current) setLoadErr("Could not reach server for skills marketplace.");
       } finally {
         if (seq === reqSeqRef.current) setLoading(false);
       }
@@ -346,52 +245,41 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
     [machine, debouncedQuery, category]
   );
 
-  useEffect(() => {
-    void fetchCatalog();
-  }, [fetchCatalog]);
+  useEffect(() => { void fetchCatalog(); }, [fetchCatalog]);
 
-  /* Close preview modal on Escape */
   useEffect(() => {
     if (!previewSkill) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPreviewSkill(null);
-    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPreviewSkill(null); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [previewSkill]);
 
-  const postMarketplace = async (payload: Record<string, unknown>): Promise<any> => {
-    try {
-      const r = await api(at(machine, "/api/marketplace"), payload);
-      return r || { ok: false, error: "Could not reach server." };
-    } catch {
-      return { ok: false, error: "Could not reach server." };
+  const postMarketplace = (payload: Record<string, unknown>) => postApiJson(machine, "/api/marketplace", payload);
+
+  const reportInstallSuccess = (label: string, attachId: string, r: MarketplaceInstallReply, suffix: string) => {
+    const attachedName = attachId ? agents.find((a) => a.id === attachId)?.name || attachId : "";
+    if (attachId && r.attached === false) {
+      setActionWarn(`Installed skill, but could not attach to agent: ${r.attach_error || "unknown error"}`);
+    } else {
+      setActionNotice(
+        attachedName ? `Installed "${label}" and attached it to ${attachedName}.` : `Installed "${label}" ${suffix}.`
+      );
     }
   };
 
   const handleRefreshCatalog = async () => {
     setRefreshing(true);
-    setActionErr("");
-    setActionWarn("");
-    setActionNotice("");
+    clearMessages();
     try {
       const r = await postMarketplace({ action: "refresh" });
-      if (r && r.ok === false) {
-        await fetchCatalog({ forceRefresh: true });
-      } else {
-        await fetchCatalog();
-      }
+      await fetchCatalog(r && r.ok === false ? { forceRefresh: true } : undefined);
       setActionNotice("Catalog refreshed.");
     } finally {
       setRefreshing(false);
     }
   };
 
-  const openPreview = async (
-    skill: MarketSkill,
-    initialFindings?: ScanFinding[],
-    initialBlocked = false
-  ) => {
+  const openPreview = async (skill: MarketSkill, initialFindings?: ScanFinding[], initialBlocked = false) => {
     setPreviewSkill(skill);
     setPreviewAgentId(cardAgents[skill.slug] || "");
     setPreviewErr("");
@@ -400,44 +288,32 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
     setPreviewData(
       initialFindings || seedBlocked
         ? {
-            ok: true,
-            name: skill.name,
-            description: skill.description,
-            tags: skill.tags,
-            scan_findings: initialFindings || [],
-            blocked: seedBlocked,
+            ok: true, name: skill.name, description: skill.description, tags: skill.tags,
+            scan_findings: initialFindings || [], blocked: seedBlocked,
             safe: !seedBlocked && (!initialFindings || initialFindings.length === 0),
           }
         : null
     );
     setPreviewLoading(true);
     try {
-      const r = (await postMarketplace({
-        action: "preview",
-        raw_url: skill.raw_url,
-      })) as SkillPreviewReply;
+      const r = (await postMarketplace({ action: "preview", raw_url: skill.raw_url })) as SkillPreviewReply;
       const findings = extractFindings(r);
       const blocked = r?.blocked === true || seedBlocked || hasHardBlockFinding(findings);
       if (!r || r.ok === false) {
         if (findings.length > 0 || blocked) {
           setPreviewData((cur) => ({
-            ...(cur || { ok: false }),
-            ...r,
+            ...(cur || { ok: false }), ...r,
             scan_findings: findings.length > 0 ? findings : cur?.scan_findings || [],
-            blocked,
-            safe: false,
+            blocked, safe: false,
           }));
         } else {
           setPreviewErr((r && r.error) || "Could not fetch SKILL.md preview.");
         }
         return;
       }
-      const mergedFindings =
-        findings.length > 0 ? findings : initialFindings || [];
+      const mergedFindings = findings.length > 0 ? findings : initialFindings || [];
       setPreviewData({
-        ...r,
-        scan_findings: mergedFindings,
-        blocked,
+        ...r, scan_findings: mergedFindings, blocked,
         safe: !blocked && r.safe !== false && mergedFindings.length === 0,
       });
     } finally {
@@ -445,39 +321,33 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
     }
   };
 
-  const installSkill = async (
-    skill: MarketSkill,
-    opts?: { allowFlagged?: boolean; attachAgentId?: string; fromModal?: boolean }
-  ) => {
+  const runSkillBusy = async (key: string, fromModal: boolean, fn: () => Promise<void>) => {
+    if (fromModal) {
+      setPreviewBusy(true);
+      try { await fn(); } finally { setPreviewBusy(false); }
+    } else {
+      await runPending(key, fn);
+    }
+  };
+
+  const installSkill = async (skill: MarketSkill, opts?: { allowFlagged?: boolean; attachAgentId?: string; fromModal?: boolean }) => {
     const key = skill.slug || skill.id;
-    const attach =
-      opts?.attachAgentId !== undefined ? opts.attachAgentId : cardAgents[skill.slug] || "";
-    if (opts?.fromModal) setPreviewBusy(true);
-    else setPendingKeys((p) => ({ ...p, [key]: true }));
-    setActionErr("");
-    setActionWarn("");
-    setActionNotice("");
-
-    try {
+    const attach = opts?.attachAgentId !== undefined ? opts.attachAgentId : cardAgents[skill.slug] || "";
+    clearMessages();
+    await runSkillBusy(key, !!opts?.fromModal, async () => {
       const payload: Record<string, unknown> = {
-        action: "install",
-        id: skill.id,
-        slug: skill.slug,
-        fridae_category: skill.fridae_category || skill.category,
-        raw_url: skill.raw_url,
+        action: "install", id: skill.id, slug: skill.slug,
+        fridae_category: skill.fridae_category || skill.category, raw_url: skill.raw_url,
+        ...(opts?.allowFlagged ? { allow_flagged: true } : {}),
+        ...(attach ? { attach_agent_id: attach } : {}),
       };
-      if (opts?.allowFlagged) payload.allow_flagged = true;
-      if (attach) payload.attach_agent_id = attach;
-
       const r = (await postMarketplace(payload)) as MarketplaceInstallReply;
       if (!r.ok) {
         const findings = extractFindings(r);
         const blocked = r.blocked === true || hasHardBlockFinding(findings);
         if (findings.length > 0 || r.flagged || blocked) {
-          /* Surface security findings in the preview drawer so user can inspect before overriding */
-          if (!opts?.fromModal) {
-            void openPreview(skill, findings, blocked);
-          } else {
+          if (!opts?.fromModal) void openPreview(skill, findings, blocked);
+          else {
             setPreviewData((cur) => ({
               ...(cur || { ok: true }),
               scan_findings: findings.length > 0 ? findings : cur?.scan_findings || [],
@@ -485,131 +355,60 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
               safe: false,
             }));
           }
-          setActionErr(
-            blocked
-              ? r.error || HARD_BLOCK_BANNER_TEXT
-              : r.error || "Security scan flagged this skill. Review the findings before installing."
-          );
+          setActionErr(blocked ? r.error || HARD_BLOCK_BANNER_TEXT : r.error || "Security scan flagged this skill. Review the findings before installing.");
           return;
         }
         setActionErr(r.error || `Could not install "${skill.name}".`);
         return;
       }
-
-      const attachedName = attach
-        ? agents.find((a) => a.id === attach)?.name || attach
-        : "";
-      if (attach && r.attached === false) {
-        setActionWarn(
-          `Installed skill, but could not attach to agent: ${r.attach_error || "unknown error"}`
-        );
-      } else {
-        setActionNotice(
-          attachedName
-            ? `Installed "${skill.name}" and attached it to ${attachedName}.`
-            : `Installed "${skill.name}" to server skill library.`
-        );
-      }
+      reportInstallSuccess(skill.name, attach, r, "to server skill library");
       setSkills((cur) => cur.map((s) => (s.slug === skill.slug ? { ...s, installed: true } : s)));
       setPreviewSkill((cur) => (cur && cur.slug === skill.slug ? { ...cur, installed: true } : cur));
       onSkillsChanged?.();
       await fetchCatalog();
-    } finally {
-      if (opts?.fromModal) setPreviewBusy(false);
-      else {
-        setPendingKeys((p) => {
-          const next = { ...p };
-          delete next[key];
-          return next;
-        });
-      }
-    }
+    });
   };
 
   const uninstallSkill = async (skill: MarketSkill, fromModal = false) => {
-    const key = skill.slug || skill.id;
-    if (fromModal) setPreviewBusy(true);
-    else setPendingKeys((p) => ({ ...p, [key]: true }));
-    setActionErr("");
-    setActionWarn("");
-    setActionNotice("");
-    try {
+    clearMessages();
+    await runSkillBusy(skill.slug || skill.id, fromModal, async () => {
       const r = await postMarketplace({ action: "uninstall", slug: skill.slug });
-      if (!r.ok) {
-        setActionErr(r.error || `Could not uninstall "${skill.name}".`);
-        return;
-      }
+      if (!r.ok) { setActionErr(r.error || `Could not uninstall "${skill.name}".`); return; }
       setActionNotice(`Uninstalled "${skill.name}".`);
       setSkills((cur) => cur.map((s) => (s.slug === skill.slug ? { ...s, installed: false } : s)));
       setPreviewSkill((cur) => (cur && cur.slug === skill.slug ? { ...cur, installed: false } : cur));
       onSkillsChanged?.();
       await fetchCatalog();
-    } finally {
-      if (fromModal) setPreviewBusy(false);
-      else {
-        setPendingKeys((p) => {
-          const next = { ...p };
-          delete next[key];
-          return next;
-        });
-      }
-    }
+    });
   };
 
   const handleInstallUrl = async (e?: Event, allowFlagged = false) => {
     if (e) e.preventDefault();
     setUrlErr("");
-    setActionErr("");
-    setActionWarn("");
-    setActionNotice("");
+    clearMessages();
     const spec = (allowFlagged && urlFlagged ? urlFlagged.spec : urlSpec).trim();
-    if (!spec) {
-      setUrlErr("Enter a GitHub path (owner/repo/path) or a raw SKILL.md URL.");
-      return;
-    }
+    if (!spec) return setUrlErr("Enter a GitHub path (owner/repo/path) or a raw SKILL.md URL.");
     setUrlBusy(true);
     try {
-      const payload: Record<string, unknown> = {
-        action: "install_url",
-        spec,
-      };
-      if (allowFlagged) payload.allow_flagged = true;
-      if (urlAgentId) payload.attach_agent_id = urlAgentId;
-
-      const r = (await postMarketplace(payload)) as MarketplaceInstallReply;
+      const r = (await postMarketplace({
+        action: "install_url", spec,
+        ...(allowFlagged ? { allow_flagged: true } : {}),
+        ...(urlAgentId ? { attach_agent_id: urlAgentId } : {}),
+      })) as MarketplaceInstallReply;
       if (!r.ok) {
         const findings = extractFindings(r);
         const blocked = r.blocked === true || hasHardBlockFinding(findings);
         if (findings.length > 0 || r.flagged || blocked) {
           setUrlFlagged({ spec, findings, blocked });
-          setUrlErr(
-            blocked
-              ? r.error || HARD_BLOCK_BANNER_TEXT
-              : r.error || "Security scan flagged potential risks in this SKILL.md."
-          );
+          setUrlErr(blocked ? r.error || HARD_BLOCK_BANNER_TEXT : r.error || "Security scan flagged potential risks in this SKILL.md.");
           return;
         }
         setUrlErr(r.error || "Could not install skill from URL.");
         return;
       }
-
-      const installedName = r.name || r.slug || spec;
-      const attachedName = urlAgentId
-        ? agents.find((a) => a.id === urlAgentId)?.name || urlAgentId
-        : "";
       setUrlSpec("");
       setUrlFlagged(null);
-      if (urlAgentId && r.attached === false) {
-        setActionWarn(
-          `Installed skill, but could not attach to agent: ${r.attach_error || "unknown error"}`
-        );
-      } else {
-        setActionNotice(
-          attachedName
-            ? `Installed "${installedName}" and attached it to ${attachedName}.`
-            : `Installed "${installedName}" from URL.`
-        );
-      }
+      reportInstallSuccess(r.name || r.slug || spec, urlAgentId, r, "from URL");
       onSkillsChanged?.();
       await fetchCatalog();
     } finally {
@@ -617,125 +416,59 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
     }
   };
 
-  const visibleSkills = useMemo(() => {
-    if (!installedOnly) return skills;
-    return skills.filter((s) => !!s.installed);
-  }, [skills, installedOnly]);
-
+  const visibleSkills = useMemo(() => (installedOnly ? skills.filter((s) => !!s.installed) : skills), [skills, installedOnly]);
   const previewFindings = previewData ? extractFindings(previewData) : [];
-  const previewBlocked =
-    previewData !== null &&
-    (previewData.blocked === true || hasHardBlockFinding(previewFindings));
-  const previewSafe =
-    previewData !== null
-      ? !previewBlocked && previewData.safe !== false && previewFindings.length === 0
-      : null;
+  const previewBlocked = previewData !== null && (previewData.blocked === true || hasHardBlockFinding(previewFindings));
+  const previewSafe = previewData !== null ? !previewBlocked && previewData.safe !== false && previewFindings.length === 0 : null;
 
   return (
     <div class="mp-wrap">
-      {loadErr && <div class="ag-err-banner" role="alert">{loadErr}</div>}
-      {actionErr && <div class="ag-err-banner" role="alert">{actionErr}</div>}
-      {actionWarn && <div class="hk-warn-banner" role="status">{actionWarn}</div>}
-      {actionNotice && <div class="ag-ok-banner" role="status">{actionNotice}</div>}
+      <Banners err={loadErr} />
+      <Banners err={actionErr} warn={actionWarn} ok={actionNotice} />
 
-      {/* Clean single-row toolbar: Search + Browse/Installed + From URL + Refresh */}
       <div class="mp-controls">
         <div class="mp-search-row">
-          <div class="mp-search-box">
-            <span class="mp-search-ico">{Lens}</span>
-            <input
-              type="search"
-              class="field mp-search-in"
-              placeholder="Search skills…"
-              aria-label="Search marketplace skills"
-              value={query}
-              onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-            />
-            {query && (
-              <button
-                type="button"
-                class="mp-search-clear"
-                aria-label="Clear search"
-                onClick={() => setQuery("")}
-              >
-                {X}
-              </button>
-            )}
-          </div>
+          <SearchBox value={query} onInput={setQuery} placeholder="Search skills…" label="Search marketplace skills" />
 
           <div class="tq-filters" role="tablist" aria-label="Skill filter">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!installedOnly ? "true" : "false"}
-              class={"tq-filter-btn" + (!installedOnly ? " on" : "")}
-              onClick={() => setInstalledOnly(false)}
-            >
+            <button type="button" role="tab" aria-selected={!installedOnly ? "true" : "false"}
+              class={"tq-filter-btn" + (!installedOnly ? " on" : "")} onClick={() => setInstalledOnly(false)}>
               Browse{totalCount > 0 ? <span class="tq-filter-n">{totalCount}</span> : null}
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={installedOnly ? "true" : "false"}
-              class={"tq-filter-btn" + (installedOnly ? " on" : "")}
-              onClick={() => setInstalledOnly(true)}
-            >
+            <button type="button" role="tab" aria-selected={installedOnly ? "true" : "false"}
+              class={"tq-filter-btn" + (installedOnly ? " on" : "")} onClick={() => setInstalledOnly(true)}>
               Installed<span class="tq-filter-n">{installedCount}</span>
             </button>
           </div>
 
-          <button
-            type="button"
-            class={"pill sm " + (showUrlForm ? "" : "quiet")}
-            aria-expanded={showUrlForm ? "true" : "false"}
-            onClick={() => setShowUrlForm((v) => !v)}
-          >
+          <button type="button" class={"pill sm " + (showUrlForm ? "" : "quiet")}
+            aria-expanded={showUrlForm ? "true" : "false"} onClick={() => setShowUrlForm((v) => !v)}>
             + From URL
           </button>
 
-          <button
-            type="button"
-            class="icon"
-            aria-label="Refresh catalog"
+          <button type="button" class="icon" aria-label="Refresh catalog"
             title={source ? `Refresh catalog (${source})` : "Refresh catalog"}
-            disabled={refreshing || loading}
-            onClick={() => void handleRefreshCatalog()}
-          >
-            {I.refresh}
+            disabled={refreshing || loading} onClick={() => void handleRefreshCatalog()}>
+            {I.refreshSm}
           </button>
         </div>
 
-        {/* Collapsible GitHub / URL installer */}
         {showUrlForm && (
           <form class="sg mp-url-bar" onSubmit={(e) => void handleInstallUrl(e, false)}>
             <div class="mp-url-row">
-              <input
-                type="text"
-                class="field ag-mono-in mp-url-in"
+              <input type="text" class="field ag-mono-in mp-url-in"
                 placeholder="owner/repo/path/to/skill or https://raw.githubusercontent.com/.../SKILL.md"
-                aria-label="GitHub path or raw SKILL.md URL"
-                value={urlSpec}
-                onInput={(e) => {
-                  setUrlSpec((e.target as HTMLInputElement).value);
-                  if (urlFlagged) setUrlFlagged(null);
-                }}
-              />
+                aria-label="GitHub path or raw SKILL.md URL" value={urlSpec}
+                onInput={(e) => { setUrlSpec((e.target as HTMLInputElement).value); if (urlFlagged) setUrlFlagged(null); }} />
               {agents.length > 0 && (
-                <select
-                  class="r-sel mp-url-agent"
-                  aria-label="Attach installed skill to agent"
-                  value={urlAgentId}
-                  onChange={(e) => setUrlAgentId((e.target as HTMLSelectElement).value)}
-                >
+                <select class="r-sel mp-url-agent" aria-label="Attach installed skill to agent"
+                  value={urlAgentId} onChange={(e) => setUrlAgentId((e.target as HTMLSelectElement).value)}>
                   <option value="">Server library</option>
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>Attach: {a.name}</option>
-                  ))}
+                  {agents.map((a) => <option key={a.id} value={a.id}>Attach: {a.name}</option>)}
                 </select>
               )}
               <button type="submit" class="pill sm main" disabled={urlBusy || !urlSpec.trim()}>
-                {I.download}
-                <span>{urlBusy ? "Installing…" : "Install"}</span>
+                {I.download}<span>{urlBusy ? "Installing…" : "Install"}</span>
               </button>
             </div>
 
@@ -744,11 +477,9 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
             {urlFlagged && (
               <div class={urlFlagged.blocked ? "ag-err-banner" : "mp-flag-box"} role="alert">
                 <div class="mp-flag-head">
-                  {urlFlagged.blocked ? (
-                    <span class="ag-badge is-err">{I.shieldWarn}<span>Blocked by security scan</span></span>
-                  ) : (
-                    <span class="ag-badge warn">{I.shieldWarn}<span>{urlFlagged.findings.length} scan warning{urlFlagged.findings.length === 1 ? "" : "s"}</span></span>
-                  )}
+                  {urlFlagged.blocked
+                    ? <span class="ag-badge is-err">{I.shieldWarn}<span>Blocked by security scan</span></span>
+                    : <span class="ag-badge warn">{I.shieldWarn}<span>{urlFlagged.findings.length} scan warning{urlFlagged.findings.length === 1 ? "" : "s"}</span></span>}
                   <div class="mp-flag-acts">
                     {!urlFlagged.blocked && (
                       <button type="button" class="pill sm ag-danger-btn" disabled={urlBusy} onClick={() => void handleInstallUrl(undefined, true)}>
@@ -761,49 +492,27 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
                   </div>
                 </div>
                 {urlFlagged.blocked && <p style="margin: 6px 0 0; font-size: 12.5px;">{HARD_BLOCK_BANNER_TEXT}</p>}
-                {urlFlagged.findings.length > 0 && (
-                  <ul class="mp-findings-list" style={urlFlagged.blocked ? "margin-top: 8px;" : undefined}>
-                    {urlFlagged.findings.map((f, idx) => (
-                      <li key={idx}><code>{f.kind}</code><span>{f.what}</span></li>
-                    ))}
-                  </ul>
-                )}
+                <FindingsList findings={urlFlagged.findings} style={urlFlagged.blocked ? "margin-top: 8px;" : undefined} />
               </div>
             )}
           </form>
         )}
 
         <div class="mp-cats" role="tablist" aria-label="Skill categories">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={category === "all" ? "true" : "false"}
-            class={"mp-cat-pill" + (category === "all" ? " on" : "")}
-            onClick={() => setCategory("all")}
-          >
-            All
-          </button>
+          <button type="button" role="tab" aria-selected={category === "all" ? "true" : "false"}
+            class={"mp-cat-pill" + (category === "all" ? " on" : "")} onClick={() => setCategory("all")}>All</button>
           {categories.map((cat) => (
-            <button
-              key={cat.id}
-              type="button"
-              role="tab"
-              aria-selected={category === cat.id ? "true" : "false"}
-              class={"mp-cat-pill" + (category === cat.id ? " on" : "")}
-              onClick={() => setCategory(cat.id)}
-            >
+            <button key={cat.id} type="button" role="tab" aria-selected={category === cat.id ? "true" : "false"}
+              class={"mp-cat-pill" + (category === cat.id ? " on" : "")} onClick={() => setCategory(cat.id)}>
               <span>{cat.label || formatCategoryLabel(cat.id)}</span>
               {typeof cat.count === "number" && (
-                <span class="tq-filter-n" style="margin-left: 5px; color: inherit; opacity: 0.72;">
-                  {cat.count}
-                </span>
+                <span class="tq-filter-n" style="margin-left: 5px; color: inherit; opacity: 0.72;">{cat.count}</span>
               )}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Clean 2-column Skill Card Grid */}
       {loading && skills.length === 0 ? (
         <div class="tq-empty">Loading skills…</div>
       ) : visibleSkills.length === 0 ? (
@@ -817,56 +526,28 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
           {visibleSkills.map((skill) => {
             const busy = !!pendingKeys[skill.slug || skill.id];
             return (
-              <article
-                key={skill.id || skill.slug}
-                class={"mp-card" + (skill.installed ? " is-installed" : "")}
-              >
+              <article key={skill.id || skill.slug} class={"mp-card" + (skill.installed ? " is-installed" : "")}>
                 <div class="mp-card-head">
                   <div class="mp-card-titles">
                     <h3>{skill.name}</h3>
                     <div class="mp-card-badges">
                       <span class="ag-badge">{formatCategoryLabel(skill.category)}</span>
-                      {skill.installed && (
-                        <span class="ag-badge ok">
-                          {I.check}
-                          <span>Installed</span>
-                        </span>
-                      )}
+                      {skill.installed && <span class="ag-badge ok">{I.checkSm}<span>Installed</span></span>}
                     </div>
                   </div>
                 </div>
-
-                <p class="mp-card-desc">
-                  {skill.description || "Open SKILL.md capability package."}
-                </p>
-
+                <p class="mp-card-desc">{skill.description || "Open SKILL.md capability package."}</p>
                 <div class="mp-card-foot mp-card-foot-row">
-                  <button
-                    type="button"
-                    class="pill sm quiet"
-                    onClick={() => void openPreview(skill)}
-                  >
-                    {I.eye}
-                    <span>Preview</span>
+                  <button type="button" class="pill sm quiet" onClick={() => void openPreview(skill)}>
+                    {I.eye}<span>Preview</span>
                   </button>
                   {skill.installed ? (
-                    <button
-                      type="button"
-                      class="pill sm ag-danger-btn"
-                      disabled={busy}
-                      onClick={() => void uninstallSkill(skill)}
-                    >
+                    <button type="button" class="pill sm ag-danger-btn" disabled={busy} onClick={() => void uninstallSkill(skill)}>
                       {busy ? "Removing…" : "Remove"}
                     </button>
                   ) : (
-                    <button
-                      type="button"
-                      class="pill sm main"
-                      disabled={busy}
-                      onClick={() => void installSkill(skill)}
-                    >
-                      {I.download}
-                      <span>{busy ? "Installing…" : "Install"}</span>
+                    <button type="button" class="pill sm main" disabled={busy} onClick={() => void installSkill(skill)}>
+                      {I.download}<span>{busy ? "Installing…" : "Install"}</span>
                     </button>
                   )}
                 </div>
@@ -876,241 +557,110 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
         </div>
       )}
 
-      {/* ====================================================================
-          INLINE PREVIEW & SECURITY SCAN MODAL / DRAWER
-         ==================================================================== */}
       {previewSkill && (
-        <div
-          class="mp-modal-bg"
-          role="presentation"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setPreviewSkill(null);
-          }}
-        >
-          <div
-            class="mp-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="mp-modal-title"
-          >
+        <div class="mp-modal-bg" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) setPreviewSkill(null); }}>
+          <div class="mp-modal" role="dialog" aria-modal="true" aria-labelledby="mp-modal-title">
             <header class="mp-modal-head">
               <div class="mp-modal-title-wrap">
                 <h2 id="mp-modal-title">{previewData?.name || previewSkill.name}</h2>
                 <div class="mp-card-badges">
                   <span class="ag-badge">{formatCategoryLabel(previewSkill.category)}</span>
                   <span class="ag-chip-meta is-mono">{previewSkill.slug}</span>
-                  {previewSkill.installed && (
-                    <span class="ag-badge ok">
-                      {I.check}
-                      <span>Installed</span>
-                    </span>
-                  )}
+                  {previewSkill.installed && <span class="ag-badge ok">{I.checkSm}<span>Installed</span></span>}
                 </div>
               </div>
-              <button
-                type="button"
-                class="pill sm quiet"
-                aria-label="Close skill preview"
-                onClick={() => setPreviewSkill(null)}
-              >
-                {X}
-              </button>
+              <button type="button" class="pill sm quiet" aria-label="Close skill preview" onClick={() => setPreviewSkill(null)}>{X}</button>
             </header>
 
             <div class="mp-modal-body">
-              <p class="mp-modal-desc">
-                {previewData?.description || previewSkill.description || "No description provided."}
-              </p>
-
+              <p class="mp-modal-desc">{previewData?.description || previewSkill.description || "No description provided."}</p>
               {(previewData?.tags || previewSkill.tags || []).length > 0 && (
                 <div class="mp-card-tags">
-                  {(previewData?.tags || previewSkill.tags || []).map((t) => (
-                    <span key={t} class="ag-chip-meta is-mono">
-                      {t}
-                    </span>
-                  ))}
+                  {(previewData?.tags || previewSkill.tags || []).map((t) => <span key={t} class="ag-chip-meta is-mono">{t}</span>)}
                 </div>
               )}
 
-              {/* Security Scan Status */}
               <section class="mp-scan-box" aria-label="Security scan result">
                 <div class="mp-scan-head">
                   <span class="mp-scan-lbl">Fridae Security Scan</span>
                   {previewLoading ? (
                     <span class="ag-badge">Scanning SKILL.md…</span>
                   ) : previewBlocked ? (
-                    <span class="ag-badge is-err">
-                      {I.shieldWarn}
-                      <span>Blocked</span>
-                    </span>
+                    <span class="ag-badge is-err">{I.shieldWarn}<span>Blocked</span></span>
                   ) : previewSafe === true ? (
-                    <span class="ag-badge ok">
-                      {I.shieldOk}
-                      <span>Verified clean</span>
-                    </span>
+                    <span class="ag-badge ok">{I.shieldOk}<span>Verified clean</span></span>
                   ) : previewSafe === false ? (
-                    <span class="ag-badge warn">
-                      {I.shieldWarn}
-                      <span>
-                        {previewFindings.length} warning{previewFindings.length === 1 ? "" : "s"}
-                      </span>
-                    </span>
+                    <span class="ag-badge warn">{I.shieldWarn}<span>{previewFindings.length} warning{previewFindings.length === 1 ? "" : "s"}</span></span>
                   ) : null}
                 </div>
 
                 {previewErr ? (
-                  <div class="ag-err-banner" role="alert">
-                    {previewErr}
-                  </div>
+                  <div class="ag-err-banner" role="alert">{previewErr}</div>
                 ) : previewLoading ? (
-                  <p class="ag-hint">
-                    Fetching raw <code>SKILL.md</code> and scanning for prompt injection, hidden instructions, or unsafe shell commands…
-                  </p>
+                  <p class="ag-hint">Fetching raw <code>SKILL.md</code> and scanning for prompt injection, hidden instructions, or unsafe shell commands…</p>
                 ) : previewBlocked ? (
                   <>
-                    <div class="ag-err-banner" role="alert">
-                      {HARD_BLOCK_BANNER_TEXT}
-                    </div>
-                    {previewFindings.length > 0 && (
-                      <ul class="mp-findings-list">
-                        {previewFindings.map((f, idx) => (
-                          <li key={idx}>
-                            <code>{f.kind}</code>
-                            <span>{f.what}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
+                    <div class="ag-err-banner" role="alert">{HARD_BLOCK_BANNER_TEXT}</div>
+                    <FindingsList findings={previewFindings} />
                   </>
                 ) : previewSafe === true ? (
-                  <p class="ag-hint">
-                    No suspicious instructions, obfuscated payloads, or unsafe shell directives were found by Fridae&apos;s static scanner.
-                  </p>
+                  <p class="ag-hint">No suspicious instructions, obfuscated payloads, or unsafe shell directives were found by Fridae&apos;s static scanner.</p>
                 ) : previewSafe === false ? (
                   <>
-                    <p class="mp-scan-warn-txt">
-                      Review each flagged pattern carefully before installing this skill onto your server.
-                    </p>
-                    {previewFindings.length > 0 && (
-                      <ul class="mp-findings-list">
-                        {previewFindings.map((f, idx) => (
-                          <li key={idx}>
-                            <code>{f.kind}</code>
-                            <span>{f.what}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
+                    <p class="mp-scan-warn-txt">Review each flagged pattern carefully before installing this skill onto your server.</p>
+                    <FindingsList findings={previewFindings} />
                   </>
                 ) : null}
               </section>
 
-              {/* Raw SKILL.md Content */}
               <section class="mp-raw-sec">
                 <div class="mp-raw-head">
                   <span class="mp-scan-lbl">SKILL.md preview</span>
                   {previewData?.content && (
-                    <button
-                      type="button"
-                      class="pill sm quiet"
-                      onClick={() => {
-                        void copyText(previewData.content || "").then((ok) => {
-                          if (ok) {
-                            setCopiedContent(true);
-                            window.setTimeout(() => setCopiedContent(false), 1600);
-                          }
-                        });
-                      }}
-                    >
-                      {copiedContent ? I.check : I.copy}
+                    <button type="button" class="pill sm quiet" onClick={() => {
+                      void copyText(previewData.content || "").then((ok) => {
+                        if (!ok) return;
+                        setCopiedContent(true);
+                        window.setTimeout(() => setCopiedContent(false), 1600);
+                      });
+                    }}>
+                      {copiedContent ? I.checkSm : I.copySm}
                       <span>{copiedContent ? "Copied" : "Copy SKILL.md"}</span>
                     </button>
                   )}
                 </div>
-                <pre class="mp-code">
-                  {previewLoading
-                    ? "Loading SKILL.md…"
-                    : previewData?.content || "Preview unavailable."}
-                </pre>
+                <pre class="mp-code">{previewLoading ? "Loading SKILL.md…" : previewData?.content || "Preview unavailable."}</pre>
               </section>
             </div>
 
             <footer class="mp-modal-foot">
               {!previewSkill.installed && agents.length > 0 && (
-                <select
-                  class="r-sel mp-modal-agent"
-                  aria-label="Attach skill to agent on install"
-                  value={previewAgentId}
-                  disabled={previewBusy || previewBlocked}
-                  onChange={(e) => setPreviewAgentId((e.target as HTMLSelectElement).value)}
-                >
+                <select class="r-sel mp-modal-agent" aria-label="Attach skill to agent on install"
+                  value={previewAgentId} disabled={previewBusy || previewBlocked}
+                  onChange={(e) => setPreviewAgentId((e.target as HTMLSelectElement).value)}>
                   <option value="">Install to server library only</option>
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      Attach to agent: {a.name}
-                    </option>
-                  ))}
+                  {agents.map((a) => <option key={a.id} value={a.id}>Attach to agent: {a.name}</option>)}
                 </select>
               )}
-
               <div class="mp-modal-acts">
-                <button
-                  type="button"
-                  class="pill sm quiet"
-                  onClick={() => setPreviewSkill(null)}
-                >
-                  Close
-                </button>
+                <button type="button" class="pill sm quiet" onClick={() => setPreviewSkill(null)}>Close</button>
                 {previewSkill.installed ? (
-                  <button
-                    type="button"
-                    class="pill sm ag-danger-btn"
-                    disabled={previewBusy}
-                    onClick={() => void uninstallSkill(previewSkill, true)}
-                  >
+                  <button type="button" class="pill sm ag-danger-btn" disabled={previewBusy} onClick={() => void uninstallSkill(previewSkill, true)}>
                     {previewBusy ? "Removing…" : "Uninstall"}
                   </button>
                 ) : previewBlocked ? (
-                  <button
-                    type="button"
-                    class="pill sm ag-danger-btn"
-                    disabled
-                    title={HARD_BLOCK_BANNER_TEXT}
-                  >
-                    {I.shieldWarn}
-                    <span>Install blocked</span>
+                  <button type="button" class="pill sm ag-danger-btn" disabled title={HARD_BLOCK_BANNER_TEXT}>
+                    {I.shieldWarn}<span>Install blocked</span>
                   </button>
                 ) : previewSafe === false ? (
-                  <button
-                    type="button"
-                    class="pill sm ag-danger-btn"
-                    disabled={previewBusy || previewLoading}
-                    onClick={() =>
-                      void installSkill(previewSkill, {
-                        allowFlagged: true,
-                        attachAgentId: previewAgentId,
-                        fromModal: true,
-                      })
-                    }
-                  >
-                    {I.shieldWarn}
-                    <span>{previewBusy ? "Installing…" : "Install anyway (allow flagged)"}</span>
+                  <button type="button" class="pill sm ag-danger-btn" disabled={previewBusy || previewLoading}
+                    onClick={() => void installSkill(previewSkill, { allowFlagged: true, attachAgentId: previewAgentId, fromModal: true })}>
+                    {I.shieldWarn}<span>{previewBusy ? "Installing…" : "Install anyway (allow flagged)"}</span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    class="pill sm main"
-                    disabled={previewBusy || previewLoading}
-                    onClick={() =>
-                      void installSkill(previewSkill, {
-                        allowFlagged: false,
-                        attachAgentId: previewAgentId,
-                        fromModal: true,
-                      })
-                    }
-                  >
-                    {I.download}
-                    <span>{previewBusy ? "Installing…" : "Install to server"}</span>
+                  <button type="button" class="pill sm main" disabled={previewBusy || previewLoading}
+                    onClick={() => void installSkill(previewSkill, { allowFlagged: false, attachAgentId: previewAgentId, fromModal: true })}>
+                    {I.download}<span>{previewBusy ? "Installing…" : "Install to server"}</span>
                   </button>
                 )}
               </div>

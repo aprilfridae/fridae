@@ -1,13 +1,10 @@
-/* What a chat changed (ui/src/changes/Changes.tsx): grown out of the chat bar's tab (chat/PullBar.tsx's drawer), as
-   tall as it needs up to the message box. It has no box of its own: the drawer's glass and line are its edge, and it
-   keeps clear of the drawer's round sides. Added lines are green, taken-out lines red, both soft enough to read code on. */
+/* Chat file changes sheet (ui/src/changes/Changes.tsx). */
 .cd-sheet { display: flex; flex-direction: column; min-height: 0; padding: 1px 12px 10px; outline: none; }
 .cd-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 4px 10px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .cd-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .cd-head .grow { flex: 1; }
 .cd-pick { position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
-.cd-pick select { appearance: none; -webkit-appearance: none; height: 28px; max-width: min(420px, 60vw); padding: 0 26px 0 10px; border-radius: var(--r-s); border: 1px solid var(--line-strong);
-  background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); font: 500 13px/1 var(--sans); text-overflow: ellipsis; cursor: pointer; }
+.cd-pick select { appearance: none; -webkit-appearance: none; height: 28px; max-width: min(420px, 60vw); padding: 0 26px 0 10px; border-radius: var(--r-s); border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); font: 500 13px/1 var(--sans); text-overflow: ellipsis; cursor: pointer; }
 .cd-pick select:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
 .cd-pick svg { position: absolute; right: 9px; pointer-events: none; color: var(--dim); }
 .cd-sum { font: 500 12.5px/1 var(--mono); white-space: nowrap; }
@@ -17,24 +14,24 @@
 .cd-x { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-s); border: 0; background: none; color: var(--dim); cursor: pointer; }
 .cd-x:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 
-/* the files, as a row of names to jump to */
 .cd-files { flex: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 8px 14px; list-style: none; border-bottom: 1px solid var(--line); max-height: 76px; overflow-y: auto; }
-.cd-files button { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 4px; border-radius: calc(var(--r-s) * 0.75); border: 0; background: color-mix(in srgb, var(--text) 5%, transparent);
-  color: var(--text); font: 400 12.5px/1 var(--sans); cursor: pointer; white-space: nowrap; }
+.cd-files button { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 4px; border-radius: calc(var(--r-s) * 0.75); border: 0; background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); font: 400 12.5px/1 var(--sans); cursor: pointer; white-space: nowrap; }
 .cd-files button:hover { background: color-mix(in srgb, var(--text) 10%, transparent); }
 .cd-files i { font: 500 11.5px/1 var(--mono); }
 .cd-files i:empty { display: none; }
 
-.cd-scroll { position: relative; /* a file's offsetTop is measured from here (goFile) */ flex: 1; min-height: 0; overflow: auto; padding: 8px 0 4px; overscroll-behavior: contain; }
+.cd-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 8px 0 4px; overscroll-behavior: contain; }
 .cd-file { border: 1px solid var(--line); border-radius: var(--r-m); margin: 0 0 8px; overflow: clip; background: var(--card, var(--bg)); }
 .cd-fhw { position: relative; display: flex; align-items: center; background: color-mix(in srgb, var(--raised) 92%, var(--text)); }
-.cd-fh { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: 0;
-  background: none; color: var(--text); font: 400 13px/1 var(--sans); text-align: left; cursor: pointer; }
+.cd-fh { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: 0; background: none; color: var(--text); font: 400 13px/1 var(--sans); text-align: left; cursor: pointer; }
 .cd-file.open .cd-fhw { border-bottom: 1px solid var(--line); }
 .cd-chev { flex: none; color: var(--dim); transition: transform 160ms ease; }
 .cd-file.open .cd-chev { transform: rotate(90deg); }
 .cd-st { flex: none; display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: calc(var(--r-s) * 0.625); font: 700 10.5px/1 var(--mono); color: #fff; background: var(--dim); }
-.cd-st.sA { background: #2f9e6a; } .cd-st.sM { background: #c58a1d; } .cd-st.sD { background: #c94b53; } .cd-st.sR { background: #6d7bd6; }
+.cd-st.sA { background: #2f9e6a; }
+.cd-st.sM { background: #c58a1d; }
+.cd-st.sD { background: #c94b53; }
+.cd-st.sR { background: #6d7bd6; }
 .cd-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: ltr; }
 .cd-dir { color: var(--dim); }
 .cd-path b { font-weight: 600; }
@@ -44,32 +41,27 @@
 .cd-wait::after { content: ""; display: inline-block; width: 10px; height: 10px; margin-left: 8px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--main) 30%, transparent); border-top-color: var(--main); animation: pal-spin 700ms linear infinite; vertical-align: -1px; }
 @keyframes pal-spin { to { transform: rotate(360deg); } }
 
-/* the lines */
 .cd-body { overflow-x: auto; }
 .cd-rows { font: 12.5px/20px var(--mono); min-width: max-content; tab-size: 4; -moz-tab-size: 4; }
 .cd-l { display: grid; grid-template-columns: 44px 44px 18px 1fr; }
-.cd-n { padding: 0 8px; text-align: right; color: var(--faint, var(--dim)); -webkit-user-select: none; user-select: none; }
-.cd-s { text-align: center; color: var(--dim); -webkit-user-select: none; user-select: none; }
+.cd-n, .cd-s { -webkit-user-select: none; user-select: none; }
+.cd-n { padding: 0 8px; text-align: right; color: var(--faint, var(--dim)); }
+.cd-s { text-align: center; color: var(--dim); }
 .cd-l code { font: inherit; white-space: pre; padding-right: 16px; color: var(--text); background: none; }
 .cd-l.ta { background: color-mix(in srgb, #3fb67d 13%, transparent); }
 .cd-l.ta .cd-s, .cd-l.ta .cd-n { color: #3fb67d; }
 .cd-l.td { background: color-mix(in srgb, #e5636b 13%, transparent); }
 .cd-l.td .cd-s, .cd-l.td .cd-n { color: #e5636b; }
 .cd-l.tx code { color: var(--dim); font-style: italic; }
-.cd-hunk { padding: 2px 12px; font: 12px/20px var(--mono); color: var(--dim); background: color-mix(in srgb, var(--main) 8%, transparent); white-space: pre; }
+.cd-hunk { display: flex; align-items: center; gap: 12px; padding: 2px 12px; font: 12px/20px var(--mono); color: var(--dim); background: color-mix(in srgb, var(--main) 8%, transparent); white-space: pre; }
 .cd-all { display: block; margin: 8px 12px; font-size: 12.5px; }
 
-/* a file's actions: tucked into the end of its header, they grow out of it when the header is pointed at or reached by
-   Tab, and stay while a revert is being asked or can be put back */
-.cd-acts { flex: none; display: flex; align-items: center; gap: 2px; max-width: 0; overflow: hidden; opacity: 0; padding-right: 0;
-  transition: max-width 240ms cubic-bezier(.34,1.2,.5,1), opacity 160ms ease, padding 200ms ease; }
+.cd-acts { flex: none; display: flex; align-items: center; gap: 2px; max-width: 0; overflow: hidden; opacity: 0; padding-right: 0; transition: max-width 240ms cubic-bezier(.34,1.2,.5,1), opacity 160ms ease, padding 200ms ease; }
 .cd-fhw:hover .cd-acts, .cd-fhw:focus-within .cd-acts, .cd-fhw.held .cd-acts { max-width: 560px; opacity: 1; padding-right: 6px; }
 .cd-act { flex: none; height: 24px; padding: 0 9px; border: 0; border-radius: calc(var(--r-s) * 0.75); background: none; color: var(--dim); font: 500 12.5px/1 var(--sans); white-space: nowrap; cursor: pointer; }
-.cd-act:hover:not(:disabled), .cd-act:focus-visible { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
-/* (the ring drawn inside: the revert's outline clips what is outside it while it grows) */
+.cd-act:hover:not(:disabled), .cd-act:focus-visible, .cd-hask:hover, .cd-hask:focus-visible { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
 .cd-act:focus-visible { outline-offset: -2px; }
 .cd-act:disabled { cursor: default; opacity: .6; }
-/* "Revert this file": the button grows into its question, tinted, and into "Put it back" once done */
 .cd-rv { flex: none; display: flex; align-items: center; gap: 2px; border-radius: var(--r-s); overflow: hidden; white-space: nowrap; }
 .cd-rv.k-ask, .cd-rv.k-busy { padding-left: 10px; background: color-mix(in srgb, var(--bad) 13%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 30%, transparent); }
 .cd-rv.k-done, .cd-rv.k-undoing { padding-left: 10px; background: color-mix(in srgb, var(--text) 6%, transparent); box-shadow: inset 0 0 0 1px var(--line); }
@@ -77,12 +69,7 @@
 .cd-rv .cd-yes { color: var(--text); font-weight: 600; }
 .cd-rv.k-ask .cd-yes, .cd-rv.k-busy .cd-yes { color: var(--bad); }
 .cd-rv.k-ask .cd-yes:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
-/* a reverted file's lines are what the turn did, no longer what the file holds: shown quieter */
-.cd-file.reverted .cd-body { opacity: .5; }
-.cd-file.reverted .cd-pm { opacity: .5; }
-/* a part of the changes: asking about it alone, offered on its line when pointed at */
-.cd-hunk { display: flex; align-items: center; gap: 12px; }
+.cd-file.reverted .cd-body, .cd-file.reverted .cd-pm { opacity: .5; }
 .cd-hask { flex: none; height: 18px; padding: 0 7px; border: 0; border-radius: calc(var(--r-s) * 0.625); background: none; color: var(--dim); font: 500 11.5px/1 var(--sans); cursor: pointer; opacity: 0; transition: opacity 140ms ease; }
 .cd-hunk:hover .cd-hask, .cd-hask:focus-visible { opacity: 1; }
-.cd-hask:hover, .cd-hask:focus-visible { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
 @media (prefers-reduced-motion: reduce) { .cd-chev, .cd-acts, .cd-hask { transition: none; } }

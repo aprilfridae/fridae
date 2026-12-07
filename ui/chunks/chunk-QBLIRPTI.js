@@ -1,1 +1,0 @@
-var o=null,t=null;function n(){if(!o){let e=import.meta.url.includes("/chunks/")?"../graph3d.js":"graph3d.js";o=import(new URL(e,import.meta.url).href).then(r=>t=r,r=>{throw o=null,r})}return o}export{t as a,n as b};

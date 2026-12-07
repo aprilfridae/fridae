@@ -1,6 +1,4 @@
-/* Overview: the live graph of every project, its chats and its experts, in 3D over the whole page. Behind a tab at
-   its top (the same pull-down bar as a chat's) is how much is going, each project in a few words, and the way to stop
-   it all. Knowledge in the sidebar's list (OvNav.tsx, mode.tsx) turns the page to the Knowledge map instead (Knowledge.tsx). */
+/* Overview screen: 3D Chats graph, 3D Knowledge map, or What Fridae knows view, plus pull-down status bar. */
 import { useEffect, useMemo, useRef } from "preact/hooks";
 import { api } from "../api";
 import { store, useStore, type State } from "../store";
@@ -20,54 +18,38 @@ import { host } from "../host";
 import "./overview.css";
 
 const plural = (n: number, one: string, many: string) => n + (n === 1 ? one : many);
-/* how much is going, in one line; nothing is worked out while Overview is not in front */
+
 function totals(s: State) {
   if (s.nav.view !== "all") return "";
   const groups = groupProjects(s.projects, s.machines);
   const st = groups.map((g) => {
     let n = 0, working = false, activeRun = false;
-    for (const p of g.paths) {
-      const ps = projState(s, p);
-      n += ps.n;
-      if (ps.working) working = true;
-      if (runActive(((s.review[p] || {}) as any).run)) activeRun = true;
-    }
+    for (const p of g.paths) { const ps = projState(s, p); n += ps.n; if (ps.working) working = true; if (runActive((s.review[p] as any)?.run)) activeRun = true; }
     return { n, working, activeRun };
   });
-  /* at work: something waits for the user, a chat is working, or a run is going */
-  const going = st.filter((x) => x.n || x.working || x.activeRun).length;
-  const working = s.chats.filter((p) => p.busy).length, wait = st.reduce((n, x) => n + x.n, 0);
-  return [!groups.length ? "No projects yet" : going ? plural(going, " project at work", " projects at work") : "Nothing going", working ? plural(working, " agent working", " agents working") : "", wait ? plural(wait, " thing waits for you", " things wait for you") : ""].filter(Boolean).join(" · ");
+  const going = st.filter((x) => x.n || x.working || x.activeRun).length, working = s.chats.filter((p) => p.busy).length, wait = st.reduce((n, x) => n + x.n, 0);
+  return [!groups.length ? "No projects yet" : going ? plural(going, " project at work", " projects at work") : "Nothing going",
+    working ? plural(working, " agent working", " agents working") : "", wait ? plural(wait, " thing waits for you", " things wait for you") : ""].filter(Boolean).join(" · ");
 }
-/* each project in a few words, those with something going first: whether a chat of it is working, what waits for the
-   user, and its studio run's state */
+
 function projects(s: State) {
   if (s.nav.view !== "all") return [];
   return groupProjects(s.projects, s.machines).map((g) => {
     let busy = 0, n = 0, run = "", why = "", openPath = g.primary.path, anyGoing = false, foundActive = false;
     for (const path of g.paths) {
-      const st = projState(s, path), r: any = s.review[path] || {}, rRun = r.run;
-      const pBusy = s.chats.filter((p) => p.busy && p.project === path).length;
-      busy += pBusy;
-      n += st.n;
-      const going = runActive(rRun), rs = going && H.runState ? H.runState(r, rRun) : null;
+      const st = projState(s, path), r: any = s.review[path] || {}, pBusy = s.chats.filter((p) => p.busy && p.project === path).length;
+      busy += pBusy; n += st.n;
+      const going = runActive(r.run), rs = going && H.runState ? H.runState(r, r.run) : null;
       if (going) anyGoing = true;
-      if ((going || pBusy > 0) && !foundActive) {
-        foundActive = true;
-        openPath = path;
-      }
-      if (!run && rs) {
-        run = rs[0];
-        why = rs[1];
-      }
+      if ((going || pBusy > 0) && !foundActive) { foundActive = true; openPath = path; }
+      if (!run && rs) { [run, why] = rs; }
     }
     return { key: g.key, path: openPath, name: g.name, busy, n, run, why, live: !!(busy || n || anyGoing) };
   }).sort((a, b) => +b.live - +a.live);
 }
-/* the bar behind the Overview's tab: how much is going and the way to stop it all, then each project in one row */
+
 function OvBar() {
-  /* Find a note grows out of the tab while the Knowledge map is in front (once its notes are in) */
-  const nfOpen = noteFind.use().open, mode = ovMode.use(), ready = useNoteMap(), nf = nfOpen && mode === "knowledge" && ready;
+  const nf = noteFind.use().open && ovMode.use() === "knowledge" && useNoteMap();
   const text = useStore(totals), working = useStore((s) => s.nav.view === "all" && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
   const view = useStore((s) => s.nav.view), proj = useStore((s) => s.projects), machines = useStore((s) => s.machines), chats = useStore((s) => s.chats), rev = useStore((s) => s.review);
   const list = useMemo(() => projects(store.get()), [view, proj, machines, chats, rev]);
@@ -80,22 +62,17 @@ function OvBar() {
         <button class="pill sm" id="ap-stop-all" hidden={!working} onClick={stop}>Stop everything</button>
       </div>
       {list.length > 0 && <ul class="fold-pills" aria-label="Every project">
-        {list.map((x) => (
-          <li key={x.key}>
-            <button class={"fp" + (x.live ? " live" : "")} title={"Open " + x.name + (x.why ? ". " + x.why : "")} onClick={() => host.showProject(x.path)}>{x.name}</button>
-          </li>
-        ))}
+        {list.map((x) => <li key={x.key}><button class={"fp" + (x.live ? " live" : "")} title={"Open " + x.name + (x.why ? ". " + x.why : "")} onClick={() => host.showProject(x.path)}>{x.name}</button></li>)}
       </ul>}
     </PullBar>
   );
 }
-/* what the graph shows, behind one small "?" in its corner. It closes like a menu: on Escape (the keyboard goes back
-   to the "?") and on a press anywhere else. */
+
 function Key({ mode }: { mode: string }) {
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    const esc = (ev: KeyboardEvent) => { const key = ref.current; if (key && ev.key === "Escape" && key.open) { const inside = key.contains(document.activeElement); key.open = false; if (inside) key.querySelector("summary")!.focus(); } };
-    const away = (ev: MouseEvent) => { const key = ref.current; if (key && key.open && !key.contains(ev.target as Node)) key.open = false; };
+    const esc = (ev: KeyboardEvent) => { const k = ref.current; if (k && ev.key === "Escape" && k.open) { const inside = k.contains(document.activeElement); k.open = false; if (inside) k.querySelector("summary")!.focus(); } };
+    const away = (ev: MouseEvent) => { const k = ref.current; if (k && k.open && !k.contains(ev.target as Node)) k.open = false; };
     document.addEventListener("keydown", esc); document.addEventListener("mousedown", away);
     return () => { document.removeEventListener("keydown", esc); document.removeEventListener("mousedown", away); };
   }, []);
@@ -108,62 +85,35 @@ function Key({ mode }: { mode: string }) {
     </details>
   );
 }
-/* the graph's place: the 3D view draws in it (graph.ts) while Overview is in front and the window can be seen */
+
 function Graph() {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const let_go = attach(box.current!);
-    /* the store changed: Overview came or went, or there is something else to show. Nothing is drawn again by
-       Preact for it: the graph looks for itself, and only while it can be seen. */
+    const letGo = attach(box.current!);
     const pick = () => { const s = store.get(); return [s.chats, s.steps, s.saved, s.projects, s.review, s.teams, s.nav.chat, s.scale]; };
-    const isShown = (s: State) => s.nav.view === "all";
-    let shownNow = isShown(store.get()), had = pick();
+    let shownNow = store.get().nav.view === "all", had = pick();
     const off = store.subscribe(() => {
-      const s = store.get(), now = pick(), nxt = isShown(s);
+      const s = store.get(), now = pick(), nxt = s.nav.view === "all";
       if (nxt !== shownNow) { shownNow = nxt; had = now; watch(); }
       else if (shownNow && now.some((v, i) => v !== had[i])) { had = now; tick(); }
     });
-    return () => { off(); let_go(); };
+    return () => { off(); letGo(); };
   }, []);
   return <div class="g3" id="o-canvas" ref={box} role="img" aria-label="Graph of every project, its chats and the experts at work" aria-describedby="o-key-text"></div>;
 }
-function WhatFridaeKnows() {
-  const { primary } = useHeadlessServers();
-  const machine = primary ? primary.id : "";
-  return (
-    <div class="ov-about-wrap" id="ov-about-view">
-      <div class="ov-about-inner">
-        <header class="ov-about-head">
-          <div>
-            <h1>What Fridae knows</h1>
-            <p class="sub">Personal context shared across your chats and agents.</p>
-          </div>
-        </header>
-        <div class="ov-about-col">
-          <AboutYou machine={machine} />
-        </div>
-      </div>
-    </div>
-  );
-}
 
 export function Overview() {
-  const mode = ovMode.use();
-  if (mode === "about") {
-    return (
-      <div class="ov">
-        <WhatFridaeKnows />
-      </div>
-    );
-  }
+  const mode = ovMode.use(), { primary } = useHeadlessServers();
+  if (mode === "about") return (
+    <div class="ov"><div class="ov-about-wrap" id="ov-about-view"><div class="ov-about-inner">
+      <header class="ov-about-head"><div><h1>What Fridae knows</h1><p class="sub">Personal context shared across your chats and agents.</p></div></header>
+      <div class="ov-about-col"><AboutYou machine={primary ? primary.id : ""} /></div>
+    </div></div></div>
+  );
   return (
-    <div class="ov">
-      <div class="o-graph">
-        {mode === "knowledge" ? <Knowledge key="k" /> : <Graph key="g" />}
-        <Key mode={mode} />
-        {/* the tab stays on the Knowledge map too: one top for both (and the palette grows out of it) */}
-        <OvBar />
-      </div>
-    </div>
+    <div class="ov"><div class="o-graph">
+      {mode === "knowledge" ? <Knowledge key="k" /> : <Graph key="g" />}
+      <Key mode={mode} /><OvBar />
+    </div></div>
   );
 }

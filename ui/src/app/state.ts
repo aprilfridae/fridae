@@ -1,5 +1,8 @@
 import { api as apiCall } from "../api";
 import { isAgentChatId, isDirectorChatId } from "../agents/servers";
+import { SW, splitExpert, swTip } from "../sidebar/team";
+
+export { SW, splitExpert, swTip };
 
 export const docEl = (id: string) => document.getElementById(id) as any;
 
@@ -11,6 +14,7 @@ export const ALL_AIS: [string, string, string, string][] = [
 ];
 
 export const VIEWS = ["chat", "promos", "newproj", "all"];
+export const MODAL_CLASSES = ["setup", "usage", "routines", "pd-open"];
 export const STAGE_NAMES: [string, string][] = [
   ["idea", "Idea"], ["design", "Design"], ["build", "Build"],
   ["test", "Test"], ["launch", "Launch"], ["promote", "Promote"],
@@ -21,15 +25,6 @@ export const LEAD_CARDS = [
   "Waiting for your answer in Review",
   "The studio run is paused. Resume it in Review",
 ];
-
-export const SW: Record<string, { word: string; dot: string }> = {
-  working: { word: "working", dot: " live" },
-  parked: { word: "parked", dot: " park" },
-  verifying: { word: "being checked", dot: " verify" },
-  merged: { word: "merged", dot: " ok" },
-  stopped: { word: "stopped", dot: "" },
-  failed: { word: "failed", dot: " bad" },
-};
 
 const params = new URLSearchParams(location.search);
 export const ONCE = params.has("once");
@@ -70,14 +65,13 @@ export const app = {
 /* Cross-module UI callbacks wired at startup to keep state.ts free of circular runtime calls. */
 export const hooks = {
   paintNeeds: () => {},
-  paintBoard: () => {},
   openSetup: (_section?: string) => {},
   openChatById: (_id: string) => {},
-  viewChangedToChat: () => false,
   closeOverlays: () => {},
   setView: (_v: string) => {},
 };
 
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 try {
   const saved0 = JSON.parse(localStorage.getItem("place") || "null");
   if (saved0 && typeof saved0.proj === "string") {
@@ -85,19 +79,14 @@ try {
     app.view = saved0.view || "chat";
   }
 } catch {}
-
-try {
-  app.scale = Math.max(70, Math.min(200, parseInt(localStorage.getItem("scale") || "100", 10) || 100));
-} catch {}
-
+try { app.scale = clamp(parseInt(localStorage.getItem("scale") || "100", 10) || 100, 70, 200); } catch {}
 try {
   const w = parseInt(localStorage.getItem("side-w") || "", 10);
-  document.documentElement.style.setProperty("--side-w", (w ? Math.max(200, Math.min(480, w)) : 260) + "px");
+  document.documentElement.style.setProperty("--side-w", (w ? clamp(w, 200, 480) : 260) + "px");
 } catch {}
 
 export const fridaeApp = () => window.fridae;
 export const api = (path: string, body?: unknown) => apiCall(path, body);
-
 export const esc = (s: string) =>
   String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -108,22 +97,13 @@ export function el(tag: string, cls?: string, html?: string): any {
   return e;
 }
 
-export const putText = (n: Element | null, t: string) => {
-  if (n && n.textContent !== t) n.textContent = t;
-};
-
-export const putAttr = (n: Element | null, k: string, v: string | null) => {
+export const putText = (n: Element | null, t: string) => { if (n && n.textContent !== t) n.textContent = t; };
+export const putTitle = (n: HTMLElement | null, t: string) => { if (n && n.title !== t) n.title = t; };
+export function putAttr(n: Element | null, k: string, v: string | null) {
   if (!n) return;
-  if (v === null) {
-    if (n.hasAttribute(k)) n.removeAttribute(k);
-  } else if (n.getAttribute(k) !== v) {
-    n.setAttribute(k, v);
-  }
-};
-
-export const putTitle = (n: HTMLElement | null, t: string) => {
-  if (n && n.title !== t) n.title = t;
-};
+  if (v === null) { if (n.hasAttribute(k)) n.removeAttribute(k); }
+  else if (n.getAttribute(k) !== v) n.setAttribute(k, v);
+}
 
 export function slideMark(host: HTMLElement | null) {
   if (!host) return;
@@ -142,7 +122,7 @@ export function slideMark(host: HTMLElement | null) {
     host.classList.remove("marked");
     return;
   }
-  m!.style.transform = "translate(" + on.offsetLeft + "px, " + on.offsetTop + "px)";
+  m!.style.transform = `translate(${on.offsetLeft}px, ${on.offsetTop}px)`;
   m!.style.width = on.offsetWidth + "px";
   m!.style.height = on.offsetHeight + "px";
   m!.style.opacity = "1";
@@ -151,15 +131,15 @@ export function slideMark(host: HTMLElement | null) {
 }
 
 export function setScale(v: number) {
-  app.scale = Math.max(70, Math.min(200, Math.round(v / 5) * 5));
-  if (window.__fridaeZoom && window.ipc && window.ipc.postMessage) {
+  app.scale = clamp(Math.round(v / 5) * 5, 70, 200);
+  if (window.__fridaeZoom && window.ipc?.postMessage) {
     document.documentElement.style.zoom = "";
     window.ipc.postMessage("win:zoom|" + app.scale / 100);
   } else {
     document.documentElement.style.zoom = String(app.scale / 100);
   }
   try { localStorage.setItem("scale", String(app.scale)); } catch {}
-  if (fridaeApp()) fridaeApp().store.set({ scale: app.scale });
+  fridaeApp()?.store.set({ scale: app.scale });
 }
 
 window.setScale = setScale;
@@ -172,6 +152,8 @@ try {
 } catch {}
 
 export const composerEl = () => document.querySelector(".composer") as HTMLElement | null;
+export const hasOpenModal = () => MODAL_CLASSES.some((c) => document.body.classList.contains(c));
+export const bdName = (s: any) => String(s || "").trim().replace(/^@/, "").toLowerCase();
 
 export const homeOf = (id: string | null | undefined) => (fridaeApp() && id ? fridaeApp().remote.homeOf(id) : "");
 export const isHome = (key: string | null | undefined) => !!(fridaeApp() && key && fridaeApp().remote.isHome(key));
@@ -183,8 +165,8 @@ export const isPage = (v: string) => v === "newproj" || v === "all";
 export const gameTab = (v: string) => v === "promos";
 
 export const projKey = (p: any) => {
-  const of = p && p.parent && app.agents.get(p.parent);
-  return (of && of.project && of.project.path) || (p && p.project && p.project.path) || homeOf(p && p.id);
+  const of = p?.parent && app.agents.get(p.parent);
+  return of?.project?.path || p?.project?.path || homeOf(p?.id);
 };
 
 export function pane(id: string) {
@@ -197,18 +179,10 @@ export function pane(id: string) {
   return p;
 }
 
-export function projectChats(key: string) {
-  return [...app.agents.values()].filter(
-    (p) =>
-      isChat(p) &&
-      !p.persistent &&
-      !p.agentOwner &&
-      !isDirectorChatId(p.id) &&
-      !isAgentChatId(p.id) &&
-      projKey(p) === key &&
-      (p.started || p.busy || p.id === app.current || (key && !p.started))
+export const projectChats = (key: string) =>
+  [...app.agents.values()].filter(
+    (p) => isChat(p) && projKey(p) === key && (p.started || p.busy || p.id === app.current || (key && !p.started))
   );
-}
 
 export function kindOf(path: string | null | undefined) {
   if (!path) return "plain";
@@ -223,126 +197,71 @@ export const plainProj = (pr: any) => !!pr && ((pr.type || pr.kind) === "plain" 
 export const startStep = (pr: any) => (pr.bible || plainProj(pr) ? "ready" : "kind");
 export const parentFor = (kind: string) => (kind === "plain" ? app.projects.default_parent_plain : app.projects.default_parent) || "";
 
-export function boxStatus() {
-  return (fridaeApp() && fridaeApp().remote.boxStatus()) || app.status;
-}
-
+export const boxStatus = () => fridaeApp()?.remote.boxStatus() || app.status;
 export function boxAis() {
-  const o = (boxStatus().ai || {}).offered;
+  const o = boxStatus().ai?.offered;
   return Array.isArray(o) ? ALL_AIS.filter((a) => o.includes(a[0])) : app.AIS;
 }
-
 export function defaultAi() {
-  const d = (boxStatus().ai || {}).default;
+  const d = boxStatus().ai?.default;
   return boxAis().some((a) => a[0] === d) ? d : "claude";
 }
-
-export function chatAi(p?: any) {
-  return (p && p.ai) || (!p && app.draftAi) || defaultAi();
-}
-
-export function aiName(id: string) {
-  const a = app.AIS.find((x) => x[0] === id);
-  return a ? a[1] : id === "chatgpt" ? "ChatGPT" : "Claude";
-}
-
-export function caps(ai: string) {
-  return (((boxStatus() || {}).ai || {}).caps || {})[ai] || {};
-}
-
+export const chatAi = (p?: any) => p?.ai || (!p && app.draftAi) || defaultAi();
+export const aiName = (id: string) => app.AIS.find((x) => x[0] === id)?.[1] ?? (id === "chatgpt" ? "ChatGPT" : "Claude");
+export const caps = (ai: string) => boxStatus()?.ai?.caps?.[ai] || {};
 export function modeKept(ai: string, id: string) {
   const m = caps(ai).modes;
-  if (!m) return true;
-  return id === "ask" ? m.ask !== false : id === "studio" ? m.studio !== false : m.full !== false;
+  return !m || (id === "ask" ? m.ask !== false : id === "studio" ? m.studio !== false : m.full !== false);
 }
+export const allowed = () => app.status.commands || [];
 
-export function allowed() {
-  return app.status.commands || [];
-}
-
+const XP_LAST: Record<string, string> = {
+  Stopped: "stopped",
+  "Needs attention": "stopped with an error",
+  "Needs you": "waiting for an answer",
+};
 export function xpState(h: any): [string, string] {
-  const words = h.busy
-    ? "working · " + (h.now || "starting")
-    : h.last === "Stopped"
-      ? "stopped"
-      : h.last === "Needs attention"
-        ? "stopped with an error"
-        : h.last === "Needs you"
-          ? "waiting for an answer"
-          : h.started
-            ? "finished"
-            : "starting";
+  const words = h.busy ? "working · " + (h.now || "starting") : XP_LAST[h.last] || (h.started ? "finished" : "starting");
   return [words, h.busy ? " live" : h.started && h.last !== "Stopped" && h.last !== "Needs attention" ? " ok" : ""];
 }
 
-export function splitExpert(name: string, expert?: string): [string, string] {
-  const n = String(name || ""), i = n.indexOf(":");
-  if (expert) return [expert, i >= 0 && n.slice(0, i).trim() === expert ? n.slice(i + 1).trim() : n === expert ? "" : n];
-  return i >= 0 ? [n.slice(0, i).trim(), n.slice(i + 1).trim()] : ["Helper", n];
-}
-
-export function cap(s: string) {
-  return s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : s;
-}
-
+export const cap = (s: string) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : s);
 export const prName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
-
-export const samePath = (a: string, b: string) => {
-  const n = (x: string) => String(x || "").replace(/\\/g, "/").replace(/\/+$/, "");
-  return n(a) === n(b);
-};
+const normPath = (x: string) => String(x || "").replace(/\\/g, "/").replace(/\/+$/, "");
+export const samePath = (a: string, b: string) => normPath(a) === normPath(b);
 
 export const swarmOf = (lead: string | null | undefined) => (lead && app.swarm.get(lead)) || null;
-
 export function memberOf(id: string | null | undefined) {
   if (!id) return null;
   for (const s of app.swarm.values()) {
-    if (s.run) {
-      const m = (s.members || []).find((x: any) => x && x.id === id);
-      if (m) return m;
-    }
+    const m = s.run && (s.members || []).find((x: any) => x?.id === id);
+    if (m) return m;
   }
   return null;
 }
 
-export function swTip(status: string, thing: string, role?: string) {
-  return status === "working" && role === "librarian"
-    ? "Looking it up in the knowledge base now. The answer comes on the board in a few seconds."
-    : status === "working"
-      ? "Working on its part now, in its own copy of the " + thing + "."
-      : status === "parked"
-        ? "Done for now, or waiting on someone. Parked costs nothing; a mention on the board wakes it."
-        : status === "verifying"
-          ? "Its part is being checked before it goes into the " + thing + "."
-          : status === "merged"
-            ? "Checked and added to the run's copy of the " + thing + ". It reaches your " + thing + " only with your yes."
-            : status === "stopped"
-              ? "Stopped. Its copy of the " + thing + " was let go."
-              : status === "failed"
-                ? "Its check did not pass. The board says what failed, and it is asked to fix it."
-                : "";
-}
+export const stagesDone = (run: any) => !!(run?.stages?.length && run.stages.every((s: any) => s.status === "done"));
+export const runActive = (run: any) => !!(run?.on && !stagesDone(run));
+export const rvNeeds = (r: any) => (r?.needs || []).filter((c: any) => !LEAD_CARDS.includes(c.note || ""));
+export const rvWaiting = (r: any) => (r?.items || []).filter((i: any) => i.status === "waiting" && !app.rvDone.has(i.id));
+export const stageName = (id: string) => STAGE_NAMES.find((s) => s[0] === id)?.[1] ?? cap(id || "");
 
-export const stagesDone = (run: any) => !!(run && run.stages && run.stages.length && run.stages.every((s: any) => s.status === "done"));
-export const runActive = (run: any) => !!(run && run.on && !stagesDone(run));
-export const rvNeeds = (r: any) => ((r && r.needs) || []).filter((c: any) => !LEAD_CARDS.includes(c.note || ""));
-export const rvWaiting = (r: any) => ((r && r.items) || []).filter((i: any) => i.status === "waiting" && !app.rvDone.has(i.id));
-export const stageName = (id: string) => (STAGE_NAMES.find((s) => s[0] === id) || [id, cap(id || "")])[1];
-
-export function needsOf(r: any) {
-  return rvWaiting(r).filter((i: any) => i.blocking).concat(rvNeeds(r).filter((c: any) => !app.rvDone.has(c.id)));
-}
+export const needsOf = (r: any) =>
+  rvWaiting(r).filter((i: any) => i.blocking).concat(rvNeeds(r).filter((c: any) => !app.rvDone.has(c.id)));
 
 export function projState(path: string) {
-  const r = app.rvAll[path], n = needsOf(r).length;
-  const working = [...app.agents.values()].some((p) => p.busy && projKey(p) === path);
-  return { n, working, strong: rvNeeds(r).some((c: any) => !app.rvDone.has(c.id)) || rvWaiting(r).some((i: any) => i.blocking) };
+  const r = app.rvAll[path];
+  return {
+    n: needsOf(r).length,
+    working: [...app.agents.values()].some((p) => p.busy && projKey(p) === path),
+    strong: rvNeeds(r).some((c: any) => !app.rvDone.has(c.id)) || rvWaiting(r).some((i: any) => i.blocking),
+  };
 }
 
 export function leadsRun(p: any) {
-  const r = p && p.project && app.rvAll[p.project.path];
+  const r = p?.project && app.rvAll[p.project.path];
   return !!(r && runActive(r.run) && r.run.lead === p.id);
 }
 
 export const chatKnown = (id: string) =>
-  !!id && (app.agents.has(id) || ((app.saved && app.saved.chats) || []).some((c: any) => c.id === id));
+  !!id && (app.agents.has(id) || (app.saved?.chats || []).some((c: any) => c.id === id));

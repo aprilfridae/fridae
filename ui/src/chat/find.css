@@ -1,5 +1,3 @@
-/* Find in this chat (ui/src/chat/Find.tsx): grown out of the chat bar's tab, in the middle, over the conversation. Every match is tinted, the one gone to in the theme's main colour. */
-/* in the drawer the chat bar's tab grows into (chat/PullBar.tsx): no box of its own, clear of the drawer's round sides */
 .find-bar { display: flex; align-items: center; gap: 4px; height: 100%; padding: 1px 18px 0 24px; }
 .find-ico { flex: none; color: var(--dim); margin-right: 4px; }
 .find-bar input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; color: var(--text); font: 400 14px/1 var(--sans); }

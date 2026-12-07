@@ -1,8 +1,3 @@
-/* The card the app toolbox raises before an AI changes something of the app's below Full auto (and always for a few
-   changes): its layout is T3 Code's request card (apps/web/src/components/chat/SecretRequestCard.tsx; MIT, see
-   THIRD_PARTY.md) in Fridae's own `.ask` look: a title saying the action, one plain sentence, a main button naming
-   it and a quieter "Don't". The answer goes straight to the app (POST /api/app-card), never through the AI. Once the
-   app has closed the card it is one short line, "Rename project · allowed", like the turn's other notes. */
 import { api } from "../api";
 import { H } from "./host";
 import { fresh, partChanged, type Part, type Row } from "./chatStore";
@@ -13,10 +8,7 @@ export function AppCard({ pt, row, p }: { pt: Part; row: Row; p: any }) {
   const answer = async (allow: boolean) => {
     if (pt.sent) return;
     pt.sent = true; partChanged(row, pt);
-    let r: any = null;
-    try { r = await api("/api/app-card", { agent: p.id, card: pt.card, answer: allow ? "allow" : "decline" }); } catch (e) { r = null; }
-    /* answered: the app closes the card (appcard_done) and it becomes its line. A card that had closed already
-       says so in the same way; only an answer that did not get there can be given again */
+    const r = await api("/api/app-card", { agent: p.id, card: pt.card, answer: allow ? "allow" : "decline" }).catch(() => null);
     if (!r) { pt.sent = false; partChanged(row, pt); H.say("Your answer didn't reach the app. Try again."); }
   };
   return (
