@@ -72,10 +72,16 @@ let lastHealedFence = "";
 let lastHealTouched = false;
 const PLAIN_DELTA_RE = /^[^\n*`~[\]()&<\\|]+$/;
 
+/// Streaming text in one coordinate space: CRLF and lone CR are removed once, so every offset (`settledRawLen`,
+/// the block `ends`) indexes the same string. Offsets must never be mixed between raw and normalized text.
+export function normalizeStreamText(raw: string): string {
+  return raw.includes("\r") ? raw.replace(/\r/g, "") : raw;
+}
+
 export function healStreamingMd(raw: string): string {
   lastHealedFence = "";
   lastHealTouched = false;
-  const text = raw.includes("\r") ? raw.replace(/\r/g, "") : raw;
+  const text = normalizeStreamText(raw);
   if (!text) return "";
   if (text.includes("```")) {
     let fence = "", closeRe: RegExp | null = null;
@@ -168,7 +174,13 @@ function skipBlankLines(s: string, pos: number): { pos: number; skippedBlank: bo
   return { pos: p, skippedBlank };
 }
 
-function incrementalTail(st: StreamState, text: string): { tailBlocks: string[]; committed: boolean } {
+/// The slice of the stream state the tail committer owns; all offsets in it are normalized-text offsets.
+type TailState = Pick<StreamState, "settledRawLen" | "settledRaw" | "settledPrefixBlocks">;
+
+export function incrementalTail(st: TailState, raw: string): { tailBlocks: string[]; committed: boolean } {
+  // Normalize here too, so `ends` from splitMdBlocksWithEnds and `settledRawLen` always index the same string even
+  // if a caller passes raw CRLF text (mixing the two spaces duplicates blocks or stalls committing entirely).
+  const text = normalizeStreamText(raw);
   if (!text) {
     st.settledRawLen = 0; st.settledRaw = ""; st.settledPrefixBlocks = [];
     return { tailBlocks: [], committed: true };
@@ -431,7 +443,7 @@ function makePreElement(st: StreamState, tag: string, body: string, idx: number)
 
 export function patchStreamingProse(container: HTMLElement, raw: string, pics: Record<string, string> | null, animate = true) {
   const st = getState(container);
-  const text = raw.includes("\r") ? raw.replace(/\r/g, "") : raw;
+  const text = normalizeStreamText(raw);
   const finish = (hostEl: HTMLElement, settled: string[], blockCount: number, activeHtml = "", plainOk = false) => {
     st.activeEl = hostEl;
     st.lastRaw = text;

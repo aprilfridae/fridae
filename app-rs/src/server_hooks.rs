@@ -2149,12 +2149,23 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
         return;
     }
 
-    if let Some(ref target_ai) = ag.ai { let _ = chat.switch_ai(target_ai); }
-    chat.set_pinned_model(ag.model.clone());
+    // A busy chat refuses the switch: keep the old AI and its model rather than stamping the new AI's model. A
+    // model-only change on the same AI is still safe. "No AI set" means the default AI, so the chat still moves
+    // back to it.
+    let target_ai = ag.ai.clone().unwrap_or_else(paths::default_ai);
+    let _ = chat.switch_ai(&target_ai);
+    let on_target = chat.ai() == target_ai;
+    if on_target { chat.set_pinned_model(ag.model.clone()); }
     let prompt = format!(
         "[From Telegram chat {chat_id}]\n{message}\n\n(The user messaged you directly on Telegram. Reply directly and concisely — your reply will be sent straight back to their Telegram chat.)"
     );
-    let ask = agents::Ask { full: ag.full_auto, model: ag.model.clone(), effort: ag.effort.clone(), from: agents::Sender::You, ..Default::default() };
+    let ask = agents::Ask {
+        full: ag.full_auto,
+        model: if on_target { ag.model.clone() } else { None },
+        effort: if on_target { ag.effort.clone() } else { None },
+        from: agents::Sender::You,
+        ..Default::default()
+    };
     if !chat.try_ask_with(&prompt, &ask, || {}) {
         return send(&format!("{agent_name} couldn't accept that message right now (all agent slots may be busy)."));
     }

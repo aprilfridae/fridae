@@ -1934,10 +1934,9 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     };
 
     let (agent_opt, reused_standing) = if let Some(ref target) = target_agent {
-        let _ = &chat_project;
         (crate::server_agents::ensure_standing_chat(&target.id), true)
     } else {
-        (agents::new_routine_chat(&routine_copy.name, chat_project, routine_copy.ai.clone(), routine_copy.model.clone()), false)
+        (agents::new_routine_chat(&routine_copy.name, chat_project.clone(), routine_copy.ai.clone(), routine_copy.model.clone()), false)
     };
     let Some(agent) = agent_opt else {
         let err = "All agent slots are busy right now.";
@@ -1973,12 +1972,29 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     }
 
     let wt_ref = worktree_info.as_ref().map(|(b, p)| (b.as_str(), *p));
-    let prompt = compose_prompt_with_context(&routine_copy, &all_snapshot, pre_check_res.as_ref(), wt_ref);
+    let mut prompt = compose_prompt_with_context(&routine_copy, &all_snapshot, pre_check_res.as_ref(), wt_ref);
+    // A routine on a standing chat has no project of its own: say where the work belongs (the isolated worktree
+    // when there is one, else the routine's project), as task_queue does for its tasks.
+    if reused_standing
+        && let Some(dir) = chat_project.as_deref()
+    {
+        match worktree_info.as_ref() {
+            Some((branch, _)) => prompt.push_str(&format!(
+                "\n\n[Isolated Worktree]\nRun all edits and checks for this job in `{dir}` (branch `{branch}`)."
+            )),
+            None => prompt.push_str(&format!("\n\n[Project]\nWork in the project folder `{dir}`.")),
+        }
+    }
+    // Only a routine whose AI matches the chat's may hand it its model/effort; otherwise the chat's own agent
+    // model (the target AI's) is used.
+    let same_ai = routine_copy.ai.as_deref().is_none_or(|ai| ai == agent.ai());
+    let fallback_model = target_agent.as_ref().and_then(|a| a.model.clone());
+    let fallback_effort = target_agent.as_ref().and_then(|a| a.effort.clone());
     let ask = agents::Ask {
         autopilot: true,
         full: routine_copy.full_auto,
-        model: routine_copy.model.clone().or_else(|| target_agent.as_ref().and_then(|a| a.model.clone())),
-        effort: routine_copy.effort.clone().or_else(|| target_agent.as_ref().and_then(|a| a.effort.clone())),
+        model: if same_ai { routine_copy.model.clone().or(fallback_model) } else { fallback_model },
+        effort: if same_ai { routine_copy.effort.clone().or(fallback_effort) } else { fallback_effort },
         from: agents::Sender::App,
         ..Default::default()
     };

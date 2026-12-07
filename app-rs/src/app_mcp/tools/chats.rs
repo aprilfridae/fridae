@@ -408,7 +408,7 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
     let around = opt_int(args, "around", 0, i64::MAX)?.map(|a| a as usize);
     let radius = opt_int(args, "radius", 1, 50)?.unwrap_or(6) as usize;
     let viewed: Vec<_> = events.iter().enumerate().filter(|(_, e)| view == "activity" || matches!(e["kind"].as_str(), Some("user" | "text" | "error"))).collect();
-    let (mut picked, mut has_more, newest_first) = if let Some(item_id) = text(args, "itemId") {
+    let (picked, has_more, newest_first) = if let Some(item_id) = text(args, "itemId") {
         let pos = item_id.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
         let hit = viewed.iter().find(|(p, _)| Some(*p) == pos).copied().ok_or_else(|| fail("invalid_request", "That item is not in this chat's view. Read the chat again for item ids."))?;
         (vec![hit], false, false)
@@ -423,24 +423,27 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
         let later: Vec<_> = viewed.iter().filter(|(p, _)| *p as i64 > a).copied().collect();
         (later.iter().take(limit).copied().collect(), later.len() > limit, false)
     } else {
-        let upto = before.map_or(usize::MAX, |b| b as usize);
+        let upto = before.map_or(usize::MAX, |b| usize::try_from(b).unwrap_or(0));
         let earlier: Vec<_> = viewed.iter().filter(|(p, _)| *p < upto).copied().collect();
         (earlier.iter().skip(earlier.len().saturating_sub(limit)).copied().collect(), false, true)
     };
     let item_offset = if args.contains_key("itemId") { offset } else { 0 };
-    let shape = |picked: &[(usize, &Value)], has_more: bool| {
-        let items: Vec<_> = picked.iter().map(|(p, e)| read_item(*p, e, item_offset, max)).collect();
-        let earlier = picked.first().filter(|(f, _)| viewed.iter().any(|(p, _)| p < f)).map_or(Value::Null, |(p, _)| json!(p));
-        json!({"chat": chat, "items": items, "nextPosition": picked.last().map_or(Value::Null, |(p, _)| json!(p)), "hasMore": has_more, "earlierPosition": earlier})
-    };
-    let mut out = shape(&picked, has_more);
-    while out.to_string().len() > READ_BUDGET && !picked.is_empty() {
-        let drop_first = match around { Some(c) => c.abs_diff(picked[0].0) > c.abs_diff(picked[picked.len() - 1].0), None => newest_first };
-        if drop_first { picked.remove(0); } else { picked.pop(); }
+    // Format each item once; trimming drops items from either end using sizes known up front instead of
+    // re-formatting and re-serialising the whole page for every removal.
+    let items: Vec<_> = picked.iter().map(|(p, e)| read_item(*p, e, item_offset, max)).collect();
+    let item_lens: Vec<usize> = items.iter().map(|v| v.to_string().len() + 1).collect();
+    let (mut start, mut end) = (0usize, picked.len());
+    // generous upper bound for everything but the items (keys, chat, positions, booleans)
+    let mut size = json!(chat).to_string().len() + 160 + item_lens.iter().sum::<usize>();
+    let mut has_more = has_more;
+    while size > READ_BUDGET && end > start {
+        let drop_first = around.map_or(newest_first, |c| c.abs_diff(picked[start].0) > c.abs_diff(picked[end - 1].0));
+        if drop_first { size -= item_lens[start]; start += 1; } else { end -= 1; size -= item_lens[end]; }
         has_more = true;
-        out = shape(&picked, has_more);
     }
-    Ok(out)
+    let kept = &picked[start..end];
+    let earlier = kept.first().filter(|(f, _)| viewed.iter().any(|(p, _)| p < f)).map_or(Value::Null, |(p, _)| json!(p));
+    Ok(json!({"chat": chat, "items": items[start..end].to_vec(), "nextPosition": kept.last().map_or(Value::Null, |(p, _)| json!(p)), "hasMore": has_more, "earlierPosition": earlier}))
 }
 
 /// Clamp `chat_wait`'s timeout to `[0, WAIT_MAX_MS]` (default `WAIT_DEFAULT_MS`).

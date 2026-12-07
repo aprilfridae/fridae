@@ -2303,9 +2303,17 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         let chat_title = format!("{}: {}", agent_prof.name, task.title);
         (crate::agents::new_routine_chat(&chat_title, work_dir_opt.clone(), agent_prof.ai.clone(), agent_prof.model.clone()), false)
     };
+    // Nothing is persisted on the task until `mark_running`, so a return before it must remove the worktree and
+    // branch itself or they leak on disk with no `worktree_path` in the queue to ever clean them up.
+    let discard_wt = || {
+        if let (Some(proj), Some(branch), Some(path)) = (task.project.as_deref(), wt_branch.as_deref(), wt_path.as_deref()) {
+            let _ = discard_task_worktree(Path::new(proj), branch, Path::new(path));
+        }
+    };
     let Some(chat) = chat_opt else {
         // Release claim cleanly back to queue when all agent slots are temporarily busy.
         with_store(|s| { let _ = s.requeue(&task_id, now_unix()); let _ = s.save(); });
+        discard_wt();
         active_guard.release();
         notify_queue_changed();
         return;
@@ -2318,6 +2326,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
             || get_task(&task_id).is_none_or(|t| t.state != TaskState::Claimed),
             || crate::server_agents::try_acquire_standing_turn(&chat.id, &owner),
         ) else {
+            discard_wt();
             return;
         };
         Some(g)

@@ -1375,12 +1375,16 @@ fn sync_live_agent_chats(prev_ai: Option<&str>, ag: &ServerAgent) {
     for cid in chat_ids {
         let Some(chat) = agents::get(cid) else { continue };
         if let Some(ai) = target_ai { let _ = chat.switch_ai(ai); }
-        chat.set_pinned_model(ag.model.clone());
-        chat.set_pick(ag.model.as_deref(), ag.effort.as_deref());
-        if let Some(acct) = ag.account.as_deref()
-            && !chat.account_matches(acct)
-        {
-            let _ = chat.pick_account(acct);
+        // A busy chat refuses the switch: only stamp the new AI's model/effort/account on a chat that is really on
+        // the target AI (a model-only update on the same AI is still safe).
+        if target_ai.is_none_or(|ai| chat.ai() == ai) {
+            chat.set_pinned_model(ag.model.clone());
+            chat.set_pick(ag.model.as_deref(), ag.effort.as_deref());
+            if let Some(acct) = ag.account.as_deref()
+                && !chat.account_matches(acct)
+            {
+                let _ = chat.pick_account(acct);
+            }
         }
     }
 }
@@ -2671,6 +2675,44 @@ mod tests {
         let snap2 = chat.snapshot();
         assert_eq!(snap2["ai"], "claude");
         assert_eq!(snap2["model"], "opus");
+
+        // A busy chat refuses the switch, so the new AI's model must not land on the old AI's chat.
+        chat.set_running_for_test(true);
+        // ...but a model change for the AI it is already on is still safe and applies.
+        let same_ai = handle_post(&json!({
+            "action": "update",
+            "id": dir_id,
+            "ai": "claude",
+            "model": "sonnet",
+        }));
+        assert_eq!(same_ai["ok"], true);
+        let snap3 = chat.snapshot();
+        assert_eq!(snap3["ai"], "claude");
+        assert_eq!(snap3["model"], "sonnet");
+
+        let busy = handle_post(&json!({
+            "action": "update",
+            "id": dir_id,
+            "ai": "gemini",
+            "model": "gemini-4-neon-high",
+        }));
+        assert_eq!(busy["ok"], true);
+        let snap4 = chat.snapshot();
+        assert_eq!(snap4["ai"], "claude");
+        assert_eq!(snap4["model"], "sonnet");
+
+        // Once idle the same update goes through.
+        chat.set_running_for_test(false);
+        let res5 = handle_post(&json!({
+            "action": "update",
+            "id": dir_id,
+            "ai": "gemini",
+            "model": "gemini-4-neon-high",
+        }));
+        assert_eq!(res5["ok"], true);
+        let snap5 = chat.snapshot();
+        assert_eq!(snap5["ai"], "gemini");
+        assert_eq!(snap5["model"], "gemini-4-neon-high");
     }
 
     #[test]

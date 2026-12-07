@@ -703,17 +703,26 @@ fn server_agent_post(body: &Value) -> Reply {
                 Err(err) => return rc::err_json(err),
             };
             let prompt = crate::server_agents::format_director_mention_prompt(msg, text_of("source_chat_title"), text_of("source_chat_id"), text_of("source_project_name"), text_of("source_project"), text_of("source_machine"), text_of("transcript"));
-            let ask = agents::Ask { full: ag.full_auto, model: ag.model.clone(), effort: ag.effort.clone(), from: agents::Sender::You, ..Default::default() };
-            let (run_chat, target_ai, target_model) = (chat.clone(), ag.ai.clone(), ag.model.clone());
+            let (run_chat, target_ai, target_model, target_effort, full_auto) =
+                (chat.clone(), ag.ai.clone().unwrap_or_else(paths::default_ai), ag.model.clone(), ag.effort.clone(), ag.full_auto);
             thread::spawn(move || {
                 let Some(_standing_guard) = crate::server_agents::acquire_standing_turn(&run_chat.id, "user") else { return };
                 while run_chat.busy() && !agents::shutting() {
                     thread::sleep(Duration::from_millis(200));
                 }
-                if let Some(ref ai) = target_ai {
-                    let _ = run_chat.switch_ai(ai);
-                }
-                run_chat.set_pinned_model(target_model);
+                // A busy chat refuses the switch; on failure keep the old AI and don't hand it the new AI's model.
+                // A model-only change on the same AI is still safe. "No AI set" means the default AI, so the chat
+                // must still move back to it.
+                let _ = run_chat.switch_ai(&target_ai);
+                let on_target = run_chat.ai() == target_ai;
+                if on_target { run_chat.set_pinned_model(target_model.clone()); }
+                let ask = agents::Ask {
+                    full: full_auto,
+                    model: if on_target { target_model } else { None },
+                    effort: if on_target { target_effort } else { None },
+                    from: agents::Sender::You,
+                    ..Default::default()
+                };
                 run_chat.ask(&prompt, &ask);
             });
             json!({"ok": true, "chat_id": chat.id, "agent": crate::server_agents::get(&ag.id).unwrap_or(ag).to_json()})

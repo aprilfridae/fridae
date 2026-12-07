@@ -209,6 +209,7 @@ struct CommandAck {
     ok: bool,
     result: Value,
     error: Option<String>,
+    code: Option<String>,
 }
 
 struct RelayState {
@@ -311,7 +312,9 @@ impl RelayHub {
     /// Long-poll endpoint called by a paired desktop computer to receive agent commands immediately.
     pub fn handle_poll(&self, machine_id: &str, wait_secs: f64) -> Value {
         if !machine_id_ok(machine_id) { return rc::err_json("Invalid machine_id."); }
-        let (deadline, now, mut st) = (Instant::now() + Duration::from_secs_f64(wait_secs.clamp(0.0, 25.0)), now_ms(), self.lock());
+        // NaN/infinity would panic `from_secs_f64`; a bad wait falls back to the desktop's own 20s.
+        let wait_secs = if wait_secs.is_finite() { wait_secs.clamp(0.0, 25.0) } else { 20.0 };
+        let (deadline, now, mut st) = (Instant::now() + Duration::from_secs_f64(wait_secs), now_ms(), self.lock());
         let m = st.machines.entry(machine_id.into()).or_insert_with(|| MachineStream::new(machine_id.into(), machine_id.into(), now, now));
         m.last_poll_ms = now;
         m.active_polls += 1;
@@ -319,8 +322,9 @@ impl RelayHub {
         let cmds = loop {
             let (mut expired, mut drained) = (Vec::new(), Vec::new());
             if let Some(q) = st.queues.get_mut(machine_id) {
-                let cutoff = Instant::now() - Duration::from_secs(60);
-                while q.front().is_some_and(|c| c.created_at < cutoff) {
+                // `elapsed` instead of subtracting from `Instant::now()`: the latter panics when this process has
+                // been up for less than the 60s window (some containers' monotonic clock starts at boot).
+                while q.front().is_some_and(|c| c.created_at.elapsed() >= Duration::from_secs(60)) {
                     if let Some(old) = q.pop_front() { expired.push(old.cmd_id); }
                 }
                 drained = q.drain(..).map(|c| json!({"cmd_id": c.cmd_id, "payload": c.payload})).collect();
@@ -345,7 +349,7 @@ impl RelayHub {
             return rc::err_json("Command does not belong to this computer.");
         }
         st.pending_owner.remove(cmd_id);
-        let ack = CommandAck { ok: body["ok"].as_bool().unwrap_or(false), result: body["result"].clone(), error: body["error"].as_str().map(str::to_string) };
+        let ack = CommandAck { ok: body["ok"].as_bool().unwrap_or(false), result: body["result"].clone(), error: body["error"].as_str().map(str::to_string), code: body["code"].as_str().map(str::to_string) };
         match st.acks.get_mut(cmd_id) {
             Some(slot) => { *slot = Some(ack); self.ack_cv.notify_all(); rc::ok_json() }
             None => rc::err_json("Unknown or expired command."),
@@ -415,7 +419,7 @@ impl RelayHub {
         let viewed: Vec<(usize, &Value)> = events.iter().enumerate().map(|(i, e)| (base_position + i, e))
             .filter(|(_, e)| view == "activity" || matches!(e["kind"].as_str(), Some("user" | "text" | "error"))).collect();
 
-        let (mut picked, mut has_more, newest_first): (Vec<(usize, &Value)>, bool, bool) = if let Some(iid) = item_id {
+        let (picked, has_more, newest_first): (Vec<(usize, &Value)>, bool, bool) = if let Some(iid) = item_id {
             let pos = iid.strip_prefix('i').and_then(|p| p.parse::<usize>().ok());
             let hit = viewed.iter().find(|(p, _)| Some(*p) == pos).copied()
                 .ok_or_else(|| err("invalid_request", "That item is not in this chat's view. Read the chat again for item ids."))?;
@@ -430,26 +434,36 @@ impl RelayHub {
             let later: Vec<_> = viewed.iter().filter(|(p, _)| *p as i64 > a).copied().collect();
             (later.iter().take(limit).copied().collect(), later.len() > limit, false)
         } else {
-            let upto = before.map(|b| b as usize).unwrap_or(usize::MAX);
+            let upto = before.map_or(usize::MAX, |b| usize::try_from(b).unwrap_or(0));
             let earlier: Vec<_> = viewed.iter().filter(|(p, _)| *p < upto).copied().collect();
             (earlier.iter().skip(earlier.len().saturating_sub(limit)).copied().collect(), false, true)
         };
 
         let item_offset = if item_id.is_some() { offset } else { 0 };
-        let shape = |picked: &[(usize, &Value)], has_more: bool| -> Value {
-            let items: Vec<Value> = picked.iter().map(|(p, e)| format_read_item(*p, e, item_offset, max)).collect();
-            let earlier = picked.first().filter(|(first, _)| viewed.iter().any(|(p, _)| p < first)).map(|(p, _)| json!(p)).unwrap_or(Value::Null);
-            json!({"chat": chat, "items": items, "nextPosition": picked.last().map(|(p, _)| json!(p)).unwrap_or(Value::Null), "hasMore": has_more, "earlierPosition": earlier})
-        };
-
-        let mut out = shape(&picked, has_more);
-        while out.to_string().len() > READ_BUDGET && !picked.is_empty() {
-            let drop_first = around.map_or(newest_first, |c| c.abs_diff(picked[0].0) > c.abs_diff(picked[picked.len() - 1].0));
-            if drop_first { picked.remove(0); } else { picked.pop(); }
+        // Format each item once. Trimming only drops items from either end and each item's serialised size is known
+        // up front, so a page is never re-formatted (chars().skip().take()) or re-serialised per item removed.
+        let items: Vec<Value> = picked.iter().map(|(p, e)| format_read_item(*p, e, item_offset, max)).collect();
+        let item_lens: Vec<usize> = items.iter().map(|v| v.to_string().len() + 1).collect();
+        let (mut start, mut end) = (0usize, picked.len());
+        // A generous upper bound for everything but the items (keys, chat, positions, booleans); over-trimming by a
+        // few bytes is harmless and keeps the real response comfortably inside READ_BUDGET.
+        let mut size = json!(chat).to_string().len() + 160 + item_lens.iter().sum::<usize>();
+        let mut has_more = has_more;
+        while size > READ_BUDGET && end > start {
+            // a window keeps what is nearest its position
+            let drop_first = around.map_or(newest_first, |c| c.abs_diff(picked[start].0) > c.abs_diff(picked[end - 1].0));
+            if drop_first { size -= item_lens[start]; start += 1; } else { end -= 1; size -= item_lens[end]; }
             has_more = true;
-            out = shape(&picked, has_more);
         }
-        Ok(out)
+        let kept = &picked[start..end];
+        let earlier = kept.first().filter(|(first, _)| viewed.iter().any(|(p, _)| p < first)).map(|(p, _)| json!(p)).unwrap_or(Value::Null);
+        Ok(json!({
+            "chat": chat,
+            "items": items[start..end].to_vec(),
+            "nextPosition": kept.last().map(|(p, _)| json!(p)).unwrap_or(Value::Null),
+            "hasMore": has_more,
+            "earlierPosition": earlier,
+        }))
     }
 
     /// Waits on the live streamed status of a remote chat until idle/closed or timeout.
@@ -518,7 +532,7 @@ impl RelayHub {
         };
         match ack {
             Some(a) if a.ok => { let mut res = a.result; qualify_command_result(&mut res, machine_id, &machine_name); Ok(res) }
-            Some(a) => Err(err("invalid_request", a.error.unwrap_or_else(|| format!("Computer \"{machine_name}\" refused the command.")))),
+            Some(a) => Err(err(&a.code.filter(|c| !c.is_empty()).unwrap_or_else(|| "invalid_request".into()), a.error.unwrap_or_else(|| format!("Computer \"{machine_name}\" refused the command.")))),
             None => Err(err("capability_denied", format!("Timed out waiting for computer \"{machine_name}\" to accept the message."))),
         }
     }
@@ -1076,7 +1090,7 @@ fn poll_loop() {
             std::thread::spawn(move || {
                 let ack = match execute_local_command(&payload) {
                     Ok(result) => json!({"cmd_id": cmd_id, "ok": true, "result": result}),
-                    Err((_, err)) => json!({"cmd_id": cmd_id, "ok": false, "error": err}),
+                    Err((code, err)) => json!({"cmd_id": cmd_id, "ok": false, "code": code, "error": err}),
                 };
                 let _ = mem_sync::remote_post(&peer_id, "/api/chat-relay/ack", &ack);
             });
@@ -1332,6 +1346,80 @@ mod tests {
         assert!(!ids2.contains(&"mac-1~c_other"), "removed chat must be pruned from hub: {ids2:?}");
 
         agents::remove_agent(&local_id);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn poll_with_non_finite_wait_does_not_panic() {
+        let tmp = std::env::temp_dir().join(format!("fridae_chat_relay_nan_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let hub = RelayHub::open(&tmp);
+        for (n, wait) in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY].into_iter().enumerate() {
+            let cmd_id = format!("cmd-nan-{n}");
+            {
+                let mut st = hub.lock();
+                st.queues.entry("dev1".into()).or_default().push_back(PendingCommand {
+                    cmd_id: cmd_id.clone(),
+                    payload: json!({"action": "send"}),
+                    created_at: Instant::now(),
+                });
+                st.acks.insert(cmd_id.clone(), None);
+            }
+            // a queued command drains at once: `Duration::from_secs_f64(NaN/inf)` used to panic here
+            let v = hub.handle_poll("dev1", wait);
+            assert_eq!(v["ok"], true);
+            assert_eq!(v["commands"][0]["cmd_id"], cmd_id);
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn read_before_negative_does_not_return_the_newest_tail() {
+        let tmp = std::env::temp_dir().join(format!("fridae_chat_relay_neg_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let hub = RelayHub::open(&tmp);
+        hub.handle_push(
+            &json!({
+                "machine_name": "Neg PC",
+                "chats": [{
+                    "chat_id": "c55",
+                    "title": "Tail",
+                    "status": "idle",
+                    "updated_at": 1.0,
+                    "events": [{"kind": "text", "text": "one"}, {"kind": "text", "text": "two"}]
+                }]
+            }),
+            Some("neg-pc"),
+        );
+        let mut params = Map::new();
+        params.insert("beforePosition".into(), json!(-1));
+        let out = hub.read_chat("neg-pc", "c55", &params).unwrap();
+        assert_eq!(out["items"].as_array().unwrap().len(), 0);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn relayed_command_keeps_the_remote_error_code() {
+        let tmp = std::env::temp_dir().join(format!("fridae_chat_relay_code_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let hub = Arc::new(RelayHub::open(&tmp));
+        hub.handle_push(&json!({"machine_name": "Peer PC", "chats": []}), Some("peer-pc"));
+        let hub_poll = hub.clone();
+        let poller = std::thread::spawn(move || {
+            let polled = hub_poll.handle_poll("peer-pc", 5.0);
+            let cmd_id = polled["commands"][0]["cmd_id"].as_str().unwrap().to_string();
+            let acked = hub_poll.handle_ack(
+                &json!({"cmd_id": cmd_id, "ok": false, "code": "runtime_mode_escalation_denied", "error": "Target runs with broader access."}),
+                Some("peer-pc"),
+            );
+            assert_eq!(acked["ok"], true);
+        });
+        std::thread::sleep(Duration::from_millis(60));
+        let err = hub
+            .dispatch_command("peer-pc", json!({"action": "send", "chat_id": "c9", "message": "hi"}), Duration::from_secs(3))
+            .unwrap_err();
+        poller.join().unwrap();
+        assert_eq!(err.0, "runtime_mode_escalation_denied");
         let _ = fs::remove_dir_all(&tmp);
     }
 }
