@@ -367,7 +367,7 @@ def _sym_index(symptoms):
         hit = _SYM_CACHE.get(key)
     if hit is not None and hit[0] is symptoms and hit[1] == ns:
         return hit
-    avg = sum(len(s["toks"]) for s in symptoms) / ns
+    avg = (sum(len(s["toks"]) for s in symptoms) / ns) or 1
     inv = defaultdict(list)
     k1_denoms = []
     for i, s in enumerate(symptoms):

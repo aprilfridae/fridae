@@ -173,8 +173,8 @@ pub(crate) fn handle_parts(method: &str, headers: &[(String, String)], body: &[u
     let result = match rpc_method.unwrap_or("") {
         "ping" => json!({}),
         "tools/list" => {
-            let is_dir = crate::server_agents::is_director_chat(&scope.chat);
-            json!({"tools": listable().iter().filter(|d| exposure::listed(exposure, d.name) && (!d.name.starts_with("director_") || is_dir)).map(listing).collect::<Vec<_>>()})
+            let is_standing = crate::server_agents::is_standing_chat(&scope.chat);
+            json!({"tools": listable().iter().filter(|d| exposure::listed(exposure, d.name) && (!d.name.starts_with("director_") || is_standing)).map(listing).collect::<Vec<_>>()})
         }
         "tools/call" => {
             let Some(name) = msg["params"]["name"].as_str() else { return session_err(-32602, "Tool name is required.".into()); };

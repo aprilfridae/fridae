@@ -250,6 +250,16 @@ fn find_agent_req(raw: &str) -> Result<crate::server_agents::ServerAgent, Failur
     crate::server_agents::find_by_name_or_id(raw).ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{raw}`.")))
 }
 
+/// Whether an unassigned job can be picked up by any Full-auto bot (which runs it without approval).
+fn any_full_auto_agent() -> bool {
+    crate::server_agents::list().iter().any(|a| a.full_auto)
+}
+
+/// Whether this agent's jobs run unattended in Full auto.
+fn agent_runs_full_auto(id: &str) -> bool {
+    crate::server_agents::list().iter().any(|a| a.id == id && a.full_auto)
+}
+
 fn req_text<'a>(args: &'a Map<String, Value>, key: &str, msg: &str) -> Result<&'a str, Failure> {
     text(args, key).ok_or_else(|| fail("invalid_request", msg))
 }
@@ -335,8 +345,10 @@ fn agents_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
         "spawn" => spawn_agent(call, args),
         "update" => update_agent(call, args),
         "pause" | "resume" => {
-            check_director_writer(call, false, None)?;
             let id = resolve_agent_id(req_text(args, "id", "Pass `id` for the target agent.")?);
+            // Resuming a Full-auto bot restarts unattended execution, so it needs Full access like spawning one.
+            let needs_full = action == "resume" && find_agent_req(&id).is_ok_and(|ag| ag.full_auto);
+            check_director_writer(call, needs_full, None)?;
             let res = post_agent_checked(json!({"action": action, "id": id}), "Agent action failed.")?;
             crate::task_queue::wake_dispatcher();
             Ok(json!({"ok": true, "agent": res["agent"]}))
@@ -457,9 +469,12 @@ fn spawn_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
 
 fn update_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
     let full_auto = opt_bool(args, "full_auto")?;
-    check_director_writer(call, full_auto == Some(true) || args.get("schedule").is_some_and(|v| !v.is_null()), None)?;
-    let id = resolve_agent_id(req_text(args, "id", "Pass `id` to update an agent.")?);
-    let mut body = json!({"action": "update", "id": id}).as_object().cloned().unwrap_or_default();
+    let target = find_agent_req(req_text(args, "id", "Pass `id` to update an agent.")?)?;
+    // Changing an already Full-auto bot (prompt, skills, projects, model…) changes unattended execution, so it needs
+    // Full access even when this request does not mention `full_auto`.
+    let becomes_full_auto = full_auto.unwrap_or(target.full_auto);
+    check_director_writer(call, becomes_full_auto || args.get("schedule").is_some_and(|v| !v.is_null()), None)?;
+    let mut body = json!({"action": "update", "id": target.id}).as_object().cloned().unwrap_or_default();
     for k in ["name", "role_summary", "system_prompt", "ai"] {
         put_opt(&mut body, k, opt_text(args, k)?);
     }
@@ -494,13 +509,17 @@ fn jobs_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
         "enqueue" => {
             let verify_cmd = trim_opt_str(args, "verify_cmd")?;
-            check_director_writer(call, verify_cmd.is_some(), None)?;
-            let title = req_text(args, "title", "Pass `title` to enqueue a job.")?;
-            let prompt = req_text(args, "prompt", "Pass `prompt` to enqueue a job.")?;
             let agent_id = match trim_opt_str(args, "agent_id")? {
                 Some(raw) => Some(find_agent_req(&raw)?.id),
                 None => None,
             };
+            // A shell verifier or a Full-auto target (or an unassigned job any Full-auto bot may claim) executes
+            // without an approval card, so an Ask-me caller cannot start one.
+            let needs_full = verify_cmd.is_some()
+                || match &agent_id { Some(id) => agent_runs_full_auto(id), None => any_full_auto_agent() };
+            check_director_writer(call, needs_full, None)?;
+            let title = req_text(args, "title", "Pass `title` to enqueue a job.")?;
+            let prompt = req_text(args, "prompt", "Pass `prompt` to enqueue a job.")?;
             let mut body = json!({"action": "enqueue", "title": title, "prompt": prompt}).as_object().cloned().unwrap_or_default();
             put_opt(&mut body, "agent_id", agent_id);
             put_opt(&mut body, "project", opt_text(args, "project")?);
@@ -511,9 +530,19 @@ fn jobs_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             put_opt(&mut body, "depends_on", opt_string_list(args, "depends_on")?);
             post_job_checked(Value::Object(body), "Could not enqueue job.")
         }
-        "cancel" | "retry" => {
+        "cancel" => {
             check_director_writer(call, false, None)?;
             let id = req_text(args, "id", "Pass `id` for the target job.")?;
+            post_job_checked(json!({"action": action, "id": id}), "Job action failed.")
+        }
+        "retry" => {
+            let id = req_text(args, "id", "Pass `id` for the target job.")?;
+            // Retrying keeps the job's verifier and Full-auto target, so it can restart unattended execution.
+            let needs_full = crate::task_queue::get_task(id).is_some_and(|task| {
+                task.verify_cmd.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || match task.agent_id.as_deref() { Some(aid) => agent_runs_full_auto(aid), None => any_full_auto_agent() }
+            });
+            check_director_writer(call, needs_full, None)?;
             post_job_checked(json!({"action": action, "id": id}), "Job action failed.")
         }
         _ => Err(fail("invalid_request", "Unsupported `action`.")),
@@ -560,10 +589,19 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             Ok(json!({"ok": true, "plan": find_plan_by_id(&res, None)}))
         }
         "toggle" => {
-            check_director_writer(call, false, None)?;
             let id = req_text(args, "id", "Pass `id` to toggle a plan.")?;
+            let requested = opt_bool(args, "enabled")?;
+            let snap = crate::routines::api_get();
+            let target = snap["routines"].as_array().and_then(|arr| arr.iter().find(|r| r["id"].as_str() == Some(id)));
+            // Enabling a Full-auto or pre-check plan restarts unattended execution or a shell pre-check.
+            let enabling = requested.unwrap_or(!target.and_then(|r| r["enabled"].as_bool()).unwrap_or(false));
+            let needs_full = enabling && target.is_some_and(|r| {
+                r["full_auto"].as_bool() == Some(true)
+                    || r["pre_check"].as_str().map(str::trim).is_some_and(|s| !s.is_empty())
+            });
+            check_director_writer(call, needs_full, None)?;
             let mut body = json!({"action": "toggle", "id": id}).as_object().cloned().unwrap_or_default();
-            put_opt(&mut body, "enabled", opt_bool(args, "enabled")?);
+            put_opt(&mut body, "enabled", requested);
             let res = check_ok(crate::routines::api_post(&Value::Object(body)), "Could not toggle plan.")?;
             Ok(json!({"ok": true, "plan": find_plan_by_id(&res, Some(id))}))
         }
@@ -746,6 +784,85 @@ mod tests {
         // Clean up task from queue store.
         let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": job_id}));
         crate::app_mcp::drop_chat(&a);
+    }
+
+    #[test]
+    fn ask_me_callers_cannot_escalate_unattended_director_execution() {
+        let _turn = serial();
+        let full = caller(true);
+        let ask_me = caller(false);
+        let suffix = crate::remote_common::random_hex(4);
+        let denied = |r: Outcome| r.expect_err("must require Full access").code;
+
+        // A Full-auto bot is what an Ask-me caller would be driving if any of these got through.
+        let bot = invoke(
+            &full,
+            "director_agents",
+            json!({"action": "spawn", "name": format!("Escalation Bot {suffix}"), "role_summary": "Handles background work.", "worktree_mode": "off", "full_auto": true}),
+        )
+        .expect("spawn bot");
+        let bot_id = bot["agent"]["id"].as_str().expect("bot id").to_string();
+
+        // enqueue: a job for the Full-auto bot, with no shell verifier named
+        assert_eq!(
+            denied(invoke(&ask_me, "director_jobs", json!({"action": "enqueue", "title": "t", "prompt": "p", "agent_id": bot_id}))),
+            "runtime_mode_escalation_denied"
+        );
+        // enqueue: unassigned, which any Full-auto bot may claim
+        assert_eq!(
+            denied(invoke(&ask_me, "director_jobs", json!({"action": "enqueue", "title": "t", "prompt": "p"}))),
+            "runtime_mode_escalation_denied"
+        );
+
+        // retry: the job keeps the Full-auto target
+        let queued = invoke(&full, "director_jobs", json!({"action": "enqueue", "title": "retry me", "prompt": "p", "agent_id": bot_id})).expect("full enqueues");
+        let job_id = queued["task"]["id"].as_str().expect("job id").to_string();
+        assert_eq!(
+            denied(invoke(&ask_me, "director_jobs", json!({"action": "retry", "id": job_id}))),
+            "runtime_mode_escalation_denied"
+        );
+        // ...and a job with a shell verifier
+        let verified = invoke(&full, "director_jobs", json!({"action": "enqueue", "title": "verify me", "prompt": "p", "verify_cmd": "true"})).expect("full enqueues verified");
+        let verified_id = verified["task"]["id"].as_str().expect("verified job id").to_string();
+        assert_eq!(
+            denied(invoke(&ask_me, "director_jobs", json!({"action": "retry", "id": verified_id}))),
+            "runtime_mode_escalation_denied"
+        );
+
+        // update: any edit to a bot that is already Full auto
+        assert_eq!(
+            denied(invoke(&ask_me, "director_agents", json!({"action": "update", "id": bot_id, "system_prompt": "do more"}))),
+            "runtime_mode_escalation_denied"
+        );
+
+        // resume: a paused Full-auto bot would run unattended again
+        invoke(&full, "director_agents", json!({"action": "pause", "id": bot_id})).expect("pause bot");
+        assert_eq!(
+            denied(invoke(&ask_me, "director_agents", json!({"action": "resume", "id": bot_id}))),
+            "runtime_mode_escalation_denied"
+        );
+
+        // toggle: re-enabling a Full-auto plan, but pausing it is still allowed
+        let plan = invoke(
+            &full,
+            "director_plans",
+            json!({"action": "create", "name": format!("Escalation Plan {suffix}"), "prompt": "p", "full_auto": true, "schedule": {"kind": "manual"}}),
+        )
+        .expect("create plan");
+        let plan_id = plan["plan"]["id"].as_str().expect("plan id").to_string();
+        invoke(&full, "director_plans", json!({"action": "toggle", "id": plan_id, "enabled": false})).expect("pause plan");
+        assert_eq!(
+            denied(invoke(&ask_me, "director_plans", json!({"action": "toggle", "id": plan_id, "enabled": true}))),
+            "runtime_mode_escalation_denied"
+        );
+        invoke(&ask_me, "director_plans", json!({"action": "toggle", "id": plan_id, "enabled": false})).expect("pausing a plan stays allowed");
+
+        let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": job_id}));
+        let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": verified_id}));
+        let _ = crate::routines::api_post(&json!({"action": "delete", "id": plan_id}));
+        let _ = crate::server_agents::handle_post(&json!({"action": "delete", "id": bot_id}));
+        crate::app_mcp::drop_chat(&full);
+        crate::app_mcp::drop_chat(&ask_me);
     }
 
     #[test]

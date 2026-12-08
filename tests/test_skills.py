@@ -1371,6 +1371,28 @@ class ImportTests(unittest.TestCase):
         self.assertFalse([n for n in os.listdir(self.user) if n.startswith(".tmp-")], "no temporary folder left")
 
 
+class FrontMatterWritingTests(unittest.TestCase):
+    """front_with must never let a value break the YAML it writes (multiline text, `#`, or list items with commas)."""
+
+    def test_values_that_break_yaml_are_quoted_and_round_trip(self):
+        out = rbxskills.front_with(
+            "---\nname: demo\ndescription: old\n---\n\nBody\n",
+            {
+                "description": "line one\nline two # not a comment",
+                "tags": ["a,b", "c]d", "plain", "two\nlines", " spaced "],
+            },
+        )
+        fm, body = rbxskills.front(out)
+        self.assertEqual(fm["description"], "line one\nline two # not a comment")
+        self.assertEqual(fm["tags"], ["a,b", "c]d", "plain", "two\nlines", " spaced "])
+        self.assertEqual(body, "\nBody\n")
+
+    def test_a_scalar_with_a_hash_is_quoted(self):
+        out = rbxskills.front_with("No front matter.", {"description": "C# and Luau"})
+        self.assertTrue(out.startswith('---\ndescription: "C# and Luau"\n---\n'), out)
+        self.assertEqual(rbxskills.front(out)[0]["description"], "C# and Luau")
+
+
 if __name__ == "__main__":
     unittest.main()
 

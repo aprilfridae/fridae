@@ -108,11 +108,14 @@ fn card_for(changes: &[Change]) -> CardSpec {
 
 fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
     let mut changes = Vec::new();
+    let mut changed: Vec<&'static str> = Vec::new();
     let mut always = false;
     for (arg, key, words, guarded) in SETTABLE {
-        if !args.contains_key(arg) {
+        // Absent and explicit null both mean "unchanged".
+        if args.get(arg).is_none_or(Value::is_null) {
             continue;
         }
+        let mut applied = false;
         if arg == "newChatAi" {
             let ai = opt_text(args, arg)?.unwrap_or_default();
             let ai = ai.trim();
@@ -120,10 +123,16 @@ fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
                 return Err(fail("invalid_request", format!("That AI is not one Fridae offers here. Use one of: {}.", paths::AIS.join(", "))));
             }
             changes.push(Change::Ai(ai.to_string()));
+            applied = true;
         } else if let Some(on) = opt_bool(args, arg)? {
             changes.push(Change::Switch(arg, key, words, on));
+            applied = true;
         }
-        always |= guarded;
+        // An explicit null changes nothing: no card and not in `changed`.
+        if applied {
+            changed.push(arg);
+            always |= guarded;
+        }
     }
     if changes.is_empty() {
         return Err(fail("invalid_request", "Pass at least one setting to change. settings_read lists them."));
@@ -135,7 +144,6 @@ fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
     }
     let keys: Vec<&str> = changes.iter().map(Change::key).collect();
     events::settings_changed(&keys);
-    let changed: Vec<&str> = SETTABLE.iter().filter(|(arg, ..)| args.contains_key(*arg)).map(|(arg, ..)| *arg).collect();
     Ok(json!({"changed": changed, "preferences": preferences()}))
 }
 
@@ -189,6 +197,23 @@ mod tests {
         put_back("chat_ai", chat_ai);
         put_back("gemini_images", images);
         put_back(crate::swarm::STRONG_LEAD_KEY, strong);
+    }
+
+    #[test]
+    fn settings_update_ignores_explicit_nulls() {
+        let _serial = serial();
+        let was = config("chat_ai");
+        let a = caller(true);
+        // The handler itself is called, so a raw null (which the MCP layer strips) still exercises the guard.
+        let args = json!({"newChatAi": "gemini", "strongLead": null}).as_object().cloned().unwrap_or_default();
+        let sc = scope(&a);
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let call = crate::app_mcp::Call::new(&sc, &flag, crate::app_mcp::exposure::Mode::Full);
+        let got = super::update(&call, &args).expect("update");
+        assert_eq!(got["changed"], json!(["newChatAi"]), "only the value that changed is reported");
+        assert!(cards(&a).is_empty(), "a null guarded value is not a change: no approval card");
+        crate::app_mcp::drop_chat(&a);
+        put_back("chat_ai", was);
     }
 
     #[test]

@@ -511,10 +511,23 @@ def t_snippet(a):
         return result("Studio snippets:\n" + "\n".join(lines) + "\nCall rbx_studio_snippet with one of these names.", True, False)
     return result(rbxpaths.slurp(os.path.join(folder, name + ".lua")), True, False)
 
+def _opt_int(a, key):
+    """An optional whole-number argument: (value, None), or (None, a clean message) for bad input."""
+    raw = a.get(key)
+    if raw is None or raw == "":
+        return None, None
+    try:
+        return int(raw), None
+    except (TypeError, ValueError):
+        return None, "'%s' must be a whole number." % key
+
 def t_blender(a):
     code = a.get("code")
     if not code:
         return result("Give 'code': Python to run in Blender. `bpy` and the `rbx` helpers are available; set `result = {...}` to return values.", False)
+    timeout, bad = _opt_int(a, "timeout")
+    if bad:
+        return result(bad, False)
     args = ["blender", "--script", "-"]
     if a.get("file"):
         args.append("--file=" + str(a["file"]))
@@ -524,7 +537,7 @@ def t_blender(a):
         args.append("--model=" + str(a["model"]))
     if rbxpaths.truthy(a.get("nosave")):
         args.append("--nosave")
-    return _rbx(args, stdin=code, timeout=int(a.get("timeout") or 600))
+    return _rbx(args, stdin=code, timeout=max(1, timeout or 600))
 
 def t_texture(a):
     code = a.get("code")
@@ -550,8 +563,11 @@ def t_check_images(a):
 def t_icon(a):
     if not a.get("screenshot") or not a.get("name"):
         return result("Give 'screenshot' (the icon-booth capture file) and 'name'.", False)
+    size, bad = _opt_int(a, "size")
+    if bad:
+        return result(bad, False)
     args = (["icon", "--name=" + str(a["name"])] + (["--folder=" + str(a["folder"])] if a.get("folder") else [])
-            + (["--size=%d" % int(a["size"])] if a.get("size") else []) + ["--", str(a["screenshot"])])
+            + (["--size=%d" % max(1, size)] if size else []) + ["--", str(a["screenshot"])])
     return _rbx(args)
 
 def t_image(a):
@@ -576,10 +592,13 @@ def t_animation(a):
 def t_gen(a):
     if not a.get("prompt"):
         return result("Give 'prompt': what the texture shows.", False)
+    size, bad = _opt_int(a, "size")
+    if bad:
+        return result(bad, False)
     args = (["gen", "--kind=" + str(a.get("kind") or "surface")]
             + ["--%s=%s" % (k, a[k]) for k in ("name", "folder", "reference", "model") if a.get(k)]
             + (["--from-image=" + str(a["from_image"])] if a.get("from_image") else [])
-            + (["--size=%d" % int(a["size"])] if a.get("size") else [])
+            + (["--size=%d" % max(1, size)] if size else [])
             + (["--seamless=" + ("yes" if rbxpaths.truthy(a["seamless"]) else "no")] if a.get("seamless") is not None else []))
     return _rbx(args + ["--", str(a["prompt"])], timeout=720)
 
@@ -743,11 +762,14 @@ def _recorded(res, seen):
 
 def t_codemap(a):
     out, project = os.environ.get("FRIDAE_CODEMAP", "").strip(), os.environ.get("RBXKIT_PROJECT", "").strip()
-    if not out:
-        return result("This chat has no project folder on this computer, so it has no code map: search the files instead.", False)
     what, text = a.get("action") or "query", (a.get("question") or a.get("name") or "").strip()
     if what != "report" and not text:
         return result("Give 'question' (query) or 'name' (explain, path, affected).", False)
+    budget, bad = _opt_int(a, "budget")
+    if bad:
+        return result(bad, False)
+    if not out:
+        return result("This chat has no project folder on this computer, so it has no code map: search the files instead.", False)
     if not os.path.exists(os.path.join(out, "out", "graph.json")) and project and os.path.isdir(project):
         ok, said = run_rbx(["codemap", "build", "--project=" + project, "--out=" + out], timeout=300)
         if not ok:
@@ -757,8 +779,8 @@ def t_codemap(a):
         if not (a.get("to") or "").strip():
             return result("path needs 'to': the second thing to connect 'name' with.", False)
         args.append("--to=" + a["to"].strip())
-    if a.get("budget"):
-        args.append("--budget=%d" % max(300, min(int(a["budget"]), 8000)))
+    if budget:
+        args.append("--budget=%d" % max(300, min(budget, 8000)))
     return _rbx(args, timeout=120, with_images=False)
 
 
@@ -922,10 +944,15 @@ def _read_turn_events(path, offset=0):
                     fcntl.flock(f.fileno(), fcntl.LOCK_SH)
                     locked = True
             try:
-                if os.fstat(f.fileno()).st_size == 0:
+                size = os.fstat(f.fileno()).st_size
+                if size == 0:
                     return [], 0
-                f.seek(0)
-                data = f.read(1 << 20)
+                # A replaced or truncated file restarts from the beginning; otherwise read only what is new since
+                # `offset`, so long jobs do not re-parse the whole (growing) file every 200 ms.
+                if size < offset:
+                    offset = 0
+                f.seek(offset)
+                data = f.read()
             finally:
                 if locked:
                     with contextlib.suppress(OSError):
@@ -943,7 +970,7 @@ def _read_turn_events(path, offset=0):
             continue
         if isinstance(line, dict) and line.get("turn") == "ended" and isinstance(line.get("at"), (int, float)):
             out.append(line["at"])
-    return out, len(chunk)
+    return out, offset + len(chunk)
 
 def _watch_turns(path):
     seen_vals, offset = _read_turn_events(path, 0)

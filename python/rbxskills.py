@@ -82,8 +82,51 @@ def _read(path, limit=None):
 
 def _unquote(val):
     if len(val) > 1 and val[0] == val[-1] == '"':
-        return val[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        # front_with writes JSON strings, so escapes such as \n and \" round-trip exactly.
+        try:
+            out = json.loads(val)
+            return out if isinstance(out, str) else val[1:-1]
+        except ValueError:
+            return val[1:-1].replace('\\"', '"').replace("\\\\", "\\")
     return val[1:-1].replace("''", "'") if len(val) > 1 and val[0] == val[-1] == "'" else val
+
+def _front_scalar(v):
+    s = str(v)
+    if _BAD_NAME.match(s) or ": " in s or s != s.strip() or "\n" in s or "\r" in s or "#" in s:
+        return json.dumps(s, ensure_ascii=False)
+    return s
+
+def _front_flow_item(v):
+    s = str(v)
+    if not s or _BAD_NAME.match(s) or s != s.strip() or ": " in s or any(c in s for c in ",\n\r[]{}#"):
+        return json.dumps(s, ensure_ascii=False)
+    return s
+
+def _split_flow_items(s):
+    """Items of a YAML flow sequence, respecting quoted strings (so an item may itself contain a comma or `]`)."""
+    items, buf, quote, esc = [], [], None, False
+    for ch in s:
+        if esc:
+            buf.append(ch)
+            esc = False
+            continue
+        if quote:
+            buf.append(ch)
+            if ch == "\\" and quote == '"':
+                esc = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+        elif ch == ",":
+            items.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    items.append("".join(buf).strip())
+    return [x for x in items if x]
 
 def front(text):
     m = _FM_RE.match(text)
@@ -96,7 +139,7 @@ def front(text):
             key, val = mm.group(1), mm.group(2).strip()
             block = val in (">", "|", ">-", "|-", ">+", "|+")
             fm[key] = ("" if block else
-                       [_unquote(x.strip()) for x in val[1:-1].split(",") if x.strip()]
+                       [_unquote(x) for x in _split_flow_items(val[1:-1])]
                        if len(val) > 1 and val[0] == "[" and val[-1] == "]" else _unquote(val))
         elif key and not block and item and (fm[key] == "" or isinstance(fm[key], list)):
             fm[key] = (fm[key] or []) + [_unquote(item.group(1).strip())]
@@ -576,8 +619,8 @@ def _set_front(path, updates):
     _write_text(path, front_with(_read(path), updates))
 
 def front_with(text, updates):
-    lines = ["%s: [%s]" % (k, ", ".join(v)) if isinstance(v, list) else
-             "%s: %s" % (k, json.dumps(str(v)) if _BAD_NAME.match(str(v)) or ": " in str(v) or str(v) != str(v).strip() else str(v))
+    lines = ["%s: [%s]" % (k, ", ".join(_front_flow_item(x) for x in v)) if isinstance(v, list) else
+             "%s: %s" % (k, _front_scalar(v))
              for k, v in updates.items()]
     m = _FM_RE.match(text)
     if not m:

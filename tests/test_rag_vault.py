@@ -370,5 +370,20 @@ class KeywordRankingTests(unittest.TestCase):
         self.assertEqual(kr("zorblat glimmerstones", ["game"], 3, ""), [])
 
 
+class SymptomIndexTests(unittest.TestCase):
+    """A SYMPTOMS.md row whose words are all filtered out must not divide by zero."""
+
+    def test_rows_with_no_searchable_words_do_not_crash_the_index(self):
+        symptoms = [{"line": "a | b | c | [[Note]]", "area": "", "links": ["Note"], "toks": []}]
+        entry = rbxvault._sym_index(symptoms)  # used to raise ZeroDivisionError
+        self.assertEqual(entry[1], 1)
+        self.assertEqual(rbxvault._symptom_hits({"anything": 1.0}, symptoms), [])
+
+    def test_a_real_symptom_row_still_matches(self):
+        symptoms = [{"line": "crash on load | nil model | set it first | [[Note]]", "area": "", "links": ["Note"], "toks": rbxvault.tokens("crash on load nil model set it first")}]
+        hits = rbxvault._symptom_hits({"crash": 1.0}, symptoms)
+        self.assertEqual([s["line"] for _, s in hits], [symptoms[0]["line"]])
+
+
 if __name__ == "__main__":
     unittest.main()
