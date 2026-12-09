@@ -1,0 +1,183 @@
+# Rolling dev sync build across Windows, macOS, and Linux.
+# Publishes all three OS artifacts to the rolling `dev` pre-release so every machine on
+# Settings > About > Update channel: Dev downloads the newest build automatically and
+# installs it on reopen.
+name: Dev Sync (Win + Mac + Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "app-rs/**"
+      - "python/**"
+      - "packaging/**"
+      - "ui/index.html"
+      - "ui/app.js"
+      - "ui/app.css"
+      - "ui/graph3d.js"
+      - "ui/themes.js"
+      - "ui/chunks/**"
+
+concurrency:
+  group: dev-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: ${{ runner.os }}-pip-dev-${{ hashFiles('.github/workflows/dev-sync.yml') }}
+          restore-keys: ${{ runner.os }}-pip-dev-
+      - name: Python libraries and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123"
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app-rs
+      - name: Build Fridae.zip
+        shell: pwsh
+        env:
+          FRIDAE_BUILD_DIR: ${{ github.workspace }}\build-out
+        run: |
+          python packaging/build_app.py
+          python -c "import shutil; shutil.make_archive('build-out/Fridae', 'zip', 'build-out/dist', 'Fridae')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-windows
+          path: build-out/Fridae.zip
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/pip
+          key: ${{ runner.os }}-pip-dev-${{ hashFiles('.github/workflows/dev-sync.yml') }}
+          restore-keys: ${{ runner.os }}-pip-dev-
+      - name: Python libraries and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123"
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app-rs
+      - name: Build macOS .dmg and .tar.gz
+        run: python packaging/build_mac.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-mac
+          path: |
+            build-out/Fridae-macOS.dmg
+            build-out/Fridae-macOS-*.tar.gz
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev \
+            libssl-dev pkg-config build-essential file libfuse2 xvfb patchelf desktop-file-utils librsvg2-dev
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-dev-${{ hashFiles('.github/workflows/dev-sync.yml') }}
+          restore-keys: ${{ runner.os }}-pip-dev-
+      - name: Python libraries and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123"
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app-rs
+      - name: AppImage tools
+        env:
+          LINUXDEPLOY_VERSION: "1-alpha-20250213-2"
+          LINUXDEPLOY_SHA256: "4648f278ab3ef31f819e67c30d50f462640e5365a77637d7e6f2ad9fd0b4522a"
+          LINUXDEPLOY_GTK_REF: "7a3fbc31a9e5075073ff8790f26effbac5f84453"
+          LINUXDEPLOY_GTK_SHA256: "b0f4cbc684a0103a9651f0955b635eaea0096b3a66c0f5a2c2aa337960375171"
+          APPIMAGETOOL_VERSION: "1.9.0"
+          APPIMAGETOOL_SHA256: "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          fetch() {
+            curl -fsSLo "$1" "$2"
+            got="$(sha256sum "$1" | cut -d' ' -f1)"
+            [ "$got" = "$3" ] || { echo "::error::$1 SHA-256 mismatch ($got)"; exit 1; }
+          }
+          fetch linuxdeploy "https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_VERSION}/linuxdeploy-x86_64.AppImage" "$LINUXDEPLOY_SHA256"
+          fetch linuxdeploy-plugin-gtk.sh "https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/${LINUXDEPLOY_GTK_REF}/linuxdeploy-plugin-gtk.sh" "$LINUXDEPLOY_GTK_SHA256"
+          fetch appimagetool "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" "$APPIMAGETOOL_SHA256"
+          chmod +x linuxdeploy linuxdeploy-plugin-gtk.sh appimagetool
+          echo "LINUXDEPLOY=$RUNNER_TEMP/tools/linuxdeploy" >> "$GITHUB_ENV"
+          echo "LINUXDEPLOY_GTK=$RUNNER_TEMP/tools/linuxdeploy-plugin-gtk.sh" >> "$GITHUB_ENV"
+          echo "APPIMAGETOOL=$RUNNER_TEMP/tools/appimagetool" >> "$GITHUB_ENV"
+      - name: Build Linux desktop and headless archives
+        run: |
+          python packaging/build_linux.py
+          python packaging/build_linux.py --headless
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dev-linux
+          path: |
+            build-out/Fridae-linux-x86_64.AppImage
+            build-out/Fridae-linux-x86_64.tar.gz
+            build-out/Fridae-linux-x86_64-headless.tar.gz
+
+  publish-dev:
+    needs: [windows, mac, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: build-out
+          merge-multiple: true
+      - name: Publish rolling dev pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          SHORT="${SHA:0:8}"
+          NOTES="Rolling dev sync build from commit ${SHORT} across Windows, macOS, and Linux."
+          if gh release view dev --repo "$REPO" >/dev/null 2>&1; then
+            gh release edit dev --repo "$REPO" --target "$SHA" --title "Fridae Dev (${SHORT})" --notes "$NOTES" --prerelease
+          else
+            gh release create dev --repo "$REPO" --target "$SHA" --title "Fridae Dev (${SHORT})" --notes "$NOTES" --prerelease
+          fi
+          gh release upload --clobber --repo "$REPO" -- dev \
+            build-out/Fridae.zip \
+            build-out/Fridae-macOS.dmg \
+            build-out/Fridae-macOS-*.tar.gz \
+            build-out/Fridae-linux-x86_64.AppImage \
+            build-out/Fridae-linux-x86_64.tar.gz \
+            build-out/Fridae-linux-x86_64-headless.tar.gz

@@ -7,7 +7,7 @@ The download is a .dmg on purpose: the Windows app updates itself from the first
 latest release, so a Mac .zip there could be installed over a Windows copy.
 The app is not signed with an Apple Developer ID, so the first open needs "Open Anyway".
 """
-import os, shutil, subprocess, sys, tempfile
+import os, platform, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))  # <repo>/packaging
 KIT = os.path.dirname(HERE)
@@ -93,6 +93,14 @@ def main():
             os.remove(dmg)
         run("hdiutil", "create", "-volname", APP_NAME, "-srcfolder", stage, "-format", "UDZO", "-ov", dmg)
     print("Built", dmg)
+
+    # Self-installing .tar.gz archive for macOS auto-update on reopen (never a .zip, which Windows picks first).
+    arch = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+    tgz = os.path.join(OUT, f"Fridae-macOS-{arch}.tar.gz")
+    if os.path.exists(tgz):
+        os.remove(tgz)
+    run("tar", "-czf", tgz, "-C", OUT, APP_NAME + ".app")
+    print("Built", tgz)
 
 
 if __name__ == "__main__":

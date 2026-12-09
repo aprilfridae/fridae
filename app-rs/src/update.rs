@@ -32,14 +32,54 @@ use sha2::{Digest, Sha256};
 
 use crate::paths::{self, EXE_NAME, FORMER_REPO, OLD_EXE_NAME, PATHS, UPDATE_REPO, VERSION};
 
-/// The program in an unpacked update: `Fridae.exe`, or `Fridae Studios.exe` in a release from before the rename.
+/// The program in an unpacked update: `Fridae.exe`, `Fridae`, `Fridae.app/Contents/MacOS/Fridae`, or pre-rename names.
 fn program_in(folder: &std::path::Path) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let app_exe = folder.join("Fridae.app").join("Contents").join("MacOS").join(EXE_NAME);
+        if app_exe.is_file() {
+            return Some(app_exe);
+        }
+        let direct_bundle = folder.join("Contents").join("MacOS").join(EXE_NAME);
+        if direct_bundle.is_file() {
+            return Some(direct_bundle);
+        }
+    }
     [EXE_NAME, OLD_EXE_NAME].iter().map(|n| folder.join(n)).find(|p| p.is_file())
 }
 
 /// Where a downloaded update waits: in the app's private folder, outside every folder an AI is given.
 pub(crate) fn stage() -> PathBuf {
     paths::private_dir().join("update")
+}
+
+/// Optional LAN dev-release drop folder on a server (`private_dir()/dev-releases/`): paired machines on the
+/// `dev` update channel pull matching archives directly over LAN before falling back to GitHub `tags/dev`.
+pub(crate) fn dev_releases_dir() -> PathBuf {
+    paths::private_dir().join("dev-releases")
+}
+
+/// Marker recording the SHA-256 of the last dev build installed, so rolling `dev` releases with the same semver
+/// (`3.0.0`) still auto-update once without ever looping.
+pub(crate) fn installed_marker() -> PathBuf {
+    paths::private_dir().join("update-installed.json")
+}
+
+/// On macOS, the `.app` bundle holding this running executable (e.g. `/Applications/Fridae.app`), if any.
+pub fn mac_app_bundle() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let exe = paths::current_exe()?;
+    let macos = exe.parent()?;
+    if macos.file_name().and_then(|n| n.to_str()) != Some("MacOS") {
+        return None;
+    }
+    let contents = macos.parent()?;
+    if contents.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+        return None;
+    }
+    let app = contents.parent()?;
+    app.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("app")).then(|| app.to_path_buf())
 }
 
 /// Where an update waited before: in the data folder, which the AIs' tools can reach. Never read, only removed.
@@ -142,9 +182,17 @@ pub fn this_build() -> Build {
     }
 }
 
-/// Whether a build installs its own updates (a Mac opens the release page instead).
+/// Whether a build can install its own updates (Windows .zip, Linux .tar.gz/.AppImage, and macOS .tar.gz inside a `.app` bundle).
 fn installs_itself(build: Build) -> bool {
-    build != Build::Mac
+    match build {
+        Build::Mac => !cfg!(target_os = "macos") || mac_app_bundle().is_some(),
+        Build::Windows | Build::LinuxAppImage | Build::LinuxTar => true,
+    }
+}
+
+/// Whether this release asset can be unpacked and self-installed on `build` (macOS `.dmg` opens the releases page instead).
+fn can_install_asset(build: Build, asset_name: &str) -> bool {
+    installs_itself(build) && archive_of(asset_name).is_some()
 }
 
 /// The names one processor goes by in file names.
@@ -157,9 +205,8 @@ fn arch_names(arch: &str) -> &'static [&'static str] {
 }
 
 /// The release file for a build on a processor (`std::env::consts::ARCH`). Windows takes `Fridae.zip`, or else the
-/// first .zip that names no other system; a Mac a .dmg, or a file naming macOS; Linux an .AppImage (when it runs from
-/// one) or a .tar.gz that names Linux and, when the name gives a processor, its own. A Mac or Linux copy never takes
-/// a .zip that is not marked as its own, so it can never pick the Windows `Fridae.zip`.
+/// first .zip that names no other system; a Mac prefers a `.tar.gz` (for self-install on reopen), else a `.dmg`, or a
+/// file naming macOS; Linux takes an .AppImage (when running from one) or a .tar.gz naming Linux and its arch.
 pub fn pick_asset<'a>(assets: &'a [Value], build: Build, arch: &str) -> Option<&'a Value> {
     let name = |a: &Value| a["name"].as_str().unwrap_or("").to_lowercase();
     let names_other_system = |n: &str| ["mac", "darwin", "linux", "appimage"].iter().any(|w| n.contains(w));
@@ -167,10 +214,15 @@ pub fn pick_asset<'a>(assets: &'a [Value], build: Build, arch: &str) -> Option<&
     let fits_arch = |n: &str| arch_names(arch).iter().any(|a| n.contains(a)) || !all_arches.iter().any(|a| n.contains(a));
     match build {
         Build::Windows => assets.iter().find(|a| name(a) == "fridae.zip").or_else(|| assets.iter().find(|a| name(a).ends_with(".zip") && !names_other_system(&name(a)))),
-        // the Mac's disk image is built for Apple silicon only: one that names no processor is never an Intel Mac's
+        // Apple silicon takes arch-less or arm64/universal macOS assets; Intel Macs require x86_64/intel/universal.
         Build::Mac => {
+            let is_mac = |n: &str| ["macos", "darwin"].iter().any(|w| n.contains(w));
             let for_this_mac = |n: &str| n.contains("universal") || if arch == "aarch64" { fits_arch(n) } else { arch_names(arch).iter().any(|a| n.contains(a)) || (arch == "x86_64" && n.contains("intel")) };
-            assets.iter().find(|a| name(a).ends_with(".dmg") && for_this_mac(&name(a))).or_else(|| assets.iter().find(|a| ["macos", "darwin"].iter().any(|w| name(a).contains(w)) && for_this_mac(&name(a))))
+            assets
+                .iter()
+                .find(|a| (name(a).ends_with(".tar.gz") || name(a).ends_with(".tgz")) && is_mac(&name(a)) && for_this_mac(&name(a)))
+                .or_else(|| assets.iter().find(|a| name(a).ends_with(".dmg") && for_this_mac(&name(a))))
+                .or_else(|| assets.iter().find(|a| is_mac(&name(a)) && for_this_mac(&name(a))))
         }
         Build::LinuxAppImage => assets.iter().find(|a| name(a).ends_with(".appimage") && fits_arch(&name(a))),
         // never the server build (`...-headless.tar.gz`, no window): the app's own is the other .tar.gz
@@ -197,6 +249,8 @@ fn http(seconds: u64) -> ureq::Agent {
 struct Release {
     version: String,
     url: String,
+    /// Optional paired LAN peer id when fetched from a local server's `/api/dev-releases/`.
+    lan_peer: Option<String>,
     /// the asset's file name, which says how it is unpacked
     name: String,
     size: u64,
@@ -204,6 +258,160 @@ struct Release {
     notes: String,
     /// the release's page on GitHub, for a copy that cannot install it itself
     page: String,
+    /// true for rolling `dev` builds compared by asset SHA-256 rather than semver alone
+    is_dev: bool,
+}
+
+/// Safe filename inside `private_dir()/dev-releases/` (never path traversal).
+fn safe_release_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && (lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".appimage") || lower.ends_with(".dmg"))
+}
+
+/// `GET /api/dev-releases/manifest`: lists verified artifacts placed in `private_dir()/dev-releases/` for paired LAN peers.
+pub fn dev_releases_manifest() -> Value {
+    let dir = dev_releases_dir();
+    let mut assets = Vec::new();
+    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let p = entry.path();
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        if !safe_release_name(&name) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MOST_DOWNLOAD {
+            continue;
+        }
+        let Ok(mut f) = fs::File::open(&p) else { continue };
+        let mut sha = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut ok = true;
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => sha.update(&buf[..n]),
+                Err(_) => { ok = false; break; }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let hex = paths::hex(&sha.finalize());
+        assets.push(json!({
+            "name": name,
+            "size": meta.len(),
+            "digest": format!("sha256:{hex}"),
+        }));
+    }
+    assets.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    json!({"ok": true, "tag_name": "dev", "version": VERSION, "assets": assets})
+}
+
+/// `GET /api/dev-releases/file?name=<name>`: verified path inside `private_dir()/dev-releases/`.
+pub fn dev_release_file(name: &str) -> Option<PathBuf> {
+    if !safe_release_name(name) {
+        return None;
+    }
+    let p = dev_releases_dir().join(name);
+    let meta = fs::symlink_metadata(&p).ok()?;
+    (meta.file_type().is_file() && meta.len() > 0 && meta.len() <= MOST_DOWNLOAD).then_some(p)
+}
+
+pub fn channel() -> String {
+    match paths::load_config().get("update_channel").and_then(Value::as_str) {
+        Some("dev") => "dev".into(),
+        _ => "stable".into(),
+    }
+}
+
+pub fn set_channel(ch: &str) {
+    let norm = if ch.eq_ignore_ascii_case("dev") { "dev" } else { "stable" };
+    let prev = channel();
+    paths::update_config(|cfg| cfg.insert("update_channel".into(), json!(norm)));
+    set("channel", json!(norm));
+    if prev != norm {
+        if let Ok(mut last) = LAST_GH_DEV_CHECK.lock() {
+            *last = None;
+        }
+        clear_stage();
+        set("status", json!("idle"));
+        set("latest", Value::Null);
+        set("error", json!(""));
+    }
+}
+
+fn installed_dev_sha() -> String {
+    fs::read_to_string(installed_marker())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v["sha256"].as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn staged_sha() -> Option<String> {
+    let info = ready_in(&stage(), appimage().as_deref())?;
+    info["sha256"].as_str().filter(|s| s.len() == 64).map(str::to_string)
+}
+
+/// Whether the staged update should be applied on startup (newer semver on `stable`, or new asset SHA-256 on `dev`).
+pub fn should_apply_on_startup() -> bool {
+    let Some(info) = ready_in(&stage(), appimage().as_deref()) else { return false };
+    let ver = info["version"].as_str().unwrap_or("");
+    if info["channel"].as_str() == Some("dev") {
+        let sha = info["sha256"].as_str().unwrap_or("");
+        return !sha.is_empty() && !sha.eq_ignore_ascii_case(&installed_dev_sha());
+    }
+    newer(ver, VERSION)
+}
+
+/// Check paired LAN server's `/api/dev-releases/manifest` first when on the `dev` channel.
+fn check_lan_dev() -> Option<Found> {
+    let peer = crate::memory::sync::primary_server_peer()?;
+    let a = crate::remote_client::forward_within(
+        crate::remote_client::book(),
+        &peer.id,
+        "GET",
+        "/api/dev-releases/manifest",
+        &[],
+        b"",
+        Duration::from_secs(10),
+    );
+    if a.status != 200 {
+        return None;
+    }
+    let mut raw = Vec::new();
+    a.body.take(1024 * 1024).read_to_end(&mut raw).ok()?;
+    let rel: Value = serde_json::from_slice(&raw).ok()?;
+    if rel["ok"].as_bool() != Some(true) {
+        return None;
+    }
+    let assets = rel["assets"].as_array()?;
+    let asset = pick_asset(assets, this_build(), std::env::consts::ARCH)?;
+    let name = asset["name"].as_str()?.to_string();
+    if !safe_release_name(&name) {
+        return None;
+    }
+    let sha256 = asset["digest"].as_str().unwrap_or("").strip_prefix("sha256:").unwrap_or("").to_string();
+    let size = asset["size"].as_u64().unwrap_or(0);
+    if !has_checksum(&sha256, size) {
+        return None;
+    }
+    Some(Found::Release(Release {
+        version: format!("dev-{}", &sha256[..8]),
+        url: format!("/api/dev-releases/file?name={name}"),
+        lan_peer: Some(peer.id),
+        name,
+        size,
+        sha256,
+        notes: format!("Dev build synced over LAN from {}.", peer.name),
+        page: String::new(),
+        is_dev: true,
+    }))
 }
 
 /// What the latest release holds for this copy.
@@ -219,20 +427,44 @@ enum Found {
 /// The status of a newer release with no file for this system: the window says so, and the app keeps checking.
 pub const UNAVAILABLE: &str = "unavailable";
 
-/// Latest published release.
-fn check() -> Result<Found, String> {
-    if UPDATE_REPO.is_empty() {
-        return Ok(Found::Nothing);
+/// Latest published release (or rolling `dev` release from paired LAN server / GitHub `tags/dev`).
+/// Returns `Ok(None)` when a background `dev` poll skips GitHub due to cooldown (preserving existing state).
+fn check(force_github: bool) -> Result<Option<Found>, String> {
+    let is_dev = channel() == "dev";
+    if is_dev && let Some(found) = check_lan_dev() {
+        return Ok(Some(found));
     }
+    if UPDATE_REPO.is_empty() {
+        return Ok(Some(Found::Nothing));
+    }
+    if is_dev {
+        let mut last = LAST_GH_DEV_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+        if !force_github && last.is_some_and(|t| t.elapsed() < Duration::from_secs(5 * 60)) {
+            return Ok(None);
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let endpoint = if is_dev {
+        format!("https://api.github.com/repos/{UPDATE_REPO}/releases/tags/dev")
+    } else {
+        format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest")
+    };
     let mut resp = http(20)
-        .get(format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest"))
+        .get(endpoint)
         .header("User-Agent", "fridae-studios-updater")
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| e.to_string())?;
     let rel: Value = serde_json::from_str(&resp.body_mut().read_to_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let pages = repo_pages();
-    Ok(release_of(&rel, this_build(), std::env::consts::ARCH, &pages.iter().map(String::as_str).collect::<Vec<_>>()))
+    let mut found = release_of(&rel, this_build(), std::env::consts::ARCH, &pages.iter().map(String::as_str).collect::<Vec<_>>());
+    if is_dev && let Found::Release(ref mut r) = found {
+        r.is_dev = true;
+        if r.sha256.len() >= 8 {
+            r.version = format!("dev-{}", &r.sha256[..8]);
+        }
+    }
+    Ok(Some(found))
 }
 
 /// The project's own addresses on GitHub: under the release repository's name, and under its name before the rename
@@ -267,11 +499,13 @@ fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
     Found::Release(Release {
         version,
         url,
+        lan_peer: None,
         name: asset["name"].as_str().unwrap_or("").to_string(),
         size: asset["size"].as_u64().unwrap_or(0),
         sha256: digest.strip_prefix("sha256:").unwrap_or("").to_string(),
         notes: rel["body"].as_str().unwrap_or("").trim().chars().take(1200).collect(),
         page,
+        is_dev: false,
     })
 }
 
@@ -345,10 +579,26 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
         (Archive::TarGz, _) => stage().join("update.tar.gz"),
         (Archive::Zip, _) => stage().join("update.zip"),
     };
-    let mut resp = http(900).get(&info.url).header("User-Agent", "fridae-studios-updater").call().map_err(|e| e.to_string())?;
     let total = info.size;
-    // never more than the release said: a longer answer is not the file
-    let mut reader = resp.body_mut().as_reader().take(total.saturating_add(1));
+    let mut lan_body: Option<Box<dyn Read + Send>> = None;
+    let mut http_resp: Option<ureq::http::Response<ureq::Body>> = None;
+    if let Some(ref peer_id) = info.lan_peer {
+        let a = crate::remote_client::forward_within(
+            crate::remote_client::book(),
+            peer_id,
+            "GET",
+            &info.url,
+            &[],
+            b"",
+            Duration::from_secs(600),
+        );
+        if a.status != 200 {
+            return fail(&format!("Paired server returned HTTP {} for the update.", a.status));
+        }
+        lan_body = Some(a.body);
+    } else {
+        http_resp = Some(http(900).get(&info.url).header("User-Agent", "fridae-studios-updater").call().map_err(|e| e.to_string())?);
+    }
     let mut file = fs::File::create(&zpath).map_err(|e| match kind {
         Archive::AppImage => format!("Fridae can't write beside its AppImage ({e}). Move the AppImage to a folder you own, or download the new version from the releases page."),
         _ => e.to_string(),
@@ -356,17 +606,26 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
     let mut sha = Sha256::new();
     let mut buf = vec![0u8; 1 << 18];
     let mut done = 0u64;
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
+    let mut copy_from = |src: &mut dyn Read| -> Result<(), String> {
+        let mut reader = src.take(total.saturating_add(1));
+        loop {
+            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            sha.update(&buf[..n]);
+            done += n as u64;
+            if total > 0 {
+                progress(done as f64 / total as f64);
+            }
         }
-        file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        sha.update(&buf[..n]);
-        done += n as u64;
-        if total > 0 {
-            progress(done as f64 / total as f64);
-        }
+        Ok(())
+    };
+    if let Some(mut body) = lan_body {
+        copy_from(&mut *body)?;
+    } else if let Some(mut resp) = http_resp {
+        copy_from(&mut resp.body_mut().as_reader())?;
     }
     drop(file);
     if let Err(e) = download_ok(&info.sha256, info.size, &paths::hex(&sha.finalize()), done) {
@@ -376,6 +635,7 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
         return fail(e);
     }
     let out = stage().join("files");
+    let ch = if info.is_dev { "dev" } else { "stable" };
     match kind {
         Archive::AppImage => {
             #[cfg(unix)]
@@ -383,11 +643,11 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(&zpath, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
             }
-            return write_ready(json!({"version": info.version, "appimage": zpath.display().to_string()}));
+            return write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "appimage": zpath.display().to_string()}));
         }
         Archive::TarGz => {
             fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-            // the system's tar (every Linux has it); GNU tar drops a leading "/" and refuses members with ".."
+            // the system's tar (every Linux and macOS has it); drops leading "/" and refuses members with ".."
             let Some(tar) = TAR.iter().find(|p| Path::new(p).is_file()) else { return fail("This computer has no tar program to unpack the update with.") };
             let done = Command::new(tar).arg("-xzf").arg(&zpath).arg("-C").arg(&out).arg("--no-same-owner").stdin(Stdio::null()).run_output().map_err(|e| e.to_string())?;
             if !done.status.success() {
@@ -433,7 +693,8 @@ fn finish_folder(info: &Release, out: &Path) -> Result<(), String> {
             }
         }
     }
-    write_ready(json!({"version": info.version, "folder": folder.display().to_string()}))
+    let ch = if info.is_dev { "dev" } else { "stable" };
+    write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "folder": folder.display().to_string()}))
 }
 
 /// Swap the staged update in once this process has exited. The caller must exit right after.
@@ -442,17 +703,27 @@ pub fn apply(relaunch: bool) -> bool {
         return false;
     }
     let Some(info) = ready_in(&stage(), appimage().as_deref()) else { return false };
+    let sha = info["sha256"].as_str().unwrap_or("");
     if let Some(new) = info["appimage"].as_str() {
-        return apply_appimage(Path::new(new), relaunch);
+        return apply_appimage(Path::new(new), sha, relaunch);
     }
     let Some(folder) = info["folder"].as_str() else { return false };
     let version = info["version"].as_str().unwrap_or("");
     // the new program installs itself, showing a splash (splash.rs); no console programs, so no console windows
     let Some(program) = program_inside(&stage(), Path::new(folder)) else { return false };
+    let target = if cfg!(target_os = "macos") {
+        let Some(bundle) = mac_app_bundle() else { return false };
+        bundle
+    } else {
+        PATHS.install.clone()
+    };
     let mut cmd = Command::new(program);
-    cmd.arg("--apply-update").arg(std::process::id().to_string()).arg(&PATHS.install).arg(version);
+    cmd.arg("--apply-update").arg(std::process::id().to_string()).arg(&target).arg(version);
     if relaunch {
         cmd.arg("relaunch");
+    }
+    if sha.len() == 64 {
+        cmd.arg("--installed-marker").arg(installed_marker()).arg(sha);
     }
     cmd.current_dir(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     cmd.start().is_ok()
@@ -460,10 +731,13 @@ pub fn apply(relaunch: bool) -> bool {
 
 /// A Linux AppImage: the downloaded one renamed over the running one (the running copy keeps its open file), then,
 /// when asked, started again once this process has ended (so it never meets this copy still closing).
-fn apply_appimage(new: &Path, relaunch: bool) -> bool {
+fn apply_appimage(new: &Path, sha: &str, relaunch: bool) -> bool {
     let Some(running) = appimage() else { return false };
     if new != appimage_beside(&running) || !new.is_file() || fs::rename(new, &running).is_err() {
         return false;
+    }
+    if sha.len() == 64 {
+        let _ = fs::write(installed_marker(), json!({"sha256": sha, "version": VERSION}).to_string());
     }
     let _ = fs::remove_dir_all(stage());
     if relaunch {
@@ -497,13 +771,20 @@ pub fn clear_stage_later() {
 // ------------------------------------------------------------------ checker
 static STATE: Mutex<Option<Value>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
+static APPLYING: AtomicBool = AtomicBool::new(false);
+static LAST_GH_DEV_CHECK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 fn with_state<T>(f: impl FnOnce(&mut Value) -> T) -> T {
     let mut guard = STATE.lock().unwrap();
     let state = guard.get_or_insert_with(|| {
-        let auto = paths::load_config().get("auto_update").and_then(Value::as_bool).unwrap_or(true);
+        let cfg = paths::load_config();
+        let auto = cfg.get("auto_update").and_then(Value::as_bool).unwrap_or(true);
+        let ch = match cfg.get("update_channel").and_then(Value::as_str) {
+            Some("dev") => "dev",
+            _ => "stable",
+        };
         json!({"current": VERSION, "latest": null, "status": "idle", "progress": 0, "notes": "", "error": "", "auto": auto,
-               "can_install": paths::packaged() && installs_itself(this_build()), "page": ""})
+               "channel": ch, "can_install": paths::packaged() && installs_itself(this_build()), "page": ""})
     });
     f(state)
 }
@@ -532,14 +813,22 @@ pub fn ready() -> bool {
 
 /// Check for a newer release and, when asked to (or when automatic updates are on), download it.
 pub fn run(download_too: Option<bool>) {
+    run_with(download_too, download_too.is_some());
+}
+
+fn run_with(download_too: Option<bool>, force_github: bool) {
     if BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
     let _lowers = paths::Lowers(&BUSY);
+    let prev_status = state()["status"].as_str().unwrap_or("idle").to_string();
     set("status", json!("checking"));
     set("error", json!(""));
     let outcome: Result<&str, String> = (|| {
-        let info = match check()? {
+        let Some(found) = check(force_github)? else {
+            return Ok("keep");
+        };
+        let info = match found {
             Found::Release(r) => Some(r),
             Found::NotForThisSystem { version, page } if newer(&version, VERSION) => {
                 set("latest", json!(version));
@@ -548,20 +837,33 @@ pub fn run(download_too: Option<bool>) {
             }
             _ => None,
         };
-        let Some(info) = info.filter(|i| newer(&i.version, VERSION)) else {
-            if staged_version().is_some_and(|v| !newer(&v, VERSION)) {
+        let is_newer = |i: &Release| -> bool {
+            if i.is_dev {
+                has_checksum(&i.sha256, i.size) && !i.sha256.eq_ignore_ascii_case(&installed_dev_sha())
+            } else {
+                newer(&i.version, VERSION)
+            }
+        };
+        let Some(info) = info.filter(is_newer) else {
+            if !should_apply_on_startup() && staged_version().is_some() {
                 clear_stage();
             }
             return Ok("current");
         };
+        let installable = paths::packaged() && can_install_asset(this_build(), &info.name);
+        set("can_install", json!(installable));
         set("latest", json!(info.version));
         set("notes", json!(info.notes));
         set("page", json!(info.page));
-        if staged_version().as_deref() == Some(info.version.as_str()) {
+        let already_staged = if info.is_dev {
+            staged_sha().is_some_and(|s| s.eq_ignore_ascii_case(&info.sha256))
+        } else {
+            staged_version().as_deref() == Some(info.version.as_str())
+        };
+        if already_staged {
             return Ok("ready");
         }
-        let can_install = state()["can_install"].as_bool().unwrap_or(false);
-        if !can_install || !download_too.unwrap_or_else(auto) {
+        if !installable || !download_too.unwrap_or_else(auto) {
             return Ok("available");
         }
         set("status", json!("downloading"));
@@ -570,6 +872,7 @@ pub fn run(download_too: Option<bool>) {
         Ok("ready")
     })();
     match outcome {
+        Ok("keep") => set("status", json!(prev_status)),
         Ok("current") => {
             if state()["latest"].is_null() {
                 set("latest", json!(VERSION));
@@ -591,13 +894,44 @@ pub fn open_page() -> bool {
     is_ours(&page, &pages.iter().map(String::as_str).collect::<Vec<_>>()) && paths::open_that(page).is_ok()
 }
 
-/// Check now and then for as long as the app is open.
+/// On the `dev` channel with automatic updates enabled, wait until every chat turn is idle, warn the UI so any
+/// unsent composer text is stashed, and swap+reopen automatically without requiring a manual reopen.
+fn auto_apply_dev_when_idle() {
+    if !paths::packaged() || !installs_itself(this_build()) || !auto() || channel() != "dev" || !ready() {
+        return;
+    }
+    if APPLYING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(|| {
+        let _lowers = paths::Lowers(&APPLYING);
+        while crate::agents::agents().iter().any(|a| a.busy()) {
+            thread::sleep(Duration::from_secs(5));
+            if !ready() || !auto() || channel() != "dev" {
+                return;
+            }
+        }
+        let ver = state()["latest"].as_str().unwrap_or("dev").to_string();
+        crate::agents::BUS.put("update_restarting", json!({"version": ver}));
+        thread::sleep(Duration::from_secs(2));
+        if !ready() || !auto() || channel() != "dev" || crate::agents::agents().iter().any(|a| a.busy()) {
+            return;
+        }
+        crate::server::restart_into_update();
+    });
+}
+
+/// Check now and then for as long as the app is open (every 60s for LAN dev / 5m for GitHub dev, every 6h on `stable`).
 pub fn run_forever() {
     // what an older version left in the data folder is never used
     let _ = fs::remove_dir_all(old_stage());
     loop {
-        run(None);
-        thread::sleep(Duration::from_secs(6 * 3600));
+        run_with(None, false);
+        if ready() && auto() && channel() == "dev" {
+            auto_apply_dev_when_idle();
+        }
+        let wait = if channel() == "dev" { Duration::from_secs(60) } else { Duration::from_secs(6 * 3600) };
+        thread::sleep(wait);
     }
 }
 
@@ -706,9 +1040,31 @@ mod tests {
     fn a_release_file_says_how_it_is_unpacked() {
         assert_eq!(archive_of("Fridae.zip"), Some(Archive::Zip));
         assert_eq!(archive_of("Fridae-linux-x86_64.tar.gz"), Some(Archive::TarGz));
+        assert_eq!(archive_of("Fridae-macOS-arm64.tar.gz"), Some(Archive::TarGz));
         assert_eq!(archive_of("Fridae-linux-x86_64.AppImage"), Some(Archive::AppImage));
         assert_eq!(archive_of("Fridae-macOS.dmg"), None, "a Mac's disk image is opened by the user");
-        assert!(!installs_itself(Build::Mac) && installs_itself(Build::Windows) && installs_itself(Build::LinuxAppImage) && installs_itself(Build::LinuxTar));
+        assert!(can_install_asset(Build::Windows, "Fridae.zip"));
+        assert!(can_install_asset(Build::LinuxAppImage, "Fridae-linux-x86_64.AppImage"));
+        assert!(can_install_asset(Build::LinuxTar, "Fridae-linux-x86_64.tar.gz"));
+        assert!(!can_install_asset(Build::Mac, "Fridae-macOS.dmg"), "dmg still opens releases page");
+        if !cfg!(target_os = "macos") {
+            assert!(can_install_asset(Build::Mac, "Fridae-macOS-arm64.tar.gz"), "macOS tar.gz auto-installs on reopen");
+        }
+    }
+
+    #[test]
+    fn mac_prefers_self_installing_tar_gz_over_dmg_and_dev_releases_manifest_filters_safely() {
+        let both = release(&["Fridae-macOS.dmg", "Fridae-macOS-arm64.tar.gz", "Fridae.zip"]);
+        assert_eq!(picked(&both, Build::Mac, "aarch64").as_deref(), Some("Fridae-macOS-arm64.tar.gz"));
+        assert_eq!(picked(&both, Build::Mac, "x86_64"), None, "Intel Mac never picks arm64 tar.gz or Apple-silicon dmg");
+        let intel = release(&["Fridae-macOS-x86_64.tar.gz", "Fridae-macOS-x86_64.dmg"]);
+        assert_eq!(picked(&intel, Build::Mac, "x86_64").as_deref(), Some("Fridae-macOS-x86_64.tar.gz"));
+        assert!(safe_release_name("Fridae.zip"));
+        assert!(safe_release_name("Fridae-macOS-arm64.tar.gz"));
+        assert!(safe_release_name("Fridae-linux-x86_64.AppImage"));
+        assert!(!safe_release_name("../Fridae.zip"));
+        assert!(!safe_release_name(".hidden.zip"));
+        assert!(!safe_release_name("secrets.json"));
     }
 
     /// `ready.json` is only believed about a program inside the stage folder: one it names anywhere else (an AI's

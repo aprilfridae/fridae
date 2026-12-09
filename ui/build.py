@@ -10,7 +10,7 @@ which app.js fetches the first time a 3D view opens.
     python ui/build.py            one build
     python ui/build.py --watch    rebuild whenever a file under ui/src changes
 """
-import os, shutil, subprocess, sys
+import hashlib, json, os, shutil, subprocess, sys, time
 
 UI = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(UI)
@@ -62,13 +62,53 @@ def bundle(watch=False):
             sys.exit("The front end did not bundle (ui/src): see the errors above")
     chunks = []
     if os.path.isdir(CHUNKS_DIR):
-        for fname in os.listdir(CHUNKS_DIR):
+        for fname in sorted(os.listdir(CHUNKS_DIR)):
             if fname.endswith(".css"):
                 os.remove(os.path.join(CHUNKS_DIR, fname))
             elif fname.endswith(".js"):
                 chunks.append(fname)
+    write_manifest()
     print("Bundled ui/app.js (%.1f KB, %d chunks), ui/app.css (%.1f KB) and ui/graph3d.js (%.1f KB)."
           % (os.path.getsize(OUT_JS) / 1024, len(chunks), os.path.getsize(OUT_CSS) / 1024, os.path.getsize(OUT_3D) / 1024))
+
+
+def write_manifest():
+    """Write ui/manifest.json with SHA-256 checksums for instant LAN UI sync."""
+    files = {}
+    def add(rel, full):
+        if not os.path.isfile(full):
+            return
+        with open(full, "rb") as fh:
+            data = fh.read()
+        files[rel] = {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+
+    for name in ("index.html", "app.js", "app.css", "graph3d.js", "themes.js", "logo.png"):
+        add(name, os.path.join(UI, name))
+    for sub in ("chunks", "fonts"):
+        sub_dir = os.path.join(UI, sub)
+        if os.path.isdir(sub_dir):
+            for fname in sorted(os.listdir(sub_dir)):
+                if sub == "chunks" and not fname.endswith(".js"):
+                    continue
+                add(f"{sub}/{fname}", os.path.join(sub_dir, fname))
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        h.update(f"{rel}:{files[rel]['sha256']}\n".encode("utf-8"))
+    version = ""
+    try:
+        sys.path.insert(0, os.path.join(KIT, "python"))
+        from rbxpaths import VERSION
+        version = VERSION
+    except Exception:
+        pass
+    manifest = {
+        "version": version,
+        "built_at": int(time.time()),
+        "hash": h.hexdigest(),
+        "files": files,
+    }
+    with open(os.path.join(UI, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump(manifest, fh, indent=2, sort_keys=True)
 
 
 if __name__ == "__main__":

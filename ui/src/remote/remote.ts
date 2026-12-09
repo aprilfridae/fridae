@@ -5,7 +5,8 @@ import { H } from "../chat/host";
 import { poke } from "../chat/chatStore";
 import { C } from "../chat/compose";
 import { store, type Machine } from "../store";
-import { at, eventFrom, machineOf, markOnline, withM } from "./route";
+import { sayChip } from "./notice";
+import { at, bare, eventFrom, isHome, machineOf, markOnline, nameOf, troubleOf, troubleSaid, withM } from "./route";
 
 const cursor: Record<string, number> = {}, boots: Record<string, string> = {}, following = new Set<string>();
 const projs: Record<string, any[]> = {}, hist: Record<string, { chats: any[]; deleted: any[] }> = {};
@@ -177,7 +178,61 @@ export async function withHistory(saved: any) {
   return hs.length ? { ...saved, chats: (saved.chats || []).concat(...hs.map((h) => h.chats)), deleted: (saved.deleted || []).concat(...hs.map((h) => h.deleted)) } : saved;
 }
 
-export const boxMachine = (): string => { const p = H.agents?.get(H.current); return p ? machineOf(p.id) : H.draftOn ? machineOf(H.curProj) : ""; };
+export type DraftTarget = { from: string; sourcePath: string; projectName: string; to: string };
+export type DraftCopy = { from: string; to: string; projectName: string; stage: "check" | "copy" | "go"; copied?: [number, number] };
+
+let draftTarget: DraftTarget | null = null;
+let draftCopy: DraftCopy | null = null;
+let preservingDraftTarget = false;
+
+const normProjName = (x: { name?: string; path: string }) => {
+  const n = (x.name || "").trim().toLowerCase();
+  if (n) return n;
+  const b = bare(x.path).replace(/[\\/]+$/, "");
+  return (b.split(/[\\/]/).filter(Boolean).pop() || b).toLowerCase();
+};
+
+export function findProjectOnMachine(sourcePath: string, targetMachine: string): any | null {
+  if (!sourcePath || isHome(sourcePath)) return null;
+  const list = store.get().projects || [];
+  const src = list.find((x: any) => x.path === sourcePath);
+  const key = src ? normProjName(src) : normProjName({ path: sourcePath });
+  return list.find((x: any) => machineOf(x.path) === targetMachine && normProjName(x) === key) || null;
+}
+
+export function draftTargetFor(key?: string | null): DraftTarget | null {
+  if (!draftTarget) return null;
+  const k = key !== undefined ? key : H.draftOn ? H.curProj : null;
+  return k && draftTarget.sourcePath === k ? draftTarget : null;
+}
+
+export function clearDraftTarget() {
+  if (preservingDraftTarget || !draftTarget) return;
+  draftTarget = null;
+  poke();
+}
+
+export const draftCopyState = (): DraftCopy | null => draftCopy;
+export const isDraftCopying = (): boolean => !!draftCopy;
+export function draftCopyLine(): string {
+  if (!draftCopy) return "";
+  const dst = nameOf(draftCopy.to);
+  if (draftCopy.stage === "check") return "Checking " + dst + "…";
+  if (draftCopy.stage === "go") return "Starting chat on " + dst + "…";
+  const c = draftCopy.copied;
+  if (c && c[1]) return "Copying " + draftCopy.projectName + " to " + dst + "… " + Math.min(100, Math.floor((c[0] * 100) / c[1])) + "%";
+  return "Copying " + draftCopy.projectName + " to " + dst + "…";
+}
+
+export function boxMachine(): string {
+  const p = H.agents?.get(H.current);
+  if (p) return machineOf(p.id);
+  if (H.draftOn) {
+    if (draftTarget && draftTarget.sourcePath === H.curProj) return draftTarget.to;
+    return machineOf(H.curProj);
+  }
+  return "";
+}
 export function boxStatus(): any {
   const m = boxMachine(); if (!m) return null;
   const s = stat[m];
@@ -193,17 +248,120 @@ export async function readStatus(m: string, force = false) {
   if (r?.ai) { poke(); window.dispatchEvent(new CustomEvent("fridae-remote-status", { detail: { machine: m, status: r } })); }
 }
 
-export function choose(m: string) {
-  const now = boxMachine(); if (m === now) return;
-  if (!now && H.curProj !== null) cameFrom = H.curProj;
-  C.pending = []; C.draftAccount = null; H.setDraftAi(null);
-  host.newChat(m ? withM(m, "") : cameFrom !== null && !machineOf(cameFrom) ? cameFrom : "");
+const newJobId = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+
+export async function prepareDraftProject(key: string, wantAi: string): Promise<{ ok: boolean; key: string }> {
+  const dt = draftTargetFor(key);
+  if (!dt) return { ok: true, key };
+  const existing = findProjectOnMachine(dt.sourcePath, dt.to);
+  if (existing) { draftTarget = null; poke(); return { ok: true, key: existing.path }; }
+  const fail = (msg: string) => { draftCopy = null; poke(); sayChip(msg); host.say(msg); return { ok: false, key }; };
+  if (dt.to && troubleOf(dt.to)) return fail(troubleSaid(dt.to));
+  if (dt.from && troubleOf(dt.from)) return fail(`${nameOf(dt.from)} isn't reachable right now, so ${dt.projectName}'s files can't be copied to ${nameOf(dt.to)}.`);
+
+  draftCopy = { from: dt.from, to: dt.to, projectName: dt.projectName, stage: "check" }; poke();
+  let ok: any = await api(at(dt.to, "/api/chat-move"), { action: "check", ai: wantAi }).catch(() => null);
+  if (ok && !ok.ok && ok.error === "Unknown action.") ok = { ok: true, room: true, installed: true };
+  const why = !ok || !ok.ok ? "Couldn't reach " + nameOf(dt.to) + "."
+    : !ok.room ? nameOf(dt.to) + " has as many chats open as it can. Close one there first."
+    : !ok.installed ? "No AI is installed on " + nameOf(dt.to) + ". Install one there in Settings, Connections, first."
+    : ok.signed_out ? (ok.name || "Its AI") + " isn't signed in on " + nameOf(dt.to) + ". Sign in there in Settings, Connections, first." : "";
+  if (why) return fail(why);
+
+  draftCopy = { from: dt.from, to: dt.to, projectName: dt.projectName, stage: "copy" }; poke();
+  const job = newJobId();
+  const ask = setInterval(async () => {
+    const r = await api("/api/project-copy", { action: "progress", job }).catch(() => null);
+    if (draftCopy && draftCopy.stage === "copy" && r && r.ok) { draftCopy = { ...draftCopy, copied: [r.done, r.total] }; poke(); }
+  }, 1000);
+  const c = await api("/api/project-copy", { action: "copy", from: dt.from, path: bare(dt.sourcePath), to: dt.to, job }).catch(() => null);
+  clearInterval(ask);
+  if (!c || !c.ok || !c.path) return fail((c && c.error) || `Couldn't copy ${dt.projectName}'s files to ${nameOf(dt.to)}.`);
+
+  draftCopy = { from: dt.from, to: dt.to, projectName: dt.projectName, stage: "go" }; poke();
+  const targetKey = withM(dt.to, c.path);
+  await Promise.resolve(host.loadProjects()).catch(() => {});
+  draftTarget = null; draftCopy = null; poke();
+  return { ok: true, key: targetKey };
+}
+
+export function choose(m: string, opts?: { loose?: boolean; sourcePath?: string }) {
+  if (draftCopy) return;
+  const explicit = opts && typeof opts.sourcePath === "string" ? opts.sourcePath : undefined;
+  const now = boxMachine();
+  if (explicit === undefined && !opts?.loose && m === now) return;
+  if (!now && H.curProj !== null && !draftTarget) cameFrom = H.curProj;
+
+  const resetDraftBox = (changed: boolean) => {
+    if (!changed) return;
+    C.pending = []; C.draftAccount = null; H.setDraftAi(null);
+  };
+
+  if (opts?.loose) {
+    draftTarget = null; resetDraftBox(m !== now);
+    host.newChat(m ? withM(m, "") : "");
+    if (m) void readStatus(m);
+    return;
+  }
+
+  const curKey = explicit !== undefined ? explicit
+    : draftTarget && H.draftOn && draftTarget.sourcePath === H.curProj ? draftTarget.sourcePath
+    : H.draftOn && H.curProj && !isHome(H.curProj) ? H.curProj : "";
+
+  if (!curKey) {
+    draftTarget = null; resetDraftBox(m !== now);
+    host.newChat(m ? withM(m, "") : cameFrom !== null && !machineOf(cameFrom) ? cameFrom : "");
+    if (m) void readStatus(m);
+    return;
+  }
+
+  const srcMachine = machineOf(curKey);
+  if (m === srcMachine) {
+    draftTarget = null; resetDraftBox(m !== now);
+    host.newChat(curKey);
+    if (m) void readStatus(m);
+    return;
+  }
+
+  const existing = findProjectOnMachine(curKey, m);
+  if (existing) {
+    draftTarget = null; resetDraftBox(m !== now);
+    host.newChat(existing.path);
+    if (m) void readStatus(m);
+    return;
+  }
+
+  const srcProj = (store.get().projects || []).find((x: any) => x.path === curKey);
+  const projectName = (srcProj && srcProj.name) || bare(curKey).split(/[\\/]/).filter(Boolean).pop() || "Project";
+  if (srcMachine && troubleOf(srcMachine)) {
+    const msg = `${nameOf(srcMachine)} isn't reachable right now, so ${projectName}'s files can't be copied to ${nameOf(m)}.`;
+    sayChip(msg);
+    if (explicit !== undefined) host.say(msg);
+    return;
+  }
+  if (m && troubleOf(m)) {
+    const msg = `${nameOf(m)} isn't reachable. Make sure Fridae is open there and both computers are on the same network.`;
+    sayChip(msg);
+    if (explicit !== undefined) host.say(msg);
+    return;
+  }
+
+  resetDraftBox(m !== now);
+  draftTarget = { from: srcMachine, sourcePath: curKey, projectName, to: m };
+  if (explicit !== undefined || !H.draftOn || H.curProj !== curKey) {
+    preservingDraftTarget = true;
+    try { host.newChat(curKey); } finally { preservingDraftTarget = false; }
+  }
+  if (m) void readStatus(m);
+  poke();
+  if (H.paintNeeds) H.paintNeeds();
 }
 
 export async function forget(m: string) {
   let r: any = null; try { r = await api("/api/remote/forget", { id: m }); } catch {}
   if (!r?.ok) return false;
-  const was = boxMachine() === m || machineOf(H.curProj) === m;
+  const was = boxMachine() === m || machineOf(H.curProj) === m || (!!draftTarget && (draftTarget.from === m || draftTarget.to === m));
+  if (draftTarget && (draftTarget.from === m || draftTarget.to === m)) draftTarget = null;
   const gone = H.agents ? [...H.agents.keys()].filter((id: string) => machineOf(id) === m) : [];
   if (gone.length) host.remoteEvents(gone.map((agent: string) => ({ kind: "agent_removed", agent, id: Number.MAX_SAFE_INTEGER })));
   for (const t of [cursor, boots, projs, hist, stat]) delete (t as any)[m];

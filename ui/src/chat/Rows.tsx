@@ -22,6 +22,8 @@ import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
 import { isDirectorChatId } from "../agents/servers";
 import { openRoutines } from "../windows";
+import { draftTargetFor } from "../remote/remote";
+import { machineOf, nameOf } from "../remote/route";
 
 function queueCall(ev: Event, path: string, agent: string, qid: string, what: string) {
   const b = ev.currentTarget as HTMLButtonElement;
@@ -380,10 +382,13 @@ function You({ row }: { row: Row }) {
 
 function Needs() { useTick(); return <>{H.helloNeeds().map(([ok, name, what]: [boolean, string, string]) => <div class="c-row"><span class={"dot" + (ok ? " ok" : "")} /><div><b>{name}</b><small>{what}</small></div></div>)}</>; }
 function Hello({ row }: { row: Row }) {
+  useTick();
+  const p = row.p, dt = p?.draft ? draftTargetFor(p.key) : null, m = p?.draft ? (dt ? dt.to : machineOf(p.key)) : "";
+  const lede = p?.draft && p?.project && (dt || m) ? `A new chat for ${p.project.name} on ${nameOf(m)}.` : row.lede || "Say it in plain words. I show you what I made before calling it done.";
   return (
     <div class={"hello" + en(row)}>
       <img class="sigil" src="/logo.png" alt="" /><h1>What are we <span>building today?</span></h1>
-      <p class="lede">{row.lede || "Say it in plain words. I show you what I made before calling it done."}</p>
+      <p class="lede">{lede}</p>
       <div class="hello-needs"><Needs /></div>
       <StartCard p={row.p} />
     </div>

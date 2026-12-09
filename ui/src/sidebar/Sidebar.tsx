@@ -5,7 +5,7 @@ import { DeleteProject } from "./DeleteProject";
 import { Foot } from "./Foot";
 import { Grip } from "./Grip";
 import { List } from "./List";
-import { ProjectBar, ProjectSwitcher } from "./ProjectBar";
+import { ProjectBar } from "./ProjectBar";
 import { ProjectMenu } from "./ProjectMenu";
 import { RenameBox } from "./Rename";
 import "./sidebar.css";
@@ -25,8 +25,10 @@ export function Sidebar() {
   return (
     <>
       <div class="mark" data-drag><Brand /></div>
-      <ProjectBar />
-      <List />
+      <div class="side-body-wrap">
+        <ProjectBar />
+        <List />
+      </div>
       {sideAlt && <div class="pr-side">{promos ? <PromoNav /> : <OvNav />}</div>}
       <Foot />
       <RenameBox />
@@ -36,5 +38,5 @@ export function Sidebar() {
 }
 
 export function SideOver() {
-  return <><ProjectSwitcher /><ProjectMenu /><DeleteProject /><DeleteChat /><WizardPreviewModal /></>;
+  return <><ProjectMenu /><DeleteProject /><DeleteChat /><WizardPreviewModal /></>;
 }

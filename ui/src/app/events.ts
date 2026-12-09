@@ -48,6 +48,51 @@ function onReviewItem(e: any) {
 const refreshAgents = () => window.dispatchEvent(new Event("fridae-agents-refresh"));
 const applyUserCss = (e: any) => { if (typeof (window as any).__applyUserCss === "function") (window as any).__applyUserCss(e); };
 
+const LIVE_DRAFT_KEY = "fridae_live_draft";
+function stashLiveDraft(persist: boolean) {
+  const b = document.getElementById("box") as HTMLTextAreaElement | null;
+  if (!b || !b.value) return;
+  const payload = JSON.stringify({ v: b.value, s: b.selectionStart ?? b.value.length, e: b.selectionEnd ?? b.value.length, at: Date.now() });
+  try { (persist ? localStorage : sessionStorage).setItem(LIVE_DRAFT_KEY, payload); } catch {}
+}
+
+function hotSwapAppCss(hash: string) {
+  const prev = document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][href*="app.css"]');
+  if (!prev) return false;
+  const next = document.createElement("link");
+  next.rel = "stylesheet";
+  next.href = "app.css?v=" + encodeURIComponent((hash || String(Date.now())).slice(0, 16));
+  next.onload = () => prev.remove();
+  next.onerror = () => next.remove();
+  prev.after(next);
+  return true;
+}
+
+let uiReloadTimer: any = 0;
+let uiReloadBound: (() => void) | null = null;
+function scheduleLiveUiReload(hash: string) {
+  const key = hash || String(Date.now());
+  try { if (sessionStorage.getItem("fridae_ui_hash") === key) return; } catch {}
+  const fire = () => {
+    clearTimeout(uiReloadTimer);
+    if (uiReloadBound) { uiReloadBound(); uiReloadBound = null; }
+    try { sessionStorage.setItem("fridae_ui_hash", key); } catch {}
+    stashLiveDraft(false);
+    say("Updated Fridae UI — reloading…");
+    setTimeout(() => location.reload(), 220);
+  };
+  const b = document.getElementById("box") as HTMLTextAreaElement | null;
+  if (!b || document.activeElement !== b || !b.value.trim()) { fire(); return; }
+  /* User is actively typing a message: wait until a 2s typing pause or blur so we never interrupt mid-word */
+  if (uiReloadBound) { uiReloadBound(); uiReloadBound = null; }
+  const bump = () => { clearTimeout(uiReloadTimer); uiReloadTimer = setTimeout(fire, 2000); };
+  const onBlur = () => fire();
+  b.addEventListener("input", bump);
+  b.addEventListener("blur", onBlur);
+  uiReloadBound = () => { b.removeEventListener("input", bump); b.removeEventListener("blur", onBlur); };
+  bump();
+}
+
 const GLOBAL_EVENTS: Record<string, (e: any, live: boolean) => void> = {
   setup: (e) => fridaeApp().store.set({ setupOut: e.text }),
   promo_engine: (e) => fridaeApp().promos.onEngine(e),
@@ -68,6 +113,16 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean) => void> = {
   settings_changed: (_e, live) => { if (live) refresh(); },
   accounts_changed: (e, live) => { if (e.machine) void readStatus(e.machine, true); else if (live) refresh(); },
   user_css: (e, live) => { if (live) applyUserCss(e); },
+  ui_updated: (e, live) => {
+    if (!live) return;
+    if (e.css_only && hotSwapAppCss(String(e.hash || ""))) { say("Updated Fridae styles."); return; }
+    scheduleLiveUiReload(String(e.hash || ""));
+  },
+  update_restarting: (e, live) => {
+    if (!live) return;
+    stashLiveDraft(true);
+    say(`Installing Fridae ${e.version || "update"} — reopening…`);
+  },
   theme_set: (e, live) => {
     if (!live) return;
     const id = THEME_ORDER.includes(e.themeId) ? e.themeId : themeChoice.id;

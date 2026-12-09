@@ -865,7 +865,12 @@ fn kept_action_from_devices(path: &str, body: &[u8]) -> bool {
     let act = serde_json::from_slice::<Value>(body).ok().and_then(|v| v["action"].as_str().map(str::to_string));
     matches!(
         (p.as_str(), act.as_deref()),
-        ("/api/project", Some("open" | "pick")) | ("/api/promo", Some("reveal" | "save")) | ("/api/texture", Some("open" | "copy")) | ("/api/update", Some("page")) | ("/api/opencode", Some("open"))
+        ("/api/project", Some("open" | "pick"))
+            | ("/api/promo", Some("reveal" | "save"))
+            | ("/api/texture", Some("open" | "copy"))
+            | ("/api/update", Some("page" | "channel"))
+            | ("/api/ui-sync", _)
+            | ("/api/opencode", Some("open"))
     )
 }
 
@@ -1619,7 +1624,8 @@ mod tests {
         assert!(kept_action_from_devices("/api/project", br#"{"action":"open"}"#) && kept_action_from_devices("/api/project", br#"{"action":"pick"}"#) && !kept_action_from_devices("/api/project", br#"{"action":"list"}"#));
         assert!(kept_action_from_devices("/api/promo", br#"{"action":"reveal"}"#) && kept_action_from_devices("/api/promo", br#"{"action":"save"}"#) && !kept_action_from_devices("/api/promo", br#"{"action":"status"}"#));
         assert!(kept_action_from_devices("/api/texture", br#"{"action":"open"}"#) && kept_action_from_devices("/api/texture", br#"{"action":"copy"}"#) && !kept_action_from_devices("/api/texture", br#"{"action":"skip"}"#));
-        assert!(kept_action_from_devices("/api/update", br#"{"action":"page"}"#) && !kept_action_from_devices("/api/update", br#"{"action":"status"}"#));
+        assert!(kept_action_from_devices("/api/update", br#"{"action":"page"}"#) && kept_action_from_devices("/api/update", br#"{"action":"channel"}"#) && !kept_action_from_devices("/api/update", br#"{"action":"status"}"#));
+        assert!(kept_action_from_devices("/api/ui-sync", br#"{"action":"toggle"}"#) && !kept_from_devices("/api/ui-sync/manifest") && !kept_from_devices("/api/dev-releases/manifest"));
         assert!(kept_action_from_devices("/api/opencode", br#"{"action":"open"}"#) && !kept_action_from_devices("/api/opencode", br#"{"action":"model"}"#));
         // a paired computer's page may add and remove an account of an AI here (the user's own computer, allowed when
         // paired; `/api/accounts` takes only the AIs and folder names `accounts` makes), but never reach the toolbox

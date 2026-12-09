@@ -20,7 +20,7 @@ import { relayout } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import { MachineChip, MachineMenu } from "../remote/Machines";
 import { AccountSection, accountChoice, TICK } from "./AccountChip";
-import { boxMachine, boxStatus, readStatus } from "../remote/remote";
+import { boxMachine, boxStatus, draftCopyLine, isDraftCopying, readStatus } from "../remote/remote";
 import { HERE } from "../remote/route";
 import { CompactWake, compactSend } from "./Context";
 import { Sprout } from "./Sprout";
@@ -220,6 +220,18 @@ export function Dock() {
 
   useLayoutEffect(() => {
     C.box = box.current;
+    try {
+      const raw = sessionStorage.getItem("fridae_live_draft") || localStorage.getItem("fridae_live_draft");
+      if (raw && box.current && !box.current.value) {
+        sessionStorage.removeItem("fridae_live_draft");
+        localStorage.removeItem("fridae_live_draft");
+        const d = JSON.parse(raw);
+        if (d && typeof d.v === "string" && (!d.at || Date.now() - d.at < 120_000)) {
+          box.current.value = d.v;
+          if (typeof d.s === "number" && typeof d.e === "number") box.current.setSelectionRange(d.s, d.e);
+        }
+      }
+    } catch {}
     const d = dock.current!, ro = new ResizeObserver(() => { (d.parentNode as HTMLElement).style.setProperty("--dock-h", d.offsetHeight + "px"); relayout(); });
     ro.observe(d); fit();
     const out = (ev: MouseEvent) => { if (!ev.composedPath().some((n: any) => n.classList?.contains("pick") || n.id === "pop-wrap")) closePops(); };
@@ -233,8 +245,10 @@ export function Dock() {
   const extras = [C.selfTest ? "Self-test" : "", C.geminiMode ? "Gemini textures" : ""].filter(Boolean);
   const gap = (C.fullAuto && st.ai?.gaps?.[ai]?.full) || "";
 
+  const copying = !p && isDraftCopying();
   let now = null;
   if (busy) now = p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} />{p.now}</span> : <span class="now">{p.now || "Starting"}</span>;
+  else if (copying) now = <span class="now">{draftCopyLine()}</span>;
   else if (C.startingRun && p && C.startingRun === p.id) now = <span class="now">Starting the studio run…</span>;
   else if (st.plugin?.connected && st.plugin.selection?.count && H.isGameProj(p ? p.project : H.curProj)) {
     const it = st.plugin.selection.items || [], first = it[0] ? `${it[0].path.split(".").pop()} (${it[0].class})` : "";
@@ -261,7 +275,7 @@ export function Dock() {
     if (e.key === "Enter" && mod && e.shiftKey && !e.altKey && p?.q?.items?.length && !p.q.paused) { e.preventDefault(); void steerOldestQueued(p); return; }
     if (e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey && box.current?.selectionStart === 0 && box.current.selectionEnd === 0 && p?.q?.items?.length) { e.preventDefault(); void editNewestQueued(p); return; }
     if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && busy && something) { e.preventDefault(); send(followUp !== "steer"); return; }
-    if (e.key === "Enter" && !e.shiftKey && !mod) { e.preventDefault(); send(); }
+    if (e.key === "Enter" && !e.shiftKey && !mod) { e.preventDefault(); if (!copying) send(); }
   };
 
   const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); togglePop(name); };
@@ -333,7 +347,7 @@ export function Dock() {
           <button class={"send" + (stop ? " stop" : busy && followUp === "steer" ? " steer" : "")} id="send"
             aria-label={stop ? "Stop" : busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : cs ? cs.label : "Send"}
             title={stop ? "Stop" : busy ? (followUp === "steer" ? `Steer right now (Enter). ${modKey} queues instead.` : `Queue until it finishes (Enter). ${modKey} steers now.`) : cs ? cs.tip : ""}
-            disabled={!busy && !something} onClick={() => send()}>
+            disabled={copying || (!busy && !something)} onClick={() => send()}>
             <span class="stars" aria-hidden="true" />
             <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
             <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>

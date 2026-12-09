@@ -78,6 +78,7 @@ mod task_queue;
 mod team;
 mod textures;
 mod turns;
+mod ui_sync;
 mod update;
 mod user_theme;
 mod usage;
@@ -187,6 +188,7 @@ fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, 
     let (url, web) = server::start_with_web(token, web_cfg)?;
     thread::spawn(remote_host::start); // network access for the user's other computers, when they left it on
     thread::spawn(memory::sync::watch); // silent background CRDT memory sync across paired computers
+    thread::spawn(ui_sync::watch); // instant LAN UI sync from paired always-on server
     thread::spawn(chat_relay::watch); // stream desktop chats to server & poll incoming cross-computer chat commands
     user_theme::start_watcher(); // live-reload ~/.config/fridae/{theme.css,custom.css,themes/*.css} (+ SIGUSR2)
     routines::start_watcher(); // scheduled routines & notepad watcher
@@ -270,7 +272,7 @@ fn main() {
     let mut clear_stage = false;
     if paths::packaged() {
         match update::staged_version() {
-            Some(staged) if update::newer(&staged, VERSION) && update::state()["auto"] == true => {
+            Some(_) if update::should_apply_on_startup() && update::state()["auto"] == true => {
                 if update::apply(true) {
                     return;
                 }

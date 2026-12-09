@@ -144,7 +144,108 @@ fn remove_stale(source: &Path, target: &Path) {
     }
 }
 
+fn is_mac_app_bundle(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("app"))
+}
+
+/// Resolve the staged `.app` root from the running installer binary (`.../Fridae.app/Contents/MacOS/Fridae` -> `.../Fridae.app`).
+fn mac_app_root(exe_parent: &Path) -> Option<PathBuf> {
+    if is_mac_app_bundle(exe_parent) {
+        return Some(exe_parent.to_path_buf());
+    }
+    let contents = exe_parent.parent()?;
+    if contents.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+        return None;
+    }
+    let app = contents.parent()?;
+    is_mac_app_bundle(app).then(|| app.to_path_buf())
+}
+
+/// Atomically replace an installed macOS `.app` bundle, preserving symlinks and code signature, with rollback on failure.
+fn install_mac_app(source_app: &Path, target_app: &Path, pid: u32, report: impl Fn(f64, &str)) -> bool {
+    report(0.0, "Waiting for Fridae to close");
+    wait_for_exit(pid, 60);
+    if same_folder(source_app, target_app) {
+        return false;
+    }
+    let Some(parent) = target_app.parent() else { return false };
+    let Some(name) = target_app.file_name().and_then(|n| n.to_str()) else { return false };
+    let staged_new = parent.join(format!(".{name}.new"));
+    let backup_prev = parent.join(format!(".{name}.prev"));
+    let _ = fs::remove_dir_all(&staged_new);
+    let _ = fs::remove_dir_all(&backup_prev);
+
+    report(0.25, "Copying Fridae.app");
+    // On macOS, /usr/bin/ditto preserves resource forks, symlinks, xattrs, and code signatures cleanly.
+    let copied = if cfg!(target_os = "macos") && Path::new("/usr/bin/ditto").is_file() {
+        Command::new("/usr/bin/ditto")
+            .arg(source_app)
+            .arg(&staged_new)
+            .status()
+            .is_ok_and(|s| s.success())
+    } else {
+        copy_tree_preserving(source_app, &staged_new)
+    };
+    if !copied || !staged_new.join("Contents").join("MacOS").join(EXE_NAME).is_file() {
+        let _ = fs::remove_dir_all(&staged_new);
+        return false;
+    }
+
+    report(0.85, "Swapping Fridae.app");
+    let had_target = target_app.exists();
+    if had_target && fs::rename(target_app, &backup_prev).is_err() {
+        let _ = fs::remove_dir_all(&staged_new);
+        return false;
+    }
+    if fs::rename(&staged_new, target_app).is_err() {
+        if had_target {
+            let _ = fs::rename(&backup_prev, target_app);
+        }
+        let _ = fs::remove_dir_all(&staged_new);
+        return false;
+    }
+    let _ = fs::remove_dir_all(&backup_prev);
+    report(1.0, "Installed");
+    true
+}
+
+fn copy_tree_preserving(src: &Path, dst: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(src) else { return false };
+    if meta.file_type().is_symlink() {
+        #[cfg(unix)]
+        {
+            if let Ok(link) = fs::read_link(src) {
+                if let Some(p) = dst.parent() {
+                    let _ = fs::create_dir_all(p);
+                }
+                return std::os::unix::fs::symlink(link, dst).is_ok();
+            }
+        }
+        return false;
+    }
+    if meta.is_dir() {
+        if fs::create_dir_all(dst).is_err() {
+            return false;
+        }
+        for entry in fs::read_dir(src).into_iter().flatten().flatten() {
+            if !copy_tree_preserving(&entry.path(), &dst.join(entry.file_name())) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if let Some(p) = dst.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    fs::copy(src, dst).is_ok()
+}
+
 fn install(source: &Path, target: &Path, pid: u32, report: impl Fn(f64, &str)) -> bool {
+    if is_mac_app_bundle(target)
+        && let Some(src_app) = mac_app_root(source)
+    {
+        return install_mac_app(&src_app, target, pid, report);
+    }
     report(0.0, "Waiting for Fridae to close");
     wait_for_exit(pid, 60);
     let mut files = Vec::new();
@@ -189,31 +290,52 @@ h1{{margin:0;font-size:15px;font-weight:600;letter-spacing:.01em}}
     )
 }
 
-/// `--apply-update <pid> <install> <version> [relaunch]`. Returns when the update is in place.
+/// `--apply-update <pid> <install> <version> [relaunch] [--installed-marker <file> <sha>]`. Returns when the update is in place.
 pub fn run(args: &[String]) {
     let pid: u32 = args.first().and_then(|v| v.parse().ok()).unwrap_or(0);
     let Some(target) = args.get(1).map(PathBuf::from) else { return };
     let version = args.get(2).cloned().unwrap_or_default();
     let relaunch = args.iter().any(|a| a == "relaunch");
+    let marker = args
+        .iter()
+        .position(|a| a == "--installed-marker")
+        .and_then(|i| Some((PathBuf::from(args.get(i + 1)?), args.get(i + 2)?.clone())))
+        .filter(|(_, sha)| sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()));
     let Some(source) = crate::paths::current_exe().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
-    if same_folder(&source, &target) {
+    if same_folder(&source, &target) || (is_mac_app_bundle(&target) && mac_app_root(&source).is_some_and(|s| same_folder(&s, &target))) {
         return;
     }
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let worker = {
-        let (source, target) = (source.clone(), target.clone());
+        let (source, target, version, marker) = (source.clone(), target.clone(), version.clone(), marker.clone());
         move || {
             let p = proxy.clone();
             let ok = install(&source, &target, pid, |f, text| {
                 let _ = p.send_event(Msg::Progress(f, text.to_string()));
             });
+            if ok && let Some((marker_path, sha)) = &marker {
+                let body = format!(r#"{{"sha256":"{sha}","version":"{version}"}}"#);
+                if let Some(parent) = marker_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(marker_path, body);
+            }
             let _ = proxy.send_event(Msg::Progress(1.0, if ok { "Opening Fridae".into() } else { "Some files could not be replaced. Opening anyway".into() }));
             if relaunch {
-                // the new name once it is copied in; the old one only if this update did not carry the new program
-                let exe = Some(target.join(EXE_NAME)).filter(|p| p.is_file()).unwrap_or_else(|| target.join(OLD_EXE_NAME));
-                let _ = Command::new(&exe).current_dir(&target).start();
+                if is_mac_app_bundle(&target) {
+                    if cfg!(target_os = "macos") && Path::new("/usr/bin/open").is_file() {
+                        let _ = Command::new("/usr/bin/open").arg("-n").arg(&target).start();
+                    } else {
+                        let exe = target.join("Contents").join("MacOS").join(EXE_NAME);
+                        let _ = Command::new(&exe).start();
+                    }
+                } else {
+                    // the new name once it is copied in; the old one only if this update did not carry the new program
+                    let exe = Some(target.join(EXE_NAME)).filter(|p| p.is_file()).unwrap_or_else(|| target.join(OLD_EXE_NAME));
+                    let _ = Command::new(&exe).current_dir(&target).start();
+                }
             }
             thread::sleep(Duration::from_millis(if ok { 900 } else { 2500 }));
             let _ = proxy.send_event(Msg::Close);
@@ -386,6 +508,22 @@ mod tests {
         remove_stale(&source, &target);
         assert!(!target.join("_internal").join("skills").exists());
         assert!(target.join("_internal").join("vault").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mac_app_bundle_swaps_atomically() {
+        let root = env::temp_dir().join(format!("fridae-mac-swap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src_app = root.join("stage").join("Fridae.app");
+        let dst_app = root.join("Applications").join("Fridae.app");
+        fs::create_dir_all(src_app.join("Contents").join("MacOS")).unwrap();
+        fs::create_dir_all(dst_app.join("Contents").join("MacOS")).unwrap();
+        fs::write(src_app.join("Contents").join("MacOS").join(EXE_NAME), b"new-bin").unwrap();
+        fs::write(dst_app.join("Contents").join("MacOS").join(EXE_NAME), b"old-bin").unwrap();
+        assert_eq!(mac_app_root(&src_app.join("Contents").join("MacOS")), Some(src_app.clone()));
+        assert!(install(&src_app.join("Contents").join("MacOS"), &dst_app, 0, |_, _| {}));
+        assert_eq!(fs::read(dst_app.join("Contents").join("MacOS").join(EXE_NAME)).unwrap(), b"new-bin");
         let _ = fs::remove_dir_all(&root);
     }
 }

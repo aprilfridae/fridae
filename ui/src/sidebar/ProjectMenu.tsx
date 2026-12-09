@@ -6,7 +6,9 @@ import { cssZoom } from "../util";
 import { askDelete } from "./DeleteProject";
 import { askDeleteChat } from "./DeleteChat";
 import { renameChat, renameProject } from "./Rename";
-import { machineOf } from "../remote/route";
+import { machineOf, nameOf, troubleOf } from "../remote/route";
+import { choose } from "../remote/remote";
+import { closeSidebarTray } from "./scope";
 import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
 import { openProject } from "../project/Project";
@@ -20,7 +22,7 @@ export const menu = cell<{ kind: MenuKind; path: string; name: string; at: At; o
 });
 export const keyOf = (kind: MenuKind, path: string) => (kind === "none" ? (path ? "none:" + path.slice(0, -1) : "none") : kind + ":" + path);
 export const rowOf = (k: string) =>
-  [...document.querySelectorAll<HTMLElement>("#proj-list [data-k], #t3-proj-pop [data-k]")].find((b) => b.dataset.k === k) ||
+  [...document.querySelectorAll<HTMLElement>("#proj-list [data-k], #sb-morph [data-k]")].find((b) => b.dataset.k === k) ||
   (k.startsWith("p:") ? document.getElementById("t3-proj-btn") || undefined : undefined);
 export const projRow = (path: string) => rowOf("p:" + path);
 
@@ -143,8 +145,20 @@ export function ProjectMenu() {
   } else {
     const pr = store.get().projects.find((x) => x.path === path), here = pr ? boxOfProject(pr) : "";
     const local = path !== "" && !machineOf(path);
+    const onlineMachines = store.get().machines.filter((x) => !troubleOf(x.id));
+    const startOn = (targetM: string) => { closeSidebarTray(); choose(targetM, { sourcePath: path }); };
     body = path !== "" && (
       <>
+        {onlineMachines.length > 0 || !local ? (
+          <>
+            <div class="menu-sub" role="presentation">New chat on</div>
+            <div class="menu-moves" role="presentation">
+              {item(nameOf(""), () => startOn(""))}
+              {onlineMachines.map((x) => item(x.name, () => startOn(x.id)))}
+            </div>
+          </>
+        ) : item("New chat", () => { closeSidebarTray(); host.newChat(path); })}
+        <hr />
         {item("Rename", () => renameProject(path))}
         {item("Change icon…", () => openProject({ path, pickIcon: true }))}
         {local && item("Open folder", () => { void api("/api/project", { action: "open", path, what: "folder" }); projRow(path)?.focus(); })}

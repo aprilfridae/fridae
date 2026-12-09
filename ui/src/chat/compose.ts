@@ -2,10 +2,10 @@ import { api, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
 import { optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
-import { HERE, at, troubleOf, troubleSaid } from "../remote/route";
+import { HERE, at, nameOf, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Pair";
 import { dropChipNote, sayChip } from "../remote/notice";
-import { boxMachine, boxStatus } from "../remote/remote";
+import { boxMachine, boxStatus, draftTargetFor, isDraftCopying } from "../remote/remote";
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
 import { askBtw } from "./Btw";
 import { dispatchDirectorMention, hasDirectorMention } from "./directorMention";
@@ -333,14 +333,22 @@ export function sendApp(p: any, said: string) {
 
 function offline() {
   const m = boxMachine(), t = troubleOf(m);
-  if (!t) return false;
-  const x = store.get().machines.find((y) => y.id === m);
-  if (x && (t === "unpaired" || t === "changed")) sayChip(troubleSaid(m), { label: "Pair again", run: () => openPair(x) });
-  else sayChip(troubleSaid(m));
-  return true;
+  if (t) {
+    const x = store.get().machines.find((y) => y.id === m);
+    if (x && (t === "unpaired" || t === "changed")) sayChip(troubleSaid(m), { label: "Pair again", run: () => openPair(x) });
+    else sayChip(troubleSaid(m));
+    return true;
+  }
+  const dt = !cur() ? draftTargetFor() : null;
+  if (dt && dt.from && troubleOf(dt.from)) {
+    sayChip(`${nameOf(dt.from)} isn't reachable right now, so ${dt.projectName}'s files can't be copied to ${nameOf(dt.to)}.`);
+    return true;
+  }
+  return false;
 }
 
 export function send(overrideSteer?: boolean) {
+  if (isDraftCopying()) return;
   const p = cur(), saidPre = text().trim(), autoOn = isAutonomousAgentsEnabled();
   if (autoOn && /^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines("overview"); return; }
   if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }

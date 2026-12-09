@@ -47,7 +47,7 @@ async function paired(r: any) {
   back();
   if (r.machine?.id) repaired(r.machine.id);
   await loadMachines();
-  if (r.machine?.id) choose(r.machine.id);
+  if (r.machine?.id) choose(r.machine.id, { loose: true });
 }
 
 async function send() {

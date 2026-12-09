@@ -1,0 +1,79 @@
+# The Windows download: built on GitHub's Windows runner (x86_64). Started by hand
+# (Actions > Build for Windows > Run workflow). With a release tag it also attaches Fridae.zip to that release;
+# without one Fridae.zip is kept as the run's artifact.
+name: Build for Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Attach Fridae.zip to this release (for example v3.0.0); leave empty to only build"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\pip\Cache
+          key: ${{ runner.os }}-pip-${{ hashFiles('.github/workflows/windows-build.yml') }}
+          restore-keys: ${{ runner.os }}-pip-
+
+      - name: Python libraries the app packs and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123"
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app-rs
+
+      - name: Build Fridae.exe and pack Fridae.zip
+        shell: pwsh
+        env:
+          FRIDAE_BUILD_DIR: ${{ github.workspace }}\build-out
+        run: |
+          python packaging/build_app.py
+          python -c "import shutil; shutil.make_archive('build-out/Fridae', 'zip', 'build-out/dist', 'Fridae')"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fridae-Windows
+          path: build-out/Fridae.zip
+
+  release:
+    needs: windows
+    if: ${{ inputs.release_tag != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Fridae-Windows
+          path: build-out
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          case "$RELEASE_TAG" in *[!A-Za-z0-9._-]*) echo "::error::the release tag has characters a tag does not use"; exit 1 ;; esac
+          case "$RELEASE_TAG" in -*|"") echo "::error::the release tag is empty or starts with a dash"; exit 1 ;; esac
+          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" build-out/Fridae.zip

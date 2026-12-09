@@ -7,6 +7,8 @@ import { paintBoard, stepsToStore, swarmFocus, swarmPrime } from "./board";
 import { host } from "../host";
 import { nameKey } from "../sidebar/model";
 import { setProjectScope } from "../sidebar/scope";
+import { boxStatus as remoteBoxStatus, clearDraftTarget, draftTargetFor, prepareDraftProject, readStatus } from "../remote/remote";
+import { bare } from "../remote/route";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const closePops = () => fridaeApp().chat.closePops();
@@ -73,6 +75,7 @@ export function paintView() {
 export function select(id: string) {
   const p = app.agents.get(id);
   if (!p) return;
+  clearDraftTarget();
   if (app.current !== id) fridaeApp().chat.closeBtw();
   app.openSeq++;
   if (app.pendingSelect && app.pendingSelect.id !== id) app.pendingSelect = null;
@@ -86,6 +89,7 @@ export function select(id: string) {
 }
 
 export function showDraft(key: string) {
+  clearDraftTarget();
   fridaeApp().chat.closeBtw();
   app.openSeq++; app.current = null; app.draftOn = true;
   fridaeApp().chat.draft(key, projList().find((x: any) => x.path === key));
@@ -93,6 +97,7 @@ export function showDraft(key: string) {
 }
 
 export function showProject(key: string, tab?: string) {
+  if (app.curProj !== key) clearDraftTarget();
   app.curProj = key;
   let nextView = tab || app.lastTab[key] || "chat";
   if (!VIEWS.includes(nextView)) nextView = "chat";
@@ -108,8 +113,8 @@ export function showProject(key: string, tab?: string) {
   setView(nextView);
 }
 
-export const showNewProject = () => { app.curProj = null; setView("newproj"); };
-export const showAll = () => { closeWindows(); app.curProj = null; setView("all"); };
+export const showNewProject = () => { clearDraftTarget(); app.curProj = null; setView("newproj"); };
+export const showAll = () => { clearDraftTarget(); closeWindows(); app.curProj = null; setView("all"); };
 export const setView = (v: string) => (window.goScreen ? window.goScreen(() => setViewNow(v)) : setViewNow(v));
 
 function setViewNow(v: string) {
@@ -136,27 +141,51 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
   if (app.ensuring) return null;
   app.ensuring = true;
   try {
-    const m = machineOf(key), there = isHome(key) ? "" : key, wantAi = app.draftAi || defaultAi();
+    const dt = draftTargetFor(key);
+    const preM = dt ? dt.to : machineOf(key);
+    if (preM && !remoteBoxStatus()) await readStatus(preM);
+    const wantAi = app.draftAi || defaultAi();
+    let targetKey = key;
+    if (dt) {
+      const prep = await prepareDraftProject(key, wantAi);
+      if (!prep.ok) return null;
+      targetKey = prep.key;
+      if (app.draftOn && app.curProj === key) app.curProj = targetKey;
+    }
+    const m = machineOf(targetKey), there = isHome(targetKey) ? "" : targetKey;
     app.draftAi = null;
     const reuse = fresh ? null : [...app.agents.values()].find((x) => isChat(x) && !x.started && !x.busy && !x.project && !x.seed && machineOf(x.id) === m);
-    let id = reuse?.id, createdProject: any = null;
+    let id = reuse?.id, createdProject: any = null, createdAccount: any = null;
     if (!id) {
-      const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: wantAi, project: there || undefined, account: account || undefined });
-      if (!r.ok) { say((r && r.error) || "Could not start a new chat. Try again."); return; }
-      id = r.agent; createdProject = r.project || null;
+      const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: wantAi, project: there ? bare(there) : undefined, account: account || undefined });
+      if (!r?.ok || !r.agent) { say((r && r.error) || "Could not start a new chat. Try again."); return null; }
+      id = r.agent; createdProject = r.project || null; createdAccount = r.account || null;
     }
-    if (there) app.wantProj[id] = key;
+    if (there) app.wantProj[id] = targetKey;
     const q = pane(id);
     if (app.draftSeed[key]) { q.seed = app.draftSeed[key]; delete app.draftSeed[key]; }
-    if (!reuse) { q.ai = wantAi; applyProject(q, createdProject); }
-    else {
+    let projErr = "";
+    if (!reuse) {
+      q.ai = wantAi;
+      if (createdProject) applyProject(q, createdProject);
+      else if (there) {
+        const pr = await api("/api/project", { agent: id, action: "use", path: targetKey }).catch(() => null);
+        if (pr?.ok && pr.project) applyProject(q, pr.project);
+        else projErr = (pr && pr.error) || "Could not open that project.";
+      }
+      if (account && !createdAccount) await api("/api/chat-account", { agent: id, account }).catch(() => {});
+    } else {
       const ops: Promise<any>[] = [];
       if (chatAi(q) !== wantAi) ops.push(api("/api/ai", { agent: id, choice: wantAi }).then(() => { q.ai = wantAi; }));
-      if (there) ops.push(api("/api/project", { agent: id, action: "use", path: key }).then((r) => { if (r?.ok) applyProject(q, r.project); }));
+      if (there) ops.push(api("/api/project", { agent: id, action: "use", path: targetKey }).then((r) => {
+        if (r?.ok && r.project) applyProject(q, r.project);
+        else projErr = (r && r.error) || "Could not open that project.";
+      }, () => { projErr = "Could not open that project."; }));
       if (account) ops.push(api("/api/chat-account", { agent: id, account }).catch(() => {}));
       if (ops.length) await Promise.all(ops);
     }
-    if (app.curProj === key) select(id);
+    if (projErr) { say(projErr); return null; }
+    if (app.curProj === targetKey) select(id);
     return id;
   } finally { app.ensuring = false; }
 }

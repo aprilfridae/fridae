@@ -185,17 +185,16 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
 
 /// Resolve static UI / image / attachment routes to `(path, cache_control, sandbox, as_attachment)`.
 fn resolve_static_file(path: &str) -> Option<(PathBuf, &'static str, bool, bool)> {
-    static UI_DIR: std::sync::LazyLock<PathBuf> = std::sync::LazyLock::new(|| PATHS.kit.join("ui"));
-    let ui = UI_DIR.as_path();
+    let ui_file = |rel: &str| crate::ui_sync::resolve_file(rel);
     match path {
-        "/" => Some((ui.join("index.html"), "no-cache", false, false)),
-        "/logo.png" => Some((ui.join("logo.png"), "public, max-age=3600", false, false)),
-        "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js" => Some((ui.join(paths::base_name(path)), "no-cache", false, false)),
-        _ if path.starts_with("/fonts/") => Some((ui.join("fonts").join(paths::base_name(path)), "public, max-age=3600", false, false)),
+        "/" => Some((ui_file("index.html"), "no-cache", false, false)),
+        "/logo.png" => Some((ui_file("logo.png"), "public, max-age=3600", false, false)),
+        "/app.js" | "/app.css" | "/graph3d.js" | "/themes.js" => Some((ui_file(&paths::base_name(path)), "no-cache", false, false)),
+        _ if path.starts_with("/fonts/") => Some((ui_file(&format!("fonts/{}", paths::base_name(path))), "public, max-age=3600", false, false)),
         _ => path
             .strip_prefix("/chunks/")
             .and_then(safe_segment)
-            .map(|seg| (ui.join("chunks").join(seg), "public, max-age=31536000, immutable", false, false))
+            .map(|seg| (ui_file(&format!("chunks/{seg}")), "public, max-age=31536000, immutable", false, false))
             .or_else(|| path.strip_prefix("/img/").and_then(safe_segment).map(|seg| (paths::work("chat-images").join(seg), "public, max-age=3600", true, false)))
             .or_else(|| path.strip_prefix("/att/").and_then(safe_segment).map(|seg| (paths::work("attachments").join(seg), "public, max-age=3600", true, true))),
     }
@@ -307,7 +306,7 @@ pub(crate) fn status() -> Value {
         },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": Value::Null, "slots_used": agents::slots_used(), "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "strong_lead": guarded.strong_lead, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "strong_lead": guarded.strong_lead, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
         "autonomous_agents": paths::autonomous_agents_on_of(&cfg, crate::web_ui::ENABLED_ON_THIS_BUILD),
@@ -413,6 +412,8 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/github/status" => send_json(crate::github::status(q_opt("project").as_deref())),
         "/api/swarm" => send_json(crate::swarm::api_get(&qp(url, "lead"), rc::query_param(url, "since").and_then(|v| v.parse().ok()))),
         "/api/rag/status" => send_json(crate::rag::status(rc::query_param(url, "mode"))),
+        "/api/ui-sync/manifest" => send_json(crate::ui_sync::manifest_api()),
+        "/api/dev-releases/manifest" => send_json(update::dev_releases_manifest()),
         _ => learning_get(path, url).unwrap_or_else(not_found),
     }
 }
@@ -631,7 +632,7 @@ fn mentions(project: &str) -> Value {
 }
 
 /// Close the app and let the updater script swap the new version in.
-fn restart_into_update() {
+pub(crate) fn restart_into_update() {
     agents::shut_down();
     if update::apply(true) {
         std::process::exit(0);
@@ -1046,11 +1047,28 @@ fn post(path: &str, body: Value) -> Reply {
             match text_of("action").as_str() {
                 "check" => { thread::spawn(|| update::run(Some(true))); }
                 "auto" => update::set_auto(flag("value")),
+                "channel" => {
+                    update::set_channel(&text_of("value"));
+                    thread::spawn(|| update::run(None));
+                }
                 "page" => { update::open_page(); }
                 "install" if update::ready() => { thread::spawn(restart_into_update); }
                 _ => {}
             }
             send_json(json!({"ok": true, "update": update::state()}))
+        }
+        "/api/ui-sync" => {
+            match text_of("action").as_str() {
+                "sync" => { thread::spawn(|| { let _ = crate::ui_sync::sync_now(); }); }
+                "toggle" => {
+                    let on = flag("value");
+                    crate::ui_sync::set_enabled(on);
+                    if on { thread::spawn(|| { let _ = crate::ui_sync::sync_now(); }); }
+                }
+                "clear" => crate::ui_sync::clear_live(),
+                _ => {}
+            }
+            send_json(json!({"ok": true, "ui_sync": crate::ui_sync::state()}))
         }
         "/api/open-chat" => {
             let agent = agents::open_chat(&text_of("id"));
@@ -1450,6 +1468,21 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
         if *req.method() == Method::Get && path == "/api/remote/events/stream" {
             let cursors = rc::query_param(&url, "cursors").map(|v| rc::unescape_url(v, false));
             return crate::remote_client::serve_events_stream(req, cursors.as_deref(), web.is_some());
+        }
+        if is_read && (path == "/api/ui-sync/file" || path == "/api/dev-releases/file") {
+            let head_only = *req.method() == Method::Head;
+            let found = if path == "/api/ui-sync/file" {
+                crate::ui_sync::file_for_api(&qp(&url, "path"))
+            } else {
+                update::dev_release_file(&qp(&url, "name"))
+            };
+            if let Some(file_path) = found {
+                let resp = send_file_stream(file_path, head_str(&req, "If-None-Match"), "", "", "", "no-store", false, false, head_only);
+                let _ = req.respond(with_web_stream_headers(resp, web.is_some()));
+            } else {
+                let _ = req.respond(if web.is_some() { with_web_headers(not_found()) } else { not_found() });
+            }
+            return;
         }
         if is_read && !path.starts_with("/api/") {
             let head_only = *req.method() == Method::Head;

@@ -33,7 +33,8 @@ function Diagnostic() {
 }
 
 export function About() {
-  const status = useStore((s) => s.status), u = status.update || {}, known = "version" in status || "ai" in status;
+  const status = useStore((s) => s.status), u = status.update || {}, sync = status.ui_sync || {}, known = "version" in status || "ai" in status;
+  const ch = u.channel === "dev" ? "dev" : "stable";
   const texts: Record<string, string> = {
     idle: `Version ${status.version || ""}`, checking: "Checking for updates...", current: `Version ${status.version || ""} is the newest.`,
     available: `Version ${u.latest} is available.${u.can_install ? " Press Check now to download it." : " Download it from the releases page" + (u.page ? ": press Open releases page." : ".")}`,
@@ -42,16 +43,39 @@ export function About() {
     ready: `Version ${u.latest} is downloaded. It installs the next time the app starts, or now if you press Restart to update.`,
     error: "Could not check for updates: " + (u.error || "no connection"),
   };
+  const syncDesc = sync.enabled === false
+    ? "Off. Uses only the UI bundled inside this app."
+    : sync.status === "syncing" ? "Syncing UI from paired server…"
+    : sync.status === "error" ? `Could not sync UI: ${sync.error || "server unreachable"}`
+    : sync.active && sync.hash ? `Live-synced UI (${String(sync.hash).slice(0, 8)})${sync.source ? ` from ${sync.source}` : ""}. Style & UI changes apply automatically without reopening.`
+    : sync.source ? `UI matches ${sync.source}. Updates live automatically.`
+    : "Automatically pulls and live-reloads newer UI builds over LAN from your paired server.";
   return (
     <>
       <Group id="set-about" title="Updates">
         <SettingsRow id="set-version" find="update upgrade release" title={<>Fridae <span class="ab-ver" id="ab-ver">{status.version || ""}</span></>} desc={known ? texts[u.status] || texts.idle : ""} descId="upd-state"
           ctl={<>
+            {u.status === "ready" && <button class="pill main" id="upd-install" onClick={() => api("/api/update", { action: "install" })}>Restart to update</button>}
             {u.status === "available" && !u.can_install && u.page && <button class="pill" id="upd-page" onClick={() => api("/api/update", { action: "page" })}>Open releases page</button>}
             <button class="pill" id="upd-check" onClick={async () => { await api("/api/update", { action: "check" }); setTimeout(() => host.refresh(), 600); }}>Check now</button>
           </>} />
         <SettingsRow id="set-auto-update" title="Update automatically" desc="New versions are downloaded when they come out. One installs the next time the app starts."
           ctl={<Switch id="upd-auto" label="Update automatically" on={u.auto !== false} onChange={async (on) => { await api("/api/update", { action: "auto", value: on }); await host.refresh(); }} />} />
+        <SettingsRow id="set-update-channel" find="channel dev stable nightly sync" title="Update channel"
+          desc={ch === "dev" ? "Dev: pulls LAN and rolling dev builds across Windows, macOS, and Linux, auto-restarting when idle." : "Stable: only installs tagged releases."}
+          ctl={<div class="seg" role="radiogroup" aria-label="Update channel">
+            {(["stable", "dev"] as const).map((v) => (
+              <button key={v} type="button" role="radio" class={ch === v ? "on" : ""} aria-checked={ch === v ? "true" : "false"}
+                onClick={async () => { if (ch === v) return; await api("/api/update", { action: "channel", value: v }); setTimeout(() => host.refresh(), 500); }}>
+                {v === "stable" ? "Stable" : "Dev"}
+              </button>
+            ))}
+          </div>} />
+        <SettingsRow id="set-ui-sync" find="ui sync lan server hot update refresh" title="Instant LAN UI sync" desc={syncDesc}
+          ctl={<>
+            {sync.enabled !== false && <button type="button" class="pill" id="ui-sync-now" onClick={async () => { await api("/api/ui-sync", { action: "sync" }); setTimeout(() => host.refresh(), 600); }}>Sync UI now</button>}
+            <Switch id="ui-sync-on" label="Instant LAN UI sync" on={sync.enabled !== false} onChange={async (on) => { await api("/api/ui-sync", { action: "toggle", value: on }); setTimeout(() => host.refresh(), 400); }} />
+          </>} />
       </Group>
       <Group id="set-help" title="Something wrong?">
         <SettingsRow id="set-setup-wizard" find="setup wizard welcome onboarding first run vps homelab" title="First-time setup wizard"

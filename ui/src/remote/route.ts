@@ -91,7 +91,7 @@ export function back(m: string, rest: string, r: any): any {
   return r;
 }
 
-const HERE_ONLY = new Set(["setup", "promo_engine", "rag_setup", "mode", "clips", "attached", "promo", "usage", "settings_changed", "theme_set", "alert_open"]);
+const HERE_ONLY = new Set(["setup", "promo_engine", "rag_setup", "mode", "clips", "attached", "promo", "usage", "settings_changed", "theme_set", "alert_open", "ui_updated", "update_restarting"]);
 export function eventFrom(m: string, e: any, live: boolean): any {
   if (!e || HERE_ONLY.has(e.kind)) return null;
   const x = { ...e, id: live ? Number.MAX_SAFE_INTEGER : 0 }, pre = (v: string) => m + SEP + v;
