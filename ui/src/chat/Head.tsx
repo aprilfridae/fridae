@@ -20,7 +20,7 @@ import { Chevron, ChangesIcon, MoreDots } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
-import { projectBadge } from "../sidebar/badge";
+import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 
 const chatActOpen = cell(false);
@@ -57,7 +57,7 @@ export function TopBar() {
     ) : isDir ? (
       <div class="dir-top-badge" id="dir-top-badge"><span class={"dot-live" + (cur.busy ? " busy" : "")} aria-hidden="true" /><b>Director</b><span class="dir-top-meta">· {dirSrvName} · 24/7</span></div>
     ) : curProj && !isHome(curProj) && !page ? (
-      <button class="pname with-ico" id="b-proj" title="Project details, icon, folder and git" onClick={() => H.openProject()}><ProjectBadgeMark badge={projectBadge(name, pr?.icon, pr?.icon_color)} size="sm" /><span>{name}</span></button>
+      <button class="pname with-ico" id="b-proj" title="Project details, icon, folder and git" onClick={() => H.openProject()}><ProjectBadgeMark badge={projectBadgeFor(projectsList, curProj, name)} size="sm" /><span>{name}</span></button>
     ) : <span class="pname loose" id="b-proj">{name}</span>}
     <span class="grow" />
     {isDir && autonomous && <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>Open Agent Panel</button>}

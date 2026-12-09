@@ -181,7 +181,8 @@ fn install_mac_app(source_app: &Path, target_app: &Path, pid: u32, report: impl 
         Command::new("/usr/bin/ditto")
             .arg(source_app)
             .arg(&staged_new)
-            .status()
+            .start()
+            .and_then(|mut c| c.wait())
             .is_ok_and(|s| s.success())
     } else {
         copy_tree_preserving(source_app, &staged_new)

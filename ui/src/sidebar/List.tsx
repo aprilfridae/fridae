@@ -27,6 +27,7 @@ export function List() {
   const teams = useStore((s) => s.teams), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines);
   const directorChatIds = useStore((s) => s.directorChatIds), agentChatIds = useStore((s) => s.agentChatIds), here = useStore((s) => s.here);
   const defaultAi = useStore((s) => { const d = s.status?.ai?.default; return s.ais.some((a) => a[0] === d) ? d : "claude"; });
+  const inModal = useStore((s) => s.settings.open || s.usageOpen || s.routinesOpen);
   const scope = projectScope.use(), query = sidebarSearch.use();
   const list = useRef<HTMLElement>(null), pill = useRef<HTMLDivElement>(null), front = useRef<string | null>(null);
   redraw.use();
@@ -61,6 +62,7 @@ export function List() {
   });
 
   useNavSlide(list, pill, ".s-row.on", undefined, {
+    open: !inModal,
     freshKey: scope + "\0" + query,
     track: isEasing,
     onRow: (row) => { pill.current?.classList.toggle("is-xp", !!row && row.classList.contains("sx")); },

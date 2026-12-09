@@ -7,7 +7,7 @@ import { movingTo } from "../remote/move";
 import { noteWhen, pageStart, shrink, xpOld, xpOpen, xpTab, xpWhen } from "./fold";
 import { projectBadge, shortAgo, type ProjectBadge } from "./badge";
 import { ALL_PROJECTS } from "./scope";
-import { groupProjects, resolveActiveScope } from "./ProjectBar";
+import { groupProjects, projectBadgeFor, resolveActiveScope } from "./ProjectBar";
 
 export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
 export const boxOfProject = (x: { box?: string; kind?: string; type?: string }) =>
@@ -141,7 +141,7 @@ export function rowsOf(s: Slice): Row[] {
     if (hit) return hit;
     const pr = projects.find((x) => x.path === projPath || normPath(x.path) === normPath(projPath));
     const rawName = pr?.name || bare(projPath).split(/[\\/]/).filter(Boolean).pop() || "Project";
-    return { key: rawName.trim().toLowerCase() || projPath, name: rawName, badge: projectBadge(rawName, pr?.icon, pr?.icon_color) };
+    return { key: rawName.trim().toLowerCase() || projPath, name: rawName, badge: projectBadgeFor(projects, projPath, rawName) };
   };
 
   const pins = new Set<string>((s.saved as any).pinned || []);

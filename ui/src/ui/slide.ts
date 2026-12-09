@@ -86,14 +86,41 @@ export function useNavSlide(
   useEffect(() => {
     if (!open) { prev.current.key = null; return; }
     const el = list.current;
-    if (!el || typeof ResizeObserver !== "function") return;
-    let lastW = el.clientWidth;
-    const ro = new ResizeObserver(() => {
-      const nowW = list.current?.clientWidth;
-      if (nowW !== undefined && nowW !== lastW) { lastW = nowW; slide(true); }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
+    if (!el) return;
+    let lastW = el.clientWidth, lastH = el.scrollHeight, rafId = 0;
+    const snap = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const cur = list.current;
+        if (!cur) return;
+        lastW = cur.clientWidth;
+        lastH = cur.scrollHeight;
+        const activeRow = cur.querySelector<HTMLElement>(row);
+        if (activeRow) {
+          prev.current.top = placeIn(activeRow, pill.current ? pill.current.offsetParent : cur).t;
+          prev.current.h = activeRow.offsetHeight;
+          prev.current.w = activeRow.offsetWidth;
+        }
+        slide(true);
+      });
+    };
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+      const cur = list.current;
+      if (!cur) return;
+      if (cur.clientWidth !== lastW || cur.scrollHeight !== lastH) snap();
+    }) : null;
+    ro?.observe(el);
+    window.addEventListener("themechange", snap);
+    window.addEventListener("usertheme", snap);
+    window.addEventListener("resize", snap, { passive: true });
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener("themechange", snap);
+      window.removeEventListener("usertheme", snap);
+      window.removeEventListener("resize", snap);
+    };
   }, [open]);
 
   useLayoutEffect(() => {

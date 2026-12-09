@@ -9,7 +9,7 @@ import { baseName, frontProj, isGame, isPage, projOf } from "./kind";
 import { ghAct, ghProj, loadGithub, setPanelPath } from "./github";
 import { apps, filesName, loadApps, openIn } from "./apps";
 import { bare, machineOf } from "../remote/route";
-import { projectBadge } from "../sidebar/badge";
+import { projectBadgeFor } from "../sidebar/ProjectBar";
 import {
   imageFileToIconDataUrl,
   PresetGlyph,
@@ -849,14 +849,14 @@ function HistoryCard({ st }: { st: Git }) {
 export function ProjectPanel() {
   const p = pd.use();
   const openWith = apps.use();
-  useStore((s) => s.projects);
+  const projectsList = useStore((s) => s.projects);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const pr: Project = projOf(p.path) || { path: p.path, name: p.name };
   const plain = !isGame(pr);
   const found = pr.kind_set === false && !plain;
   const st = p.git;
-  const badge = projectBadge(pr.name || p.name, pr.icon, pr.icon_color);
+  const badge = projectBadgeFor(projectsList, pr.path, pr.name || p.name);
   const no = useRef<HTMLButtonElement>(null);
   const del = useRef<HTMLButtonElement>(null);
 

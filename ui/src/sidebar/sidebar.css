@@ -14,7 +14,6 @@ body.mac-frame .brand { display: none; }
 
 .side-body-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .side-list { position: relative; isolation: isolate; flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; padding: 48px 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; scroll-padding-bottom: 48px; scrollbar-width: none; }
-body:is(.setup, .usage, .routines, .promos-side) .side-list { padding-top: 6px; }
 .side-list::-webkit-scrollbar { display: none; }
 .side-list > :not(.slide-hi) { position: relative; z-index: 1; }
 .side-list > .slide-hi.side-hi { border-radius: 10px; background: color-mix(in srgb, var(--side-on) 88%, var(--raised) 12%); border: 1px solid var(--line); transition: border-radius 140ms var(--ease), background-color 140ms ease, border-color 140ms ease; }

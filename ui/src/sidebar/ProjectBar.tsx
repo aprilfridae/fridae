@@ -29,6 +29,19 @@ export type ProjectGroup = {
   key: string; name: string; primary: any; paths: string[]; badge: ProjectBadge; where: string;
 };
 
+export function projectBadgeFor(projects: any[], projPath?: string | null, fallbackName?: string | null): ProjectBadge {
+  const norm = (p: string) => p.replace(/[\\/]+$/, "");
+  const list = projects || [];
+  const hit = projPath ? list.find((x: any) => x.path === projPath || norm(x.path) === norm(projPath)) : null;
+  const rawName = (hit?.name || fallbackName || "").trim();
+  const key = hit ? nameKey(hit) : rawName.toLowerCase();
+  const siblings = key ? list.filter((x: any) => nameKey(x) === key) : hit ? [hit] : [];
+  const ordered = hit ? [hit, ...siblings.filter((x: any) => x !== hit)] : siblings;
+  const icon = ordered.map((x: any) => (x?.icon || "").trim()).find(Boolean) || "";
+  const color = ordered.map((x: any) => (x?.icon_color || "").trim()).find(Boolean) || "";
+  return projectBadge(rawName || projPath || "", icon || undefined, color || undefined);
+}
+
 export function groupProjects(projects: any[], machines: any[]): ProjectGroup[] {
   const byName = new Map<string, any[]>();
   for (const x of projects || []) {
@@ -43,7 +56,9 @@ export function groupProjects(projects: any[], machines: any[]): ProjectGroup[] 
     const m = mId ? (machines || []).find((x: any) => x.id === mId) : null;
     const where = m ? m.name + (troubleOf(mId) ? " · offline" : "") : "";
     const name = primary.name || primary.path;
-    out.push({ key, name, primary, paths: sorted.map((y) => y.path), badge: projectBadge(name, primary.icon, primary.icon_color), where });
+    const icon = sorted.map((x) => (x.icon || "").trim()).find(Boolean) || "";
+    const iconColor = sorted.map((x) => (x.icon_color || "").trim()).find(Boolean) || "";
+    out.push({ key, name, primary, paths: sorted.map((y) => y.path), badge: projectBadge(name, icon || undefined, iconColor || undefined), where });
   }
   return out;
 }
