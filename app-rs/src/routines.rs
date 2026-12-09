@@ -1446,7 +1446,7 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
                 if let Some(old_repo) = tree_common.and_then(|c| c.parent().map(Path::to_path_buf)) {
                     let _ = git_run(&old_repo, &["worktree", "remove", "--force", &tree.display().to_string()]);
                 }
-                if tree.exists() { let _ = fs::remove_dir_all(&tree); }
+                if tree.exists() { remove_tree_when_free(&tree); }
             } else {
                 let on_branch = git_stdout(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).1.trim() == branch;
                 let (ok_rev, rev_txt) = git_stdout(project_dir, &["rev-list", "--count", &format!("{head}..{branch}")]);
@@ -1485,8 +1485,17 @@ pub fn cleanup_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
     let (ok_st, st) = git_stdout(&tree, &["status", "--porcelain"]);
     if ok_st && st.trim().is_empty() {
         let _ = git_run(project_dir, &["worktree", "remove", "--force", &tree.display().to_string()]);
-        if tree.exists() && check_tree_path_safe(trees_root, &tree).is_ok() { let _ = fs::remove_dir_all(&tree); }
+        if tree.exists() && check_tree_path_safe(trees_root, &tree).is_ok() { remove_tree_when_free(&tree); }
         let _ = git_run(project_dir, &["worktree", "prune"]);
+    }
+}
+
+/// Removes a worktree directory that git has already detached. Windows keeps brief handles on files after the git
+/// process exits (and the runner's Defender may scan them), so a single `remove_dir_all` can lose a race there.
+fn remove_tree_when_free(tree: &Path) {
+    for attempt in 0..6 {
+        if !tree.exists() || fs::remove_dir_all(tree).is_ok() { return; }
+        if attempt < 5 { std::thread::sleep(Duration::from_millis(100)); }
     }
 }
 
@@ -2536,9 +2545,10 @@ mod tests {
         assert!(tree.exists(), "dirty worktree must not be destroyed");
 
         // Clean worktree is removed cleanly by cleanup
-        fs::write(tree.join("hello.txt"), "v1\n").unwrap();
+        assert!(git_run(&tree, &["checkout", "--", "hello.txt"]).0, "restore the tracked file (with this system's line endings)");
+        assert!(git_stdout(&tree, &["status", "--porcelain"]).1.trim().is_empty(), "the test's worktree is clean before cleanup");
         cleanup_worktree_in(&trees, "rt-abc12345", &repo);
-        assert!(!tree.exists());
+        assert!(!tree.exists(), "a clean worktree is removed (status {:?})", git_stdout(&tree, &["status", "--porcelain"]));
 
         // Cross-repo switch recreates clean worktree against the new repo
         let repo2 = root.join("repo2");
