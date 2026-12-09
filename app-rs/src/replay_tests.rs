@@ -36,6 +36,13 @@ fn kinds(ev: &[Value]) -> Vec<&str> {
     ev.iter().map(|e| e["kind"].as_str().unwrap_or("")).collect()
 }
 
+/// The visible flow without the reasoning the AI streams alongside it. Cursor's recorded turns carry
+/// `thinking` deltas, and the parser emits them as `thinking` events; assertions about what the user
+/// reads (text, tools, images, usage, done) should not have to spell out every reasoning piece.
+fn kinds_spoken(ev: &[Value]) -> Vec<&str> {
+    kinds(ev).into_iter().filter(|k| *k != "thinking").collect()
+}
+
 fn said(ev: &[Value], kind: &str) -> Vec<String> {
     ev.iter().filter(|e| e["kind"] == kind).map(|e| e["text"].as_str().or(e["label"].as_str()).unwrap_or("").to_string()).collect()
 }
@@ -276,11 +283,11 @@ fn gemini_started_afresh_when_its_conversation_was_gone_and_the_chat_is_told() {
 #[test]
 fn cursor_plain_tool_resumed_and_signed_out() {
     let (ev, _) = replay("cursor", "plain", None, (true, 0));
-    assert_eq!(kinds(&ev), ["text", "usage", "done"]);
+    assert_eq!(kinds_spoken(&ev), ["text", "usage", "done"]);
     let (ev, s) = replay("cursor", "tool", None, (true, 0));
-    assert_eq!(kinds(&ev), ["tool", "text", "usage", "done"]);
+    assert_eq!(kinds_spoken(&ev), ["tool", "text", "usage", "done"]);
     let (ev, again) = replay("cursor", "resumed", s.as_deref(), (true, 0));
-    assert_eq!(kinds(&ev), ["text", "usage", "done"], "the same chat: no note");
+    assert_eq!(kinds_spoken(&ev), ["text", "usage", "done"], "the same chat: no note");
     assert_eq!(again, s);
     let (ev, _) = replay("cursor", "failed-signed-out", None, (false, 1));
     assert_eq!(kinds(&ev), ["error", "done"]);
@@ -305,7 +312,7 @@ fn cursor_reports_the_real_result_of_a_job_longer_than_its_cut_off() {
     assert!(results[5].starts_with("The stand-in tool worked for 240 seconds and finished. Its result word is MARBLE."), "{}", results[5]);
     assert!(!raw.contains("Request timed out") && !raw.contains("-32001"), "nothing was cut off");
     let (ev, _) = replay("cursor", "long-job", None, (true, 0));
-    assert_eq!(kinds(&ev), ["text", "tool", "text", "tool", "tool", "tool", "tool", "tool", "images", "text", "usage", "done"]);
+    assert_eq!(kinds_spoken(&ev), ["text", "tool", "text", "tool", "tool", "tool", "tool", "tool", "images", "text", "usage", "done"]);
     assert_eq!(said(&ev, "tool")[0], "rbx test slow");
     assert!(said(&ev, "tool")[1..].iter().all(|t| t == "Waiting for work that takes a while"), "{:?}", said(&ev, "tool"));
     assert_eq!(said(&ev, "text").last().map(String::as_str), Some("Result word: **MARBLE**"));
