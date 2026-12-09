@@ -2694,20 +2694,27 @@ pub fn register_chat_agent(chat_id: &str, server_agent_id: &str) {
 /// Lookup custom MCP servers attached to the persistent server agent owning `chat_id` (headless Linux only).
 pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Map<String, Value> {
     if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.is_empty() { return Map::new(); }
-    let agent_id = CHAT_SERVER_AGENT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .map
-        .get(chat_id)
-        .cloned()
-        .or_else(|| {
+    // Drop the cache lock before scanning `server_agents::list()` and populating via `register_chat_agent`;
+    // chaining `.or_else(...)` directly onto `.lock()` keeps the MutexGuard alive and self-deadlocks on cache miss.
+    let cached = {
+        CHAT_SERVER_AGENT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map
+            .get(chat_id)
+            .cloned()
+    };
+    let agent_id = match cached {
+        Some(id) => Some(id),
+        None => {
             let found = crate::server_agents::list()
                 .into_iter()
                 .find(|a| a.standing_chat_id.as_deref() == Some(chat_id) || a.chat_ids.iter().any(|c| c == chat_id))
                 .map(|a| a.id);
             if let Some(ref aid) = found { register_chat_agent(chat_id, aid); }
             found
-        });
+        }
+    };
     // Regular chats still receive globally-enabled MCP integrations (`agent_ids.is_empty()`).
     extra_mcp_servers_for_agent(agent_id.as_deref().unwrap_or(""))
 }
@@ -3701,4 +3708,14 @@ mod tests {
         let _ = store.handle_post(&json!({"action": "delete_cred", "id": cid}), 1_700_000_020);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
+}
+
+#[cfg(test)]
+pub(crate) fn clear_chat_agent_cache_for_test(chat_id: &str) {
+    CHAT_SERVER_AGENT.lock().unwrap_or_else(|e| e.into_inner()).map.remove(chat_id);
+}
+
+#[cfg(test)]
+pub(crate) fn cached_chat_agent_for_test(chat_id: &str) -> Option<String> {
+    CHAT_SERVER_AGENT.lock().unwrap_or_else(|e| e.into_inner()).map.get(chat_id).cloned()
 }

@@ -2794,4 +2794,32 @@ mod tests {
         agents::remove_agent(&spawned.id);
         agents::remove_agent(&standing.id);
     }
+
+    #[cfg(not(feature = "window"))]
+    #[test]
+    fn extra_mcp_servers_for_chat_cache_miss_never_self_deadlocks() {
+        let _env = TestEnv::new("chat-agent-deadlock");
+        let created = handle_post(&json!({"action": "create", "name": "PlannerDeadlockTest"}));
+        assert_eq!(created["ok"], true, "{created}");
+        let aid = created["agent"]["id"].as_str().unwrap().to_string();
+        let chat = agents::new_agent(Some("opencode")).expect("planner chat");
+        let cid = chat.id.clone();
+        set_standing_chat(&aid, &cid);
+        // Simulate a fresh server restart where CHAT_SERVER_AGENT does not yet cache `cid`.
+        crate::server_hooks::clear_chat_agent_cache_for_test(&cid);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cid_bg = cid.clone();
+        std::thread::spawn(move || {
+            let _ = crate::server_hooks::extra_mcp_servers_for_chat(&cid_bg);
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok(),
+            "extra_mcp_servers_for_chat deadlocked on cache miss!"
+        );
+        assert_eq!(crate::server_hooks::cached_chat_agent_for_test(&cid).as_deref(), Some(aid.as_str()));
+        crate::server_hooks::clear_chat_agent_cache_for_test(&cid);
+        agents::remove_agent(&cid);
+    }
 }
