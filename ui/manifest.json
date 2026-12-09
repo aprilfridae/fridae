@@ -1,5 +1,5 @@
 {
-  "built_at": 1796844860,
+  "built_at": 1796845235,
   "files": {
     "app.css": {
       "sha256": "0d5d5704a1b505b5b5f9297c6a6cd83fbfae1e12754a15b8cf1221e7fe014b74",
@@ -179,5 +179,5 @@
     }
   },
   "hash": "05389df068adde9d98363f8be4a8f0ca41a90c795cc84df98a2c3fd63e7f3ffd",
-  "version": "3.0.0"
+  "version": "3.0.1"
 }
