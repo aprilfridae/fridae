@@ -768,7 +768,7 @@ fn junction(target: &Path, link: &Path) -> bool {
     // Separate arguments, as cmd's own `/C` parsing expects (a pre-quoted single string failed on the Windows runners):
     // paths never carry a double quote (guarded above), so std's quoting cannot confuse cmd.
     let mut c = std::process::Command::new(cmd_exe());
-    c.args(["/D", "/V:OFF", "/C", "mklink", "/J"])
+    c.args(["/C", "mklink", "/J"])
         .arg(&l)
         .arg(&t)
         .stdin(std::process::Stdio::null())
@@ -2185,6 +2185,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_junction_is_checked_to_lead_where_it_was_meant_to() {
+        use std::os::windows::fs::MetadataExt;
         let root = paths::test_dir("accounts-win-junction");
         let _ = fs::remove_dir_all(&root);
         let (target, other) = (root.join("Target"), root.join("other"));
@@ -2192,7 +2193,19 @@ mod tests {
         fs::create_dir_all(&other).unwrap();
         assert!(cmd_exe().ends_with(r"System32\cmd.exe") && cmd_exe().is_absolute());
         let link = root.join("link");
-        assert!(junction(&target, &link));
+        // TEMPORARY diagnostic: the failure output carries this when the assertion trips.
+        let probe = root.join("probe");
+        let shown = |p: &Path| (p.exists(), fs::symlink_metadata(p).map(|m| m.file_attributes()).ok(), fs::read_link(p).ok());
+        let out = paths::Start::run_output(std::process::Command::new(cmd_exe()).args(["/C", "mklink", "/J"]).arg(&probe).arg(&target));
+        eprintln!(
+            "junction probe: cmd={:?} target={:?} link={:?} run={:?} probe={:?}",
+            cmd_exe(),
+            target,
+            link,
+            out.as_ref().map(|o| (o.status.code(), String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).trim().to_string())),
+            shown(&probe)
+        );
+        assert!(junction(&target, &link), "junction({target:?}, {link:?}) failed; probe above");
         assert!(leads_to(&link, &target) && leads_to(&link, &root.join("target")), "case does not matter");
         assert!(!leads_to(&link, &other) && !leads_to(&root.join("nothing"), &target));
         remove_link(&link);
