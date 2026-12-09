@@ -20,7 +20,7 @@ import { SkillsCleanup } from "./SkillsCleanup";
 import { History } from "./History";
 import { Rag } from "./Rag";
 import { Chats } from "./Chats";
-import { About, Guide } from "./About";
+import { About, Guide, appVersion } from "./About";
 import { MemoryPanel } from "../routines/MemoryPanel";
 import { useHeadlessServers } from "../agents/servers";
 import { Brand } from "../ui/Brand";
@@ -62,7 +62,7 @@ export function Settings() {
   if (!open) return null;
 
   const navKey = navListKey(nav, "[data-s]");
-  const version = "version" in status || "ai" in status ? "Version " + (status.version || "") : "";
+  const version = "version" in status || "ai" in status ? "Version " + appVersion(status) : "";
   const Page = VIEWS[here.id] || General;
 
   return (

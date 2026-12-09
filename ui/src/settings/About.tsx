@@ -12,6 +12,28 @@ import { Arrow } from "../ui/icons";
 import { copyText } from "../chat/compose";
 import { CONTROLS, GUIDE, type Row } from "./guide-data";
 
+declare const __FRIDAE_UI_VERSION__: string | undefined;
+
+const UI_VERSION = typeof __FRIDAE_UI_VERSION__ === "string" ? __FRIDAE_UI_VERSION__.trim() : "";
+
+function cmpVer(a: string, b: string): number {
+  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+export function appVersion(status: any): string {
+  const hostVer = typeof status?.version === "string" ? status.version.trim() : "";
+  if (!UI_VERSION) return hostVer;
+  if (!hostVer) return UI_VERSION;
+  return cmpVer(UI_VERSION, hostVer) > 0 ? UI_VERSION : hostVer;
+}
+
 function Diagnostic() {
   const [said, setSaid] = useState(""), [text, setText] = useState(""), [shown, setShown] = useState(false);
   const copy = async () => {
@@ -34,9 +56,10 @@ function Diagnostic() {
 
 export function About() {
   const status = useStore((s) => s.status), u = status.update || {}, sync = status.ui_sync || {}, known = "version" in status || "ai" in status;
+  const ver = appVersion(status);
   const ch = u.channel === "dev" ? "dev" : "stable";
   const texts: Record<string, string> = {
-    idle: `Version ${status.version || ""}`, checking: "Checking for updates...", current: `Version ${status.version || ""} is the newest.`,
+    idle: `Version ${ver}`, checking: "Checking for updates...", current: `Version ${ver} is the newest.`,
     available: `Version ${u.latest} is available.${u.can_install ? " Press Check now to download it." : " Download it from the releases page" + (u.page ? ": press Open releases page." : ".")}`,
     unavailable: `Version ${u.latest} is out, but this update isn't available for your system yet. The app keeps checking.`,
     downloading: `Downloading version ${u.latest} (${Math.round((u.progress || 0) * 100)}%)`,
@@ -47,13 +70,13 @@ export function About() {
     ? "Off. Uses only the UI bundled inside this app."
     : sync.status === "syncing" ? "Syncing UI from paired server…"
     : sync.status === "error" ? `Could not sync UI: ${sync.error || "server unreachable"}`
-    : sync.active && sync.hash ? `Live-synced UI (${String(sync.hash).slice(0, 8)})${sync.source ? ` from ${sync.source}` : ""}. Style & UI changes apply automatically without reopening.`
+    : sync.active && sync.hash ? `Live-synced UI ${ver ? `v${ver} ` : ""}(${String(sync.hash).slice(0, 8)})${sync.source ? ` from ${sync.source}` : ""}. Style & UI changes apply automatically without reopening.`
     : sync.source ? `UI matches ${sync.source}. Updates live automatically.`
     : "Automatically pulls and live-reloads newer UI builds over LAN from your paired server.";
   return (
     <>
       <Group id="set-about" title="Updates">
-        <SettingsRow id="set-version" find="update upgrade release" title={<>Fridae <span class="ab-ver" id="ab-ver">{status.version || ""}</span></>} desc={known ? texts[u.status] || texts.idle : ""} descId="upd-state"
+        <SettingsRow id="set-version" find="update upgrade release" title={<>Fridae <span class="ab-ver" id="ab-ver">{ver}</span></>} desc={known ? texts[u.status] || texts.idle : ""} descId="upd-state"
           ctl={<>
             {u.status === "ready" && <button class="pill main" id="upd-install" onClick={() => api("/api/update", { action: "install" })}>Restart to update</button>}
             {u.status === "available" && !u.can_install && u.page && <button class="pill" id="upd-page" onClick={() => api("/api/update", { action: "page" })}>Open releases page</button>}

@@ -27,6 +27,16 @@ def esbuild():
     return shutil.which("esbuild")
 
 
+def read_version():
+    """Read VERSION from python/rbxpaths.py."""
+    try:
+        sys.path.insert(0, os.path.join(KIT, "python"))
+        from rbxpaths import VERSION
+        return str(VERSION)
+    except Exception:
+        return ""
+
+
 def bundle(watch=False):
     """Write ui/app.js, ui/app.css, ui/chunks/* and ui/graph3d.js."""
     exe = esbuild()
@@ -39,10 +49,12 @@ def bundle(watch=False):
         shutil.rmtree(CHUNKS_DIR, ignore_errors=True)
         os.makedirs(CHUNKS_DIR, exist_ok=True)
     preact = os.path.join(UI, "vendor", "preact")
+    ui_version = read_version()
     cmd = [exe, os.path.join(UI, "src", "main.tsx"), "--bundle", "--splitting", "--format=esm",
            "--jsx=automatic", "--jsx-import-source=preact",
            "--alias:preact=" + preact, "--alias:preact/hooks=" + os.path.join(preact, "hooks"),
            "--alias:preact/jsx-runtime=" + os.path.join(preact, "jsx-runtime"),
+           "--define:__FRIDAE_UI_VERSION__=" + json.dumps(ui_version),
            "--minify", "--target=es2020", "--legal-comments=none",
            "--outdir=" + UI, "--entry-names=app", "--chunk-names=chunks/[name]-[hash]"]
     # the 3D views: Three.js's add-ons import it as "three", which is the vendored copy
@@ -98,13 +110,7 @@ def write_manifest():
     h = hashlib.sha256()
     for rel in sorted(files):
         h.update(f"{rel}:{files[rel]['sha256']}\n".encode("utf-8"))
-    version = ""
-    try:
-        sys.path.insert(0, os.path.join(KIT, "python"))
-        from rbxpaths import VERSION
-        version = VERSION
-    except Exception:
-        pass
+    version = read_version()
     manifest = {
         "version": version,
         "built_at": int(time.time()),

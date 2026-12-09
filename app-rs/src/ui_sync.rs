@@ -165,17 +165,21 @@ pub fn build_manifest(dir: &Path) -> Value {
     }
     let hash = paths::hex(&combined.finalize());
 
-    // Prefer built_at from dir/manifest.json when its hash matches our scanned files.
-    let disk_built = fs::read_to_string(dir.join("manifest.json"))
+    // Prefer built_at and version from dir/manifest.json when its hash matches our scanned files.
+    let disk_manifest = fs::read_to_string(dir.join("manifest.json"))
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(|v| v["hash"].as_str() == Some(hash.as_str()))
-        .and_then(|v| v["built_at"].as_u64());
-    let built_at = disk_built.unwrap_or(max_mtime);
+        .filter(|v| v["hash"].as_str() == Some(hash.as_str()));
+    let built_at = disk_manifest.as_ref().and_then(|v| v["built_at"].as_u64()).unwrap_or(max_mtime);
+    let version = disk_manifest
+        .as_ref()
+        .and_then(|v| v["version"].as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(VERSION);
 
     json!({
         "ok": true,
-        "version": VERSION,
+        "version": version,
         "built_at": built_at,
         "hash": hash,
         "files": files_json,
