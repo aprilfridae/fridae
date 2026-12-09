@@ -756,6 +756,9 @@ fn end_login(ai: &str) {
     }).flatten();
     if let Some(pid) = pid {
         paths::end_trees(&[pid]);
+        // Cancel means gone: on macOS the group check in `end_trees` can report the group gone a moment before the
+        // child is reaped, and a caller checking right after (the window, and the tests) must see it gone.
+        let _ = paths::leader_exited(pid, paths::STOP_GRACE);
         procs::forget(pid);
     }
 }

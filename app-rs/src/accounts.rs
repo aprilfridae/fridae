@@ -759,15 +759,21 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
 
 #[cfg(windows)]
 fn junction(target: &Path, link: &Path) -> bool {
-    use std::os::windows::process::CommandExt;
     let plain = |p: &Path| {
         let s = p.to_string_lossy().replace('/', "\\");
         s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
     };
     let (t, l) = (plain(target), plain(link));
     if !target.is_absolute() || !link.is_absolute() || [&t, &l].iter().any(|s| s.contains(['"', '%', '\r', '\n'])) { return false; }
+    // Separate arguments, as cmd's own `/C` parsing expects (a pre-quoted single string failed on the Windows runners):
+    // paths never carry a double quote (guarded above), so std's quoting cannot confuse cmd.
     let mut c = std::process::Command::new(cmd_exe());
-    c.raw_arg(format!("/D /V:OFF /C mklink /J \"{l}\" \"{t}\"")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    c.args(["/D", "/V:OFF", "/C", "mklink", "/J"])
+        .arg(&l)
+        .arg(&t)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     paths::quiet(&mut c);
     let made = paths::Start::run_status(&mut c).is_ok_and(|s| s.success()) && fs::symlink_metadata(link).is_ok_and(|m| is_link(&m));
     if made && !leads_to(link, target) { remove_link(link); return false; }
