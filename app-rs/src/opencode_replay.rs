@@ -23,6 +23,10 @@ struct Twist {
     pieces: Vec<String>,
     /// the session reads as busy for this many `/api/session/active` asks
     busy: usize,
+    /// the first N `/api/session/active` asks fail instead of answering
+    active_fails: usize,
+    /// `POST /api/session/<id>/model` is refused
+    model_fails: bool,
     /// what `GET /api/session/<id>/permission` lists
     pending: Value,
     /// the session's rules read back changed from the second read on
@@ -45,7 +49,7 @@ fn stand_in_with(sse: String, session: String, twist: Twist) -> (u16, Seen) {
     let log = seen.clone();
     std::thread::spawn(move || {
         let mut rules = Value::Null;
-        let (mut reads, mut streams, mut busy) = (0, 0, twist.busy);
+        let (mut reads, mut streams, mut busy, mut active_fails) = (0, 0, twist.busy, twist.active_fails);
         for mut rq in server.incoming_requests() {
             let mut body = String::new();
             let _ = rq.as_reader().read_to_string(&mut body);
@@ -78,9 +82,14 @@ fn stand_in_with(sse: String, session: String, twist: Twist) -> (u16, Seen) {
                 ("DELETE", p) if p.starts_with("/api/session/") => json_ok(Value::Null).with_status_code(204),
                 ("GET", p) if p == format!("{at}/permission") => json_ok(json!({"data": twist.pending.as_array().cloned().unwrap_or_default()})),
                 ("GET", "/api/session/active") => {
-                    let a = if busy > 0 { json!({session.clone(): {}}) } else { json!({}) };
-                    busy = busy.saturating_sub(1);
-                    json_ok(json!({"data": a}))
+                    if active_fails > 0 {
+                        active_fails -= 1;
+                        json_ok(json!({"error": "temporarily unavailable"})).with_status_code(500)
+                    } else {
+                        let a = if busy > 0 { json!({session.clone(): {}}) } else { json!({}) };
+                        busy = busy.saturating_sub(1);
+                        json_ok(json!({"data": a}))
+                    }
                 }
                 ("GET", "/api/event") => {
                     let piece = if twist.pieces.is_empty() { sse.clone() } else { twist.pieces[streams.min(twist.pieces.len() - 1)].clone() };
@@ -88,6 +97,7 @@ fn stand_in_with(sse: String, session: String, twist: Twist) -> (u16, Seen) {
                     Response::from_string(piece).with_header(Header::from_bytes("Content-Type", "text/event-stream").unwrap())
                 }
                 ("PUT", p) if p.ends_with("/environment") => json_ok(json!({})).with_status_code(204),
+                ("POST", p) if p == format!("{at}/model") && twist.model_fails => json_ok(json!({"error": "that model is not available"})).with_status_code(400),
                 ("PUT" | "DELETE", p) if p.starts_with("/api/experimental/") => json_ok(json!({"data": true})),
                 ("POST", p) if p.starts_with(&at) => json_ok(json!({"data": true})),
                 _ => json_ok(json!({"error": "not found"})).with_status_code(404),
@@ -464,4 +474,50 @@ fn the_writers_are_the_plans_models_of_three_families_and_never_anything_else() 
     for id in writers_from(&listed).iter().chain(&writers_from(&renamed)) {
         assert!(id.starts_with("opencode-go/") && !id.ends_with("-free"), "{id}");
     }
+}
+
+#[test]
+fn a_refused_model_switch_fails_the_turn_and_is_retried_instead_of_cached() {
+    let (sse, session) = recording("plain");
+    let (port, seen) = stand_in_with(sse, session.clone(), Twist { model_fails: true, ..Default::default() });
+    clear_server_caches(port);
+    let conn = Conn { port, auth: "Basic dGVzdA==".into() };
+    let spec = Spec {
+        agent_id: "replay-model".into(),
+        title: "x".into(),
+        location: crate::paths::test_dir("opencode-model"),
+        project: None,
+        servers: json!({}),
+        session: Some(session),
+        model: Some("mock/other".into()),
+        full: false,
+        instructions: "x".into(),
+        text: "x".into(),
+        toolbox: None,
+    };
+    let me = Active::default();
+    let mut outs = Vec::new();
+    let ended = turn_on(&conn, &spec, &me, &mut |o: Out| outs.push(o));
+    assert!(!ended.err.is_empty(), "a failed model switch is reported");
+    assert!(!outs.iter().any(|o| matches!(o, Out::Model(_))), "the new model is not shown as if it were in use");
+    let first = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(first.iter().filter(|(m, p, _)| m == "POST" && p.ends_with("/model")).count(), 1);
+
+    // The next turn retries the switch rather than trusting a cache that says it already happened.
+    let ended2 = turn_on(&conn, &spec, &me, &mut |_| {});
+    assert!(!ended2.err.is_empty());
+    let second = std::mem::take(&mut *seen.lock().unwrap());
+    assert_eq!(second.iter().filter(|(m, p, _)| m == "POST" && p.ends_with("/model")).count(), 1);
+    clear_server_caches(port);
+}
+
+#[test]
+fn reconnecting_retries_a_transient_active_sessions_failure() {
+    let (sse, session) = recording("plain");
+    let (port, _seen) = stand_in_with(sse, session.clone(), Twist { active_fails: 1, ..Default::default() });
+    let conn = Conn { port, auth: "Basic dGVzdA==".into() };
+    let Some((_events, busy)) = reconnect(&conn, &session) else {
+        panic!("reconnect gave up after one transient active_sessions failure");
+    };
+    assert!(!busy);
 }

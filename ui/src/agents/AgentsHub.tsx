@@ -434,14 +434,27 @@ export function AgentsTab({
       const res = await postServerAgent(machine, payload);
       if (!res.ok) { setFormErr(res.error || "Could not save agent."); return; }
 
-      /* Persist any draft notepad/reflections created alongside a brand-new agent */
+      /* Persist any draft notepad/reflections created alongside a brand-new agent. If one is refused, keep the
+         editor open on the agent that now exists (so a retry updates it instead of creating a duplicate). */
       const newId = !draft.id ? res.agent?.id : null;
       if (newId) {
         for (const [k, v] of Object.entries(draft.notepad)) {
-          await postServerAgent(machine, { action: "notepad_set", id: newId, key: k, value: v });
+          const saved = await postServerAgent(machine, { action: "notepad_set", id: newId, key: k, value: v });
+          if (!saved.ok) {
+            setDraft((d) => ({ ...d, id: newId }));
+            await onReload();
+            setFormErr(saved.error || `The agent was saved, but its notepad entry "${k}" was not. Fix it and save again.`);
+            return;
+          }
         }
         for (const text of draft.reflections) {
-          await postServerAgent(machine, { action: "reflection_add", id: newId, text });
+          const saved = await postServerAgent(machine, { action: "reflection_add", id: newId, text });
+          if (!saved.ok) {
+            setDraft((d) => ({ ...d, id: newId }));
+            await onReload();
+            setFormErr(saved.error || "The agent was saved, but a reflection was not. Fix it and save again.");
+            return;
+          }
         }
       }
       await onReload();

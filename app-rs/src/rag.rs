@@ -740,9 +740,28 @@ pub fn rebuild() -> Value {
     if starting { return json!({"ok": true, "started": true}); }
     let Some((url, token)) = running else { thread::spawn(apply_chosen); return json!({"ok": true, "started": true}); };
     match call(&url, &token, "POST", "/rebuild", None, Duration::from_secs(10)) {
-        Ok((200, v)) => json!({"ok": true, "started": v["started"] == true}),
+        Ok((200, v)) => {
+            if v["started"] == true { withdraw_readiness_for_rebuild(&url); }
+            json!({"ok": true, "started": v["started"] == true})
+        }
         Ok((code, _)) => json!({"ok": false, "error": format!("The knowledge index answered {code}.")}),
         Err(e) => json!({"ok": false, "error": e}),
+    }
+}
+
+/// A rebuild turns the service's own readiness off; stop advertising this run's endpoint until `turned_ready`
+/// writes it again (and let `tick` poll `service_status` while it is not ready).
+fn withdraw_readiness_for_rebuild(url: &str) {
+    let current = {
+        let mut s = lock(&STATE);
+        match s.running.as_mut() {
+            Some(r) if r.url == url => { r.ready = false; true }
+            _ => false,
+        }
+    };
+    if current {
+        forget_endpoint();
+        wake_watch();
     }
 }
 
@@ -1072,6 +1091,38 @@ mod tests {
         let (other, _) = spawn(quick(), "rag-pipe-test", false).unwrap();
         assert!(other._stdin.is_none(), "Qdrant and setup steps get no pipe");
         end(other);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rebuild_stops_advertising_readiness_until_the_service_is_ready_again() {
+        let _one = SPAWNS.lock().unwrap_or_else(|e| e.into_inner());
+        lock(&STATE).failures = 0;
+        let mut c = Command::new("sh");
+        c.args(["-c", "exec sleep 30"]);
+        let (p, _) = spawn(c, "rag-rebuild-test", false).unwrap();
+        let url = "http://127.0.0.1:9".to_string();
+        {
+            let mut s = lock(&STATE);
+            s.running = Some(Running { mode: "light".into(), rag: p, qdrant: None, url: url.clone(), token: "t".into(), ready: true });
+        }
+        write_private(&endpoint_file(), json!({"url": url, "token": "t"}).to_string().as_bytes()).unwrap();
+        assert!(endpoint_on_disk().is_some());
+
+        withdraw_readiness_for_rebuild(&url);
+        assert!(!lock(&STATE).running.as_ref().unwrap().ready, "the index reports it is building, not ready");
+        assert!(endpoint_on_disk().is_none(), "the tools get no address while it rebuilds");
+
+        // When the service says it is ready again, the endpoint is written once more.
+        turned_ready(&url);
+        assert!(lock(&STATE).running.as_ref().unwrap().ready);
+        assert!(endpoint_on_disk().is_some(), "ready again: the tools get the endpoint back");
+        // a stale address does not disturb the current run
+        withdraw_readiness_for_rebuild("http://127.0.0.1:10");
+        assert!(lock(&STATE).running.as_ref().unwrap().ready);
+        assert!(endpoint_on_disk().is_some());
+        stop_service();
+        assert!(lock(&STATE).running.is_none());
     }
 
     fn alive(pid: u32) -> bool {

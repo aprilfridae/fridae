@@ -716,9 +716,19 @@ fn first_prompt(text: &str, toolbox: Option<&crate::app_mcp::Wire>, fresh: bool)
 
 /// Converts MCP server config and optional toolbox into ACP `session/new` `mcpServers` array.
 pub fn servers_param(servers: &Value, toolbox: Option<&crate::app_mcp::Wire>, http_ok: bool) -> Value {
-    let mut list: Vec<Value> = servers.as_object().into_iter().flatten().map(|(name, s)| {
+    let mut list: Vec<Value> = servers.as_object().into_iter().flatten().filter_map(|(name, s)| {
+        if crate::live::is_http_server(s) {
+            // An HTTP integration has no command: send ACP's HTTP entry when it is advertised, else leave it out
+            // rather than handing the agent a stdio server with `"command": null`.
+            if !http_ok { return None; }
+            let url = s["url"].as_str().filter(|u| !u.is_empty())?;
+            let headers: Vec<Value> = s["headers"].as_object().into_iter().flatten()
+                .filter_map(|(k, v)| v.as_str().map(|val| json!({"name": k, "value": val})))
+                .collect();
+            return Some(json!({"type": "http", "name": name, "url": url, "headers": headers}));
+        }
         let env: Vec<Value> = s["env"].as_object().into_iter().flatten().map(|(k, v)| json!({"name": k, "value": v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())})).collect();
-        json!({"name": name, "command": s["command"], "args": s["args"].as_array().cloned().unwrap_or_default(), "env": env, "timeoutSeconds": 900})
+        Some(json!({"name": name, "command": s["command"], "args": s["args"].as_array().cloned().unwrap_or_default(), "env": env, "timeoutSeconds": 900}))
     }).collect();
     if let Some(w) = toolbox { list.push(toolbox_server(w, http_ok)); }
     Value::Array(list)
@@ -1579,6 +1589,33 @@ mod tests {
         assert!(p[0]["env"].as_array().unwrap().contains(&json!({"name": "RBXKIT_AGENT_ID", "value": "c1"})));
         assert!(p[0].get("type").is_none());
         assert_eq!(servers_param(&json!({}), None, true), json!([]));
+    }
+
+    #[test]
+    fn http_tool_servers_use_the_acp_http_entry_and_are_skipped_without_it() {
+        let servers = json!({
+            "linear": {"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer l"}},
+            "noUrl": {"type": "http"},
+            "rbxkit": {"command": "python3", "args": []},
+        });
+        let find = |list: &Value, name: &str| list.as_array().unwrap().iter().find(|s| s["name"] == name).cloned();
+        let with_http = servers_param(&servers, None, true);
+        assert_eq!(
+            find(&with_http, "linear"),
+            Some(json!({"type": "http", "name": "linear", "url": "https://mcp.linear.app/mcp", "headers": [{"name": "Authorization", "value": "Bearer l"}]}))
+        );
+        assert!(find(&with_http, "rbxkit").is_some(), "stdio servers keep their entry");
+        assert!(find(&with_http, "noUrl").is_none(), "an HTTP server without a url is not sent");
+
+        let without = servers_param(&servers, None, false);
+        assert!(find(&without, "linear").is_none(), "no HTTP entry when the agent does not advertise HTTP");
+        assert!(find(&without, "rbxkit").is_some());
+        // never a stdio entry with `"command": null`
+        for http_ok in [false, true] {
+            for s in servers_param(&servers, None, http_ok).as_array().unwrap() {
+                assert!(s.get("command").is_none_or(|c| !c.is_null()), "{s}");
+            }
+        }
     }
 
     #[test]

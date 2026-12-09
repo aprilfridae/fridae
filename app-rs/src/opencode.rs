@@ -1135,8 +1135,7 @@ pub fn forget_chat(agent_id: &str) {
     std::thread::spawn(move || {
         for (port, loc, name) in removals {
             if port == conn.port {
-                let q = if loc.is_empty() { String::new() } else { format!("?directory={}", quote(&loc)) };
-                let _ = request(&conn, "DELETE", &format!("/api/experimental/mcp/{}{q}", quote(&name)), None, Duration::from_secs(10));
+                let _ = request(&conn, "DELETE", &mcp_url(&name, &loc), None, Duration::from_secs(10));
             }
         }
     });
@@ -1534,6 +1533,11 @@ fn quote(s: &str) -> String {
 }
 
 fn at(dir: &Path) -> String { format!("?location%5Bdirectory%5D={}", quote(&dir.display().to_string())) }
+/// The workspace-scoped URL for one OpenCode MCP server (`GET`/`PUT`/`DELETE /api/experimental/mcp/<name>`).
+fn mcp_url(name: &str, location: &str) -> String {
+    let q = if location.is_empty() { String::new() } else { at(Path::new(location)) };
+    format!("/api/experimental/mcp/{}{q}", quote(name))
+}
 fn session_url(session: &str, suffix: &str) -> String { format!("/api/session/{}{suffix}", quote(session)) }
 fn interrupt_session(conn: &Conn, session: &str) { let _ = request(conn, "POST", &session_url(session, "/interrupt"), None, Duration::from_secs(5)); }
 fn said(v: &Value) -> String { clamp_chars(v["message"].as_str().or(v["error"]["message"].as_str()).or(v.as_str()).unwrap_or(""), 300) }
@@ -1741,7 +1745,9 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     };
     let cached_sess = lock(&SESSION_CONFIGURED).get(&(conn.port, session.clone())).cloned();
     if !created_session && let Some(m) = &model && cached_sess.as_ref().is_none_or(|(cm, _, _)| cm != &spec.model) {
-        let _ = call(&conn, "POST", &session_url(&session, "/model"), Some(&json!({"model": m})));
+        // Not cached as done until OpenCode really took it: a swallowed failure would run every later turn on the
+        // old model while the window showed the new one.
+        call_ok(&conn, "POST", &session_url(&session, "/model"), Some(&json!({"model": m})), |s| s < 300, "OpenCode did not take this chat's model")?;
     }
     *lock(&me.session) = Some(session.clone());
     put(Out::Conversation(session.clone()));
@@ -1867,9 +1873,10 @@ fn pending_asks(conn: &Conn, session: &str) -> Option<Vec<Value>> {
 fn reconnect(conn: &Conn, session: &str) -> Option<(Events, bool)> {
     for wait in [250u64, 1000, 3000] {
         std::thread::sleep(Duration::from_millis(wait));
-        if let Ok(ev) = Events::open(conn) {
-            let busy = active_sessions(conn)?.get(session).is_some();
-            return Some((ev, busy));
+        if let Ok(ev) = Events::open(conn)
+            && let Some(active) = active_sessions(conn)
+        {
+            return Some((ev, active.get(session).is_some()));
         }
     }
     None
@@ -4425,6 +4432,10 @@ mod tests {
         assert_eq!(pw.len(), 48);
         assert_ne!(Some(pw), password());
         assert_eq!(at(Path::new("/games/Odd One/é")), "?location%5Bdirectory%5D=%2Fgames%2FOdd%20One%2F%C3%A9");
+        // forgetting a chat deletes its workspace-scoped MCP servers with the same query as sync_mcp_servers
+        assert_eq!(mcp_url("rbxkit-c1", "/games/Odd One/é"), "/api/experimental/mcp/rbxkit-c1?location%5Bdirectory%5D=%2Fgames%2FOdd%20One%2F%C3%A9");
+        assert_eq!(mcp_url("rbxkit-c1", ""), "/api/experimental/mcp/rbxkit-c1");
+        assert!(!mcp_url("rbxkit-c1", "/games/x").contains("?directory="));
         // a chunked body, as the event stream comes
         let stream = "data: {\"type\":\"server.connected\",\"data\":{}}\n\n: heartbeat\n\n";
         let mut raw = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n".to_string();
