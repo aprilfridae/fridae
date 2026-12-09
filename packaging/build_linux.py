@@ -46,7 +46,6 @@ Categories=Development;
 Keywords=ai;coding;roblox;assistant;
 StartupWMClass=fridae
 StartupNotify=true
-SingleMainWindow=true
 X-AppImage-Version={version}
 """
 # the AppImage's start: GTK's and WebKit's hooks from linuxdeploy's plugins, then the program. The working folder is

@@ -1094,11 +1094,14 @@ mod tests {
         assert!(should_set_wry_bg_color(false, true));
         // On non-main cargo test threads MainThreadMarker::new() is None, so make_mac_high_refresh_config
         // degrades cleanly to None without panicking.
-        if objc2::MainThreadMarker::new().is_none() {
-            assert!(make_mac_high_refresh_config().is_none());
-        } else {
-            let (_cfg, ok) = make_mac_high_refresh_config().expect("pre-init WKWebViewConfiguration on main thread");
-            assert!(ok, "WKPreferences should disable 60fps cap before WKWebView creation");
+        #[cfg(target_os = "macos")]
+        {
+            if objc2::MainThreadMarker::new().is_none() {
+                assert!(make_mac_high_refresh_config().is_none());
+            } else {
+                let (_cfg, ok) = make_mac_high_refresh_config().expect("pre-init WKWebViewConfiguration on main thread");
+                assert!(ok, "WKPreferences should disable 60fps cap before WKWebView creation");
+            }
         }
     }
 }
