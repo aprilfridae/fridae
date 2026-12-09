@@ -105,19 +105,84 @@ function steps(p: any): Part {
 function calmSteps(t: Row | null) {
   for (const s of t?.parts || []) if (s.k === "steps" && s.live) { s.live = false; if (!s.userToggled) s.open = false; s.v++; }
 }
+const STATUS_PREFIX = "STATUS:";
+const GOAL_PREFIX = "<!-- GOAL_";
+
+export function parseStatusText(raw: string): { text: string; plain: string; last: string } {
+  const cleaned = String(raw || "")
+    .replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "")
+    .trimEnd();
+  const said =
+    /(?:^|\n)[ \t]*(?:\*\*|__|[*_`])?[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*?)[ \t]*(?:\*\*|__|[*_`])?\.?[ \t]*$/i.exec(cleaned) ||
+    /(?:^|\n)[ \t]*(?:\*\*|__|[*_`])?[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*?)?)[ \t]*(?:\*\*|__|[*_`])?\.?[ \t]*$/.exec(cleaned);
+  const text = said ? cleaned.slice(0, said.index).trimEnd() : cleaned;
+  let plain = "", last = "";
+  if (said) {
+    const st = said[1].trim().replace(/(?:\*\*|__|[*_`])+$/, "").trim();
+    const up = st.toUpperCase(), colon = st.indexOf(":");
+    const word = (colon < 0 ? st : st.slice(0, colon)).trim().toUpperCase(), why = colon < 0 ? "" : st.slice(colon + 1).trim();
+    const needs = /^NEEDS YOU/.test(up);
+    plain = needs ? st.replace(/^needs you:?\s*/i, "Needs you: ") : word === "DONE" || word === "CONTINUE" ? ""
+      : word === "WAITING" ? (why ? "Waiting: " + why : "") : cap(word.toLowerCase()) + (why ? ": " + why : "");
+    last = needs ? "Needs you" : word === "DONE" ? "Finished" : word === "CONTINUE" ? "Carrying on" : word === "WAITING" ? "Waiting for you" : "";
+  }
+  return { text, plain, last };
+}
+
+export function cleanStreamingText(raw: string): string {
+  const s = String(raw || "").replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "");
+  const trimmedEnd = s.trimEnd();
+  const parsed = parseStatusText(trimmedEnd);
+  if (parsed.last || parsed.plain || parsed.text !== trimmedEnd) return parsed.text;
+  const nl = s.lastIndexOf("\n");
+  const tail = nl < 0 ? s : s.slice(nl + 1);
+  const lead = tail.replace(/^[ \t]*(?:\*\*|__|[*_`])?[ \t]*/, "");
+  if (lead.length > 0) {
+    const isStatusStart = /^STATUS:/i.test(lead) || (lead.length < STATUS_PREFIX.length && STATUS_PREFIX.startsWith(lead));
+    const isGoalStart = /^<!--\s*GOAL_/i.test(lead) || (lead.length <= GOAL_PREFIX.length && GOAL_PREFIX.startsWith(lead.toUpperCase().replace(/\s+/g, " ")));
+    if (isStatusStart || isGoalStart) return (nl < 0 ? "" : s.slice(0, nl)).trimEnd();
+  }
+  return s;
+}
+
+function finalizeStreamingProse(t: Row, i: number) {
+  const s = t.parts[i];
+  const { text } = parseStatusText(s.rawText ?? s.text ?? "");
+  s.streaming = false; s.wasStreaming = true; s.unfinalized = true; s.text = text; s.html = ""; s.v = (s.v || 0) + 1;
+  if (!text) t.parts.splice(i, 1);
+}
+
+function matchesStreamedProse(pt: Part, cleaned: string, text: string): boolean {
+  const raw = String(pt.rawText ?? pt.text ?? "").trim();
+  const cleanPt = parseStatusText(raw).text.trim();
+  const targetClean = text.trim(), targetRaw = cleaned.trim();
+  if (!raw && !cleanPt) return false;
+  if (targetRaw && raw === targetRaw) return true;
+  if (targetClean && cleanPt === targetClean) return true;
+  return !!(targetClean && cleanPt && (targetClean.startsWith(cleanPt) || cleanPt.startsWith(targetClean)));
+}
+
 function closeStreaming(p: any, kind: "thinking" | "prose") {
   const t = p.turn as Row | null;
   if (!t?.parts.length) return;
   let dirty = false;
-  for (const s of t.parts) if (s.k === kind && s.streaming) { s.streaming = false; s.wasStreaming = true; s.v = (s.v || 0) + 1; dirty = true; }
+  for (let i = t.parts.length - 1; i >= 0; i--) {
+    const s = t.parts[i];
+    if (s.k !== kind || !s.streaming) continue;
+    if (kind === "prose") finalizeStreamingProse(t, i);
+    else { s.streaming = false; s.wasStreaming = true; s.v = (s.v || 0) + 1; }
+    dirty = true;
+  }
   if (dirty) touch(t);
 }
 function settle(p: any) {
   const t = p.turn as Row | null;
   if (!t) return;
-  for (const s of t.parts) {
+  for (let i = t.parts.length - 1; i >= 0; i--) {
+    const s = t.parts[i];
     if (s.k === "steps") { s.live = false; s.done = true; s.v++; }
-    else if ((s.k === "thinking" || s.k === "prose") && s.streaming) { s.streaming = false; s.wasStreaming = true; s.v++; }
+    else if (s.k === "prose" && s.streaming) finalizeStreamingProse(t, i);
+    else if (s.k === "thinking" && s.streaming) { s.streaming = false; s.wasStreaming = true; s.v++; }
   }
   touch(t);
 }
@@ -318,29 +383,34 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
 function handleText(p: any, e: any) {
   closeStreaming(p, "thinking");
   p.lastCompacted = false;
-  const cleaned = String(e.text || "")
-    .replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "")
-    .trimEnd();
-  const said = /(?:^|\n)[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*)\s*$/i.exec(cleaned) || /(?:^|\n)[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*)?)\.?\s*$/.exec(cleaned);
-  const text = said ? cleaned.slice(0, said.index).trimEnd() : cleaned;
-  let plain = "";
-  if (said) {
-    const st = said[1].trim(), up = st.toUpperCase(), colon = st.indexOf(":");
-    const word = (colon < 0 ? st : st.slice(0, colon)).trim().toUpperCase(), why = colon < 0 ? "" : st.slice(colon + 1).trim();
-    const needs = /^NEEDS YOU/.test(up);
-    plain = needs ? st.replace(/^needs you:?\s*/i, "Needs you: ") : word === "DONE" || word === "CONTINUE" ? ""
-      : word === "WAITING" ? (why ? "Waiting: " + why : "") : cap(word.toLowerCase()) + (why ? ": " + why : "");
-    p.last = needs ? "Needs you" : word === "DONE" ? "Finished" : word === "CONTINUE" ? "Carrying on" : word === "WAITING" ? "Waiting for you" : p.last;
-  }
+  const raw = String(e.text || "");
+  const cleaned = raw.replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "").trimEnd();
+  const { text, plain, last: lastStatus } = parseStatusText(raw);
+  if (lastStatus) p.last = lastStatus;
   const tcur = p.turn as Row | null, last = tcur?.parts[tcur.parts.length - 1];
   const pics = e.pics && typeof e.pics === "object" ? e.pics : null;
   if (last?.k === "prose" && last.streaming) {
-    if (text) { Object.assign(last, { text, pics, html: "", streaming: false, wasStreaming: true, v: (last.v || 0) + 1 }); touch(tcur!); }
+    if (text) { Object.assign(last, { text, rawText: undefined, pics, html: "", streaming: false, unfinalized: false, wasStreaming: true, v: (last.v || 0) + 1 }); touch(tcur!); }
     else { tcur!.parts.pop(); touch(tcur!); }
     if (plain) { const t = turnOf(p); t.parts.push(part("tag", { text: plain })); touch(t); }
-  } else if (text || plain) {
-    if (text) add(p, part("prose", { text, pics }));
-    if (plain) { const t = turnOf(p); t.parts.push(part("tag", { text: plain })); touch(t); }
+  } else {
+    let matchedIdx = -1;
+    if (tcur?.parts.length) {
+      for (let i = tcur.parts.length - 1; i >= 0; i--) {
+        const pt = tcur.parts[i];
+        if (pt.k === "prose" && pt.unfinalized && matchesStreamedProse(pt, cleaned, text)) { matchedIdx = i; break; }
+      }
+    }
+    if (matchedIdx >= 0 && tcur) {
+      if (text) Object.assign(tcur.parts[matchedIdx], { text, rawText: undefined, pics, html: "", streaming: false, unfinalized: false, wasStreaming: true, v: (tcur.parts[matchedIdx].v || 0) + 1 });
+      else tcur.parts.splice(matchedIdx, 1);
+      touch(tcur);
+      if (plain) { const t = turnOf(p); t.parts.push(part("tag", { text: plain })); touch(t); }
+    } else if (text || plain) {
+      const dupLast = !!(text && last?.k === "prose" && !last.streaming && last.text === text);
+      if (text && !dupLast) add(p, part("prose", { text, pics }));
+      if (plain) { const t = turnOf(p); t.parts.push(part("tag", { text: plain })); touch(t); }
+    }
   }
   if (p.turn) { calmSteps(p.turn); touch(p.turn); }
   p.now = "Writing";
@@ -483,7 +553,22 @@ export function event(p: any, e: any): string | void {
       }
       break;
     case "thinking_delta": { const chunk = typeof e.text === "string" ? e.text : ""; if (!chunk || pushThinking(p, live, chunk, 0)) return; break; }
-    case "thinking_meta": if (live) pushThinking(p, true, "", typeof e.tokens === "number" && Number.isFinite(e.tokens) ? Math.max(0, Math.round(e.tokens)) : 0); break;
+    case "thinking_meta": {
+      if (!live) break;
+      const tokens = typeof e.tokens === "number" && Number.isFinite(e.tokens) ? Math.max(0, Math.round(e.tokens)) : 0;
+      const tcur = p.turn as Row | null;
+      if (tokens > 0) {
+        let attached = false;
+        for (let i = (tcur?.parts.length || 0) - 1; i >= 0; i--) {
+          const pt = tcur!.parts[i];
+          if (pt.k === "thinking") { pt.tokens = tokens; partChanged(tcur, pt); attached = true; break; }
+        }
+        if (!attached && !tcur?.parts.some((pt: Part) => pt.k === "prose")) pushThinking(p, true, "", tokens);
+      } else {
+        pushThinking(p, true, "", 0);
+      }
+      break;
+    }
     case "thinking": {
       const text = typeof e.text === "string" ? e.text.trimEnd() : "";
       if (!text.trim()) return;
@@ -504,8 +589,18 @@ export function event(p: any, e: any): string | void {
       if (!chunk) return;
       const t = turnOf(p), last = t.parts[t.parts.length - 1], mounted = tl.subs.size > 0;
       const steady = !!(p.busy && p.now === "Writing" && !p.startLabel && last?.k === "prose" && last.streaming);
-      if (last?.k === "prose" && last.streaming) { last.text = (last.text || "") + chunk; last.html = ""; if (!mounted) last.shownLen = last.text.length; partChanged(t, last); }
-      else add(p, part("prose", { text: chunk, pics: null, streaming: true, shownLen: mounted ? 0 : chunk.length }));
+      if (last?.k === "prose" && last.streaming) {
+        last.rawText = (last.rawText ?? last.text ?? "") + chunk;
+        const nextText = cleanStreamingText(last.rawText);
+        if (nextText !== last.text) {
+          last.text = nextText; last.html = "";
+          if (!mounted) last.shownLen = nextText.length;
+          partChanged(t, last);
+        }
+      } else {
+        const nextText = cleanStreamingText(chunk);
+        add(p, part("prose", { text: nextText, rawText: chunk, pics: null, streaming: true, shownLen: mounted ? 0 : nextText.length }));
+      }
       calmSteps(t); p.startLabel = ""; p.now = "Writing"; p.busy = true;
       if (!steady) statusTick(p); else return;
       break;

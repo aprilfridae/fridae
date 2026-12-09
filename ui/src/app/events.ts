@@ -194,7 +194,11 @@ async function poll() {
     if (!r || !Array.isArray(r.events)) return true;
     if (r.boot !== undefined) { if (app.appBoot !== null && r.boot !== app.appBoot) { location.reload(); return false; } app.appBoot = r.boot; }
     const first = !app.booted; app.booted = true;
-    for (const e of r.events) { app.after = e.id; onEvent(e); overviewNote(e); }
+    for (const e of r.events) {
+      if (typeof e.id === "number" && e.id > 0 && e.id <= app.after) continue;
+      if (typeof e.id === "number" && e.id > app.after) app.after = e.id;
+      onEvent(e); overviewNote(e);
+    }
     if (r.events.length > 40) f.chat.calm();
     if (r.events.length) f.chat.waiting();
     if (first) { app.bootMark = app.after; bootView(); f.chat.toLatest(); swarmPrime(); f.remote.start(); }

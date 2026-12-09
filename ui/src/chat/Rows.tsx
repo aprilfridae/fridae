@@ -266,7 +266,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   switch (pt.k) {
     case "thinking": return <ThinkingBlock pt={pt} />;
     case "steps": return null;
-    case "prose": return <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} />;
+    case "prose": return String(pt.text || "").trim() ? <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} /> : null;
     case "appcard": return !pt.said && !pt.shut && frontCard(p) !== pt ? <CardWaits title={pt.title} /> : <AppCard pt={pt} row={row} p={p} />;
     case "question": return pt.state === "open" && frontCard(p) !== pt ? <CardWaits title={pt.question} /> : <Question pt={pt} row={row} p={p} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;
@@ -320,7 +320,7 @@ function Turn({ row }: { row: Row }) {
 function Working({ row }: { row: Row }) {
   useTick();
   const p = row.p, last = row.parts[row.parts.length - 1];
-  const on = !!p?.busy && p.turn === row && !(last?.k === "prose" && last.streaming);
+  const on = !!p?.busy && p.turn === row && !(last?.k === "prose" && last.streaming && !!String(last.text || "").trim());
   const stepItem = last?.k === "steps" && last.live && last.list.length ? last.list[last.list.length - 1] : null;
   let text = p?.now && p.now !== "Writing" && p.now !== "Working" ? p.now : "Thinking", tip = text;
   if (stepItem) {

@@ -685,6 +685,16 @@ impl Turn {
         }
     }
 
+    fn flush_earlier_texts(&mut self, before: i64, out: &mut Vec<Out>) {
+        let mut earlier: Vec<i64> = self.texts.keys().copied().filter(|&i| i < before).collect();
+        earlier.sort_unstable();
+        for i in earlier {
+            if let Some(text) = self.texts.remove(&i).filter(|t| !t.trim().is_empty()) && self.shown.insert(i) {
+                self.emit_text(i, text, out);
+            }
+        }
+    }
+
     pub fn feed(&mut self, e: &Value) -> Vec<Out> {
         let mut out = Vec::new();
         self.began.get_or_insert_with(SystemTime::now);
@@ -699,12 +709,12 @@ impl Turn {
             }
         }
         let ended = e["event"] == "result";
-        if ended || matches!(step["state"].as_str(), Some("DONE" | "ERROR")) {
-            let pictures = self.made.fresh(ended);
+        let check_pictures = |made: &mut Generated, out: &mut Vec<Out>, final_check: bool| {
+            let pictures = made.fresh(final_check);
             if !pictures.is_empty() {
                 out.push(Out::Pictures(pictures));
             }
-        }
+        };
         match e["event"].as_str().unwrap_or("") {
             "init" => {
                 let model = e["init"]["model"].as_str().filter(|m| !m.is_empty());
@@ -722,6 +732,7 @@ impl Turn {
                         if let Some(label) = shown_as.filter(|l| !l.is_empty() && !housekeeping)
                             && self.shown.insert(index)
                         {
+                            self.flush_earlier_texts(index, &mut out);
                             out.push(Out::Tool(label.to_string()));
                         }
                         if step["state"] == "ERROR" && self.carded.insert(index)
@@ -739,6 +750,7 @@ impl Turn {
                     "subagent" => {
                         let image = step["subagent_info"]["subagents"].as_array().is_some_and(|l| l.iter().any(|a| a["type_name"] == "image-generator"));
                         if image && self.shown.insert(index) {
+                            self.flush_earlier_texts(index, &mut out);
                             out.push(Out::Tool("generate_image".into()));
                         }
                     }
@@ -759,6 +771,9 @@ impl Turn {
                     }
                     _ => {}
                 }
+                if matches!(step["state"].as_str(), Some("DONE" | "ERROR")) {
+                    check_pictures(&mut self.made, &mut out, false);
+                }
             }
             "result" => {
                 let r = &e["result"];
@@ -766,7 +781,9 @@ impl Turn {
                 let mut left: Vec<(i64, String)> = self.texts.drain().filter(|(_, t)| !t.trim().is_empty()).collect();
                 left.sort_by_key(|(i, _)| *i);
                 for (index, text) in left {
-                    self.emit_text(index, text, &mut out);
+                    if self.shown.insert(index) {
+                        self.emit_text(index, text, &mut out);
+                    }
                 }
                 if !self.said_something && self.quota_err.is_none()
                     && let Some(text) = r["response"].as_str().filter(|t| !t.trim().is_empty())
@@ -777,6 +794,7 @@ impl Turn {
                         out.push(Out::Text(text.trim_end().to_string()));
                     }
                 }
+                check_pictures(&mut self.made, &mut out, ended);
                 let status = r["status"].as_str().unwrap_or("");
                 if let Some(quota) = self.quota_err.take() {
                     out.push(Out::Failed(quota));
@@ -1271,5 +1289,18 @@ mod tests {
         assert!(n2.iter().any(|o| matches!(o, Out::Text(_))));
         let nfin = normal.feed(&json!({"event": "result", "result": {"status": "SUCCESS"}}));
         assert!(!nfin.iter().any(|o| matches!(o, Out::Failed(_))));
+    }
+
+    #[test]
+    fn text_flushes_before_subsequent_tool_and_never_duplicates_on_result() {
+        let mut t = Turn::default();
+        let d1 = t.feed(&json!({"event": "step_update", "step_update": {"step_index": 1, "step_type": "agent_response", "state": "ACTIVE", "text_delta": "Running build.\nSTATUS: CONTINUE"}}));
+        assert!(d1.iter().any(|o| matches!(o, Out::TextDelta(_))));
+        let tool = t.feed(&json!({"event": "step_update", "step_update": {"step_index": 2, "step_type": "tool", "state": "ACTIVE", "tool_name": "run_command"}}));
+        let text_idx = tool.iter().position(|o| matches!(o, Out::Text(s) if s == "Running build.\nSTATUS: CONTINUE"));
+        let tool_idx = tool.iter().position(|o| matches!(o, Out::Tool(n) if n == "run_command"));
+        assert!(text_idx.is_some() && tool_idx.is_some() && text_idx < tool_idx, "buffered text must flush before tool");
+        let fin = t.feed(&json!({"event": "result", "result": {"status": "SUCCESS"}}));
+        assert!(!fin.iter().any(|o| matches!(o, Out::Text(_))), "already-flushed text must not emit again on result");
     }
 }

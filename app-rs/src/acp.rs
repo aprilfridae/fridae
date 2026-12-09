@@ -447,8 +447,7 @@ impl Turn {
         }
     }
 
-    fn flush(&mut self, out: &mut Vec<Out>) {
-        flush_thought(&mut self.thought_buf, out);
+    fn flush_text(&mut self, out: &mut Vec<Out>) {
         let text = std::mem::take(&mut self.text);
         let flushed_before = std::mem::replace(&mut self.lead_flushed, false);
         if text.trim().is_empty() { return; }
@@ -461,6 +460,11 @@ impl Turn {
         if !flushed_before && self.agent == Agent::Agy { out.push(Out::TextDelta(text.clone())); }
         self.said = true;
         out.push(Out::Text(text.trim_end().to_string()));
+    }
+
+    fn flush(&mut self, out: &mut Vec<Out>) {
+        flush_thought(&mut self.thought_buf, out);
+        self.flush_text(out);
     }
 
     /// Processes one `session/update` payload.
@@ -479,8 +483,13 @@ impl Turn {
                 let piece = u["content"]["text"].as_str().or_else(|| u["content"].as_str()).filter(|s| !s.is_empty());
                 if self.agent == Agent::Cursor {
                     self.flush(&mut out);
-                } else if first && piece.is_none() {
-                    out.push(Out::Starting("thinking"));
+                } else {
+                    if !self.text.is_empty() {
+                        self.flush_text(&mut out);
+                    }
+                    if first && piece.is_none() {
+                        out.push(Out::Starting("thinking"));
+                    }
                 }
                 if let Some(p) = piece {
                     self.thought_buf.push_str(p);
@@ -2014,5 +2023,21 @@ done
             "Cursor ACP turns must not start agy helper watcher"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_thought_chunk_flushes_buffered_text_before_thinking_delta() {
+        let mut t = Turn::new(&[], None);
+        let d = t.feed(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Working on it.\nSTATUS: CONTINUE"}}));
+        assert!(d.iter().any(|o| matches!(o, Out::TextDelta(_))));
+        let th = t.feed(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Next thought"}}));
+        let text_idx = th.iter().position(|o| matches!(o, Out::Text(s) if s == "Working on it.\nSTATUS: CONTINUE"));
+        let think_idx = th.iter().position(|o| matches!(o, Out::ThinkingDelta(s) if s == "Next thought"));
+        assert!(text_idx.is_some() && think_idx.is_some() && text_idx < think_idx, "text must flush before thinking delta");
+        // Subsequent thought chunks keep accumulating without flushing the active thought buffer.
+        let th2 = t.feed(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": " more"}}));
+        assert!(matches!(&th2[..], [Out::ThinkingDelta(s)] if s == " more"));
+        let fin = t.finish(&json!({"stopReason": "end_turn"}));
+        assert!(!fin.iter().any(|o| matches!(o, Out::Text(_))), "already-flushed text must not emit again");
     }
 }
