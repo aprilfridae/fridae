@@ -1020,15 +1020,15 @@ pub(crate) mod tests {
     #[test]
     fn slow_down_makes_the_next_question_five_seconds_later() {
         let (_held, s) = setup(&[], vec![]);
-        s.answers.lock().unwrap().extend([json!({"error": "authorization_pending"}), json!({"error": "slow_down", "interval": 6}), json!({"error": "authorization_pending"}), json!({"access_token": TOKEN})]);
+        s.answers.lock().unwrap().extend([json!({"error": "authorization_pending"}), json!({"error": "slow_down", "interval": 15}), json!({"error": "authorization_pending"}), json!({"access_token": TOKEN})]);
         connect();
         wait_until("connected", |v| v["connected"] == true);
         let asks = access_requests(&s);
         assert_eq!(asks.len(), 4);
         let gap = |i: usize| asks[i + 1].0 - asks[i].0;
-        // the interval was 1 (10 ms in tests); after slow_down it is 6 (60 ms) for every question after
-        assert!(gap(1) >= UNIT * 6 && gap(2) >= UNIT * 6, "{:?} {:?}", gap(1), gap(2));
-        assert!(gap(0) < UNIT * 6, "{:?}", gap(0));
+        // the interval was 1 (10 ms in tests); after slow_down it is 15 (150 ms) for every question after
+        assert!(gap(1) >= UNIT * 15 && gap(2) >= UNIT * 15, "{:?} {:?}", gap(1), gap(2));
+        assert!(gap(0) < UNIT * 15, "{:?}", gap(0));
     }
 
     #[test]

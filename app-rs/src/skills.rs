@@ -75,7 +75,8 @@ fn canonical_project(project: Option<&str>) -> Option<String> {
         let dir = PathBuf::from(dir.trim());
         let resolved = if dir.is_absolute() { dir } else { Path::new(raw).join(dir) };
         let s = resolved.to_string_lossy();
-        if let Some(at) = s.find("/.git/worktrees/").or_else(|| s.find("\\.git\\worktrees\\"))
+        let norm = s.replace('\\', "/");
+        if let Some(at) = norm.find("/.git/worktrees/")
             && Path::new(&s[..at]).is_dir()
         {
             return Some(s[..at].to_string());

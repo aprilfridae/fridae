@@ -805,7 +805,13 @@ fn leads_to(link: &Path, target: &Path) -> bool {
         let s = p.to_string_lossy().replace('/', "\\");
         s.strip_prefix(r"\\?\").or_else(|| s.strip_prefix(r"\??\")).unwrap_or(&s).trim_end_matches('\\').to_lowercase()
     };
-    fs::read_link(link).is_ok_and(|to| plain(&to) == plain(target))
+    let Ok(to) = fs::read_link(link) else { return false; };
+    if plain(&to) == plain(target) { return true; }
+    // On Windows runners, TEMP often uses 8.3 short names (e.g. RUNNER~1) while NTFS junctions resolve to the long path.
+    match (fs::canonicalize(&to), fs::canonicalize(target)) {
+        (Ok(a), Ok(b)) => plain(&a) == plain(&b),
+        _ => false,
+    }
 }
 
 #[cfg(windows)]

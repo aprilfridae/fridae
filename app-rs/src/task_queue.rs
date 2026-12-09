@@ -1595,7 +1595,7 @@ pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -
     validate_worktree_op(project, branch, worktree_path)?;
 
     // Refuse if main working tree is dirty (excluding Fridae's own .fridae directory).
-    let (ok_st, status) = git_run(project, &["status", "--porcelain", "--", ".", ":(exclude).fridae"]);
+    let (ok_st, status) = git_stdout(project, &["status", "--porcelain", "--", ".", ":(exclude).fridae"]);
     if !ok_st {
         return Err(format!("Could not check main working tree status: {status}"));
     }
@@ -1605,7 +1605,7 @@ pub fn merge_task_worktree(project: &Path, branch: &str, worktree_path: &Path) -
 
     // If the task worktree still has uncommitted edits, commit them on its branch so nothing is lost.
     if worktree_path.is_dir() && worktree_path.join(".git").exists() {
-        let (ok_wt_st, wt_st) = git_run(worktree_path, &["status", "--porcelain", "--", ".", ":(exclude).fridae"]);
+        let (ok_wt_st, wt_st) = git_stdout(worktree_path, &["status", "--porcelain", "--", ".", ":(exclude).fridae"]);
         if ok_wt_st && !wt_st.trim().is_empty() {
             let _ = git_run(worktree_path, &["add", "-A", "--", ".", ":(exclude).fridae"]);
             if !git_run(worktree_path, &["diff", "--cached", "--quiet"]).0 {
@@ -1715,6 +1715,26 @@ pub(crate) fn git_run(dir: &Path, args: &[&str]) -> (bool, String) {
                 text = if text.is_empty() { err } else { format!("{text}\n{err}") };
             }
             (o.status.success(), text)
+        }
+        Err(e) => (false, format!("Could not run git: {e}")),
+    }
+}
+
+/// Like `git_run`, but returns stdout only on success so stderr warnings (e.g. Windows CRLF notices)
+/// never pollute machine-parsed output such as `status --porcelain`, `rev-parse`, or `symbolic-ref`.
+pub(crate) fn git_stdout(dir: &Path, args: &[&str]) -> (bool, String) {
+    let mut cmd = Command::new("git");
+    cmd.args(projects::GIT_SAFE)
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    paths::quiet(&mut cmd);
+    match cmd.run_output() {
+        Ok(o) if o.status.success() => (true, String::from_utf8_lossy(&o.stdout).trim_end().to_string()),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            let out = String::from_utf8_lossy(&o.stdout).trim_end().to_string();
+            (false, if !err.is_empty() { err } else { out })
         }
         Err(e) => (false, format!("Could not run git: {e}")),
     }

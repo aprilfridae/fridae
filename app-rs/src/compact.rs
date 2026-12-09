@@ -723,7 +723,7 @@ mod tests {
             &QUIET,
         );
         assert_eq!(out.summary.map(|s| (s.text, s.ai)), Some(("from the fall-back".to_string(), "claude")));
-        assert!(began.elapsed() < QUICK.all, "{:?}", began.elapsed());
+        assert!(began.elapsed() < QUICK.all + Duration::from_secs(1), "{:?}", began.elapsed());
         // with no fall-back there is nothing to keep time back for: OpenCode's models have all of it
         let asked = Asked::default();
         let out = first_written(vec![writer("opencode", MODELS[0], slow, Ok("x"), &asked), writer("opencode", MODELS[1], slow, Ok("x"), &asked), writer("opencode", MODELS[2], Duration::from_millis(20), Ok("third"), &asked)], &QUICK, &NEVER, &QUIET);

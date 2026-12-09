@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     agents, alerts, limits, paths, remote_common as rc,
     store_util::{atomic_write_json, clamp_chars, err_json, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool, set_opt_str, set_u32_cap},
-    task_queue::{git_run, run_shell_captured},
+    task_queue::{git_run, git_stdout, run_shell_captured},
 };
 
 /// Maximum run records stored per routine (newest first).
@@ -1412,7 +1412,7 @@ fn check_tree_path_safe(trees_root: &Path, tree: &Path) -> Result<(), String> {
 }
 
 fn git_common_dir(dir: &Path) -> Option<PathBuf> {
-    let (ok, raw) = git_run(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    let (ok, raw) = git_stdout(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]);
     if !ok { return None; }
     let p = PathBuf::from(raw.trim());
     fs::canonicalize(&p).ok().or(Some(p))
@@ -1426,9 +1426,9 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
     if !paths::on_local_disk(&project_dir.display().to_string()) {
         return Err("Routine project folder must be on a local disk.".into());
     }
-    let (ok_repo, _) = git_run(project_dir, &["rev-parse", "--is-inside-work-tree"]);
+    let (ok_repo, _) = git_stdout(project_dir, &["rev-parse", "--is-inside-work-tree"]);
     if !ok_repo { return Err("Routine project folder is not a git repository.".into()); }
-    let (ok_head, head_sha) = git_run(project_dir, &["rev-parse", "HEAD"]);
+    let (ok_head, head_sha) = git_stdout(project_dir, &["rev-parse", "HEAD"]);
     if !ok_head || head_sha.trim().is_empty() { return Err("Routine project repository has no commit yet.".into()); }
     let proj_common = git_common_dir(project_dir).ok_or("Could not resolve project git repository.")?;
     let (head, branch, tree) = (head_sha.trim(), worktree_branch_name(routine_id), trees_root.join(routine_id));
@@ -1437,7 +1437,7 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
     if fs::symlink_metadata(&tree).is_ok() {
         if tree.join(".git").exists() {
             let tree_common = git_common_dir(&tree);
-            let (ok_st, st) = git_run(&tree, &["status", "--porcelain"]);
+            let (ok_st, st) = git_stdout(&tree, &["status", "--porcelain"]);
             let dirty = !ok_st || !st.trim().is_empty();
             if tree_common.as_ref() != Some(&proj_common) {
                 if dirty {
@@ -1448,8 +1448,8 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
                 }
                 if tree.exists() { let _ = fs::remove_dir_all(&tree); }
             } else {
-                let on_branch = git_run(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).1.trim() == branch;
-                let (ok_rev, rev_txt) = git_run(project_dir, &["rev-list", "--count", &format!("{head}..{branch}")]);
+                let on_branch = git_stdout(&tree, &["symbolic-ref", "--short", "-q", "HEAD"]).1.trim() == branch;
+                let (ok_rev, rev_txt) = git_stdout(project_dir, &["rev-list", "--count", &format!("{head}..{branch}")]);
                 if !dirty && on_branch && ok_rev && rev_txt.trim().parse::<usize>().ok() == Some(0) {
                     let (ok_co, why) = git_run(&tree, &["checkout", "-q", "-B", &branch, head]);
                     if !ok_co {
@@ -1482,7 +1482,7 @@ pub fn cleanup_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
     if !safe_routine_id(routine_id) || !paths::on_local_disk(&project_dir.display().to_string()) { return; }
     let tree = trees_root.join(routine_id);
     if check_tree_path_safe(trees_root, &tree).is_err() || !tree.join(".git").exists() { return; }
-    let (ok_st, st) = git_run(&tree, &["status", "--porcelain"]);
+    let (ok_st, st) = git_stdout(&tree, &["status", "--porcelain"]);
     if ok_st && st.trim().is_empty() {
         let _ = git_run(project_dir, &["worktree", "remove", "--force", &tree.display().to_string()]);
         if tree.exists() && check_tree_path_safe(trees_root, &tree).is_ok() { let _ = fs::remove_dir_all(&tree); }
