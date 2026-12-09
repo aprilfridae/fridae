@@ -66,6 +66,10 @@ def bundle(watch=False):
             if fname.endswith(".css"):
                 os.remove(os.path.join(CHUNKS_DIR, fname))
             elif fname.endswith(".js"):
+                full = os.path.join(CHUNKS_DIR, fname)
+                if os.path.getsize(full) == 0:
+                    with open(full, "wb") as fh:
+                        fh.write(b"\n")
                 chunks.append(fname)
     write_manifest()
     print("Bundled ui/app.js (%.1f KB, %d chunks), ui/app.css (%.1f KB) and ui/graph3d.js (%.1f KB)."

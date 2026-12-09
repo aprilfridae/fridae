@@ -360,7 +360,11 @@ where
         }
         let sha = info["sha256"].as_str().unwrap_or("");
         let size = info["size"].as_u64().unwrap_or(0);
-        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) || size == 0 || size > MAX_FILE_BYTES {
+        if sha.len() != 64
+            || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || (size == 0 && REQUIRED_FILES.contains(&rel.as_str()))
+            || size > MAX_FILE_BYTES
+        {
             return Err(format!("Invalid checksum or size for {rel}."));
         }
         total_bytes = total_bytes.saturating_add(size);
@@ -692,6 +696,14 @@ mod tests {
         // Re-syncing identical manifest is a no-op; an older manifest is skipped.
         assert_eq!(apply_manifest(&live, &bundled, "dockert1", &css_remote, |_| panic!("should not fetch")).unwrap(), SyncOutcome::UpToDate);
         assert_eq!(apply_manifest(&live, &bundled, "dockert1", &remote, |_| panic!("should not fetch")).unwrap(), SyncOutcome::SkippedOlder);
+
+        // Empty 0-byte esbuild chunks (e.g. CSS-only split modules) sync cleanly too.
+        fs::write(remote_dir.join("chunks").join("chunk-EMPTY.js"), b"").unwrap();
+        let mut empty_chunk_remote = build_manifest(&remote_dir);
+        empty_chunk_remote["built_at"] = json!(2800);
+        let out_empty = apply_manifest(&live, &bundled, "dockert1", &empty_chunk_remote, |rel| fs::read(remote_dir.join(rel)).map_err(|e| e.to_string())).unwrap();
+        assert_eq!(out_empty, SyncOutcome::Synced { hash: empty_chunk_remote["hash"].as_str().unwrap().into(), downloaded: 1, reused: 4, css_only: false });
+        assert_eq!(fs::read(live.join("chunks").join("chunk-EMPTY.js")).unwrap(), b"");
 
         // Tampered file fails SHA-256 verification and keeps previous valid live dir intact!
         let bad_remote = make_ui(&remote_dir, b"console.log('v3');", b"export const x=1;", 3000);
