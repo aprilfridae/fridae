@@ -766,7 +766,15 @@ fn junction(target: &Path, link: &Path) -> Result<(), String> {
         let s = p.to_string_lossy().replace('/', "\\");
         s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
     };
-    let (t, l) = (plain(target), plain(link));
+    // The runners' %TEMP% often carries an 8.3 short name (RUNNER~1) and `mklink` rejects that link path with
+    // "The filename, directory name, or volume label syntax is incorrect." Use the long form of both paths.
+    let canon = |p: &Path| -> Option<String> {
+        let s = fs::canonicalize(p).ok()?.to_string_lossy().replace('/', "\\");
+        Some(s.strip_prefix(r"\\?\").unwrap_or(s.as_str()).to_string())
+    };
+    let name = link.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let l = link.parent().and_then(canon).map(|dir| format!("{}\\{name}", dir.trim_end_matches('\\'))).unwrap_or_else(|| plain(link));
+    let t = canon(target).unwrap_or_else(|| plain(target));
     if !target.is_absolute() || !link.is_absolute() {
         return Err(format!("not absolute: target {t:?}, link {l:?}"));
     }
