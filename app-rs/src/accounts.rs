@@ -781,10 +781,13 @@ fn junction(target: &Path, link: &Path) -> Result<(), String> {
     if [&t, &l].iter().any(|s| s.contains(['"', '%', '\r', '\n'])) {
         return Err(format!("unsafe characters: target {t:?}, link {l:?}"));
     }
-    // Separate arguments, as cmd's own `/C` parsing expects. stdin is null and a kill after 10 s keeps a stuck
-    // child from holding the whole test run; stdout/stderr are read for the caller's own message.
+    // The whole line is one argument, as mklink is normally typed (`cmd /C "mklink /J <link> <target>"`): cmd's own
+    // quoting, not per-argument joins. stdin is null and a kill after 10 s keeps a stuck child from holding the
+    // whole test run; stdout/stderr are read for the caller's own message.
+    use std::os::windows::process::CommandExt;
     let mut c = std::process::Command::new(cmd_exe());
-    c.args(["/C", "mklink", "/J"]).arg(&l).arg(&t)
+    c.arg("/C")
+        .raw_arg(format!("\"mklink /J \"{l}\" \"{t}\"\""))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
