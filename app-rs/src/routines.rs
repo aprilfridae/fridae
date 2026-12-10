@@ -58,6 +58,16 @@ const UPSTREAM_NOTEPAD_CAP: usize = 4 * 1024;
 const UPSTREAM_TOTAL_CAP: usize = 12 * 1024;
 /// Inactivity watchdog timeout (seconds): stop stalled routine runs that produce no activity for 10 minutes.
 const INACTIVITY_TIMEOUT_SECS: f64 = 600.0;
+/// A pipeline stage's `verify_cmd` is typically a project's full test suite, which takes far longer than a pre-check:
+/// it gets up to 30 minutes, never more than what is left of the run's own `max_run_minutes`.
+const STAGE_VERIFY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+fn stage_verify_timeout(max_run: Option<Duration>, run_elapsed: Duration) -> Duration {
+    match max_run {
+        Some(cap) => STAGE_VERIFY_TIMEOUT.min(cap.saturating_sub(run_elapsed)).max(Duration::from_secs(60)),
+        None => STAGE_VERIFY_TIMEOUT,
+    }
+}
 /// Maximum days ahead searched when finding the next matching local calendar slot.
 const MAX_SEARCH_DAYS: u32 = 366;
 
@@ -2485,14 +2495,15 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
                         break;
                     }
                     if let Some(cmd) = st.verify_cmd.as_deref() {
-                        let v_res = run_pre_check_with_timeout(cmd, &verify_cwd, Duration::from_secs(300));
+                        let v_limit = stage_verify_timeout(max_run_dur, run_started.elapsed());
+                        let v_res = run_pre_check_with_timeout(cmd, &verify_cwd, v_limit);
                         if !v_res.timed_out && v_res.exit_code == 0 {
                             stage_ok = true;
                             stage_error = None;
                             break;
                         }
                         let v_err = if v_res.timed_out {
-                            format!("Verification `{cmd}` timed out after 300s.")
+                            format!("Verification `{cmd}` timed out after {}s.", v_limit.as_secs())
                         } else {
                             format!("Verification `{cmd}` exited {}:\n{}", v_res.exit_code, clamp_chars(v_res.output.trim(), 2000))
                         };
@@ -2610,6 +2621,16 @@ fn resolve_routine_target_agent(agent_id: Option<&str>) -> Result<crate::server_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stage verifier is usually a full test suite: 300 s could never fit one, so a real pass timed out every time.
+    #[test]
+    fn stage_verify_gets_a_test_suite_budget_within_the_runs_own_cap() {
+        let mins = |m: u64| Duration::from_secs(m * 60);
+        assert_eq!(stage_verify_timeout(None, mins(5)), mins(30));
+        assert_eq!(stage_verify_timeout(Some(mins(420)), mins(60)), mins(30), "a long run gives the full 30 minutes");
+        assert_eq!(stage_verify_timeout(Some(mins(60)), mins(50)), mins(10), "never past the run's own cap");
+        assert_eq!(stage_verify_timeout(Some(mins(60)), mins(75)), mins(1), "an overrun still gets one minute to report");
+    }
 
     #[test]
     fn interval_and_manual_schedules_advance_cleanly() {
