@@ -12850,7 +12850,9 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
 
     /// Waits (a few seconds at most) until `what` holds for the chat.
     fn until(a: &Arc<Agent>, what: impl Fn(&State) -> bool) {
-        let end = std::time::Instant::now() + Duration::from_secs(30);
+        // A loaded shared runner can take far longer than a quiet machine; this only lengthens the failure path,
+        // it changes nothing the test asserts.
+        let end = std::time::Instant::now() + Duration::from_secs(120);
         while !what(&a.st.lock().unwrap()) {
             assert!(std::time::Instant::now() < end, "it never came");
             thread::sleep(Duration::from_millis(20));

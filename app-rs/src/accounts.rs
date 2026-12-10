@@ -743,7 +743,7 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
             }
             if fs::symlink_metadata(&to).is_err() {
                 if from.is_dir() {
-                    let _ = junction(&from, &to) || std::os::windows::fs::symlink_dir(&from, &to).is_ok();
+                    let _ = junction(&from, &to).is_ok() || std::os::windows::fs::symlink_dir(&from, &to).is_ok();
                 } else if (std::os::windows::fs::symlink_file(&from, &to).is_ok() || hard_link_in(dir, name, &from)) && !ours {
                     made.push(name.to_string());
                 }
@@ -758,26 +758,61 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
 }
 
 #[cfg(windows)]
-fn junction(target: &Path, link: &Path) -> bool {
+fn junction(target: &Path, link: &Path) -> Result<(), String> {
+    use crate::paths::Start;
+    use std::io::Read;
+    use std::time::Instant;
     let plain = |p: &Path| {
         let s = p.to_string_lossy().replace('/', "\\");
         s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
     };
     let (t, l) = (plain(target), plain(link));
-    if !target.is_absolute() || !link.is_absolute() || [&t, &l].iter().any(|s| s.contains(['"', '%', '\r', '\n'])) { return false; }
-    // Separate arguments, as cmd's own `/C` parsing expects (a pre-quoted single string failed on the Windows runners):
-    // paths never carry a double quote (guarded above), so std's quoting cannot confuse cmd.
+    if !target.is_absolute() || !link.is_absolute() {
+        return Err(format!("not absolute: target {t:?}, link {l:?}"));
+    }
+    if [&t, &l].iter().any(|s| s.contains(['"', '%', '\r', '\n'])) {
+        return Err(format!("unsafe characters: target {t:?}, link {l:?}"));
+    }
+    // Separate arguments, as cmd's own `/C` parsing expects. stdin is null and a kill after 10 s keeps a stuck
+    // child from holding the whole test run; stdout/stderr are read for the caller's own message.
     let mut c = std::process::Command::new(cmd_exe());
-    c.args(["/C", "mklink", "/J"])
-        .arg(&l)
-        .arg(&t)
+    c.args(["/C", "mklink", "/J"]).arg(&l).arg(&t)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     paths::quiet(&mut c);
-    let made = paths::Start::run_status(&mut c).is_ok_and(|s| s.success()) && fs::symlink_metadata(link).is_ok_and(|m| is_link(&m));
-    if made && !leads_to(link, target) { remove_link(link); return false; }
-    made
+    let mut child = c.start().map_err(|e| format!("could not start mklink: {e}"))?;
+    let (mut out, mut err) = (String::new(), String::new());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
+                let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
+                return Err(format!("mklink timed out after 10s (stdout {out:?}, stderr {err:?})"));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("mklink wait failed: {e}"));
+            }
+        }
+    };
+    let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
+    let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
+    if !status.success() || fs::symlink_metadata(link).is_err() || !fs::symlink_metadata(link).is_ok_and(|m| is_link(&m)) {
+        return Err(format!("mklink /J {l:?} {t:?} -> {status} (stdout {out:?}, stderr {err:?}; link exists {})", link.exists()));
+    }
+    if !leads_to(link, target) {
+        let to = fs::read_link(link).ok();
+        remove_link(link);
+        return Err(format!("mklink made a link to {to:?}, not {t:?}"));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -2185,7 +2220,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_junction_is_checked_to_lead_where_it_was_meant_to() {
-        use std::os::windows::fs::MetadataExt;
         let root = paths::test_dir("accounts-win-junction");
         let _ = fs::remove_dir_all(&root);
         let (target, other) = (root.join("Target"), root.join("other"));
@@ -2193,19 +2227,10 @@ mod tests {
         fs::create_dir_all(&other).unwrap();
         assert!(cmd_exe().ends_with(r"System32\cmd.exe") && cmd_exe().is_absolute());
         let link = root.join("link");
-        // TEMPORARY diagnostic: the failure output carries this when the assertion trips.
-        let probe = root.join("probe");
-        let shown = |p: &Path| (p.exists(), fs::symlink_metadata(p).map(|m| m.file_attributes()).ok(), fs::read_link(p).ok());
-        let out = paths::Start::run_output(std::process::Command::new(cmd_exe()).args(["/C", "mklink", "/J"]).arg(&probe).arg(&target));
-        eprintln!(
-            "junction probe: cmd={:?} target={:?} link={:?} run={:?} probe={:?}",
-            cmd_exe(),
-            target,
-            link,
-            out.as_ref().map(|o| (o.status.code(), String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).trim().to_string())),
-            shown(&probe)
-        );
-        assert!(junction(&target, &link), "junction({target:?}, {link:?}) failed; probe above");
+        // The message carries mklink's own words, so a runner that refuses junctions says exactly why.
+        if let Err(why) = junction(&target, &link) {
+            panic!("junction({target:?}, {link:?}) failed: {why}");
+        }
         assert!(leads_to(&link, &target) && leads_to(&link, &root.join("target")), "case does not matter");
         assert!(!leads_to(&link, &other) && !leads_to(&root.join("nothing"), &target));
         remove_link(&link);
