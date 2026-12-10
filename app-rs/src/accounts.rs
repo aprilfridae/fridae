@@ -778,21 +778,20 @@ fn junction(target: &Path, link: &Path) -> Result<(), String> {
     if !target.is_absolute() || !link.is_absolute() {
         return Err(format!("not absolute: target {t:?}, link {l:?}"));
     }
-    if [&t, &l].iter().any(|s| s.contains(['"', '%', '\r', '\n'])) {
+    if [&t, &l].iter().any(|s| s.contains(['"', '\'', '%', '\r', '\n'])) {
         return Err(format!("unsafe characters: target {t:?}, link {l:?}"));
     }
-    // The whole line is one argument, as mklink is normally typed (`cmd /C "mklink /J <link> <target>"`): cmd's own
-    // quoting, not per-argument joins. stdin is null and a kill after 10 s keeps a stuck child from holding the
-    // whole test run; stdout/stderr are read for the caller's own message.
-    use std::os::windows::process::CommandExt;
-    let mut c = std::process::Command::new(cmd_exe());
-    c.arg("/C")
-        .raw_arg(format!("\"mklink /J \"{l}\" \"{t}\"\""))
+    // `cmd /C mklink` cannot parse these paths on the Windows runners (three argument forms all failed), so create
+    // the junction through PowerShell's Win32 call instead. stdin is null and a kill after 10 s keeps a stuck child
+    // from holding the whole test run; stdout/stderr are read for the caller's own message.
+    let mut c = std::process::Command::new("powershell");
+    c.args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!("New-Item -ItemType Junction -Path '{l}' -Target '{t}' | Out-Null"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     paths::quiet(&mut c);
-    let mut child = c.start().map_err(|e| format!("could not start mklink: {e}"))?;
+    let mut child = c.start().map_err(|e| format!("could not start the junction command: {e}"))?;
     let (mut out, mut err) = (String::new(), String::new());
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
@@ -804,24 +803,24 @@ fn junction(target: &Path, link: &Path) -> Result<(), String> {
                 let _ = child.wait();
                 let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
                 let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
-                return Err(format!("mklink timed out after 10s (stdout {out:?}, stderr {err:?})"));
+                return Err(format!("junction command timed out after 10s (stdout {out:?}, stderr {err:?})"));
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("mklink wait failed: {e}"));
+                return Err(format!("junction command wait failed: {e}"));
             }
         }
     };
     let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
     let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
     if !status.success() || fs::symlink_metadata(link).is_err() || !fs::symlink_metadata(link).is_ok_and(|m| is_link(&m)) {
-        return Err(format!("mklink /J {l:?} {t:?} -> {status} (stdout {out:?}, stderr {err:?}; link exists {})", link.exists()));
+        return Err(format!("junction {l:?} -> {t:?} -> {status} (stdout {out:?}, stderr {err:?}; link exists {})", link.exists()));
     }
     if !leads_to(link, target) {
         let to = fs::read_link(link).ok();
         remove_link(link);
-        return Err(format!("mklink made a link to {to:?}, not {t:?}"));
+        return Err(format!("junction created a link to {to:?}, not {t:?}"));
     }
     Ok(())
 }
