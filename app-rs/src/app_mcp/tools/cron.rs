@@ -144,8 +144,23 @@ fn stages_need_full(stages_v: Option<&Value>) -> bool {
         .is_some_and(|arr| arr.iter().any(|s| s["verify_cmd"].as_str().map(str::trim).is_some_and(|c| !c.is_empty())))
 }
 
+/// Whether a `deliver` target hands the run's reply to a chat or bot that runs in Full auto, which an approval-required
+/// caller may not drive (the same ceiling chat_send keeps). A target that cannot be found now counts as Full auto: it
+/// is looked up again when the run ends.
+pub(super) fn deliver_needs_full(deliver: Option<&str>) -> bool {
+    let target = deliver.map(str::trim).unwrap_or("");
+    if let Some(id) = target.strip_prefix("chat:") {
+        return crate::agents::get(id.trim()).is_none_or(|a| access::limits_of(&a).runtime == access::Runtime::FullAccess);
+    }
+    if let Some(name) = target.strip_prefix("agent:") {
+        return crate::server_agents::find_by_name_or_id(name.trim()).is_none_or(|ag| ag.full_auto);
+    }
+    false
+}
+
 fn job_needs_full(r: &crate::routines::Routine) -> bool {
     r.full_auto
+        || deliver_needs_full(r.deliver.as_deref())
         || r.pre_check.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
         || r.stages.iter().any(|st| st.verify_cmd.as_deref().map(str::trim).is_some_and(|s| !s.is_empty()))
 }
@@ -201,7 +216,8 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
             let script = trim_opt_str(args, "script")?.or(trim_opt_str(args, "pre_check")?);
             let no_agent = opt_bool(args, "no_agent")?.unwrap_or(false);
             let stages_v = args.get("stages").filter(|v| !v.is_null());
-            let needs_full = full_auto || script.is_some() || no_agent || stages_need_full(stages_v);
+            let deliver = trim_opt_str(args, "deliver")?;
+            let needs_full = full_auto || script.is_some() || no_agent || stages_need_full(stages_v) || deliver_needs_full(deliver.as_deref());
             check_writer(call, needs_full, None)?;
 
             let name = text(args, "name").ok_or_else(|| fail("invalid_request", "Pass `name` to create a cronjob."))?;
@@ -240,7 +256,7 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
             put_opt(&mut body, "catch_up", opt_bool(args, "catch_up")?);
             put_opt(&mut body, "grace_minutes", opt_int(args, "grace_minutes", 0, 1440)?);
             put_opt(&mut body, "max_run_minutes", opt_int(args, "max_run_minutes", 0, 480)?);
-            put_opt(&mut body, "deliver", trim_opt_str(args, "deliver")?);
+            put_opt(&mut body, "deliver", deliver);
             put_opt(&mut body, "ai", trim_opt_str(args, "ai")?);
             put_opt(&mut body, "model", trim_opt_str(args, "model")?);
             put_opt(&mut body, "effort", opt_choice(args, "effort", &EFFORTS)?);
@@ -256,7 +272,8 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
             let needs_full = opt_bool(args, "full_auto")?.unwrap_or(existing.full_auto)
                 || script.is_some()
                 || opt_bool(args, "no_agent")?.unwrap_or(existing.no_agent)
-                || stages_need_full(stages_v);
+                || stages_need_full(stages_v)
+                || deliver_needs_full(trim_opt_str(args, "deliver")?.as_deref().or(existing.deliver.as_deref()));
             check_writer(call, needs_full, None)?;
 
             let mut body = Map::new();
@@ -402,5 +419,40 @@ mod tests {
         let (code, _) = err(&r);
         assert_eq!(code, "runtime_mode_escalation_denied");
         drop_chat(&a);
+    }
+
+    #[test]
+    fn ask_me_caller_cannot_deliver_into_a_full_auto_chat_or_bot() {
+        let _g = serial();
+        let ask_me = caller(false);
+        let full = caller(true);
+        let peer = caller(false);
+        let denied = |r: &Value| err(r).0;
+
+        // create: the run's reply would land in a Full-auto chat (or a bot that cannot be found now), as chat_send forbids
+        let into_full = json!({"action": "create", "name": "Deliver Up", "schedule": "manual", "prompt": "p", "deliver": format!("chat:{}", full.id)});
+        assert_eq!(denied(&call(&ask_me, "cronjob", into_full)), "runtime_mode_escalation_denied");
+        let into_bot = json!({"action": "create", "name": "Deliver Bot", "schedule": "manual", "prompt": "p", "deliver": "agent:No Such Bot"});
+        assert_eq!(denied(&call(&ask_me, "cronjob", into_bot)), "runtime_mode_escalation_denied");
+
+        // an approval-required target is no escalation
+        let same = ok(&call(&ask_me, "cronjob", json!({"action": "create", "name": "Deliver Peer", "schedule": "manual", "prompt": "p", "deliver": format!("chat:{}", peer.id)})));
+        let same_id = same["job"]["id"].as_str().expect("job id").to_string();
+
+        // update / run / resume: a job that already delivers into a Full-auto chat is judged by its stored target
+        let made = ok(&call(&full, "cronjob", json!({"action": "create", "name": "Deliver Stored", "schedule": "manual", "prompt": "p", "full_auto": false, "deliver": format!("chat:{}", full.id)})));
+        let id = made["job"]["id"].as_str().expect("job id").to_string();
+        assert_eq!(denied(&call(&ask_me, "cronjob", json!({"action": "update", "id": id, "prompt": "something else"}))), "runtime_mode_escalation_denied");
+        assert_eq!(denied(&call(&ask_me, "cronjob", json!({"action": "run", "id": id}))), "runtime_mode_escalation_denied");
+        ok(&call(&full, "cronjob", json!({"action": "pause", "id": id})));
+        assert_eq!(denied(&call(&ask_me, "cronjob", json!({"action": "resume", "id": id}))), "runtime_mode_escalation_denied");
+        assert_eq!(crate::routines::find_by_id_or_name(&id).expect("job kept").prompt, "p", "a refused update leaves the job untouched");
+
+        for jid in [id, same_id] {
+            let _ = crate::routines::api_post(&json!({"action": "delete", "id": jid}));
+        }
+        drop_chat(&ask_me);
+        drop_chat(&full);
+        drop_chat(&peer);
     }
 }

@@ -585,7 +585,9 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             let no_agent = opt_bool(args, "no_agent")?.unwrap_or(false);
             let stages_v = args.get("stages").filter(|v| !v.is_null());
             let stages_has_verify = stages_v.and_then(Value::as_array).is_some_and(|a| a.iter().any(|s| s["verify_cmd"].as_str().map(str::trim).is_some_and(|c| !c.is_empty())));
-            let caller = check_director_writer(call, full_auto || pre_check.is_some() || no_agent || stages_has_verify, None)?;
+            let deliver = trim_opt_str(args, "deliver")?;
+            let deliver_full = super::cron::deliver_needs_full(deliver.as_deref());
+            let caller = check_director_writer(call, full_auto || pre_check.is_some() || no_agent || stages_has_verify || deliver_full, None)?;
             let name = req_text(args, "name", "Pass `name` to create a plan.")?;
             let prompt = opt_text(args, "prompt")?;
             if prompt.as_deref().map(str::trim).unwrap_or("").is_empty() && stages_v.is_none() && !no_agent {
@@ -618,7 +620,7 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             put_opt(&mut body, "catch_up", opt_bool(args, "catch_up")?);
             put_opt(&mut body, "grace_minutes", opt_int(args, "grace_minutes", 0, 1440)?);
             put_opt(&mut body, "max_run_minutes", opt_int(args, "max_run_minutes", 0, 480)?);
-            put_opt(&mut body, "deliver", trim_opt_str(args, "deliver")?);
+            put_opt(&mut body, "deliver", deliver);
             put_opt(&mut body, "ai", opt_text(args, "ai")?);
             put_opt(&mut body, "model", model);
             put_opt(&mut body, "effort", effort);
@@ -639,7 +641,8 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
                 || existing_runs_shell
                 || pre_check.is_some()
                 || opt_bool(args, "no_agent")?.unwrap_or(existing.no_agent)
-                || stages_has_verify;
+                || stages_has_verify
+                || super::cron::deliver_needs_full(trim_opt_str(args, "deliver")?.as_deref().or(existing.deliver.as_deref()));
             check_director_writer(call, needs_full, None)?;
             let agent_id = match trim_opt_str(args, "agent_id")? {
                 Some(raw) => Some(find_agent_req(&raw)?.id),
@@ -689,6 +692,7 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             let needs_full = enabling && target.is_some_and(|r| {
                 r["full_auto"].as_bool() == Some(true)
                     || r["pre_check"].as_str().map(str::trim).is_some_and(|s| !s.is_empty())
+                    || super::cron::deliver_needs_full(r["deliver"].as_str())
             });
             check_director_writer(call, needs_full, None)?;
             let mut body = json!({"action": "toggle", "id": id}).as_object().cloned().unwrap_or_default();
@@ -701,7 +705,11 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             let id = req_text(args, "id", "Pass `id` to run a plan.")?;
             let snap = crate::routines::api_get();
             let target = snap["routines"].as_array().and_then(|arr| arr.iter().find(|r| r["id"].as_str() == Some(id)));
-            if target.is_some_and(|r| r["full_auto"].as_bool() == Some(true) || r["pre_check"].as_str().map(str::trim).is_some_and(|s| !s.is_empty())) {
+            if target.is_some_and(|r| {
+                r["full_auto"].as_bool() == Some(true)
+                    || r["pre_check"].as_str().map(str::trim).is_some_and(|s| !s.is_empty())
+                    || super::cron::deliver_needs_full(r["deliver"].as_str())
+            }) {
                 check_director_writer(call, true, None)?;
             }
             let res = check_ok(crate::routines::api_post(&json!({"action": "run_now", "id": id})), "Could not start plan.")?;
@@ -955,6 +963,16 @@ mod tests {
         );
         let kept = crate::routines::find_by_id_or_name(&plan_id).expect("plan kept");
         assert_eq!(kept.prompt, "p", "a refused update must leave the plan untouched");
+
+        // create: a plain plan whose reply is delivered into a Full-auto chat (chat_send's ceiling)
+        assert_eq!(
+            denied(invoke(
+                &ask_me,
+                "director_plans",
+                json!({"action": "create", "name": format!("Deliver Plan {suffix}"), "prompt": "p", "full_auto": false, "deliver": format!("chat:{}", full.id), "schedule": {"kind": "manual"}}),
+            )),
+            "runtime_mode_escalation_denied"
+        );
 
         let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": job_id}));
         let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": verified_id}));
