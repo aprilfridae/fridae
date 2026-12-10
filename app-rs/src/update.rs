@@ -273,6 +273,52 @@ fn safe_release_name(name: &str) -> bool {
         && (lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".appimage") || lower.ends_with(".dmg"))
 }
 
+/// SHA-256 of each dev-release archive, keyed by path and file identity (size, mtime, and on Unix inode + ctime).
+/// Every paired machine on the `dev` channel asks for the manifest once a minute, and the archives run to
+/// gigabytes, so each file is hashed once per change rather than once per request. A stale entry could only make a
+/// client's own checksum check fail; it can never vouch for different bytes, because any write moves ctime.
+static DEV_DIGESTS: Mutex<Option<std::collections::HashMap<PathBuf, (String, String)>>> = Mutex::new(None);
+#[cfg(test)]
+static DEV_HASHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn file_stamp(meta: &fs::Metadata) -> String {
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{mtime}:{}:{}:{}", meta.len(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+    }
+    #[cfg(not(unix))]
+    format!("{}:{mtime}", meta.len())
+}
+
+fn dev_release_digest(p: &Path, meta: &fs::Metadata) -> Option<String> {
+    let stamp = file_stamp(meta);
+    if let Some((s, hex)) = DEV_DIGESTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(p))
+        && *s == stamp
+    {
+        return Some(hex.clone());
+    }
+    let mut f = fs::File::open(p).ok()?;
+    let mut sha = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match f.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => sha.update(&buf[..n]),
+            Err(_) => return None,
+        }
+    }
+    #[cfg(test)]
+    DEV_HASHED.fetch_add(1, Ordering::SeqCst);
+    let hex = paths::hex(&sha.finalize());
+    // Only remember a digest for a file that did not change while it was read.
+    if fs::symlink_metadata(p).is_ok_and(|after| file_stamp(&after) == stamp) {
+        DEV_DIGESTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(p.to_path_buf(), (stamp, hex.clone()));
+    }
+    Some(hex)
+}
+
 /// `GET /api/dev-releases/manifest`: lists verified artifacts placed in `private_dir()/dev-releases/` for paired LAN peers.
 pub fn dev_releases_manifest() -> Value {
     let dir = dev_releases_dir();
@@ -287,26 +333,17 @@ pub fn dev_releases_manifest() -> Value {
         if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MOST_DOWNLOAD {
             continue;
         }
-        let Ok(mut f) = fs::File::open(&p) else { continue };
-        let mut sha = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
-        let mut ok = true;
-        loop {
-            match f.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => sha.update(&buf[..n]),
-                Err(_) => { ok = false; break; }
-            }
-        }
-        if !ok {
-            continue;
-        }
-        let hex = paths::hex(&sha.finalize());
+        let Some(hex) = dev_release_digest(&p, &meta) else { continue };
         assets.push(json!({
             "name": name,
             "size": meta.len(),
             "digest": format!("sha256:{hex}"),
         }));
+    }
+    // forget archives that are gone, so the cache never outgrows the folder
+    let listed: Vec<PathBuf> = assets.iter().filter_map(|a| a["name"].as_str().map(|n| dir.join(n))).collect();
+    if let Some(m) = DEV_DIGESTS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.retain(|k, _| !k.starts_with(&dir) || listed.contains(k));
     }
     assets.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     json!({"ok": true, "tag_name": "dev", "version": VERSION, "assets": assets})
@@ -1065,6 +1102,45 @@ mod tests {
         assert!(!safe_release_name("../Fridae.zip"));
         assert!(!safe_release_name(".hidden.zip"));
         assert!(!safe_release_name("secrets.json"));
+    }
+
+    /// The manifest is asked for once a minute by every dev-channel machine: each archive is hashed once per change.
+    #[test]
+    fn dev_releases_manifest_hashes_each_archive_once_per_change() {
+        let dir = dev_releases_dir();
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("Fridae-linux-x86_64.tar.gz");
+        fs::write(&big, vec![7u8; 64 << 20]).unwrap();
+        fs::write(dir.join("Fridae.zip"), b"zip v1").unwrap();
+        let digest = |m: &Value, n: &str| m["assets"].as_array().unwrap().iter().find(|a| a["name"] == n).map(|a| a["digest"].as_str().unwrap().to_string());
+        let hashed = || DEV_HASHED.load(Ordering::SeqCst);
+
+        let (h0, t0) = (hashed(), std::time::Instant::now());
+        let first = dev_releases_manifest();
+        let cold = t0.elapsed();
+        assert_eq!(hashed() - h0, 2, "both archives hashed the first time");
+        let (h1, t1) = (hashed(), std::time::Instant::now());
+        let again = dev_releases_manifest();
+        let warm = t1.elapsed();
+        assert_eq!(hashed() - h1, 0, "an unchanged archive is never hashed again");
+        assert_eq!(first, again);
+        eprintln!("dev-releases manifest with a 64 MiB archive: cold {cold:?}, warm {warm:?}");
+
+        // a rewrite (same name and size, new bytes) is noticed and hashed again
+        let before = digest(&again, "Fridae.zip");
+        fs::write(dir.join("Fridae.zip"), b"zip v2").unwrap();
+        let h2 = hashed();
+        let changed = dev_releases_manifest();
+        assert_eq!(hashed() - h2, 1, "only the changed archive is hashed again");
+        assert_ne!(digest(&changed, "Fridae.zip"), before);
+        assert_eq!(digest(&changed, "Fridae.zip").unwrap(), format!("sha256:{}", paths::hex(&Sha256::digest(b"zip v2"))));
+
+        // a removed archive leaves the cache too
+        fs::remove_file(&big).unwrap();
+        assert!(digest(&dev_releases_manifest(), "Fridae-linux-x86_64.tar.gz").is_none());
+        assert!(!DEV_DIGESTS.lock().unwrap().as_ref().unwrap().contains_key(&big));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// `ready.json` is only believed about a program inside the stage folder: one it names anywhere else (an AI's
