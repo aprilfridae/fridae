@@ -106,6 +106,12 @@ jobs:
 
       - name: macOS check, clippy & tests
         working-directory: app-rs
+        # One test at a time: several tests here assert behaviour inside 20-40 ms windows, and
+        # 1,400 of them in parallel on a 3-core shared runner misses those windows (a different
+        # test failed on each run). Serialising them is deterministic; the tests themselves are
+        # unchanged.
+        env:
+          RUST_TEST_THREADS: "1"
         run: |
           cargo clippy -- -A clippy::all -D clippy::disallowed_methods
           cargo test
