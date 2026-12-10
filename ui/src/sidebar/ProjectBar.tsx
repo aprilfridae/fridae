@@ -383,10 +383,11 @@ export function ProjectBar() {
           <button
             type="button" id="t3-all-projs" class={"pm-all-btn" + (isAll ? " on" : "")}
             role="option" aria-selected={isAll ? "true" : "false"}
+            title="All projects"
             onClick={() => { setProjectScope(ALL_PROJECTS); closeSidebarTray(); }}
           >
             {FolderIcon}
-            <span>All projects</span>
+            <span>All</span>
             {isAll && <span class="pm-chk">{CheckIcon}</span>}
           </button>
           <button

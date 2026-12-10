@@ -1,6 +1,6 @@
 /* Chat file changes sheet (ui/src/changes/Changes.tsx). */
-.cd-sheet { display: flex; flex-direction: column; min-height: 0; padding: 1px 12px 10px; outline: none; }
-.cd-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 4px 10px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.cd-sheet { display: flex; flex-direction: column; min-height: 0; padding: 1px 13px 12px; outline: none; }
+.cd-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .cd-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .cd-head .grow { flex: 1; }
 .cd-pick { position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
@@ -14,13 +14,13 @@
 .cd-x { display: grid; place-items: center; width: 28px; height: 28px; border-radius: var(--r-s); border: 0; background: none; color: var(--dim); cursor: pointer; }
 .cd-x:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 
-.cd-files { flex: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 8px 14px; list-style: none; border-bottom: 1px solid var(--line); max-height: 76px; overflow-y: auto; }
+.cd-files { flex: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 8px 12px; list-style: none; border-bottom: 1px solid var(--line); max-height: 76px; overflow-y: auto; }
 .cd-files button { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 4px; border-radius: calc(var(--r-s) * 0.75); border: 0; background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); font: 400 12.5px/1 var(--sans); cursor: pointer; white-space: nowrap; }
 .cd-files button:hover { background: color-mix(in srgb, var(--text) 10%, transparent); }
 .cd-files i { font: 500 11.5px/1 var(--mono); }
 .cd-files i:empty { display: none; }
 
-.cd-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 8px 0 4px; overscroll-behavior: contain; }
+.cd-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 10px 10px 4px; overscroll-behavior: contain; }
 .cd-file { border: 1px solid var(--line); border-radius: var(--r-m); margin: 0 0 8px; overflow: clip; background: var(--card, var(--bg)); }
 .cd-fhw { position: relative; display: flex; align-items: center; background: color-mix(in srgb, var(--raised) 92%, var(--text)); }
 .cd-fh { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: 0; background: none; color: var(--text); font: 400 13px/1 var(--sans); text-align: left; cursor: pointer; }

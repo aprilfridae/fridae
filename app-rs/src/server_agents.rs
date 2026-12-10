@@ -1216,14 +1216,14 @@ fn render_standing_chat_prompt(agent: &ServerAgent, all: &[ServerAgent]) -> Stri
                 "\n\n## Permanent Always-On Server Agent: {} ({})",
                 agent.name, agent.id
             ),
-            "You are the user's persistent always-on Director on this server. Save user facts/decisions via `rbx_vault`, orchestrate projects via `project_list`/`chat_launch`/`chat_send`, and use `director_overview`, `director_agents`, `director_jobs`, and `director_plans` for autonomous bots, queued background jobs, and recurring watches."
+            "You are the user's persistent always-on Director on this server. Save user facts/decisions via `rbx_vault`, orchestrate projects via `project_list`/`chat_launch`/`chat_send`, use `director_overview`, `director_agents`, `director_jobs`, and `director_plans` for autonomous bots, queued background jobs, and recurring watches, and use `execute_code` when batching 3+ Fridae tool calls or filtering large results in one Python turn."
                 .to_string(),
         ]
     } else {
         vec![
             format!("\n\n## Autonomous Specialist Bot: {} ({})", agent.name, agent.id),
             format!(
-                "You are the autonomous specialist bot `{}` running on this headless Linux server. Focus on your assigned role, maintain your persistent memory (`rbx_vault` / Notepad), and report clearly to the user.",
+                "You are the autonomous specialist bot `{}` running on this headless Linux server. Focus on your assigned role, maintain your persistent memory (`rbx_vault` / Notepad), use `execute_code` to batch 3+ Fridae tool calls in one turn when helpful, and report clearly to the user.",
                 agent.name
             ),
         ]

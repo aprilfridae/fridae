@@ -25,6 +25,9 @@ const GC_EVERY: u32 = 50;
 const EXCLUDE: &str = ".fridae/\nnode_modules/\n.git/\n";
 const UNDOS_KEPT: usize = 20;
 const UNDOS_MAX_BYTES: usize = 128 * 1024 * 1024;
+const MAX_NESTED_REPOS: usize = 8;
+const MAX_LINKED_WORKTREES: usize = 4;
+const WORKTREE_PREFIX: &str = "worktree/";
 
 struct Pending { repo: PathBuf, project: PathBuf, n: u64, before_tree: String }
 
@@ -151,6 +154,126 @@ fn ensure(repo: &Path) -> Result<(), String> {
     fs::write(info.join("exclude"), EXCLUDE).map_err(|e| e.to_string())
 }
 
+fn short_key(s: &str) -> String {
+    Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Embedded git repositories (`160000` gitlink entries) indexed by `git add -A` on `project`.
+fn embedded_gitlinks(repo: &Path, index: &Path, limit: Duration) -> Vec<String> {
+    let Ok(raw) = git(repo, None, Some(index), &["ls-files", "--stage", "-z"], Some(limit)) else { return Vec::new() };
+    fields(&raw)
+        .into_iter()
+        .filter_map(|row| {
+            let (meta, path) = row.split_once('\t')?;
+            meta.starts_with("160000 ").then(|| path.to_string())
+        })
+        .take(MAX_NESTED_REPOS)
+        .collect()
+}
+
+/// Live linked git worktrees attached to `git_root` (excluding `git_root` itself and anything inside `project`).
+fn linked_worktrees_of(git_root: &Path, project: &Path) -> Vec<PathBuf> {
+    if !git_root.join(".git").join("worktrees").is_dir() {
+        return Vec::new();
+    }
+    let mut cmd = Command::new("git");
+    cmd.args(crate::projects::GIT_SAFE)
+        .args(["-c", "safe.directory=*", "worktree", "list", "--porcelain"])
+        .current_dir(git_root)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE");
+    paths::quiet(&mut cmd);
+    let Ok(out) = cmd.run_output() else { return Vec::new() };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let proj_canon = norm_dir(project);
+    let root_canon = norm_dir(git_root);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut found = Vec::new();
+    for block in text.split("\n\n") {
+        let mut wt: Option<PathBuf> = None;
+        let mut skip = false;
+        for line in block.lines() {
+            if let Some(p) = line.strip_prefix("worktree ") {
+                wt = Some(PathBuf::from(p.trim()));
+            } else if line == "bare" || line.starts_with("prunable") {
+                skip = true;
+            }
+        }
+        if skip { continue; }
+        let Some(p) = wt else { continue };
+        if !p.is_dir() || too_wide(&p) { continue; }
+        let canon = norm_dir(&p);
+        if canon == root_canon || canon.starts_with(&proj_canon) { continue; }
+        found.push(p);
+    }
+    found
+}
+
+/// Deterministic `(prefix_name, path)` pairs for live linked worktrees of `project` and its nested git repos.
+fn project_linked_worktrees(project: &Path, embedded: &[String]) -> Vec<(String, PathBuf)> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if project.join(".git").join("worktrees").is_dir() {
+        roots.push(project.to_path_buf());
+    }
+    for rel in embedded {
+        let sub = project.join(rel);
+        if sub.join(".git").join("worktrees").is_dir() {
+            roots.push(sub);
+        }
+    }
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut raw: Vec<PathBuf> = Vec::new();
+    for r in roots {
+        for wt in linked_worktrees_of(&r, project) {
+            let c = norm_dir(&wt);
+            if !seen.contains(&c) {
+                seen.push(c);
+                raw.push(wt);
+                if raw.len() >= MAX_LINKED_WORKTREES { break; }
+            }
+        }
+        if raw.len() >= MAX_LINKED_WORKTREES { break; }
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for wt in &raw {
+        let base = wt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "wt".into());
+        *counts.entry(base).or_default() += 1;
+    }
+    raw.into_iter()
+        .map(|wt| {
+            let base = wt.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "wt".into());
+            let clean: String = base.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).collect();
+            let clean = if clean.is_empty() || clean == "." || clean == ".." { "wt".to_string() } else { clean };
+            let name = if counts.get(&base).copied().unwrap_or(0) > 1 {
+                format!("{clean}-{}", &short_key(&wt.to_string_lossy())[..6])
+            } else {
+                clean
+            };
+            (name, wt)
+        })
+        .collect()
+}
+
+fn index_worktree_to_tree(repo: &Path, dir: &Path, sub_index: &Path, limit: Duration) -> Result<String, String> {
+    let lock = PathBuf::from(format!("{}.lock", sub_index.display()));
+    let _ = fs::remove_file(&lock);
+    match git(repo, Some(dir), Some(sub_index), &["add", "-A", "--ignore-errors"], Some(limit)) {
+        Err(why) if why == "slow" => { let _ = fs::remove_file(&lock); return Err(why); }
+        Err(why) if why.lines().any(|l| l.starts_with("fatal:")) => {
+            let _ = fs::remove_file(&lock);
+            let _ = fs::remove_file(sub_index);
+            return Err(why);
+        }
+        _ => {}
+    }
+    let write_lim = limit.max(Duration::from_secs(2));
+    git(repo, None, Some(sub_index), &["write-tree"], Some(write_lim)).map(text)
+}
+
 fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, String), String> {
     let repo = repo_for(root, project);
     {
@@ -168,7 +291,7 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
     let _ = fs::remove_file(&lock);
     if !index.exists() {
         let newest = fs::read_dir(&repo).into_iter().flatten().flatten()
-            .filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("index-") && !n.ends_with(".lock") })
+            .filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("index-") && !n.contains("-sub-") && !n.contains("-wt-") && !n.ends_with(".lock") && !n.ends_with("-merged") })
             .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
         if let Some(from) = newest { let _ = fs::copy(from.path(), &index); }
     }
@@ -178,8 +301,46 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
         Err(why) if why.lines().any(|l| l.starts_with("fatal:")) => { let _ = fs::remove_file(&lock); let _ = fs::remove_file(&index); return Err(why); }
         _ => {}
     }
-    let left = LIMIT.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
-    Ok((repo.clone(), text(git(&repo, None, Some(&index), &["write-tree"], Some(left))?)))
+    let rem = || LIMIT.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
+    let embedded = embedded_gitlinks(&repo, &index, rem());
+    let worktrees = project_linked_worktrees(project, &embedded);
+    if embedded.is_empty() && worktrees.is_empty() {
+        return Ok((repo.clone(), text(git(&repo, None, Some(&index), &["write-tree"], Some(rem()))?)));
+    }
+
+    // Splice nested git repos and linked worktrees into a transient merged index so `index-<chat>` stays pure.
+    let merged = repo.join(format!("index-{chat}-merged"));
+    let merged_lock = repo.join(format!("index-{chat}-merged.lock"));
+    let _ = fs::remove_file(&merged_lock);
+    let _ = fs::remove_file(&merged);
+    if index.exists() {
+        fs::copy(&index, &merged).map_err(|e| e.to_string())?;
+    }
+    let tree = (|| -> Result<String, String> {
+        for sub_rel in &embedded {
+            let sub_dir = project.join(sub_rel);
+            if !sub_dir.is_dir() || fs::symlink_metadata(&sub_dir).is_ok_and(|m| m.file_type().is_symlink()) {
+                continue;
+            }
+            let sub_idx = repo.join(format!("index-{chat}-sub-{}", short_key(sub_rel)));
+            let Ok(sub_tree) = index_worktree_to_tree(&repo, &sub_dir, &sub_idx, rem()) else { continue };
+            if !is_sha(&sub_tree) { continue; }
+            let _ = git(&repo, Some(project), Some(&merged), &["update-index", "--force-remove", "--", sub_rel], Some(rem()));
+            let prefix = format!("--prefix={sub_rel}/");
+            let _ = git(&repo, Some(project), Some(&merged), &["read-tree", &prefix, &sub_tree], Some(rem()));
+        }
+        for (wt_name, wt_dir) in &worktrees {
+            let wt_idx = repo.join(format!("index-{chat}-wt-{}", short_key(&wt_dir.to_string_lossy())));
+            let Ok(wt_tree) = index_worktree_to_tree(&repo, wt_dir, &wt_idx, rem()) else { continue };
+            if !is_sha(&wt_tree) { continue; }
+            let prefix = format!("--prefix={WORKTREE_PREFIX}{wt_name}/");
+            let _ = git(&repo, Some(project), Some(&merged), &["read-tree", &prefix, &wt_tree], Some(rem()));
+        }
+        git(&repo, None, Some(&merged), &["write-tree"], Some(rem())).map(text)
+    })();
+    let _ = fs::remove_file(&merged);
+    let _ = fs::remove_file(&merged_lock);
+    Ok((repo, tree?))
 }
 
 fn commit_tree(repo: &Path, chat: &str, n: u64, tree: &str, which: &str, parent: Option<&str>) -> Result<String, String> {
@@ -402,9 +563,40 @@ fn plain_rel(rel: &str) -> bool {
     !rel.is_empty() && rel.len() < 4096 && !rel.contains('\0') && Path::new(rel).components().all(|c| matches!(c, Component::Normal(_)))
 }
 
+fn nested_git_dirs(project: &Path) -> Vec<String> {
+    fs::read_dir(project)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.is_dir() && p.join(".git").exists() && !fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+                e.file_name().into_string().ok()
+            } else {
+                None
+            }
+        })
+        .take(MAX_NESTED_REPOS)
+        .collect()
+}
+
 fn inside(project: &Path, rel: &str) -> Result<PathBuf, String> {
     if !plain_rel(rel) { return Err("That file is outside the project.".into()); }
-    let root = project.canonicalize().map_err(|_| "The project's folder isn't there any more.".to_string())?;
+    if let Some(rest) = rel.strip_prefix(WORKTREE_PREFIX)
+        && let Some((wt_name, inner)) = rest.split_once('/')
+        && !project.join(WORKTREE_PREFIX).exists()
+    {
+        let embedded = nested_git_dirs(project);
+        if let Some((_, wt_dir)) = project_linked_worktrees(project, &embedded).into_iter().find(|(n, _)| n == wt_name) {
+            return inside_root(&wt_dir, inner);
+        }
+    }
+    inside_root(project, rel)
+}
+
+fn inside_root(base: &Path, rel: &str) -> Result<PathBuf, String> {
+    if !plain_rel(rel) { return Err("That file is outside the project.".into()); }
+    let root = base.canonicalize().map_err(|_| "The project's folder isn't there any more.".to_string())?;
     let mut at = root.clone();
     let parts: Vec<_> = Path::new(rel).components().collect();
     for (i, part) in parts.iter().enumerate() {
@@ -948,5 +1140,53 @@ mod tests {
         let reverted = revert_in(&root, Some(p), ev["before"].as_str().unwrap(), ev["after"].as_str().unwrap(), &["note.txt".into()]);
         assert_eq!(reverted["ok"], true, "{reverted}");
         assert_eq!(fs::read_to_string(proj.join("note.txt")).unwrap(), "before\n");
+    }
+
+    #[test]
+    fn nested_git_repo_and_linked_worktree_code_changes_are_captured_and_reverted() {
+        if !crate::projects::git_installed() {
+            return;
+        }
+        let base = fresh("nested-and-worktree");
+        let (root, proj, wt) = (base.join("turns"), base.join("proj"), base.join("wt-feature"));
+        let sub = proj.join("app");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(proj.join("PROJECT.md"), "# Notes\n").unwrap();
+        plain_git(&sub, &["init", "-q", "-b", "main"]);
+        fs::write(sub.join(".gitignore"), "ignored.log\n").unwrap();
+        fs::write(sub.join("main.rs"), "fn main() { println!(\"v1\"); }\n").unwrap();
+        plain_git(&sub, &["add", "-A"]);
+        plain_git(&sub, &["commit", "-q", "-m", "init"]);
+        plain_git(&sub, &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()]);
+
+        let before = snapshot(&root, &proj, "chat-nested", 1, None).unwrap();
+        fs::write(proj.join("PROJECT.md"), "# Notes\n- updated\n").unwrap();
+        fs::write(sub.join("main.rs"), "fn main() { println!(\"v2\"); }\n").unwrap();
+        fs::write(sub.join("ignored.log"), "skip me\n").unwrap();
+        fs::write(wt.join("main.rs"), "fn main() { println!(\"wt-v2\"); }\n").unwrap();
+        let after = snapshot(&root, &proj, "chat-nested", 1, Some(&before.commit)).unwrap();
+
+        let ev = event(1, &before, &after).expect("turn emitted changes");
+        let paths: Vec<&str> = ev["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+        assert!(paths.contains(&"PROJECT.md"), "missing PROJECT.md in {paths:?}");
+        assert!(paths.contains(&"app/main.rs"), "missing nested repo code edit in {paths:?}");
+        assert!(paths.contains(&"worktree/wt-feature/main.rs"), "missing linked worktree code edit in {paths:?}");
+        assert!(!paths.iter().any(|p| p.ends_with("ignored.log")), "nested .gitignore must be honored: {paths:?}");
+
+        let diffs = diff_files(&before.repo, &before.commit, &after.commit);
+        let sub_diff = diffs["files"].as_array().unwrap().iter().find(|f| f["path"] == "app/main.rs").unwrap();
+        assert!(sub_diff["diff"].as_str().unwrap().contains("+fn main() { println!(\"v2\"); }"), "{sub_diff}");
+        let wt_diff = diffs["files"].as_array().unwrap().iter().find(|f| f["path"] == "worktree/wt-feature/main.rs").unwrap();
+        assert!(wt_diff["diff"].as_str().unwrap().contains("+fn main() { println!(\"wt-v2\"); }"), "{wt_diff}");
+
+        // Both nested repo and linked worktree files revert cleanly and put back cleanly
+        let rv_sub = rv(&root, &proj, &before, &after, &["app/main.rs"]);
+        assert_eq!(rv_sub["ok"], true, "{rv_sub}");
+        assert_eq!(fs::read_to_string(sub.join("main.rs")).unwrap(), "fn main() { println!(\"v1\"); }\n");
+        let rv_wt = rv(&root, &proj, &before, &after, &["worktree/wt-feature/main.rs"]);
+        assert_eq!(rv_wt["ok"], true, "{rv_wt}");
+        assert_eq!(fs::read_to_string(wt.join("main.rs")).unwrap(), "fn main() { println!(\"v1\"); }\n");
+        assert_eq!(put_back(proj.to_str(), rv_wt["undo"].as_str().unwrap())["ok"], true);
+        assert_eq!(fs::read_to_string(wt.join("main.rs")).unwrap(), "fn main() { println!(\"wt-v2\"); }\n");
     }
 }
