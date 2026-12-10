@@ -13,6 +13,26 @@ export type Schedule =
   | { kind: "once"; at: number }
   | { kind: "manual" };
 
+export type PipelineStage = {
+  name: string;
+  prompt: string;
+  verify_cmd?: string | null;
+  max_retries?: number;
+  fresh_context?: boolean;
+  model?: string | null;
+  effort?: string | null;
+  on_fail?: "stop" | "continue";
+};
+
+export type StageResult = {
+  name: string;
+  status: string;
+  attempts: number;
+  duration_secs: number;
+  summary?: string | null;
+  error?: string | null;
+};
+
 export type RunRecord = {
   id: string;
   started_at: number;
@@ -23,6 +43,10 @@ export type RunRecord = {
   summary?: string | null;
   error?: string | null;
   worktree_branch?: string | null;
+  stage_index?: number | null;
+  stages_total?: number | null;
+  stage_name?: string | null;
+  stage_results?: StageResult[];
 };
 
 export type PreCheckMode = "on_change" | "on_nonzero";
@@ -55,6 +79,13 @@ export type Routine = {
   consecutive_failures?: number;
   circuit_open?: boolean;
   max_run_minutes?: number;
+  repeat?: number | null;
+  repeat_completed?: number;
+  catch_up?: boolean | null;
+  no_agent?: boolean;
+  monitor_url?: string | null;
+  deliver?: string | null;
+  stages?: PipelineStage[];
   notepad: Record<string, string>;
   notepad_bytes?: number;
   created_at: number;

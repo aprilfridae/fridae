@@ -27,6 +27,7 @@ mod chat_relay;
 mod claude_live;
 mod codemap;
 mod codex;
+mod cron_parse;
 mod exam;
 mod cursor;
 mod expert_ai;

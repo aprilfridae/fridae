@@ -9,6 +9,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::{Condvar, LazyLock, Mutex},
     thread,
@@ -20,7 +21,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    agents, alerts, limits, paths, remote_common as rc,
+    agents, alerts,
+    cron_parse::{PipelineStage, StageResult, parse_schedule_str, parse_stages},
+    limits, paths, remote_common as rc,
     store_util::{atomic_write_json, clamp_chars, err_json, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool, set_opt_str, set_u32_cap},
     task_queue::{git_run, git_stdout, run_shell_captured},
 };
@@ -74,6 +77,9 @@ pub enum Schedule {
 
 impl Schedule {
     pub fn from_json(v: &Value) -> Result<Self, String> {
+        if let Some(raw) = v.as_str() {
+            return parse_schedule_str(raw, paths::now_secs());
+        }
         let kind = v["kind"].as_str().unwrap_or("manual").trim().to_ascii_lowercase();
         match kind.as_str() {
             "interval" => Ok(Schedule::Interval {
@@ -174,6 +180,10 @@ pub struct RunRecord {
     pub summary: Option<String>,
     pub error: Option<String>,
     pub worktree_branch: Option<String>,
+    pub stage_index: Option<usize>,
+    pub stages_total: Option<usize>,
+    pub stage_name: Option<String>,
+    pub stage_results: Vec<StageResult>,
 }
 
 impl RunRecord {
@@ -221,6 +231,13 @@ pub struct Routine {
     pub circuit_open: bool,
     #[serde(default = "default_max_run_mins")]
     pub max_run_minutes: u32,
+    pub repeat: Option<u32>,
+    pub repeat_completed: u32,
+    pub catch_up: Option<bool>,
+    pub no_agent: bool,
+    pub monitor_url: Option<String>,
+    pub deliver: Option<String>,
+    pub stages: Vec<PipelineStage>,
     pub notepad: BTreeMap<String, String>,
     pub created_at: f64,
     pub updated_at: f64,
@@ -266,6 +283,8 @@ impl Routine {
             &mut r.last_error,
             &mut r.last_chat_id,
             &mut r.running_chat_id,
+            &mut r.monitor_url,
+            &mut r.deliver,
         ] {
             *slot = trim_opt_str(slot.take());
         }
@@ -273,7 +292,10 @@ impl Routine {
         r.backoff_step = r.backoff_step.min(3);
         r.max_consecutive_failures = r.max_consecutive_failures.min(20);
         r.consecutive_failures = r.consecutive_failures.min(1000);
-        r.max_run_minutes = r.max_run_minutes.min(120);
+        r.max_run_minutes = r.max_run_minutes.min(480);
+        if let Some(rep) = r.repeat {
+            r.repeat = (rep > 0).then(|| rep.min(100_000));
+        }
         Some(r)
     }
 
@@ -425,7 +447,7 @@ fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
 }
 
 #[cfg(unix)]
-fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
+pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_year = year - 1900;
     tm.tm_mon = month as i32 - 1;
@@ -536,7 +558,7 @@ fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
 }
 
 #[cfg(windows)]
-fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
+pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
     win_tz::local_to_epoch(year, month, day, hour, minute)
 }
 
@@ -550,7 +572,7 @@ fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
 }
 
 #[cfg(all(not(unix), not(windows)))]
-fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
+pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
     Some(days_from_civil(year, month, day) * 86_400 + hour as i64 * 3600 + minute as i64 * 60)
 }
 
@@ -948,8 +970,11 @@ pub fn api_post(body: &Value) -> Value {
                 "output": clamp_chars(&res.output, 2000), "timed_out": res.timed_out, "duration_ms": res.duration_ms,
             });
         }
-        "run_now" => return trigger_manual(body["id"].as_str().unwrap_or("").trim()),
-        "stop" => {
+        "run_now" => {
+            let extra = body["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            return trigger_manual_with(body["id"].as_str().unwrap_or("").trim(), extra);
+        }
+        "stop" | "cancel" => {
             let id = body["id"].as_str().unwrap_or("").trim();
             let chat_id = with_store(&root, now, |list| list.iter().find(|r| r.id == id).and_then(|r| r.running_chat_id.clone()));
             stop_routine_chat(id, chat_id.as_deref());
@@ -1183,10 +1208,61 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     }
     if r.name.is_empty() { return Err("Give this routine a name.".into()); }
     if let Some(p) = body["prompt"].as_str() { r.prompt = p.trim().to_string(); }
-    if r.prompt.is_empty() { return Err("Write what this routine should do.".into()); }
+    if let Some(stages_v) = body.get("stages") {
+        r.stages = parse_stages(stages_v)?;
+    }
+    set_bool(body, "no_agent", &mut r.no_agent);
+    set_opt_str(body, "pre_check", &mut r.pre_check);
+    if body.get("script").is_some() && body.get("pre_check").is_none() {
+        set_opt_str(body, "script", &mut r.pre_check);
+    }
+    if r.no_agent && r.pre_check.is_none() {
+        return Err("Script-only cron jobs (`no_agent: true`) require `script` or `pre_check`.".into());
+    }
+    if r.prompt.is_empty() {
+        if !r.stages.is_empty() {
+            r.prompt = format!(
+                "Multi-stage pipeline ({} stages): {}",
+                r.stages.len(),
+                r.stages.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(" -> ")
+            );
+        } else if r.no_agent {
+            r.prompt = format!("Script job: {}", r.pre_check.as_deref().unwrap_or(""));
+        } else {
+            return Err("Write what this routine should do (or provide `stages`, or `no_agent: true` with `script`).".into());
+        }
+    }
     if r.prompt.len() > 32 * 1024 { return Err("Routine instructions can be at most 32 KB.".into()); }
     if !body["schedule"].is_null() { r.schedule = Schedule::from_json(&body["schedule"])?; }
     if let Some(b) = body["enabled"].as_bool() { r.enabled = b; }
+    if let Some(v) = body.get("repeat") {
+        if v.is_null() {
+            r.repeat = None;
+        } else if let Some(n) = v.as_u64() {
+            r.repeat = (n > 0).then(|| (n as u32).min(100_000));
+            if self_id.is_some() { r.repeat_completed = 0; }
+        } else {
+            return Err("`repeat` must be a positive integer or null.".into());
+        }
+    }
+    if let Some(v) = body.get("catch_up") {
+        r.catch_up = if v.is_null() { None } else { Some(v.as_bool().ok_or("`catch_up` must be true, false, or null.")?) };
+    }
+    if let Some(v) = body.get("monitor_url") {
+        r.monitor_url = match opt_str(v) {
+            None => None,
+            Some(u) => {
+                let low = u.to_ascii_lowercase();
+                if !low.starts_with("http://") && !low.starts_with("https://") {
+                    return Err("`monitor_url` must start with http:// or https://.".into());
+                }
+                Some(clamp_chars(&u, 1024))
+            }
+        };
+    }
+    if let Some(v) = body.get("deliver") {
+        r.deliver = opt_str(v).map(|s| clamp_chars(&s, 200));
+    }
     if let Some(arr) = body["skills"].as_array() {
         let mut seen = HashSet::new();
         r.skills = arr
@@ -1237,7 +1313,6 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     set_bool(body, "full_auto", &mut r.full_auto);
     set_bool(body, "notify", &mut r.notify);
     set_u32_cap(body, "grace_minutes", 1440, &mut r.grace_minutes);
-    set_opt_str(body, "pre_check", &mut r.pre_check);
     if let Some(cmd) = &r.pre_check
         && (cmd.chars().count() > MAX_PRE_CHECK_CHARS || cmd.contains(['\0', '\n', '\r']))
     {
@@ -1255,19 +1330,24 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     set_bool(body, "worktree", &mut r.worktree);
     if r.worktree && r.project.is_none() { return Err("Pick a git project folder to use isolated worktrees.".into()); }
     set_u32_cap(body, "max_consecutive_failures", 20, &mut r.max_consecutive_failures);
-    set_u32_cap(body, "max_run_minutes", 120, &mut r.max_run_minutes);
+    if self_id.is_none() && !r.stages.is_empty() && body.get("max_run_minutes").is_none() {
+        // Multi-stage end-to-end pipelines default to inactivity-watchdog-only (no premature wall-clock cutoff).
+        r.max_run_minutes = 0;
+    }
+    set_u32_cap(body, "max_run_minutes", 480, &mut r.max_run_minutes);
     r.notepad = parse_notepad(&body["notepad"], Some(&r.notepad))?;
     if let Some(arr) = body["context_from"].as_array() {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for x in arr {
-            let Some(cid) = x.as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
-            if self_id.as_deref() == Some(cid) { return Err("A routine cannot chain context from itself.".into()); }
-            if !all.iter().any(|x| x.id == cid) {
-                return Err(format!("Upstream routine `{cid}` was not found."));
-            }
-            if seen.insert(cid.to_string()) {
-                out.push(cid.to_string());
+            let Some(raw_ref) = x.as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+            let resolved = all.iter()
+                .find(|up| up.id == raw_ref || up.name.eq_ignore_ascii_case(raw_ref))
+                .map(|up| up.id.clone())
+                .ok_or_else(|| format!("Upstream routine `{raw_ref}` was not found."))?;
+            if self_id.as_deref() == Some(resolved.as_str()) { return Err("A routine cannot chain context from itself.".into()); }
+            if seen.insert(resolved.clone()) {
+                out.push(resolved);
                 if out.len() >= MAX_CONTEXT_FROM { break; }
             }
         }
@@ -1640,9 +1720,20 @@ pub fn start_watcher() {
                         track(next);
                         continue;
                     }
-                    // Overdue past grace window: advance without catching up cleanly (one-shot reminders auto-disable).
-                    let grace_secs = if r.grace_minutes == 0 { 60.0 } else { r.grace_minutes as f64 * 60.0 };
-                    let next_after = if matches!(r.schedule, Schedule::Once { .. }) {
+                    // Hermes missed_runs.py tri-state catch-up semantics:
+                    // `catch_up = Some(true)` -> collapse missed occurrences into 1 catch-up fire;
+                    // `catch_up = Some(false)` -> skip missed occurrences cleanly (never trips circuit breaker);
+                    // `catch_up = None` -> one-shots skip past grace (default 2m); recurring jobs skip when
+                    // `grace_minutes == 0` (explicit never-catch-up), else catch up once.
+                    let grace_secs = if r.grace_minutes == 0 {
+                        60.0
+                    } else {
+                        r.grace_minutes as f64 * 60.0
+                    };
+                    let is_once = matches!(r.schedule, Schedule::Once { .. });
+                    let overdue = now - next > grace_secs;
+                    let missed_count = if overdue { count_missed_slots(r, next, now) } else { 0 };
+                    let next_after = if is_once {
                         r.enabled = false;
                         None
                     } else {
@@ -1651,19 +1742,31 @@ pub fn start_watcher() {
                     r.next_run_at = next_after;
                     if let Some(na) = next_after { track(na); }
                     dirty = true;
-                    if now - next > grace_secs {
-                        let msg = "Skipped missed run (past grace window).".to_string();
-                        r.last_status = Some("error".into());
-                        r.last_error = Some(msg.clone());
+                    if overdue {
+                        let should_catch_up = match r.catch_up {
+                            Some(b) => b,
+                            None => !is_once && r.grace_minutes > 0,
+                        };
+                        let note = if should_catch_up {
+                            format!("Missed {missed_count} scheduled {} while offline; running one catch-up.", if missed_count == 1 { "run" } else { "runs" })
+                        } else {
+                            format!("Skipped {missed_count} missed {} (past grace window).", if missed_count == 1 { "run" } else { "runs" })
+                        };
                         r.push_run(RunRecord {
                             id: format!("run-{}", paths::random_hex(3)),
-                            started_at: now,
+                            started_at: next,
                             finished_at: Some(now),
-                            status: "error".into(),
+                            status: "missed".into(),
                             trigger: "schedule".into(),
-                            error: Some(msg),
+                            summary: Some(note.clone()),
                             ..Default::default()
                         });
+                        if should_catch_up && r.running_chat_id.is_none() {
+                            ready.push((r.id.clone(), "schedule".to_string()));
+                        } else if !should_catch_up {
+                            r.last_status = Some("missed".into());
+                            r.last_error = None;
+                        }
                     } else if r.running_chat_id.is_none() {
                         ready.push((r.id.clone(), "schedule".to_string()));
                     }
@@ -1692,12 +1795,156 @@ pub fn start_watcher() {
     });
 }
 
-fn trigger_manual(id: &str) -> Value {
+fn count_missed_slots(r: &Routine, first_due: f64, now: f64) -> usize {
+    const MAX_SLOTS: usize = 1000;
+    if matches!(r.schedule, Schedule::Once { .. } | Schedule::Manual) {
+        return 1;
+    }
+    let mut count = 0usize;
+    let mut cursor = first_due;
+    while cursor <= now && count < MAX_SLOTS {
+        count += 1;
+        match next_run_for_routine(r, cursor) {
+            Ok(Some(next)) if next > cursor => cursor = next,
+            _ => break,
+        }
+    }
+    count.max(1)
+}
+
+/// Resolve a routine/cronjob by exact id or case-insensitive name.
+pub fn find_by_id_or_name(raw: &str) -> Option<Routine> {
+    let key = raw.trim();
+    if key.is_empty() { return None; }
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    ensure_loaded(&mut st, &dir(), paths::now_secs());
+    st.routines
+        .iter()
+        .find(|r| r.id == key)
+        .or_else(|| st.routines.iter().find(|r| r.name.eq_ignore_ascii_case(key)))
+        .cloned()
+}
+
+fn trigger_manual_with(id: &str, extra_prompt: Option<String>) -> Value {
     if id.is_empty() { return err_json("Routine not found."); }
-    match dispatch_routine(id, "manual") {
+    match dispatch_routine_with(id, "manual", extra_prompt) {
         Ok(()) => api_get(),
         Err(e) => err_json(e),
     }
+}
+
+fn run_monitor_url(url: &str) -> Result<(String, String), String> {
+    let cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build();
+    let agent: ureq::Agent = cfg.into();
+    let resp = agent.get(url).header("User-Agent", "Fridae-Cron/3.0").call().map_err(|e| format!("Monitor fetch failed: {e}"))?;
+    let mut buf = Vec::new();
+    let _ = std::io::Read::take(resp.into_body().into_reader(), 512 * 1024).read_to_end(&mut buf);
+    let digest = paths::hex(&sha2::Sha256::digest(&buf));
+    let excerpt = clamp_chars(&String::from_utf8_lossy(&buf), 2000);
+    Ok((digest, excerpt))
+}
+
+fn apply_repeat_limit(r: &mut Routine) {
+    if let Some(limit) = r.repeat {
+        r.repeat_completed = r.repeat_completed.saturating_add(1);
+        if r.repeat_completed >= limit {
+            r.enabled = false;
+            r.next_run_at = None;
+        }
+    }
+}
+
+fn deliver_outcome(
+    deliver: Option<&str>,
+    want_notify: bool,
+    chat_id: &str,
+    routine_name: &str,
+    routine_agent_id: &str,
+    routine_agent_name: &str,
+    status: &str,
+    text: &str,
+) {
+    let target = deliver.map(str::trim).unwrap_or("");
+    if target.eq_ignore_ascii_case("local") {
+        return;
+    }
+    if let Some(dest_chat) = target.strip_prefix("chat:").map(str::trim).filter(|s| !s.is_empty())
+        && let Some(dest) = agents::get(dest_chat)
+    {
+        let body = format!("[Cronjob: {routine_name} ({status})]\n{}", clamp_chars(text.trim(), 4000));
+        let ask = agents::Ask { from: agents::Sender::App, ..dest.last_ask() };
+        let _ = dest.try_ask_with(&body, &ask, || {});
+    } else if let Some(dest_agent) = target.strip_prefix("agent:").map(str::trim).filter(|s| !s.is_empty())
+        && let Some(ag) = crate::server_agents::find_by_name_or_id(dest_agent)
+        && let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id)
+    {
+        let body = format!("[Cronjob: {routine_name} ({status})]\n{}", clamp_chars(text.trim(), 4000));
+        let ask = agents::Ask { autopilot: true, full: ag.full_auto, model: ag.model.clone(), effort: ag.effort.clone(), from: agents::Sender::App, ..Default::default() };
+        let _ = chat.try_ask_with(&body, &ask, || {});
+    }
+    if want_notify || target.eq_ignore_ascii_case("notify") {
+        let outcome = match status {
+            "error" => alerts::Outcome::Failed,
+            "stopped" => alerts::Outcome::Stopped,
+            _ => alerts::Outcome::Done,
+        };
+        alerts::turn_ended(chat_id, routine_name, &outcome);
+        if crate::web_ui::ENABLED_ON_THIS_BUILD {
+            let formatted = crate::server_hooks::format_telegram_agent_reply(routine_agent_name, status, text);
+            let _ = crate::server_hooks::send_agent_message(routine_agent_id, routine_agent_name, routine_name, &formatted);
+        }
+    }
+}
+
+fn compose_stage_prompt(
+    routine_name: &str,
+    base_context: &str,
+    stages: &[PipelineStage],
+    stage_idx: usize,
+    completed: &[StageResult],
+    extra_prompt: Option<&str>,
+) -> String {
+    let stage = &stages[stage_idx];
+    let mut parts = vec![format!(
+        "[Single-Agent Pipeline: {} — Stage {}/{}: {}]",
+        routine_name,
+        stage_idx + 1,
+        stages.len(),
+        stage.name
+    )];
+    let mut roadmap = vec!["[Pipeline Roadmap]".to_string()];
+    for (i, st) in stages.iter().enumerate() {
+        let mark = if let Some(done) = completed.get(i) {
+            if done.status == "ok" { "[x]" } else { "[!]" }
+        } else if i == stage_idx {
+            "[>]"
+        } else {
+            "[ ]"
+        };
+        roadmap.push(format!("{mark} {}. {}", i + 1, st.name));
+    }
+    parts.push(roadmap.join("\n"));
+    if stage_idx == 0 && !base_context.trim().is_empty() {
+        parts.push(base_context.trim().to_string());
+    } else if !completed.is_empty() {
+        let mut prev = vec!["[Completed Stages Summary]".to_string()];
+        for (i, res) in completed.iter().enumerate() {
+            let snip = res.summary.as_deref().or(res.error.as_deref()).unwrap_or("(no summary)");
+            prev.push(format!("{}. {} ({}): {}", i + 1, res.name, res.status, clamp_chars(snip, 400)));
+        }
+        parts.push(prev.join("\n"));
+    }
+    if let Some(extra) = extra_prompt.filter(|_| stage_idx == 0) {
+        parts.push(format!("[One-off Run Instructions]\n{extra}"));
+    }
+    parts.push(format!("[Stage {} Instructions: {}]\n{}", stage_idx + 1, stage.name, stage.prompt));
+    if let Some(cmd) = stage.verify_cmd.as_deref() {
+        parts.push(format!(
+            "[Stage Verification Gate]\nAfter finishing this stage, Fridae will run `{cmd}` to verify. Make sure it passes before ending your turn."
+        ));
+    }
+    parts.push("Complete THIS stage thoroughly and summarize what you changed/verified so the next stage has clean context.".into());
+    parts.join("\n\n")
 }
 
 fn update_routine_and_notify(root: &Path, id: &str, f: impl FnOnce(&mut Routine) -> bool) -> bool {
@@ -1805,6 +2052,10 @@ fn wait_routine_owned(routine_id: &str, chat_id: &str, mut pred: impl FnMut() ->
 }
 
 fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
+    dispatch_routine_with(id, trigger, None)
+}
+
+fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) -> Result<(), String> {
     let now = paths::now_secs();
     let root = dir();
 
@@ -1867,10 +2118,41 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
         (r.clone(), st.routines.clone())
     };
 
-    // Zero-token pre-check gate (runs off STATE lock before claiming any agent slot).
+    // Zero-token pre-check / script-only gate (runs off STATE lock before claiming any agent slot).
     let pre_check_res = if let Some(cmd) = routine_copy.pre_check.as_deref() {
         let cwd = routine_copy.project.as_deref().map(PathBuf::from).unwrap_or_else(paths::home_dir);
         let pc = run_pre_check(cmd, &cwd);
+        if routine_copy.no_agent {
+            let end = paths::now_secs();
+            let status = if !pc.timed_out && pc.exit_code == 0 { "ok" } else { "error" };
+            let text = if pc.output.trim().is_empty() {
+                format!("Script exited with code {} ({}ms).", pc.exit_code, pc.duration_ms)
+            } else {
+                clamp_chars(pc.output.trim(), 2000)
+            };
+            let snippet = clamp_chars(&text.split_whitespace().collect::<Vec<_>>().join(" "), 240);
+            update_routine_and_notify(&root, id, |r| {
+                if r.running_chat_id.as_deref() != Some(&pending_tag) { return false; }
+                r.running_chat_id = None;
+                r.last_digest = Some(pc.digest.clone());
+                r.last_run_at = Some(now);
+                record_outcome_in(r, status, &snippet, end);
+                apply_repeat_limit(r);
+                r.push_run(RunRecord {
+                    id: run_id.clone(),
+                    started_at: now,
+                    finished_at: Some(end),
+                    status: status.into(),
+                    trigger: trigger.into(),
+                    summary: (status == "ok").then(|| snippet.clone()),
+                    error: (status != "ok").then(|| snippet.clone()),
+                    ..Default::default()
+                });
+                true
+            });
+            deliver_outcome(routine_copy.deliver.as_deref(), routine_copy.notify, id, &routine_copy.name, "", &routine_copy.name, status, &text);
+            return Ok(());
+        }
         if trigger == "schedule"
             && let Some(reason) = should_skip_pre_check(&routine_copy.pre_check_mode, routine_copy.last_digest.as_deref(), &pc)
         {
@@ -1907,6 +2189,46 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
             return Err("Routine was stopped or deleted before starting.".into());
         }
         Some(pc)
+    } else {
+        None
+    };
+
+    // Optional Hermes monitor_url HTTP change-detector gate (skips AI turn when response body is unchanged).
+    let monitor_excerpt = if let Some(url) = routine_copy.monitor_url.as_deref() {
+        match run_monitor_url(url) {
+            Ok((digest, excerpt)) => {
+                if trigger == "schedule" && routine_copy.last_digest.as_deref() == Some(digest.as_str()) {
+                    let end = paths::now_secs();
+                    let note = format!("Monitor URL unchanged ({}).", &digest[..digest.len().min(12)]);
+                    update_routine_and_notify(&root, id, |r| {
+                        if r.running_chat_id.as_deref() != Some(&pending_tag) { return false; }
+                        r.running_chat_id = None;
+                        r.last_run_at = Some(now);
+                        record_outcome_in(r, "skipped", &note, end);
+                        r.push_run(RunRecord {
+                            id: run_id,
+                            started_at: now,
+                            finished_at: Some(end),
+                            status: "skipped".into(),
+                            trigger: trigger.into(),
+                            summary: Some(note),
+                            ..Default::default()
+                        });
+                        true
+                    });
+                    return Ok(());
+                }
+                update_routine_and_notify(&root, id, |r| {
+                    r.last_digest = Some(digest.clone());
+                    true
+                });
+                Some(format!("[Monitored URL Snapshot: {url}]\n{}", frame_untrusted("", "monitor_url", &excerpt)))
+            }
+            Err(err) => {
+                abort_pending_run(&root, id, &pending_tag, run_id, now, paths::now_secs(), trigger, &err, None, true);
+                return Err(err);
+            }
+        }
     } else {
         None
     };
@@ -1982,6 +2304,13 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
 
     let wt_ref = worktree_info.as_ref().map(|(b, p)| (b.as_str(), *p));
     let mut prompt = compose_prompt_with_context(&routine_copy, &all_snapshot, pre_check_res.as_ref(), wt_ref);
+    if let Some(mon) = monitor_excerpt.as_deref() {
+        prompt.push_str("\n\n");
+        prompt.push_str(mon);
+    }
+    if let Some(extra) = extra_prompt.as_deref().filter(|_| routine_copy.stages.is_empty()) {
+        prompt.push_str(&format!("\n\n[One-off Run Instructions]\n{extra}"));
+    }
     // A routine on a standing chat has no project of its own: say where the work belongs (the isolated worktree
     // when there is one, else the routine's project), as task_queue does for its tasks.
     if reused_standing
@@ -2008,7 +2337,9 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
         ..Default::default()
     };
 
-    let deferred_start = reused_standing;
+    let stages = routine_copy.stages.clone();
+    let is_pipeline = !stages.is_empty();
+    let deferred_start = reused_standing || is_pipeline;
     if !deferred_start && !start_routine_turn(&root, id, &chat_id, &run_id, &agent, &prompt, &ask, pre_check_res.as_ref()) {
         return Err("Could not start routine turn.".into());
     }
@@ -2016,13 +2347,15 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     let (routine_id, routine_name) = (id.to_string(), routine_copy.name);
     let routine_agent_id = target_agent.as_ref().map(|a| a.id.clone()).unwrap_or_default();
     let routine_agent_name = target_agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| routine_name.clone());
+    let deliver = routine_copy.deliver.clone();
+    let verify_cwd = chat_project.as_deref().map(PathBuf::from).unwrap_or_else(paths::home_dir);
     let (want_notify, max_run_mins) = (routine_copy.notify, routine_copy.max_run_minutes);
     let max_run_dur = (max_run_mins > 0).then(|| Duration::from_secs(max_run_mins as u64 * 60));
     let inactivity_dur = Duration::from_secs_f64(INACTIVITY_TIMEOUT_SECS);
     let mut run_started = Instant::now();
     thread::spawn(move || {
         let mut _turn_guard: Option<crate::server_agents::StandingTurnGuard> = None;
-        if deferred_start {
+        if reused_standing {
             let owner = format!("routine:{routine_id}:{run_id}");
             let mut acquired = None;
             if !wait_routine_owned(&routine_id, &chat_id, || {
@@ -2032,67 +2365,215 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
                 return;
             }
             _turn_guard = acquired;
-            if !wait_routine_owned(&routine_id, &chat_id, || !agent.busy() && agent.queued() == 0)
-                || !start_routine_turn(&root, &routine_id, &chat_id, &run_id, &agent, &prompt, &ask, pre_check_res.as_ref())
-            {
+            if !wait_routine_owned(&routine_id, &chat_id, || !agent.busy() && agent.queued() == 0) {
                 return;
             }
             run_started = Instant::now();
         }
-        let (mut last_ev, mut last_seen, mut timed_out, mut budget_hit) = (agent.last_activity(), Instant::now(), false, false);
-        loop {
-            let seq = *RUN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-            if agents::shutting() { return; }
-            if !agent.busy() { break; }
-            let ev = agent.last_activity();
-            if ev > last_ev {
-                last_ev = ev;
-                last_seen = Instant::now();
-            }
-            if max_run_dur.is_some_and(|b| run_started.elapsed() >= b) {
-                budget_hit = true;
-                agent.stop_with_helpers();
-                break;
-            }
-            if last_seen.elapsed() > inactivity_dur {
-                timed_out = true;
-                agent.stop_with_helpers();
-                break;
-            }
-            wait_run_tick(seq, Duration::from_secs(1));
-        }
+
         let clean_snip = |s: &str| clamp_chars(&s.split_whitespace().collect::<Vec<_>>().join(" "), 240);
-        let end = paths::now_secs();
-        let (status, text, budget_partial) = if budget_hit {
-            let clean_partial = clean_snip(&agent.routine_outcome().1);
-            let msg = if clean_partial.is_empty() {
-                format!("Reached {max_run_mins}-minute run budget; state checkpointed to Notepad.")
+        let wait_turn = |a: &std::sync::Arc<agents::Agent>, run_started: Instant| -> (&'static str, String, bool, bool) {
+            let (mut last_ev, mut last_seen, mut timed_out, mut budget_hit) = (a.last_activity(), Instant::now(), false, false);
+            loop {
+                let seq = *RUN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+                if agents::shutting() || !routine_still_owns_chat(&routine_id, &chat_id) {
+                    return ("stopped", "Stopped.".into(), false, false);
+                }
+                if !a.busy() { break; }
+                let ev = a.last_activity();
+                if ev > last_ev {
+                    last_ev = ev;
+                    last_seen = Instant::now();
+                }
+                if max_run_dur.is_some_and(|b| run_started.elapsed() >= b) {
+                    budget_hit = true;
+                    a.stop_with_helpers();
+                    break;
+                }
+                if last_seen.elapsed() > inactivity_dur {
+                    timed_out = true;
+                    a.stop_with_helpers();
+                    break;
+                }
+                wait_run_tick(seq, Duration::from_secs(1));
+            }
+            if budget_hit {
+                let clean_partial = clean_snip(&a.routine_outcome().1);
+                let msg = if clean_partial.is_empty() {
+                    format!("Reached {max_run_mins}-minute run budget; state checkpointed to Notepad.")
+                } else {
+                    format!("Reached {max_run_mins}-minute run budget ({clean_partial})")
+                };
+                ("stopped", msg, false, true)
+            } else if timed_out {
+                ("error", "Timed out after 10 minutes of inactivity.".to_string(), true, false)
             } else {
-                format!("Reached {max_run_mins}-minute run budget ({clean_partial})")
-            };
-            ("stopped", msg, Some(clean_partial))
-        } else if timed_out {
-            ("error", "Timed out after 10 minutes of inactivity.".to_string(), None)
+                let (st, txt) = a.routine_outcome();
+                (st, txt, false, false)
+            }
+        };
+
+        let (status, text, budget_partial, stage_results) = if is_pipeline {
+            if let Some(pc) = pre_check_res.as_ref() { commit_pre_check_started(&root, &routine_id, pc); }
+            let mut results: Vec<StageResult> = Vec::new();
+            let mut overall_status: &'static str = "ok";
+            let mut last_text = String::new();
+            let mut budget_hit_any = false;
+            let total = stages.len();
+            for (idx, st) in stages.iter().enumerate() {
+                if agents::shutting() || !routine_still_owns_chat(&routine_id, &chat_id) {
+                    overall_status = "stopped";
+                    last_text = format!("Pipeline stopped before stage {}/{total} ({}).", idx + 1, st.name);
+                    break;
+                }
+                update_routine_and_notify(&dir(), &routine_id, |r| {
+                    if let Some(run) = r.runs.iter_mut().find(|x| x.id == run_id) {
+                        run.stage_index = Some(idx + 1);
+                        run.stages_total = Some(total);
+                        run.stage_name = Some(st.name.clone());
+                        run.stage_results = results.clone();
+                        return true;
+                    }
+                    false
+                });
+
+                let mut stage_ask = ask.clone();
+                if let Some(m) = st.model.as_deref() { stage_ask.model = Some(m.to_string()); }
+                if let Some(e) = st.effort.as_deref() { stage_ask.effort = Some(e.to_string()); }
+                let stage_started = Instant::now();
+                let mut stage_prompt = compose_stage_prompt(&routine_name, &prompt, &stages, idx, &results, extra_prompt.as_deref());
+                let max_attempts = st.max_retries.saturating_add(1);
+                let mut attempts = 0u8;
+                let mut stage_ok = false;
+                let mut stage_summary = String::new();
+                let mut stage_error: Option<String> = None;
+
+                while attempts < max_attempts {
+                    attempts += 1;
+                    if !wait_routine_owned(&routine_id, &chat_id, || !agent.busy() && agent.queued() == 0) {
+                        overall_status = "stopped";
+                        stage_error = Some("Stopped.".into());
+                        break;
+                    }
+                    if !agent.try_ask_with(&stage_prompt, &stage_ask, || {}) {
+                        stage_error = Some("Could not start pipeline stage turn.".into());
+                        break;
+                    }
+                    let (st_status, st_text, _to, b_hit) = wait_turn(&agent, run_started);
+                    last_text = st_text.clone();
+                    stage_summary = clean_snip(&st_text);
+                    if b_hit {
+                        budget_hit_any = true;
+                        overall_status = "stopped";
+                        stage_error = Some(st_text);
+                        break;
+                    }
+                    if st_status == "stopped" {
+                        overall_status = "stopped";
+                        stage_error = Some(st_text);
+                        break;
+                    }
+                    if st_status != "ok" {
+                        stage_error = Some(if stage_summary.is_empty() { "Stage turn failed.".into() } else { stage_summary.clone() });
+                        if attempts < max_attempts {
+                            stage_prompt = format!(
+                                "[Pipeline Stage {}/{total} ({}) — Retry {attempts}/{}]\nThe previous attempt failed ({}). Fix the issue and finish this stage.",
+                                idx + 1, st.name, st.max_retries, stage_error.as_deref().unwrap_or("error")
+                            );
+                            continue;
+                        }
+                        break;
+                    }
+                    if let Some(cmd) = st.verify_cmd.as_deref() {
+                        let v_res = run_pre_check_with_timeout(cmd, &verify_cwd, Duration::from_secs(300));
+                        if !v_res.timed_out && v_res.exit_code == 0 {
+                            stage_ok = true;
+                            stage_error = None;
+                            break;
+                        }
+                        let v_err = if v_res.timed_out {
+                            format!("Verification `{cmd}` timed out after 300s.")
+                        } else {
+                            format!("Verification `{cmd}` exited {}:\n{}", v_res.exit_code, clamp_chars(v_res.output.trim(), 2000))
+                        };
+                        stage_error = Some(clean_snip(&v_err));
+                        if attempts < max_attempts {
+                            stage_prompt = format!(
+                                "[Pipeline Stage {}/{total} ({}) — Verification Failed (Retry {attempts}/{})]\n{v_err}\n\nFix every failure and make `{cmd}` pass.",
+                                idx + 1, st.name, st.max_retries
+                            );
+                            continue;
+                        }
+                        break;
+                    } else {
+                        stage_ok = true;
+                        stage_error = None;
+                        break;
+                    }
+                }
+
+                results.push(StageResult {
+                    name: st.name.clone(),
+                    status: if stage_ok { "ok".into() } else if overall_status == "stopped" { "stopped".into() } else { "error".into() },
+                    attempts,
+                    duration_secs: stage_started.elapsed().as_secs_f64(),
+                    summary: (!stage_summary.is_empty()).then_some(stage_summary),
+                    error: stage_error.clone(),
+                });
+                if !stage_ok {
+                    if overall_status == "stopped" || st.on_fail != "continue" {
+                        if overall_status != "stopped" { overall_status = "error"; }
+                        last_text = format!(
+                            "Pipeline halted at stage {}/{total} ({}): {}",
+                            idx + 1, st.name, stage_error.as_deref().unwrap_or("failed")
+                        );
+                        break;
+                    }
+                }
+            }
+            if overall_status == "ok" {
+                let ok_count = results.iter().filter(|r| r.status == "ok").count();
+                let tail = clean_snip(&last_text);
+                last_text = if tail.is_empty() {
+                    format!("Completed {ok_count}/{total} pipeline stages.")
+                } else {
+                    format!("Completed {ok_count}/{total} stages — {tail}")
+                };
+            }
+            (overall_status, last_text, budget_hit_any.then(|| clean_snip(&agent.routine_outcome().1)), results)
         } else {
-            let (st, txt) = agent.routine_outcome();
-            (st, txt, None)
+            if deferred_start && !start_routine_turn(&root, &routine_id, &chat_id, &run_id, &agent, &prompt, &ask, pre_check_res.as_ref()) {
+                return;
+            }
+            let (st, txt, _to, b_hit) = wait_turn(&agent, run_started);
+            let part = b_hit.then(|| clean_snip(&agent.routine_outcome().1));
+            (st, txt, part, Vec::new())
         };
         let snippet = clean_snip(&text);
+        let budget_hit = budget_partial.is_some();
 
         let kept = update_routine_and_notify(&dir(), &routine_id, |r| {
             if budget_hit {
-                save_notepad_system_entry(r, "_budget_stopped_at", &format!("{}", end as u64));
+                save_notepad_system_entry(r, "_budget_stopped_at", &format!("{}", paths::now_secs() as u64));
                 if let Some(part) = budget_partial.as_deref().filter(|s| !s.is_empty()) {
                     save_notepad_system_entry(r, "_budget_checkpoint", part);
                 }
             }
+            let end = paths::now_secs();
             if r.running_chat_id.as_deref() == Some(chat_id.as_str()) {
                 r.running_chat_id = None;
                 record_outcome_in(r, status, &snippet, end);
+                if status == "ok" { apply_repeat_limit(r); }
             }
             if let Some(run) = r.runs.iter_mut().find(|x| x.id == run_id) {
                 run.status = status.into();
                 run.finished_at = Some(end);
+                if !stage_results.is_empty() {
+                    run.stage_results = stage_results.clone();
+                    run.stages_total = Some(stages.len());
+                    run.stage_index = Some(stage_results.len());
+                    run.stage_name = stage_results.last().map(|s| s.name.clone());
+                }
                 if status == "error" {
                     run.error = (!snippet.is_empty()).then(|| snippet.clone());
                 } else if !snippet.is_empty() {
@@ -2102,17 +2583,8 @@ fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
             true
         });
 
-        if want_notify && kept {
-            let outcome = match status {
-                "error" => alerts::Outcome::Failed,
-                "stopped" => alerts::Outcome::Stopped,
-                _ => alerts::Outcome::Done,
-            };
-            alerts::turn_ended(&chat_id, &routine_name, &outcome);
-            if crate::web_ui::ENABLED_ON_THIS_BUILD {
-                let formatted = crate::server_hooks::format_telegram_agent_reply(&routine_agent_name, status, &text);
-                let _ = crate::server_hooks::send_agent_message(&routine_agent_id, &routine_agent_name, &routine_name, &formatted);
-            }
+        if kept {
+            deliver_outcome(deliver.as_deref(), want_notify, &chat_id, &routine_name, &routine_agent_id, &routine_agent_name, status, &text);
         }
     });
 
@@ -2241,6 +2713,7 @@ mod tests {
                 summary: None,
                 error: None,
                 worktree_branch: None,
+                ..Default::default()
             });
         }
         assert_eq!(list[0].runs.len(), MAX_RUNS);
@@ -2434,6 +2907,7 @@ mod tests {
             summary: Some("Found 2 lint issues in parser.".into()),
             error: None,
             worktree_branch: None,
+            ..Default::default()
         });
 
         // Missing upstream rejected
@@ -2707,5 +3181,62 @@ mod tests {
         crate::agents::remove_agent(&dir_chat.id);
         let _ = std::fs::remove_file(paths::work("chats").join(format!("{}.json", bot_chat.id)));
         let _ = std::fs::remove_file(paths::work("chats").join(format!("{}.json", dir_chat.id)));
+    }
+
+    #[test]
+    fn hermes_cron_fields_repeat_missed_slots_and_pipeline_prompt_work() {
+        let mut list = Vec::new();
+        let now = 1_760_000_000.0;
+        // 1. String schedule + multi-stage pipeline without top-level prompt
+        mutate_in(&mut list, "create", &json!({
+            "name": "Full Release Pipeline",
+            "schedule": "every 6h",
+            "repeat": 2,
+            "catch_up": true,
+            "deliver": "local",
+            "stages": [
+                {"name": "Review", "prompt": "Audit repo for bugs."},
+                {"name": "Fix & Test", "prompt": "Fix bugs.", "verify_cmd": "cargo test", "max_retries": 2},
+                {"name": "Release", "prompt": "Build and publish."}
+            ]
+        }), now).expect("create pipeline routine");
+        assert_eq!(list.len(), 1);
+        let mut r = list[0].clone();
+        assert_eq!(r.schedule, Schedule::Interval { every_minutes: 360 });
+        assert_eq!(r.stages.len(), 3);
+        assert_eq!(r.max_run_minutes, 0, "pipeline defaults to inactivity watchdog only");
+        assert_eq!(r.repeat, Some(2));
+        assert_eq!(r.catch_up, Some(true));
+
+        // 2. Repeat counter auto-disables after N runs
+        apply_repeat_limit(&mut r);
+        assert!(r.enabled && r.repeat_completed == 1);
+        apply_repeat_limit(&mut r);
+        assert!(!r.enabled && r.repeat_completed == 2 && r.next_run_at.is_none());
+
+        // 3. Missed slot counting
+        let missed = count_missed_slots(&r, now - 3.0 * 6.0 * 3600.0, now);
+        assert!(missed >= 3, "expected >=3 missed 6h slots, got {missed}");
+
+        // 4. Stage prompt composition carries roadmap + completed summaries + verify gate
+        let done = vec![StageResult {
+            name: "Review".into(),
+            status: "ok".into(),
+            attempts: 1,
+            duration_secs: 12.0,
+            summary: Some("Found 2 bugs in parser.".into()),
+            error: None,
+        }];
+        let p = compose_stage_prompt(&r.name, "Project context", &r.stages, 1, &done, None);
+        assert!(p.contains("Stage 2/3: Fix & Test"), "{p}");
+        assert!(p.contains("[x] 1. Review"), "{p}");
+        assert!(p.contains("[>] 2. Fix & Test"), "{p}");
+        assert!(p.contains("Found 2 bugs in parser."), "{p}");
+        assert!(p.contains("cargo test"), "{p}");
+
+        // 5. no_agent script-only job requires script/pre_check
+        assert!(mutate_in(&mut list, "create", &json!({"name": "Bad Script", "schedule": "30m", "no_agent": true}), now).is_err());
+        mutate_in(&mut list, "create", &json!({"name": "Health Check", "schedule": "30m", "no_agent": true, "script": "echo ok"}), now).expect("create script job");
+        assert!(list[0].no_agent && list[0].pre_check.as_deref() == Some("echo ok"));
     }
 }

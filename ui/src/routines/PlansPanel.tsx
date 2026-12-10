@@ -22,6 +22,7 @@ const STATUS_LABELS: Record<string, string> = {
   running: "Running",
   ok: "Done",
   skipped: "Skipped",
+  missed: "Missed",
   quota_hold: "Paused on limit",
   circuit_open: "Circuit open",
   stopped: "Stopped",
@@ -35,7 +36,7 @@ const statusClass = (r: Routine) =>
   : r.circuit_open || r.last_status === "circuit_open" ? "is-err"
   : !r.enabled ? "paused"
   : r.last_status === "quota_hold" ? "hold"
-  : r.last_status === "skipped" ? "skipped"
+  : r.last_status === "skipped" || r.last_status === "missed" ? "skipped"
   : r.last_status === "error" ? "is-err"
   : r.last_status === "ok" ? "ok"
   : "idle";
@@ -97,6 +98,14 @@ export function PlansPanel({
               : r.next_run_at ? `${formatRelativeFuture(r.next_run_at, nowSecs)} · ${formatClockStamp(r.next_run_at)}`
               : "Manual only";
 
+            const activeRun = running ? runs.find((x) => x.status === "running") : null;
+            const stageCount = r.stages?.length || 0;
+            const stageChip = stageCount > 0
+              ? (activeRun?.stage_index
+                ? `Stage ${activeRun.stage_index}/${stageCount}${activeRun.stage_name ? ` · ${activeRun.stage_name}` : ""}`
+                : `${stageCount} stages`)
+              : null;
+
             return (
               <article class={"rt-card compact" + (r.enabled ? "" : " off")} key={r.id}>
                 <div class="rt-card-top">
@@ -104,6 +113,8 @@ export function PlansPanel({
                     <span class={"rt-dot " + st} aria-hidden="true"></span>
                     <h3>{r.name}</h3>
                     <span class={"rt-badge " + st}>{statusLabel(running ? "running" : r.circuit_open ? "circuit_open" : r.last_status)}</span>
+                    {stageChip && <span class="rt-chip-meta">{stageChip}</span>}
+                    {r.no_agent && <span class="rt-chip-meta">Script</span>}
                     {r.worktree && <span class="rt-chip-meta">Worktree</span>}
                   </div>
                   <div class="rt-card-controls">
@@ -132,6 +143,7 @@ export function PlansPanel({
                       <span>{r.schedule_label || r.schedule.kind}</span>,
                       <span>{nextTxt}</span>,
                       <span>{projName(r.project)}</span>,
+                      r.repeat ? <span>{`${r.repeat_completed || 0}/${r.repeat} runs`}</span> : null,
                       r.ai && <span>{aiName(r.ai)}</span>,
                       runs.length > 0 && (
                         <button type="button" class="rt-link-btn" onClick={() => setExpandedRuns((p) => ({ ...p, [r.id]: !p[r.id] }))}>

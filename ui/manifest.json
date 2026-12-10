@@ -1,12 +1,12 @@
 {
-  "built_at": 1796865962,
+  "built_at": 1796882492,
   "files": {
     "app.css": {
       "sha256": "6198b1b9c128e431ca8a0a6c34d538d1a23e8f63b03c066d5d98817bf5f50cf8",
       "size": 193915
     },
     "app.js": {
-      "sha256": "a08fbd1bcbcb63dbf3eca808b517d84b0b0970a4cf86f650af8e4f184bf8975b",
+      "sha256": "5e3241a52ecab166420d06bce374fe472f402d16c92cb0c5291bd48027ba78d0",
       "size": 91215
     },
     "chunks/IntegrationsTab-4Y2D2I6B.js": {
@@ -33,12 +33,12 @@
       "sha256": "1e75c03faf82740398079c72128ddfdd52724a77a2f126f311378191821998dc",
       "size": 180
     },
-    "chunks/RoutinesWindow-K4HANQU2.js": {
-      "sha256": "745b2565d65caaf6108863736414486384ac4706561e19dd8b42f2f8b6117bf1",
-      "size": 64993
+    "chunks/RoutinesWindow-YKP3TVFY.js": {
+      "sha256": "a5a7558c4ffc78a6e7c7ab03c7d4dbf6d0560d124512506e9fac684ea652140b",
+      "size": 65402
     },
-    "chunks/Settings-AV6WXGXM.js": {
-      "sha256": "7010f5c5ce22fca40102c0a82aa4ed9ec051db2c7a58b436fc99e69cd00bca3f",
+    "chunks/Settings-ARUEQ6M6.js": {
+      "sha256": "26fd635f85c9615be805f413e914ca9448eec987a35b56e09b99f27e66ce3dca",
       "size": 98464
     },
     "chunks/UsageWindow-UZSBKFQC.js": {
@@ -77,6 +77,10 @@
       "sha256": "cdd882825e36ad38c3901287705f44698c742e331e2b9bae2f27763a29e169c6",
       "size": 5623
     },
+    "chunks/chunk-E5FHXMKJ.js": {
+      "sha256": "85a2d462a4a4432698aeb360ef17171f8df629877acb793ea6190df9ec5ffd64",
+      "size": 30628
+    },
     "chunks/chunk-EAKFMJFX.js": {
       "sha256": "aa4706c68748efb58bf9b3ac42bbcbc1963f268ca9f20566c6067128852807a8",
       "size": 3686
@@ -100,10 +104,6 @@
     "chunks/chunk-JIDMPFUC.js": {
       "sha256": "469f1275ee7991c8508d95f9485c49fa9842fda4b54202f6066d763e1d5a1e52",
       "size": 2164
-    },
-    "chunks/chunk-K6HSSFTX.js": {
-      "sha256": "b3dc05d0f11d84f5323b5fd9dd0c93d1cc805943369e993f66f26b567bf996f8",
-      "size": 30628
     },
     "chunks/chunk-NBET3Q5X.js": {
       "sha256": "6e834ed7445925e084b398791ec83c5e4b57e6adc71b33514450176c2a271a10",
@@ -178,6 +178,6 @@
       "size": 37323
     }
   },
-  "hash": "2705197d5fca3bb5f27af8dc2ac95093b27c38e77dcf9e57d1983fee31bd364f",
-  "version": "3.0.6"
+  "hash": "f9de49bbb8656ef07d4b56dc94f6d17b228b3885edbe38a3a54e65924b2facc8",
+  "version": "3.0.7"
 }

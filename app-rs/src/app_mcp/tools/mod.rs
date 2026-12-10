@@ -4,6 +4,7 @@
 pub mod ask;
 pub mod caps;
 pub mod chats;
+pub mod cron;
 pub mod director;
 pub mod exec;
 pub mod projects;
@@ -23,6 +24,7 @@ pub fn defs() -> Vec<ToolDef> {
     all.extend(settings::defs());
     all.extend(theme::defs());
     all.extend(exec::defs());
+    all.extend(cron::defs());
     all.extend(director::defs());
     all
 }
@@ -339,7 +341,7 @@ mod tests {
         let names: Vec<&str> = defs().iter().map(|d| d.name).collect();
         let mut expected = vec![
             "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "ask_user", "project_list",
-            "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code",
+            "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob",
         ];
         if crate::web_ui::ENABLED_ON_THIS_BUILD {
             expected.extend(["director_overview", "director_agents", "director_jobs", "director_plans"]);

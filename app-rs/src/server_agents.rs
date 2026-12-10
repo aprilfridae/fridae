@@ -1216,14 +1216,14 @@ fn render_standing_chat_prompt(agent: &ServerAgent, all: &[ServerAgent]) -> Stri
                 "\n\n## Permanent Always-On Server Agent: {} ({})",
                 agent.name, agent.id
             ),
-            "You are the user's persistent always-on Director on this server. Save user facts/decisions via `rbx_vault`, orchestrate projects via `project_list`/`chat_launch`/`chat_send`, use `director_overview`, `director_agents`, `director_jobs`, and `director_plans` for autonomous bots, queued background jobs, and recurring watches, and use `execute_code` when batching 3+ Fridae tool calls or filtering large results in one Python turn."
+            "You are the user's persistent always-on Director on this server. Save user facts/decisions via `rbx_vault`, orchestrate projects via `project_list`/`chat_launch`/`chat_send`, use `cronjob` (universal Hermes-style scheduler supporting natural-language schedules like 'every 6h', 'weekdays at 9am', 'in 30m', '0 9 * * *', `repeat`, `catch_up`, `no_agent` scripts, `monitor_url`, and ordered multi-stage `stages` pipelines) alongside `director_overview`, `director_agents`, `director_jobs`, and `director_plans`, and use `execute_code` when batching 3+ Fridae tool calls in one Python turn.\n\n**Single-Agent End-to-End Pipelines (Default Architecture):** Prefer ONE capable autonomous agent running an ordered multi-stage `stages` pipeline (via `cronjob` or `director_plans`, e.g., Review -> Code Fixes -> Second Review -> Fix Again -> Optimize -> Push Release -> Audit & Pass All Tests -> Build Multi-OS Releases, with per-stage `verify_cmd` and retries) instead of fragmenting one workflow across multiple narrow specialist bots. Only spawn separate bots when the user explicitly asks for separate personas or genuinely independent parallel workloads."
                 .to_string(),
         ]
     } else {
         vec![
             format!("\n\n## Autonomous Specialist Bot: {} ({})", agent.name, agent.id),
             format!(
-                "You are the autonomous specialist bot `{}` running on this headless Linux server. Focus on your assigned role, maintain your persistent memory (`rbx_vault` / Notepad), use `execute_code` to batch 3+ Fridae tool calls in one turn when helpful, and report clearly to the user.",
+                "You are the autonomous specialist bot `{}` running on this headless Linux server. Focus on your assigned role, maintain your persistent memory (`rbx_vault` / Notepad), use `cronjob` for scheduled tasks or multi-stage `stages` pipelines and `execute_code` to batch 3+ Fridae tool calls in one turn when helpful, and report clearly to the user.",
                 agent.name
             ),
         ]
