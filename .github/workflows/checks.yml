@@ -106,15 +106,16 @@ jobs:
 
       - name: macOS check, clippy & tests
         working-directory: app-rs
-        # One test at a time: several tests here assert behaviour inside 20-40 ms windows, and
-        # 1,400 of them in parallel on a 3-core shared runner misses those windows (a different
-        # test failed on each run). Serialising them is deterministic; the tests themselves are
-        # unchanged.
+        # One process per test. Several tests here start writer threads that spin until their
+        # test ends and are never cancelled, so a single process accumulates dozens of them and
+        # starves a 3-core runner - a different test lost its 30 s wait on every run. In one
+        # process each, that interference cannot happen. The tests themselves are unchanged.
         env:
-          RUST_TEST_THREADS: "1"
+          CARGO_PROFILE_TEST_DEBUG: "0"
         run: |
           cargo clippy -- -A clippy::all -D clippy::disallowed_methods
-          cargo test
+          cargo install cargo-nextest --locked --quiet
+          cargo nextest run
 
   ui-checks:
     runs-on: ubuntu-22.04
