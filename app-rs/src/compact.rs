@@ -631,7 +631,7 @@ mod tests {
         }
     }
 
-    const QUICK: Limits = Limits { all: Duration::from_millis(2000), one: Duration::from_millis(700), reserve: Duration::from_millis(600) };
+    const QUICK: Limits = Limits { all: Duration::from_millis(500), one: Duration::from_millis(200), reserve: Duration::from_millis(150) };
     const NOW: Duration = Duration::ZERO;
     const NEVER: fn() -> bool = || false;
     const QUIET: fn(&Try) = |_| {};
