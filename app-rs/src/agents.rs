@@ -1204,6 +1204,18 @@ struct DeltaBuf {
     text: String,
     thinking: String,
     last_flush: Option<Instant>,
+    /// Coalescing window for this chat; `None` is DELTA_COALESCE_MS (a test pins a long one so it cannot race the clock).
+    window: Option<Duration>,
+}
+
+impl DeltaBuf {
+    fn window(&self) -> Duration {
+        self.window.unwrap_or(Duration::from_millis(DELTA_COALESCE_MS))
+    }
+
+    fn due(&self) -> bool {
+        self.last_flush.is_none_or(|t| t.elapsed() >= self.window())
+    }
 }
 
 const DELTA_COALESCE_MS: u64 = 40;
@@ -1227,7 +1239,7 @@ static DELTA_FLUSHER: LazyLock<Arc<(Mutex<HashSet<String>>, Condvar)>> = LazyLoc
             drop(ng);
             for id in ids {
                 if let Some(a) = get(&id) {
-                    a.flush_deltas();
+                    a.flush_deltas_when_due();
                 }
             }
             g = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -4314,10 +4326,21 @@ impl Agent {
         }
     }
 
+    /// The flusher's tick is shared by every chat, so it can fire just after this chat was armed: flush only once this
+    /// chat's own window has passed, else wait for the next tick.
+    fn flush_deltas_when_due(&self) {
+        let due = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner()).due();
+        if due {
+            self.flush_deltas();
+        } else {
+            arm_delta_flush(&self.id);
+        }
+    }
+
     fn push_delta(&self, is_thinking: bool, chunk: &str) {
         let flush_now = {
             let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
-            let timed_out = db.last_flush.is_none_or(|t| t.elapsed() >= Duration::from_millis(DELTA_COALESCE_MS));
+            let timed_out = db.due();
             let (dst, other_nonempty) = if is_thinking {
                 let sw = !db.text.is_empty();
                 (&mut db.thinking, sw)
@@ -15351,6 +15374,14 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     #[test]
     fn rapid_deltas_coalesce_on_registered_agent_and_flush_before_put() {
         let a = new_agent(None).unwrap();
+        // Any other test's new_agent drops idle, empty, unnamed chats as placeholders, and an unregistered chat flushes
+        // every delta at once. Name this one so it is never pruned, and put it back if it was pruned before that.
+        a.lock().named = true;
+        if get(&a.id).is_none() {
+            AGENTS.lock().unwrap().push(a.clone());
+        }
+        // A window far longer than any runner stall: what is checked is the coalescing, not this machine's clock.
+        a.delta_buf.lock().unwrap().window = Some(Duration::from_secs(3600));
         let mark = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
         a.put_delta("First"); // t=0 immediate TTFT flush
         a.put_delta(" two");  // buffered
