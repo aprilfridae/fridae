@@ -12705,7 +12705,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         crate::compact::Means {
             plan: vec![crate::compact::MODELS[0].to_string()],
             plan_writes: Arc::new(move |_, _, cancel| {
-                STARTED.lock().unwrap().push(Arc::as_ptr(&gave_up) as usize);
+                STARTED.lock().unwrap().push(gave_up.clone());
                 while !go.load(Ordering::SeqCst) {
                     if cancel.load(Ordering::SeqCst) {
                         gave_up.store(true, Ordering::SeqCst);
@@ -12719,10 +12719,12 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         }
     }
 
-    static STARTED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    /// Writers that started, by their `gave_up` flag. The flags are kept (not their addresses): a finished test's
+    /// flag is freed, and a later test's new flag could get the same address and count as started before it was.
+    static STARTED: Mutex<Vec<Arc<AtomicBool>>> = Mutex::new(Vec::new());
 
     fn started(gave_up: &Arc<AtomicBool>) -> bool {
-        STARTED.lock().unwrap().contains(&(Arc::as_ptr(gave_up) as usize))
+        STARTED.lock().unwrap().iter().any(|f| Arc::ptr_eq(f, gave_up))
     }
 
     #[test]
