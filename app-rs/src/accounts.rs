@@ -743,7 +743,7 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
             }
             if fs::symlink_metadata(&to).is_err() {
                 if from.is_dir() {
-                    let _ = junction(&from, &to) || std::os::windows::fs::symlink_dir(&from, &to).is_ok();
+                    let _ = junction(&from, &to).is_ok() || std::os::windows::fs::symlink_dir(&from, &to).is_ok();
                 } else if (std::os::windows::fs::symlink_file(&from, &to).is_ok() || hard_link_in(dir, name, &from)) && !ours {
                     made.push(name.to_string());
                 }
@@ -758,20 +758,71 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
 }
 
 #[cfg(windows)]
-fn junction(target: &Path, link: &Path) -> bool {
-    use std::os::windows::process::CommandExt;
+fn junction(target: &Path, link: &Path) -> Result<(), String> {
+    use crate::paths::Start;
+    use std::io::Read;
+    use std::time::Instant;
     let plain = |p: &Path| {
         let s = p.to_string_lossy().replace('/', "\\");
         s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
     };
-    let (t, l) = (plain(target), plain(link));
-    if !target.is_absolute() || !link.is_absolute() || [&t, &l].iter().any(|s| s.contains(['"', '%', '\r', '\n'])) { return false; }
-    let mut c = std::process::Command::new(cmd_exe());
-    c.raw_arg(format!("/D /V:OFF /C mklink /J \"{l}\" \"{t}\"")).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // The runners' %TEMP% often carries an 8.3 short name (RUNNER~1) and `mklink` rejects that link path with
+    // "The filename, directory name, or volume label syntax is incorrect." Use the long form of both paths.
+    let canon = |p: &Path| -> Option<String> {
+        let s = fs::canonicalize(p).ok()?.to_string_lossy().replace('/', "\\");
+        Some(s.strip_prefix(r"\\?\").unwrap_or(s.as_str()).to_string())
+    };
+    let name = link.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let l = link.parent().and_then(canon).map(|dir| format!("{}\\{name}", dir.trim_end_matches('\\'))).unwrap_or_else(|| plain(link));
+    let t = canon(target).unwrap_or_else(|| plain(target));
+    if !target.is_absolute() || !link.is_absolute() {
+        return Err(format!("not absolute: target {t:?}, link {l:?}"));
+    }
+    if [&t, &l].iter().any(|s| s.contains(['"', '\'', '%', '\r', '\n'])) {
+        return Err(format!("unsafe characters: target {t:?}, link {l:?}"));
+    }
+    // `cmd /C mklink` cannot parse these paths on the Windows runners (three argument forms all failed), so create
+    // the junction through PowerShell's Win32 call instead. stdin is null and a kill after 10 s keeps a stuck child
+    // from holding the whole test run; stdout/stderr are read for the caller's own message.
+    let mut c = std::process::Command::new("powershell");
+    c.args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!("New-Item -ItemType Junction -Path '{l}' -Target '{t}' | Out-Null"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     paths::quiet(&mut c);
-    let made = paths::Start::run_status(&mut c).is_ok_and(|s| s.success()) && fs::symlink_metadata(link).is_ok_and(|m| is_link(&m));
-    if made && !leads_to(link, target) { remove_link(link); return false; }
-    made
+    let mut child = c.start().map_err(|e| format!("could not start the junction command: {e}"))?;
+    let (mut out, mut err) = (String::new(), String::new());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
+                let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
+                return Err(format!("junction command timed out after 10s (stdout {out:?}, stderr {err:?})"));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("junction command wait failed: {e}"));
+            }
+        }
+    };
+    let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
+    let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
+    if !status.success() || fs::symlink_metadata(link).is_err() || !fs::symlink_metadata(link).is_ok_and(|m| is_link(&m)) {
+        return Err(format!("junction {l:?} -> {t:?} -> {status} (stdout {out:?}, stderr {err:?}; link exists {})", link.exists()));
+    }
+    if !leads_to(link, target) {
+        let to = fs::read_link(link).ok();
+        remove_link(link);
+        return Err(format!("junction created a link to {to:?}, not {t:?}"));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -2186,7 +2237,10 @@ mod tests {
         fs::create_dir_all(&other).unwrap();
         assert!(cmd_exe().ends_with(r"System32\cmd.exe") && cmd_exe().is_absolute());
         let link = root.join("link");
-        assert!(junction(&target, &link));
+        // The message carries mklink's own words, so a runner that refuses junctions says exactly why.
+        if let Err(why) = junction(&target, &link) {
+            panic!("junction({target:?}, {link:?}) failed: {why}");
+        }
         assert!(leads_to(&link, &target) && leads_to(&link, &root.join("target")), "case does not matter");
         assert!(!leads_to(&link, &other) && !leads_to(&root.join("nothing"), &target));
         remove_link(&link);
