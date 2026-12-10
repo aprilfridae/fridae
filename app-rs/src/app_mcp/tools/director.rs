@@ -630,7 +630,16 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             let pre_check = trim_opt_str(args, "pre_check")?;
             let stages_v = args.get("stages").filter(|v| !v.is_null());
             let stages_has_verify = stages_v.and_then(Value::as_array).is_some_and(|a| a.iter().any(|s| s["verify_cmd"].as_str().map(str::trim).is_some_and(|c| !c.is_empty())));
-            let needs_full = opt_bool(args, "full_auto")?.unwrap_or(false) || pre_check.is_some() || opt_bool(args, "no_agent")?.unwrap_or(false) || stages_has_verify;
+            // An edit to a plan that already runs unattended (Full auto, a shell pre-check, a stage verifier) is judged by
+            // the stored plan, not only by this call's arguments, or an Ask-me caller could rewrite its prompt.
+            let existing = crate::routines::find_by_id_or_name(id).ok_or_else(|| fail("invalid_request", format!("No plan matching `{id}`.")))?;
+            let existing_runs_shell = existing.pre_check.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+                || existing.stages.iter().any(|st| st.verify_cmd.as_deref().map(str::trim).is_some_and(|c| !c.is_empty()));
+            let needs_full = opt_bool(args, "full_auto")?.unwrap_or(existing.full_auto)
+                || existing_runs_shell
+                || pre_check.is_some()
+                || opt_bool(args, "no_agent")?.unwrap_or(existing.no_agent)
+                || stages_has_verify;
             check_director_writer(call, needs_full, None)?;
             let agent_id = match trim_opt_str(args, "agent_id")? {
                 Some(raw) => Some(find_agent_req(&raw)?.id),
@@ -938,6 +947,14 @@ mod tests {
             "runtime_mode_escalation_denied"
         );
         invoke(&ask_me, "director_plans", json!({"action": "toggle", "id": plan_id, "enabled": false})).expect("pausing a plan stays allowed");
+
+        // update: rewriting the prompt of a plan that is already Full auto, with no `full_auto` argument named
+        assert_eq!(
+            denied(invoke(&ask_me, "director_plans", json!({"action": "update", "id": plan_id, "prompt": "do something else"}))),
+            "runtime_mode_escalation_denied"
+        );
+        let kept = crate::routines::find_by_id_or_name(&plan_id).expect("plan kept");
+        assert_eq!(kept.prompt, "p", "a refused update must leave the plan untouched");
 
         let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": job_id}));
         let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": verified_id}));
