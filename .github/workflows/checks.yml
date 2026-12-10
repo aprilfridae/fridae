@@ -106,16 +106,14 @@ jobs:
 
       - name: macOS check, clippy & tests
         working-directory: app-rs
-        # One process per test. Several tests here start writer threads that spin until their
-        # test ends and are never cancelled, so a single process accumulates dozens of them and
-        # starves a 3-core runner - a different test lost its 30 s wait on every run. In one
-        # process each, that interference cannot happen. The tests themselves are unchanged.
+        # One test at a time. These tests wait on writer threads, and 1,400 of them in parallel on a
+        # 3-core shared runner starves them. (nextest was tried: it runs tests in parallel processes
+        # that share the settings file, which trips the settings guard, so it is not used.)
         env:
-          CARGO_PROFILE_TEST_DEBUG: "0"
+          RUST_TEST_THREADS: "1"
         run: |
           cargo clippy -- -A clippy::all -D clippy::disallowed_methods
-          cargo install cargo-nextest --locked --quiet
-          cargo nextest run
+          cargo test
 
   ui-checks:
     runs-on: ubuntu-22.04
