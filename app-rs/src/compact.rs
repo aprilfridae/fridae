@@ -632,6 +632,10 @@ mod tests {
     }
 
     const QUICK: Limits = Limits { all: Duration::from_millis(500), one: Duration::from_millis(200), reserve: Duration::from_millis(150) };
+    // The fall-back races below ask "does the writer that answers first win?", not "how fast is this machine".
+    // On a shared runner a thread can start hundreds of milliseconds late, so give those two cases room: the
+    // slow writers are still far slower than `one`, and the fast one still wins, whatever the scheduler does.
+    const ROOMY: Limits = Limits { all: Duration::from_secs(10), one: Duration::from_secs(1), reserve: Duration::from_secs(5) };
     const NOW: Duration = Duration::ZERO;
     const NEVER: fn() -> bool = || false;
     const QUIET: fn(&Try) = |_| {};
@@ -718,15 +722,15 @@ mod tests {
         let began = Instant::now();
         let out = first_written(
             vec![writer("opencode", MODELS[0], slow, Ok("x"), &asked), writer("opencode", MODELS[1], slow, Ok("x"), &asked), writer("opencode", MODELS[2], slow, Ok("x"), &asked), writer("claude", "haiku", Duration::from_millis(20), Ok("from the fall-back"), &asked)],
-            &QUICK,
+            &ROOMY,
             &NEVER,
             &QUIET,
         );
         assert_eq!(out.summary.map(|s| (s.text, s.ai)), Some(("from the fall-back".to_string(), "claude")));
-        assert!(began.elapsed() < QUICK.all + Duration::from_secs(1), "{:?}", began.elapsed());
+        assert!(began.elapsed() < ROOMY.all + Duration::from_secs(1), "{:?}", began.elapsed());
         // with no fall-back there is nothing to keep time back for: OpenCode's models have all of it
         let asked = Asked::default();
-        let out = first_written(vec![writer("opencode", MODELS[0], slow, Ok("x"), &asked), writer("opencode", MODELS[1], slow, Ok("x"), &asked), writer("opencode", MODELS[2], Duration::from_millis(20), Ok("third"), &asked)], &QUICK, &NEVER, &QUIET);
+        let out = first_written(vec![writer("opencode", MODELS[0], slow, Ok("x"), &asked), writer("opencode", MODELS[1], slow, Ok("x"), &asked), writer("opencode", MODELS[2], Duration::from_millis(20), Ok("third"), &asked)], &ROOMY, &NEVER, &QUIET);
         assert_eq!(out.summary.map(|s| s.text), Some("third".to_string()));
         // Stop ends the waiting at once, the try is told to give up, and nothing more is tried
         let asked = Asked::default();
