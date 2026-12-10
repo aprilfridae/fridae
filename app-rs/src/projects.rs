@@ -267,7 +267,15 @@ pub fn same(a: &str, b: &str) -> bool {
 }
 
 fn saved() -> Vec<Value> { paths::setting("projects").as_array().cloned().unwrap_or_default() }
-fn save(list: Vec<Value>) { paths::update_config(|cfg| cfg.insert("projects".into(), json!(list))); }
+/// Change the saved list in one locked read-modify-write, so two changes at once can never drop each other's edit.
+fn edit<E>(change: impl FnOnce(Vec<Value>) -> Result<Vec<Value>, E>) -> Result<(), E> {
+    paths::update_config(|cfg| {
+        let list = cfg.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
+        cfg.insert("projects".into(), json!(change(list)?));
+        Ok(())
+    })
+}
+fn edit_ok(change: impl FnOnce(Vec<Value>) -> Vec<Value>) { let _ = edit::<()>(|l| Ok(change(l))); }
 
 pub fn name_of(path: &str) -> String {
     saved().into_iter()
@@ -317,7 +325,7 @@ pub fn list() -> Vec<Value> {
     saved_list.iter().filter_map(|p| p["path"].as_str()).map(|p| describe_with(p, &saved_list)).filter(|p| p["exists"] == true).collect()
 }
 
-fn remember(name: &str, path: &str, kind: Option<&str>) { save(remembered(saved(), name, path, kind)); }
+fn remember(name: &str, path: &str, kind: Option<&str>) { edit_ok(|l| remembered(l, name, path, kind)); }
 
 fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> Vec<Value> {
     let old = list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
@@ -341,7 +349,7 @@ pub fn touch(path: &str) {
 
 fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value, String> {
     if !known(path) { return Err("That is not one of your projects.".into()); }
-    save(saved().into_iter().map(|mut p| {
+    edit_ok(|l| l.into_iter().map(|mut p| {
         if same(p["path"].as_str().unwrap_or(""), path) {
             match (value, p.as_object_mut()) {
                 (Some(v), _) => p[field] = json!(v),
@@ -414,13 +422,13 @@ fn with_icon(list: Vec<Value>, path: &str, icon: Option<&str>, color: Option<&st
 /// Set or clear a known project's icon (`preset:<id>` or `data:image/{png,webp,jpeg};base64,...`) and/or `#RRGGBB` badge color.
 pub fn set_icon(path: &str, icon: Option<&str>, color: Option<&str>) -> Result<Value, String> {
     if !known(path) { return Err("That is not one of your projects.".into()); }
-    save(with_icon(saved(), path, icon, color)?);
+    edit(|l| with_icon(l, path, icon, color))?;
     Ok(describe(path))
 }
 
 pub fn rename(path: &str, name: &str) -> Result<Value, String> {
     if !known(path) { return Err("That is not one of your projects.".into()); }
-    save(renamed(saved(), path, name)?);
+    edit(|l| renamed(l, path, name))?;
     Ok(describe(path))
 }
 
@@ -435,7 +443,7 @@ fn renamed(list: Vec<Value>, path: &str, name: &str) -> Result<Vec<Value>, Strin
 }
 
 pub fn forget(path: &str) {
-    save(saved().into_iter().filter(|p| !same(p["path"].as_str().unwrap_or(""), path)).collect());
+    edit_ok(|l| l.into_iter().filter(|p| !same(p["path"].as_str().unwrap_or(""), path)).collect());
 }
 
 fn trash_refusal_with(dir: &Path, protected: &[PathBuf], internal: &[PathBuf], allowed: &[PathBuf], others: &[PathBuf]) -> Option<String> {
@@ -1106,6 +1114,15 @@ mod tests {
         let list = vec![json!({"name": "Shop", "path": react, "box": "program"})];
         assert_eq!(remembered(list, "Shop", &react, None)[0]["box"], "program");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn projects_added_at_the_same_time_are_all_kept() {
+        let root = crate::paths::test_dir("projects-at-once");
+        let dirs: Vec<String> = (0..8).map(|i| { let d = root.join(format!("Field{i}")); std::fs::create_dir_all(&d).unwrap(); d.display().to_string() }).collect();
+        std::thread::scope(|s| for d in &dirs { s.spawn(move || add(d, Some("plain")).unwrap()); });
+        for d in &dirs { assert!(known(d), "{d} was dropped by a change made at the same time"); }
+        for d in &dirs { forget(d); }
     }
 
     #[test]
