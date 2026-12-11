@@ -96,9 +96,15 @@ def check_page():
         page = fh.read()
     trap = ("<script>window.__errors = []; window.onerror = function (m, s, l) { if (/ResizeObserver loop/.test(m)) return; window.__errors.push(m + ' (line ' + l + ')'); };"
             "window.fetch = function () { return new Promise(function () {}); };</script>")
-    verdict = ("<script>setTimeout(function () { document.title = window.__errors.length ? 'PAGE-BROKEN ' + window.__errors.join(' | ') : "
-               "(!window.fridae ? 'PAGE-BROKEN window.fridae is missing' : "
-               "!document.getElementById('light') || !document.getElementById('send') || !document.getElementById('proj-list') ? 'PAGE-BROKEN app.js did not mount core DOM' : 'PAGE-OK'); }, 300);</script>")
+    # app.js loads its chunks before it sets window.fridae, so the verdict waits for the page to be ready (or to
+    # throw) instead of reading it once at a fixed moment, which a slow runner can reach before the chunks arrive.
+    verdict = ("<script>(function () { var tries = 0; function judge() {"
+               " var mounted = document.getElementById('light') && document.getElementById('send') && document.getElementById('proj-list');"
+               " if (window.__errors.length) { document.title = 'PAGE-BROKEN ' + window.__errors.join(' | '); return; }"
+               " if (window.fridae && mounted) { document.title = 'PAGE-OK'; return; }"
+               " if (++tries < 90) { setTimeout(judge, 100); return; }"
+               " document.title = !window.fridae ? 'PAGE-BROKEN window.fridae is missing' : 'PAGE-BROKEN app.js did not mount core DOM'; }"
+               " setTimeout(judge, 300); })();</script>")
     probe_page = page.replace("<head>", "<head>" + trap, 1).replace("</body>", verdict + "</body>", 1)
     probe_path = os.path.join(ui_dir, "_probe.html")
     with open(probe_path, "w", encoding="utf-8") as f:
@@ -109,7 +115,7 @@ def check_page():
     try:
         url = f"http://127.0.0.1:{srv.server_address[1]}/_probe.html"
         with tempfile.TemporaryDirectory() as tmp:
-            out = subprocess.run([browser, "--headless=new", "--disable-gpu", "--user-data-dir=" + os.path.join(tmp, "profile"), "--virtual-time-budget=3000",
+            out = subprocess.run([browser, "--headless=new", "--disable-gpu", "--user-data-dir=" + os.path.join(tmp, "profile"), "--virtual-time-budget=12000",
                                   "--dump-dom", url], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90).stdout
     finally:
         srv.shutdown()
