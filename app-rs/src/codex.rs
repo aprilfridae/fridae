@@ -1,39 +1,92 @@
-//! ChatGPT via OpenAI's headless `codex exec` CLI (`--json --sandbox workspace-write`).
+//! ChatGPT via OpenAI's headless `codex exec` CLI (`--json`, `-c sandbox_mode="workspace-write"` in Ask me,
+//! `--dangerously-bypass-approvals-and-sandbox` in Full auto / Studio).
 //!
 //! Tool servers and Fridae's toolbox are passed per-turn via `-c` overrides rather than workspace files.
 
-use std::{collections::HashSet, fs, path::Path, process::Command};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 
 use serde_json::{Map, Value, json};
 
-use crate::{antigravity::{Out, pictures_in}, live::{is_http_server, is_link, is_picture_tool, push_tool_out, run_captured}, paths};
+use crate::{
+    antigravity::{Out, pictures_in},
+    live::{backoff_secs, is_http_server, is_link, is_picture_tool, lock, push_tool_out, run_captured},
+    paths,
+};
 
 const BEGIN: &str = "# fridae-studios:begin (written by Fridae Studios; edit outside these two lines)";
 const END: &str = "# fridae-studios:end";
 const BUILTIN_SERVERS: [&str; 5] = ["rbxkit", "Roblox_Studio", "agy_fast", "fridae", "fridae-direct"];
 
-static MODELS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+/// Cached Codex models, last probe time, and consecutive empty/failed probe count.
+static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
+static LOADING: AtomicBool = AtomicBool::new(false);
 
-/// Fetches Codex's model catalog (`codex debug models`) once in the background.
+/// Parses `codex debug models` JSON into `(slug, display_name)` pairs ordered by priority.
+pub fn parse_models(raw: &str) -> Vec<(String, String)> {
+    let Ok(d) = serde_json::from_str::<Value>(raw) else { return Vec::new() };
+    let mut list: Vec<(i64, String, String)> = d["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| Some((m["priority"].as_i64().unwrap_or(99), m["slug"].as_str()?.to_string(), m["display_name"].as_str()?.to_string())))
+        .collect();
+    list.sort_by_key(|m| m.0);
+    list.into_iter().map(|(_, id, name)| (id, name)).collect()
+}
+
+/// Fetches Codex's model catalog (`codex debug models`) in the background (with backoff via `refresh_models`).
 pub fn load_models() {
+    if LOADING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    lock(&MODELS).1 = Some(Instant::now());
     std::thread::spawn(|| {
-        let Some(exe) = paths::find_codex() else { return };
-        let mut cmd = Command::new(exe);
-        cmd.args(["debug", "models"]);
-        paths::child_env(&mut cmd, "chatgpt");
-        let Some((out, _)) = run_captured(&mut cmd, std::time::Duration::from_secs(60), false) else { return };
-        let Ok(d) = serde_json::from_str::<Value>(&out) else { return };
-        let mut list: Vec<(i64, String, String)> = d["models"].as_array().into_iter().flatten().filter(|m| m["visibility"] == "list")
-            .filter_map(|m| Some((m["priority"].as_i64().unwrap_or(99), m["slug"].as_str()?.to_string(), m["display_name"].as_str()?.to_string())))
-            .collect();
-        list.sort_by_key(|m| m.0);
-        let _ = MODELS.set(list.into_iter().map(|(_, id, name)| (id, name)).collect());
+        let list = paths::find_codex()
+            .and_then(|exe| {
+                let mut cmd = Command::new(exe);
+                cmd.args(["debug", "models"]);
+                paths::child_env(&mut cmd, "chatgpt");
+                run_captured(&mut cmd, std::time::Duration::from_secs(60), false)
+            })
+            .map(|(out, _)| parse_models(&out))
+            .unwrap_or_default();
+        let mut m = lock(&MODELS);
+        if !list.is_empty() {
+            m.0 = list;
+            m.2 = 0;
+        } else {
+            m.2 = m.2.saturating_add(1);
+        }
+        LOADING.store(false, Ordering::SeqCst);
     });
 }
 
+/// Retries `load_models` with exponential backoff while the model list is empty.
+pub fn refresh_models() {
+    let due = {
+        let m = lock(&MODELS);
+        m.0.is_empty() && m.1.is_none_or(|t| t.elapsed().as_secs() >= backoff_secs(m.2))
+    };
+    if due {
+        load_models();
+    }
+}
+
 /// Models Codex offers as `(id, name)`, best first (empty until loaded).
-pub fn models() -> &'static [(String, String)] {
-    MODELS.get().map(Vec::as_slice).unwrap_or(&[])
+pub fn models() -> Vec<(String, String)> {
+    lock(&MODELS).0.clone()
 }
 
 /// Default ChatGPT model: newest Astra, else first listed.
@@ -42,22 +95,43 @@ pub fn default_model() -> Option<String> {
     list.iter().find(|(id, _)| id.contains("astra")).or(list.first()).map(|(id, _)| id.clone())
 }
 
-/// Builds the `codex exec` command for one turn in `workspace` with per-turn `-c` MCP overrides.
+/// Builds the `codex exec` (or `codex exec resume`) command for one turn in `workspace` with per-turn `-c` MCP overrides.
+///
+/// Uses `-c sandbox_mode="workspace-write"` in Ask me (so both `exec` and `exec resume` accept it — `exec resume`
+/// rejects `--sandbox`), and `--dangerously-bypass-approvals-and-sandbox` in Full auto / Studio. Options always precede
+/// positional `[SESSION_ID]` and `-` (stdin prompt).
 #[allow(clippy::too_many_arguments)]
-pub fn command(exe: &Path, workspace: &Path, servers: &Value, thread: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool, toolbox: Option<&crate::app_mcp::Wire>) -> Command {
-    let _ = full;
+pub fn command(
+    exe: &Path,
+    workspace: &Path,
+    servers: &Value,
+    thread: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    full: bool,
+    toolbox: Option<&crate::app_mcp::Wire>,
+    images: &[PathBuf],
+) -> Command {
     unwrite_servers(workspace);
     let mut cmd = Command::new(exe);
     cmd.arg("exec");
-    if let Some(id) = thread {
-        cmd.args(["resume", id]);
+    if thread.is_some() {
+        cmd.arg("resume");
     }
-    cmd.args(["--json", "--skip-git-repo-check", "--trust", "--sandbox", "workspace-write"]);
+    cmd.args(["--json", "--skip-git-repo-check", "--trust"]);
+    if full {
+        cmd.arg("--dangerously-bypass-approvals-and-sandbox");
+    } else {
+        cmd.args(["-c", "sandbox_mode=\"workspace-write\""]);
+    }
     if let Some(model) = model {
         cmd.args(["--model", model]);
     }
     if let Some(e) = effort {
         cmd.args(["-c", &format!("model_reasoning_effort={}", quoted(e))]);
+    }
+    for img in images {
+        cmd.arg("-i").arg(img);
     }
     let (overrides, extra_env) = server_overrides(servers, &paths::allowed_commands());
     for o in overrides {
@@ -72,7 +146,42 @@ pub fn command(exe: &Path, workspace: &Path, servers: &Value, thread: Option<&st
         }
         cmd.env("FRIDAE_MCP_KEY", &w.raw);
     }
+    if let Some(id) = thread {
+        cmd.arg(id);
+    }
     cmd.arg("-").current_dir(workspace);
+    cmd
+}
+
+/// Builds the kept-open `codex app-server --stdio` command with per-process `-c` MCP and toolbox overrides.
+///
+/// Model, effort, and per-turn sandbox/approval policies are passed on `thread/start` / `turn/start` so switching
+/// model or effort mid-chat reuses the warm process without respawning, and mid-turn steering goes over `turn/steer`.
+pub fn app_server_command(
+    exe: &Path,
+    workspace: &Path,
+    servers: &Value,
+    full: bool,
+    toolbox: Option<&crate::app_mcp::Wire>,
+) -> Command {
+    unwrite_servers(workspace);
+    let mut cmd = Command::new(exe);
+    cmd.args(["app-server", "--stdio"]);
+    cmd.args(["-c", if full { "sandbox_mode=\"danger-full-access\"" } else { "sandbox_mode=\"workspace-write\"" }]);
+    let (overrides, extra_env) = server_overrides(servers, &paths::allowed_commands());
+    for o in overrides {
+        cmd.args(["-c", &o]);
+    }
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    if let Some(w) = toolbox {
+        for o in toolbox_overrides(&w.url) {
+            cmd.args(["-c", &o]);
+        }
+        cmd.env("FRIDAE_MCP_KEY", &w.raw);
+    }
+    cmd.current_dir(workspace);
     cmd
 }
 
@@ -182,15 +291,28 @@ fn without_block(old: &str) -> Option<String> {
 #[derive(Default)]
 pub struct Turn {
     shown: HashSet<String>,
-    announced: bool,
+}
+
+fn reported_model(log: &str, started: f64, turn: Option<&str>) -> Option<String> {
+    log.lines().rev().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|v| {
+        if v["type"] != "token_usage_record" || crate::limits::iso_secs(v["timestamp"].as_str()?)? < started { return None; }
+        if turn.is_some_and(|id| v["payload"]["turn_id"].as_str() != Some(id)) { return None; }
+        v["payload"]["model"].as_str().filter(|m| crate::expert_ai::model_id_ok(m)).map(str::to_string)
+    })
+}
+
+pub fn model_used(session: &str, started: f64, turn: Option<&str>) -> Option<String> {
+    let mut file = fs::File::open(crate::carry::codex_rollout(session)?).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(4 * 1024 * 1024);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(4 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
+    reported_model(&String::from_utf8_lossy(&bytes), started, turn)
 }
 
 impl Turn {
     pub fn feed(&mut self, e: &Value) -> Vec<Out> {
         let mut out = Vec::new();
-        if !std::mem::replace(&mut self.announced, true) {
-            out.push(Out::Model("ChatGPT".to_string()));
-        }
         let item = &e["item"];
         match e["type"].as_str().unwrap_or("") {
             "thread.started" => {
@@ -285,15 +407,28 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn runtime_model_ignores_previous_turns_and_configured_model() {
+        let lines = [
+            json!({"timestamp":"2026-12-10T21:00:01Z","type":"token_usage_record","payload":{"model":"gpt-old"}}),
+            json!({"timestamp":"2026-12-10T21:00:03Z","type":"turn_context","payload":{"model":"gpt-selected"}}),
+            json!({"timestamp":"2026-12-10T21:00:04Z","type":"token_usage_record","payload":{"model":"gpt-actual"}}),
+        ].map(|event| event.to_string()).join("\n");
+        let start = crate::limits::iso_secs("2026-12-10T21:00:02Z").unwrap();
+        assert_eq!(reported_model(&lines, start, None).as_deref(), Some("gpt-actual"));
+        assert_eq!(reported_model(&lines, start + 3.0, None), None);
+    }
+
+    #[test]
     fn codex_overrides_on_the_command_line_not_in_the_project() {
         let ws = std::env::temp_dir().join(format!("fridae-codex-ws-{}", std::process::id()));
         let _ = fs::remove_dir_all(&ws);
         fs::create_dir_all(&ws).unwrap();
         let w = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-codex-raw".into(), deferred: false };
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
-        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, Some(&w));
+        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, Some(&w), &[]);
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         for want in [
+            "sandbox_mode=\"workspace-write\"",
             "mcp_servers.fridae.url=\"http://127.0.0.1:5/mcp\"",
             "mcp_servers.fridae.bearer_token_env_var=\"FRIDAE_MCP_KEY\"",
             "mcp_servers.fridae.tool_timeout_sec=3900",
@@ -308,6 +443,7 @@ mod tests {
             let at = args.iter().position(|a| a == want).unwrap_or_else(|| panic!("{want} in {args:?}"));
             assert_eq!(args[at - 1], "-c");
         }
+        assert!(!args.iter().any(|a| a == "--sandbox" || a == "--dangerously-bypass-approvals-and-sandbox"), "{args:?}");
         assert!(args.iter().any(|a| a.starts_with("developer_instructions=") && a.contains("Ordinary coding tasks need no Fridae tools.")));
         assert!(!args.iter().any(|a| a.contains("k-codex-raw")), "the key is never an argument");
         let env: Vec<(String, Option<String>)> = cmd.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string()))).collect();
@@ -315,10 +451,44 @@ mod tests {
         assert!(!ws.join(".codex").join("config.toml").exists(), "nothing is written in the workspace");
         assert!(args.iter().any(|a| a == "mcp_servers.rbxkit.command=\"python3\""), "{args:?}");
         // without the toolbox: none of it
-        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, None);
+        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, None, &[]);
         assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("fridae")));
         assert!(!cmd.get_envs().any(|(k, _)| k == "FRIDAE_MCP_KEY"));
         let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn resume_and_full_auto_and_images_order_options_before_session_id() {
+        let ws = std::env::temp_dir().join(format!("fridae-codex-resume-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&ws);
+        fs::create_dir_all(&ws).unwrap();
+        let img = ws.join("shot.png");
+        let cmd = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), Some("gpt-6.2-sol"), Some("high"), true, None, std::slice::from_ref(&img));
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert_eq!(&args[..2], ["exec", "resume"]);
+        assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()), "{args:?}");
+        assert!(!args.contains(&"--sandbox".to_string()), "exec resume rejects --sandbox: {args:?}");
+        assert!(!args.iter().any(|a| a.contains("sandbox_mode")), "full auto bypasses sandbox: {args:?}");
+        let img_at = args.iter().position(|a| a == "-i").expect("-i flag");
+        assert_eq!(args[img_at + 1], img.to_string_lossy());
+        assert_eq!(&args[args.len() - 2..], ["sess-42", "-"], "session id and stdin dash come last: {args:?}");
+        // Ask me resume uses -c sandbox_mode="workspace-write" instead of --sandbox
+        let ask = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), None, None, false, None, &[]);
+        let ask_args: Vec<String> = ask.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert!(ask_args.contains(&"sandbox_mode=\"workspace-write\"".to_string()), "{ask_args:?}");
+        assert!(!ask_args.contains(&"--sandbox".to_string()), "{ask_args:?}");
+        assert_eq!(&ask_args[ask_args.len() - 2..], ["sess-42", "-"]);
+        let _ = fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn parse_models_filters_and_sorts_by_priority() {
+        let raw = r#"{"models":[
+            {"slug":"gpt-hidden","display_name":"Hidden","visibility":"hide","priority":0},
+            {"slug":"gpt-6.2-astra","display_name":"GPT-6.2-Astra","visibility":"list","priority":2},
+            {"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","priority":1}
+        ]}"#;
+        assert_eq!(parse_models(raw), vec![("gpt-6.2-sol".into(), "GPT-6.2-Sol".into()), ("gpt-6.2-astra".into(), "GPT-6.2-Astra".into())]);
     }
 
     #[test]
@@ -343,5 +513,22 @@ mod tests {
         assert!(out.iter().any(|o| matches!(o, Out::Tool(n) if n == "fridae.chat_launch")), "{}", out.len());
         let out = t.feed(&json!({"type": "item.started", "item": {"id": "i2", "type": "mcp_tool_call", "server": "rbxkit", "tool": "rbx_team"}}));
         assert!(out.iter().any(|o| matches!(o, Out::Tool(n) if n == "rbx_team")));
+    }
+
+    #[test]
+    fn app_server_command_passes_stdio_and_overrides() {
+        let ws = std::env::temp_dir().join(format!("fridae-codex-as-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&ws);
+        fs::create_dir_all(&ws).unwrap();
+        let w = crate::app_mcp::Wire { url: "http://127.0.0.1:9/mcp".into(), raw: "k-as-raw".into(), deferred: false };
+        let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
+        let cmd = app_server_command(Path::new("/bin/codex"), &ws, &servers, true, Some(&w));
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert_eq!(&args[..2], ["app-server", "--stdio"]);
+        assert!(args.contains(&"sandbox_mode=\"danger-full-access\"".to_string()), "{args:?}");
+        assert!(args.contains(&"mcp_servers.fridae.url=\"http://127.0.0.1:9/mcp\"".to_string()), "{args:?}");
+        assert!(args.contains(&"mcp_servers.rbxkit.command=\"python3\"".to_string()), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains("k-as-raw")), "secret never in argv");
+        let _ = fs::remove_dir_all(&ws);
     }
 }

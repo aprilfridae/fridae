@@ -115,6 +115,45 @@ fn mtime_secs(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn file_quick_sig(path: &Path) -> (u128, u64) {
+    let Ok(m) = fs::symlink_metadata(path) else { return (0, 0) };
+    let mt = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    (mt, m.len())
+}
+
+/// Fast metadata-only fingerprint over all allowlisted UI files (zero file reads, zero SHA-256).
+fn dir_quick_sig(dir: &Path) -> u64 {
+    use std::hash::Hasher;
+    let mut h = crate::store_util::Fx::default();
+    for name in TOP_FILES {
+        let (mt, len) = file_quick_sig(&dir.join(name));
+        h.write(name.as_bytes());
+        h.write_u128(mt);
+        h.write_u64(len);
+    }
+    for sub in ["chunks", "fonts"] {
+        let mut count = 0u64;
+        let (mut xor_h, mut sum_h) = (0u64, 0u64);
+        if let Ok(entries) = fs::read_dir(dir.join(sub)) {
+            for e in entries.flatten() {
+                let (mt, len) = file_quick_sig(&e.path());
+                let mut eh = crate::store_util::Fx::default();
+                eh.write(e.file_name().as_encoded_bytes());
+                eh.write_u128(mt);
+                eh.write_u64(len);
+                let v = eh.finish();
+                xor_h ^= v;
+                sum_h = sum_h.wrapping_add(v);
+                count += 1;
+            }
+        }
+        h.write_u64(count);
+        h.write_u64(xor_h);
+        h.write_u64(sum_h);
+    }
+    h.finish()
+}
+
 fn dir_stamp(dir: &Path) -> u64 {
     let mut stamp = 0u64;
     for name in ["index.html", "app.js", "app.css", "manifest.json", "synced.json"] {
@@ -618,10 +657,36 @@ pub fn watch() {
     }
     #[cfg(not(feature = "window"))]
     {
-        let mut prev = build_manifest(&active_dir());
-        loop {
-            std::thread::sleep(Duration::from_secs(5));
-            let next = build_manifest(&active_dir());
+        let dir = active_dir();
+        let mut prev_sig = dir_quick_sig(&dir);
+        let mut prev = build_manifest(&dir);
+        let notify = crate::store_util::DirNotify::new().filter(|n| {
+            let ok = n.add_dir(&dir);
+            let _ = n.add_dir(&dir.join("chunks"));
+            let _ = n.add_dir(&dir.join("fonts"));
+            ok
+        });
+        while !crate::agents::shutting() {
+            let changed = match &notify {
+                Some(n) => n.wait(Duration::from_secs(5)),
+                None => {
+                    std::thread::sleep(Duration::from_secs(5));
+                    true
+                }
+            };
+            if crate::agents::shutting() {
+                break;
+            }
+            if !changed {
+                continue;
+            }
+            let cur_dir = active_dir();
+            let sig = dir_quick_sig(&cur_dir);
+            if sig == prev_sig {
+                continue;
+            }
+            prev_sig = sig;
+            let next = build_manifest(&cur_dir);
             let prev_h = prev["hash"].as_str().unwrap_or("");
             let next_h = next["hash"].as_str().unwrap_or("");
             if !next_h.is_empty() && next_h != prev_h {

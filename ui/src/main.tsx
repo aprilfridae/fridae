@@ -37,7 +37,7 @@ import { boxStatus, start as startRemote, withHistory, withProjects } from "./re
 
 let ovMod: { stats?: () => any; kstats?: (w?: boolean, h?: string) => any } = {};
 
-function gatedLazy<P extends Record<string, any>>(pickOpen: (s: State) => boolean, load: () => Promise<ComponentType<P>>): ComponentType<P> {
+function gatedLazy<P extends Record<string, any>>(pickOpen: (s: State) => boolean, load: () => Promise<ComponentType<P>>, keepMounted = false): ComponentType<P> {
   let Cached: ComponentType<P> | null = null, pending: Promise<ComponentType<P>> | null = null;
   return function LazyScreen(props: P) {
     const active = useStore(pickOpen), [Comp, setComp] = useState<ComponentType<P> | null>(() => Cached);
@@ -51,7 +51,7 @@ function gatedLazy<P extends Record<string, any>>(pickOpen: (s: State) => boolea
       });
       return () => { alive = false; };
     }, [active]);
-    return active && Comp ? <Comp {...props} /> : null;
+    return Comp && (active || keepMounted) ? <Comp {...props} /> : null;
   };
 }
 
@@ -59,7 +59,8 @@ const screens: Record<string, ComponentType<any>> = {
   lightbox: Lightbox, sidebar: Sidebar, "side-over": SideOver, chat: ChatMain, "chat-top": TopBar, newproj: NewProject, project: ProjectPanel, "win-bar": WindowBar,
   settings: gatedLazy((s) => s.settings.open, () => import("./settings/Settings").then((m) => m.Settings)),
   usage: gatedLazy((s) => s.usageOpen, () => import("./usage/UsageWindow").then((m) => m.UsageWindow)),
-  routines: gatedLazy((s) => s.routinesOpen, () => import("./routines/RoutinesWindow").then((m) => m.RoutinesWindow)),
+  // The Agents screen hides its contents when closed and keeps the current chat selection.
+  routines: gatedLazy((s) => s.routinesOpen, () => import("./routines/RoutinesWindow").then((m) => m.RoutinesWindow), true),
   promos: gatedLazy((s) => s.nav.view === "promos", () => import("./promos/Promos").then((m) => m.Promos)),
   overview: gatedLazy((s) => s.nav.view === "all", async () => {
     const [ov, g, k] = await Promise.all([import("./overview/Overview"), import("./overview/graph"), import("./overview/Knowledge")]);

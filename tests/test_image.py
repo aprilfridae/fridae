@@ -979,6 +979,7 @@ class AgyEnvironment(ToolCase):
     the tool server starts must not, or it would look for a file token in the user's own folder and not be signed in."""
 
     def test_agy_is_never_started_with_its_token_forced_into_a_file(self):
+        was = os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
         seen = []
 
         def run(args, **kw):
@@ -994,7 +995,7 @@ class AgyEnvironment(ToolCase):
             self.assertNotIn("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", env, what)
             self.assertEqual(env.get("FRIDAE_KEEP_ME"), "kept", what)
             self.assertEqual(env.get("HOME"), self.home, what)
-        self.assertEqual(os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), None, "the tool server's own is left as it was")
+        self.assertEqual(os.environ.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), was, "the tool server's own is left as it was")
 
     @unittest.skipUnless(sys.platform == "win32", "Windows: agy's updater opens a console window there")
     def test_agy_is_told_it_just_checked_for_updates(self):

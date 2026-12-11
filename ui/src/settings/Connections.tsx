@@ -31,7 +31,7 @@ function PasteBox({ done }: { done: (text: string) => unknown }) {
 
 const Code = ({ code }: { code: string }) => <><span class="wg-code">{code}</span><CopyBtn text={code} label="Copy code" /></>;
 
-const ORDER = ["claude", "gemini", "cursor", "opencode", "chatgpt"];
+const ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
 const MORE_AIS: Record<string, Ai> = {
   cursor: ["cursor", "Cursor", "the Cursor Agent tool", "Install the Cursor Agent command-line tool from cursor.com/cli."],
   chatgpt: ["chatgpt", "ChatGPT", "OpenAI's Codex tool", "Install Codex from chatgpt.com/codex, then sign in to it here."],
@@ -80,11 +80,14 @@ function stepsHere(id: string) {
   const n = noticeOf(id);
   if (!n || n.text === "Not signed in." || (id === "opencode" && n.text.startsWith("Free models only"))) return null;
   const login = id === "opencode" ? {} : signInOf(id).login || {};
+  const hasCode = login.state === "waiting" && login.link && !!login.code && !!login.url;
   const paste = login.state === "waiting" && login.link && login.paste && login.url && !login.pasted;
   const done = async (text: string) => { await api("/api/signin", { ai: id, action: "paste", text }); await host.refresh(); };
   return (
     <div class="wg-steps" role="status">
-      <span>{n.text}</span>{paste && <PasteBox done={done} />}
+      <span>{hasCode ? linkLine(id, login, true) : n.text}</span>
+      {hasCode && <Code code={login.code} />}
+      {paste && <PasteBox done={done} />}
       {n.buttons.map(([label, action]) => <SignIn ai={id} label={label} action={action} main={action === "open" || action === "login" || action === "sure"} />)}
     </div>
   );

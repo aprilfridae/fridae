@@ -419,6 +419,98 @@ pub(crate) fn set_u32_cap(body: &Value, key: &str, max: u64, slot: &mut u32) {
     }
 }
 
+/// Lightweight event-driven directory watcher (`inotify` on Linux; `None` fallback on other platforms).
+pub(crate) struct DirNotify {
+    #[cfg(target_os = "linux")]
+    fd: libc::c_int,
+}
+
+impl DirNotify {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn new() -> Option<Self> {
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        (fd >= 0).then_some(Self { fd })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn new() -> Option<Self> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn add_dir(&self, dir: &Path) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(c_path) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else { return false };
+        let mask = libc::IN_CLOSE_WRITE
+            | libc::IN_MODIFY
+            | libc::IN_MOVED_TO
+            | libc::IN_MOVED_FROM
+            | libc::IN_CREATE
+            | libc::IN_DELETE
+            | libc::IN_DELETE_SELF
+            | libc::IN_MOVE_SELF;
+        unsafe { libc::inotify_add_watch(self.fd, c_path.as_ptr(), mask) >= 0 }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn add_dir(&self, _dir: &Path) -> bool {
+        false
+    }
+
+    /// Non-blocking check: drains all queued events and returns `true` if any change or overflow occurred.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn poll_dirty(&self) -> bool {
+        let mut buf = [0u8; 4096];
+        let mut dirty = false;
+        loop {
+            let n = unsafe { libc::read(self.fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 0 {
+                dirty = true;
+            } else if n == 0 {
+                break;
+            } else {
+                match std::io::Error::last_os_error().raw_os_error() {
+                    Some(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK => break,
+                    Some(e) if e == libc::EINTR => continue,
+                    _ => return true,
+                }
+            }
+        }
+        dirty
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn poll_dirty(&self) -> bool {
+        true
+    }
+
+    /// Block up to `timeout` waiting for any filesystem event (returns `true` if an event fired).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn wait(&self, timeout: std::time::Duration) -> bool {
+        let mut pfd = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
+        let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
+        let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+        if rc > 0 {
+            self.poll_dirty()
+        } else {
+            false
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub(crate) fn wait(&self, timeout: std::time::Duration) -> bool {
+        std::thread::sleep(timeout);
+        true
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DirNotify {
+    fn drop(&mut self) {
+        unsafe { libc::close(self.fd); }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -58,8 +58,6 @@ export function closeAllBtw() {
   return closed;
 }
 
-export const btwOpen = (p: any) => !!p?.btw?.open;
-
 function Answer({ text, from }: { text: string; from: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const cleaned = String(text || "")

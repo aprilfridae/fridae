@@ -97,7 +97,7 @@ impl Lock {
                 thread::spawn(move || {
                     let mut g = stop_bg.0.lock().unwrap_or_else(|e| e.into_inner());
                     while !*g {
-                        g = stop_bg.1.wait_timeout(g, Duration::from_secs(5)).unwrap_or_else(|e| e.into_inner()).0;
+                        g = stop_bg.1.wait_timeout(g, Duration::from_secs(30)).unwrap_or_else(|e| e.into_inner()).0;
                         if !*g && !fs::metadata(&watch_path).ok().is_some_and(|m| m.dev() == orig_dev && m.ino() == orig_ino) {
                             eprintln!("warning: ownership lock {} was removed or replaced while running", watch_path.display());
                             break;
@@ -247,7 +247,9 @@ pub fn enqueue_main(args: &[String]) -> i32 {
 fn spawn_ipc_loop(web_for_ipc: Option<std::sync::Arc<crate::web_ui::WebState>>) {
     thread::spawn(move || {
         let dir = rc::dir();
-        loop {
+        let _ = fs::create_dir_all(&dir);
+        let notify = crate::store_util::DirNotify::new().filter(|n| n.add_dir(&dir));
+        while !crate::agents::shutting() {
             if answer_request(&dir, code_for_terminal) {
                 println!("A new pairing code was asked for with --pair.");
             }
@@ -274,7 +276,10 @@ fn spawn_ipc_loop(web_for_ipc: Option<std::sync::Arc<crate::web_ui::WebState>>) 
                     res
                 });
             }
-            thread::sleep(Duration::from_millis(400));
+            match &notify {
+                Some(n) => { let _ = n.wait(Duration::from_secs(2)); }
+                None => thread::sleep(Duration::from_millis(500)),
+            }
         }
     });
 }

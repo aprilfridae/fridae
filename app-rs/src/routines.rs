@@ -1303,6 +1303,13 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
         return Err("Pick one of your known project folders.".into());
     }
     set_opt_str(body, "ai", &mut r.ai);
+    if let Some(a) = &mut r.ai {
+        *a = match a.trim().to_ascii_lowercase().as_str() {
+            "antigravity" => "gemini".to_string(),
+            "codex" | "openai" => "chatgpt".to_string(),
+            other => other.to_string(),
+        };
+    }
     if let Some(a) = &r.ai
         && !paths::AIS.contains(&a.as_str())
     {

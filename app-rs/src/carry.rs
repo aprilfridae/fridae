@@ -377,6 +377,12 @@ fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
 }
 
+pub(crate) fn codex_rollout(session: &str) -> Option<PathBuf> {
+    let home = codex_home();
+    let sessions = home.join("sessions");
+    newest(rollouts(&home, session).into_iter().filter(|p| p.starts_with(&sessions)))
+}
+
 /// Every saved Codex conversation with this id, active or archived (`rollout-<time>-<id>.jsonl`). Looked for by name
 /// through every folder (Codex keeps one a day: `sessions/2026/11/30/`), however many conversations there are: only
 /// the matches are kept, so a full history never hides one (`files_under` gives up past MOST_FILES).

@@ -285,7 +285,7 @@ pub(crate) mod testing {
     }
 
     pub(crate) fn bus_len() -> usize {
-        BUS.after(0, 0.0).len()
+        BUS.cursor()
     }
 
     pub(crate) fn bus_since(n: usize) -> Vec<Value> {

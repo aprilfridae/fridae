@@ -457,7 +457,7 @@ pub fn near_in(store: &Map<String, Value>, ai: &str, account: &str, share: f64, 
 fn place(ai: &str, account: &str) -> Option<(String, u8)> {
     let name = match ai { "claude" => "Claude", "gemini" => "Gemini", "codex" => "ChatGPT", _ => return None };
     let n = if account == OWN { 1 } else { crate::accounts::position(ai, account)? };
-    let id = if account == OWN { ai.to_string() } else { crate::accounts::id_of(ai, account) };
+    let id = if ai == "codex" { "chatgpt".to_string() } else if account == OWN { ai.to_string() } else { crate::accounts::id_of(ai, account) };
     Some((named(name, crate::signin::who(&id).as_deref(), n), n))
 }
 
@@ -488,7 +488,7 @@ pub fn state() -> Value {
     shape(&read(), paths::now_secs(), &place)
 }
 
-fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) -> bool, limit: Duration, what: &str) -> Result<Value, (String, String)> {
+pub(crate) fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) -> bool, limit: Duration, what: &str) -> Result<Value, (String, String)> {
     cmd.stdin(if input.is_empty() { Stdio::null() } else { Stdio::piped() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
@@ -572,14 +572,18 @@ pub fn probe_claude(account: Option<&str>) -> Option<Said> {
     })
 }
 
-pub fn probe_codex() -> Option<Said> {
+pub(crate) fn codex_account_request(method: &str, params: Value, wait: Duration) -> Option<Result<Value, (String, String)>> {
     let cmd = probe_command(paths::find_codex()?, &["app-server"], "chatgpt");
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "fridae_studios", "title": "Fridae", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": false}}}).to_string(),
         json!({"jsonrpc": "2.0", "method": "initialized"}).to_string(),
-        json!({"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read"}).to_string(),
+        json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params}).to_string(),
     ];
-    Some(match ask(cmd, &input, &|v| v["id"] == 2, PROBE_WAIT, "Codex") {
+    Some(ask(cmd, &input, &|v| v["id"] == 2, wait, "Codex"))
+}
+
+pub fn probe_codex() -> Option<Said> {
+    Some(match codex_account_request("account/rateLimits/read", Value::Null, PROBE_WAIT)? {
         Ok(v) if v["result"].is_object() => Said::Probed(codex_windows(&v["result"])),
         Ok(v) if v["error"]["message"].as_str().is_some_and(|m| m.to_lowercase().contains("auth")) => Said::None,
         Ok(_) => Said::Failed("Codex could not read the usage limits.".into()),
@@ -971,23 +975,6 @@ mod tests {
     fn the_request_is_the_one_claude_code_knows() {
         let r: Value = serde_json::from_str(&usage_request()).unwrap();
         assert_eq!(r["request"], json!({"subtype": "get_usage", "skip_behaviors": true}));
-    }
-
-    /// The real thing, once, on this computer: `cargo test -- limits::tests::live_probe --ignored --nocapture`.
-    /// Sends no message (no tokens); prints the windows only.
-    #[test]
-    #[ignore]
-    fn live_probe() {
-        for (who, said) in [("claude", probe_claude(None)), ("gemini", probe_gemini(None)), ("codex", probe_codex())] {
-            match said {
-                Some(Said::Probed(w)) => {
-                    for w in w {
-                        println!("{who}: {} used {:.2} resets {} length {}", w["label"].as_str().unwrap_or(""), w["used"].as_f64().unwrap_or(-1.0), w["resets"], w["length"]);
-                    }
-                }
-                other => println!("{who}: {other:?}"),
-            }
-        }
     }
 
     #[test]

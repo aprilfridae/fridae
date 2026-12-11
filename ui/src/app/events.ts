@@ -300,14 +300,14 @@ export function bootApp() {
     setInterval(() => {
       if (document.hidden) return;
       const st = app.status.update?.status; stTick += 1500;
-      if (st === "downloading" || st === "checking" || stTick >= 4000) { stTick = 0; refresh(); }
+      if (st === "downloading" || st === "checking" || stTick >= 15000) { stTick = 0; refresh(); }
     }, 1500);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) { stTick = 0; refresh(); loadReview(); } });
     setInterval(() => {
-      if (document.hidden) return;
+      if (document.hidden || !app.projects.length) return;
       const p = app.view === "chat" && app.current && app.agents.get(app.current);
       if (p?.busy) return;
-      if (++rvTicks % 4 === 0) loadReview(); else if (p?.waitRow?.path) loadReview(p.waitRow.path);
-    }, 5000);
+      if (++rvTicks % 2 === 0) loadReview(); else if (p?.waitRow?.path) loadReview(p.waitRow.path);
+    }, 15000);
   }
 }

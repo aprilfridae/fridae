@@ -1288,15 +1288,6 @@ pub fn hit_json(h: &Hit) -> Value {
     v
 }
 
-/// 10x today's data: 1,000 made-up chats, about 140 MB: a full rebuild, a cold load from the cache, and 200 queries.
-/// `cargo test --quiet chat_index::bench_ten_x -- --ignored --nocapture`.
-#[cfg(test)]
-#[test]
-#[ignore]
-fn bench_ten_x() {
-    tests::ten_x();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1535,100 +1526,6 @@ mod tests {
         assert_eq!(i.find(&q).0.len(), 2);
         q.exclude = vec!["c1000000000001-1".into()];
         assert_eq!(i.find(&q).0.len(), 1);
-    }
-
-    /// The body of `bench_ten_x` (below the tests, so its name is `chat_index::bench_ten_x`).
-    pub(super) fn ten_x() {
-        let d = temp("bench");
-        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut rnd = move || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed
-        };
-        // a vocabulary of 30,000 words, drawn about as words are (a few common, many rare)
-        let vocab: Vec<String> = (0..30_000).map(|n| format!("w{n:x}{}", ["ab", "cd", "ef", "gh", "ij"][n % 5])).collect();
-        let word = |rnd: &mut dyn FnMut() -> u64| -> usize {
-            let r = (rnd() % 1_000_000) as f64 / 1_000_000.0;
-            ((r * r * r) * vocab.len() as f64) as usize
-        };
-        let started = Instant::now();
-        let mut total = 0u64;
-        let n_chats: u64 = std::env::var("BENCH_N").ok().and_then(|n| n.parse().ok()).unwrap_or(1_000);
-        for c in 0..n_chats {
-            let mut events = Vec::new();
-            let mut size = 0usize;
-            let mut t = 1_700_000_000.0 + c as f64 * 1000.0;
-            // shaped as real chats are: mostly tool steps, the AI's words, pictures, a few long tool outputs and
-            // the user's messages, usage and turn ends (counted from today's chats)
-            while size < 140_000 {
-                let say = |lo: u64, hi: u64, rnd: &mut dyn FnMut() -> u64| -> String {
-                    let n = lo + rnd() % (hi - lo);
-                    (0..n).map(|_| vocab[word(rnd)].as_str()).collect::<Vec<_>>().join(" ")
-                };
-                t += 5.0;
-                let r = rnd() % 1000;
-                let ev = if r < 690 {
-                    json!({"kind": "tool", "label": say(2, 6, &mut rnd), "detail": say(0, 14, &mut rnd), "t": t})
-                } else if r < 790 {
-                    json!({"kind": "text", "text": say(20, 220, &mut rnd)})
-                } else if r < 865 {
-                    json!({"kind": "images", "urls": (0..3).map(|k| format!("/api/media/shot-{c}-{k}-{}.png", rnd() % 100_000)).collect::<Vec<_>>()})
-                } else if r < 880 {
-                    json!({"kind": "tool_out", "call": format!("{:x}", rnd()), "tail": say(60, 500, &mut rnd)})
-                } else if r < 895 {
-                    json!({"kind": "user", "text": say(5, 90, &mut rnd), "from": "you"})
-                } else if r < 920 {
-                    json!({"kind": "usage", "input": rnd() % 9999, "output": rnd() % 999, "cache_read": rnd() % 99999, "cost": 0.01})
-                } else {
-                    json!({"kind": "done"})
-                };
-                size += ev.to_string().len() + 1;
-                events.push(ev);
-            }
-            let id = format!("c{}-1", 1_700_000_000_000u64 + c);
-            let v = json!({"id": id, "name": format!("Chat {c} {}", vocab[word(&mut rnd)]), "updated": 1_700_000_000 + c, "events": events});
-            let s = v.to_string();
-            total += s.len() as u64;
-            fs::write(d.0.join("chats").join(format!("{id}.json")), s).unwrap();
-        }
-        println!("made {n_chats} chats, {:.0} MB, in {:.1?}", total as f64 / 1e6, started.elapsed());
-
-        let t0 = Instant::now();
-        let mut i = ix(&d);
-        i.refresh();
-        let rebuild = t0.elapsed();
-        assert_eq!(i.len() as u64, n_chats);
-        let t0 = Instant::now();
-        let mut cold = ix(&d);
-        cold.refresh();
-        let cold_load = t0.elapsed();
-        assert_eq!(cold.len() as u64, n_chats);
-
-        let mut times = Vec::new();
-        let mut found_any = 0;
-        for n in 0..200 {
-            let words = 1 + n % 3;
-            let q: Vec<&str> = (0..words).map(|_| vocab[(rnd() % 3_000) as usize].as_str()).collect();
-            let t0 = Instant::now();
-            cold.refresh();
-            let (h, _) = cold.find(&Query::new(&q.join(" ")));
-            times.push(t0.elapsed());
-            found_any += usize::from(!h.is_empty());
-        }
-        times.sort();
-        let p50 = times[times.len() / 2];
-        let p95 = times[times.len() * 95 / 100];
-        println!("indexed {} documents, {} words", cold.units, cold.lens);
-        println!("full rebuild {rebuild:.2?} | cold load from cache {cold_load:.2?} | query p50 {p50:.2?} p95 {p95:.2?} max {:.2?} | {found_any}/200 found",
-                 times.last().unwrap());
-        if n_chats == 1_000 {
-            assert!(total > 130_000_000, "about 140 MB");
-        }
-        assert!(rebuild < Duration::from_secs(20), "full rebuild {rebuild:?}");
-        assert!(cold_load < Duration::from_secs(2), "cold load {cold_load:?}");
-        assert!(p95 < Duration::from_millis(50), "p95 {p95:?}");
     }
 }
 

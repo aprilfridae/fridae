@@ -2,6 +2,7 @@
 //! and only answers requests that carry this run's secret token.
 
 use std::{
+    collections::HashMap,
     fs,
     io::{Cursor, Read},
     path::{Path, PathBuf},
@@ -169,6 +170,47 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
         };
     }
 
+/// Zero-copy `Read` adapter over a shared `Arc<Vec<u8>>` for cached pre-gzipped static assets.
+struct ArcBytesReader {
+    data: Arc<Vec<u8>>,
+    pos: usize,
+}
+
+impl Read for ArcBytesReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let rem = &self.data[self.pos..];
+        let n = rem.len().min(buf.len());
+        buf[..n].copy_from_slice(&rem[..n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+const GZIP_CACHE_MAX_FILES: usize = 48;
+const GZIP_CACHE_MAX_SRC_BYTES: u64 = 1024 * 1024;
+static GZIP_CACHE: std::sync::LazyLock<Mutex<HashMap<PathBuf, (String, Arc<Vec<u8>>)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_gzip(path: &Path, tag: &str, mut file: fs::File) -> Option<Arc<Vec<u8>>> {
+    {
+        let cache = GZIP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_tag, bytes)) = cache.get(path)
+            && cached_tag == tag
+        {
+            return Some(bytes.clone());
+        }
+    }
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+    std::io::copy(&mut file, &mut enc).ok()?;
+    let gz = Arc::new(enc.finish().ok()?);
+    let mut cache = GZIP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= GZIP_CACHE_MAX_FILES && !cache.contains_key(path) {
+        cache.clear();
+    }
+    cache.insert(path.to_path_buf(), (tag.to_string(), gz.clone()));
+    Some(gz)
+}
+
     let compressible = len >= 1024 && is_compressible_type(effective_ctype);
     if compressible {
         headers.push(header("Vary", "Accept-Encoding"));
@@ -177,6 +219,13 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
         stream_resp(200, headers, Box::new(std::io::empty()), Some(len as usize))
     } else if compressible && accepts_gzip(accept_encoding) {
         headers.push(header("Content-Encoding", "gzip"));
+        if len <= GZIP_CACHE_MAX_SRC_BYTES
+            && let Some(gz) = cached_gzip(&path, &tag, file)
+        {
+            let gz_len = gz.len();
+            return stream_resp(200, headers, Box::new(ArcBytesReader { data: gz, pos: 0 }), Some(gz_len));
+        }
+        let Ok(file) = fs::File::open(&path) else { return media::missing() };
         stream_resp(200, headers, Box::new(flate2::read::GzEncoder::new(file, flate2::Compression::new(6))), None)
     } else {
         stream_resp(200, headers, Box::new(file), Some(len as usize))
@@ -257,6 +306,7 @@ fn blender_found() -> bool {
 pub(crate) fn status() -> Value {
     static CAPS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(crate::caps::table);
     static WORK_DIR_STR: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| PATHS.work.display().to_string());
+    codex::refresh_models();
     cursor::refresh_models(); // asks Cursor again while its list is empty (signed out or offline when the app started)
     opencode::refresh_models();
     crate::signin::refresh(); // who is signed in to Claude Code, Cursor and Gemini: asked again every few minutes at most
@@ -283,11 +333,9 @@ pub(crate) fn status() -> Value {
     let pairs_owned = |ms: Vec<(String, String)>| -> Vec<Value> {
         ms.into_iter().map(|(id, name)| Value::Array(vec![Value::String(id), Value::String(name)])).collect()
     };
-    let pairs_ref = |ms: &[(String, String)]| -> Vec<Value> {
-        ms.iter().map(|(id, name)| Value::Array(vec![Value::String(id.clone()), Value::String(name.clone())])).collect()
-    };
     let gem_models = antigravity::models();
     let gem_default = antigravity::default_model_in(&gem_models);
+    let (any_busy, slots_used) = agents::busy_and_slots();
     json!({
         "agent": agent_ok,
         "ai": {
@@ -299,14 +347,14 @@ pub(crate) fn status() -> Value {
             "opencode": opencode::state(),
             "sign_in": crate::signin::state(),
             "accounts": crate::accounts::state(),
-            "models": {"gemini": pairs_owned(gem_models), "chatgpt": pairs_ref(codex::models()), "cursor": pairs_owned(cursor::models()), "opencode": pairs_owned(opencode::models())},
+            "models": {"claude": pairs_owned(crate::claude_live::models()), "gemini": pairs_owned(gem_models), "chatgpt": pairs_owned(codex::models()), "cursor": pairs_owned(cursor::models()), "opencode": pairs_owned(opencode::models())},
             // a Gemini chat's menu is its own account's: Google offers a used-up account Hydrogen alone
             "models_by_place": {"gemini": antigravity::models_by_place()},
             "default_models": {"claude": "opus", "gemini": gem_default, "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()},
         },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
-        "busy": agents::agents().iter().any(|a| a.busy()), "max_agents": Value::Null, "slots_used": agents::slots_used(), "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "strong_lead": guarded.strong_lead, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "swarm_ceiling": crate::swarm::ceiling(), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
+        "busy": any_busy, "max_agents": Value::Null, "slots_used": slots_used, "models": MODELS,
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "strong_lead": guarded.strong_lead, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "swarm_ceiling": crate::swarm::ceiling_in(&cfg), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
         "autonomous_agents": paths::autonomous_agents_on_of(&cfg, crate::web_ui::ENABLED_ON_THIS_BUILD),
@@ -336,34 +384,59 @@ pub(crate) fn write_sse_chunk(w: &mut dyn std::io::Write, payload: &[u8]) -> std
 
 pub(crate) fn write_sse_end(w: &mut dyn std::io::Write) { let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush()); }
 
-fn advance_cursor(cursor: &mut usize, evs: &[Value]) {
+fn advance_cursor_arc(cursor: &mut usize, evs: &[Arc<Value>]) {
     if let Some(max_id) = evs.iter().filter_map(|e| e["id"].as_u64()).max() { *cursor = (*cursor).max(max_id as usize); }
 }
 
 fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
     let (mut cursor, mut w) = (rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0usize), req.into_writer());
     if write_sse_head(&mut *w, web_mode).is_err() || write_sse_chunk(&mut *w, b": ok\n\n").is_err() { return; }
+    let mut chunk = Vec::with_capacity(4096);
     while !agents::shutting() {
-        let mut evs = agents::events_after(cursor, 15.0);
+        let mut evs = agents::events_after_arc(cursor, 15.0);
         if agents::shutting() { break; }
         if !evs.is_empty() {
-            advance_cursor(&mut cursor, &evs);
+            advance_cursor_arc(&mut cursor, &evs);
             // Brief 20ms burst-gather window when streaming deltas so rapid multi-chat events coalesce into one chunk.
             let terminal = evs.iter().any(|e| matches!(e["kind"].as_str(), Some("done" | "error" | "user" | "ask" | "appcard" | "question")));
             if !terminal && evs.len() < 64 {
-                let more = agents::events_after(cursor, 0.02);
-                advance_cursor(&mut cursor, &more);
+                let more = agents::events_after_arc(cursor, 0.02);
+                advance_cursor_arc(&mut cursor, &more);
                 evs.extend(more);
             }
-            let mut chunk = b"data: ".to_vec();
-            let _ = serde_json::to_writer(&mut chunk, &json!({"events": evs, "boot": *BOOT}));
+            chunk.clear();
+            chunk.extend_from_slice(b"data: ");
+            let payload = EventsPayload { events: ArcValues(&evs), boot: &BOOT };
+            let _ = serde_json::to_writer(&mut chunk, &payload);
             chunk.extend_from_slice(b"\n\n");
             if write_sse_chunk(&mut *w, &chunk).is_err() { return; }
+            if chunk.capacity() > 65_536 {
+                chunk = Vec::with_capacity(4096);
+            }
         } else if write_sse_chunk(&mut *w, b": ping\n\n").is_err() {
             return;
         }
     }
     write_sse_end(&mut *w);
+}
+
+struct ArcValues<'a>(&'a [Arc<Value>]);
+
+impl serde::Serialize for ArcValues<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for v in self.0 {
+            seq.serialize_element(&**v)?;
+        }
+        seq.end()
+    }
+}
+
+#[derive(serde::Serialize)]
+struct EventsPayload<'a> {
+    events: ArcValues<'a>,
+    boot: &'a str,
 }
 
 fn get(path: &str, url: &str) -> Reply {
@@ -384,7 +457,13 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/knowledge-note" => send_json(crate::knowledge_graph::note(&qp(url, "path"))),
         "/api/notes" => send_json(crate::notes::info(&qp(url, "path"))),
         "/api/review" => send_json(studio_run::list(&qp(url, "path"))),
-        "/api/events" => send_json(json!({"events": agents::events_after(rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0), rc::query_param(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0)), "boot": *BOOT})),
+        "/api/events" => {
+            let after = rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let wait = rc::query_param(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
+            let evs = agents::events_after_arc(after, wait);
+            let body = serde_json::to_vec(&EventsPayload { events: ArcValues(&evs), boot: &BOOT }).unwrap_or_default();
+            Response::from_data(body).with_header(header("Content-Type", "application/json; charset=utf-8")).with_header(header("Cache-Control", "no-store"))
+        }
         "/api/history" => {
             let (chats, archived) = agents::listed_and_archived();
             send_json(json!({"pinned": agents::pinned(&chats), "chats": chats, "deleted": agents::deleted(), "archived": archived}))
@@ -1590,15 +1669,62 @@ pub fn begin_shutdown() {
 pub fn local() -> Option<(u16, String)> { LOCAL.get().cloned() }
 pub fn web_state() -> Option<Arc<crate::web_ui::WebState>> { WEB.get().cloned() }
 
+/// Fixed-size worker pool for fast HTTP requests, avoiding per-request OS thread creation & glibc arena churn.
+struct HttpPool {
+    queue: Arc<(Mutex<std::collections::VecDeque<Box<dyn FnOnce() + Send>>>, std::sync::Condvar)>,
+}
+
+impl HttpPool {
+    fn new(workers: usize) -> Self {
+        let queue = Arc::new((Mutex::new(std::collections::VecDeque::<Box<dyn FnOnce() + Send>>::new()), std::sync::Condvar::new()));
+        for i in 0..workers {
+            let q = queue.clone();
+            let _ = thread::Builder::new().name(format!("http-{i}")).stack_size(1024 * 1024).spawn(move || loop {
+                let job = {
+                    let mut g = q.0.lock().unwrap_or_else(|e| e.into_inner());
+                    while g.is_empty() {
+                        g = q.1.wait(g).unwrap_or_else(|e| e.into_inner());
+                    }
+                    g.pop_front()
+                };
+                if let Some(f) = job {
+                    f();
+                }
+            });
+        }
+        Self { queue }
+    }
+
+    fn execute(&self, f: impl FnOnce() + Send + 'static) {
+        let mut g = self.queue.0.lock().unwrap_or_else(|e| e.into_inner());
+        g.push_back(Box::new(f));
+        self.queue.1.notify_one();
+    }
+}
+
+static HTTP_POOL: std::sync::LazyLock<HttpPool> = std::sync::LazyLock::new(|| HttpPool::new(4));
+
+fn is_long_lived_route(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or("/");
+    matches!(path, "/api/events/stream" | "/api/remote/events/stream" | "/api/events" | "/api/chat-relay/poll" | "/mcp")
+        || path.starts_with("/m/")
+}
+
 fn spawn_accept_loop(server: Arc<Server>, token: String, web: Option<Arc<crate::web_ui::WebState>>, allow_mcp: bool) {
     SERVERS.lock().unwrap_or_else(|e| e.into_inner()).push(server.clone());
     thread::spawn(move || {
-        // one thread per request, so a waiting long-poll never holds up anything else; at most `MOST_AT_ONCE` at
-        // once, so a program on this computer that opens connections without end cannot run the app out of threads
+        // Fast requests reuse the bounded HTTP worker pool (zero thread-spawn churn); long-lived SSE/long-poll/proxy
+        // connections run on dedicated threads capped by `MOST_AT_ONCE` so they never starve fast routes.
         while let Ok(req) = server.recv() {
             let Some(slot) = Busy::take() else { let _ = req.respond(Response::from_string("busy").with_status_code(503)); continue };
             let (token, web) = (token.clone(), web.clone());
-            thread::spawn(move || { handle_with_web(req, &token, web.as_deref(), allow_mcp); drop(slot); });
+            let long = is_long_lived_route(req.url());
+            let task = move || { handle_with_web(req, &token, web.as_deref(), allow_mcp); drop(slot); };
+            if long {
+                thread::spawn(task);
+            } else {
+                HTTP_POOL.execute(task);
+            }
         }
     });
 }
@@ -1640,12 +1766,22 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
         let _ = WEB.set(ws.clone());
     }
     let url = format!("http://127.0.0.1:{local_port}/?t={token}");
-    let watchers: [fn(); 11] = [
-        textures::watch, team::watch, crate::swarm::watch, promo::watch, crate::limits::watch, studio_watch::watch,
-        crate::studio_undo::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
-        || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
-    ];
-    watchers.into_iter().for_each(|w| { thread::spawn(w); });
+    let watchers: &[fn()] = if cfg!(feature = "window") {
+        &[
+            textures::watch, team::watch, crate::swarm::watch, promo::watch, crate::limits::watch, studio_watch::watch,
+            crate::studio_undo::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
+        ]
+    } else {
+        // Headless server skips desktop-only Roblox Studio & clipboard polling threads.
+        &[
+            team::watch, crate::swarm::watch, crate::limits::watch,
+            crate::skills::upkeep_watch, || crate::skills::warm(None),
+            || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
+        ]
+    };
+    watchers.iter().for_each(|&w| { thread::spawn(w); });
+    #[cfg(feature = "window")]
     plugin::start();
     crate::signin::start();
     const LOADERS: [(&str, fn()); 3] = [("chatgpt", codex::load_models), ("cursor", cursor::load_models), ("opencode", opencode::load_models)];
@@ -1696,6 +1832,16 @@ mod tests {
         let mut decoded = String::new();
         flate2::read::GzDecoder::new(&gz_bytes[..]).read_to_string(&mut decoded).unwrap();
         assert_eq!(decoded, big);
+
+        // Updating the file invalidates GZIP_CACHE and serves the new bytes.
+        let big2 = "console.log('fridae updated');\n".repeat(125);
+        fs::write(&js, big2.as_bytes()).unwrap();
+        let resp2 = send_file_stream(js.clone(), "", "gzip", "", "", "no-cache", false, false, false);
+        let mut gz2 = Vec::new();
+        resp2.into_reader().read_to_end(&mut gz2).unwrap();
+        let mut dec2 = String::new();
+        flate2::read::GzDecoder::new(&gz2[..]).read_to_string(&mut dec2).unwrap();
+        assert_eq!(dec2, big2);
 
         // HEAD returns empty body with real headers
         let head_resp = send_file_stream(js.clone(), "", "gzip", "", "", "no-cache", false, false, true);

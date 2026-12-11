@@ -295,7 +295,32 @@ fn fingerprint_guides(dir: &Path, depth: usize, fp: &mut DirFingerprint) {
 struct CachedGuides {
     dir: PathBuf,
     fp: DirFingerprint,
+    watch: Option<crate::store_util::DirNotify>,
     corpus: Arc<Corpus>,
+}
+
+fn arm_guides_watch_rec(dir: &Path, depth: usize, watch: &crate::store_util::DirNotify) -> bool {
+    if depth > 4 || !watch.add_dir(dir) {
+        return false;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return true };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        if name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        if entry.file_type().is_ok_and(|ft| ft.is_dir())
+            && !arm_guides_watch_rec(&entry.path(), depth + 1, watch)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn arm_guides_watch(dir: &Path) -> Option<crate::store_util::DirNotify> {
+    let w = crate::store_util::DirNotify::new()?;
+    arm_guides_watch_rec(dir, 0, &w).then_some(w)
 }
 
 const MAX_GUIDES_CACHE: usize = 8;
@@ -343,21 +368,34 @@ fn collect_guides(dir: &Path, root: &Path, out: &mut CorpusBuilder, depth: usize
 }
 
 fn guides_corpus(bundled: &Path) -> Arc<Corpus> {
+    {
+        let guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = guard.iter().find(|c| c.dir == bundled)
+            && hit.watch.as_ref().is_some_and(|w| !w.poll_dirty())
+        {
+            return hit.corpus.clone();
+        }
+    }
     let mut fp = DirFingerprint::default();
     fingerprint_guides(bundled, 0, &mut fp);
     {
-        let guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = guard.iter().find(|c| c.dir == bundled && c.fp == fp) {
+        let mut guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = guard.iter_mut().find(|c| c.dir == bundled && c.fp == fp) {
+            if hit.watch.is_none() {
+                hit.watch = arm_guides_watch(bundled);
+            }
             return hit.corpus.clone();
         }
     }
     let mut builder = CorpusBuilder::with_capacity((fp.file_count as usize).min(MAX_DOCS));
     collect_guides(bundled, bundled, &mut builder, 0, MAX_DOCS);
     let corpus = Arc::new(builder.finish());
+    let watch = arm_guides_watch(bundled);
     {
         let mut guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(slot) = guard.iter_mut().find(|c| c.dir == bundled) {
             slot.fp = fp;
+            slot.watch = watch;
             slot.corpus = corpus.clone();
         } else {
             if guard.len() >= MAX_GUIDES_CACHE {
@@ -366,6 +404,7 @@ fn guides_corpus(bundled: &Path) -> Arc<Corpus> {
             guard.push(CachedGuides {
                 dir: bundled.to_path_buf(),
                 fp,
+                watch,
                 corpus: corpus.clone(),
             });
         }
@@ -537,6 +576,12 @@ mod tests {
         let with_guides = search(&store, Some(&kit), "Atmosphere FogEnd", None, true, 10);
         assert_eq!(with_guides.len(), 1);
         assert!(with_guides[0].readonly);
+
+        // Editing a watched guide file invalidates DirNotify and surfaces new content immediately.
+        fs::write(kit.join("vault/Roblox/Lighting/Atmosphere.md"), "# Lighting Guide\n\nUse ShadowSoftness and Future lighting.\n").unwrap();
+        let updated = search(&store, Some(&kit), "ShadowSoftness Future", None, true, 10);
+        assert_eq!(updated.len(), 1);
+        assert!(updated[0].snippet.contains("ShadowSoftness"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

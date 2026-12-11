@@ -1930,7 +1930,7 @@ fn opencode_in(set: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>
 }
 
 /// Supported AIs for new chats on this platform.
-pub const AIS: &[&str] = if cfg!(windows) { &["claude", "gemini", "opencode"] } else { &["claude", "gemini", "cursor", "opencode"] };
+pub const AIS: &[&str] = if cfg!(windows) { &["claude", "gemini", "chatgpt", "opencode"] } else { &["claude", "gemini", "chatgpt", "cursor", "opencode"] };
 
 pub fn find_ai(kind: &str) -> Option<PathBuf> {
     match kind {
@@ -1953,6 +1953,7 @@ pub fn default_ai() -> String {
 fn ai_choice(saved: Option<&str>) -> &'static str {
     match saved {
         Some("gemini" | "antigravity") => "gemini",
+        Some("chatgpt" | "codex") if AIS.contains(&"chatgpt") => "chatgpt",
         Some("cursor") if AIS.contains(&"cursor") => "cursor",
         Some("opencode") if AIS.contains(&"opencode") => "opencode",
         _ => "claude",
@@ -3353,8 +3354,10 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_chatgpt_default_reads_as_claude() {
-        assert_eq!(super::ai_choice(Some("chatgpt")), "claude");
+    fn a_saved_chatgpt_default_reads_as_chatgpt() {
+        assert_eq!(super::ai_choice(Some("chatgpt")), "chatgpt");
+        assert_eq!(super::ai_choice(Some("codex")), "chatgpt");
+        assert!(super::AIS.contains(&"chatgpt"));
         assert_eq!(super::ai_choice(Some("gemini")), "gemini");
         assert_eq!(super::ai_choice(Some("antigravity")), "gemini");
         assert_eq!(super::ai_choice(None), "claude");

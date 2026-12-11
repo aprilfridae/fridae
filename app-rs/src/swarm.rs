@@ -57,6 +57,12 @@ pub fn ceiling() -> usize {
     paths::setting_with(CEILING_KEY, |v| clamp_ceiling(v.and_then(serde_json::Value::as_i64)))
 }
 
+pub fn ceiling_in(cfg: &serde_json::Map<String, serde_json::Value>) -> usize {
+    #[cfg(test)]
+    if let Some(n) = TEST_CEILING.with(|c| c.get()) { return n; }
+    clamp_ceiling(cfg.get(CEILING_KEY).and_then(serde_json::Value::as_i64))
+}
+
 /// Save the ceiling (clamped) and return it.
 pub fn set_ceiling(v: i64) -> usize {
     let n = clamp_ceiling(Some(v));

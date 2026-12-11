@@ -176,8 +176,8 @@ class LongCalls(unittest.TestCase):
         s = self.server()
         self.assertNotIn("rbx_job", s.tools())
         t0 = time.time()
-        r = s.call("rbx_test_slow", seconds=1.2, word="plum")
-        self.assertGreaterEqual(time.time() - t0, 1.2)
+        r = s.call("rbx_test_slow", seconds=0.35, word="plum")
+        self.assertGreaterEqual(time.time() - t0, 0.35)
         self.assertIn("PLUM", text(r))
         self.assertEqual([c["type"] for c in r["content"]], ["text", "image"])
         self.assertFalse(r["isError"])
@@ -208,11 +208,11 @@ class LongCalls(unittest.TestCase):
     # -------------------------------------------------------------- a job
     def test_a_slow_call_answers_in_time_and_the_job_gives_the_result_the_tool_would_have(self):
         notes = os.path.join(self.tmp, "pictures.jsonl")
-        direct = self.server().call("rbx_test_slow", seconds=3, word="pear")
-        s = self.server(budget=1, FRIDAE_TOOL_PICTURES=notes)
+        direct = self.server().call("rbx_test_slow", seconds=0.8, word="pear")
+        s = self.server(budget=0.25, FRIDAE_TOOL_PICTURES=notes)
         t0 = time.time()
-        r = s.call("rbx_test_slow", seconds=3, word="pear")
-        self.assertLess(time.time() - t0, 3.0, "answered before the tool was done: at the budget")
+        r = s.call("rbx_test_slow", seconds=0.8, word="pear")
+        self.assertLess(time.time() - t0, 0.8, "answered before the tool was done: at the budget")
         self.assertFalse(r["isError"], "not a failure")
         self.assertEqual(len(r["content"]), 1)
         self.assertTrue(text(r).startswith("NOT FINISHED YET"), text(r))
@@ -238,18 +238,18 @@ class LongCalls(unittest.TestCase):
         self.assertIn("No jobs", text(s.call("rbx_job", action="list")))
 
     def test_wait_without_a_name_takes_the_only_job_and_list_shows_it(self):
-        s = self.server(budget=0.5)
-        r = s.call("rbx_test_slow", seconds=1.5, word="fig")
+        s = self.server(budget=0.15)
+        r = s.call("rbx_test_slow", seconds=0.45, word="fig")
         listed = text(s.call("rbx_job", action="list"))
         self.assertIn(job_of(r), listed)
         self.assertIn("rbx_test_slow", listed)
         self.assertIn("FIG", text(s.collect()))
 
     def test_a_failing_job_reports_its_error_once(self):
-        direct = self.server().call("rbx_test_slow", seconds=1.2, fail=True)
+        direct = self.server().call("rbx_test_slow", seconds=0.45, fail=True)
         self.assertTrue(direct["isError"])
-        s = self.server(budget=0.5)
-        job = job_of(s.call("rbx_test_slow", seconds=1.2, fail=True))
+        s = self.server(budget=0.15)
+        job = job_of(s.call("rbx_test_slow", seconds=0.45, fail=True))
         self.assertEqual(s.collect(job), direct)
         self.assertIn("No job", text(s.call("rbx_job", action="wait", job=job)))
 

@@ -56,6 +56,9 @@ export type TaskQueueTabProps = {
   machine: string;
   agents: ServerAgent[];
   tasks: TaskItem[];
+  allTasks?: TaskItem[];
+  scopedAgentId?: string | null;
+  scopedAgentName?: string | null;
   loading?: boolean;
   onReload: () => void | Promise<void>;
   onOpenChat: (chatId: string) => void;
@@ -860,7 +863,9 @@ export function AgentsTab({
    TaskQueueTab — View-only Durable Task Queue & Detail Drawer
    ============================================================================ */
 
-export function TaskQueueTab({ machine, agents, tasks, loading, onReload, onOpenChat }: TaskQueueTabProps) {
+export function TaskQueueTab({
+  machine, agents, tasks, allTasks, scopedAgentId, scopedAgentName, loading, onReload, onOpenChat,
+}: TaskQueueTabProps) {
   const machineProjects = useMachineProjects(machine);
   const { pending, run: runPending } = usePending();
   const [filter, setFilter] = useState<QueueFilter>("all");
@@ -872,10 +877,10 @@ export function TaskQueueTab({ machine, agents, tasks, loading, onReload, onOpen
     setSelectedId(null);
     setActionErr("");
     setActionNotice("");
-  }, [machine]);
+  }, [machine, scopedAgentId]);
 
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const taskById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const taskById = useMemo(() => new Map((allTasks || tasks).map((t) => [t.id, t])), [allTasks, tasks]);
 
   const counts = useMemo(() => {
     let queued = 0, active = 0, blocked = 0, done = 0;
@@ -952,7 +957,7 @@ export function TaskQueueTab({ machine, agents, tasks, loading, onReload, onOpen
       {loading && tasks.length === 0 ? (
         <p class="tq-empty">Loading…</p>
       ) : tasks.length === 0 ? (
-        <p class="tq-empty">No jobs. Ask Director.</p>
+        <p class="tq-empty">{scopedAgentName ? `No jobs for ${scopedAgentName}.` : "No jobs. Ask Director."}</p>
       ) : filteredTasks.length === 0 ? (
         <p class="tq-empty">No matching jobs.</p>
       ) : (
@@ -1003,7 +1008,9 @@ export function TaskQueueTab({ machine, agents, tasks, loading, onReload, onOpen
                       <span class={`tq-prio-dot is-${prio}`} title={`Priority: ${priorityLabel(prio)}`} aria-label={`Priority ${priorityLabel(prio)}`} />
                       <button type="button" class="tq-row-title" aria-expanded={open ? "true" : "false"} onClick={() => setSelectedId(open ? null : task.id)}>{task.title}</button>
                       <span class={"ag-badge " + stateCls}>{taskStateLabel(task)}</span>
-                      <span class="ag-chip-meta">{assignedAgent ? assignedAgent.name : assignedId || "Any agent"}</span>
+                      {(!scopedAgentId || assignedId !== scopedAgentId) && (
+                        <span class="ag-chip-meta">{assignedAgent ? assignedAgent.name : assignedId || "Any agent"}</span>
+                      )}
                       {deps.length > 0 && <span class="ag-chip-meta is-warn" title={`Depends on: ${depTitles}`}>Depends on {deps.length}</span>}
                       {task.worktree_branch && (
                         <span class={"ag-chip-meta is-mono" + (task.worktree_merged ? " is-ok" : "")} title={task.worktree_branch}>

@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{agents, antigravity, cursor, opencode, paths};
+use crate::{agents, antigravity, codex, cursor, opencode, paths};
 
 /// An AI and model asked for, by the table or by the Lead. Empty or "lead" means "Same as the Lead".
 #[derive(Clone, Copy, Default)]
@@ -64,7 +64,11 @@ pub fn resolve(table: Want, request: Want, lead_ai: &str, lead_model: Option<&st
     } else {
         return Ok(Choice { ai: lead_ai.to_string(), model: lead_model.map(str::to_string), note: None });
     };
-    let ai = match ai.to_ascii_lowercase().as_str() { "antigravity" => "gemini".to_string(), other => other.to_string() };
+    let ai = match ai.to_ascii_lowercase().as_str() {
+        "antigravity" => "gemini".to_string(),
+        "codex" | "openai" => "chatgpt".to_string(),
+        other => other.to_string(),
+    };
     let known = crate::caps::expert_ais();
     if !known.contains(&ai.as_str()) {
         return Err(if from_table {
@@ -88,7 +92,11 @@ pub fn resolve(table: Want, request: Want, lead_ai: &str, lead_model: Option<&st
     };
     let name = ai_name(&ai);
     let mut notes = Vec::new();
-    let other_ai = request.ai().is_some_and(|a| !a.eq_ignore_ascii_case(&ai) && !(a.eq_ignore_ascii_case("antigravity") && ai == "gemini"));
+    let other_ai = request.ai().is_some_and(|a| {
+        !a.eq_ignore_ascii_case(&ai)
+            && !(a.eq_ignore_ascii_case("antigravity") && ai == "gemini")
+            && !((a.eq_ignore_ascii_case("codex") || a.eq_ignore_ascii_case("openai")) && ai == "chatgpt")
+    });
     if from_table && (other_ai || request.model().is_some_and(|m| Some(m) != model.as_deref())) {
         notes.push(format!("The user set the {expert} to run on {name} in Setup > Experts, so that was used, not the ai and model you asked for."));
     }
@@ -171,8 +179,9 @@ pub fn world() -> World<'static> {
 
 fn model_pairs(ai: &str) -> Vec<(String, String)> {
     match ai {
-        "claude" => agents::MODELS.iter().map(|m| ((*m).to_string(), model_name("claude", m))).collect(),
+        "claude" => agents::MODELS.iter().map(|m| ((*m).to_string(), model_name("claude", m))).chain(crate::claude_live::models()).collect(),
         "gemini" => antigravity::models().to_vec(),
+        "chatgpt" => codex::models(),
         "cursor" => cursor::models(),
         "opencode" => opencode::models(),
         _ => Vec::new(),
@@ -185,6 +194,7 @@ pub fn default_of(ai: &str) -> Option<String> {
     match ai {
         "claude" => Some("opus".to_string()),
         "gemini" => antigravity::default_model(),
+        "chatgpt" => codex::default_model(),
         "cursor" => cursor::default_model(),
         "opencode" => opencode::default_model(),
         _ => None,
@@ -195,6 +205,7 @@ pub fn default_of(ai: &str) -> Option<String> {
 pub fn model_name(ai: &str, id: &str) -> String {
     let listed = match ai {
         "gemini" => antigravity::models().iter().find(|(m, _)| m == id).map(|(_, n)| n.clone()),
+        "chatgpt" => codex::models().into_iter().find(|(m, _)| m == id).map(|(_, n)| n),
         "cursor" => cursor::models().into_iter().find(|(m, _)| m == id).map(|(_, n)| n),
         "opencode" => Some(opencode::model_name(id)),
         _ => None,
@@ -491,7 +502,8 @@ mod tests {
         assert!(why.contains("The user set the World builder to run on Cursor") && why.contains("Ask the user"), "{why}");
         let why = resolve(NONE, Want { ai: Some("llama"), model: None }, "claude", None, "Coder", &w).unwrap_err();
         assert!(why.starts_with("\"llama\" is not an AI"), "{why}");
-        assert!(resolve(NONE, Want { ai: Some("chatgpt"), model: None }, "claude", None, "Coder", &world_with(&["claude", "chatgpt"])).is_err(), "ChatGPT runs no experts");
+        let chatgpt = resolve(NONE, Want { ai: Some("codex"), model: None }, "claude", None, "Coder", &world_with(&["claude", "chatgpt"])).unwrap();
+        assert_eq!(chatgpt.ai, "chatgpt");
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { AiLogo } from "../ui/AiLogo";
+import { CopyBtn } from "../ui/controls";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
@@ -77,7 +78,7 @@ function slashHits(p: any): Hit[] {
         key: cmd, code: cmd, group: "Commands",
         what: cmd === "/skills" && !autoOn ? "Browse & manage your skills" : PICTURE.has(cmd) ? what + ". Then say what it shows." : what,
         pick: () => {
-          if (cmd === "/director" || cmd === "/agents") { if (autoOn) { setText("", false); openRoutines("overview"); } return; }
+          if (cmd === "/director" || cmd === "/agents") { if (autoOn) { setText("", false); openRoutines(cmd === "/director" ? "overview" : undefined); } return; }
           if (cmd === "/skills") { setText("", false); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }
           if (cmd === "/btw") { setText("/btw ", true); closePops(); openBtw(p); return; }
           setText(put || (WHOLE.has(cmd) ? cmd : cmd + " "), true);
@@ -120,9 +121,12 @@ function ExpertBar({ h }: { h: any }) {
 let presses = 0;
 function Notice({ ai }: { ai: string }) {
   const m = boxMachine(), bs = m ? boxStatus() : null;
+  const rawAi = m ? bs?.ai : H.status?.ai;
   const cat = m && bs?.ai ? { defaultAi: bs.ai.default || "claude", offered: bs.ai.offered || [], installed: bs.ai.installed || {}, defaultModels: bs.ai.default_models || {}, models: bs.ai.models || {}, effortSupported: {}, rawAi: bs.ai } : null;
   const s = m ? serverAiNotice(ai, cat) : noticeOf(ai);
-  return <div class="notice" id="model-notice">{s && <span class="nt" key={presses + s.text}><span>{s.text}</span>{s.buttons.map(([label, action]) => <NoticeButton machine={m} cat={cat} ai={ai} label={label} action={action} />)}</span>}</div>;
+  const login = ai === "opencode" ? rawAi?.opencode?.login : rawAi?.sign_in?.[ai]?.login;
+  const code = login?.state === "waiting" && login?.url && login?.code ? String(login.code) : "";
+  return <div class="notice" id="model-notice">{s && <span class="nt" key={presses + s.text}><span>{s.text}</span>{code && <CopyBtn text={code} label="Copy code" />}{s.buttons.map(([label, action]) => <NoticeButton machine={m} cat={cat} ai={ai} label={label} action={action} />)}</span>}</div>;
 }
 function NoticeButton({ machine, cat, ai, label, action }: { machine: string; cat: any; ai: string; label: string; action: string }) {
   const [off, setOff] = useState(false);

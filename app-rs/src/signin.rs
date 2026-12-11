@@ -188,6 +188,17 @@ fn as_whom(mut a: Answer, who: Option<String>) -> Answer {
     a
 }
 
+fn parse_codex_account(result: &Value) -> Answer {
+    let info = &result["account"];
+    match info["type"].as_str() {
+        Some("chatgpt") => Answer { known: Known::In(info["email"].as_str().and_then(account)), ..Default::default() },
+        Some("apiKey") => Answer { known: Known::In(None), by_key: true, ..Default::default() },
+        _ if result.get("account") == Some(&Value::Null) && result["requiresOpenaiAuth"] == true =>
+            Answer { known: Known::Out, ..Default::default() },
+        _ => Answer::default(),
+    }
+}
+
 pub fn parse_agy(stdout: &str, stderr: &str, ok: bool) -> Answer {
     let known = if ok && stdout.lines().any(|l| l.split_once('\t').is_some_and(|(id, name)| !id.trim().is_empty() && !name.trim().is_empty())) {
         Known::In(None)
@@ -226,9 +237,13 @@ pub fn check(ai: &str, now: bool) {
         let mut forced = now;
         loop {
             let answer = ask(ai);
+            #[cfg(not(test))]
+            let refresh_claude_models = ai == "claude" && matches!(&answer.known, Known::In(_));
             let again = with(ai, |e| take_answer_with(e, answer, forced));
             #[cfg(not(test))]
             save_boot_cache();
+            #[cfg(not(test))]
+            if refresh_claude_models { crate::claude_live::refresh_models(); }
             if again != Some(true) { break; }
             forced = true;
         }
@@ -362,6 +377,12 @@ fn ask(ai: &str) -> Answer {
         if !offered(ai) && !AIS.contains(&ai) { return Answer::default(); }
         if let Some(("gemini", name)) = extra(ai) {
             return antigravity::ask_models_of(Some(name)).map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
+        }
+        if ai == "chatgpt"
+            && let Some(Ok(reply)) = crate::limits::codex_account_request("account/read", json!({"refreshToken": false}), CHECK_WAIT)
+        {
+            let answer = parse_codex_account(&reply["result"]);
+            if answer.known != Known::Unknown { return answer; }
         }
         let Some(exe) = paths::find_ai(tool(ai)) else { return Answer::default() };
         let mut cmd = Command::new(exe);
@@ -732,7 +753,13 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
             }
             mine
         });
-        if mine == Some(true) { check(ai, true); }
+        if mine == Some(true) {
+            check(ai, true);
+            if ok && tool(ai) == "chatgpt" {
+                crate::codex::load_models();
+                crate::limits::wake_watch();
+            }
+        }
     });
     if link {
         let (until, wants_code) = (Instant::now() + LINK_WAIT, tool(ai) == "chatgpt");
@@ -1323,6 +1350,17 @@ mod tests {
         // what the tools said when a made-up code was pasted (measured): kept as the reason
         assert!(reason("Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.").is_some());
         assert!(reason("couldn't log in: token exchange failed: oauth2: \"invalid_grant\" \"Malformed auth code.\"").is_some());
+    }
+
+    #[test]
+    fn codex_account_read_reports_only_the_signed_in_identity() {
+        assert_eq!(parse_codex_account(&json!({"account": {"type": "chatgpt", "email": " work@example.com "}})),
+            Answer { known: Known::In(Some("work@example.com".into())), ..Default::default() });
+        assert_eq!(parse_codex_account(&json!({"account": {"type": "chatgpt", "email": null}})).known, Known::In(None));
+        assert_eq!(parse_codex_account(&json!({"account": {"type": "apiKey"}})),
+            Answer { known: Known::In(None), by_key: true, ..Default::default() });
+        assert_eq!(parse_codex_account(&json!({"account": null, "requiresOpenaiAuth": true})).known, Known::Out);
+        assert_eq!(parse_codex_account(&json!({})).known, Known::Unknown);
     }
 
     #[test]

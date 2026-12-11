@@ -11,7 +11,6 @@ addEventListener("load", () => setTimeout(() => (ready = true), 600));
 
 export const CHAT_ROWS = ".s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past";
 export const NAV_ROWS = "h3, li, .dir-srv-pill, .agp-srv-pick, .agp-dir-pin, .agp-sec-head, .agp-empty-nav";
-export const ROWS = `.side-list :is(${CHAT_ROWS}), .st-nav-in :is(${NAV_ROWS})`;
 const STAGGER = 12;
 
 function activeList(screen: string): HTMLElement | null {

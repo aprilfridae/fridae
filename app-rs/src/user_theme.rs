@@ -494,9 +494,30 @@ pub fn start_watcher() {
     let _ = thread::Builder::new().name("user-theme-watch".into()).spawn(|| {
         let dir = config_dir();
         let mut last = dir_fingerprint(&dir);
-        loop {
-            thread::sleep(Duration::from_millis(800));
+        let mut notify: Option<crate::store_util::DirNotify> = None;
+        let mut themes_watched = false;
+        while !crate::agents::shutting() {
+            if notify.is_none() && dir.is_dir() {
+                notify = crate::store_util::DirNotify::new().filter(|n| n.add_dir(&dir));
+                themes_watched = false;
+            }
+            if let Some(n) = &notify && !themes_watched && dir.join("themes").is_dir() {
+                themes_watched = n.add_dir(&dir.join("themes"));
+            }
+            let woke = match &notify {
+                Some(n) => n.wait(Duration::from_secs(3)),
+                None => {
+                    thread::sleep(Duration::from_secs(if dir.is_dir() { 2 } else { 5 }));
+                    true
+                }
+            };
+            if crate::agents::shutting() {
+                break;
+            }
             let forced = FORCE_RELOAD.swap(false, Ordering::Relaxed);
+            if !forced && !woke {
+                continue;
+            }
             let now = dir_fingerprint(&dir);
             if forced || now != last {
                 last = now;

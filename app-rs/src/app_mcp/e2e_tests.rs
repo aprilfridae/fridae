@@ -56,7 +56,7 @@ fn toolbox_over_http_end_to_end() {
     let key = keys::global().prepare(&caller.id, &caller.ai(), false).raw;
     let (server, url) = local_server();
     let agent = client();
-    let seen = crate::agents::BUS.after(0, 0.0).len();
+    let seen = crate::agents::BUS.cursor();
 
     let (status, sid, init) = rpc(&agent, &url, &key, None, init_message());
     assert_eq!(status, 200);
@@ -163,7 +163,7 @@ fn every_ai_gets_a_toolbox_entry() {
                 vec![text]
             }
             "chatgpt" => {
-                let cmd = crate::codex::command(std::path::Path::new("codex"), &work, &none, None, None, None, false, Some(&wire));
+                let cmd = crate::codex::command(std::path::Path::new("codex"), &work, &none, None, None, None, false, Some(&wire), &[]);
                 let env: Vec<(String, String)> = cmd.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().to_string(), v?.to_string_lossy().to_string()))).collect();
                 assert!(env.contains(&("FRIDAE_MCP_KEY".to_string(), raw.clone())), "{ai}: the key travels in the environment");
                 let args = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ");

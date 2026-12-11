@@ -718,7 +718,7 @@ impl Turn {
         match e["event"].as_str().unwrap_or("") {
             "init" => {
                 let model = e["init"]["model"].as_str().filter(|m| !m.is_empty());
-                out.push(Out::Model(model.map(model_name).unwrap_or_else(|| "Gemini".to_string())));
+                if let Some(model) = model { out.push(Out::Model(model.into())); }
             }
             "step_update" => {
                 let index = step["step_index"].as_i64().unwrap_or(-1);

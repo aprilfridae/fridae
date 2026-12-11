@@ -69,15 +69,17 @@ function link(title: string, url: string) {
 
 export function inline(s: string) {
   if (!s.includes("`") && !s.includes("[")) return bold(esc(s));
+  const atoms: string[] = [];
   let out = "", at = 0;
   LINK.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = LINK.exec(s)) !== null) {
-    out += bold(esc(s.slice(at, m.index)));
-    out += m[0][0] === "`" ? `<code>${esc(m[0].slice(1, -1))}</code>` : (m[1] ? picture : link)(m[2], (m[3] || m[4]).trim());
+    // Escaped source cannot contain these markers. Restore the formatted spans after emphasis.
+    out += esc(s.slice(at, m.index)) + `<md:${atoms.length}>`;
+    atoms.push(m[0][0] === "`" ? `<code>${esc(m[0].slice(1, -1))}</code>` : (m[1] ? picture : link)(m[2], (m[3] || m[4]).trim()));
     at = m.index + m[0].length;
   }
-  return at === 0 ? bold(esc(s)) : out + bold(esc(s.slice(at)));
+  return at === 0 ? bold(esc(s)) : bold(out + esc(s.slice(at))).replace(/<md:(\d+)>/g, (_, i) => atoms[Number(i)]);
 }
 
 type RawRange = { t: "code" | "quote" | "h" | "table" | "list" | "p"; start: number; end: number; tag?: string; ordered?: boolean; re?: RegExp };
@@ -224,15 +226,15 @@ function renderMdDirect(src: string, depth: number): string {
       out += `<h3>${inline(raw.replace(HEAD_STRIP, ""))}</h3>`;
     } else if (r.t === "table") {
       const rows = raw.split("\n");
-      let tbl = "<table><tr>";
-      for (const c of cells(rows[0])) tbl += `<th>${inline(c)}</th>`;
-      tbl += "</tr>";
+      let tbl = '<div class="md-table"><table><thead><tr>';
+      for (const c of cells(rows[0])) tbl += `<th scope="col">${inline(c)}</th>`;
+      tbl += "</tr></thead><tbody>";
       for (let i = 2; i < rows.length; i++) {
         tbl += "<tr>";
         for (const c of cells(rows[i])) tbl += `<td>${inline(c)}</td>`;
         tbl += "</tr>";
       }
-      out += tbl + "</table>";
+      out += tbl + "</tbody></table></div>";
     } else if (r.t === "list") {
       const tag = r.ordered ? "ol" : "ul";
       let lst = `<${tag}>`;

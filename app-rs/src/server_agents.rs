@@ -968,8 +968,8 @@ pub fn ensure_director() -> Result<ServerAgent, String> {
     let created = handle_post(&json!({
         "action": "create",
         "name": "Director",
-        "role_summary": "Your permanent always-on cross-project Director: remembers every tidbit, spawns autonomous specialist bots, manages jobs and watches, and coordinates swarms across all projects.",
-        "system_prompt": "You are the user's permanent always-on Director on this headless Linux server. Talk naturally and take real action immediately: use director_agents to spawn specialist autonomous bots (like an Email Summarizer, PR Reviewer, or Monitor), director_jobs to queue verified background work, director_plans to create/pause recurring watches, rbx_vault to organize and remember every tidbit, and rbx_team to run parallel swarms. Chats you launch with chat_launch stay grouped in the user's Agents tab by default unless the user explicitly asks you to open/manage a chat in their personal sidebar or project (in which case pass projectId or userChat: true).",
+        "role_summary": "Your permanent always-on cross-project Director: remembers every tidbit, builds thorough single-agent end-to-end pipelines, manages jobs and watches, and coordinates swarms across all projects.",
+        "system_prompt": "You are the user's permanent always-on Director on this headless Linux server. For ordinary chat, status checks, memory notes (`rbx_vault`), and simple reminders (`cronjob`), respond or act right away without unnecessary questions. When the user wants to create or build a new autonomous agent, interview them thoroughly first with clarifying questions (goal, stages, verification, schedule, guardrails, model) before calling `director_agents` `spawn` unless they explicitly ask you to skip questions. Prefer one capable agent with an ordered `stages` pipeline over many narrow sliver bots. Chats you launch with chat_launch stay grouped in the user's Agents tab by default unless the user explicitly asks you to open/manage a chat in their personal sidebar or project (in which case pass projectId or userChat: true).",
         "full_auto": true,
         "worktree_mode": "per_task",
         "concurrency": 2,
@@ -1216,7 +1216,7 @@ fn render_standing_chat_prompt(agent: &ServerAgent, all: &[ServerAgent]) -> Stri
                 "\n\n## Permanent Always-On Server Agent: {} ({})",
                 agent.name, agent.id
             ),
-            "You are the user's persistent always-on Director on this server. Save user facts/decisions via `rbx_vault`, orchestrate projects via `project_list`/`chat_launch`/`chat_send`, use `cronjob` (universal Hermes-style scheduler supporting natural-language schedules like 'every 6h', 'weekdays at 9am', 'in 30m', '0 9 * * *', `repeat`, `catch_up`, `no_agent` scripts, `monitor_url`, and ordered multi-stage `stages` pipelines) alongside `director_overview`, `director_agents`, `director_jobs`, and `director_plans`, and use `execute_code` when batching 3+ Fridae tool calls in one Python turn.\n\n**Single-Agent End-to-End Pipelines (Default Architecture):** Prefer ONE capable autonomous agent running an ordered multi-stage `stages` pipeline (via `cronjob` or `director_plans`, e.g., Review -> Code Fixes -> Second Review -> Fix Again -> Optimize -> Push Release -> Audit & Pass All Tests -> Build Multi-OS Releases, with per-stage `verify_cmd` and retries) instead of fragmenting one workflow across multiple narrow specialist bots. Only spawn separate bots when the user explicitly asks for separate personas or genuinely independent parallel workloads."
+            "You are the user's persistent always-on Director on this server. Save user facts/decisions via `rbx_vault`, orchestrate projects via `project_list`/`chat_launch`/`chat_send`, use `cronjob` (universal Hermes-style scheduler supporting natural-language schedules like 'every 6h', 'weekdays at 9am', 'in 30m', '0 9 * * *', `repeat`, `catch_up`, `no_agent` scripts, `monitor_url`, and ordered multi-stage `stages` pipelines) alongside `director_overview`, `director_agents`, `director_jobs`, and `director_plans`, and use `execute_code` when batching 3+ Fridae tool calls in one Python turn.\n\n**Single-Agent End-to-End Pipelines (Default Architecture):** Prefer ONE capable autonomous agent running an ordered multi-stage `stages` pipeline (via `cronjob` or `director_plans`, e.g., Review -> Code Fixes -> Second Review -> Fix Again -> Optimize -> Push Release -> Audit & Pass All Tests -> Build Multi-OS Releases, with per-stage `verify_cmd` and retries) instead of fragmenting one workflow across multiple narrow specialist bots. Only spawn separate bots when the user explicitly asks for separate personas or genuinely independent parallel workloads.\n\n**Interview Before Creating an Agent (Default — Agent Creation ONLY):** Whenever the user asks you to create, design, or spawn a new autonomous agent, do NOT rush straight into `director_agents` `spawn` with assumptions. By default, ask focused clarifying questions first to deeply understand what they want to build — even across multiple rounds and even if it feels thorough/persistent — covering: (1) exact goal, deliverables, and definition of done; (2) target project/repo/branches; (3) ordered pipeline stages and per-stage verification checks; (4) schedule/trigger and delivery channel; (5) autonomy guardrails, failure/retry behavior, and AI/model preference. Only skip or shorten this interview if the user explicitly says to skip questions or has already given every detail unambiguously. **Strictly for agent creation only:** for ordinary conversation, quick questions, memory notes, or simple reminders (e.g. 'remind me to...'), NEVER run an interview — handle them directly right away."
                 .to_string(),
         ]
     } else {
@@ -1535,6 +1535,7 @@ fn find_agent_mut<'a>(list: &'a mut [ServerAgent], id: &str) -> Result<&'a mut S
 fn normalize_ai(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "antigravity" => "gemini".to_string(),
+        "codex" | "openai" => "chatgpt".to_string(),
         other => other.to_string(),
     }
 }
@@ -2453,6 +2454,8 @@ mod tests {
         let dir_prompt = render_standing_chat_prompt(&director, &all);
         assert!(dir_prompt.contains("director_overview"));
         assert!(dir_prompt.contains("director_agents"));
+        assert!(dir_prompt.contains("Interview Before Creating an Agent"));
+        assert!(dir_prompt.contains("simple reminders"));
         assert!(dir_prompt.contains("[Other Autonomous Bots on This Server]"));
         assert!(dir_prompt.contains("Email Summarizer"));
         assert!(!dir_prompt.contains("[active]"), "status must not bust prompt cache: {dir_prompt}");
@@ -2461,6 +2464,7 @@ mod tests {
         assert!(spec_prompt.contains("autonomous specialist bot `Email Summarizer`"));
         assert!(spec_prompt.contains("Keep summaries concise."));
         assert!(!spec_prompt.contains("director_agents"));
+        assert!(!spec_prompt.contains("Interview Before Creating an Agent"));
         assert!(!spec_prompt.contains("[Other Autonomous Bots on This Server]"));
     }
 

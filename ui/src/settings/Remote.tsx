@@ -27,7 +27,7 @@ const left = (expires: number) => { const s = Math.max(0, Math.round(expires - D
 
 function Code({ code }: { code: { text: string; expires: number } }) {
   const [, tick] = useState(0);
-  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
+  useEffect(() => { const t = setInterval(() => { if (!document.hidden) tick((n) => n + 1); }, 1000); return () => clearInterval(t); }, []);
   return (
     <div class="rm-pair">
       <div class="rm-code" aria-label={"Pairing code " + code.text.split("").join(" ")}>{code.text}</div>
@@ -68,7 +68,7 @@ export function Remote() {
   const headlessHost = useStore((st) => !!st.status?.web_mode || !!st.status?.always_on_capable);
   const here = !!_s && shown("remote");
   useEffect(() => { pairShown(here); return () => pairShown(false); }, [here]);
-  useEffect(() => { if (!here) return; load(); const t = setInterval(load, 2000); return () => clearInterval(t); }, [here]);
+  useEffect(() => { if (!here) return; load(); const t = setInterval(() => { if (!document.hidden) load(); }, 4000); return () => clearInterval(t); }, [here]);
   const on = !!h?.on, devices = h?.devices || [];
   return (
     <>

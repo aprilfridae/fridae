@@ -368,6 +368,10 @@ pub fn stray(line: &[u8]) -> bool {
 }
 
 fn config_value_in<'a>(options: &'a Value, id: &str) -> Option<&'a str> { options.as_array()?.iter().find(|o| o["id"] == id)?.get("currentValue")?.as_str() }
+
+fn reported_model(r: &Value) -> Option<&str> {
+    config_value_in(&r["configOptions"], "model").or_else(|| r["models"]["currentModelId"].as_str()).filter(|m| !m.is_empty())
+}
 fn mode_in(options: &Value) -> Option<&str> { config_value_in(options, "mode") }
 
 /// Translates one ACP turn's `session/update` notifications into normalized `Out` events.
@@ -497,7 +501,7 @@ impl Turn {
                 }
             }
             "tool_call" | "tool_call_update" if self.agent == Agent::Cursor => self.cursor_tool(u, &mut out),
-            "config_option_update" | "current_mode_update" if self.agent == Agent::Cursor => {}
+            "current_mode_update" if self.agent == Agent::Cursor => {}
             "tool_call" | "tool_call_update" => {
                 let Some(id) = u["toolCallId"].as_str().filter(|s| !s.is_empty()) else { return out };
                 self.began = true;
@@ -537,7 +541,12 @@ impl Turn {
                 out.push(Out::Compaction { state: "running", error: None });
             }
             "available_commands_update" => out.push(Out::Commands(command_names(u))),
-            "config_option_update" if mode_in(&u["configOptions"]).is_some_and(|m| m != "default") => self.mode_lost = true,
+            "config_option_update" => {
+                if self.agent != Agent::Cursor && mode_in(&u["configOptions"]).is_some_and(|m| m != "default") {
+                    self.mode_lost = true;
+                }
+                if let Some(model) = reported_model(u) { out.push(Out::Model(model.into())); }
+            }
             "current_mode_update" if u["currentModeId"].as_str().is_some_and(|m| m != "default") => self.mode_lost = true,
             _ => {}
         }
@@ -601,11 +610,6 @@ impl Turn {
         self.refused = true;
         self.began = true;
         Verdict { allow: false, outs: Vec::new(), note: None }
-    }
-
-    #[cfg(test)]
-    pub fn cursor_request_for_test(&mut self, tool: &Value) -> bool {
-        self.cursor_request(tool).allow
     }
 
     /// Translates the final `session/prompt` response into usage, error/stop events, and `Out::Finished`.
@@ -824,6 +828,7 @@ struct Session {
     can_close: bool,
     commands: Mutex<Option<Vec<String>>>,
     model: Mutex<Option<String>>,
+    reported_model: Mutex<Option<String>>,
     effort: Mutex<Option<String>>,
 }
 
@@ -950,6 +955,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                         return gone(&mut c, unfit);
                     }
                     *lock(slot) = Some(val.clone());
+                    if config_id == "model" { *lock(&s.reported_model) = reported_model(&settled).map(str::to_string); }
                     need_mode_check = true;
                 }
             }
@@ -999,7 +1005,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 Ok(r) => match r["sessionId"].as_str().filter(|s| !s.is_empty()).map(str::to_string) {
                     Some(id) => {
                         c.host.heard();
-                        let init_model = r["models"]["currentModelId"].as_str().or_else(|| config_value_in(&r["configOptions"], "model")).map(str::to_string);
+                        let init_model = reported_model(&r).map(str::to_string);
                         let init_thought = config_value_in(&r["configOptions"], "thought_level").map(str::to_string);
                         (id, r, init_model, init_thought)
                     }
@@ -1015,17 +1021,21 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             if !cursor && c.call(&rx, "session/set_mode", json!({"sessionId": id, "modeId": "default"})).is_err() {
                 return gone(&mut c, false);
             }
+            let mut effective_model = init_model.clone();
             for (want, init_val, config_id) in [(&spec.model, &init_model, "model"), (&spec.effort, &init_thought, "thought_level")] {
                 if let Some(val) = want && (cursor || init_val.as_deref() != Some(val.as_str()))
                     && let Err(unfit) = c.set_config(&rx, &id, config_id, val, &mut settled)
                 {
                     return gone(&mut c, unfit);
                 }
+                if let Some(model) = reported_model(&settled) { effective_model = Some(model.to_string()); }
+                else if config_id == "model" && want.is_some() && want != init_val { effective_model = None; }
             }
             if !c.mode_ok(&settled) { return gone(&mut c, false); }
             let s = Arc::new(Session {
                 id, can_close, commands: Mutex::new(c.commands.take()),
                 model: Mutex::new(spec.model.clone()), effort: Mutex::new(spec.effort.clone()),
+                reported_model: Mutex::new(effective_model),
             });
             live.set_state(s.clone());
             let (weak, sid): (Weak<Live>, String) = (Arc::downgrade(live), s.id.clone());
@@ -1036,8 +1046,8 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     c.host.out(Out::Conversation(session.id.clone()));
     let cmds = lock(&session.commands).clone();
     if let Some(list) = cmds { c.host.out(Out::Commands(list)); }
-    if let Some(m) = &spec.model {
-        c.host.out(Out::Model(if cursor { crate::cursor::kept_model_name(m) } else { antigravity::model_name(m) }));
+    if let Some(m) = lock(&session.reported_model).clone() {
+        c.host.out(Out::Model(if cursor { crate::cursor::kept_model_name(&m) } else { m }));
     }
     if text.trim() == COMPACT && !cursor {
         let known_before = lock(&session.commands).clone();

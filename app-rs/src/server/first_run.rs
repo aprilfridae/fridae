@@ -31,7 +31,7 @@ pub(crate) fn open_in(cfg: &serde_json::Map<String, Value>) -> bool {
         Some("done") => { DONE.store(true, Ordering::Relaxed); false }
         Some(kept) => kept == "open",
         None => {
-            let installed: Vec<&str> = paths::AIS.iter().copied().chain(["chatgpt"]).filter(|a| paths::find_ai(a).is_some()).collect();
+            let installed: Vec<&str> = paths::AIS.iter().copied().filter(|a| paths::find_ai(a).is_some()).collect();
             let seen = Seen { sign_in: crate::signin::state(), installed, opencode_in: !opencode::signed_in().is_empty(), projects: projects::saved_paths().len(), chats: existing_chats() };
             let Some(new) = brand_new(&seen) else { return false };
             let is_open = paths::update_config(|c| c.entry(KEY).or_insert(json!(if new { "open" } else { "done" })).as_str() == Some("open"));

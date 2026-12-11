@@ -137,7 +137,6 @@ export function serverAis(cat: ServerAiCatalog | null): [string, string][] {
 }
 
 export function serverModelsFor(cat: ServerAiCatalog | null, ai: string): [string, string][] {
-  if (ai === "claude") return CLAUDE_MODELS;
   const list = modelsFor(ai, cat?.rawAi || {});
   if (list.length > 0) return list.map(([id, label]) => [id, label]);
   const dflt = cat?.defaultModels[ai];

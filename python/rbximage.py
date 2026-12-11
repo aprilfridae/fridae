@@ -62,23 +62,37 @@ def _grow(mask, steps):
     import numpy as np
     out = mask.copy()
     for _ in range(steps):
-        p = np.pad(out, 1, mode="edge")
-        out = p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:] | p[:-2, :-2] | p[:-2, 2:] | p[2:, :-2] | p[2:, 2:]
+        ph = np.pad(out, ((0, 0), (1, 1)), mode="edge")
+        h3 = ph[:, :-2] | ph[:, 1:-1] | ph[:, 2:]
+        pv = np.pad(h3, ((1, 1), (0, 0)), mode="edge")
+        out = pv[:-2, :] | pv[1:-1, :] | pv[2:, :]
     return out
+
+def _box_sum3(arr):
+    import numpy as np
+    if arr.ndim == 3:
+        p = np.pad(arr, ((1, 1), (1, 1), (0, 0)))
+    else:
+        p = np.pad(arr, 1)
+    sh = p[:, :-2] + p[:, 1:-1] + p[:, 2:]
+    return sh[:-2] + sh[1:-1] + sh[2:]
 
 def cut_out(img):
     import numpy as np
     from PIL import Image
-    a = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
+    a = np.asarray(img.convert("RGB"), dtype=np.float32) * (1.0 / 255.0)
     h, w = a.shape[:2]
     if min(h, w) < 24: return None, "the picture is too small to tell its background from its subject"
     ring = max(2, round(min(h, w) * 0.015))
     border = np.concatenate([a[:ring].reshape(-1, 3), a[-ring:].reshape(-1, 3), a[ring:-ring, :ring].reshape(-1, 3), a[ring:-ring, -ring:].reshape(-1, 3)])
     bg = np.median(border, axis=0)
-    spread = np.sqrt(((border - bg) ** 2).sum(1) / 3)
+    diff_b = border - bg
+    spread = np.sqrt((diff_b * diff_b).sum(1) * (1.0 / 3.0))
     if float((spread < 0.06).mean()) < 0.97:
         return None, "its border is not one flat colour (a gradient, a scene, or the subject touches the edge)"
-    lo, d = min(max(0.035, float(np.percentile(spread, 95)) * 2.5), 0.09), np.sqrt(((a - bg) ** 2).sum(2) / 3)
+    lo = min(max(0.035, float(np.percentile(spread, 95)) * 2.5), 0.09)
+    diff = a - bg
+    d = np.sqrt((diff * diff).sum(2) * (1.0 / 3.0))
     is_bg = d <= lo
     if float(bg.max() - bg.min()) >= 0.5:
         norm = np.sqrt((a * a).sum(2)) * float(np.sqrt((bg * bg).sum()))
@@ -91,31 +105,45 @@ def cut_out(img):
     k = max(2, round(min(h, w) / 400))
     near = _grow(is_bg, k)
     band, known = near & ~is_bg, ~near
+    # Invariant: est is 0.0 everywhere ~known, so box_sum3(est) equals sum(est * known) with zero masked copies.
     est = np.where(known[..., None], a, 0.0).astype(np.float32)
+    known_f = known.astype(np.float32)
     for _ in range(k + 2):
-        pe, pk = np.pad(est, ((1, 1), (1, 1), (0, 0))), np.pad(known, 1).astype(np.float32)
-        total, count = np.zeros_like(est), np.zeros((h, w), dtype=np.float32)
-        for dy in (0, 1, 2):
-            for dx in (0, 1, 2):
-                total += pe[dy:dy + h, dx:dx + w] * pk[dy:dy + h, dx:dx + w, None]
-                count += pk[dy:dy + h, dx:dx + w]
+        total = _box_sum3(est)
+        count = _box_sum3(known_f)
         new = ~known & (count > 0)
+        if not new.any():
+            break
         est[new] = total[new] / count[new][:, None]
         known |= new
-    v, p = est - bg, a - bg
-    vv, pv = (v * v).sum(2), (p * v).sum(2)
-    along = np.clip(pv / np.maximum(vv, 1e-6), 0.0, 1.0)
-    aside = np.sqrt(np.maximum((p * p).sum(2) - pv * pv / np.maximum(vv, 1e-6), 0.0) / 3)
-    blend, hi = known & (vv > (3 * lo) ** 2 * 3) & (aside <= 0.10), max(lo * 3, 0.22)
+        known_f[new] = 1.0
+    # Compute color-unmixing & alpha ONLY on the thin boundary band (<2% of pixels) instead of the whole image.
     alpha = np.ones((h, w), dtype=np.float32)
-    alpha[band] = np.where(blend, along, np.clip((d - lo) / (hi - lo), 0.0, 1.0))[band]
-    alpha[band & (alpha < 0.06)] = 0.0
     alpha[is_bg] = 0.0
-    al = alpha[..., None]
-    rgb = np.where(band[..., None], np.clip((a - (1 - al) * bg) / np.maximum(al, 1e-3), 0.0, 1.0), a)
-    faint = band & blend & (alpha < 0.35)
-    rgb[faint], rgb[is_bg] = est[faint], 0.0
-    out = Image.fromarray((np.dstack([rgb, alpha]) * 255 + 0.5).astype(np.uint8), "RGBA")
+    rgb = a.copy()
+    rgb[is_bg] = 0.0
+    by, bx = np.nonzero(band)
+    if by.size:
+        a_b, est_b, d_b, known_b = a[by, bx], est[by, bx], d[by, bx], known[by, bx]
+        v, p = est_b - bg, a_b - bg
+        vv, pv = (v * v).sum(1), (p * v).sum(1)
+        vv_safe = np.maximum(vv, 1e-6)
+        along = np.clip(pv / vv_safe, 0.0, 1.0)
+        aside = np.sqrt(np.maximum((p * p).sum(1) - pv * pv / vv_safe, 0.0) * (1.0 / 3.0))
+        blend = known_b & (vv > (3 * lo) ** 2 * 3) & (aside <= 0.10)
+        hi = max(lo * 3, 0.22)
+        al_b = np.where(blend, along, np.clip((d_b - lo) / (hi - lo), 0.0, 1.0))
+        al_b[al_b < 0.06] = 0.0
+        alpha[by, bx] = al_b
+        al_col = al_b[:, None]
+        rgb_b = np.clip((a_b - (1.0 - al_col) * bg) / np.maximum(al_col, 1e-3), 0.0, 1.0)
+        faint = blend & (al_b < 0.35)
+        rgb_b[faint] = est_b[faint]
+        rgb[by, bx] = rgb_b
+    rgba = np.empty((h, w, 4), dtype=np.uint8)
+    rgba[..., :3] = (rgb * 255.0 + 0.5).astype(np.uint8)
+    rgba[..., 3] = (alpha * 255.0 + 0.5).astype(np.uint8)
+    out = Image.fromarray(rgba, "RGBA")
     out.info["cleared_inside"] = _enclosed_share(is_bg)
     return out, None
 

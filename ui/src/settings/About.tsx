@@ -1,5 +1,5 @@
 /* Settings, About: version, auto-updates, setup wizard, diagnostic report, and quick guide. */
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { store, useStore } from "../store";
 import { host } from "../host";
@@ -10,7 +10,7 @@ import { Switch } from "../ui/Switch";
 import { More, Press } from "../ui/controls";
 import { Arrow } from "../ui/icons";
 import { copyText } from "../chat/compose";
-import { CONTROLS, GUIDE, type Row } from "./guide-data";
+import type { Row } from "./guide-data";
 
 declare const __FRIDAE_UI_VERSION__: string | undefined;
 
@@ -115,13 +115,16 @@ function GuideRow({ row: [name, what, example, more] }: { row: Row }) {
   return <div class="g-item"><Tag class="g-row" onClick={example ? () => host.example(example) : undefined}><b>{name}</b>{example ? Arrow : null}<small>{what}</small></Tag>{more && <More>{more}</More>}</div>;
 }
 export function Guide() {
+  const [data, setData] = useState<{ GUIDE: [string, Row[]][]; CONTROLS: Row[] } | null>(null);
+  useEffect(() => { import("./guide-data").then(setData); }, []);
+  if (!data) return null;
   return (
     <>
       <Group id="set-guide" title="What it can do" bare>
-        <div class="sg"><div class="sg-list" id="gd-list"><div>{GUIDE.map(([title, rows]) => [<div class="g-group">{title}</div>, ...rows.map((r) => <GuideRow row={r} />)])}</div></div></div>
+        <div class="sg"><div class="sg-list" id="gd-list"><div>{data.GUIDE.map(([title, rows]) => [<div class="g-group">{title}</div>, ...rows.map((r) => <GuideRow row={r} />)])}</div></div></div>
       </Group>
       <Group id="set-guide-app" title="How the app works">
-        <div class="sg-list" id="gd-controls">{CONTROLS.map((r) => <GuideRow row={r} />)}</div>
+        <div class="sg-list" id="gd-controls">{data.CONTROLS.map((r) => <GuideRow row={r} />)}</div>
       </Group>
     </>
   );

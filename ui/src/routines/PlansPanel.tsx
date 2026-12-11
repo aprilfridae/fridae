@@ -42,11 +42,12 @@ const statusClass = (r: Routine) =>
   : "idle";
 
 export function PlansPanel({
-  machine, routines, projects, onOpenChat,
+  machine, routines, projects, agentName, onOpenChat,
 }: {
   machine: string;
   routines: Routine[];
   projects: ProjectRef[];
+  agentName?: string | null;
   onOpenChat: (chatId?: string | null) => void;
 }) {
   const { pending, run: runPending } = usePending();
@@ -83,7 +84,7 @@ export function PlansPanel({
       {actionErr && <div class="rt-err-banner" role="alert">{actionErr}</div>}
 
       {routines.length === 0 ? (
-        <p class="dir-side-empty">No plans. Ask Director.</p>
+        <p class="dir-side-empty">{agentName ? `No plans for ${agentName}.` : "No plans. Ask Director."}</p>
       ) : (
         <div class="rt-list">
           {routines.map((r) => {

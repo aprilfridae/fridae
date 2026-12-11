@@ -61,9 +61,14 @@ export function closePops(but?: string) { if (C.pop && C.pop !== but) { C.pop = 
 export function togglePop(name: string) { C.pop = C.pop === name ? "" : name; if (C.pop !== "machine") dropChipNote(); poke(); return C.pop === name; }
 
 export function modelsFor(ai: string, aiStatus?: any): [string, string, string][] {
-  if (ai === "claude") return MODELS;
   const st = aiStatus !== undefined ? (aiStatus || {}) : (boxStatus()?.ai || H.status.ai || {});
   const listed: [string, string][] = (aiStatus === undefined ? placeModels(ai) : null) || st.models?.[ai] || [];
+  if (ai === "claude") {
+    if (!listed.length) return MODELS;
+    return [...listed.map(([id, label]): [string, string, string] => [id, label, id]),
+      ...MODELS.filter(([id]) => !listed.some(([found]) => found === id))
+        .map(([id, label]): [string, string, string] => [id, label + " (auto)", ""])];
+  }
   if (ai === "opencode") return openCodeModels(listed, st);
   return listed.map(([id, name]) => [id, name.replace(/^Gemini /, ""), id]);
 }
@@ -241,7 +246,6 @@ export async function switchAi(id: string, focusModel: () => void) {
   p.ai = id; poke(); H.paintNeeds(); tellPick(p);
 }
 
-export const gameInFront = () => { const p = cur(); return p ? p.project || null : H.curProj && H.draftOn ? H.frontProj() : null; };
 export const text = () => C.box?.value || "";
 
 let typedWas = "";
@@ -350,7 +354,7 @@ function offline() {
 export function send(overrideSteer?: boolean) {
   if (isDraftCopying()) return;
   const p = cur(), saidPre = text().trim(), autoOn = isAutonomousAgentsEnabled();
-  if (autoOn && /^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines("overview"); return; }
+  if (autoOn && /^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines(saidPre.toLowerCase() === "/director" ? "overview" : undefined); return; }
   if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }
   if (autoOn && hasDirectorMention(saidPre) && !C.pending.some((a) => a.name)) {
     const draftProj = !p && typeof H.curProj === "string" ? H.curProj : "";

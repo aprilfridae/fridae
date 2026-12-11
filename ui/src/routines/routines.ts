@@ -1,7 +1,6 @@
 /* Routines client state & API calls (GET/POST /api/routines, optionally routed to a paired server via /m/<machine>). */
 import { api } from "../api";
 import { formatShortTime, formatSpan } from "../agents/agents";
-import { postApiJson } from "../agents/shared";
 import { at, bare, withM } from "../remote/route";
 import { store } from "../store";
 
@@ -55,6 +54,7 @@ export type Routine = {
   id: string;
   name: string;
   enabled: boolean;
+  agent_id?: string | null;
   project?: string | null;
   schedule: Schedule;
   schedule_label?: string;
@@ -144,7 +144,6 @@ let loadTimer = 0;
 let activeMachine = "";
 
 export const setRoutinesMachine = (m: string) => { activeMachine = m || ""; };
-export const getRoutinesMachine = (): string => activeMachine;
 
 function qualifyRoutine(machine: string, r: Routine): Routine {
   if (!machine) return r;
@@ -189,32 +188,12 @@ async function postRoutine(body: Record<string, unknown>, machine = activeMachin
   return r;
 }
 
-export const createRoutine = (data: Record<string, unknown>, machine = activeMachine) => postRoutine({ action: "create", ...data }, machine);
-export const updateRoutine = (id: string, data: Record<string, unknown>, machine = activeMachine) => postRoutine({ action: "update", id, ...data }, machine);
 export const deleteRoutine = (id: string, machine = activeMachine) => postRoutine({ action: "delete", id }, machine);
 export const toggleRoutine = (id: string, enabled: boolean, machine = activeMachine) => postRoutine({ action: "toggle", id, enabled }, machine);
 export const runRoutineNow = (id: string, machine = activeMachine) => postRoutine({ action: "run_now", id }, machine);
 export const stopRoutine = (id: string, machine = activeMachine) => postRoutine({ action: "stop", id }, machine);
-export const setNotepadKey = (id: string, key: string, value: string, machine = activeMachine) => postRoutine({ action: "notepad_set", id, key, value }, machine);
-export const delNotepadKey = (id: string, key: string, machine = activeMachine) => postRoutine({ action: "notepad_del", id, key }, machine);
 export const clearRoutineRuns = (id?: string, machine = activeMachine) => postRoutine({ action: "clear_runs", id: id || "" }, machine);
 export const resetRoutineCircuit = (id: string, machine = activeMachine) => postRoutine({ action: "reset_circuit", id }, machine);
-
-export const testPreCheck = (pre_check: string, project?: string | null, machine = activeMachine) =>
-  postApiJson<PreCheckTestResult>(
-    machine,
-    "/api/routines",
-    { action: "test_pre_check", pre_check, project: project ? bare(project) : null },
-    "Could not run pre-check."
-  );
-
-export const previewSchedule = (schedule: Schedule, machine = activeMachine) =>
-  postApiJson<{ ok: boolean; label?: string; next_run_at?: number | null; error?: string }>(
-    machine,
-    "/api/routines",
-    { action: "preview_schedule", schedule },
-    "Could not check schedule."
-  );
 
 export function formatRelativeFuture(ts?: number | null, nowSecs = Date.now() / 1000): string {
   if (!ts || ts <= 0) return "";

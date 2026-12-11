@@ -30,7 +30,7 @@ fn text() -> String {
         "AIs".into(),
     ];
     let (sign_in, default) = (crate::signin::state(), paths::default_ai());
-    for ai in paths::AIS.iter().copied().chain(["chatgpt"]) {
+    for ai in paths::AIS.iter().copied() {
         let found = match paths::find_ai(ai) {
             Some(program) => format!("found, version {}", version_of(ai, &program).unwrap_or_else(|| "not known".into())),
             None => "not found".into(),

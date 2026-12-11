@@ -1,5 +1,5 @@
 /* Settings: the 7 consolidated pages in the sidebar, with collapsible Advanced sections. */
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
 import { Chevron } from "../ui/icons";
@@ -26,9 +26,15 @@ import { useHeadlessServers } from "../agents/servers";
 import { Brand } from "../ui/Brand";
 import { Grip } from "../sidebar/Grip";
 
-const Adv = ({ id, title, children }: { id?: string; title: string; children: any }) => (
-  <details class="st-adv" id={id}><summary>{title}</summary><div class="st-adv-body">{children}</div></details>
-);
+const Adv = ({ id, title, children }: { id?: string; title: string; children: any }) => {
+  const [seen, setSeen] = useState(false);
+  return (
+    <details class="st-adv" id={id} onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open && !seen) setSeen(true); }}>
+      <summary>{title}</summary>
+      {seen && <div class="st-adv-body">{children}</div>}
+    </details>
+  );
+};
 
 const AIsPage = () => <><Connections /><Adv title="Advanced (experts, permissions & image generation)"><Experts /><Permissions /><Images /></Adv></>;
 const ComputersToolsPage = () => <><Remote /><Tools /></>;

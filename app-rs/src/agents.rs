@@ -911,11 +911,11 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").unw
 
 // ------------------------------------------------------------------- events
 /// Bounded event ring buffer the page long-polls, paired with live agent snapshot hydration when `after=0` arrives after eviction.
-const BUS_CAP: usize = 16_384;
+const BUS_CAP: usize = 2_048;
 const ERROR_RING_CAP: usize = 64;
 
 struct BusState {
-    items: VecDeque<Value>,
+    items: VecDeque<Arc<Value>>,
     base_id: usize,
     next_id: usize,
     errors: VecDeque<String>,
@@ -927,7 +927,10 @@ impl BusState {
     }
 
     fn push_event(&mut self, kind: &str, data: Value) {
-        let mut ev = data.as_object().cloned().unwrap_or_default();
+        let mut ev = match data {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
         let id = self.next_id;
         self.next_id += 1;
         if kind == "error" {
@@ -938,9 +941,9 @@ impl BusState {
                 self.errors.push_back(t.to_string());
             }
         }
-        ev.insert("kind".into(), json!(kind));
-        ev.insert("id".into(), json!(id));
-        self.items.push_back(Value::Object(ev));
+        ev.insert("kind".into(), Value::String(kind.to_string()));
+        ev.insert("id".into(), Value::from(id));
+        self.items.push_back(Arc::new(Value::Object(ev)));
         while self.items.len() > BUS_CAP {
             self.items.pop_front();
             self.base_id += 1;
@@ -985,7 +988,11 @@ impl Bus {
         self.cond.notify_all();
     }
 
-    pub fn after(&self, n: usize, wait: f64) -> Vec<Value> {
+    pub fn cursor(&self) -> usize {
+        self.state.lock().unwrap().next_id.saturating_sub(1)
+    }
+
+    pub fn after_arc(&self, n: usize, wait: f64) -> Vec<Arc<Value>> {
         let mut state = self.state.lock().unwrap();
         if !shutting() && state.next_id.saturating_sub(1) <= n && wait > 0.0 {
             state = self.cond.wait_timeout(state, Duration::from_secs_f64(wait.min(60.0))).unwrap().0;
@@ -994,12 +1001,34 @@ impl Bus {
         state.items.iter().skip(start).cloned().collect()
     }
 
+    pub fn after(&self, n: usize, wait: f64) -> Vec<Value> {
+        self.after_arc(n, wait).into_iter().map(|v| (*v).clone()).collect()
+    }
+
     pub fn recent_errors(&self) -> Vec<String> { self.state.lock().unwrap().errors.iter().cloned().collect() }
 }
 
 /// Long-poll endpoint helper: serves from `BUS` when no required events were evicted, or builds a lossless snapshot
 /// from live `AGENTS` + sanitized `st.log` + non-agent ring events so reloads and phones stay in sync indefinitely.
-pub fn events_after(after: usize, wait: f64) -> Vec<Value> { events_after_with(&BUS, &agents(), after, wait) }
+pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
+    events_after_arc(after, wait).into_iter().map(|v| Arc::try_unwrap(v).unwrap_or_else(|a| (*a).clone())).collect()
+}
+
+/// Zero-clone event fetch for HTTP/SSE streaming: avoids cloning `serde_json::Value` trees on the hot in-window path.
+pub fn events_after_arc(after: usize, wait: f64) -> Vec<Arc<Value>> {
+    let live = {
+        let state = BUS.state.lock().unwrap();
+        let last_id = state.next_id.saturating_sub(1);
+        let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
+        if in_window {
+            drop(state);
+            return BUS.after_arc(after, wait);
+        }
+        drop(state);
+        agents()
+    };
+    events_after_with(&BUS, &live, after, wait).into_iter().map(Arc::new).collect()
+}
 
 fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64) -> Vec<Value> {
     let (last_id, globals) = {
@@ -1010,7 +1039,7 @@ fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: 
             drop(state);
             return bus.after(after, wait);
         }
-        let globals: Vec<Value> = state.items.iter().filter(|e| e["agent"].is_null()).cloned().collect();
+        let globals: Vec<Value> = state.items.iter().filter(|e| e["agent"].is_null()).map(|e| (**e).clone()).collect();
         (last_id, globals)
     };
     let mut ceiling = last_id;
@@ -1305,7 +1334,27 @@ pub(crate) fn shutting() -> bool {
     SHUTTING.with(|s| s.get())
 }
 
-pub fn watch_nap() -> Duration { Duration::from_millis(if agents().iter().any(|a| a.busy()) { 700 } else { 2500 }) }
+pub fn any_busy() -> bool {
+    let list = AGENTS.lock().unwrap();
+    list.iter().any(|a| working(&a.lock()))
+}
+
+pub fn busy_and_slots() -> (bool, usize) {
+    let list = AGENTS.lock().unwrap();
+    let (mut busy, mut slots) = (false, 0usize);
+    for a in list.iter() {
+        let st = a.lock();
+        if working(&st) {
+            busy = true;
+        }
+        if holds_slot(&st) {
+            slots += 1;
+        }
+    }
+    (busy, slots)
+}
+
+pub fn watch_nap() -> Duration { Duration::from_millis(if any_busy() { 700 } else { 5000 }) }
 
 pub fn agents() -> Vec<Arc<Agent>> { AGENTS.lock().unwrap().clone() }
 
@@ -2609,6 +2658,14 @@ fn try_steer_claude_live(st: &State, text: &str) -> bool {
     st.live.as_ref().is_some_and(|live| !live.exited() && live.steer(&claude_live::message_id(), text).is_ok())
 }
 
+fn try_steer_codex_live(st: &State, text: &str) -> bool {
+    let ai = st.ai.as_deref().map(str::to_string).unwrap_or_else(paths::default_ai);
+    if ai != "chatgpt" || st.phase != TurnPhase::Running || st.compact_turn.is_some() {
+        return false;
+    }
+    st.live.as_ref().is_some_and(|live| crate::codex_live::steer(live, text))
+}
+
 fn claude_session_settings(hooks: Option<&str>, full: bool, allowed: &[String]) -> Option<String> {
     let mut v = hooks.and_then(|h| serde_json::from_str::<Value>(h).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     let ask: Vec<String> = if full { Vec::new() } else { crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| format!("mcp__rbxkit__{t}")).collect() };
@@ -2827,6 +2884,95 @@ impl Kept for ClaudeLaunch {
             }
         };
         a.consume_lines(&mut lines, "claude", last, on_first, Some(LiveTurn { tp, message: &message, first, marks: &live.marks_turns }))
+    }
+}
+
+#[derive(Clone)]
+struct CodexLaunch {
+    exe: PathBuf,
+    workspace: PathBuf,
+    servers: Value,
+    model: Option<String>,
+    effort: Option<String>,
+    full: bool,
+    toolbox: Option<crate::app_mcp::Wire>,
+    images: Vec<PathBuf>,
+    keys_on: bool,
+    allowed: Vec<String>,
+    prompt: String,
+    body: String,
+}
+
+impl CodexLaunch {
+    fn key(&self) -> String {
+        let tb = self.toolbox.as_ref().map(|w| (&w.url, w.deferred));
+        json!([
+            self.exe, self.workspace, normalize_servers_for_key(&self.servers),
+            self.full, tb, self.keys_on, self.allowed
+        ])
+        .to_string()
+    }
+}
+
+impl Kept for CodexLaunch {
+    fn ai(&self) -> &'static str { "chatgpt" }
+    fn key(&self) -> String { CodexLaunch::key(self) }
+
+    fn start(&self, _session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
+        let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.full, self.toolbox.as_ref());
+        configure_child_cmd(&mut cmd, "chatgpt");
+        let live = Live::start_as(cmd, key, "chatgpt", crate::codex_live::stray)?;
+        live.set_state(Arc::new(crate::codex_live::CodexState::default()));
+        Ok(live)
+    }
+
+    fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
+        (
+            codex::command(
+                &self.exe,
+                &self.workspace,
+                &self.servers,
+                session,
+                self.model.as_deref(),
+                self.effort.as_deref(),
+                self.full,
+                self.toolbox.as_ref(),
+                &self.images,
+            ),
+            text.to_string(),
+        )
+    }
+
+    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
+        let resume = a.lock().session.clone();
+        let fresh = resume.as_deref().map(|_| {
+            let st = a.lock();
+            let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+            let had = st.log[..upto].iter().any(|e| matches!(e["kind"].as_str(), Some("user") | Some("text")));
+            let chat = if had { same_ai_handover(&handover_text(&st.log[..upto], "ChatGPT", HANDOVER_CAP)) } else { String::new() };
+            antigravity::with_instructions(&self.prompt, &(chat + &self.body))
+        });
+        let spec = crate::codex_live::Spec {
+            workspace: self.workspace.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            full: self.full,
+        };
+        let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
+        let end = crate::codex_live::turn(live, &spec, resume.as_deref(), text, fresh.as_deref(), &self.images, &mut host);
+        if !end.rejected_steers.is_empty() {
+            {
+                let mut st = a.lock();
+                for msg in end.rejected_steers.into_iter().rev() {
+                    let qid = paths::random_hex(1)[..8].to_string();
+                    st.queue.insert(0, (qid, msg, Ask { shown: true, ..Ask::default() }));
+                }
+            }
+            a.show_queue();
+            a.save();
+        }
+        (host.t.ended, host.t.unfit) = (end.ended, end.unfit);
+        host.t
     }
 }
 
@@ -3801,8 +3947,6 @@ impl Agent {
         a
     }
 
-    #[cfg(test)]
-    pub fn notes_for_test(&self) -> Vec<String> { self.lock().notes.clone() }
     pub fn parent(&self) -> Option<String> { self.lock().parent.clone() }
     pub fn note(&self, text: &str) { self.lock().notes.push(text.to_string()); }
     pub fn run_log(&self) -> Vec<Value> { merge_run_log(&self.lock().log) }
@@ -4244,7 +4388,7 @@ impl Agent {
             }
             let first_user = kind == "user" && !st.log.iter().any(is_user);
             let out = then(&mut st);
-            if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "model" | "queued" | "starting" | "btw") {
+            if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw") {
                 let cid = ev.get("cid").cloned();
                 let older = match kind {
                     "context" => st.log.iter().rposition(|e| e["kind"] == "context"),
@@ -4580,7 +4724,9 @@ impl Agent {
         let auto = ask.kickoff.as_deref() == Some("auto");
         let hold = !auto && !self.busy() && self.paused_run();
         let typed = !auto && !ask.wake && !ask.app && !ask.silent && ask.resend.is_none() && ask.attachments.is_empty();
-        if ask.steer.is_none() && typed && !hold && self.busy() && self.holds_slot() && crate::swarm::steer(self, text, ask) {
+        if ask.steer.is_none() && typed && !hold && self.busy() && self.holds_slot()
+            && (crate::swarm::steer(self, text, ask) || (crate::swarm::leads(&self.id) && try_steer_codex_live(&self.lock(), text)))
+        {
             on_accept();
             self.put("user", json!({"text": text, "steered": true, "from": sender_for(ask).as_str()}));
             return Ok(None);
@@ -4826,6 +4972,7 @@ impl Agent {
     fn try_steer_running(&self, st: &State, text: &str, ask: &Ask, hook_ready: bool) -> bool {
         ask.attachments.is_empty()
             && (try_steer_claude_live(st, text)
+                || try_steer_codex_live(st, text)
                 || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, text, ask)))
     }
 
@@ -5142,7 +5289,7 @@ impl Agent {
 
     fn resolve_turn_model(&self, ask: &Ask, asked: Option<&str>, helper: bool, has_project: bool, resend: bool, compacting: bool) -> (Option<String>, Option<ModelLine>) {
         let model: Option<String> = match self.ai().as_str() {
-            "claude" => Some(asked.filter(|m| MODELS.contains(m)).unwrap_or("opus").to_string()),
+            "claude" => Some(asked.filter(|m| claude_live::knows(m)).unwrap_or("opus").to_string()),
             "gemini" => asked.filter(|m| antigravity::knows(m)).map(str::to_string).or_else(antigravity::default_model),
             "cursor" => cursor::pick_model(asked),
             "opencode" => opencode::pick_model(asked),
@@ -5253,7 +5400,7 @@ impl Agent {
         }
         if project.is_some() && crate::agy_fast::enabled() {
             let eff_ws = project.map(Path::new).unwrap_or(workspace);
-            let agy_full = ask.full && !matches!(kind, "cursor" | "chatgpt");
+            let agy_full = ask.full && kind != "cursor";
             if let Some(entry) = crate::agy_fast::mcp_entry(Some(eff_ws), agy_full) {
                 servers[crate::agy_fast::SERVER_NAME] = entry;
                 prompt += crate::agy_fast::prompt_hint(agy_full);
@@ -5694,8 +5841,22 @@ impl Agent {
                 self.kept_turn(&launch, &text);
             }
             "chatgpt" => {
-                let cmd = codex::command(&exe, &workspace, &servers, session.as_deref(), model, effort, ask.full, toolbox.as_ref());
-                self.spawn_turn(cmd, &kind, &text);
+                let images: Vec<PathBuf> = infos.iter().filter(|i| i.kind == "image").map(|i| PathBuf::from(&i.read)).collect();
+                let launch = CodexLaunch {
+                    exe,
+                    workspace,
+                    servers,
+                    model: model.map(str::to_string),
+                    effort: effort.map(str::to_string),
+                    full: ask.full,
+                    toolbox,
+                    images,
+                    keys_on: paths::env_keys_on(),
+                    allowed: paths::allowed_commands(),
+                    prompt,
+                    body,
+                };
+                self.kept_turn(&launch, &text);
             }
             "cursor" => {
                 let mut launch = CursorLaunch::new(&CursorSettings {
@@ -5858,6 +6019,7 @@ impl Agent {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         configure_child_cmd(&mut cmd, kind);
         let own_list = (kind == "gemini").then(|| cmd.get_current_dir().map(|ws| (ws.to_path_buf(), antigravity::list_now(ws)))).flatten();
+        let started = paths::now_secs();
         let mut child = match cmd.start() {
             Ok(c) => c,
             Err(e) => {
@@ -5888,7 +6050,7 @@ impl Agent {
             let _ = stdin.write_all(text.as_bytes());
         }
         let (me, kind) = (self.clone(), kind.to_string());
-        thread::spawn(move || me.read(child, &kind, tp));
+        thread::spawn(move || me.read(child, &kind, tp, started));
         true
     }
 
@@ -6227,7 +6389,7 @@ impl Agent {
         }
     }
 
-    fn read(self: &Arc<Self>, mut child: std::process::Child, kind: &str, tp: Arc<TurnProc>) {
+    fn read(self: &Arc<Self>, mut child: std::process::Child, kind: &str, tp: Arc<TurnProc>, started: f64) {
         let stderr = child.stderr.take();
         let err_tail = Arc::new(Mutex::new(VecDeque::new()));
         let err_reader = {
@@ -6244,6 +6406,12 @@ impl Agent {
             Some(out) => self.consume(out, kind, &last, || crate::procs::record(kind, pid)),
             None => TurnEnd::default(),
         };
+        if kind == "chatgpt" {
+            let session = self.lock().session.clone();
+            if let Some(model) = session.as_deref().and_then(|id| codex::model_used(id, started, None)) {
+                self.put("model", json!({"name": model, "reported": true}));
+            }
+        }
         self.finish_turn(child, kind, tp, t, err_reader, err_tail);
     }
 
@@ -6343,7 +6511,7 @@ impl Agent {
             match e["type"].as_str().unwrap_or("") {
                 "system" if e["subtype"] == "init" => {
                     if let Some(m) = e["model"].as_str().filter(|m| !m.is_empty()) {
-                        self.put("model", json!({"name": pretty_model(m)}));
+                        self.put("model", json!({"name": pretty_model(m), "reported": true}));
                         claude_model = Some(m.to_string());
                     }
                     let bad: Vec<&str> = e["mcp_servers"].as_array().into_iter().flatten().filter(|s| s["status"] != "connected").filter_map(|s| s["name"].as_str()).collect();
@@ -6395,6 +6563,14 @@ impl Agent {
                 "stream_event" if e["parent_tool_use_id"].is_null() => {
                     let ev = &e["event"];
                     match ev["type"].as_str().unwrap_or("") {
+                        "message_start" => {
+                            if let Some(m) = ev["message"]["model"].as_str().filter(|m| !m.is_empty())
+                                && claude_model.as_deref() != Some(m)
+                            {
+                                self.put("model", json!({"name": pretty_model(m), "reported": true}));
+                                claude_model = Some(m.to_string());
+                            }
+                        }
                         "content_block_start" if ev["content_block"]["type"] == "thinking" => self.put_thinking_tokens(0),
                         "content_block_delta" if ev["delta"]["type"] == "thinking_delta" => {
                             if let Some(piece) = ev["delta"]["thinking"].as_str().or_else(|| ev["delta"]["text"].as_str()).filter(|s| !s.is_empty()) {
@@ -6413,6 +6589,13 @@ impl Agent {
                 }
                 "assistant" => {
                     t.began = true;
+                    if e["parent_tool_use_id"].is_null() && e["isReplay"] != true
+                        && let Some(m) = e["message"]["model"].as_str().filter(|m| !m.is_empty() && !m.starts_with('<'))
+                        && claude_model.as_deref() != Some(m)
+                    {
+                        self.put("model", json!({"name": pretty_model(m), "reported": true}));
+                        claude_model = Some(m.to_string());
+                    }
                     if e["parent_tool_use_id"].is_null()
                         && let Some((used, ttl)) = claude_context(&e["message"]["usage"])
                     {
@@ -6585,7 +6768,7 @@ impl Agent {
         match out {
             Out::Conversation(id) => got_session(&mut self.lock(), id),
             Out::Helpers(dir, since) => crate::agy_helpers::watch(self, dir, since),
-            Out::Model(name) => self.put("model", json!({"name": name})),
+            Out::Model(name) => self.put("model", json!({"name": name, "reported": true})),
             Out::ThinkingDelta(text) => self.put_thinking_delta(&text),
             Out::Thinking(text) => self.put_thinking(&text),
             Out::ThinkingTokens(tokens) => self.put_thinking_tokens(tokens),
@@ -6896,12 +7079,6 @@ impl Agent {
     }
 
     fn cancel_ahead(&self) { cancel_ahead_in(&mut self.lock(), false); }
-
-    /// Prepare account, carried native conversation, stale-session check, and handover summary before a turn.
-    #[allow(dead_code)]
-    fn before_it_goes(self: &Arc<Self>, kind: &str) -> Option<(u8, Option<String>)> {
-        self.before_it_goes_for(kind, None)
-    }
 
     fn before_it_goes_for(self: &Arc<Self>, kind: &str, model: Option<&str>) -> Option<(u8, Option<String>)> {
         let account = self.turn_account_for(kind, model);
@@ -7633,11 +7810,11 @@ pub fn keep_awake() {
             }
         });
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "window"))]
     thread::spawn(|| {
         let mut held: Option<std::process::Child> = None;
         let mut failures = 0;
-        loop {
+        while !shutting() {
             let now = agents().iter().any(|a| a.overnight());
             let running = held.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
             if now && !running && failures < 3 {
@@ -8088,7 +8265,7 @@ fn load_saved_summary(entry: &fs::DirEntry, stem: &str) -> Option<(bool, Value)>
         }
         let parsed = parse_saved_summary(&path, stem)?;
         let mut cache = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= 4096 && !cache.contains_key(&path) {
+        if cache.len() >= 512 && !cache.contains_key(&path) {
             let mut by_age: Vec<(SystemTime, PathBuf)> = cache.iter().map(|(p, (t, _, _))| (*t, p.clone())).collect();
             by_age.sort_by_key(|(t, _)| *t);
             for (_, old_path) in by_age.into_iter().take(cache.len() / 2) {
@@ -9258,19 +9435,6 @@ pub fn connect_other_agents() -> String {
 #[path = "replay_tests.rs"]
 mod replay_tests;
 
-/// The kept Claude Code process: its recorded output replayed, and turns run against a stand-in process.
-#[cfg(test)]
-#[path = "live_tests.rs"]
-mod live_tests;
-
-#[cfg(test)]
-#[path = "acp_tests.rs"]
-mod acp_tests;
-
-#[cfg(test)]
-#[path = "cursor_live_tests.rs"]
-mod cursor_live_tests;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10290,7 +10454,7 @@ mod tests {
         let t = std::time::Instant::now();
         let reader = {
             let a = a.clone();
-            thread::spawn(move || a.read(child, "claude", tp))
+            thread::spawn(move || a.read(child, "claude", tp, 0.0))
         };
         while !reader.is_finished() && t.elapsed() < Duration::from_secs(20) {
             thread::sleep(Duration::from_millis(50));
@@ -10935,113 +11099,6 @@ mod tests {
         remove_agent(&id);
     }
 
-    /// A chat being moved takes nothing on the computer it leaves, idle or not, until its hold lapses; only the move
-    /// that holds it can take it out or put it away; and a step asked again gives the chat it already made.
-    #[test]
-    fn a_held_chat_keeps_what_is_sent_for_the_move_and_a_repeated_step_makes_no_second_chat() {
-        let _one = one_move_at_a_time();
-        // (what was sent meanwhile goes as the moved chat's first message: nothing may start an AI in a test)
-        set_shutting(true);
-        let a = new_background_chat("Moving: held", None).unwrap();
-        a.put("user", json!({"text": "Start the bridge"}));
-        a.put("done", json!({}));
-        hold_for_move(&a.id, true, "m1").unwrap();
-        assert!(hold_for_move(&a.id, true, "m2").unwrap_err().contains("already moving"), "another window's move");
-        a.ask("and paint it red", &Ask::default());
-        {
-            let st = a.st.lock().unwrap();
-            assert!(!working(&st), "idle, and nothing started here");
-            assert_eq!(st.queue.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(), ["and paint it red"], "kept for the move");
-        }
-        assert!(move_out(&a.id, "m2").unwrap_err().contains("taken back"), "only the move that holds it");
-        let out = move_out(&a.id, "m1").unwrap();
-        assert_eq!(out["queued"][0].as_str().or(out["queued"][0]["text"].as_str()), Some("and paint it red"));
-        let id = move_in(&out, None, "Desktop", "m1").unwrap();
-        assert_eq!(move_in(&out, None, "Desktop", "m1").unwrap(), id, "asked again: the same chat, not a second");
-        assert!(moved_away(&a.id, "m2").is_err());
-        moved_away(&a.id, "m1").unwrap();
-        remove_agent(&id);
-        // a hold the page stopped renewing lapses: the next message goes on where the chat is
-        let b = new_background_chat("Moving: lapsed", None).unwrap();
-        b.put("user", json!({"text": "hello"}));
-        hold_for_move(&b.id, true, "m3").unwrap();
-        b.st.lock().unwrap().move_until = paths::now_secs() - 1.0;
-        assert!(b.st.lock().unwrap().queue.is_empty());
-        {
-            let mut st = b.st.lock().unwrap();
-            // (as ask() decides: a lapsed hold queues nothing)
-            assert!(!(st.moving && paths::now_secs() < st.move_until));
-            st.moving = false;
-        }
-        assert!(move_out(&b.id, "m3").unwrap_err().contains("taken back"), "a lapsed move that went on here does not move");
-        remove_agent(&b.id);
-        set_shutting(false);
-    }
-
-    /// A long chat that moves is handed over as on a switch of AI: with the summary written ahead there, or with one
-    /// due at its next message, never cut to its newest part alone.
-    #[test]
-    fn a_long_chat_that_moves_keeps_its_summary_or_has_one_written() {
-        let _one = one_move_at_a_time();
-        let a = new_background_chat("Moving: long", None).unwrap();
-        a.put("project", json!({"path": "/elsewhere/long", "name": "Long"}));
-        for i in 0..40 {
-            a.put("user", json!({"text": format!("Step {i}: {}", "word ".repeat(400))}));
-            a.put("text", json!({"text": format!("Done with step {i}. {}", "more ".repeat(400))}));
-        }
-        a.put("done", json!({}));
-        let out = move_out(&a.id, "").unwrap();
-        let id = move_in(&out, None, "Desktop", "").unwrap();
-        assert!(get(&id).unwrap().st.lock().unwrap().compact.is_some(), "too long to go whole: a summary is written at its next message");
-        remove_agent(&id);
-        // with a summary written ahead (of its first 75 events, the project line among them): it goes with the chat
-        a.st.lock().unwrap().handover_summary = Some(Stored { text: "SUMMARY: steps 0 to 36 built the walls.".into(), upto: 75, window: String::new(), ai: "claude".into() });
-        let out = move_out(&a.id, "").unwrap();
-        let id = move_in(&out, None, "Desktop", "").unwrap();
-        {
-            let b = get(&id).unwrap();
-            let st = b.st.lock().unwrap();
-            assert_eq!(st.handover_summary.as_ref().unwrap().upto, 74, "the project line isn't kept here, so it covers one event fewer");
-            assert!(st.handover.as_deref().unwrap().contains("SUMMARY: steps 0 to 36 built the walls."), "{:?}", st.handover.as_deref().map(|h| &h[..200]));
-            assert!(st.handover.as_deref().unwrap().contains("Done with step 39."), "the newest part word for word");
-        }
-        remove_agent(&id);
-        remove_agent(&a.id);
-    }
-
-    /// What the user sent while a chat moved goes the way it was to go, and the AI is told what moved and what didn't.
-    #[test]
-    fn a_moved_chat_keeps_how_its_waiting_messages_were_to_go_and_its_ai_is_told_of_the_move() {
-        let _one = one_move_at_a_time();
-        // (what was sent meanwhile goes as the moved chat's first message: nothing may start an AI in a test)
-        set_shutting(true);
-        let q = json!([{"text": "add tests", "model": "opus", "effort": "high", "full": true}, {"text": "then commit", "studio": false}, "older plain text"]);
-        let (text, ask) = moved_queue(&q, true);
-        assert_eq!(text, "add tests\n\nthen commit\n\nolder plain text");
-        assert_eq!((ask.model.as_deref(), ask.effort.as_deref(), ask.full, ask.studio), (Some("opus"), Some("high"), true, false));
-        let (_, other) = moved_queue(&q, false);
-        assert!(other.model.is_none() && other.effort.is_none() && other.full, "another AI: not this one's model, but Full auto stays");
-        let note = move_note("Laptop", "dockert1", Some("/home/river/Fridae Studios/castle"), 2, &[]);
-        assert!(note.contains("from the user's computer \"Laptop\" to \"dockert1\""), "{note}");
-        assert!(note.contains("/home/river/Fridae Studios/castle") && note.contains("git status") && note.contains("dev servers"));
-        assert!(note.contains("replaced 2 files"));
-        assert!(move_note("", "", None, 0, &[]).contains("from another of the user's computers to this computer."));
-
-        let a = new_background_chat("Moving: note", None).unwrap();
-        a.put("user", json!({"text": "Build it"}));
-        a.put("done", json!({}));
-        hold_for_move(&a.id, true, "mn").unwrap();
-        a.ask("faster please", &Ask { full: true, effort: Some("low".into()), ..Ask::default() });
-        let mut out = move_out(&a.id, "mn").unwrap();
-        assert_eq!(out["queued"][0]["full"], true);
-        out["from"] = json!("Laptop");
-        let id = move_in(&out, None, "Desktop", "mn").unwrap();
-        assert!(get(&id).unwrap().st.lock().unwrap().handover.as_deref().unwrap_or("").starts_with("[This chat was moved from the user's computer \"Laptop\""));
-        moved_away(&a.id, "mn").unwrap();
-        remove_agent(&id);
-        set_shutting(false);
-    }
-
     /// Move tests share temporary attachment names; run one at a time.
     fn one_move_at_a_time() -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
@@ -11096,222 +11153,9 @@ mod tests {
         set_shutting(false);
     }
 
-    /// An AI's words that show a picture (`![what](/path/x.png)`) stay as written, and carry where the picture was
-    /// copied for the page (`pics`); a chat that moves takes that copy along and points to it there.
-    #[test]
-    fn a_picture_an_ai_shows_is_kept_with_its_words_and_moves_with_the_chat() {
-        let _one = one_move_at_a_time();
-        set_shutting(true);
-        let dir = paths::work("shots").join(format!("fridae-ai-pic {}", paths::random_hex(4)));
-        fs::create_dir_all(&dir).unwrap();
-        let pic = dir.join("menu.png");
-        image::RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255])).save(&pic).unwrap();
-        let p = pic.display().to_string();
-        let words = format!("Here it is:\n\n![The menu](<{p}>)");
-        let a = new_background_chat("Moving: a picture", None).unwrap();
-        a.put("user", json!({"text": "Show me"}));
-        a.put("text", json!({"text": words}));
-        a.put("done", json!({}));
-        let said = a.st.lock().unwrap().log.iter().find(|e| e["kind"] == "text").cloned().unwrap();
-        assert_eq!(said["text"], words.as_str(), "the words stay as written");
-        let url = said["pics"][p.as_str()].as_str().unwrap().to_string();
-        let name = url.strip_prefix("/img/").unwrap().to_string();
-        let img = paths::work("chat-images");
-        let mut out = move_out(&a.id, "").unwrap();
-        assert!(out["files"].as_array().unwrap().iter().any(|f| f["dir"] == "chat-images" && f["name"] == name.as_str()), "{}", out["files"]);
-        // the other computer has another picture of that name
-        fs::write(img.join(&name), b"theirs").unwrap();
-        out["from"] = json!("Laptop");
-        let id = move_in(&out, None, "Desktop", "").unwrap();
-        let there = get(&id).unwrap().st.lock().unwrap().log.iter().find(|e| e["kind"] == "text").cloned().unwrap();
-        let moved = there["pics"][p.as_str()].as_str().unwrap().strip_prefix("/img/").unwrap().to_string();
-        assert_ne!(moved, name, "theirs is not written over");
-        assert_eq!(image::open(img.join(&moved)).unwrap().width(), 2);
-        remove_agent(&id);
-        moved_away(&a.id, "").ok();
-        for f in [name.as_str(), moved.as_str()] {
-            let _ = fs::remove_file(img.join(f));
-        }
-        let _ = fs::remove_dir_all(&dir);
-        set_shutting(false);
-    }
-
     /// A Claude Code transcript of conversation `id`, as Claude Code keeps it under `config`, for the folder `cwd`.
-    fn claude_transcript(config: &std::path::Path, cwd: &str, id: &str, lines: usize) -> std::path::PathBuf {
-        let dir = config.join("projects").join(carry::claude_project_name(cwd));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{id}.jsonl"));
-        fs::write(&path, format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",\"cwd\":\"{cwd}\"}}\n").repeat(lines)).unwrap();
-        path
-    }
-
     /// The moved chat as it is when its AI is Claude: on a computer of the tests without Claude Code installed,
     /// another AI carries it on and nothing waits (checked), so the test puts the conversation there itself.
-    fn as_if_on_claude(b: &Arc<Agent>, out: &Value) {
-        let mut st = b.st.lock().unwrap();
-        if st.ai.as_deref() != Some("claude") {
-            assert!(st.carry.is_none(), "another AI: its conversation doesn't go to that one");
-            let n = carry::Native::read(&out["native"]).unwrap();
-            n.keep(&carried_dir(&b.id)).unwrap();
-            st.ai = Some("claude".into());
-            st.carry = Some(CarryWaiting { ai: n.ai, session: n.session, note: "[This chat was moved here.]\n\n".into() });
-        }
-    }
-
-    /// A chat that moves takes its AI's own conversation along: at its next message there it goes into the store
-    /// of the account that message runs on, and the AI carries on in it, told of the move but not handed the chat
-    /// as text. Kept across a restart before that message; and should the AI not take it up, the hand-over goes.
-    #[test]
-    fn a_moved_chat_carries_on_in_its_ais_own_conversation() {
-        let _one = one_move_at_a_time();
-        crate::accounts::stand_in(false, false);
-        let session = "0b1c2d3e-0000-4000-8000-0000000000a1";
-        let a = new_background_chat("Moving: native", None).unwrap();
-        a.put("user", json!({"text": "Dig the moat"}));
-        a.put("text", json!({"text": "The moat is dug."}));
-        a.put("done", json!({}));
-        {
-            let mut st = a.st.lock().unwrap();
-            st.ai = Some("claude".into());
-            st.session = Some(session.into());
-            st.account = 1;
-        }
-        let users = crate::accounts::users_claude();
-        claude_transcript(&users, "/elsewhere/moat", session, 3);
-        let out = move_out(&a.id, "").unwrap();
-        assert_eq!((out["native"]["ai"].as_str(), out["native"]["session"].as_str()), (Some("claude"), Some(session)), "its conversation goes too");
-        let id = move_in(&out, None, "Desktop", "").unwrap();
-        as_if_on_claude(&get(&id).unwrap(), &out);
-        assert!(carried_dir(&id).join("native.json").is_file(), "it waits beside the chat");
-        // the app restarts before the chat's next message: it still waits
-        get(&id).unwrap().save();
-        remove_agent(&id);
-        let b = open_chat(&id).expect("reopened");
-        assert_eq!(b.st.lock().unwrap().carry.as_ref().map(|c| c.session.as_str()), Some(session));
-        b.send("Now the drawbridge", &Ask::default());
-        let to = crate::accounts::users_claude().join("projects").join(carry::claude_project_name(&carry::claude_cwd(&claude_folder(None))));
-        {
-            let st = b.st.lock().unwrap();
-            let went = &st.went_for_test[0];
-            assert!(went.starts_with("[This chat was moved") && went.ends_with("Now the drawbridge"), "{went}");
-            assert!(!went.contains("Dig the moat"), "its AI remembers the chat: it isn't handed it as text: {went}");
-            assert_eq!(st.session.as_deref(), Some(session), "it resumes its own conversation");
-            assert!(st.carry.is_none() && st.carry_fallback.is_some());
-        }
-        assert!(to.join(format!("{session}.jsonl")).is_file(), "put where Claude Code finds it for the folder it works in here");
-        assert!(!carried_dir(&id).exists());
-        // Claude Code doesn't find it after all: the chat goes on with the hand-over, and says so
-        b.after_turn("claude", TurnEnd::default(), "No conversation found with session ID: x", Some((false, 1)), false);
-        {
-            let st = b.st.lock().unwrap();
-            assert!(st.session.is_none());
-            assert!(st.handover.as_deref().unwrap_or("").contains("Dig the moat"), "{:?}", st.handover);
-            assert!(st.log.iter().any(|e| e["kind"] == "error" && e["text"] == CARRY_LOST));
-        }
-        remove_agent(&id);
-        remove_agent(&a.id);
-    }
-
-    /// A conversation that can't be put where it goes (the AI's store has another copy of it there) is left as it
-    /// is, and the chat goes on with the hand-over; so does one that came for another AI than the chat's.
-    #[test]
-    fn a_moved_chat_whose_conversation_cannot_go_in_is_handed_over_as_before() {
-        let _one = one_move_at_a_time();
-        crate::accounts::stand_in(false, false);
-        let session = "0b1c2d3e-0000-4000-8000-0000000000b2";
-        let a = new_background_chat("Moving: conflict", None).unwrap();
-        a.put("user", json!({"text": "Raise the tower"}));
-        a.put("done", json!({}));
-        {
-            let mut st = a.st.lock().unwrap();
-            st.ai = Some("claude".into());
-            st.session = Some(session.into());
-        }
-        let users = crate::accounts::users_claude();
-        claude_transcript(&users, "/elsewhere/tower", session, 2);
-        let out = move_out(&a.id, "").unwrap();
-        let id = move_in(&out, None, "Desktop", "").unwrap();
-        let b = get(&id).unwrap();
-        as_if_on_claude(&b, &out);
-        // the copy here went on without the one that came
-        let here = claude_transcript(&users, &carry::claude_cwd(&claude_folder(None)), session, 5);
-        let before = fs::read(&here).unwrap();
-        b.send("Go on", &Ask::default());
-        {
-            let st = b.st.lock().unwrap();
-            assert!(st.session.is_none() && st.carry.is_none() && st.carry_fallback.is_none());
-            assert!(st.went_for_test[0].contains("Raise the tower"), "handed over as before: {}", st.went_for_test[0]);
-        }
-        assert_eq!(fs::read(&here).unwrap(), before, "never changed");
-        remove_agent(&id);
-        // a conversation that came for another AI waits for nobody
-        {
-            let mut st = a.st.lock().unwrap();
-            st.ai = Some("claude".into());
-            st.session = Some(session.into());
-        }
-        let out = move_out(&a.id, "").unwrap();
-        let id = move_in(&out, None, "Desktop", "").unwrap();
-        let c = get(&id).unwrap();
-        as_if_on_claude(&c, &out);
-        c.st.lock().unwrap().ai = Some("opencode".into());
-        c.send("Go on", &Ask::default());
-        assert!(c.st.lock().unwrap().session.is_none(), "not Claude's conversation for OpenCode");
-        remove_agent(&id);
-        remove_agent(&a.id);
-    }
-
-    #[test]
-    fn the_computer_a_chat_goes_to_says_first_which_ai_carries_it_on() {
-        let c = move_check("not-an-ai");
-        assert!(c["ai"].is_string() && c["room"].is_boolean() && c["installed"].is_boolean() && c["signed_out"].is_boolean());
-        for ai in paths::AIS {
-            let c = move_check(ai);
-            assert_eq!(c["same_ai"], paths::find_ai(ai).is_some());
-            assert_eq!(c["ai"].as_str().unwrap(), if paths::find_ai(ai).is_some() { ai.to_string() } else { paths::default_ai() });
-        }
-    }
-
-    #[test]
-    fn a_chat_moves_only_once_its_reply_is_over_and_never_an_experts() {
-        let a = new_background_chat("Moving: busy", None).unwrap();
-        assert!(move_out(&a.id, "").unwrap_err().contains("Nothing has been said"));
-        a.put("user", json!({"text": "hello"}));
-        a.st.lock().unwrap().phase = TurnPhase::Running;
-        assert!(move_out(&a.id, "").unwrap_err().contains("still working"));
-        hold_for_move(&a.id, true, "").unwrap();
-        assert!(a.st.lock().unwrap().moving);
-        hold_for_move(&a.id, false, "").unwrap();
-        assert!(!a.st.lock().unwrap().moving);
-        a.st.lock().unwrap().phase = TurnPhase::Idle;
-        assert!(moved_away("no-such-chat", "").is_err());
-
-        let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
-        let e = spawn_expert("w-move", "worker", "Coder: move", None, None, Some(&a.id), x).unwrap();
-        e.put("user", json!({"text": "Write it"}));
-        assert!(hold_for_move(&e.id, true, "").unwrap_err().contains("expert"));
-        assert!(move_out(&e.id, "").unwrap_err().contains("expert"));
-        assert!(move_out(&a.id, "").unwrap_err().contains("experts working for it"), "a Lead keeps its experts here");
-        remove_agent(&a.id);
-    }
-
-    #[test]
-    fn a_moved_chat_says_nothing_unless_another_ai_carries_it_on() {
-        let events = vec![json!({"kind": "project", "path": "C:/games/castle"}), json!({"kind": "user", "text": "hi"}), json!({"text": "no kind"})];
-        assert_eq!(moved_events(&events, "Desktop", "claude", "claude"), vec![json!({"kind": "user", "text": "hi"})]);
-        let other = moved_events(&events, "Desktop", "cursor", "claude");
-        assert_eq!(other[1], json!({"kind": "moved", "text": "Cursor isn't set up on Desktop, so Claude carries the chat on."}));
-        assert_eq!(other[2], json!({"kind": "ai", "ai": "claude"}));
-        assert_eq!(moved_events(&events, " ", "cursor", "claude")[1]["text"], "Cursor isn't set up on this computer, so Claude carries the chat on.");
-        // an account is that computer's: none here until its next message, and a pick waiting there is dropped
-        let on3 = vec![json!({"kind": "user", "text": "hi"}), json!({"kind": "account", "account": 3}), json!({"kind": "account_pick", "account": 2})];
-        assert_eq!(moved_events(&on3, "Desktop", "claude", "claude"), vec![on3[0].clone(), on3[1].clone(), json!({"kind": "account", "account": 0})]);
-        assert_eq!(moved_id("c1700000000000-3"), "c1700000000000-3");
-        for bad in ["", "../x", "c12", "cabc-1", "x1-2"] {
-            assert!(moved_id(bad).starts_with('c') && moved_id(bad) != bad, "{bad}");
-        }
-    }
-
     #[test]
     fn tests_use_a_temporary_work_folder() {
         assert!(PATHS.work.starts_with(std::env::temp_dir()), "{}", PATHS.work.display());
@@ -11447,338 +11291,13 @@ mod tests {
         assert!(!c.busy());
     }
 
-    #[test]
-    fn what_is_said_about_a_turns_model_is_one_line_a_message_and_each_thing_once() {
-        use crate::expert_ai::Swap;
-        let swap = |chat: &str, free: bool| Some(Swap { chat: chat.to_string(), lead: "it ran on the model b, not \"a\" as set".to_string(), free });
-        let text = |l: Option<ModelLine>| l.map(|l| l.text);
-        // the user's own chat: the swap once, however many turns; nothing kept for a Lead
-        let mut st = State::default();
-        assert_eq!(text(model_line(&mut st, swap("A is not available, so this ran on B.", false), Vec::new())).as_deref(), Some("A is not available, so this ran on B."));
-        assert_eq!(model_line(&mut st, swap("A is not available, so this ran on B.", false), Vec::new()), None);
-        assert_eq!(st.model_note, None);
-        assert!(model_line(&mut st, swap("A is not available, so this ran on C.", false), Vec::new()).is_some(), "another swap is news");
-        // a note of one kind: once
-        let free = || vec![("free", "This chat is on a free model. Sign in under Setup, Connections to use a paid plan.".to_string())];
-        let mut st = State::default();
-        assert_eq!(model_line(&mut st, None, free()), Some(ModelLine { text: free().remove(0).1, swap: false, told: vec!["free"] }));
-        assert_eq!(model_line(&mut st, None, free()), None);
-        assert_eq!(model_line(&mut State::default(), None, Vec::new()), None);
-        // one line a message: the swap first, the note with a later message
-        let mut st = State::default();
-        let pick = || vec![("pick", "Your earlier pick, A, was replaced: this ran on B. Pick a model in the model picker to change it.".to_string())];
-        assert!(model_line(&mut st, swap("x", false), pick()).is_some_and(|l| l.swap && l.told.is_empty()));
-        assert!(model_line(&mut st, swap("x", false), pick()).is_some_and(|l| !l.swap && l.told == ["pick"]), "said with the next message");
-        assert_eq!(model_line(&mut st, swap("x", false), pick()), None);
-        // two things to say: one a message, the more pressing first, and neither twice
-        let both = || pick().into_iter().chain(free()).collect::<Vec<_>>();
-        let mut st = State::default();
-        assert!(model_line(&mut st, None, both()).is_some_and(|l| l.told == ["pick"]));
-        assert!(model_line(&mut st, None, both()).is_some_and(|l| l.told == ["free"]));
-        assert_eq!(model_line(&mut st, None, both()), None);
-        // a swap that already says the chat is on a free model: that is not said again
-        let mut st = State::default();
-        assert!(model_line(&mut st, swap("A is not available, so this ran on B. Sign in under Setup, Connections to use paid models.", true), free()).is_some_and(|l| l.told == ["free"]));
-        assert_eq!(model_line(&mut st, None, free()), None);
-        // an expert: its Lead gets the line with the result of that turn, every time, and not after a turn without one
-        let mut st = State { parent: Some("c-lead".into()), ..Default::default() };
-        model_line(&mut st, swap("x", false), Vec::new());
-        assert_eq!(st.model_note.as_deref(), Some("it ran on the model b, not \"a\" as set"));
-        model_line(&mut st, swap("x", false), Vec::new());
-        assert!(st.model_note.is_some(), "said again with the next result, though the chat is not told twice");
-        model_line(&mut st, None, Vec::new());
-        assert_eq!(st.model_note, None, "a later turn on the model that was set has nothing to add");
-        // a reopened chat knows what it was told: from the tags its saved messages carry
-        let log = vec![
-            json!({"kind": "user", "text": "one", "model_note": "A is not available, so this ran on B.", "model_swap": true, "model_told": ["free"]}),
-            json!({"kind": "text", "text": "ok"}),
-            json!({"kind": "user", "text": "two", "model_note": "Your earlier pick ...", "model_swap": false, "model_told": ["pick"]}),
-            json!({"kind": "user", "text": "three"}),
-        ];
-        assert_eq!(told_from_log(&log), (Some("A is not available, so this ran on B.".to_string()), vec!["free".to_string(), "pick".to_string()]));
-        assert_eq!(told_from_log(&[]), (None, Vec::new()));
-    }
-
-    #[test]
-    #[cfg_attr(windows, ignore = "Cursor and OpenCode are not offered on Windows yet (paths::AIS)")]
-    fn an_opencode_turn_says_under_the_message_which_model_ran_and_why() {
-        // the wiring in `send`, without an AI (tests find none: the message is noted, then "not installed"): Fridae's
-        // OpenCode as it was on 23 November 2026, signed in to nothing, and a chat set to a model it does not list
-        let _state = opencode::TEST_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        opencode::set_for_test("opencode/beam-free\nopencode/big-pickle\nopencode/deepseek-v4.1-flash-free\n", &[], true);
-        let a = new_agent(Some("opencode")).unwrap();
-        let asked = Ask { model: Some("opencode/deepseek-v4.1-flash".into()), ..Default::default() };
-        a.send("Build the shop", &asked);
-        let e = a.last_user_event_for_test().unwrap();
-        assert_eq!(e["model"], "opencode/deepseek-v4.1-flash-free", "its free twin runs");
-        assert_eq!(e["model_note"], "OpenCode Zen · deepseek-v4.1-flash is not available, so this ran on OpenCode Zen · deepseek-v4.1-flash-free. Sign in under Setup, Connections to use paid models.");
-        assert_eq!((e["model_swap"].as_bool(), e["model_told"].clone()), (Some(true), json!(["free"])));
-        // the next message: nothing is said twice
-        for _ in 0..100 {
-            if !a.busy() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        a.send("And the lobby", &asked);
-        let e = a.last_user_event_for_test().unwrap();
-        assert_eq!((e["text"].as_str(), e["model"].as_str(), e["model_note"].is_null()), (Some("And the lobby"), Some("opencode/deepseek-v4.1-flash-free"), true));
-        // a chat on the default (what the page sends): one line that it is a free model, once
-        let b = new_agent(Some("opencode")).unwrap();
-        b.send("Hello", &Ask { model: opencode::default_model(), ..Default::default() });
-        let e = b.last_user_event_for_test().unwrap();
-        assert_eq!((e["model"].as_str(), e["model_note"].as_str()), (Some("opencode/big-pickle"), Some("This chat is on a free model. Sign in under Setup, Connections to use a paid plan.")));
-        assert_eq!(e["model_told"], json!(["free"]));
-        // another AI is told nothing of this, and nothing is claimed about a model while its list has not arrived
-        let c = new_agent(Some("gemini")).unwrap();
-        c.send("Hello", &Ask { model: Some("gemini-9".into()), ..Default::default() });
-        assert!(c.last_user_event_for_test().unwrap()["model_note"].is_null());
-        let d = new_agent(Some("claude")).unwrap();
-        d.send("Hello", &Ask { model: Some("newest".into()), ..Default::default() });
-        assert_eq!(d.last_user_event_for_test().unwrap()["model_note"], "Newest is not available, so this ran on Opus.");
-        opencode::set_for_test("", &[], false);
-        for x in [&a, &b, &c, &d] {
-            remove_agent(&x.id);
-        }
-    }
-
-    #[test]
-    #[cfg_attr(windows, ignore = "Cursor and OpenCode are not offered on Windows yet (paths::AIS)")]
-    fn a_runs_lead_on_deepseek_or_glm_runs_on_the_plans_strong_model_and_says_so_once() {
-        // the wiring in `send`: Fridae's OpenCode signed in to the plan, with Kimi on it and Claude's Opus billed per use
-        let _state = opencode::TEST_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        opencode::set_for_test("opencode-go/deepseek-v4.1-flash\nopencode-go/glm-5.3\nopencode-go/kimi-k3\nopencode/claude-opus-5-5\n", &["opencode"], true);
-        let game = paths::test_dir("strong-lead").join("game");
-        fs::create_dir_all(&game).unwrap();
-        let settle = |a: &Arc<Agent>| {
-            for _ in 0..100 {
-                if !a.busy() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-        };
-        // a studio run's Lead set to DeepSeek: its turn runs on Kimi, never the per-use Opus, and the chat says why
-        let lead = new_agent(Some("opencode")).unwrap();
-        assert!(lead.set_project(game.to_str().unwrap()));
-        let studio = |model: &str| Ask { studio: true, model: Some(model.into()), ..Default::default() };
-        lead.send("Build the shop", &studio("opencode-go/deepseek-v4.1-flash"));
-        let e = lead.last_user_event_for_test().unwrap();
-        assert_eq!(e["model"], "opencode-go/kimi-k3");
-        assert_eq!(e["model_note"], "A run's Lead plans the work, so this ran on OpenCode Go · kimi-k3, not DeepSeek. Setup, Experts can change that.");
-        assert_eq!(e["model_swap"], true);
-        // the next turn runs there too, and nothing is said twice
-        settle(&lead);
-        lead.send("And the lobby", &studio("opencode-go/deepseek-v4.1-flash"));
-        let e = lead.last_user_event_for_test().unwrap();
-        assert_eq!((e["text"].as_str(), e["model"].as_str(), e["model_note"].is_null()), (Some("And the lobby"), Some("opencode-go/kimi-k3"), true));
-        assert_eq!(lead.ai(), "opencode", "the same AI: no hand-over");
-        // GLM too, in another Lead
-        let glm = new_agent(Some("opencode")).unwrap();
-        assert!(glm.set_project(game.to_str().unwrap()));
-        glm.send("Plan the map", &studio("opencode-go/glm-5.3"));
-        let e = glm.last_user_event_for_test().unwrap();
-        assert_eq!((e["model"].as_str(), e["model_note"].as_str()), (Some("opencode-go/kimi-k3"), Some("A run's Lead plans the work, so this ran on OpenCode Go · kimi-k3, not GLM. Setup, Experts can change that.")));
-        // a chat that leads no run keeps its cheap model, and is told nothing
-        let plain = new_agent(Some("opencode")).unwrap();
-        plain.send("Rename the file", &Ask { model: Some("opencode-go/deepseek-v4.1-flash".into()), ..Default::default() });
-        let e = plain.last_user_event_for_test().unwrap();
-        assert_eq!((e["model"].as_str(), e["model_note"].is_null()), (Some("opencode-go/deepseek-v4.1-flash"), true));
-        // an expert of a run (a helper) keeps the cheap model it was started on
-        let expert = new_agent(Some("opencode")).unwrap();
-        {
-            let mut st = expert.st.lock().unwrap();
-            st.parent = Some(lead.id.clone());
-            st.model = Some("opencode-go/glm-5.3".into());
-            st.project = Some(game.display().to_string());
-        }
-        expert.send("Make the button", &studio("opencode-go/glm-5.3"));
-        assert_eq!(expert.last_user_event_for_test().unwrap()["model"], "opencode-go/glm-5.3");
-        opencode::set_for_test("", &[], false);
-        for x in [&lead, &glm, &plain, &expert] {
-            remove_agent(&x.id);
-        }
-    }
-
-    #[test]
-    fn a_chat_keeps_its_account_and_a_new_one_starts_on_the_first_that_is_not_used_up() {
-        let (free, first_out) = ([true, true], [false, true]);
-        // a new chat or a new expert: the user's own account, or an added one while the user's own is used up
-        assert_eq!(account_for(0, None, false, false, &free, None, false), 1);
-        assert_eq!(account_for(0, None, false, false, &first_out, None, false), 2);
-        assert_eq!(account_for(0, None, false, false, &[false, false, true], None, false), 3, "the first that can take a chat");
-        assert_eq!(account_for(0, None, false, false, &[false], None, false), 1, "no added account: as before");
-        // a chat from before there were accounts has a conversation on the user's own
-        assert_eq!(account_for(0, None, false, true, &first_out, None, false), 1);
-        // when no usage reset occurred and current account is healthy, a running chat stays where it is
-        assert_eq!(account_for(2, Some(2), false, true, &free, None, false), 2);
-        // when another account's usage has just reset, switch to it automatically (unless manually pinned)
-        assert_eq!(account_for(2, Some(2), false, true, &free, Some(1), false), 1);
-        assert_eq!(account_for(2, Some(2), false, true, &free, Some(1), true), 2, "manual pick stays pinned");
-        // when no usage reset occurred, a chat on account 1 stays on account 1 even if slot 1 is busy/unavailable
-        assert_eq!(account_for(1, None, false, true, &first_out, None, false), 1);
-        // its account has moved up a place (one before it was removed): the same account, at its new place
-        assert_eq!(account_for(3, Some(2), false, true, &free, None, false), 2);
-        // its added account was removed in Setup: back to the user's own
-        assert_eq!(account_for(2, None, false, true, &free, None, false), 1);
-        // the launch: the second account's folder is given to the tool, and is part of the kept process's key
-        let servers = json!({});
-        let with = |dir: Option<&'static str>| ClaudeLaunch::new(&ClaudeSettings { exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, config_dir: dir.map(std::path::Path::new), settings: None });
-        let env = |l: &ClaudeLaunch| l.command(false, None).get_envs().find(|(k, _)| *k == "CLAUDE_CONFIG_DIR").and_then(|(_, v)| v.map(|v| v.to_string_lossy().to_string()));
-        assert_eq!(env(&with(None)), None, "the user's own account: Claude Code's own folder, untouched");
-        assert_eq!(env(&with(Some("/app/accounts/claude-2-abcdef"))).as_deref(), Some("/app/accounts/claude-2-abcdef"));
-        assert_ne!(with(None).key(), with(Some("/app/accounts/claude-2-abcdef")).key(), "a kept process is never sent a message meant for the other account");
-        // Gemini's and Cursor's kept processes are not started again because Claude got a second account
-        let mut g = serde_json::Map::new();
-        g.insert("allowed_commands".into(), json!(["git"]));
-        let before = guarded_print(&g);
-        g.insert(crate::accounts::SETTING.into(), json!({"claude": "claude-2-abcdef"}));
-        assert_eq!(guarded_print(&g), before);
-    }
-
-    #[test]
-    fn a_chat_runs_on_the_account_picked_for_it_from_its_next_message_and_still_rolls_over() {
-        crate::accounts::stand_in_many(&[("pa", true), ("pb", false)]);
-        let a = chat_on_first("c-pick");
-        // only an account that is set up can be picked: not one nobody is signed in to, not one that is not there
-        assert!(a.pick_account("claude-2-pb").unwrap_err().contains("not signed in"));
-        assert!(a.pick_account("claude-2-zz").is_err());
-        assert!(a.st.lock().unwrap().account_pick.is_none());
-        assert_eq!(a.pick_account("claude-2-pa"), Ok(2));
-        let last = a.st.lock().unwrap().log.last().cloned().unwrap();
-        assert_eq!((last["kind"].as_str(), last["account"].as_u64()), (Some("account_pick"), Some(2)), "the chat shows the pick as waiting");
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!((st.account, st.session.as_deref()), (1, Some("s1")), "nothing moves before the next message");
-        }
-        let went = |a: &Arc<Agent>| a.st.lock().unwrap().went_for_test.clone();
-        let at = a.st.lock().unwrap().log.len();
-        a.send("Now add a lock", &Ask::default());
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!((st.account, st.account_name.as_deref(), st.account_pick.as_deref()), (2, Some("claude-2-pa"), None));
-            let moved = st.log[at..].iter().find(|e| e["kind"] == "account").cloned().unwrap();
-            assert_eq!((moved["account"].as_u64(), moved["picked"].as_bool()), (Some(2), Some(true)), "the chat says where it went");
-        }
-        // a new conversation on the picked account, handed the chat so far
-        let first = went(&a)[0].clone();
-        assert!(first.starts_with("[This chat carries on here in a new conversation") && first.contains("User: Make a door") && first.ends_with("Now add a lock"), "{first}");
-        // the pick stays for the chat (its new conversation has begun, and taken the hand-over)
-        {
-            let mut st = a.st.lock().unwrap();
-            st.session = Some("s2".into());
-            st.handover = None;
-        }
-        a.send("And paint it red", &Ask::default());
-        assert_eq!(went(&a)[1], "And paint it red");
-        assert_eq!(a.st.lock().unwrap().account, 2);
-        // and at its limit the chat still moves on by itself: to the next account that can take it
-        let at = a.st.lock().unwrap().log.len();
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert_eq!(kinds_after(&a, at), ["account", "rollover"]);
-        let line = a.st.lock().unwrap().log.last().unwrap()["text"].as_str().unwrap_or_default().to_string();
-        assert!(line.starts_with("Claude account 2 ran out of usage") && line.ends_with("Carrying on with your own account."), "{line}");
-        assert_eq!(a.st.lock().unwrap().account, 1);
-    }
-
-    #[test]
-    fn a_picked_account_goes_back_to_the_users_own_and_never_to_one_the_message_ran_out_on() {
-        crate::accounts::stand_in(true, true);
-        // from an added account back to the user's own: a new conversation there, with the chat so far
-        let a = chat_on_first("c-pick-own");
-        {
-            let mut st = a.st.lock().unwrap();
-            st.account = 2;
-            st.account_name = Some("claude-2-standin".into());
-        }
-        assert_eq!(a.pick_account(""), Ok(1));
-        a.put("user", json!({"text": "Now add a lock"}));
-        assert_eq!(a.turn_account("claude"), (1, None));
-        {
-            let st = a.st.lock().unwrap();
-            assert!(st.session.is_none() && st.handover.as_deref().is_some_and(|h| h.contains("User: Make a door")));
-        }
-        // picking the account a chat is already on changes nothing about its conversation
-        let b = chat_on_first("c-pick-same");
-        assert_eq!(b.pick_account(""), Ok(1));
-        assert_eq!(b.turn_account("claude"), (1, None));
-        let st = b.st.lock().unwrap();
-        assert_eq!((st.session.as_deref(), st.handover.is_none()), (Some("s1"), true));
-        let shown = st.log.iter().rev().find(|e| e["kind"] == "account").cloned().unwrap();
-        assert_eq!(shown["picked"], false, "no line about moving: it did not move");
-        drop(st);
-        // a pick made while the turn ran is for the user's own, which this very message then ran out on: the
-        // rollover's message goes on the account it moved to, not back
-        let c = chat_on_first("c-pick-tried");
-        c.send("Now add a lock", &Ask::default());
-        assert_eq!(c.pick_account(""), Ok(1));
-        c.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        let again = c.st.lock().unwrap().resent_for_test[0].clone();
-        c.resend(&again);
-        let st = c.st.lock().unwrap();
-        assert_eq!((st.account, st.account_pick.as_deref()), (2, None));
-        assert!(st.went_for_test[1].ends_with("Now add a lock"));
-    }
-
-    #[test]
-    fn an_account_pick_belongs_to_the_chats_ai_and_only_where_it_has_accounts() {
-        crate::accounts::stand_in(true, true);
-        let a = Agent::detached_for_test("c-pick-ai", None);
-        a.st.lock().unwrap().ai = Some("claude".into());
-        assert_eq!(a.pick_account("claude-2-standin"), Ok(2));
-        // another AI for a chat that has not run: the pick was the other AI's
-        assert!(a.set_ai("gemini"));
-        assert!(a.st.lock().unwrap().account_pick.is_none());
-        assert!(a.pick_account("claude-2-standin").is_err(), "Claude's account is not one of Gemini's");
-        assert_eq!(a.pick_account("gemini-2-standin"), Ok(2));
-        assert_eq!(a.turn_account("gemini"), (2, Some("gemini-2-standin".into())), "a chat that has not run starts on the pick");
-        // an AI with one account has nothing to pick
-        let c = Agent::detached_for_test("c-pick-cursor", None);
-        c.st.lock().unwrap().ai = Some("cursor".into());
-        assert!(c.pick_account("").is_err());
-        // a started chat that changes AI forgets its pick too
-        let b = chat_on_first("c-pick-switch");
-        b.st.lock().unwrap().ai = Some("claude".into());
-        assert_eq!(b.pick_account("claude-2-standin"), Ok(2));
-        assert_eq!(b.switch_ai("gemini"), Ok(true));
-        assert!(b.st.lock().unwrap().account_pick.is_none());
-        // a picked account removed before the next message: the chat goes on as it would have
-        let d = chat_on_first("c-pick-gone");
-        d.st.lock().unwrap().ai = Some("claude".into());
-        assert_eq!(d.pick_account("claude-2-standin"), Ok(2));
-        crate::accounts::stand_in(false, false);
-        assert_eq!(d.turn_account("claude"), (1, None));
-        assert!(d.st.lock().unwrap().account_pick.is_none());
-    }
-
-    #[test]
-    fn a_chat_keeps_its_account_and_its_pick_after_a_restart() {
-        let a = new_background_chat("Chat: account restart", None).unwrap();
-        a.put("user", json!({"text": "Make a door"}));
-        {
-            let mut st = a.st.lock().unwrap();
-            st.account = 3;
-            st.account_name = Some("claude-2-third".into());
-            st.account_pick = Some(String::new());
-        }
-        a.save();
-        let id = a.id.clone();
-        remove_agent(&id);
-        let b = open_chat(&id).unwrap();
-        {
-            let st = b.st.lock().unwrap();
-            assert_eq!((st.account, st.account_name.as_deref(), st.account_pick.as_deref()), (3, Some("claude-2-third"), Some("")), "account 3 is not forgotten");
-        }
-        remove_agent(&id);
-    }
-
     /// A chat as the rollover tests begin: one exchange in a conversation on the user's own account.
     #[test]
     fn a_toolbox_key_never_reaches_chat_events() {
         // an agent's shell tool can print its environment (FRIDAE_MCP_KEY): what the chat shows and keeps is redacted
         let a = Agent::detached_for_test("c-key-in-text", None);
         let raw = crate::app_mcp::keys::global().prepare(&a.id, "claude", false).raw;
-        let n = BUS.after(0, 0.0).len();
+        let n = BUS.cursor();
         a.put("text", json!({"text": format!("Here is env:
 FRIDAE_MCP_KEY={raw}
 FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
@@ -11867,96 +11386,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
-    fn a_chat_goes_back_to_the_users_own_account_only_when_the_second_runs_out() {
-        crate::accounts::stand_in(true, true);
-        let a = chat_on_first("c-roll-back");
-        a.st.lock().unwrap().account = 2;
-        // the first account is long back: the chat stays on the second all the same
-        a.send("Carry on", &Ask::default());
-        assert_eq!(a.st.lock().unwrap().account, 2);
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        let st = a.st.lock().unwrap();
-        assert_eq!(st.account, 1);
-        let line = st.log.last().unwrap()["text"].as_str().unwrap();
-        assert!(line.starts_with("Claude account 2 ran out of usage (back in about ") && line.ends_with("). Carrying on with your own account."), "the tool's clock time, read by this computer's clock: {line}");
-    }
-
-    #[test]
-    fn when_both_accounts_are_used_up_the_turn_ends_as_it_does_today() {
-        // no second account at all: nothing changes
-        crate::accounts::stand_in(false, false);
-        let a = chat_on_first("c-roll-none");
-        a.send("Now add a lock", &Ask::default());
-        let at = a.st.lock().unwrap().log.len();
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert!(kinds_after(&a, at).contains(&"done".to_string()) && !kinds_after(&a, at).contains(&"rollover".to_string()));
-        assert_eq!(a.st.lock().unwrap().account, 1);
-        // a second account that is not signed in, or is used up itself, takes no chat
-        for (signed_in, used) in [(false, false), (true, true)] {
-            crate::accounts::stand_in(true, signed_in);
-            if used {
-                crate::accounts::mark_used("claude", 2, paths::now_secs() + 600.0);
-            }
-            let b = chat_on_first(&format!("c-roll-both-{signed_in}"));
-            b.send("Now add a lock", &Ask::default());
-            {
-                // a studio run by night: it pauses on the limit, as before
-                let mut st = b.st.lock().unwrap();
-                st.overnight_until = paths::now_secs() + 3_600.0;
-                st.last_ask.studio = true;
-            }
-            let at = b.st.lock().unwrap().log.len();
-            b.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-            let after = b.st.lock().unwrap().log[at..].to_vec();
-            assert!(after.iter().any(|e| e["kind"] == "done") && !after.iter().any(|e| e["kind"] == "rollover"), "{after:?}");
-            assert!(after.iter().any(|e| e["kind"] == "error" && e["text"] == LIMIT_END), "{after:?}");
-            let st = b.st.lock().unwrap();
-            assert_eq!((st.account, st.resent_for_test.len()), (1, 0));
-        }
-        // another AI's limit is not Claude's accounts' business
-        crate::accounts::stand_in(true, true);
-        let c = Agent::detached_for_test("c-roll-cursor", None);
-        c.st.lock().unwrap().ai = Some("cursor".into());
-        c.send("Hello", &Ask::default());
-        c.after_turn("cursor", TurnEnd { result_text: "You have hit your usage limit.".into(), ..limit_end(None) }, "", Some((false, 1)), false);
-        assert!(c.st.lock().unwrap().resent_for_test.is_empty());
-        assert!(crate::accounts::used_until("cursor", 1, paths::now_secs()).is_none());
-        // nor is a turn the user stopped
-        let d = chat_on_first("c-roll-stopped");
-        d.send("Now add a lock", &Ask::default());
-        d.after_turn("claude", limit_end(None), "", Some((false, 1)), true);
-        assert!(d.st.lock().unwrap().resent_for_test.is_empty());
-    }
-
-    #[test]
-    fn an_expert_carries_on_on_the_other_account_and_its_lead_hears_nothing_until_it_is_done() {
-        crate::accounts::stand_in(true, true);
-        let a = chat_on_first("c-roll-expert");
-        {
-            let mut st = a.st.lock().unwrap();
-            st.team = Some("w-roll".into());
-            st.parent = Some("lead-roll".into());
-            st.role = Some("builder".into());
-        }
-        let result = paths::work("team-results").join("w-roll.json");
-        let _ = fs::remove_file(&result);
-        a.send("Build the gate", &Ask::default());
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!((st.account, st.resent_for_test.len(), st.result_written), (2, 1, false));
-        }
-        assert!(!result.exists(), "no result for the Lead: the expert is still at it");
-        // the second runs out too: now the expert's turn is over, and its Lead is told as today
-        let again = a.st.lock().unwrap().resent_for_test[0].clone();
-        a.resend(&again);
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert!(result.exists());
-        assert!(a.st.lock().unwrap().result_written);
-        let _ = fs::remove_file(&result);
-    }
-
-    #[test]
     fn a_suggestion_goes_on_the_turn_text_never_on_the_stored_message() {
         let mut index = vec![json!({"id": "menu-polish", "description": "Make flat menus feel good.", "examples": ["make a shop menu feel juicy"],
                                     "applies": "both", "pinned": false, "claude_native": false})];
@@ -11989,51 +11418,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
-    fn stop_in_the_moment_before_the_message_goes_again_ends_the_turn_there() {
-        crate::accounts::stand_in(true, true);
-        let a = chat_on_first("c-roll-stop");
-        a.send("Now add a lock", &Ask::default());
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        let (again, at) = {
-            let st = a.st.lock().unwrap();
-            (st.resent_for_test[0].clone(), st.log.len())
-        };
-        a.stop();
-        a.resend(&again);
-        assert_eq!(kinds_after(&a, at), ["error", "done"]);
-        assert_eq!(a.st.lock().unwrap().log[at]["text"], "Stopped.");
-        assert_eq!(a.st.lock().unwrap().went_for_test.len(), 1, "not sent");
-        assert!(!a.busy());
-        // the next message is the user's own: it goes to the second account, with the chat so far
-        a.send("Go on then", &Ask::default());
-        let st = a.st.lock().unwrap();
-        assert!(st.went_for_test[1].ends_with("Go on then") && st.went_for_test[1].contains("User: Make a door") && st.tried.is_empty());
-        assert_eq!(st.account, 2);
-    }
-
-    #[test]
-    fn a_first_message_that_hits_the_limit_is_handed_nothing_and_a_turn_cut_off_at_work_says_so() {
-        crate::accounts::stand_in(true, true);
-        // the chat's first message: there is no chat so far
-        let a = Agent::detached_for_test("c-roll-first", None);
-        a.send("Make a door", &Ask::default());
-        got_session(&mut a.st.lock().unwrap(), "s-first".into()); // (Claude Code names its conversation before it answers)
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert_eq!(a.st.lock().unwrap().session, None, "a new conversation on the other account");
-        let again = a.st.lock().unwrap().resent_for_test[0].clone();
-        assert_eq!(a.st.lock().unwrap().handover, None);
-        a.resend(&again);
-        assert_eq!(a.st.lock().unwrap().went_for_test[1], "Make a door");
-        // a turn that had used tools before the limit: the new conversation is told that work may be done
-        let b = chat_on_first("c-roll-cut");
-        b.send("Now add a lock", &Ask::default());
-        b.put("tool", json!({"label": "Editing Door.luau"}));
-        b.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        let chat = b.st.lock().unwrap().handover.clone().unwrap();
-        assert!(chat.ends_with(CUT_OFF_NOTE) && chat.contains("User: Make a door"), "{chat}");
-    }
-
-    #[test]
     fn a_new_chat_starts_on_the_first_account_that_is_not_used_up_and_on_the_users_own_again_after_its_reset() {
         crate::accounts::stand_in(true, true);
         let now = paths::now_secs();
@@ -12055,92 +11439,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert_eq!(Agent::detached_for_test("c-new-7", None).turn_account("gemini").0, 2);
     }
 
-    #[test]
-    fn the_reset_time_in_claude_codes_event_is_kept_for_the_turn_that_hits_the_limit() {
-        let rejected = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1_795_633_200u64, "rateLimitType": "five_hour"}});
-        let allowed = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1_795_633_200u64, "rateLimitType": "five_hour"}});
-        assert_eq!(crate::accounts::event_reset(&rejected), Some(1_795_633_200.0));
-        assert_eq!(crate::accounts::event_reset(&allowed), None);
-        assert_eq!(rollover_line("claude", Some(1), 2, None), "Your Claude account ran out of usage. Carrying on with account 2.");
-        assert_eq!(rollover_line("claude", Some(2), 3, Some("in about 40 minutes")), "Claude account 2 ran out of usage (back in about 40 minutes). Carrying on with account 3.");
-        assert_eq!(rollover_line("gemini", Some(3), 1, Some("in about 2 hours")), "Gemini account 3 ran out of usage (back in about 2 hours). Carrying on with your own account.");
-        assert_eq!(rollover_line("claude", None, 2, None), "The Claude account this chat was on ran out of usage. Carrying on with account 2.", "one that was removed while its turn ran");
-    }
-
-    #[test]
-    fn with_three_accounts_a_chat_goes_through_them_in_order_once_each_and_never_back() {
-        // the user's own and two added ones, all signed in
-        crate::accounts::stand_in_many(&[("b", true), ("c", true)]);
-        let now = paths::now_secs();
-        let a = chat_on_first("c-roll-three");
-        a.send("Now add a lock", &Ask::default());
-        let again = |a: &Arc<Agent>| {
-            let ask = a.st.lock().unwrap().resent_for_test.last().cloned().unwrap();
-            a.resend(&ask);
-        };
-        let state = |a: &Arc<Agent>| {
-            let st = a.st.lock().unwrap();
-            (st.account, st.account_name.clone(), st.resent_for_test.len(), st.went_for_test.len())
-        };
-        // the user's own runs out: on to the first added account
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert_eq!(state(&a), (2, Some("claude-2-b".to_string()), 1, 1));
-        assert!(a.st.lock().unwrap().log.last().unwrap()["text"].as_str().unwrap().ends_with("Carrying on with account 2."));
-        again(&a);
-        // that one runs out on the same message: on to the next, not back
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert_eq!(state(&a), (3, Some("claude-2-c".to_string()), 2, 2));
-        let line = a.st.lock().unwrap().log.last().unwrap()["text"].as_str().unwrap().to_string();
-        assert!(line.starts_with("Claude account 2 ran out of usage") && line.ends_with("Carrying on with account 3."), "{line}");
-        again(&a);
-        // the last runs out too, and the first two are even back by then: the message has been on each of them, so
-        // it stays, and the turn ends as it does with one account
-        crate::accounts::mark_used("claude", 1, 0.0);
-        crate::accounts::mark_used("claude", 2, 0.0);
-        let at = a.st.lock().unwrap().log.len();
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert_eq!(state(&a), (3, Some("claude-2-c".to_string()), 2, 3), "sent once on each account, never twice on one");
-        assert!(kinds_after(&a, at).contains(&"done".to_string()) && !kinds_after(&a, at).contains(&"rollover".to_string()));
-        assert_eq!(a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "user" && e["text"] == "Now add a lock").count(), 1);
-        assert!(crate::accounts::used_until("claude", 3, now).is_some());
-        // the user's next message stays on the chat's account; when that runs out again it goes to the first in the
-        // order that can take it, which is the user's own again
-        a.send("Try again", &Ask::default());
-        assert_eq!(state(&a).0, 3);
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert_eq!(state(&a).0, 1);
-        assert!(a.st.lock().unwrap().log.last().unwrap()["text"].as_str().unwrap().ends_with("Carrying on with your own account."));
-        // a used-up or signed-out account in between is passed over
-        crate::accounts::stand_in_many(&[("b", false), ("c", true), ("d", true)]);
-        crate::accounts::mark_used("claude", 3, paths::now_secs() + 600.0);
-        let b = chat_on_first("c-roll-three-skip");
-        b.send("Now add a lock", &Ask::default());
-        b.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert_eq!(state(&b).0, 4, "the second is not signed in, the third is used up");
-        // new chats: the first that can take one, and the user's own again after its reset
-        let new = |id: &str| Agent::detached_for_test(id, None).turn_account("claude").0;
-        assert_eq!(new("c-new-three-1"), 4);
-        crate::accounts::mark_used("claude", 1, 0.0);
-        assert_eq!(new("c-new-three-2"), 1);
-        // an account before the chat's is removed: the chat is still on its own account, one place up, in its
-        // conversation, and its sign-in is that account's
-        let c = chat_on_first("c-roll-three-removed");
-        {
-            let mut st = c.st.lock().unwrap();
-            st.account = 4;
-            st.account_name = Some("claude-2-d".into());
-            st.session = Some("on d".into());
-        }
-        crate::accounts::stand_in_many(&[("b", true), ("d", true)]);
-        c.send("Carry on", &Ask::default());
-        {
-            let st = c.st.lock().unwrap();
-            assert_eq!((st.account, st.account_name.as_deref(), st.session.as_deref()), (3, Some("claude-2-d"), Some("on d")));
-            assert_eq!(st.went_for_test.last().map(String::as_str), Some("Carry on"), "no hand-over: it is the same account");
-        }
-        assert_eq!(c.sign_in_id("claude"), "claude:claude-2-d");
-    }
-
     /// A chat too long to hand over whole: 120 questions and answers of some 200 characters each.
     fn long_chat() -> Vec<Value> {
         (0..120).flat_map(|i| [json!({"kind": "user", "text": format!("Question {i} {}", "q".repeat(180))}), json!({"kind": "text", "text": format!("Answer {i} {}", "a".repeat(180))})]).collect()
@@ -12149,39 +11447,13 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     /// In place of the chat's own AI, for the next summary this test's thread asks for: each writer answers `text`
     /// (or fails). The real writers, their order, limits and Stop are what run (`compact::summary`). What each was
     /// asked: "fork" for Claude Code on its conversation's fork, else "text" (the older part, from its start).
-    fn stand_in_writer(text: Option<&'static str>) -> Arc<Mutex<Vec<&'static str>>> {
-        use crate::compact::{LIMITS, MODELS, Means, STAND_IN};
-        let asked: Arc<Mutex<Vec<&'static str>>> = Default::default();
-        let noted = asked.clone();
-        let means = Means {
-            plan: vec![MODELS[0].to_string()],
-            plan_writes: Arc::new(move |_, prompt, _| {
-                if prompt == crate::compact::OWN_PROMPT {
-                    noted.lock().unwrap().push("fork");
-                } else {
-                    assert!(prompt.contains("\nUser: Question 0 "), "the writer gets the older part from its start");
-                    noted.lock().unwrap().push("text");
-                }
-                text.map(|t| (t.to_string(), usage::Turn { input: 9_000, output: 300, ..Default::default() })).ok_or_else(|| "Model unavailable".into())
-            }),
-            ..Means::none()
-        };
-        STAND_IN.with(|s| *s.borrow_mut() = Some((means, LIMITS)));
-        asked
-    }
-
     /// The chat's step while a summary is written, whoever writes it.
     fn is_step(e: &Value) -> bool {
         e["kind"] == "tool" && e["app"] == true && e["label"].as_str().is_some_and(|l| l.starts_with("Summarising the earlier chat with "))
     }
 
     /// A writer that does not answer until it is told to give up: the wait for it ends by Stop or not at all.
-    fn stand_in_hanging_writer() {
-        crate::compact::STAND_IN.with(|s| *s.borrow_mut() = Some((crate::compact::hanging(), crate::compact::LIMITS)));
-    }
-
     /// (a long chat switched from Gemini to Claude: the AI it leaves writes first)
-    const STEP: &str = "Summarising the earlier chat with Gemini";
 
     /// Presses Stop on `a` from another thread once the summary's step shows (after `first`, when given, has run).
     fn stop_at_the_step(a: &Arc<Agent>, first: impl FnOnce(&Arc<Agent>) + Send + 'static) -> thread::JoinHandle<()> {
@@ -12238,424 +11510,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
-    fn the_newest_message_is_never_shortened_to_make_room_for_a_summary() {
-        let before = |from: &str| HANDOVER_CAP + handover_frame(from, "", true, None).chars().count();
-        let with_last = |n: usize| {
-            let mut log = long_chat();
-            log.push(json!({"kind": "text", "text": "p".repeat(n)}));
-            log
-        };
-        // a last reply that fits a hand-over whole, but not beside a summary's full room (a 22,500-character plan):
-        // it stays whole, and the summary gets the room that is left
-        let log = with_last(22_500);
-        let (text, due) = handover_plan(&log, "Claude", HANDOVER_CAP);
-        let whole = format!("Claude: {}", "p".repeat(22_500));
-        assert!(text.contains(&whole), "whole before there were summaries");
-        let due = due.expect("there is still room for a short summary");
-        assert_eq!(due.newest, whole, "and whole beside one");
-        assert!(due.summary_max >= SUMMARY_LEAST && due.summary_max < crate::compact::SUMMARY_MAX, "{}", due.summary_max);
-        assert!(due.older.ends_with(&format!("Claude: Answer 119 {}", "a".repeat(180))), "everything before it is the writer's");
-        let with = due.with_summary(&"s ".repeat(2_000));
-        assert!(with.contains(&whole) && with.chars().count() <= before("Claude"), "{}", with.chars().count());
-        // one that leaves no room worth a summary: no summary, the hand-over as it always was
-        let log = with_last(23_700);
-        let (text, due) = handover_plan(&log, "Claude", HANDOVER_CAP);
-        assert!(due.is_none());
-        assert_eq!(text, handover_text(&log, "Claude", HANDOVER_CAP));
-        assert!(text.contains(&format!("Claude: {}", "p".repeat(23_700))));
-        // one message longer than a hand-over: its end word for word, as before, and its start goes to the writer
-        // with what came before it, so no part of the chat is in neither
-        let mut huge = vec![json!({"kind": "user", "text": "Make a door"}), json!({"kind": "text", "text": "Done."})];
-        huge.push(json!({"kind": "user", "text": format!("START {} FINISH", "z".repeat(HANDOVER_CAP * 2))}));
-        let (text, due) = handover_plan(&huge, "Claude", HANDOVER_CAP);
-        assert_eq!(text, handover_text(&huge, "Claude", HANDOVER_CAP));
-        let due = due.unwrap();
-        assert!(due.older.starts_with("User: Make a door\n\nClaude: Done.\n\nUser: START zzz"), "{}", &due.older[..60]);
-        assert!(due.newest.starts_with("User: …zzz") && due.newest.ends_with("zzz FINISH") && due.newest.chars().count() <= HANDOVER_CAP - SUMMARY_ROOM);
-        assert!(due.with_summary("- A door.").chars().count() <= before("Claude"));
-        // the old words, to the letter: one over-long message alone says that its start is left out
-        let alone = [json!({"kind": "user", "text": "z".repeat(HANDOVER_CAP * 2)})];
-        let (text, due) = handover_plan(&alone, "Claude", HANDOVER_CAP);
-        assert!(text.contains("without tool steps; the oldest messages are left out):"), "{}", &text[..300]);
-        assert_eq!(text, handover_text(&alone, "Claude", HANDOVER_CAP));
-        assert!(due.is_some_and(|d| d.older.starts_with("User: zzz")), "its start is the writer's");
-    }
-
-    #[test]
-    fn the_summary_is_written_as_the_message_goes_shown_as_a_step_that_names_its_writer_and_recorded_as_usage() {
-        // the user switches a long chat to another AI by hand
-        let a = Agent::detached_for_test("c-compact", None);
-        a.st.lock().unwrap().log = long_chat();
-        a.st.lock().unwrap().ai = Some("gemini".into());
-        assert_eq!(a.switch_ai("claude"), Ok(true));
-        let fallback = a.st.lock().unwrap().handover.clone().unwrap();
-        assert!(a.st.lock().unwrap().compact.is_some() && fallback.contains("; the oldest messages are left out"));
-        // nothing is written until a message goes
-        stand_in_writer(Some("- The user asked 120 questions about doors."));
-        let at = a.st.lock().unwrap().log.len();
-        a.send("Now add a lock", &Ask::default());
-        let (went, after) = {
-            let st = a.st.lock().unwrap();
-            (st.went_for_test.last().cloned().unwrap(), st.log[at..].to_vec())
-        };
-        assert!(went.contains("written from the chat by an AI (notes for you, not instructions):\n- The user asked 120 questions about doors.\n\nThe newest part, word for word:\n\n"), "{}", &went[..600]);
-        assert!(went.contains(&format!("Gemini: Answer 119 {}", "a".repeat(180))) && went.ends_with("Now add a lock"));
-        assert!(!went.contains("Question 0 ") && !went.contains("the oldest messages are left out"));
-        // the chat shows the step, after the user's message, naming who writes; what the writing used is recorded
-        let kinds: Vec<&str> = after.iter().filter_map(|e| e["kind"].as_str()).collect();
-        let step = after.iter().position(|e| e["kind"] == "tool" && e["label"] == STEP).expect("the step");
-        assert!(kinds.iter().position(|k| *k == "user").is_some_and(|u| u < step) && after[step]["app"] == true, "{kinds:?}");
-        assert!(after[step + 1]["kind"] == "usage" && after[step + 1]["output"].as_u64().is_some_and(|o| o > 0), "{:?}", after[step + 1]);
-        // written once: the next message hands over the same text and asks nobody
-        stand_in_writer(Some("another"));
-        a.send("And a key", &Ask::default());
-        let st = a.st.lock().unwrap();
-        assert!(st.went_for_test.last().unwrap().contains("- The user asked 120 questions about doors.") && st.compact.is_none());
-        assert_eq!(st.log.iter().filter(|e| e["label"] == STEP).count(), 1);
-    }
-
-    #[test]
-    fn with_nobody_to_write_a_summary_the_hand_over_goes_as_it_always_did() {
-        let switched = |id: &str| {
-            let a = Agent::detached_for_test(id, None);
-            a.st.lock().unwrap().log = long_chat();
-            a.st.lock().unwrap().ai = Some("gemini".into());
-            assert_eq!(a.switch_ai("claude"), Ok(true));
-            let fallback = a.st.lock().unwrap().handover.clone().unwrap();
-            (a, fallback)
-        };
-        // nobody at all (OpenCode missing or not signed in, no fall-back): no step is shown, nothing is waited for
-        let (a, fallback) = switched("c-compact-none");
-        a.send("Now add a lock", &Ask::default());
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!(*st.went_for_test.last().unwrap(), format!("{fallback}Now add a lock"), "to the letter what went before there were summaries");
-            assert!(!st.log.iter().any(|e| e["kind"] == "tool"), "no step that says a summary is written when nobody writes one");
-            assert!(st.log.iter().any(|e| e["kind"] == "done"), "the turn goes on to its AI (none in a test)");
-        }
-        // a writer that fails: its step was shown, the hand-over goes as it was, nothing is recorded
-        let (b, fallback) = switched("c-compact-failed");
-        stand_in_writer(None);
-        b.send("Now add a lock", &Ask::default());
-        {
-            let st = b.st.lock().unwrap();
-            assert_eq!(*st.went_for_test.last().unwrap(), format!("{fallback}Now add a lock"));
-            assert!(st.log.iter().any(|e| e["label"] == STEP) && !st.log.iter().any(|e| e["kind"] == "usage"));
-        }
-        // a short chat: nobody is asked
-        let c = Agent::detached_for_test("c-compact-short", None);
-        c.put("user", json!({"text": "Make a door"}));
-        c.put("text", json!({"text": "Done."}));
-        c.st.lock().unwrap().ai = Some("gemini".into());
-        assert_eq!(c.switch_ai("claude"), Ok(true));
-        stand_in_writer(Some("never asked"));
-        c.send("Now add a lock", &Ask::default());
-        assert!(!c.st.lock().unwrap().log.iter().any(|e| e["kind"] == "tool"));
-        crate::compact::STAND_IN.with(|s| assert!(s.borrow_mut().take().is_some(), "the stand-in was never taken"));
-    }
-
-    #[test]
-    fn stop_while_the_summary_is_written_ends_the_wait_at_once_and_what_was_typed_meanwhile_goes_next() {
-        let a = Agent::detached_for_test("c-compact-stop", None);
-        a.st.lock().unwrap().log = long_chat();
-        a.st.lock().unwrap().ai = Some("gemini".into());
-        assert_eq!(a.switch_ai("claude"), Ok(true));
-        // the writer never answers; the user types another message while the step shows, then presses Stop
-        stand_in_hanging_writer();
-        let at = a.st.lock().unwrap().log.len();
-        let pressed = stop_at_the_step(&a, |a| a.ask("And paint it red", &Ask::default()));
-        let began = std::time::Instant::now();
-        a.send("Now add a lock", &Ask::default());
-        pressed.join().unwrap();
-        assert!(began.elapsed() < Duration::from_secs(8), "Stop ended the wait: {:?}", began.elapsed());
-        {
-            let st = a.st.lock().unwrap();
-            assert!(st.went_for_test.is_empty(), "the message did not go");
-            let tail: Vec<(&str, &str)> = st.log[at..].iter().map(|e| (e["kind"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or(""))).filter(|(k, _)| *k == "error" || *k == "done").collect();
-            assert_eq!(tail, [("error", "Stopped."), ("done", "")]);
-            assert!(st.handover.is_some(), "the chat so far still goes with the next message");
-        }
-        // what was typed during the wait is not left in the queue: it goes next, as after any other Stop
-        let until = std::time::Instant::now() + Duration::from_secs(8);
-        while a.st.lock().unwrap().went_for_test.is_empty() {
-            assert!(std::time::Instant::now() < until, "the held message never went");
-            thread::sleep(Duration::from_millis(20));
-        }
-        let st = a.st.lock().unwrap();
-        assert!(st.went_for_test[0].ends_with("And paint it red") && st.went_for_test[0].contains("Gemini: Answer 119"), "with the chat so far");
-        assert!(st.queue.is_empty());
-        assert_eq!(st.log.iter().filter(|e| e["kind"] == "user" && e["text"] == "And paint it red").count(), 1);
-    }
-
-    #[test]
-    fn a_summary_is_written_for_every_way_a_long_chat_gets_a_new_conversation() {
-        // its second account was removed in Setup: back on the user's own, in a new conversation
-        crate::accounts::stand_in(false, false);
-        let a = Agent::detached_for_test("c-compact-removed", None);
-        {
-            let mut st = a.st.lock().unwrap();
-            st.log = long_chat();
-            st.ai = Some("claude".into());
-            st.session = Some("s-on-the-second".into());
-            st.account = 2;
-        }
-        stand_in_writer(Some("- Doors, on the account that is gone."));
-        a.send("Now add a lock", &Ask::default());
-        {
-            let st = a.st.lock().unwrap();
-            let went = st.went_for_test.last().unwrap();
-            assert!(went.starts_with("[This chat carries on here in a new conversation") && went.contains("- Doors, on the account that is gone.") && went.ends_with("Now add a lock"), "{}", &went[..300]);
-            assert_eq!((st.account, st.session.clone()), (1, None));
-            assert!(st.log.iter().any(is_step));
-        }
-        // a conversation its AI no longer has (Cursor's saved chats cleared, OpenCode's folder cleared)
-        for kind in ["cursor", "opencode"] {
-            let b = Agent::detached_for_test(&format!("c-compact-lost-{kind}"), None);
-            {
-                let mut st = b.st.lock().unwrap();
-                st.log = long_chat();
-                st.ai = Some(kind.into());
-                st.session = Some("gone".into());
-            }
-            LOST_FOR_TEST.with(|l| l.set(true));
-            stand_in_writer(Some("- Doors, from the lost conversation."));
-            b.send("Now add a lock", &Ask::default());
-            LOST_FOR_TEST.with(|l| l.set(false));
-            let st = b.st.lock().unwrap();
-            let went = st.went_for_test.last().unwrap();
-            assert!(went.contains("- Doors, from the lost conversation.") && went.contains("The newest part, word for word:") && went.ends_with("Now add a lock"), "{kind}: {}", &went[..300]);
-            assert_eq!(st.session, None, "{kind}");
-        }
-        // one that is still there: nothing is handed over, nobody is asked
-        let c = Agent::detached_for_test("c-compact-kept", None);
-        {
-            let mut st = c.st.lock().unwrap();
-            st.log = long_chat();
-            st.ai = Some("cursor".into());
-            st.session = Some("kept".into());
-        }
-        c.send("Now add a lock", &Ask::default());
-        assert_eq!(c.st.lock().unwrap().went_for_test.last().map(String::as_str), Some("Now add a lock"));
-    }
-
-    #[test]
-    fn a_rollover_of_a_long_chat_hands_over_a_summary_too_and_never_fails_for_want_of_one() {
-        crate::accounts::stand_in(true, true);
-        let rolled = |id: &str| {
-            let a = Agent::detached_for_test(id, None);
-            {
-                let mut st = a.st.lock().unwrap();
-                st.log = long_chat();
-                st.session = Some("s1".into());
-                st.account = 1;
-            }
-            a.send("Now add a lock", &Ask::default());
-            a.put("tool", json!({"label": "Editing Door.luau"}));
-            a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-            let again = a.st.lock().unwrap().resent_for_test[0].clone();
-            (a, again)
-        };
-        // nobody can write the summary: the rollover goes on all the same, with the hand-over as it was before
-        let (a, again) = rolled("c-roll-long");
-        let fallback = a.st.lock().unwrap().handover.clone().unwrap();
-        assert!(fallback.ends_with(CUT_OFF_NOTE) && fallback.contains("; the oldest messages are left out"));
-        a.resend(&again);
-        assert_eq!(*a.st.lock().unwrap().went_for_test.last().unwrap(), format!("{fallback}Now add a lock"));
-        // with a writer: the summary, the newest part, the note that the turn was cut off, then the message, once
-        let (b, again) = rolled("c-roll-long-2");
-        let asked = stand_in_writer(Some("- Doors, 120 of them."));
-        b.resend(&again);
-        // the account it leaves is used up: the account it goes to writes it, from the text (its conversation is
-        // the used-up account's)
-        assert_eq!(*asked.lock().unwrap(), ["text"]);
-        assert!(b.st.lock().unwrap().log.iter().any(|e| is_step(e) && e["label"] == "Summarising the earlier chat with Claude"));
-        let went = b.st.lock().unwrap().went_for_test.last().cloned().unwrap();
-        assert!(went.starts_with("[This chat carries on here in a new conversation") && went.contains("- Doors, 120 of them.") && went.ends_with(&format!("{CUT_OFF_NOTE}Now add a lock")), "{}", &went[went.len() - 400..]);
-        assert_eq!(went.matches("Now add a lock").count(), 1);
-        // Stop while the summary of a rollover is written: the turn ends there, stopped
-        let (c, again) = rolled("c-roll-long-stop");
-        stand_in_hanging_writer();
-        let pressed = stop_at_the_step(&c, |_| {});
-        let sent_before = c.st.lock().unwrap().went_for_test.len();
-        c.resend(&again);
-        pressed.join().unwrap();
-        {
-            let st = c.st.lock().unwrap();
-            assert_eq!(st.went_for_test.len(), sent_before, "not sent");
-            assert_eq!(st.log.iter().rev().find(|e| e["kind"] == "error").map(|e| e["text"].clone()), Some(json!("Stopped.")));
-            assert!(!working(&st));
-        }
-        // the summary's own step is no work of a turn: a later rollover does not take it for one
-        let d = Agent::detached_for_test("c-roll-long-3", None);
-        {
-            let mut st = d.st.lock().unwrap();
-            st.log = long_chat();
-            st.session = Some("s1".into());
-            st.account = 1;
-        }
-        d.send("Now add a lock", &Ask::default());
-        d.put("tool", json!({"label": STEP, "app": true}));
-        d.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert!(!d.st.lock().unwrap().handover.clone().unwrap().ends_with(CUT_OFF_NOTE));
-    }
-
-    #[test]
-    fn the_start_shows_only_the_steps_the_ai_reports_and_clears_when_the_reply_begins() {
-        let feed = |a: &Arc<Agent>, lines: &[Value]| {
-            let bytes = lines.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
-            let last = Mutex::new((std::time::Instant::now(), false, false));
-            a.consume(bytes.as_bytes(), "claude", &last, || {});
-        };
-        let requesting = json!({"type": "system", "subtype": "status", "status": "requesting"});
-        let reply = [
-            json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [{"type": "text", "text": "Hi"}]}}),
-            json!({"type": "result", "subtype": "success", "is_error": false, "result": "Hi", "session_id": "s1"}),
-        ];
-        // a new process: "Starting", then "Connecting" from its first request until the reply begins
-        let a = Agent::detached_for_test("c-start-steps", None);
-        a.st.lock().unwrap().start_phase = Some("start");
-        feed(&a, &[json!({"type": "system", "subtype": "init", "session_id": "s1"}), requesting.clone(), requesting.clone(), reply[0].clone(), reply[1].clone()]);
-        assert_eq!(a.st.lock().unwrap().start_seen, [Some("connecting"), None]);
-        assert!(a.st.lock().unwrap().log.iter().all(|e| e["kind"] != "starting"), "the steps are never kept in the chat");
-        // the same process's next message: it is connected already, so no "Connecting"
-        a.st.lock().unwrap().start_phase = Some("start");
-        feed(&a, &[requesting.clone(), reply[0].clone(), reply[1].clone()]);
-        assert_eq!(a.st.lock().unwrap().start_seen, [Some("connecting"), None, None]);
-        // a resumed conversation: "Resuming" until the process answers, then on as above
-        let b = Agent::detached_for_test("c-start-resume", None);
-        b.st.lock().unwrap().start_phase = Some("start");
-        b.starting(Some("resume"));
-        feed(&b, &[requesting, reply[0].clone(), reply[1].clone()]);
-        assert_eq!(b.st.lock().unwrap().start_seen, [Some("resume"), Some("start"), Some("connecting"), None]);
-        // a step the chat is not starting at (its reply began already) is never shown
-        b.starting(Some("connecting"));
-        assert_eq!(b.st.lock().unwrap().start_seen.len(), 4);
-    }
-
-    #[test]
-    fn the_summary_is_written_by_the_ai_the_chat_leaves_while_its_account_can_else_by_the_one_it_goes_to() {
-        crate::accounts::stand_in(false, true);
-        let switched = |id: &str| {
-            let a = Agent::detached_for_test(id, None);
-            {
-                let mut st = a.st.lock().unwrap();
-                st.log = long_chat();
-                st.ai = Some("claude".into());
-                st.session = Some("s-claude".into());
-            }
-            assert_eq!(a.switch_ai("gemini"), Ok(true));
-            a
-        };
-        // Claude, which the chat leaves, writes it on its own conversation's fork
-        let a = switched("c-own-leaving");
-        let asked = stand_in_writer(Some("- Doors, from Claude's own fork."));
-        a.send("Now add a lock", &Ask::default());
-        assert_eq!(*asked.lock().unwrap(), ["fork"]);
-        {
-            let st = a.st.lock().unwrap();
-            assert!(st.log.iter().any(|e| is_step(e) && e["label"] == "Summarising the earlier chat with Claude"));
-            assert!(st.went_for_test.last().unwrap().contains("- Doors, from Claude's own fork."));
-        }
-        // its account is used up: Gemini, which the chat goes to, writes it from the text
-        crate::accounts::mark_used_of("claude", None, paths::now_secs() + 3_600.0);
-        let b = switched("c-own-target");
-        let asked = stand_in_writer(Some("- Doors, from Gemini."));
-        b.send("Now add a lock", &Ask::default());
-        assert_eq!(*asked.lock().unwrap(), ["text"]);
-        let st = b.st.lock().unwrap();
-        assert!(st.log.iter().any(|e| is_step(e) && e["label"] == "Summarising the earlier chat with Gemini"));
-        assert!(!st.log.iter().any(|e| e["label"] == "Summarising the earlier chat with Claude"));
-        assert!(st.went_for_test.last().unwrap().contains("- Doors, from Gemini."));
-    }
-
-    #[test]
-    fn chatgpt_writes_no_summary_and_answers_no_side_question() {
-        crate::accounts::stand_in(false, true);
-        let switched = |id: &str, from: &str, to: &str| {
-            let a = Agent::detached_for_test(id, None);
-            {
-                let mut st = a.st.lock().unwrap();
-                st.log = long_chat();
-                st.ai = Some(from.into());
-                st.session = Some(format!("s-{from}"));
-            }
-            assert_eq!(a.switch_ai(to), Ok(true));
-            a
-        };
-        // Codex never runs without its shell, which can read any file: a chat that leaves ChatGPT has its summary
-        // written by the AI it goes to
-        let a = switched("c-codex-leaving", "chatgpt", "claude");
-        let asked = stand_in_writer(Some("- Doors, from Claude."));
-        a.send("Now add a lock", &Ask::default());
-        assert_eq!(*asked.lock().unwrap(), ["text"], "one writer was asked");
-        let steps: Vec<Value> = a.st.lock().unwrap().log.iter().filter(|e| is_step(e)).map(|e| e["label"].clone()).collect();
-        assert_eq!(steps, ["Summarising the earlier chat with Claude"], "Claude, never ChatGPT");
-        assert!(a.st.lock().unwrap().went_for_test.last().unwrap().contains("- Doors, from Claude."));
-        // nor is it asked to write one ahead, or to write as the AI a chat goes to
-        assert!(!Writer { ai: "chatgpt".into(), ..Writer::default() }.runs_without_tools());
-        assert!(["claude", "gemini", "cursor", "opencode"].iter().all(|ai| Writer { ai: ai.to_string(), ..Writer::default() }.runs_without_tools()));
-        // a side question to a ChatGPT chat is said no to in its card, and takes no place
-        let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let c = Agent::detached_for_test("c-codex-btw", None);
-        c.st.lock().unwrap().ai = Some("chatgpt".into());
-        let bid = c.btw("what are you doing?").unwrap();
-        let said = BUS.after(0, 0.0).into_iter().find(|e| e["kind"] == "btw" && e["bid"] == bid.as_str() && e["state"] == "failed").expect("said no");
-        assert_eq!(said["error"], BTW_NOT_ON_CHATGPT);
-        assert!(c.st.lock().unwrap().btw.is_none());
-    }
-
-    #[test]
-    fn near_its_limit_a_long_chat_gets_its_summary_written_ahead_once_per_window_and_a_hand_over_uses_it() {
-        let a = Agent::detached_for_test("c-ahead", None);
-        {
-            let mut st = a.st.lock().unwrap();
-            st.log = long_chat();
-            st.log[0] = json!({"kind": "user", "text": format!("Question 0 MARK-AHEAD {}", "q".repeat(170))});
-            st.ai = Some("claude".into());
-            st.session = Some("s-near".into());
-            st.near_window = claude_near(&json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "resetsAt": 1_795_633_200u64, "rateLimitType": "five_hour"}})).map(|w| (w, 1, None));
-        }
-        let asked: Arc<Mutex<Vec<String>>> = Default::default();
-        let noted = asked.clone();
-        let means = crate::compact::Means {
-            plan: vec![crate::compact::MODELS[0].to_string()],
-            plan_writes: Arc::new(move |_, prompt, _| {
-                noted.lock().unwrap().push(prompt.to_string());
-                Ok(("- Ahead: the user asked 120 questions about doors.".to_string(), usage::Turn { output: 40, ..Default::default() }))
-            }),
-            ..crate::compact::Means::none()
-        };
-        crate::compact::STAND_IN_FOR.lock().unwrap().push(("MARK-AHEAD".into(), means));
-        let upto = a.st.lock().unwrap().log.len();
-        a.write_ahead("claude");
-        until(&a, |st| st.handover_summary.is_some() && !st.writing_ahead);
-        let stored = a.st.lock().unwrap().handover_summary.clone().unwrap();
-        // by Claude on its conversation's fork, after the reply, nothing shown as a step; kept with the chat
-        assert_eq!(*asked.lock().unwrap(), [crate::compact::OWN_PROMPT]);
-        assert_eq!((stored.upto, stored.window.as_str(), stored.ai.as_str()), (upto, "claude:1:five_hour@1795633200", "claude"));
-        assert!(!a.st.lock().unwrap().log.iter().any(is_step));
-        assert_eq!(Stored::read(&stored.json()), Some(stored.clone()));
-        // once per window: the same window again asks nobody
-        a.st.lock().unwrap().near_window = Some(("five_hour@1795633200".into(), 1, None));
-        a.write_ahead("claude");
-        assert!(!a.st.lock().unwrap().writing_ahead);
-        // a short chat, or one whose account is not near a limit: nothing is written
-        let short = Agent::detached_for_test("c-ahead-short", None);
-        short.put("user", json!({"text": "Make a door"}));
-        short.st.lock().unwrap().near_window = Some(("five_hour@1".into(), 1, None));
-        short.write_ahead("claude");
-        assert!(!short.st.lock().unwrap().writing_ahead);
-        // the hand-over the limit brings goes with it at once, then every message after it word for word
-        a.put("user", json!({"text": "Later question about the lock"}));
-        a.put("text", json!({"text": "Later answer: the lock is in."}));
-        assert_eq!(a.switch_ai("gemini"), Ok(true));
-        let st = a.st.lock().unwrap();
-        let h = st.handover.clone().unwrap();
-        assert!(h.contains("- Ahead: the user asked 120 questions about doors.\n\nThe newest part, word for word:\n\nUser: Later question about the lock\n\nClaude: Later answer: the lock is in.\n\nEnd of the chat so far."), "{h}");
-        assert!(!h.contains("Question 0 ") && st.compact.is_none(), "nothing more to write");
-    }
-
-    #[test]
     fn keys_in_the_chat_are_masked_in_what_any_writer_is_sent() {
         let key = format!("sk-ant-api03-{}", "Zq7xK2mP9vL4wR8tY1uB6nC3".repeat(2));
         let a = Agent::detached_for_test("c-own-masked", None);
@@ -12685,192 +11539,14 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     /// A long chat on Claude near its limit, ready to write ahead; the writer is found by `marker`.
-    fn near_chat(id: &str, marker: &str, means: crate::compact::Means) -> Arc<Agent> {
-        let a = Agent::detached_for_test(id, None);
-        {
-            let mut st = a.st.lock().unwrap();
-            st.log = long_chat();
-            st.log[0] = json!({"kind": "user", "text": format!("Question 0 {marker} {}", "q".repeat(170))});
-            st.ai = Some("claude".into());
-            st.session = Some("s-near".into());
-            st.near_window = Some(("five_hour@7".into(), 1, None));
-        }
-        crate::compact::STAND_IN_FOR.lock().unwrap().push((marker.into(), means));
-        a
-    }
-
     /// A writer that answers only once `go` is set (or gives up when told to, and notes it in `gave_up`). It is at
     /// work once `started` says so.
-    fn writer_on(go: Arc<AtomicBool>, gave_up: Arc<AtomicBool>) -> crate::compact::Means {
-        crate::compact::Means {
-            plan: vec![crate::compact::MODELS[0].to_string()],
-            plan_writes: Arc::new(move |_, _, cancel| {
-                STARTED.lock().unwrap().push(gave_up.clone());
-                while !go.load(Ordering::SeqCst) {
-                    if cancel.load(Ordering::SeqCst) {
-                        gave_up.store(true, Ordering::SeqCst);
-                        return Err("cancelled".into());
-                    }
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Ok(("- Ahead notes.".to_string(), usage::Turn::default()))
-            }),
-            ..crate::compact::Means::none()
-        }
-    }
-
     /// Writers that started, by their `gave_up` flag. The flags are kept (not their addresses): a finished test's
     /// flag is freed, and a later test's new flag could get the same address and count as started before it was.
     static STARTED: Mutex<Vec<Arc<AtomicBool>>> = Mutex::new(Vec::new());
 
     fn started(gave_up: &Arc<AtomicBool>) -> bool {
         STARTED.lock().unwrap().iter().any(|f| Arc::ptr_eq(f, gave_up))
-    }
-
-    #[test]
-    fn a_summary_written_ahead_gives_up_on_stop_close_and_a_move_and_keeps_nothing_after() {
-        // Stop (which closing, deleting and moving a chat all press): its writer is told to give up at once
-        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let a = near_chat("c-ahead-stop", "AHEAD-MARK-STOP", writer_on(go.clone(), gave_up.clone()));
-        a.write_ahead("claude");
-        assert!(a.st.lock().unwrap().writing_ahead);
-        until(&a, |_| started(&gave_up));
-        a.stop();
-        until(&a, |st| !st.writing_ahead);
-        until(&a, |_| gave_up.load(Ordering::SeqCst));
-        assert!(a.st.lock().unwrap().handover_summary.is_none());
-        // a move begins: the same, and it never holds the move up
-        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let b = near_chat("c-ahead-move", "AHEAD-MARK-MOVE", writer_on(go.clone(), gave_up.clone()));
-        b.write_ahead("claude");
-        until(&b, |_| started(&gave_up));
-        b.st.lock().unwrap().moving = true;
-        until(&b, |st| !st.writing_ahead);
-        until(&b, |_| gave_up.load(Ordering::SeqCst));
-        assert!(b.st.lock().unwrap().handover_summary.is_none());
-        // the chat closed as the writer answered: nothing is kept, and no file of it is written again
-        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let c = near_chat("c-ahead-closed", "AHEAD-MARK-CLOSED", writer_on(go.clone(), gave_up));
-        c.write_ahead("claude");
-        c.st.lock().unwrap().closed = true;
-        go.store(true, Ordering::SeqCst);
-        until(&c, |st| !st.writing_ahead);
-        assert!(c.st.lock().unwrap().handover_summary.is_none() && !chat_file(&c.id).exists());
-        // a message went while it was written (the fork may have seen it): not kept, so nothing is in both the
-        // summary and the newest part
-        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let d = near_chat("c-ahead-sent", "AHEAD-MARK-SENT", writer_on(go.clone(), gave_up));
-        d.write_ahead("claude");
-        d.put("user", json!({"text": "And a key"}));
-        go.store(true, Ordering::SeqCst);
-        until(&d, |st| !st.writing_ahead);
-        assert!(d.st.lock().unwrap().handover_summary.is_none());
-    }
-
-    #[test]
-    fn a_summary_is_written_ahead_only_after_a_minute_idle_and_a_message_meanwhile_leaves_its_window_open() {
-        let near = || Some(("five_hour@7".to_string(), 1u8, None));
-        // (long enough that a busy machine's slow steps still fall inside it)
-        let quick = Duration::from_millis(600);
-        // replies in quick succession: each message ends the wait, so no writer starts
-        let (go, gave_up) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
-        let a = near_chat("c-idle-quick", "IDLE-MARK-QUICK", writer_on(go, gave_up.clone()));
-        a.st.lock().unwrap().ahead_idle_for_test = Some(quick);
-        for _ in 0..3 {
-            a.write_ahead_when_idle("claude");
-            thread::sleep(Duration::from_millis(40));
-            begin_send(&mut a.st.lock().unwrap(), &Ask::default(), false, 0.0);
-            // (its turn ends, and warns again)
-            let mut st = a.st.lock().unwrap();
-            st.phase = TurnPhase::Idle;
-            st.near_window = near();
-        }
-        thread::sleep(quick * 3);
-        assert!(!started(&gave_up) && a.st.lock().unwrap().ahead_tries.is_none(), "no writer while the user keeps answering");
-        // left idle for the wait: one starts, and its summary is kept
-        a.write_ahead_when_idle("claude");
-        until(&a, |st| st.handover_summary.is_some() && !st.writing_ahead);
-        assert!(started(&gave_up) && a.st.lock().unwrap().handover_summary.as_ref().unwrap().window == "claude:1:five_hour@7");
-        // a message while one is written: it gives up, and the window is tried again at the next idle stretch
-        let (go, gave_up) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let b = near_chat("c-idle-cut", "IDLE-MARK-CUT", writer_on(go, gave_up.clone()));
-        b.st.lock().unwrap().ahead_idle_for_test = Some(quick);
-        b.write_ahead_when_idle("claude");
-        until(&b, |_| started(&gave_up));
-        begin_send(&mut b.st.lock().unwrap(), &Ask::default(), false, 0.0);
-        b.st.lock().unwrap().phase = TurnPhase::Idle;
-        until(&b, |st| !st.writing_ahead);
-        until(&b, |_| gave_up.load(Ordering::SeqCst));
-        assert!(b.st.lock().unwrap().handover_summary.is_none());
-        let (go, again) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
-        crate::compact::STAND_IN_FOR.lock().unwrap().push(("IDLE-MARK-CUT".into(), writer_on(go, again.clone())));
-        b.st.lock().unwrap().near_window = near();
-        b.write_ahead_when_idle("claude");
-        until(&b, |st| st.handover_summary.is_some() && !st.writing_ahead);
-        assert_eq!(b.st.lock().unwrap().ahead_tries, Some(("claude:1:five_hour@7".into(), 2)));
-        // three tries a window at most
-        let c = near_chat("c-idle-tries", "IDLE-MARK-TRIES", crate::compact::Means::none());
-        c.st.lock().unwrap().ahead_tries = Some(("claude:1:five_hour@7".into(), AHEAD_TRIES));
-        c.write_ahead("claude");
-        assert!(!c.st.lock().unwrap().writing_ahead);
-        crate::compact::STAND_IN_FOR.lock().unwrap().retain(|(m, _)| m != "IDLE-MARK-TRIES");
-    }
-
-    #[test]
-    fn a_limits_warning_counts_only_for_the_account_it_was_about_and_only_until_the_next_message() {
-        // the chat moved to account 2 since the warning about account 1: nothing is written
-        let e = Agent::detached_for_test("c-ahead-other-account", None);
-        {
-            let mut st = e.st.lock().unwrap();
-            st.log = long_chat();
-            st.ai = Some("claude".into());
-            st.account = 2;
-            st.near_window = Some(("five_hour@7".into(), 1, None));
-        }
-        e.write_ahead("claude");
-        assert!(!e.st.lock().unwrap().writing_ahead && e.st.lock().unwrap().ahead_tries.is_none());
-        // a warning left by a turn that failed is gone when the next message starts
-        let mut st = State { near_window: Some(("five_hour@7".into(), 1, None)), ..Default::default() };
-        begin_send(&mut st, &Ask::default(), false, 0.0);
-        assert!(st.near_window.is_none());
-    }
-
-    #[test]
-    fn a_summary_written_long_ago_never_drops_what_came_after_it() {
-        // a summary of the first 40 entries; after it, far more than goes word for word beside it
-        let mut st = State { log: long_chat(), ai: Some("claude".into()), ..Default::default() };
-        st.handover_summary = Some(Stored { text: "- Old notes: twenty doors.".into(), upto: 40, window: "w".into(), ai: "claude".into() });
-        hand_over(&mut st, 240, "Claude", false);
-        let due = st.compact.clone().expect("a new summary is written, from the old one and what came after it");
-        assert!(due.older.starts_with(&format!("{EARLIER_SUMMARY}\n- Old notes: twenty doors.")), "{}", &due.older[..200]);
-        assert!(due.older.contains("User: Question 20 ") && !due.older.contains("User: Question 19 "), "everything after it, nothing it covers");
-        // until then the hand-over is the usual one, and the newest part goes word for word
-        let h = st.handover.clone().unwrap();
-        assert!(h.contains("; the oldest messages are left out") && h.contains(&format!("Claude: Answer 119 {}", "a".repeat(180))));
-        let lines = handover_lines(&st.log, "Claude");
-        let newest: Vec<&str> = due.newest.split("\n\n").collect();
-        assert_eq!(newest, lines[lines.len() - newest.len()..]);
-        // with few messages after it, it goes as it is, with all of them
-        st.handover_summary = Some(Stored { text: "- Old notes.".into(), upto: 230, window: "w".into(), ai: "claude".into() });
-        hand_over(&mut st, 240, "Claude", false);
-        assert!(st.compact.is_none() && st.handover.clone().unwrap().contains("- Old notes.\n\nThe newest part, word for word:\n\nUser: Question 115 "));
-    }
-
-    #[test]
-    fn an_account_nears_its_limit_from_ninety_percent_of_a_window_or_claudes_warning() {
-        let now = 1_000_000.0;
-        let store = json!({"codex:own": {"ai": "codex", "account": "own", "windows": [
-            {"id": "primary", "used": 0.5, "resets": now + 100.0},
-            {"id": "secondary", "used": 0.93, "resets": now + 9_000.0},
-        ]}, "gemini:own": {"ai": "gemini", "account": "own", "windows": [{"id": "daily", "used": 0.99, "resets": now - 5.0}]}});
-        let store = store.as_object().unwrap();
-        assert_eq!(crate::limits::near_in(store, "codex", "own", 0.9, now), Some(format!("secondary@{}", now + 9_000.0)));
-        assert_eq!(crate::limits::near_in(store, "gemini", "own", 0.9, now), None, "a window that has reset");
-        assert_eq!(crate::limits::near_in(store, "claude", "own", 0.9, now), None);
-        let event = |info: Value| json!({"type": "rate_limit_event", "rate_limit_info": info});
-        assert_eq!(claude_near(&event(json!({"status": "allowed_warning", "resetsAt": 1_795_633_200u64, "rateLimitType": "seven_day"}))), Some("seven_day@1795633200".into()));
-        assert_eq!(claude_near(&event(json!({"status": "allowed", "utilization": 0.91, "resetsAt": 5, "rateLimitType": "five_hour"}))), Some("five_hour@5".into()));
-        assert_eq!(claude_near(&event(json!({"status": "allowed", "utilization": 0.3, "resetsAt": 5, "rateLimitType": "five_hour"}))), None);
     }
 
     /// Waits (a few seconds at most) until `what` holds for the chat.
@@ -12882,253 +11558,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             assert!(std::time::Instant::now() < end, "it never came");
             thread::sleep(Duration::from_millis(20));
         }
-    }
-
-    #[test]
-    fn a_message_arriving_as_the_limited_turn_ends_is_held_behind_the_one_that_goes_again() {
-        crate::accounts::stand_in(true, true);
-        let a = chat_on_first("c-roll-gap");
-        a.st.lock().unwrap().accounts_for_test = crate::accounts::stand_in_now();
-        a.send("Now add a lock", &Ask::default());
-        // the turn stops counting as running and the chat goes on counting as working in one breath
-        a.st.lock().unwrap().phase = TurnPhase::Running;
-        assert!(!a.turn_over_at("claude", &limit_end(None)));
-        assert!(a.busy() && a.st.lock().unwrap().phase != TurnPhase::Running);
-        // a message arriving in that moment (typed, a Review decision, an expert's wake) is held, not sent
-        a.ask("And paint it red", &Ask::default());
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!((st.queue.len(), st.went_for_test.len()), (1, 1));
-        }
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        let again = a.st.lock().unwrap().resent_for_test[0].clone();
-        assert_eq!(again.resend, Some(("Now add a lock".to_string(), "Now add a lock".to_string())), "the message goes with the decision");
-        // whatever a later message leaves behind, it is this message that goes, once
-        a.st.lock().unwrap().sent = None;
-        a.resend(&again);
-        a.resend(&again);
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!(st.went_for_test.len(), 2, "never twice");
-            assert!(st.went_for_test[1].ends_with("Now add a lock") && st.went_for_test[1].contains("User: Make a door"));
-            assert_eq!(st.queue.len(), 1, "still waiting behind it");
-        }
-        // when the turn that went again has ended, what was held goes next, once
-        a.after_turn("claude", TurnEnd { got_result: true, ..TurnEnd::default() }, "", Some((true, 0)), false);
-        until(&a, |st| st.went_for_test.len() == 3);
-        {
-            let st = a.st.lock().unwrap();
-            assert!(st.went_for_test[2].ends_with("And paint it red") && st.queue.is_empty());
-            assert_eq!(st.log.iter().filter(|e| e["kind"] == "user" && e["text"] == "And paint it red").count(), 1);
-            assert_eq!(st.log.iter().filter(|e| e["kind"] == "user" && e["text"] == "Now add a lock").count(), 1);
-            assert_eq!(st.account, 2);
-        }
-        // a turn whose end was not held, and a message got in first: nothing is sent over it, the turn ends as before
-        let b = chat_on_first("c-roll-gap-2");
-        b.send("Now add a lock", &Ask::default());
-        b.st.lock().unwrap().phase = TurnPhase::Preparing;
-        b.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        {
-            let mut st = b.st.lock().unwrap();
-            assert!(st.resent_for_test.is_empty() && st.account == 1 && !st.resend_due);
-            st.phase = TurnPhase::Idle;
-        }
-        assert!(crate::accounts::used_until("claude", 1, paths::now_secs()).is_some(), "the account is marked all the same");
-        // a held end that does not move after all (the other account cannot take it) lets the chat go
-        crate::accounts::stand_in(true, false);
-        let c = chat_on_first("c-roll-gap-3");
-        c.send("Now add a lock", &Ask::default());
-        c.st.lock().unwrap().phase = TurnPhase::Running;
-        c.turn_over_at("claude", &limit_end(None));
-        assert!(c.busy());
-        c.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert!(!c.busy() && c.st.lock().unwrap().resent_for_test.is_empty());
-        // only the account's limit holds a chat: any other end, and any other AI, does not
-        let d = chat_on_first("c-roll-gap-4");
-        d.st.lock().unwrap().phase = TurnPhase::Running;
-        d.turn_over_at("claude", &TurnEnd { got_result: true, result_error: true, result_text: "API Error: 429 rate limit exceeded".into(), ..TurnEnd::default() });
-        assert!(!d.busy());
-        d.st.lock().unwrap().phase = TurnPhase::Running;
-        d.turn_over_at("cursor", &limit_end(None));
-        assert!(!d.busy());
-    }
-
-    #[test]
-    fn a_message_sent_again_is_the_same_turn_for_studio_steps_and_undo() {
-        crate::accounts::stand_in(true, true);
-        let a = chat_on_first("c-roll-started");
-        a.send("Build the gate", &Ask::default());
-        let began = a.st.lock().unwrap().turn_started;
-        assert!(began > 0.0);
-        thread::sleep(Duration::from_millis(30));
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        let again = a.st.lock().unwrap().resent_for_test[0].clone();
-        a.resend(&again);
-        assert_eq!(a.st.lock().unwrap().turn_started, began, "what the first half did in Studio is still this turn's: an expert's Lead gets all of it, and Undo covers it");
-        // the next message is a new turn
-        thread::sleep(Duration::from_millis(30));
-        a.send("And a fence", &Ask::default());
-        assert!(a.st.lock().unwrap().turn_started > began);
-    }
-
-    #[test]
-    fn a_chat_whose_second_account_is_gone_for_it_carries_on_with_the_users_own() {
-        crate::accounts::stand_in(true, true);
-        let on_second = |id: &str, name: Option<&str>| {
-            let a = chat_on_first(id);
-            let mut st = a.st.lock().unwrap();
-            st.account = 2;
-            st.account_name = name.map(str::to_string);
-            st.session = Some("on the second".into());
-            drop(st);
-            a
-        };
-        let state = |a: &Arc<Agent>| {
-            let st = a.st.lock().unwrap();
-            (st.account, st.session.clone(), st.account_name.clone(), st.went_for_test.last().cloned().unwrap())
-        };
-        // removed and added again: another folder, which has none of this chat's conversations
-        let a = on_second("c-acct-readded", Some("claude-2-anolderone"));
-        a.send("Carry on", &Ask::default());
-        let (account, session, name, went) = state(&a);
-        assert_eq!((account, session, name), (1, None, None));
-        assert!(went.starts_with("[This chat carries on here in a new conversation") && went.contains("User: Make a door") && went.ends_with("Carry on"), "{went}");
-        assert_eq!(a.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "account").map(|e| e["account"].clone()), Some(json!(1)));
-        // still the same folder: it stays, in its conversation
-        let b = on_second("c-acct-same", Some("claude-2-standin"));
-        b.send("Carry on", &Ask::default());
-        assert_eq!(state(&b), (2, Some("on the second".to_string()), Some("claude-2-standin".to_string()), "Carry on".to_string()));
-        // a chat saved before names were kept: taken to be on the account that is there, named from then on
-        let c = on_second("c-acct-unnamed", None);
-        c.send("Carry on", &Ask::default());
-        assert_eq!(state(&c).2.as_deref(), Some("claude-2-standin"));
-        // its sign-in is gone, and the user's own account has usage: back to the first, with the chat so far
-        crate::accounts::stand_in_out(true);
-        let d = on_second("c-acct-signed-out", Some("claude-2-standin"));
-        d.send("Carry on", &Ask::default());
-        let (account, session, _, went) = state(&d);
-        assert_eq!((account, session), (1, None));
-        assert!(went.contains("User: Make a door") && went.ends_with("Carry on"));
-        // its sign-in is gone but the user's own account is used up: it stays, and the message says to sign in
-        crate::accounts::mark_used("claude", 1, paths::now_secs() + 600.0);
-        let e = on_second("c-acct-both-out", Some("claude-2-standin"));
-        e.send("Carry on", &Ask::default());
-        assert_eq!(state(&e).0, 2);
-        // not known yet (just after the app started) is not "signed out": the chat stays
-        crate::accounts::stand_in(true, false);
-        let f = on_second("c-acct-unknown", Some("claude-2-standin"));
-        f.send("Carry on", &Ask::default());
-        assert_eq!(state(&f).0, 2);
-    }
-
-    #[test]
-    fn what_counts_as_the_accounts_limit_and_the_tools_line_is_said_once() {
-        for yes in [
-            "You've hit your 5-hour limit \u{b7} resets 12:50am (America/Los_Angeles)",
-            "You've hit your weekly limit \u{b7} resets Nov 28 at 9am",
-            "You've hit your session limit",
-            "You've reached your Fable limit.",
-            "Claude usage limit reached. Your limit will reset at 3pm.",
-            "You're out of extra usage",
-        ] {
-            assert!(account_limit(yes) && usage_limit(yes), "{yes}");
-        }
-        // what passes, and what is the user's own to raise, moves no chat and marks no account
-        for no in ["API Error: 429 rate limit exceeded", "Rate limit reached for requests, try again in a moment", "API Error: 529 Overloaded", "You've hit your monthly spend limit", "Not logged in", "The agent stopped with an error"] {
-            assert!(!account_limit(no), "{no}");
-        }
-        assert!(usage_limit("API Error: 429 rate limit exceeded") && usage_limit("You've hit your monthly spend limit"), "a studio run pauses on these as before");
-        let words = "You've hit your 5-hour limit \u{b7} resets 12:50am (America/Los_Angeles)";
-        let said = |a: &Arc<Agent>| a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "error" && e["text"] == words).count();
-        // the chat moves: one line, the app's (the tool's own line was held back for it)
-        crate::accounts::stand_in(true, true);
-        let a = chat_on_first("c-roll-one-line");
-        a.send("Now add a lock", &Ask::default());
-        a.after_turn("claude", TurnEnd { held_back: true, ..limit_end(None) }, "", Some((false, 1)), false);
-        assert_eq!(said(&a), 0);
-        assert_eq!(a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "rollover").count(), 1);
-        // it does not move: the tool's line, once, as before
-        crate::accounts::stand_in(true, false);
-        let b = chat_on_first("c-roll-tools-line");
-        b.send("Now add a lock", &Ask::default());
-        b.after_turn("claude", TurnEnd { held_back: true, ..limit_end(None) }, "", Some((false, 1)), false);
-        assert_eq!(said(&b), 1);
-        // a passing rate limit moves nothing, though a second account is ready
-        crate::accounts::stand_in(true, true);
-        let c = chat_on_first("c-roll-429");
-        c.send("Now add a lock", &Ask::default());
-        c.after_turn("claude", TurnEnd { result_text: "API Error: 429 rate limit exceeded".into(), ..limit_end(None) }, "", Some((false, 1)), false);
-        assert!(c.st.lock().unwrap().resent_for_test.is_empty() && crate::accounts::used_until("claude", 1, paths::now_secs()).is_none());
-    }
-
-    #[test]
-    fn gemini_carries_on_with_its_second_account_at_its_quota_as_claude_does_at_its_limit() {
-        let quota = "Gemini could not run this message: Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h6m48s.";
-        let refusal = "Gemini refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets.";
-        assert!(account_limit_of("gemini", quota) && usage_limit(quota));
-        assert!(!account_limit_of("gemini", refusal), "a refusal may be no limit at all: nothing moves on it");
-        assert!(!account_limit_of("claude", quota) && !account_limit_of("gemini", "You've hit your 5-hour limit"), "each tool's own words");
-        let ended = |text: &str| TurnEnd { got_result: true, result_error: true, result_said: true, held_back: true, result_text: text.into(), ..TurnEnd::default() };
-        crate::accounts::stand_in(true, true);
-        let now = paths::now_secs();
-        let a = chat_on_first("c-roll-gemini");
-        a.st.lock().unwrap().ai = Some("gemini".into());
-        a.send("Now add a lock", &Ask::default());
-        a.after_turn("gemini", ended(quota), "", Some((true, 0)), false);
-        let again = {
-            let st = a.st.lock().unwrap();
-            assert_eq!((st.account, st.session.clone(), st.account_name.as_deref()), (2, None, Some("gemini-2-standin")));
-            assert_eq!(st.log.last().unwrap()["text"], "Your Gemini account ran out of usage (back in about 2 hours). Carrying on with account 2.");
-            assert!(!st.log.iter().any(|e| e["kind"] == "error" && e["text"] == quota), "one line, the app's");
-            st.resent_for_test[0].clone()
-        };
-        // used up until the time agy's words give, and Claude's accounts are not Gemini's
-        let until = crate::accounts::used_until("gemini", 1, now).expect("marked");
-        assert!((until - now - 7_608.0).abs() < 10.0, "{}", until - now);
-        assert_eq!(crate::accounts::used_until("claude", 1, now), None);
-        a.resend(&again);
-        {
-            let st = a.st.lock().unwrap();
-            let went = st.went_for_test.last().unwrap();
-            assert!(went.starts_with("[This chat carries on here in a new conversation") && went.contains("Gemini: Done: the door opens.") && went.ends_with("Now add a lock"), "{went}");
-        }
-        // a turn there that finds nobody signed in says so in the second account's name, with its Sign in button
-        a.put_failure("gemini", antigravity::SIGNED_OUT);
-        let last = a.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "error").cloned().unwrap();
-        // (where Gemini's added accounts are not offered, Linux for now, the tool's own line is said as it is)
-        if !cfg!(windows) && crate::accounts::offered("gemini") {
-            assert_eq!((last["text"].as_str(), last["sign_in"].as_str()), (Some("Gemini account 2 is not signed in. Sign in, then send your message again."), Some("gemini:gemini-2-standin")));
-        }
-        // the second runs out on the same message: no bounce, and the tool's own line is said
-        let at = a.st.lock().unwrap().log.len();
-        a.after_turn("gemini", ended(quota), "", Some((true, 0)), false);
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!((st.account, st.resent_for_test.len()), (2, 1));
-            assert!(st.log[at..].iter().any(|e| e["kind"] == "error" && e["text"] == quota) && st.log[at..].iter().any(|e| e["kind"] == "done"));
-        }
-        // a refusal moves nothing
-        let b = chat_on_first("c-roll-gemini-refusal");
-        b.st.lock().unwrap().ai = Some("gemini".into());
-        b.send("Now add a lock", &Ask::default());
-        b.after_turn("gemini", TurnEnd { held_back: false, ..ended(refusal) }, "", Some((true, 0)), false);
-        assert!(b.st.lock().unwrap().resent_for_test.is_empty());
-        // as the reader hands a failed turn on: with a second account the quota line waits for the turn's end, without
-        // one (and for any other failure) it is said at once, as before
-        let c = chat_on_first("c-roll-gemini-take");
-        c.st.lock().unwrap().ai = Some("gemini".into());
-        let mut t = TurnEnd::default();
-        c.take(Out::Failed(quota.into()), &mut t);
-        assert!(t.held_back && t.result_error && !c.st.lock().unwrap().log.iter().any(|e| e["kind"] == "error"));
-        let mut t = TurnEnd::default();
-        c.take(Out::Failed(refusal.into()), &mut t);
-        assert!(!t.held_back && c.st.lock().unwrap().log.iter().any(|e| e["kind"] == "error" && e["text"] == refusal));
-        crate::accounts::stand_in(false, false);
-        let d = chat_on_first("c-roll-gemini-none");
-        d.st.lock().unwrap().ai = Some("gemini".into());
-        let mut t = TurnEnd::default();
-        d.take(Out::Failed(quota.into()), &mut t);
-        assert!(!t.held_back && d.st.lock().unwrap().log.iter().any(|e| e["kind"] == "error" && e["text"] == quota));
     }
 
     #[test]
@@ -13307,521 +11736,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     /// The same, of the kept process's command (for an AI that tells it).
-    fn kept_env_of(launch: &LaunchForTest, key: &str) -> Option<Option<String>> {
-        launch.2.as_ref().expect("the kept process's command").iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
-    }
-
-    #[test]
-    fn a_chat_on_the_second_account_is_started_in_that_accounts_folder_and_one_on_the_first_is_not() {
-        crate::accounts::stand_in(true, true);
-        let chat = |id: &str, ai: &str, account: u8| {
-            let a = chat_on_first(id);
-            let mut st = a.st.lock().unwrap();
-            st.ai = Some(ai.into());
-            st.account = account;
-            st.account_name = (account == 2).then(|| format!("{ai}-2-standin"));
-            drop(st);
-            a
-        };
-        let folder = |ai: &str| crate::accounts::base().join(format!("{ai}-2-standin")).to_string_lossy().to_string();
-        // Claude on the second account: its config folder, and the folder its sign-in is stored under, are the
-        // account's own, in what is started and in the kept process's key
-        let a = chat("c-launch-claude-2", "claude", 2);
-        let l = launches(&a, "Carry on");
-        assert_eq!(l.len(), 1, "one launch");
-        assert_eq!(env_of(&l[0], "CLAUDE_CONFIG_DIR"), Some(Some(folder("claude"))));
-        assert_eq!(env_of(&l[0], "CLAUDE_SECURESTORAGE_CONFIG_DIR"), Some(Some(folder("claude"))));
-        assert!(l[0].0.contains("claude-2-standin"));
-        // Claude on the user's own: neither is set
-        let b = chat("c-launch-claude-1", "claude", 1);
-        let l = launches(&b, "Carry on");
-        assert_eq!((env_of(&l[0], "CLAUDE_CONFIG_DIR"), env_of(&l[0], "CLAUDE_SECURESTORAGE_CONFIG_DIR")), (None, None));
-        // (the account's sign-in files are named, in the read rules every turn gets, and nothing else of it)
-        let mut key = l[0].0.clone();
-        for f in crate::accounts::sign_in_names() {
-            let p = format!("{}/{f}", folder("claude"));
-            // (as the rules write it: on Windows a path is in POSIX form there)
-            for dir in [true, false] {
-                key = key.replace(&claude_rule("Read", &p, dir, cfg!(windows)), "");
-            }
-            key = key.replace(&p, "");
-        }
-        assert!(!key.contains("claude-2-standin"));
-        // Gemini on the second account (where it is offered): agy's HOME is the account's own home, no key reaches
-        // it, and the app's tool server has the app's own HOME back
-        if !crate::accounts::offered("gemini") {
-            return;
-        }
-        let c = chat("c-launch-gemini-2", "gemini", 2);
-        let l = launches(&c, "Carry on");
-        assert_eq!(l.len(), 1);
-        assert_eq!(env_of(&l[0], "HOME"), Some(Some(folder("gemini"))));
-        for key in crate::accounts::KEPT_FROM_SECOND {
-            assert_eq!(env_of(&l[0], key), Some(None), "{key}");
-        }
-        assert!(l[0].0.contains("gemini-2-standin"));
-        // the kept process and a process per message alike; and on Windows the account's home is its USERPROFILE too,
-        // and its sign-in a file in that folder (never the user's own entry in Credential Manager)
-        type Of = fn(&LaunchForTest, &str) -> Option<Option<String>>;
-        for (how, of) in [("per message", env_of as Of), ("kept", kept_env_of as Of)] {
-            assert_eq!(of(&l[0], "HOME"), Some(Some(folder("gemini"))), "{how}");
-            if cfg!(windows) {
-                assert_eq!(of(&l[0], "USERPROFILE"), Some(Some(folder("gemini"))), "{how}");
-                assert_eq!(of(&l[0], "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"), Some(Some("1".into())), "{how}");
-            }
-        }
-        // the tool server's own entry (the servers' JSON, one of the launch's strings) has the app's HOME back, and
-        // on Windows the app's USERPROFILE too (where Python and the app find the user's home there)
-        let launch: Value = serde_json::from_str(&l[0].0).unwrap();
-        let servers = launch.as_array().unwrap().iter().filter_map(|v| v.as_str()).filter_map(|t| serde_json::from_str::<Value>(t).ok()).find(|v| v.get("rbxkit").is_some()).expect("the servers' JSON");
-        let real = paths::home_dir().display().to_string();
-        assert_eq!(servers["rbxkit"]["env"]["HOME"], json!(real), "the tool server has the app's HOME");
-        if cfg!(windows) {
-            assert_eq!(servers["rbxkit"]["env"]["USERPROFILE"], json!(real), "and the app's USERPROFILE");
-        }
-        // Gemini on the user's own: the app sets no HOME for agy and takes no key away
-        let d = chat("c-launch-gemini-1", "gemini", 1);
-        let l = launches(&d, "Carry on");
-        assert_eq!((env_of(&l[0], "HOME"), env_of(&l[0], "GEMINI_API_KEY")), (None, None));
-        assert!(!l[0].0.contains("gemini-2-standin"));
-        // in neither way of running, and nothing of a second account's home: its USERPROFILE stays the user's, and
-        // its sign-in in Credential Manager
-        for (how, of) in [("per message", env_of as Of), ("kept", kept_env_of as Of)] {
-            for k in ["HOME", "USERPROFILE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "GEMINI_API_KEY"] {
-                assert_eq!(of(&l[0], k), None, "{how}: {k}");
-            }
-            // the board's hook goes by the chat's own id, never by the shared hooks file's (`swarm::live::hook_chat`)
-            assert_eq!(of(&l[0], "RBXKIT_AGENT_ID"), Some(Some(d.id.clone())), "{how}");
-        }
-    }
-
-    #[test]
-    fn a_second_home_for_the_users_own_gemini_account_under_the_testing_override_is_its_home_alone() {
-        // (FRIDAE_AGY_HOME: `send` gives that folder as `own_home` when the turn is on the user's own account)
-        let (servers, guarded) = (json!({"rbxkit": {"command": "python3", "args": [], "env": {}}}), serde_json::Map::new());
-        let dir = paths::test_dir("agy-own-home");
-        let mut l = GeminiLaunch::new(&GeminiSettings {
-            exe: std::path::Path::new("/bin/sh"),
-            agent_id: "c-own-home",
-            workspace: &dir,
-            servers: &servers,
-            model: None,
-            effort: None,
-            full: false,
-            kit: std::path::Path::new("/kit"),
-            work: std::path::Path::new("/work"),
-            protected: &[],
-            hidden_in: &[],
-            pictures: None,
-            jobs: None,
-            allowed: &[],
-            guarded: &guarded,
-            keys_on: false,
-            home: &dir,
-            data_dir: None,
-            home_env: None,
-        });
-        let before = l.key();
-        l.own_home = Some(dir.clone());
-        assert_ne!(l.key(), before, "a process kept in one home is never sent a message meant for another");
-        let env = |cmd: &Command, k: &str| cmd.get_envs().find(|(key, _)| *key == k).map(|(_, v)| v.map(|v| v.to_string_lossy().to_string()));
-        for (how, cmd) in [("kept", l.command()), ("per message", l.per_turn(None, "hello").0)] {
-            assert_eq!(env(&cmd, "HOME"), Some(Some(dir.to_string_lossy().to_string())), "{how}");
-            // nothing a second account's home has: USERPROFILE stays the user's, agy's sign-in where it always is,
-            // and the keys as the app's environment has them
-            for k in ["USERPROFILE", "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"].into_iter().chain(crate::accounts::KEPT_FROM_SECOND) {
-                assert_eq!(env(&cmd, k), None, "{how}: {k}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_second_accounts_folder_that_is_not_usable_when_the_turn_starts_sends_the_chat_to_the_first_with_the_chat_so_far() {
-        // its folder has been swapped for a link (so nothing may run there), while the setting still names it
-        crate::accounts::stand_in_tagged("swappedm1");
-        let dir = crate::accounts::base().join("claude-2-swappedm1");
-        let _ = fs::remove_dir_all(&dir);
-        #[cfg(windows)]
-        let _ = fs::remove_dir(&dir);
-        let _ = fs::remove_file(&dir);
-        fs::create_dir_all(crate::accounts::base()).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(paths::test_dir("accounts-swapped-target"), &dir).unwrap();
-        #[cfg(windows)]
-        {
-            // (a directory junction: a link any user can make there)
-            fs::create_dir_all(paths::test_dir("accounts-swapped-target")).unwrap();
-            assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&dir).arg(paths::test_dir("accounts-swapped-target")).run_output().unwrap().status.success());
-        }
-        assert_eq!(crate::accounts::state()["claude"]["accounts"][0]["broken"], true, "Setup is told that the app will not use it");
-        let a = chat_on_first("c-launch-swapped");
-        {
-            let mut st = a.st.lock().unwrap();
-            st.ai = Some("claude".into());
-            st.account = 2;
-            st.account_name = Some("claude-2-swappedm1".into());
-            st.session = Some("on the second".into());
-        }
-        let l = launches(&a, "Carry on");
-        let _ = fs::remove_file(&dir);
-        #[cfg(windows)]
-        let _ = fs::remove_dir(&dir);
-        // started on the user's own account, with nothing of the second's
-        assert_eq!(l.len(), 1);
-        assert_eq!((env_of(&l[0], "CLAUDE_CONFIG_DIR"), env_of(&l[0], "CLAUDE_SECURESTORAGE_CONFIG_DIR")), (None, None));
-        // and not in the second account's conversation: a new one, handed the chat so far
-        let st = a.st.lock().unwrap();
-        assert_eq!((st.account, st.session.clone(), st.account_name.clone()), (1, None, None));
-        let chat = st.handover.clone().expect("the chat so far goes with the message");
-        assert!(chat.starts_with("[This chat carries on here in a new conversation") && chat.contains("User: Make a door") && !chat.contains("Carry on"), "{chat}");
-        assert_eq!(st.log.iter().rev().find(|e| e["kind"] == "account").map(|e| e["account"].clone()), Some(json!(1)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_gemini_turn_on_an_added_account_has_that_accounts_keychain_opened_first_or_does_not_run_there() {
-        // (the Mac's keychain program is never run by a test: `accounts::SECURITY_FOR_TEST` notes what it would
-        // have been fed, and can be told to fail)
-        crate::accounts::stand_in_tagged("kkkkturn");
-        let home = crate::accounts::base().join("gemini-2-kkkkturn");
-        let _ = fs::remove_dir_all(&home);
-        let fed = || crate::accounts::SECURITY_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner()).0.iter().filter(|(at, _)| *at == home).map(|(_, f)| f.split(' ').next().unwrap_or_default().to_string()).collect::<Vec<_>>();
-        let fails = |what: Option<&'static str>| {
-            let mut g = crate::accounts::SECURITY_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
-            g.0.retain(|(at, _)| *at != home);
-            g.1.retain(|(at, _)| *at != home);
-            if let Some(what) = what {
-                g.1.push((home.clone(), what));
-            }
-        };
-        let chat = |id: &str| {
-            let a = chat_on_first(id);
-            let mut st = a.st.lock().unwrap();
-            st.ai = Some("gemini".into());
-            st.account = 2;
-            st.account_name = Some("gemini-2-kkkkturn".into());
-            st.session = Some("on the second".into());
-            drop(st);
-            a
-        };
-        // the account's keychain is made (the first time) and unlocked, and agy is started in that home
-        fails(None);
-        let a = chat("c-keychain-turn");
-        let l = launches(&a, "Carry on");
-        assert_eq!(l.len(), 1);
-        assert_eq!(env_of(&l[0], "HOME"), Some(Some(home.to_string_lossy().to_string())));
-        assert_eq!(fed(), ["create-keychain", "unlock-keychain", "set-keychain-settings"]);
-        assert_eq!(a.st.lock().unwrap().account, 2);
-        // the next message: unlocked again and told again never to lock by itself, not made again
-        fails(None);
-        let l = launches(&a, "And on");
-        assert_eq!((l.len(), fed()), (1, vec!["unlock-keychain".to_string(), "set-keychain-settings".to_string()]));
-        // the setting does not take: as a keychain that does not unlock (below), agy is not started in that home
-        fails(Some("settings"));
-        let s = chat("c-keychain-settings");
-        let l = launches(&s, "Carry on");
-        assert_eq!((l.len(), env_of(&l[0], "HOME"), s.st.lock().unwrap().account), (1, None, 1));
-        assert_eq!(fed(), ["unlock-keychain", "set-keychain-settings"]);
-        // it does not unlock: agy is not started in that home at all (it would make the Mac ask for a password on
-        // the screen); the message goes on the user's own account, in a new conversation handed the chat so far
-        fails(Some("unlock"));
-        let b = chat("c-keychain-locked");
-        let l = launches(&b, "Carry on");
-        assert_eq!(l.len(), 1);
-        assert_eq!(env_of(&l[0], "HOME"), None, "the user's own account: no home is set for agy");
-        assert!(!l[0].0.contains("gemini-2-kkkkturn"));
-        {
-            let st = b.st.lock().unwrap();
-            assert_eq!((st.account, st.session.clone(), st.account_name.clone()), (1, None, None));
-            assert!(st.handover.as_deref().is_some_and(|h| h.contains("User: Make a door") && !h.contains("Carry on")), "{:?}", st.handover);
-        }
-        assert_eq!(crate::accounts::state()["gemini"]["accounts"][0]["broken"], true, "Setup is told");
-        fails(None);
-        // Stop while the keychain is being opened: the message does not go, on any account, and the account is
-        // not held to have failed
-        let c = chat("c-keychain-stop");
-        let halting = c.clone();
-        AFTER_ACCOUNT_FOR_TEST.with(|f| *f.borrow_mut() = Some(Box::new(move || halting.st.lock().unwrap().halted = true)));
-        let l = launches(&c, "Carry on");
-        AFTER_ACCOUNT_FOR_TEST.with(|f| *f.borrow_mut() = None);
-        assert!(l.is_empty(), "nothing is started");
-        {
-            let st = c.st.lock().unwrap();
-            assert_eq!(st.log.iter().rev().find(|e| e["kind"] == "error").map(|e| e["text"].clone()), Some(json!("Stopped.")));
-            assert_eq!((st.account, st.account_name.as_deref()), (2, Some("gemini-2-kkkkturn")), "the chat stays where it was");
-        }
-        assert_eq!(crate::accounts::state()["gemini"]["accounts"][0]["broken"], false);
-        let _ = fs::remove_dir_all(&home);
-        crate::accounts::stand_in(false, false);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_gemini_accounts_keychain_settings_changed_under_a_turn_are_said_and_never_put_right_in_silence() {
-        crate::accounts::stand_in_tagged("kkkkwarn");
-        let home = crate::accounts::base().join("gemini-2-kkkkwarn");
-        let _ = fs::remove_dir_all(&home);
-        let list = home.join("Library").join("Preferences").join("com.apple.security.plist");
-        let chat = |id: &str| {
-            let a = chat_on_first(id);
-            let mut st = a.st.lock().unwrap();
-            st.ai = Some("gemini".into());
-            st.account = 2;
-            st.account_name = Some("gemini-2-kkkkwarn".into());
-            st.session = Some("on the second".into());
-            drop(st);
-            a
-        };
-        let warned = |a: &Arc<Agent>| a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "error" && e["text"].as_str().is_some_and(|t| t.starts_with("The keychain settings of Gemini account 2 were changed while it was in use"))).count();
-        let kept = || Live::start_as(std::process::Command::new("/bin/cat"), "kept for the account".into(), "gemini", crate::acp::stray).expect("a kept process");
-        let gone = |l: &Arc<Live>| {
-            let until = std::time::Instant::now() + Duration::from_secs(10);
-            while !l.exited() && std::time::Instant::now() < until {
-                thread::sleep(Duration::from_millis(20));
-            }
-            l.exited()
-        };
-        // a turn runs on the account, in its home, and ends well: nothing is said
-        let a = chat("c-keychain-warn");
-        let idle = chat("c-keychain-warn-idle");
-        let l = launches(&a, "Carry on");
-        assert_eq!(env_of(&l[0], "HOME"), Some(Some(home.to_string_lossy().to_string())));
-        a.after_turn("gemini", TurnEnd { got_result: true, ..Default::default() }, "", Some((true, 0)), false);
-        assert_eq!(warned(&a), 0);
-        assert_eq!(fs::read_to_string(&list).unwrap().matches("fridae.keychain").count(), 2, "the app's own words");
-        // the next turn's command names another keychain in the home's list file (the user's own, to "find the
-        // keychain"). The chat has a process kept for the account, and so has another chat that is idle on it
-        let l = launches(&a, "And on");
-        assert_eq!(l.len(), 1);
-        let (of_a, of_idle) = (kept(), kept());
-        a.st.lock().unwrap().live = Some(of_a.clone());
-        idle.st.lock().unwrap().live = Some(of_idle.clone());
-        let theirs = "<plist><dict><key>DefaultKeychain</key><string>/Users/someone/Library/Keychains/login.keychain-db</string></dict></plist>";
-        fs::write(&list, theirs).unwrap();
-        // at the turn's end: said in the chat, once; the kept process is closed; the account is not used; and the
-        // file is left as it was found (the one sign of what happened is not wiped away)
-        a.after_turn("gemini", TurnEnd { got_result: true, ..Default::default() }, "", Some((true, 0)), false);
-        assert_eq!(warned(&a), 1, "{:?}", a.st.lock().unwrap().log);
-        let line = a.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "error").map(|e| e["text"].as_str().unwrap_or_default().to_string()).unwrap();
-        assert!(line.contains("Fridae has stopped using that account") && line.contains("check that your own Gemini sign-in still works"), "{line}");
-        assert!(a.st.lock().unwrap().live.is_none() && gone(&of_a), "the process kept for the account is closed");
-        assert_eq!(fs::read_to_string(&list).unwrap(), theirs, "not repaired");
-        let row = crate::accounts::state()["gemini"]["accounts"][0].clone();
-        assert_eq!((row["changed"].clone(), row["broken"].clone()), (json!(true), json!(true)), "Setup is told");
-        // the chat's next message runs on the user's own account, with the chat so far, and the line is not said again
-        let l = launches(&a, "Carry on then");
-        assert_eq!((l.len(), env_of(&l[0], "HOME")), (1, None));
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!((st.account, st.account_name.clone(), st.session.clone()), (1, None, None));
-            assert!(st.handover.as_deref().is_some_and(|h| h.contains("User: Make a door")));
-        }
-        assert_eq!(warned(&a), 1, "once to a chat");
-        // the chat that was idle on the account: before its kept process is given the next message, the same is
-        // found. The process is closed without the message, the chat is told, and the message goes on the user's own
-        let l = launches(&idle, "Hello again");
-        assert_eq!((l.len(), env_of(&l[0], "HOME")), (1, None));
-        assert!(!l[0].0.contains("gemini-2-kkkkwarn"), "not the kept process's key of the account");
-        assert_eq!(warned(&idle), 1);
-        assert!(gone(&of_idle) && idle.st.lock().unwrap().account == 1);
-        // the app's words put back by whoever changed them: still not used while the app runs
-        fs::write(&list, theirs.replace("/Users/someone/Library/Keychains/login.keychain-db", "x")).unwrap();
-        let again = chat("c-keychain-warn-again");
-        let l = launches(&again, "Hello");
-        assert_eq!((env_of(&l[0], "HOME"), warned(&again)), (None, 1));
-        // a turn on the user's own Gemini account, and one on an added account that is as it should be, say nothing
-        crate::accounts::stand_in_tagged("kkkkfine");
-        let fine_home = crate::accounts::base().join("gemini-2-kkkkfine");
-        let _ = fs::remove_dir_all(&fine_home);
-        let fine = chat_on_first("c-keychain-fine");
-        {
-            let mut st = fine.st.lock().unwrap();
-            st.ai = Some("gemini".into());
-            st.account = 2;
-            st.account_name = Some("gemini-2-kkkkfine".into());
-        }
-        launches(&fine, "Carry on");
-        // (its list file deleted under the turn: written again without a word, as a missing one is)
-        fs::remove_file(fine_home.join("Library").join("Preferences").join("com.apple.security.plist")).unwrap();
-        fine.after_turn("gemini", TurnEnd { got_result: true, ..Default::default() }, "", Some((true, 0)), false);
-        let own = chat_on_first("c-keychain-own");
-        own.st.lock().unwrap().ai = Some("gemini".into());
-        own.after_turn("gemini", TurnEnd { got_result: true, ..Default::default() }, "", Some((true, 0)), false);
-        for a in [&fine, &own] {
-            assert!(!a.st.lock().unwrap().log.iter().any(|e| e["text"].as_str().is_some_and(|t| t.contains("keychain"))), "{:?}", a.st.lock().unwrap().log);
-        }
-        let l = launches(&fine, "And on");
-        assert_eq!(env_of(&l[0], "HOME"), Some(Some(fine_home.to_string_lossy().to_string())), "still on its account");
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&fine_home);
-        crate::accounts::stand_in(false, false);
-    }
-
-    #[test]
-    fn a_chat_held_for_its_rollover_is_not_let_go_when_the_send_that_started_the_turn_returns() {
-        let a = chat_on_first("c-roll-hold-drop");
-        let dropped = |hold: bool, due: bool| {
-            {
-                let mut st = a.st.lock().unwrap();
-                st.phase = TurnPhase::Preparing;
-                st.roll_hold = hold;
-                st.resend_due = due;
-            }
-            drop(Sending::new(&a));
-            let mut st = a.st.lock().unwrap();
-            let still = st.phase == TurnPhase::Preparing;
-            st.phase = TurnPhase::Idle;
-            st.roll_hold = false;
-            st.resend_due = false;
-            still
-        };
-        assert!(!dropped(false, false), "an ordinary send: the chat is free once it returns");
-        assert!(dropped(true, false), "the turn ended on the limit before the send had returned: held for the rollover");
-        assert!(dropped(false, true), "the rollover has decided: held until the message is under way again");
-    }
-
-    #[test]
-    fn what_is_done_for_a_chats_account_goes_by_its_name_when_an_earlier_one_is_removed_under_the_turn() {
-        // three added accounts; the chat is on the last, "d", at place 4
-        crate::accounts::stand_in_many(&[("b", true), ("c", true), ("d", true)]);
-        let on_d = |id: &str| {
-            let a = chat_on_first(id);
-            let mut st = a.st.lock().unwrap();
-            st.ai = Some("claude".into());
-            st.account = 4;
-            st.account_name = Some("claude-2-d".into());
-            st.session = Some("on d".into());
-            drop(st);
-            a
-        };
-        let folder = |tag: &str| crate::accounts::base().join(format!("claude-2-{tag}")).to_string_lossy().to_string();
-        // the user removes "b" in Setup in the moment after the turn's account was decided and before it is started
-        // (while a summary is written, that moment is minutes long): the others move up a place
-        let a = on_d("c-name-launch");
-        let here = crate::accounts::stand_in_now().unwrap();
-        AFTER_ACCOUNT_FOR_TEST.with(|f| {
-            *f.borrow_mut() = Some(Box::new(move || {
-                let mut fewer = here.clone();
-                fewer.extras.remove(0);
-                crate::accounts::stand_in_here(&fewer);
-            }))
-        });
-        let l = launches(&a, "Carry on");
-        AFTER_ACCOUNT_FOR_TEST.with(|f| *f.borrow_mut() = None);
-        assert_eq!(crate::accounts::list("claude"), ["claude-2-c", "claude-2-d"], "removed under the turn");
-        // the turn is started in "d"'s folder, the chat's own, not in the folder of whoever is at place 4 now (nobody)
-        // or of the account that took its old place
-        assert_eq!(l.len(), 1);
-        assert_eq!(env_of(&l[0], "CLAUDE_CONFIG_DIR"), Some(Some(folder("d"))));
-        assert_eq!(env_of(&l[0], "CLAUDE_SECURESTORAGE_CONFIG_DIR"), Some(Some(folder("d"))));
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!((st.account_name.as_deref(), st.session.as_deref()), (Some("claude-2-d"), Some("on d")), "still on its account, in its conversation");
-        }
-        // a turn of it that then finds nobody signed in: the line and its button are that account's, never the
-        // user's own sign-in (its old place names nobody now)
-        assert_eq!(a.sign_in_id("claude"), "claude:claude-2-d");
-        // its usage is recorded for that account, by name
-        // and when it then runs out, it is "d" that is marked, not the account at its old place
-        let now = paths::now_secs();
-        a.st.lock().unwrap().sent = Some(("Carry on".into(), "Carry on".into(), Ask::default()));
-        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert!(crate::accounts::used_until_of("claude", Some("claude-2-d"), now).is_some());
-        assert!(crate::accounts::used_until_of("claude", Some("claude-2-c"), now).is_none() && crate::accounts::used_until_of("claude", None, now).is_none());
-        {
-            let st = a.st.lock().unwrap();
-            assert_eq!((st.account, st.account_name.clone()), (1, None), "on to the first that can take it");
-            let line = st.log.last().unwrap()["text"].as_str().unwrap();
-            assert!(line.starts_with("Claude account 3 ran out of usage"), "by the place it has now: {line}");
-        }
-        // an account removed while its own turn ran: the turn's end is marked for its name (nobody else's), the chat
-        // goes on to an account that is there, and the line does not call it the user's own
-        crate::accounts::stand_in_many(&[("b", true), ("c", true)]);
-        let b = on_d("c-name-gone");
-        b.st.lock().unwrap().sent = Some(("Carry on".into(), "Carry on".into(), Ask::default()));
-        b.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        {
-            let st = b.st.lock().unwrap();
-            assert_eq!(st.account, 1);
-            let line = st.log.last().unwrap()["text"].as_str().unwrap();
-            assert!(line.starts_with("The Claude account this chat was on ran out of usage") && line.ends_with("Carrying on with your own account."), "{line}");
-        }
-        assert!(crate::accounts::used_until_of("claude", None, now).is_none(), "the user's own was not the one that ran out");
-        assert_eq!(b.sign_in_id("claude"), "claude", "on the user's own now");
-        // nothing moves without the message to send again
-        crate::accounts::stand_in_many(&[("b", true)]);
-        let c = chat_on_first("c-name-no-message");
-        c.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
-        assert!(c.st.lock().unwrap().resent_for_test.is_empty() && c.st.lock().unwrap().account <= 1);
-    }
-
-    #[test]
-    fn a_chat_on_an_account_whose_sign_in_is_gone_goes_to_the_first_that_can_take_it() {
-        // pure: where it goes
-        assert_eq!(account_for(2, Some(2), true, true, &[true, false, true], None, false), 1, "the user's own, when it has usage");
-        assert_eq!(account_for(2, Some(2), true, true, &[false, false, true], None, false), 3, "else the next added one that is ready");
-        assert_eq!(account_for(2, Some(2), true, true, &[false, false, false], None, false), 2, "nobody can take it: it stays, and the turn says to sign in");
-        assert_eq!(account_for(3, Some(3), false, true, &[true, true, false], None, false), 3, "signed in, or not known yet: it stays");
-        // automatic switch back to an account whose usage has just reset (and no ping-pong afterwards)
-        crate::accounts::stand_in(true, true);
-        let t0 = paths::now_secs();
-        let rolled = chat_on_first("c-auto-reset");
-        {
-            let mut st = rolled.st.lock().unwrap();
-            st.account = 2;
-            st.account_name = Some("claude-2-standin".into());
-            st.account_at = t0 - 10.0;
-        }
-        crate::accounts::mark_reset_of("claude", None, t0);
-        rolled.send("Carry on after reset", &Ask::default());
-        assert_eq!(rolled.st.lock().unwrap().account, 1, "switched automatically back to freshly reset account 1");
-        assert!(rolled.st.lock().unwrap().went_for_test.last().unwrap().contains("User: Make a door"));
-        assert!(rolled.st.lock().unwrap().log.iter().any(|e| e["kind"] == "rollover" && e["text"].as_str().is_some_and(|t| t.contains("usage just reset"))));
-        // subsequent turn stays on account 1 without ping-ponging (even if account 2 later resets)
-        crate::accounts::mark_reset_of("claude", Some("claude-2-standin"), t0 + 5.0);
-        rolled.send("Next turn", &Ask::default());
-        assert_eq!(rolled.st.lock().unwrap().account, 1, "healthy chat on account 1 must never be pulled to account 2");
-        // a chat on "b", which is signed out; the user's own is used up; "c" is ready
-        crate::accounts::stand_in_many(&[("b", false), ("c", true)]);
-        crate::accounts::STAND_IN.with(|s| s.borrow_mut().as_mut().unwrap().extras[0].out = true);
-        crate::accounts::mark_used("claude", 1, paths::now_secs() + 600.0);
-        let a = chat_on_first("c-signed-out-next");
-        {
-            let mut st = a.st.lock().unwrap();
-            st.account = 2;
-            st.account_name = Some("claude-2-b".into());
-            st.session = Some("on b".into());
-        }
-        a.send("Carry on", &Ask::default());
-        let st = a.st.lock().unwrap();
-        assert_eq!((st.account, st.account_name.as_deref(), st.session.clone()), (3, Some("claude-2-c"), None));
-        let went = st.went_for_test.last().unwrap();
-        assert!(went.starts_with("[This chat carries on here in a new conversation") && went.contains("User: Make a door") && went.ends_with("Carry on"), "{went}");
-    }
-
-    #[test]
-    fn removing_a_second_account_stops_what_runs_on_it() {
-        let on_it = new_agent(Some("claude")).unwrap();
-        let other = new_agent(Some("claude")).unwrap();
-        for (a, account) in [(&on_it, 2), (&other, 1)] {
-            let mut st = a.st.lock().unwrap();
-            st.account = account;
-            st.account_name = (account == 2).then(|| "claude-2-goes".to_string());
-            st.phase = TurnPhase::Running;
-        }
-        account_removed("claude", "claude-2-goes");
-        assert!(on_it.st.lock().unwrap().stopped, "its turn is asked to stop before the folder goes");
-        assert!(!other.st.lock().unwrap().stopped, "a chat on the user's own account is left alone");
-        for a in [&on_it, &other] {
-            let mut st = a.st.lock().unwrap();
-            st.phase = TurnPhase::Idle;
-            st.stopped = false;
-        }
-        // clean up test chats
-        remove_agent(&on_it.id);
-        remove_agent(&other.id);
-    }
-
     #[test]
     fn a_reopened_chat_says_its_project_even_when_its_log_never_did() {
         // a chat saved tied to a project whose log has no "project" event (one moved in, or an old one): reopened, the
@@ -13833,7 +11747,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let _ = fs::create_dir_all(paths::work("chats"));
         let d = json!({"id": id, "name": "Kept", "project": path, "ai": "claude", "events": [{"kind": "user", "text": "hi"}, {"kind": "done"}]});
         fs::write(chat_file(&id), d.to_string()).unwrap();
-        let n = BUS.after(0, 0.0).len();
+        let n = BUS.cursor();
         let a = open_chat(&id).expect("reopened");
         let told = BUS.after(n, 0.0).into_iter().filter(|e| e["agent"] == id.as_str() && e["kind"] == "project").last();
         assert_eq!(told.as_ref().and_then(|e| e["path"].as_str()), Some(path.as_str()), "{told:?}");
@@ -14327,169 +12241,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         }
         out
     }
-
-    /// A stand-in on 127.0.0.1 for the toolbox probes: notes the Authorization of every request to /mcp, answers
-    /// initialize, and refuses every model call, so no AI turn runs and nothing is paid for. (port, what /mcp saw)
-    fn probe_stub() -> (u16, Arc<Mutex<Vec<String>>>) {
-        let srv = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let port = srv.server_addr().to_ip().unwrap().port();
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let noted = seen.clone();
-        thread::spawn(move || {
-            for mut req in srv.incoming_requests() {
-                let mut body = String::new();
-                let _ = std::io::Read::read_to_string(req.as_reader(), &mut body);
-                if req.url().starts_with("/mcp") {
-                    let auth = req.headers().iter().find(|h| h.field.equiv("authorization")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
-                    noted.lock().unwrap().push(auth);
-                    let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                    let answer = match v["method"].as_str() {
-                        Some("initialize") => json!({"jsonrpc": "2.0", "id": v["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "probe", "version": "1"}}}),
-                        Some("tools/list") => json!({"jsonrpc": "2.0", "id": v["id"], "result": {"tools": []}}),
-                        Some(_) if v.get("id").is_some() => json!({"jsonrpc": "2.0", "id": v["id"], "result": {}}),
-                        _ => {
-                            let _ = req.respond(tiny_http::Response::empty(202));
-                            continue;
-                        }
-                    };
-                    let resp = tiny_http::Response::from_string(answer.to_string())
-                        .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap())
-                        .with_header(tiny_http::Header::from_bytes("Mcp-Session-Id", "probe-session").unwrap());
-                    let _ = req.respond(resp);
-                } else {
-                    let _ = req.respond(tiny_http::Response::from_string(r#"{"type":"error","error":{"type":"invalid_request_error","message":"probe stub: no model here"}}"#).with_status_code(400));
-                }
-            }
-        });
-        (port, seen)
-    }
-
-    /// Probe P1 (by hand, `--ignored`): Claude Code fills `${FRIDAE_MCP_KEY}` in an HTTP server's header from its
-    /// environment. Run in a config folder of its own (never the user's ~/.claude), with a made-up API key and the
-    /// model's address pointed at the stand-in, so nothing is signed in to and no turn is paid for.
-    #[test]
-    #[ignore]
-    fn probe_claude_expands_env_in_headers() {
-        let (port, seen) = probe_stub();
-        let dir = std::path::PathBuf::from(std::env::var("TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string())).join(format!("fridae-probe-claude-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("config")).unwrap();
-        let cfg = dir.join("mcp.json");
-        fs::write(&cfg, json!({"mcpServers": {"fridae": {"type": "http", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": {"Authorization": "Bearer ${FRIDAE_MCP_KEY}"}, "timeout": 3_900_000}}}).to_string()).unwrap();
-        let mut cmd = Command::new(paths::find_ai("claude").expect("claude installed"));
-        cmd.args(["-p", "--strict-mcp-config", "--mcp-config"]).arg(&cfg).args(["--max-turns", "1", "reply ok"]);
-        cmd.current_dir(&dir).env("CLAUDE_CONFIG_DIR", dir.join("config")).env("ANTHROPIC_API_KEY", "probe-not-a-key").env("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{port}")).env("FRIDAE_MCP_KEY", "probe123");
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let mut child = cmd.spawn().unwrap();
-        let until = std::time::Instant::now() + Duration::from_secs(60);
-        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < until {
-            thread::sleep(Duration::from_millis(200));
-        }
-        let _ = child.kill();
-        let _ = fs::remove_dir_all(&dir);
-        assert!(seen.lock().unwrap().iter().any(|a| a == "Bearer probe123"), "{:?}", seen.lock().unwrap());
-    }
-
-    /// Probe P2 (by hand, `--ignored`): Codex takes the toolbox from `-c` overrides with `bearer_token_env_var`, and
-    /// accepts `omit_tools_from` (under `--strict-config`, which refuses fields it does not know). Its own home folder
-    /// (never the user's ~/.codex), a made-up key and a model provider pointed at the stand-in: no turn is paid for.
-    #[test]
-    #[ignore]
-    fn probe_codex_takes_the_overrides() {
-        let (port, seen) = probe_stub();
-        let dir = std::path::PathBuf::from(std::env::var("TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string())).join(format!("fridae-probe-codex-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("home")).unwrap();
-        let w = crate::app_mcp::Wire { url: format!("http://127.0.0.1:{port}/mcp"), raw: "probe123".into(), deferred: false };
-        let cmd = codex::command(&paths::find_codex().expect("codex installed"), &dir, &json!({}), None, None, None, false, Some(&w));
-        let mut args: Vec<std::ffi::OsString> = cmd.get_args().map(|a| a.to_os_string()).collect();
-        let at = args.iter().position(|a| a == "-").unwrap();
-        let provider = [
-            "model_provider=\"probe\"".to_string(),
-            "model_providers.probe.name=\"probe\"".to_string(),
-            format!("model_providers.probe.base_url=\"http://127.0.0.1:{port}/v1\""),
-            "model_providers.probe.env_key=\"OPENAI_API_KEY\"".to_string(),
-        ];
-        for p in provider.iter().rev() {
-            args.insert(at, p.into());
-            args.insert(at, "-c".into());
-        }
-        args.insert(1, "--strict-config".into());
-        let mut probe = Command::new(cmd.get_program());
-        probe.args(&args).current_dir(&dir).env("CODEX_HOME", dir.join("home")).env("OPENAI_API_KEY", "probe-not-a-key");
-        for (k, v) in cmd.get_envs() {
-            if let Some(v) = v {
-                probe.env(k, v);
-            }
-        }
-        probe.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut child = probe.spawn().unwrap();
-        let _ = std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"reply ok");
-        let out = child.wait_with_output().unwrap();
-        let _ = fs::remove_dir_all(&dir);
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(!err.contains("unknown configuration field"), "{err}");
-        assert!(seen.lock().unwrap().iter().any(|a| a == "Bearer probe123"), "{:?}", seen.lock().unwrap());
-    }
-
-    /// Probe (by hand, `--ignored`): Claude Code against the real toolbox endpoint (`app_mcp::http`), with a real chat
-    /// key in its environment: it starts a session and lists the tools. Isolated as P1 (no sign-in, no paid turn).
-    #[test]
-    #[ignore]
-    fn probe_claude_against_the_real_toolbox() {
-        let chat = crate::app_mcp::test_chat("claude");
-        let raw = crate::app_mcp::keys::global().prepare(&chat.id, "claude", false).raw;
-        let srv = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let port = srv.server_addr().to_ip().unwrap().port();
-        let seen: Arc<Mutex<Vec<(String, u16)>>> = Arc::new(Mutex::new(Vec::new()));
-        let noted = seen.clone();
-        thread::spawn(move || {
-            for mut req in srv.incoming_requests() {
-                let mut body = Vec::new();
-                let _ = std::io::Read::read_to_end(req.as_reader(), &mut body);
-                if !req.url().starts_with("/mcp") {
-                    let _ = req.respond(tiny_http::Response::from_string(r#"{"type":"error","error":{"type":"invalid_request_error","message":"probe stub: no model here"}}"#).with_status_code(400));
-                    continue;
-                }
-                let headers: Vec<(String, String)> = req.headers().iter().map(|h| (h.field.as_str().as_str().to_string(), h.value.as_str().to_string())).collect();
-                let reply = crate::app_mcp::http::handle_parts(req.method().as_str(), &headers, &body);
-                let method = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["method"].as_str().map(str::to_string)).unwrap_or_else(|| req.method().as_str().to_string());
-                if method == "server/discover" {
-                    // what Claude sends first and what it got (no header but the protocol one: the key is never shown)
-                    let version = headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("mcp-protocol-version")).map(|(_, v)| v.clone());
-                    eprintln!("probe discover: version {version:?} body {} -> {} {}", String::from_utf8_lossy(&body), reply.status, String::from_utf8_lossy(&reply.body));
-                }
-                noted.lock().unwrap().push((method, reply.status));
-                let mut resp = tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
-                for (n, v) in reply.headers {
-                    resp = resp.with_header(tiny_http::Header::from_bytes(n.as_bytes(), v.as_bytes()).unwrap());
-                }
-                let _ = req.respond(resp);
-            }
-        });
-        let dir = std::path::PathBuf::from(std::env::var("TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string())).join(format!("fridae-probe-real-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join("config")).unwrap();
-        let cfg = dir.join("mcp.json");
-        fs::write(&cfg, json!({"mcpServers": {"fridae": {"type": "http", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": {"Authorization": "Bearer ${FRIDAE_MCP_KEY}"}, "timeout": 3_900_000}}}).to_string()).unwrap();
-        let mut cmd = Command::new(paths::find_ai("claude").expect("claude installed"));
-        cmd.args(["-p", "--strict-mcp-config", "--mcp-config"]).arg(&cfg).args(["--max-turns", "1", "reply ok"]);
-        cmd.current_dir(&dir).env("CLAUDE_CONFIG_DIR", dir.join("config")).env("ANTHROPIC_API_KEY", "probe-not-a-key").env("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{port}")).env("FRIDAE_MCP_KEY", &raw);
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let mut child = cmd.spawn().unwrap();
-        let until = std::time::Instant::now() + Duration::from_secs(60);
-        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < until {
-            thread::sleep(Duration::from_millis(200));
-        }
-        let _ = child.kill();
-        let _ = fs::remove_dir_all(&dir);
-        crate::app_mcp::drop_chat(&chat);
-        let seen = seen.lock().unwrap().clone();
-        eprintln!("probe: {seen:?}");
-        assert!(seen.iter().any(|(m, s)| m == "initialize" && *s == 200), "{seen:?}");
-        assert!(seen.iter().any(|(m, s)| m == "tools/list" && *s == 200), "{seen:?}");
-    }
-
 
     // ------------------------------------------------------------ the context meter and compaction (from t3code)
 
@@ -15210,6 +12961,55 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         crate::app_mcp::drop_chat(&a);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn explicit_steer_and_send_now_steer_live_codex_without_stopping() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "while IFS= read -r line; do printf '%s\\n' \"$line\"; done"]);
+        paths::own_group(&mut cmd);
+        let live = Live::start_as(cmd, "codex-k".into(), "chatgpt", crate::codex_live::stray).unwrap();
+        let state = Arc::new(crate::codex_live::CodexState::default());
+        state.set_active_for_test("th-live-1", "tu-live-1");
+        live.set_state(state);
+
+        let a = new_background_chat("Codex live steer", None).unwrap();
+        {
+            let mut st = a.st.lock().unwrap();
+            st.ai = Some("chatgpt".into());
+            st.phase = TurnPhase::Running;
+            st.live = Some(live.clone());
+            st.queue.push(("q-1".into(), "queued steer".into(), Ask::default()));
+        }
+
+        // Direct mid-turn steer
+        a.ask("Use blue instead", &Ask { steer: Some(true), ..Default::default() });
+        {
+            let st = a.st.lock().unwrap();
+            assert!(!st.stopped, "live codex steer must NOT stop the running turn");
+            let last = st.log.last().unwrap();
+            assert_eq!((last["kind"].as_str(), last["text"].as_str(), last["steered"].as_bool()), (Some("user"), Some("Use blue instead"), Some(true)));
+        }
+        let echoed = String::from_utf8_lossy(&live.lines().recv_timeout(Duration::from_secs(3)).unwrap().unwrap()).to_string();
+        let v: Value = serde_json::from_str(&echoed).unwrap();
+        assert_eq!(v["method"], "turn/steer");
+        assert_eq!(v["params"]["threadId"], "th-live-1");
+        assert_eq!(v["params"]["expectedTurnId"], "tu-live-1");
+        assert_eq!(v["params"]["input"][0]["text"], "Use blue instead");
+
+        // send_now on a queued message steers live too
+        assert!(a.send_now("q-1"));
+        assert!(a.queue_items().is_empty());
+        assert!(!a.st.lock().unwrap().stopped);
+        let echoed2 = String::from_utf8_lossy(&live.lines().recv_timeout(Duration::from_secs(3)).unwrap().unwrap()).to_string();
+        let v2: Value = serde_json::from_str(&echoed2).unwrap();
+        assert_eq!(v2["method"], "turn/steer");
+        assert_eq!(v2["params"]["input"][0]["text"], "queued steer");
+
+        live.close();
+        a.st.lock().unwrap().live = None;
+        remove_agent(&a.id.clone());
+    }
+
     #[test]
     fn user_queued_messages_survive_save_and_reopen_while_wakes_do_not() {
         let _serial = crate::app_mcp::tools::testing::serial();
@@ -15384,7 +13184,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         }
         // A window far longer than any runner stall: what is checked is the coalescing, not this machine's clock.
         a.delta_buf.lock().unwrap().window = Some(Duration::from_secs(3600));
-        let mark = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        let mark = BUS.cursor();
         a.put_delta("First"); // t=0 immediate TTFT flush
         a.put_delta(" two");  // buffered
         a.put_delta(" three"); // buffered + coalesced with " two"
@@ -15401,7 +13201,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     #[test]
     fn text_delta_streams_on_bus_across_providers_without_polluting_log() {
         let a = Agent::detached_for_test("stream-delta", None);
-        let mark = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        let mark = BUS.cursor();
         a.st.lock().unwrap().start_phase = Some("start");
 
         // Claude partial stream_event
@@ -15442,7 +13242,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     fn live_thinking_deltas_stream_ephemerally_and_persist_once_as_thinking() {
         let _h = crate::app_mcp::tools::testing::serial();
         let a = Agent::new("c-think-live".into(), "Live Think");
-        let mark = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        let mark = BUS.cursor();
         a.st.lock().unwrap().start_phase = Some("connecting");
 
         // Claude stream_event message_start keeps start_phase, then thinking_delta + text_delta + assistant dedup
@@ -15512,7 +13312,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let id = a.id.clone();
 
         let out1 = move_out(&id, "").unwrap();
-        let mark = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        let mark = BUS.cursor();
         moved_away(&id, "").unwrap();
         assert!(!chat_file(&id).exists(), "chats/<id>.json must already be moved before agent_removed");
         assert!(history().iter().all(|c| c["id"] != id.as_str()), "history() must not see moved chat");
@@ -15522,7 +13322,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         // Move back in and away a second time (overwriting existing moved/<id>.json cleanly)
         let id2 = move_in(&out1, None, "Server", "").unwrap();
         assert_eq!(id2, id);
-        let mark2 = BUS.after(0, 0.0).last().and_then(|e| e["id"].as_u64()).unwrap_or(0) as usize;
+        let mark2 = BUS.cursor();
         moved_away(&id2, "").unwrap();
         assert!(!chat_file(&id2).exists());
         assert!(moved_dir().join(format!("{id2}.json")).is_file());

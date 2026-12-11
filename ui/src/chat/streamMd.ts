@@ -220,7 +220,10 @@ function leafForDot(el: HTMLElement): HTMLElement {
   const tag = el.tagName;
   if ((tag === "UL" || tag === "OL") && el.lastElementChild) return el.lastElementChild as HTMLElement;
   if (tag === "BLOCKQUOTE" && el.lastElementChild) return leafForDot(el.lastElementChild as HTMLElement);
-  if (tag === "TABLE") return (el.querySelector("tr:last-child")?.lastElementChild as HTMLElement) || el;
+  if (el.classList.contains("md-table")) {
+    const rows = el.querySelector("table")?.rows;
+    return (rows?.[rows.length - 1]?.lastElementChild as HTMLElement) || el;
+  }
   return el;
 }
 

@@ -74,7 +74,7 @@ mod tests {
 
     #[test]
     fn events_put_on_the_bus() {
-        let n = BUS.after(0, 0.0).len();
+        let n = BUS.cursor();
         projects_changed();
         settings_changed(&["chat_ai", "auto_update"]);
         theme_set(Some("moss"), None);

@@ -32,8 +32,9 @@ fn replay(ai: &str, case: &str, resume: Option<&str>, exit: (bool, i32)) -> (Vec
     (st.log.clone(), st.session.clone())
 }
 
+/// The kinds of a turn's events, without the runtime "model" header each turn now opens with (its own test below).
 fn kinds(ev: &[Value]) -> Vec<&str> {
-    ev.iter().map(|e| e["kind"].as_str().unwrap_or("")).collect()
+    ev.iter().map(|e| e["kind"].as_str().unwrap_or("")).filter(|k| *k != "model").collect()
 }
 
 /// The visible flow without the reasoning the AI streams alongside it. Cursor's recorded turns carry
@@ -52,6 +53,7 @@ const C1: &str = "00000000-0000-4000-8000-000000000001";
 #[test]
 fn claude_plain_reply_with_its_rate_limit_event() {
     let (ev, session) = replay("claude", "plain-with-rate-limit", None, (true, 0));
+    assert_eq!(ev.first().map(|e| e["kind"].clone()), Some(serde_json::json!("model")), "a turn opens with the model it runs on");
     assert_eq!(kinds(&ev), ["context", "text", "usage", "done"]);
     assert_eq!(said(&ev, "text"), ["ok"]);
     assert_eq!(session.as_deref(), Some(C1));

@@ -30,8 +30,8 @@ use crate::{
 pub const SEP: char = '~';
 const RELAY_DIR: &str = "chat-relay";
 const MACHINES_FILE: &str = "machines.json";
-const MAX_EVENTS_PER_CHAT: usize = 400;
-const MAX_CHATS_PER_MACHINE: usize = 120;
+const MAX_EVENTS_PER_CHAT: usize = 200;
+const MAX_CHATS_PER_MACHINE: usize = 60;
 const MAX_SAVED_STREAMED: usize = 25;
 const ONLINE_GRACE_MS: u64 = 75_000;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);

@@ -55,7 +55,6 @@ html[data-transparent="1"] .g3.g3-space { background: transparent; }
 .kn-linked button:hover { background: var(--press); border-color: var(--line-strong); }
 .kn-linked i { flex: none; width: 7px; height: 7px; border-radius: 50%; }
 .kn-body { padding: 12px 20px 20px; font-size: 14px; line-height: 1.6; }
-.kn-body table { display: block; overflow-x: auto; }
 .kn-link { color: var(--text); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 2px; cursor: pointer; }
 .kn-link:hover { text-decoration-color: var(--text); }
 .kn-miss { color: var(--dim); }

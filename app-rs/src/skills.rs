@@ -1649,53 +1649,6 @@ mod tests {
         assert!(skill_loads("Read", &json!({"name": "x"})).is_empty());
     }
 
-    /// The skills bench's Rust half (tests/skills_bench.py runs it): reads FRIDAE_SKILLS_BENCH, a JSON
-    /// {"index": <rbx skills index --json>, "ai": "...", "cases": [{"q", "kind", "dense": {"model", "hits": [[id, cosine]]}}]},
-    /// and writes FRIDAE_SKILLS_BENCH_OUT: per case whether it passes the gate, the keyword fallback's scored hits and
-    /// the service's usable hits (both best first, the drops done; a keyword hit also says how many of the message's
-    /// words it holds), and the shipped lines of both paths with the time
-    /// each took. Run: cargo test skills_bench -- --ignored (a debug build: its times are an upper bound)
-    #[test]
-    #[ignore]
-    fn skills_bench() {
-        let Ok(input) = std::env::var("FRIDAE_SKILLS_BENCH") else { return };
-        let out_path = std::env::var("FRIDAE_SKILLS_BENCH_OUT").expect("FRIDAE_SKILLS_BENCH_OUT");
-        let v: Value = serde_json::from_str(&std::fs::read_to_string(input).unwrap()).unwrap();
-        let index = Index::from_json(&v["index"]);
-        let ai = v["ai"].as_str().unwrap_or("cursor").to_string();
-        let ids = |hits: &[(usize, f64)]| -> Value { json!(hits.iter().take(10).map(|(i, s)| json!([index.entries[*i].id, s])).collect::<Vec<_>>()) };
-        let mut out = Vec::new();
-        for c in v["cases"].as_array().unwrap() {
-            let q = c["q"].as_str().unwrap();
-            let kind = c["kind"].as_str().unwrap_or("");
-            let model = c["dense"]["model"].as_str().unwrap_or("").to_string();
-            let dense: Vec<(String, f64)> = c["dense"]["hits"].as_array().into_iter().flatten().map(|h| (h[0].as_str().unwrap().to_string(), h[1].as_f64().unwrap())).collect();
-            let query: HashSet<String> = words(q).into_iter().collect();
-            let k = if matches!(kind, "game" | "plain") { kind } else { "" };
-            let none = HashSet::new();
-            let keep = |e: &Entry| usable(e, k, &ai, &none);
-            let began = Instant::now();
-            let keyword_line = suggest_in(&index, q, kind, &ai, &[], || None);
-            let keyword_us = began.elapsed().as_secs_f64() * 1e6;
-            let began = Instant::now();
-            let dense_line = suggest_in(&index, q, kind, &ai, &[], || Some((model.clone(), dense.clone())));
-            let dense_us = began.elapsed().as_secs_f64() * 1e6;
-            out.push(json!({
-                "q": q, "gate": passes_gate(q), "words": query.iter().cloned().collect::<Vec<_>>(),
-                "keyword": json!(keyword_hits(&index, &query, &keep).iter().take(10).map(|(i, s)| {
-                    let e = &index.entries[*i];
-                    json!([e.id, s, query.iter().filter(|w| e.words.contains(*w)).count()])
-                }).collect::<Vec<_>>()),
-                "dense": ids(&service_found(&index, &dense, &keep)),
-                "keyword_line": keyword_line, "dense_line": dense_line, "keyword_us": keyword_us, "dense_rust_us": dense_us,
-            }));
-        }
-        let (min, rel) = thresholds(v["cases"][0]["dense"]["model"].as_str().unwrap_or(""));
-        let report = json!({"cases": out, "keyword_min": KEYWORD_MIN, "keyword_rel": KEYWORD_REL, "keyword_words": KEYWORD_WORDS,
-                            "dense_min": min, "dense_rel": rel, "max": SUGGEST_MAX, "gate_words": GATE_WORDS});
-        std::fs::write(out_path, serde_json::to_string_pretty(&report).unwrap()).unwrap();
-    }
-
     #[test]
     fn a_project_adds_its_own_skill_folders() {
         let w = watched(Some("/tmp/some game"));

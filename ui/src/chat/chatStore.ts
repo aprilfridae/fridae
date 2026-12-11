@@ -91,7 +91,7 @@ export function frontTl(): Timeline | null { const p = H.agents.get(H.current); 
 
 function newTurn(p: any) {
   if (p.lastTurn) touch(p.lastTurn);
-  p.turn = put(tlOf(p), mk("turn", { p, label: p.model || H.aiName(H.chatAi(p)), acct: p.account ? accountWord(p.account) : "", parts: [] as Part[], steps: null, undo: null, nUser: p.userN || 0 }));
+  p.turn = put(tlOf(p), mk("turn", { p, label: p.replyModel || H.aiName(H.chatAi(p)), acct: p.account ? accountWord(p.account) : "", parts: [] as Part[], steps: null, undo: null, nUser: p.userN || 0 }));
   return (p.lastTurn = p.turn) as Row;
 }
 const turnOf = (p: any): Row => p.turn || newTurn(p);
@@ -358,7 +358,7 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
   const keptOpt = p.turn?.optimistic && !p.turn.parts.length && !e.auto ? p.turn : null;
   if (!keptOpt && p.turn?.optimistic && !p.turn.parts.length) drop(tl, p.turn);
   Object.assign(p, {
-    turn: null, started: true, autopilot: !!e.autopilot, overnight: e.overnight && e.until ? e.until : 0,
+    turn: null, replyModel: null, started: true, autopilot: !!e.autopilot, overnight: e.overnight && e.until ? e.until : 0,
     lastCompacted: false, studio: !!e.studio, carried: e.auto ? (p.carried || 0) + 1 : 0,
   });
   studioWaitLine(p, !!e.studio_waiting);
@@ -377,7 +377,7 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
   p.lastYou = you;
   if (e.fallback) put(tl, mk("tag", { text: e.fallback }));
   if (e.model_note) put(tl, mk("tag", { text: e.model_note }));
-  if (keptOpt) { keptOpt.optimistic = false; keptOpt.nUser = p.userN || 0; toEnd(tl, keptOpt); p.turn = p.lastTurn = keptOpt; touch(keptOpt); }
+  if (keptOpt) { keptOpt.optimistic = false; keptOpt.label = H.aiName(H.chatAi(p)); keptOpt.nUser = p.userN || 0; toEnd(tl, keptOpt); p.turn = p.lastTurn = keptOpt; touch(keptOpt); }
 }
 
 function handleText(p: any, e: any) {
@@ -463,7 +463,13 @@ export function event(p: any, e: any): string | void {
       p.project = e; p.projectId = e.projectId || ""; H.tied(p);
       if (p.start) { p.start.step = H.startStep(e) === "ready" ? "ready" : (p.start.step === "folder" || p.start.step === "new" ? "kind" : p.start.step); p.start.paint(); }
       break;
-    case "model": p.model = e.name; if (p.turn) { p.turn.label = e.name; touch(p.turn); } break;
+    case "model":
+      p.model = e.name;
+      if (e.reported && e.name !== H.aiName(H.chatAi(p))) {
+        p.replyModel = e.name;
+        if (p.turn) { p.turn.label = e.name; touch(p.turn); }
+      }
+      break;
     case "texrequest": { const pt = add(p, part("tex", { req: e.req, name: e.name || "texture", prompt: e.prompt, said: "", copied: false })); pt.row = p.turn; (p.asks ||= {})[e.req] = pt; p.now = "Waiting for your image"; break; }
     case "texdone": { const pt = p.asks?.[e.req]; if (pt) { pt.said = e.ok ? "Image received" : "Texture skipped"; partChanged(pt.row, pt); delete p.asks[e.req]; } break; }
     case "night": p.night = e; p.nightUndone = false; nightTag(p); break;
@@ -638,7 +644,7 @@ export function event(p: any, e: any): string | void {
       if (t) { const folded = foldAppTools(t.parts, part); if (folded.length !== t.parts.length) { t.parts = folded; t.steps = null; } }
       settle(p);
       if (t && !t.parts.length && !t.undo && !t.learned) { drop(tl, t); if (p.lastTurn === t) p.lastTurn = null; }
-      Object.assign(p, { busy: false, now: "", turn: null, appCalls: {}, compacting: false });
+      Object.assign(p, { busy: false, now: "", turn: null, replyModel: null, appCalls: {}, compacting: false });
       if (t?.parts.length) touch(t);
       break;
     }

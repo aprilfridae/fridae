@@ -42,7 +42,7 @@ fn catalog(ai: &str) -> Vec<(String, String)> {
     match ai {
         "claude" => crate::agents::MODELS.iter().map(|m| (m.to_string(), capitalized(m))).collect(),
         "gemini" => crate::antigravity::models().to_vec(),
-        "chatgpt" => crate::codex::models().to_vec(),
+        "chatgpt" => crate::codex::models(),
         "cursor" => crate::cursor::models(),
         "opencode" => crate::opencode::models(),
         _ => Vec::new(),

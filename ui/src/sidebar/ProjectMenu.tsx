@@ -6,8 +6,7 @@ import { cssZoom } from "../util";
 import { askDelete } from "./DeleteProject";
 import { askDeleteChat } from "./DeleteChat";
 import { renameChat, renameProject } from "./Rename";
-import { machineOf, nameOf, troubleOf } from "../remote/route";
-import { choose } from "../remote/remote";
+import { machineOf } from "../remote/route";
 import { closeSidebarTray } from "./scope";
 import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
@@ -145,19 +144,9 @@ export function ProjectMenu() {
   } else {
     const pr = store.get().projects.find((x) => x.path === path), here = pr ? boxOfProject(pr) : "";
     const local = path !== "" && !machineOf(path);
-    const onlineMachines = store.get().machines.filter((x) => !troubleOf(x.id));
-    const startOn = (targetM: string) => { closeSidebarTray(); choose(targetM, { sourcePath: path }); };
     body = path !== "" && (
       <>
-        {onlineMachines.length > 0 || !local ? (
-          <>
-            <div class="menu-sub" role="presentation">New chat on</div>
-            <div class="menu-moves" role="presentation">
-              {item(nameOf(""), () => startOn(""))}
-              {onlineMachines.map((x) => item(x.name, () => startOn(x.id)))}
-            </div>
-          </>
-        ) : item("New chat", () => { closeSidebarTray(); host.newChat(path); })}
+        {item("New chat", () => { closeSidebarTray(); host.newChat(path); })}
         <hr />
         {item("Rename", () => renameProject(path))}
         {item("Change icon…", () => openProject({ path, pickIcon: true }))}

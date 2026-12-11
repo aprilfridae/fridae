@@ -523,6 +523,9 @@ impl Turn {
                 }
             }
             "assistant" => {
+                if let Some(model) = e["message"]["model"].as_str().or_else(|| e["model"].as_str()).filter(|m| !m.is_empty()) {
+                    out.push(Out::Model(model.into()));
+                }
                 for b in e["message"]["content"].as_array().into_iter().flatten() {
                     match b["type"].as_str().unwrap_or("") {
                         "thinking" => {

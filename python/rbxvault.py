@@ -1,14 +1,19 @@
 """Search and read Fridae's knowledge: Roblox guides and knowledge shelves (based on LihFolk Vault V2, CC BY 4.0)."""
-import contextlib, hashlib, heapq, io, json, math, os, re, sys, threading, urllib.request
+import contextlib, hashlib, heapq, io, json, math, os, re, sys, threading
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from itertools import compress, repeat
-from urllib.parse import urlsplit
 
-try:
-    import numpy as _np
-except ImportError:
-    _np = None
+_np = False  # False = not yet tried, None = unavailable, module = numpy
+
+def _get_np():
+    global _np
+    if _np is False:
+        try:
+            import numpy as _n
+            _np = _n
+        except ImportError:
+            _np = None
+    return _np
 
 import rbxpaths
 from rbxpaths import KIT, KitError, project_dir
@@ -218,21 +223,24 @@ def signature(files):
 def _save_cache(path, data):
     with contextlib.suppress(OSError):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        rbxpaths.write_json(path, data)
+        rbxpaths.write_json(path, data, separators=(",", ":"), ensure_ascii=False)
 
 def load_index():
     global _INDEX_RAM
     kb, files = kb_dir(), note_files()
     sig, cache = signature(files), cache_path()
     with _CACHE_LOCK:
-        if _INDEX_RAM and _INDEX_RAM[0] == (kb, cache, sig):
-            return _INDEX_RAM[1]
+        hit = _INDEX_RAM[1] if _INDEX_RAM and _INDEX_RAM[0] == (kb, sig) else None
+    if hit is not None:
+        if not os.path.isfile(cache):
+            _save_cache(cache, hit)
+        return hit
     cached = rbxpaths.read_json(cache)
     if isinstance(cached, dict) and cached.get("sig") == sig:
         if not isinstance(cached.get("docs"), Docs):
             cached["docs"] = Docs(cached.get("docs") or ())
         with _CACHE_LOCK:
-            _INDEX_RAM = ((kb, cache, sig), cached)
+            _INDEX_RAM = ((kb, sig), cached)
         return cached
     docs = Docs(parse(p) for p in files)
     for d in docs:
@@ -248,7 +256,7 @@ def load_index():
     idx = {"sig": sig, "docs": docs, "symptoms": symptoms}
     _save_cache(cache, idx)
     with _CACHE_LOCK:
-        _INDEX_RAM = ((kb, cache, sig), idx)
+        _INDEX_RAM = ((kb, sig), idx)
     return idx
 
 
@@ -300,8 +308,9 @@ class Docs(list):
         else:
             all_ids = sorted(set().union(*(h[3] for h in f_hits)))
             tfw_list = [sum(w * tfs[k].get(t, 0) / denoms[k] for w, tfs, denoms, _ in f_hits) for k in all_ids]
-        if _np is not None:
-            hit = (_np.array(all_ids, dtype=_np.int32), _np.array(tfw_list, dtype=_np.float64))
+        np = _get_np()
+        if np is not None:
+            hit = (np.array(all_ids, dtype=np.int32), np.array(tfw_list, dtype=np.float64))
         else:
             hit = (all_ids, tfw_list)
         with st["lock"]:
@@ -344,8 +353,9 @@ def bm25f(query_terms, docs, fields=None):
     if not isinstance(docs, Docs):
         docs = Docs(docs)
     st = docs._lstats(fields)
-    use_np = _np is not None
-    scores = _np.zeros(n, dtype=_np.float64) if use_np else [0.0] * n
+    np = _get_np()
+    use_np = np is not None
+    scores = np.zeros(n, dtype=np.float64) if use_np else [0.0] * n
     for t, qw in query_terms.items():
         if (hit := docs._lazy_postings(st, t)) is not None:
             _score_bm25f_hits(scores, n, qw, hit[0], hit[1], not use_np)
@@ -618,8 +628,15 @@ TEAM = os.path.join(KIT, "vault", "Fridae", "Team")
 PROMOTE_AT, LINKED_MAX, DIRECT_KEPT, LINK_COVER, LINK_CANDIDATES = 0.2, 2, 3, 0.6, 24
 LINK_FIELDS = ("title", "tags", "tldr", "heads")
 RAG_TIMEOUT, PASSAGE_CHARS, ANSWER_CHARS, CONTEXT_MARK = 3.0, 700, 3200, "Context: "
-_LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOOPBACK = None
 _LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+def _loopback():
+    global _LOOPBACK
+    if _LOOPBACK is None:
+        import urllib.request
+        _LOOPBACK = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return _LOOPBACK
 LOOKUP_K, LOOKUP_MAX, LOOKUP_CHARS = 3, 6, 600
 NOTE_ACTIONS, POINTER_AT, POINTERS = ("note", "notes", "forget", "rule_edit", "upkeep"), 0.5, 2
 
@@ -1132,10 +1149,13 @@ def load_sections():
             continue
         upd(f"{t}|{p}|{st.st_mtime_ns}|{st.st_size}".encode())
     sig, path = h.hexdigest(), cache_path(GUIDES_CACHE_NAME)
-    ram_key = (KIT, TEAM, path, sig)
+    ram_key = (KIT, TEAM, sig)
     with _CACHE_LOCK:
-        if _SECTIONS_RAM and _SECTIONS_RAM[0] == ram_key:
-            return _SECTIONS_RAM[1]
+        hit = _SECTIONS_RAM[1] if _SECTIONS_RAM and _SECTIONS_RAM[0] == ram_key else None
+    if hit is not None:
+        if not os.path.isfile(path):
+            _save_cache(path, {"sig": sig, "docs": hit})
+        return hit
     cached = rbxpaths.read_json(path)
     if isinstance(cached, dict) and cached.get("sig") == sig:
         with _CACHE_LOCK:
@@ -1556,6 +1576,7 @@ def rag_endpoint():
     if not url or not token:
         return None
     try:
+        from urllib.parse import urlsplit
         parts = urlsplit(url)
         host, _ = parts.hostname, parts.port
     except ValueError:
@@ -1609,11 +1630,12 @@ def _rag_hit_lines(rank, hit, terms, budget=0):
     return _section_lines(rank, shelf, d, p, s, terms, args, lines, linked, replaced or supersession(text)[1] or None)
 
 def _rag_hits(end, q, shelves, k, filters=None):
+    import urllib.request
     url, token = end
     req_body = {"q": q, "shelves": list(shelves), "k": k, "project": project_dir() or "", **({"filters": filters} if filters else {})}
     req = urllib.request.Request(url + "/query", data=json.dumps(req_body).encode(),
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
-    with _LOOPBACK.open(req, timeout=RAG_TIMEOUT) as r:
+    with _loopback().open(req, timeout=RAG_TIMEOUT) as r:
         hits = json.load(r).get("hits") if r.status == 200 else None
     return hits if isinstance(hits, list) and hits else None
 
@@ -1728,6 +1750,7 @@ def lookup(queries, k=LOOKUP_K):
         except Exception as e:
             return {"query": q, "via": "", "hits": [], "error": "%s: %s" % (type(e).__name__, e)}
 
+    from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=len(queries)) as ex:
         return list(ex.map(one, queries))
 

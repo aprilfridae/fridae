@@ -37,7 +37,6 @@ export const xpTab = new Map<string, string>();
 export const boxOf = (key: string) => document.getElementById((key[0] === "k" ? "kids-" : "old-") + key.slice(2));
 
 export const xpWhen = new Map<string, number>();
-export const XP_IDLE = 30 * 60 * 1000;
 export const pageStart = Date.now();
 
 export function noteWhen(chats: Chat[], saved: any[]) {

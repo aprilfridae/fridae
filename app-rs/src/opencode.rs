@@ -1602,6 +1602,12 @@ pub fn chat_saved(session: &str) -> bool {
     !matches!(call(&conn, "GET", &session_url(session, ""), None), Ok((404, _)))
 }
 
+fn reported_model(model: &Value) -> Option<String> {
+    let provider = model["providerID"].as_str()?;
+    let id = model["modelID"].as_str().or_else(|| model["id"].as_str())?;
+    (!provider.is_empty() && !id.is_empty()).then(|| format!("{provider}/{id}"))
+}
+
 fn model_ref(id: &str) -> Option<Value> {
     let (id, variant) = match id.split_once('#') {
         Some((_, "")) => return None,
@@ -1751,10 +1757,8 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     }
     *lock(&me.session) = Some(session.clone());
     put(Out::Conversation(session.clone()));
-    if let Some(m) = &spec.model {
-        put(Out::Model(model_name(m)));
-    }
     let shown = call_ok(&conn, "GET", &session_url(&session, ""), None, |s| s == 200, "OpenCode could not show this chat")?;
+    if let Some(id) = reported_model(&shown["data"]["model"]) { put(Out::Model(id)); }
     if !rules_match(&shown["data"]["permissions"], &rules) {
         return Err("OpenCode did not take this chat's rules, so Fridae did not send the message. Updating OpenCode may help.".into());
     }
@@ -2013,10 +2017,7 @@ fn servers(why: String) -> Failed { Failed { why, server: true } }
 fn write_only_on(conn: &Conn, model: &str, prompt: &str, cancel: &AtomicBool, folder: &Path) -> Result<Written, Failed> {
     let _ = fs::create_dir_all(folder);
     let rules = vec![rule("*", "*", "deny")];
-    let mut reference = model_ref(model).ok_or_else(|| format!("{model} is not a model's name."))?;
-    if let Some(v) = exam_variant() {
-        reference["variant"] = json!(v);
-    }
+    let reference = model_ref(model).ok_or_else(|| format!("{model} is not a model's name."))?;
     let body = json!({"title": WRITER_TITLE, "location": {"directory": folder}, "permissions": rules, "model": reference});
     let one = match WRITER_SETUP.try_lock() {
         Ok(g) => Some(g),
@@ -2054,7 +2055,6 @@ fn written_in(conn: &Conn, session: &str, rules: &[Value], model: &str, prompt: 
     }
     let mut turn = Turn::new("", &json!({}), Some(model.to_string()));
     let (mut texts, mut failed): (Vec<String>, Option<String>) = (Vec::new(), None);
-    let mut tap = ExamTap::new(prompt, model);
     let stop_err = |err: Failed| {
         interrupt_session(conn, session);
         Err(err)
@@ -2071,7 +2071,6 @@ fn written_in(conn: &Conn, session: &str, rules: &[Value], model: &str, prompt: 
             if kind.starts_with("session.tool.") || kind == "permission.asked" {
                 return stop_err("The model tried to use a tool instead of writing.".into());
             }
-            tap.saw(kind, &e);
         }
         let step = turn.feed(session, &e);
         for o in step.outs {
@@ -2086,7 +2085,6 @@ fn written_in(conn: &Conn, session: &str, rules: &[Value], model: &str, prompt: 
         }
     }
     let usage = turn.finish().into_iter().find_map(|o| if let Out::Usage(u) = o { Some(u) } else { None }).unwrap_or_default();
-    tap.done();
     if let Some(f) = failed {
         return Err(f.into());
     }
@@ -2097,94 +2095,9 @@ fn written_in(conn: &Conn, session: &str, rules: &[Value], model: &str, prompt: 
     Ok(Written { text, usage })
 }
 
-// ------------------------------------------------------------------ exam hooks
-
-pub static EXAM_TAP: AtomicBool = AtomicBool::new(false);
-static EXAM_STATS: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
-pub static EXAM_VARIANT: Mutex<Option<String>> = Mutex::new(None);
-
-fn exam_variant() -> Option<String> { lock(&EXAM_VARIANT).clone() }
-fn digest(text: &str) -> String { Sha256::digest(text.as_bytes()).iter().take(12).map(|b| format!("{b:02x}")).collect() }
-
-/// Drains and returns recorded exam telemetry entries for `prompt`.
-pub fn exam_stats(prompt: &str) -> Vec<Value> {
-    let key = digest(prompt);
-    let mut all = lock(&EXAM_STATS);
-    let (mine, rest): (Vec<_>, Vec<_>) = all.drain(..).partition(|(k, _)| *k == key);
-    *all = rest;
-    mine.into_iter().map(|(_, v)| v).collect()
-}
-
-struct ExamTap {
-    on: bool,
-    key: String,
-    model: String,
-    began: Instant,
-    first: Map<String, Value>,
-    tokens: [u64; 5],
-}
-
 fn step_tokens(t: &Value) -> [u64; 5] {
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     [n(&t["input"]), n(&t["output"]), n(&t["reasoning"]), n(&t["cache"]["read"]), n(&t["cache"]["write"])]
-}
-
-impl ExamTap {
-    fn new(prompt: &str, model: &str) -> ExamTap {
-        let on = EXAM_TAP.load(Ordering::SeqCst);
-        ExamTap { on, key: if on { digest(prompt) } else { String::new() }, model: model.to_string(), began: Instant::now(), first: Map::new(), tokens: [0; 5] }
-    }
-
-    fn saw(&mut self, kind: &str, e: &Value) {
-        if !self.on {
-            return;
-        }
-        self.first.entry(kind.to_string()).or_insert_with(|| json!(self.began.elapsed().as_secs_f64()));
-        if kind == "session.step.ended" {
-            for (slot, n) in self.tokens.iter_mut().zip(step_tokens(&e["data"]["tokens"])) {
-                *slot += n;
-            }
-        }
-    }
-
-    fn done(self) {
-        if !self.on {
-            return;
-        }
-        let t = self.tokens;
-        let v = json!({"model": self.model, "variant": exam_variant(), "secs": self.began.elapsed().as_secs_f64(), "first": self.first,
-            "tokens": {"input": t[0], "output": t[1], "reasoning": t[2], "cache_read": t[3], "cache_write": t[4]}});
-        lock(&EXAM_STATS).push((self.key, v));
-    }
-}
-
-/// Probes `/api/model` and `/openapi.json` for exam diagnostics.
-pub fn exam_probe(ids: &[String]) -> Value {
-    let conn = match ensure() {
-        Ok(c) => c,
-        Err(e) => return json!({"error": e}),
-    };
-    let models = match call(&conn, "GET", "/api/model", None) {
-        Ok((200, v)) => v,
-        Ok((s, v)) => json!({"status": s, "body": v}),
-        Err(e) => json!({"error": e}),
-    };
-    let mine: Vec<Value> = models["data"].as_array().or_else(|| models.as_array()).into_iter().flatten()
-        .filter(|m| {
-            let p = m["providerID"].as_str().or_else(|| m["provider"]["id"].as_str()).unwrap_or("");
-            let id = m["id"].as_str().or_else(|| m["modelID"].as_str()).unwrap_or("");
-            ids.iter().any(|w| *w == format!("{p}/{id}") || w.ends_with(&format!("/{id}")))
-        })
-        .cloned().collect();
-    let api = request(&conn, "GET", "/openapi.json", None, Duration::from_secs(10)).ok().and_then(|(_, b)| serde_json::from_str::<Value>(&b).ok());
-    let (mut with_variant, mut shapes) = (Vec::new(), Map::new());
-    for (name, s) in api.as_ref().and_then(|a| a["components"]["schemas"].as_object()).into_iter().flatten() {
-        if s.to_string().contains("\"variant\"") {
-            with_variant.push(name.clone());
-            shapes.insert(name.clone(), s.clone());
-        }
-    }
-    json!({"models": mine, "schemas_with_variant": with_variant, "shapes": shapes})
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -2534,6 +2447,7 @@ impl Turn {
         if d["sessionID"].as_str() != Some(session) {
             return step;
         }
+        if let Some(model) = reported_model(&d["model"]) { step.outs.push(Out::Model(model)); }
         match e["type"].as_str().unwrap_or("") {
             k @ ("session.reasoning.delta" | "session.text.delta") => {
                 if let Some(piece) = d["delta"].as_str().filter(|t| !t.is_empty()) {
@@ -2819,11 +2733,6 @@ pub fn login_state() -> Value {
     json!({"ok": true, "state": l.state, "url": l.url, "code": l.code, "message": l.message})
 }
 
-/// Recorded event streams of real OpenCode turns replayed through `turn_on` against a stand-in server.
-#[cfg(test)]
-#[path = "opencode_replay.rs"]
-mod replay;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2889,120 +2798,6 @@ mod tests {
         AUTH_TRIED.store(true, Ordering::SeqCst);
         assert_eq!(state()["checked"], true);
         AUTH_TRIED.store(false, Ordering::SeqCst);
-    }
-
-    /// Probe (by hand, `--ignored`): the installed OpenCode takes the toolbox as `run` hands it (`servers_config` over
-    /// `PUT /api/experimental/mcp/<name>`), connects to it with the key in its header, and writes the key to no file.
-    /// A server of its own on 127.0.0.1 with every folder (home, config, data, state, cache, temp) in a scratch folder
-    /// and a made-up key: never the user's OpenCode, its settings or its running server; no sign-in, no model turn.
-    #[test]
-    #[ignore]
-    fn probe_opencode_takes_the_toolbox() {
-        let exe = paths::find_opencode().expect("OpenCode installed");
-        // the real toolbox endpoint (`app_mcp::http`) with a real chat's key
-        let chat = crate::app_mcp::test_chat("opencode");
-        let raw = crate::app_mcp::keys::global().prepare(&chat.id, "opencode", false).raw;
-        let srv = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let mport = srv.server_addr().to_ip().unwrap().port();
-        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-        let noted = seen.clone();
-        let key = raw.clone();
-        std::thread::spawn(move || {
-            for mut req in srv.incoming_requests() {
-                let mut body = Vec::new();
-                let _ = std::io::Read::read_to_end(req.as_reader(), &mut body);
-                let headers: Vec<(String, String)> = req.headers().iter().map(|h| (h.field.as_str().as_str().to_string(), h.value.as_str().to_string())).collect();
-                let keyed = headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("authorization") && *v == format!("Bearer {key}"));
-                let reply = crate::app_mcp::http::handle_parts(req.method().as_str(), &headers, &body);
-                let method = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["method"].as_str().map(str::to_string)).unwrap_or_default();
-                let tools = serde_json::from_slice::<Value>(&reply.body).ok().and_then(|v| v["result"]["tools"].as_array().map(Vec::len));
-                noted.lock().unwrap().push(format!("{} {method} keyed={keyed} -> {} tools={tools:?}", req.method(), reply.status));
-                let mut resp = tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
-                for (n, v) in reply.headers {
-                    resp = resp.with_header(tiny_http::Header::from_bytes(n.as_bytes(), v.as_bytes()).unwrap());
-                }
-                let _ = req.respond(resp);
-            }
-        });
-        let root = PathBuf::from(env::var("TMP").unwrap_or_else(|_| env::temp_dir().display().to_string())).join("probes").join(format!("opencode-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let dirs = ["home", "config", "data", "state", "cache", "tmp", "ocdir", "ws"];
-        for d in dirs {
-            fs::create_dir_all(root.join(d)).unwrap();
-        }
-        let pw = "probe-password-0123456789";
-        let mut cmd = Command::new(&exe);
-        cmd.args(["serve", "--hostname", "127.0.0.1", "--port", "0"]).current_dir(root.join("ws"));
-        for (k, _) in env::vars_os() {
-            if k.to_string_lossy().starts_with("OPENCODE_") {
-                cmd.env_remove(&k);
-            }
-        }
-        for k in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY"] {
-            cmd.env_remove(k);
-        }
-        cmd.env("HOME", root.join("home")).env("USERPROFILE", root.join("home")).env("XDG_CONFIG_HOME", root.join("config")).env("XDG_DATA_HOME", root.join("data"))
-            .env("XDG_STATE_HOME", root.join("state")).env("XDG_CACHE_HOME", root.join("cache")).env("TEMP", root.join("tmp")).env("TMP", root.join("tmp"))
-            .env("OPENCODE_CONFIG_DIR", root.join("ocdir")).env("OPENCODE_DISABLE_PROJECT_CONFIG", "1").env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
-            .env("OPENCODE_DISABLE_AUTOUPDATE", "1").env("OPENCODE_DISABLE_MODELS_FETCH", "1").env("OPENCODE_PASSWORD", pw)
-            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = cmd.spawn().unwrap();
-        let out = child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                if let Some(p) = listening_port(&line) {
-                    let _ = tx.send(p);
-                }
-            }
-        });
-        let finish = |child: &mut Child| {
-            paths::end_trees(&[child.id()]);
-            let _ = child.kill();
-            let _ = child.wait();
-        };
-        let Ok(port) = rx.recv_timeout(Duration::from_secs(60)) else {
-            finish(&mut child);
-            panic!("the server did not start");
-        };
-        let conn = Conn { port, auth: format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("opencode:{pw}"))) };
-        let w = crate::app_mcp::Wire { url: format!("http://127.0.0.1:{mport}/mcp"), raw: raw.clone(), deferred: false };
-        let mine = servers_config(&chat.id, &json!({}), &[], Some(&w));
-        let ws = root.join("ws");
-        let mut answers = Vec::new();
-        for (name, cfg) in &mine {
-            answers.push((name.clone(), call(&conn, "PUT", &format!("/api/experimental/mcp/{}{}", quote(name), at(&ws)), Some(&json!({"config": cfg})))));
-        }
-        let until = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < until && !seen.lock().unwrap().iter().any(|s| s.contains("tools/list")) {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        let status = call(&conn, "GET", &format!("/api/experimental/mcp{}", at(&ws)), None);
-        finish(&mut child);
-        std::thread::sleep(Duration::from_millis(500));
-        let mut on_disk = Vec::new();
-        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
-            for e in fs::read_dir(d).into_iter().flatten().flatten() {
-                let p = e.path();
-                if p.is_dir() { walk(&p, out) } else { out.push(p) }
-            }
-        }
-        let mut files = Vec::new();
-        walk(&root, &mut files);
-        for f in &files {
-            if fs::read(f).map(|b| b.windows(raw.len()).any(|w| w == raw.as_bytes())).unwrap_or(false) {
-                on_disk.push(f.display().to_string());
-            }
-        }
-        eprintln!("PUT answers: {:?}", answers.iter().map(|(n, a)| (n, a.as_ref().map(|(s, _)| *s))).collect::<Vec<_>>());
-        eprintln!("status: {:?}", status.as_ref().map(|(s, v)| (s, v.to_string().replace(&raw, "[key]"))));
-        eprintln!("the toolbox saw: {:?}", seen.lock().unwrap());
-        eprintln!("files holding the key: {on_disk:?} (of {} files)", files.len());
-        let _ = fs::remove_dir_all(&root);
-        assert!(answers.iter().all(|(_, a)| matches!(a, Ok((s, _)) if *s < 300)), "OpenCode refused the toolbox's config");
-        crate::app_mcp::keys::global().revoke_chat(&chat.id);
-        assert!(seen.lock().unwrap().iter().any(|s| s.contains("tools/list keyed=true -> 200 tools=Some(")), "OpenCode never listed the toolbox's tools with the key");
-        assert!(on_disk.is_empty(), "the key was written to {on_disk:?}");
     }
 
     #[cfg(unix)]

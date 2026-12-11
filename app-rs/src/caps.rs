@@ -22,7 +22,7 @@ pub struct Caps {
     pub id: &'static str,
     /// Can run an expert or helper (a Studio team, a Lead's job).
     pub experts: bool,
-    /// Offered in the page's AI menus (Codex is kept for chats saved on it, and is not offered for new ones).
+    /// Offered in the page's AI menus.
     pub pickable: bool,
     /// Picks up a saved conversation (Claude `--resume`, Antigravity `--conversation`, Codex `exec resume`, Cursor
     /// `--resume`, OpenCode's session).
@@ -42,6 +42,8 @@ pub struct Caps {
     pub effort: bool,
     /// Supports mid-turn steering hooks (`--board-hook` via Claude Code / Gemini).
     pub steerable_hooks: bool,
+    /// Supports native live mid-turn steering over its kept process (Claude stream-json `priority: "next"`, Codex `turn/steer`).
+    pub live_steer: bool,
     /// Its model menu is grouped by provider ("OpenCode Go · glm-5.3").
     pub grouped_models: bool,
     /// Keeps one process open per chat and takes messages and Stop over its own protocol (Claude Code's stream-json
@@ -62,22 +64,18 @@ pub struct Caps {
 }
 
 const ALL_MODES: Modes = Modes { ask: true, full: true, studio: true };
-const ASK_ONLY: Modes = Modes { ask: true, full: false, studio: false };
 
-/// The table. Every AI but Codex keeps to every mode today: by its own rules (Claude Code's permission modes and deny rules,
-/// Antigravity's settings and `--dangerously-skip-permissions` on a process per message, Codex's sandbox and bypass,
-/// Cursor's allow list and sandbox, OpenCode's permission rules), or, for Gemini on its kept process, by the app
-/// answering each of its permission requests (`acp::decide`); a mode one cannot keep to is set false here and is
-/// then not offered.
+/// The table. Every AI keeps to every mode today: by its own rules (Claude Code's permission modes and deny rules,
+/// Antigravity's settings and `--dangerously-skip-permissions` on a process per message, Codex's `workspace-write`
+/// sandbox in Ask me and `--dangerously-bypass-approvals-and-sandbox` in Full auto / Studio, Cursor's allow list and
+/// sandbox, OpenCode's permission rules), or, for Gemini on its kept process, by the app answering each of its
+/// permission requests (`acp::decide`); a mode one cannot keep to is set false here and is then not offered.
 pub const TABLE: [Caps; 5] = [
-    Caps { id: "claude", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: false, live_permissions: false, effort: true, steerable_hooks: true, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
-    Caps { id: "gemini", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: false, live_permissions: false, effort: true, steerable_hooks: true, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: Some(180), modes: ALL_MODES },
-    // Codex: Ask me only. Its bypass flag (Full auto) lifts every rule, and none of its own options keeps a file tool
-    // or a command from reading the app's sign-ins or writing its files, so a message in Full auto or Studio goes as
-    // Ask me, in its sandbox (`codex::command`)
-    Caps { id: "chatgpt", experts: true, pickable: false, resume: true, usage: true, limits: true, images: true, sandbox: true, live_permissions: false, effort: true, steerable_hooks: false, grouped_models: false, live: false, tool_call_limit: None, tool_call_limit_kept: None, modes: ASK_ONLY },
-    Caps { id: "cursor", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: true, live_permissions: false, effort: false, steerable_hooks: false, grouped_models: false, live: true, tool_call_limit: Some(60), tool_call_limit_kept: Some(60), modes: ALL_MODES },
-    Caps { id: "opencode", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: false, live_permissions: true, effort: false, steerable_hooks: false, grouped_models: true, live: false, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
+    Caps { id: "claude", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: false, live_permissions: false, effort: true, steerable_hooks: true, live_steer: true, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
+    Caps { id: "gemini", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: false, live_permissions: false, effort: true, steerable_hooks: true, live_steer: false, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: Some(180), modes: ALL_MODES },
+    Caps { id: "chatgpt", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: true, live_permissions: false, effort: true, steerable_hooks: false, live_steer: true, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
+    Caps { id: "cursor", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: true, live_permissions: false, effort: false, steerable_hooks: false, live_steer: false, grouped_models: false, live: true, tool_call_limit: Some(60), tool_call_limit_kept: Some(60), modes: ALL_MODES },
+    Caps { id: "opencode", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: false, live_permissions: true, effort: false, steerable_hooks: false, live_steer: false, grouped_models: true, live: false, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
 ];
 
 /// An AI's entry (Claude's for an unknown id: chats saved before there was a choice were all Claude's).
@@ -114,7 +112,7 @@ pub fn table() -> Value {
         out.insert(
             c.id.into(),
             json!({"experts": c.experts, "pickable": c.pickable, "resume": c.resume, "usage": c.usage, "limits": c.limits, "images": c.images,
-                   "sandbox": c.sandbox, "live_permissions": c.live_permissions, "effort": c.effort, "steerable_hooks": c.steerable_hooks, "grouped_models": c.grouped_models, "live": c.live,
+                   "sandbox": c.sandbox, "live_permissions": c.live_permissions, "effort": c.effort, "steerable_hooks": c.steerable_hooks, "live_steer": c.live_steer, "grouped_models": c.grouped_models, "live": c.live,
                    "tool_call_limit": c.tool_call_limit, "tool_call_limit_kept": c.tool_call_limit_kept,
                    "modes": {"ask": c.modes.ask, "full": c.modes.full, "studio": c.modes.studio}, "available": available(c.id)}),
         );
@@ -151,10 +149,10 @@ mod tests {
         //                       experts pick  resume usage limits images sandbox asks   effort group  live   ask   full  studio
         assert_eq!(row("claude"), [true, true, true, true, true, true, false, false, true, false, true, true, true, true]);
         assert_eq!(row("gemini"), [true, true, true, true, true, true, false, false, true, false, true, true, true, true]);
-        assert_eq!(row("chatgpt"), [true, false, true, true, true, true, true, false, true, false, false, true, false, false]);
-        // a saved Codex chat's message in Full auto or Studio goes as Ask me
-        assert!(matches!(mode_for("chatgpt", true, false), (false, false, Some(_))) && matches!(mode_for("chatgpt", true, true), (false, false, Some(_))));
-        assert!(!paths::AIS.contains(&"chatgpt"), "no chat is newly put on Codex");
+        assert_eq!(row("chatgpt"), [true, true, true, true, true, true, true, false, true, false, true, true, true, true]);
+        assert_eq!(mode_for("chatgpt", true, false), (true, false, None));
+        assert_eq!(mode_for("chatgpt", true, true), (true, true, None));
+        assert!(paths::AIS.contains(&"chatgpt"), "ChatGPT (Codex) is offered for new chats");
         assert_eq!(row("cursor"), [true, true, true, true, false, true, true, false, false, false, true, true, true, true]);
         assert_eq!(row("opencode"), [true, true, true, true, false, true, false, true, false, true, false, true, true, true]);
         assert_eq!(TABLE.len(), 5);
@@ -168,6 +166,8 @@ mod tests {
         assert_eq!(limits("opencode"), (None, None));
         assert!(of("claude").steerable_hooks && of("gemini").steerable_hooks);
         assert!(!of("chatgpt").steerable_hooks && !of("cursor").steerable_hooks && !of("opencode").steerable_hooks);
+        assert!(of("claude").live_steer && of("chatgpt").live_steer);
+        assert!(!of("gemini").live_steer && !of("cursor").live_steer && !of("opencode").live_steer);
     }
 
     #[test]
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(t["opencode"]["modes"]["full"], true);
         assert_eq!(t["claude"]["limits"], true);
         assert_eq!(t["cursor"]["available"], json!(!cfg!(windows)));
-        assert!(!expert_ais().contains(&"chatgpt"));
+        assert!(expert_ais().contains(&"chatgpt"));
     }
 
     #[test]

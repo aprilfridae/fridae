@@ -187,12 +187,6 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
 .pa-label { font-size: 11px; font-weight: 500; color: var(--faint); padding: 0 4px 5px; display: flex; align-items: center; justify-content: space-between; }
 .pa-auto-btn { font-size: 11px; color: var(--dim); text-decoration: underline; text-underline-offset: 2px; }
 .pa-auto-btn:hover { color: var(--text); }
-.pa-chip-row { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 2px; }
-.pa-chip { height: 25px; padding: 0 8px; border-radius: 7px; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 500; color: var(--dim); background: var(--hover); border: 1px solid var(--line-strong); transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease; max-width: 100%; }
-.pa-chip span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pa-chip:hover { background: var(--press); color: var(--text); border-color: var(--outline); }
-.pa-chip.on { background: var(--press); color: var(--text); border-color: var(--outline); }
-.pa-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #34d399; }
 .pa-act { width: 100%; height: 30px; padding: 0 8px; border-radius: 7px; display: flex; align-items: center; gap: 9px; font-size: 12.5px; font-weight: 450; white-space: nowrap; color: var(--text); text-align: left; transition: background-color 120ms ease; }
 .pa-act > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pa-act svg { flex: none; color: var(--dim); }
@@ -213,11 +207,6 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
 .nc-proj-pill { height: 30px; padding: 0 7px; border-radius: var(--r-s); display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--dim); background: var(--hover); border: 1px solid transparent; transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease; }
 .nc-proj-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nc-proj-pill:hover { background: var(--press); color: var(--text); }
-.nc-proj-pill.on { background: var(--press); color: var(--text); border-color: var(--outline); }
-.nc-mach-sec { padding: 6px 2px 2px; border-top: 1px solid var(--line); }
-.nc-go { margin-top: 8px; width: 100%; height: 32px; padding: 0 10px; border-radius: var(--r-s); background: var(--main); color: var(--main-ink); font-size: 12.5px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color 130ms ease, transform 120ms var(--ease); }
-.nc-go:hover { background: var(--main-hover); }
-.nc-go:active { transform: scale(0.985); }
 
 .t3-badge { flex: none; width: 16px; height: 16px; border-radius: 4px; display: grid; place-items: center; font-size: 8.5px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; color: #fff; text-transform: uppercase; user-select: none; }
 .t3-badge.xs { width: 14px; height: 14px; border-radius: 4px; font-size: 8px; }

@@ -1,5 +1,5 @@
 """rbx_promo: the MCP tool, background render jobs, the CLI, and the rule that children never touch the protocol stdin."""
-import ast, glob, io, json, os, subprocess, sys, time, unittest
+import ast, glob, io, json, os, subprocess, sys, threading, time, unittest
 from contextlib import redirect_stdout, redirect_stderr
 from unittest import mock
 
@@ -93,29 +93,31 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(json.loads(text(res))["video"], "x.mp4")
 
     def test_render_returns_job_when_slow(self):
+        release = threading.Event()
         def slow(args, progress):
             progress(0.5)
-            time.sleep(2)
+            release.wait(5)
             return {"video": "x.mp4", "duration": 3}
         with mock.patch.object(engine, "status", return_value=READY), mock.patch.dict(tool.ACTIONS, {"render": slow}), \
-                mock.patch.object(rbxkit_mcp, "PROMO_SYNC_SECONDS", 1), mock.patch.object(rbxkit_mcp, "PROMO_JOB_WAIT_SECONDS", 0.1):
+                mock.patch.object(rbxkit_mcp, "PROMO_SYNC_SECONDS", 0.05), mock.patch.object(rbxkit_mcp, "PROMO_JOB_WAIT_SECONDS", 0.05):
             first = json.loads(text(call({"action": "render", "recipe": "r.json"})))
             self.assertEqual(first["state"], "running")
             self.assertEqual(len(first["job"]), 32)
             mid = json.loads(text(call({"action": "job", "id": first["job"]})))
             self.assertEqual(mid["state"], "running")
             self.assertEqual(mid["progress"], 0.5)
-            time.sleep(1.5)
-            done = call({"action": "job", "id": first["job"]})
+            release.set()
+            with mock.patch.object(rbxkit_mcp, "PROMO_JOB_WAIT_SECONDS", 5):
+                done = call({"action": "job", "id": first["job"]})
         self.assertFalse(done["isError"])
         self.assertEqual(json.loads(text(done))["video"], "x.mp4")
 
     def test_job_call_waits_for_the_render_to_finish(self):
         def slow(args, progress):
-            time.sleep(0.8)
+            time.sleep(0.15)
             return {"video": "x.mp4", "duration": 3}
         with mock.patch.object(engine, "status", return_value=READY), mock.patch.dict(tool.ACTIONS, {"render": slow}), \
-                mock.patch.object(rbxkit_mcp, "PROMO_SYNC_SECONDS", 0.05), mock.patch.object(rbxkit_mcp, "PROMO_JOB_WAIT_SECONDS", 10):
+                mock.patch.object(rbxkit_mcp, "PROMO_SYNC_SECONDS", 0.02), mock.patch.object(rbxkit_mcp, "PROMO_JOB_WAIT_SECONDS", 10):
             first = json.loads(text(call({"action": "render", "recipe": "r.json"})))
             self.assertEqual(first["state"], "running")
             t0 = time.time()
@@ -133,13 +135,14 @@ class ToolTests(unittest.TestCase):
         self.assertIn("No promo job", text(res))
 
     def test_job_error_lists_recipe_problems(self):
+        release = threading.Event()
         def bad(args, progress):
-            time.sleep(1.5)
+            release.wait(5)
             raise RecipeError(["scene 0: clip file not found: a.mp4", "'fps' must be 30 or 60."])
         with mock.patch.object(engine, "status", return_value=READY), mock.patch.dict(tool.ACTIONS, {"render": bad}), \
-                mock.patch.object(rbxkit_mcp, "PROMO_SYNC_SECONDS", 1), mock.patch.object(rbxkit_mcp, "PROMO_JOB_WAIT_SECONDS", 0.1):
+                mock.patch.object(rbxkit_mcp, "PROMO_SYNC_SECONDS", 0.05), mock.patch.object(rbxkit_mcp, "PROMO_JOB_WAIT_SECONDS", 5):
             jid = json.loads(text(call({"action": "render", "recipe": "r.json"})))["job"]
-            time.sleep(1)
+            release.set()
             res = call({"action": "job", "id": jid})
         self.assertTrue(res["isError"])
         self.assertIn("scene 0: clip file not found", text(res))
@@ -257,8 +260,8 @@ rbxkit_mcp.main()
         for r in reqs:
             proc.stdin.write((json.dumps(r) + "\n").encode())
             proc.stdin.flush()
-            time.sleep(0.15)
-        time.sleep(1.5)
+            time.sleep(0.03)
+        time.sleep(0.3)
         out, err = proc.communicate(timeout=30)   # closes stdin itself (closing it first fails on Python 3.13)
         lines = out.decode().splitlines()
         self.assertEqual(len(lines), len(reqs))

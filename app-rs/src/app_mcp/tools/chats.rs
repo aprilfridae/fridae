@@ -1085,7 +1085,7 @@ mod tests {
         crate::projects::add(&dir, Some("plain")).unwrap();
         let pid = crate::app_mcp::project_id(&dir);
         let a = caller(false);
-        let n = BUS.after(0, 0.0).len();
+        let n = BUS.cursor();
         let got = launch_ok(&a, json!({"title": "Build the shop", "projectId": pid, "message": "Make a shop."}));
         let id = got["chatId"].as_str().unwrap().to_string();
         assert_eq!(got["link"], chat_link(&id, "Build the shop"));
@@ -1300,7 +1300,7 @@ mod tests {
     fn chat_update_renames_this_chat_by_default() {
         let _serial = serial();
         let a = caller(false);
-        let n = BUS.after(0, 0.0).len();
+        let n = BUS.cursor();
         let got = ok(&call(&a, "chat_update", json!({"action": "rename", "title": "  My   new name "})));
         assert_eq!(got, json!({"chatId": a.id, "link": chat_link(&a.id, "My new name"), "title": "My new name"}));
         assert!(BUS.after(n, 0.0).iter().any(|e| e["kind"] == "renamed" && e["agent"] == a.id.as_str() && e["name"] == "My new name"));

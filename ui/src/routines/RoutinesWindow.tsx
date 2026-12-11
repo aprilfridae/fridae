@@ -17,7 +17,7 @@ import { Stars } from "../chat/Twinkle";
 import { AiLogo } from "../ui/AiLogo";
 import { MAC } from "../palette/keys";
 import { useAgain, useStore } from "../store";
-import { cssZoom } from "../util";
+import { cssZoom, post } from "../util";
 import { closeRoutines, openSetup } from "../windows";
 import { Brand } from "../ui/Brand";
 import { Grip } from "../sidebar/Grip";
@@ -86,6 +86,20 @@ type ChatCtxMenu = {
 
 const cachedAgentsByMachine = new Map<string, ServerAgent[]>();
 const MOD_KEY_LABEL = MAC ? "⌘↵" : "Ctrl+Enter";
+const PAIR_DESKTOP_ICON = (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="2.25" y="3.25" width="13.5" height="9.25" rx="1.75" />
+    <path d="M6.25 14.75h5.5M9 12.5v2.25" />
+  </svg>
+);
+const PAIR_SERVER_ICON = (
+  <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="2.5" y="2.75" width="13" height="5.25" rx="1.5" />
+    <rect x="2.5" y="10" width="13" height="5.25" rx="1.5" />
+    <path d="M5.5 5.4h.01M5.5 12.6h.01M8.75 5.4h3.75M8.75 12.6h3.75" />
+  </svg>
+);
+type DiscoveredHost = { id: string; name: string; addr: string; port?: number; paired?: boolean };
 
 function LazyChunk<P extends Record<string, any>>({ load, props }: { load: () => Promise<ComponentType<P>>; props: P }) {
   const [Comp, setComp] = useState<ComponentType<P> | null>(null);
@@ -218,8 +232,12 @@ export function RoutinesWindow() {
   const chats = useStore((s) => s.chats);
   const followUp = useStore((s) => s.followUp);
   const webMode = useStore((s) => !!s.status?.web_mode);
+  const hereName = useStore((s) => s.here || (typeof s.status?.here === "string" ? s.status.here : "") || "This computer");
+  const pairedMachines = useStore((s) => s.machines);
 
-  const { servers, primary, loading: serversLoading } = useHeadlessServers();
+  const { servers, primary, loading: serversLoading, refresh: refreshServers } = useHeadlessServers();
+  const [discoveredHosts, setDiscoveredHosts] = useState<DiscoveredHost[]>([]);
+  const [discoverChecked, setDiscoverChecked] = useState(false);
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
   const activeServer = useMemo(() => {
     if (!servers.length) return null;
@@ -275,6 +293,10 @@ export function RoutinesWindow() {
 
   useEffect(() => {
     if (!open) { setMenuOpen(false); setModelPopOpen(false); setChatMenu(null); return; }
+    if (requestedTab === "overview") {
+      setSelectedAgentId(null);
+      setSelectedChatId(null);
+    }
     const routed = routeInitialView(requestedTab, hasServer);
     setSideTab(routed.side);
     setDrawer(routed.drawer);
@@ -367,7 +389,7 @@ export function RoutinesWindow() {
         void loadRoutines(machine);
         void reloadHub(machine, true);
       }
-    }, 6000);
+    }, 30000);
     return () => {
       alive = false;
       window.removeEventListener("fridae-agents-refresh", onRefresh);
@@ -399,6 +421,25 @@ export function RoutinesWindow() {
   useEffect(() => {
     if (open && hasServer && activeChatId) void ensureChatHydrated(activeChatId);
   }, [open, hasServer, activeChatId, chats.length]);
+
+  useEffect(() => {
+    if (!open || hasServer || webMode) { setDiscoveredHosts([]); setDiscoverChecked(false); return; }
+    let alive = true;
+    const scan = async () => {
+      const r = await post("/api/remote/discover", {}).catch(() => null);
+      if (!alive) return;
+      const list: DiscoveredHost[] = Array.isArray(r?.found)
+        ? r.found.filter((f: any) => f && f.addr && !f.paired).map((f: any) => ({
+            id: String(f.id || f.addr), name: String(f.name || f.addr), addr: String(f.addr), port: f.port, paired: !!f.paired,
+          }))
+        : [];
+      setDiscoveredHosts(list);
+      setDiscoverChecked(true);
+    };
+    void scan();
+    const id = setInterval(() => { if (!document.hidden && alive) void scan(); }, 8000);
+    return () => { alive = false; clearInterval(id); };
+  }, [open, hasServer, webMode]);
 
   const activeChatPane = activeChatId ? H.agents.get(activeChatId) || null : null;
   useChatStatusTick(activeChatPane);
@@ -519,7 +560,17 @@ export function RoutinesWindow() {
   if (!open) return null;
 
   const routines = hasServer && snap ? snap.routines : [];
-  const openQueueCount = tasks.filter((t) => t.state === "queued" || isTaskActive(t.state) || t.state === "blocked").length;
+  const selectedPlans = routines.filter((r) => {
+    const owner = (r.agent_id || "").trim();
+    if (isDirectorSelected) return !owner || (!!director?.id && owner === director.id);
+    return !!selectedAgent && owner === selectedAgent.id;
+  });
+  const selectedTasks = tasks.filter((t) => {
+    const owner = (t.claimed_by || t.agent_id || "").trim();
+    if (isDirectorSelected) return !owner || (!!director?.id && owner === director.id);
+    return !!selectedAgent && owner === selectedAgent.id;
+  });
+  const openQueueCount = selectedTasks.filter((t) => t.state === "queued" || isTaskActive(t.state) || t.state === "blocked").length;
   const runningJobsCount = tasks.filter((t) => isTaskActive(t.state)).length;
   const directorStatus = director ? deriveAgentStatus(director, tasks) : "idle";
   const dirActiveJobs = director ? activeTaskCountForAgent(director, tasks) : runningJobsCount;
@@ -767,12 +818,18 @@ export function RoutinesWindow() {
   const acctChoice = accountChoice(activeChatPane || null, resolvedModel.effectiveAi, aiCatalog?.rawAi || {}, machine, selectedAgent?.account);
 
   const dirSpawnedActive = isDirectorSelected && activeChatId ? directorSpawnedChats.find((c) => c.chatId === activeChatId) || null : null;
-  const agentNameTitle = dirSpawnedActive
-    ? ((activeChatPane?.name && activeChatPane.name !== "New chat" ? activeChatPane.name : dirSpawnedActive.label) || director?.name || "Director")
-    : isDirectorSelected ? (director?.name || "Director") : (selectedAgent?.name || "Agent");
+  const agentNameTitle = !hasServer
+    ? "Agents"
+    : dirSpawnedActive
+      ? ((activeChatPane?.name && activeChatPane.name !== "New chat" ? activeChatPane.name : dirSpawnedActive.label) || director?.name || "Director")
+      : isDirectorSelected ? (director?.name || "Director") : (selectedAgent?.name || "Agent");
 
   const metaParts: string[] = [];
-  if (hasServer) metaParts.push(activeChatPane?.busy ? "Working" : agentStatusLabel(selStatus));
+  if (hasServer) {
+    metaParts.push(activeChatPane?.busy ? "Working" : agentStatusLabel(selStatus));
+  } else {
+    metaParts.push(serversLoading ? "Checking servers" : webMode ? "Starting" : "No server paired");
+  }
   if (hasServer && selectedAgent) {
     metaParts.push(
       resolvedModel.effectiveModelLabel ? `${resolvedModel.effectiveAiLabel} · ${resolvedModel.effectiveModelLabel}` : resolvedModel.effectiveAiLabel
@@ -822,6 +879,21 @@ export function RoutinesWindow() {
               }}>
                 {servers.map((srv) => <option key={srv.id || "local"} value={srv.id}>{srv.name}</option>)}
               </select>
+            </div>
+          )}
+
+          {!hasServer && (
+            <div class="agp-no-srv">
+              <div class="dir-srv-pill is-empty" title="No headless Linux server paired">
+                <span class={"rt-dot " + (serversLoading ? "running" : "idle")} aria-hidden="true"></span>
+                <span class="dir-srv-name">{serversLoading ? "Checking…" : "No server"}</span>
+                <span class="dir-srv-tag">{serversLoading ? "Scan" : "Offline"}</span>
+              </div>
+              <p class="agp-no-srv-note">
+                {webMode
+                  ? "Connecting to the local headless server…"
+                  : "Pair a headless Linux host to connect Director and 24/7 agents."}
+              </p>
             </div>
           )}
 
@@ -937,7 +1009,22 @@ export function RoutinesWindow() {
                 <button type="button" role="menuitem" tabIndex={-1} onClick={() => { setMenuOpen(false); setDrawer("agent-edit"); }}>Edit</button>
               )}
               {hasServer && selectedAgent && <hr />}
-              {hasServer && (
+              {!hasServer && (
+            <div class="agp-no-srv">
+              <div class="dir-srv-pill is-empty" title="No headless Linux server paired">
+                <span class={"rt-dot " + (serversLoading ? "running" : "idle")} aria-hidden="true"></span>
+                <span class="dir-srv-name">{serversLoading ? "Checking…" : "No server"}</span>
+                <span class="dir-srv-tag">{serversLoading ? "Scan" : "Offline"}</span>
+              </div>
+              <p class="agp-no-srv-note">
+                {webMode
+                  ? "Connecting to the local headless server…"
+                  : "Pair a headless Linux host to connect Director and 24/7 agents."}
+              </p>
+            </div>
+          )}
+
+          {hasServer && (
                 <button type="button" role="menuitem" tabIndex={-1} id="rt-tab-connections"
                   onClick={() => { setMenuOpen(false); setDrawer(drawer === "connections" ? null : "connections"); }}>
                   Connections
@@ -1117,11 +1204,97 @@ export function RoutinesWindow() {
                 </div>
               </div>
             </> : (
-              <div class="dir-local-empty">
-                <div class="dir-welcome-orb">{AgentIcon}</div>
-                <p>{serversLoading ? "Checking servers…" : webMode ? "Starting agents…" : "Pair a Linux server to run agents."}</p>
-                <div class="dir-local-actions">
-                  <button type="button" class="pill sm main" onClick={() => { closeRoutines(); openSetup("computers"); }}>Pair server</button>
+              <div class="dir-empty-stage">
+                <div class="dir-pair-card">
+                  <div class="dir-pair-visual" aria-hidden="true">
+                    <div class="dir-pair-node is-local">
+                      <span class="dir-pair-ico">{PAIR_DESKTOP_ICON}</span>
+                      <span class="dir-pair-lbl">{hereName}</span>
+                    </div>
+                    <div class={"dir-pair-bridge" + (serversLoading || discoveredHosts.length > 0 ? " is-live" : "")}>
+                      <span class="dir-pair-rail"><span class="dir-pair-pulse" /></span>
+                      <span class="dir-pair-hub">{AgentIcon}</span>
+                      <span class="dir-pair-rail"><span class="dir-pair-pulse delay" /></span>
+                    </div>
+                    <div class={"dir-pair-node is-remote" + (discoveredHosts.length > 0 ? " is-found" : "")}>
+                      <span class="dir-pair-ico">
+                        {PAIR_SERVER_ICON}
+                        <span class={"dir-pair-led" + (discoveredHosts.length > 0 ? " on" : serversLoading ? " scan" : "")} />
+                      </span>
+                      <span class="dir-pair-lbl">{discoveredHosts[0]?.name || "Linux server"}</span>
+                    </div>
+                  </div>
+
+                  <div class="dir-pair-copy">
+                    <span class="dir-pair-eyebrow">{webMode ? "HEADLESS HOST" : "ALWAYS-ON AGENTS"}</span>
+                    <h2>{serversLoading ? "Checking your servers…" : webMode ? "Starting agents…" : "Pair a Linux server"}</h2>
+                    <p>
+                      {serversLoading
+                        ? "Looking for paired headless Linux hosts on your network."
+                        : webMode
+                          ? "Connecting to Director and your autonomous workspace."
+                          : "Run Director, scheduled plans, and multi-stage pipelines 24/7 — even while this computer is asleep."}
+                    </p>
+                  </div>
+
+                  {!webMode && (
+                    <div class="dir-pair-caps" role="list">
+                      <div class="dir-pair-cap" role="listitem">
+                        <b>Director</b>
+                        <span>Coordinates work across projects</span>
+                      </div>
+                      <div class="dir-pair-cap" role="listitem">
+                        <b>Pipelines</b>
+                        <span>Multi-stage review, fix &amp; release</span>
+                      </div>
+                      <div class="dir-pair-cap" role="listitem">
+                        <b>Cron &amp; Watch</b>
+                        <span>Schedules that run while away</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {!webMode && discoveredHosts.length > 0 && (
+                    <div class="dir-pair-found">
+                      <span class="rt-dot ok" aria-hidden="true" />
+                      <div class="dir-pair-found-copy">
+                        <b>{discoveredHosts[0].name}</b>
+                        <small>Found on network · {discoveredHosts[0].addr}{discoveredHosts.length > 1 ? ` (+${discoveredHosts.length - 1} more)` : ""}</small>
+                      </div>
+                      <button type="button" class="pill sm main" onClick={() => { closeRoutines(); openSetup("computers"); }}>
+                        Pair now
+                      </button>
+                    </div>
+                  )}
+
+                  {!webMode && discoveredHosts.length === 0 && pairedMachines.length > 0 && (
+                    <div class="dir-pair-found is-offline">
+                      <span class="rt-dot idle" aria-hidden="true" />
+                      <div class="dir-pair-found-copy">
+                        <b>{pairedMachines.length === 1 ? pairedMachines[0].name : `${pairedMachines.length} paired computers`}</b>
+                        <small>Offline or desktop-only · pair a headless Linux server</small>
+                      </div>
+                    </div>
+                  )}
+
+                  {!webMode && (
+                    <div class="dir-pair-actions">
+                      <button type="button" class={"pill" + (discoveredHosts.length > 0 ? "" : " main")} onClick={() => { closeRoutines(); openSetup("computers"); }}>
+                        {discoveredHosts.length > 0 ? "Manage computers" : "Pair a server"}
+                      </button>
+                      <button type="button" class="pill" disabled={serversLoading} onClick={() => refreshServers()}>
+                        {serversLoading ? "Checking…" : "Check again"}
+                      </button>
+                    </div>
+                  )}
+
+                  {!webMode && (
+                    <p class="dir-pair-foot">
+                      {discoverChecked && discoveredHosts.length === 0
+                        ? "Run Fridae headless on any Linux machine or Docker host, then pair over LAN or Tailscale."
+                        : "Connects directly over LAN or Tailscale with one-time code or approval."}
+                    </p>
+                  )}
                 </div>
               </div>
             )}
@@ -1133,16 +1306,18 @@ export function RoutinesWindow() {
               <div class="dir-side-head">
                 <SlideTabs<SideTab> label="Jobs and plans" cls="dir-side-tabs" value={sideTab} onChange={setSideTab} items={[
                   { id: "jobs", domId: "rt-tab-jobs", label: "Jobs", count: openQueueCount || undefined },
-                  { id: "plans", domId: "rt-tab-plans", label: "Plans", count: routines.length || undefined },
+                  { id: "plans", domId: "rt-tab-plans", label: "Plans", count: selectedPlans.length || undefined },
                 ]} />
               </div>
               <div class="dir-side-body">
                 {sideTab === "jobs" && (
-                  <TaskQueueTab machine={machine} agents={serverAgents} tasks={tasks}
+                  <TaskQueueTab machine={machine} agents={serverAgents} tasks={selectedTasks} allTasks={tasks}
+                    scopedAgentId={selectedAgent?.id || null} scopedAgentName={isDirectorSelected ? null : (selectedAgent?.name || null)}
                     loading={hubLoading} onReload={() => reloadHub(machine)} onOpenChat={openChatFull} />
                 )}
                 {sideTab === "plans" && (
-                  <PlansPanel machine={machine} routines={routines} projects={projects} onOpenChat={openChatFull} />
+                  <PlansPanel machine={machine} routines={selectedPlans} projects={projects}
+                    agentName={isDirectorSelected ? null : (selectedAgent?.name || null)} onOpenChat={openChatFull} />
                 )}
               </div>
             </SideDrawer>

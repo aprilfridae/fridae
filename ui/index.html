@@ -202,9 +202,11 @@ html[data-transparent="1"] .step::before { background: var(--quiet); }
 .prose code { font-family: var(--mono); font-size: 12px; padding: 1px 4px; border-radius: calc(var(--r-s) * 0.5); background: var(--hover); border: 1px solid var(--line); word-break: break-all; }
 .prose pre { position: relative; margin: 0 0 12px; padding: 12px 16px; border-radius: var(--r-m); background: var(--code-bg); border: 1px solid var(--line); overflow-x: auto; }
 .prose pre code { padding: 0; border: 0; background: none; line-height: 1.55; white-space: pre; word-break: normal; }
-.prose table { border-collapse: collapse; margin: 0 0 12px; font-size: 14px; font-variant-numeric: tabular-nums; }
-.prose th { text-align: left; font-weight: 500; color: var(--dim); }
-.prose th, .prose td { padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.md-table { overflow-x: auto; margin: 0 0 12px; overflow-wrap: normal; }
+.md-table table { border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.md-table th { text-align: left; font-weight: 500; color: var(--dim); }
+.md-table th, .md-table td { padding: 8px 16px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.md-table code { white-space: nowrap; word-break: normal; }
 .err { margin: 8px 0 12px; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--bad) 28%, transparent); background: var(--bad-bg); color: var(--bad-ink); border-radius: var(--r-s); font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
 .err .pill { margin-left: 12px; vertical-align: baseline; }
 .sys-line { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 8px 0; font-size: 12px; font-weight: 500; color: var(--faint); }

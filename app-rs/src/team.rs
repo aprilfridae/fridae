@@ -255,18 +255,41 @@ fn write_models(file: &Path, listing: &Value) {
     }
 }
 
-/// Clear stale team requests at startup, then poll for new requests and refresh `team-models.json`.
+/// Clear stale team requests at startup, then watch for new requests and refresh `team-models.json`.
 pub fn watch() {
     let dir = paths::work("team-requests");
     let _ = fs::remove_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
+    let notify = crate::store_util::DirNotify::new().filter(|n| n.add_dir(&dir));
     let mut wrote: Option<std::time::Instant> = None;
-    loop {
-        let busy = crate::agents::agents().iter().any(|a| a.busy());
-        thread::sleep(Duration::from_millis(if busy { 30 } else { 400 }));
+    let mut last_models: Option<String> = None;
+    let models_path = paths::work("team-models.json");
+    while !crate::agents::shutting() {
+        let busy = crate::agents::any_busy();
         let pace = Duration::from_secs(if busy { 5 } else { 30 });
         if wrote.is_none_or(|t| t.elapsed() >= pace) {
-            write_models(&paths::work("team-models.json"), &expert_ai::for_lead());
+            let text = expert_ai::for_lead().to_string();
+            if last_models.as_deref() != Some(text.as_str()) {
+                let _ = crate::promo::write_atomic(&models_path, text.as_bytes());
+                last_models = Some(text);
+            }
             wrote = Some(std::time::Instant::now());
+        }
+        let check_dir = match &notify {
+            Some(n) => {
+                let wait = if busy { Duration::from_secs(2) } else { Duration::from_secs(10) };
+                n.wait(wait)
+            }
+            None => {
+                thread::sleep(Duration::from_millis(if busy { 150 } else { 1500 }));
+                true
+            }
+        };
+        if crate::agents::shutting() {
+            break;
+        }
+        if !check_dir {
+            continue;
         }
         for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = entry.path();

@@ -491,8 +491,8 @@ function QueueBox({ row }: { row: Row }) {
   useEffect(() => () => { timers.current.forEach((t) => clearTimeout(t)); timers.current.clear(); }, []);
 
   if (!rendered.length) return null;
-  const hook = !!caps(H.chatAi(p)).steerable_hooks, act = p.busy && hook ? "Steer now" : "Send now";
-  const tip = p.busy ? (hook ? "Give it this now. It reads it at its next step and carries on." : "Stop what it's doing and send this now.") : "Send this now.";
+  const aiCaps = caps(H.chatAi(p)), canSteer = !!(aiCaps.steerable_hooks || aiCaps.live_steer), act = p.busy && canSteer ? "Steer now" : "Send now";
+  const tip = p.busy ? (canSteer ? "Give it this now without stopping what it's doing." : "Stop what it's doing and send this now.") : "Send this now.";
   return (
     <div class="qbox">
       {rendered.map(({ item: q, leaving }) => (

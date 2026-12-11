@@ -9,6 +9,50 @@ use serde_json::{Value, json};
 pub use crate::live::{CLOSE_WAIT, IDLE, KEEP, Line, Live};
 use crate::paths;
 
+static MODELS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn model_choices(reply: &Value) -> Vec<(String, String)> {
+    reply["models"].as_array().into_iter().flatten().filter_map(|m| {
+        let value = m["value"].as_str()?;
+        let id = m["resolvedModel"].as_str().filter(|id| crate::expert_ai::model_id_ok(id)).unwrap_or(value);
+        let label = m["displayName"].as_str()?.trim();
+        (value != "default" && crate::expert_ai::model_id_ok(id) && !label.is_empty())
+            .then(|| (id.to_string(), label.to_string()))
+    }).collect()
+}
+
+pub fn models() -> Vec<(String, String)> {
+    MODELS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn refresh_models() {
+    let Some(exe) = paths::find_agent() else { return };
+    let mut cmd = Command::new(exe);
+    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json",
+        "--verbose", "--no-session-persistence", "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#,
+        "--settings", r#"{"disableAllHooks":true}"#]);
+    paths::child_env(&mut cmd, "claude");
+    if let Some(home) = crate::agents::claude_home() { cmd.env("HOME", home); }
+    let request = json!({"type":"control_request","request_id":"fridae_models","request":{"subtype":"initialize"}}).to_string();
+    if let Ok(reply) = crate::limits::ask(cmd, &[request], &|v| v["response"]["request_id"] == "fridae_models",
+        std::time::Duration::from_secs(10), "Claude Code")
+    {
+        let listed = model_choices(&reply["response"]["response"]);
+        if !listed.is_empty() { *MODELS.lock().unwrap_or_else(|e| e.into_inner()) = listed; }
+    }
+}
+
+pub fn knows(model: &str) -> bool {
+    crate::agents::MODELS.contains(&model)
+        || MODELS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(id, _)| id == model)
+}
+
+#[test]
+fn catalog_keeps_numbered_choices() {
+    let reply = json!({"models":[{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5"},{"value":"claude-sonnet-5","displayName":"Sonnet 5"},{"value":"default","displayName":"Default (recommended)"}]});
+    assert_eq!(model_choices(&reply), vec![("claude-sonnet-5-5".into(),"Sonnet 5.5".into()),("claude-sonnet-5".into(),"Sonnet 5".into())]);
+}
+
 /// True when a line begins or belongs to a Claude turn (`init` or `assistant`).
 fn turn_line(line: &[u8]) -> bool {
     serde_json::from_slice::<Value>(line).is_ok_and(|e| e["type"] == "assistant" || (e["type"] == "system" && e["subtype"] == "init"))

@@ -262,9 +262,6 @@ export async function loadTasks(machine: string): Promise<TasksReply> {
 export const postTask = (machine: string, body: Record<string, unknown>) =>
   postApiJson<TaskActionReply>(machine, "/api/tasks", body);
 
-export const triggerSynthesis = (machine: string) =>
-  postApiJson<SynthesizeReply>(machine, "/api/learning/synthesize", {}, "Could not run synthesis.");
-
 /* Status & presentation helpers */
 
 export const isTaskActive = (state: TaskState): boolean =>

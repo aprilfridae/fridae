@@ -23,7 +23,6 @@ import { apps, loadApps, openIn } from "../project/apps";
 import { openProject } from "../project/Project";
 import { needsCount, needsStrong } from "../review/model";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
-import { choose } from "../remote/remote";
 
 export type ProjectGroup = {
   key: string; name: string; primary: any; paths: string[]; badge: ProjectBadge; where: string;
@@ -114,8 +113,6 @@ export function ProjectBar() {
   const [renderedTray, setRenderedTray] = useState<SidebarTray>("closed");
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState("");
-  const [ncKey, setNcKey] = useState("");
-  const [ncMachine, setNcMachine] = useState("");
 
   const hostRef = useRef<HTMLDivElement>(null);
   const trayWrapRef = useRef<HTMLDivElement>(null);
@@ -138,8 +135,6 @@ export function ProjectBar() {
   const activeScope = useMemo(() => resolveActiveScope(scope, groups, nav.proj), [scope, groups, nav.proj]);
   const activeGroup = activeScope === ALL_PROJECTS ? null : groups.find((g) => g.key === activeScope) || null;
   const isAll = activeScope === ALL_PROJECTS;
-
-  const onlineMachines = useMemo(() => (machines || []).filter((x: any) => !troubleOf(x.id)), [machines]);
 
   const filteredGroups = useMemo(() => {
     const q = projFilter.trim().toLowerCase();
@@ -245,7 +240,7 @@ export function ProjectBar() {
 
   useLayoutEffect(() => {
     measureRef.current();
-  }, [tray, renderedTray, filteredGroups.length, actionPath, renaming, openWith.length, onlineMachines.length, ncKey, ncMachine]);
+  }, [tray, renderedTray, groups.length, filteredGroups.length, actionPath, renaming, openWith.length]);
 
   useEffect(() => {
     const inner = trayInnerRef.current;
@@ -310,14 +305,18 @@ export function ProjectBar() {
     host.showProject(hasOpen(g.primary.path) ? g.primary.path : g.paths.find(hasOpen) || g.primary.path, "chat");
   };
 
+  const openChatDraft = (path: string) => {
+    closeSidebarTray();
+    host.newChat(path);
+  };
+
+  const chatPathFor = (group: ProjectGroup) =>
+    nav.proj && group.paths.includes(nav.proj) ? nav.proj : group.primary.path;
+
   const quickNewChat = () => {
-    if (!projects.length) { host.showNewProject(); return; }
-    if (activeGroup) {
-      host.newChat(nav.proj && activeGroup.paths.includes(nav.proj) ? nav.proj : activeGroup.primary.path);
-      return;
-    }
-    if (nav.proj && !isHome(nav.proj) && projects.some((p: any) => p.path === nav.proj)) { host.newChat(nav.proj); return; }
-    host.newChat(groups[0]?.primary.path || projects[0].path);
+    if (activeGroup) { openChatDraft(chatPathFor(activeGroup)); return; }
+    if (nav.proj && !isHome(nav.proj) && projects.some((p: any) => p.path === nav.proj)) { openChatDraft(nav.proj); return; }
+    openChatDraft(groups[0]?.primary.path || projects[0].path);
   };
 
   const toggleProjects = () => {
@@ -331,15 +330,8 @@ export function ProjectBar() {
 
   const toggleNewChat = (ev: MouseEvent) => {
     if (!projects.length) { closeSidebarTray(); host.showNewProject(); return; }
-    if (ev.shiftKey) { closeSidebarTray(); quickNewChat(); return; }
+    if (ev.shiftKey) { quickNewChat(); return; }
     if (newOn) { closeSidebarTray(); return; }
-    const defGroup = activeGroup || groups[0];
-    if (defGroup) {
-      setNcKey(defGroup.key);
-      const curPath = nav.proj && defGroup.paths.includes(nav.proj) ? nav.proj : defGroup.primary.path;
-      const m = machineOf(curPath);
-      setNcMachine(m && !troubleOf(m) ? m : "");
-    }
     openSidebarTray("newchat");
   };
 
@@ -354,22 +346,6 @@ export function ProjectBar() {
     try { r = await api("/api/project", { action: "rename", path, name: clean }); } catch { r = null; }
     if (!r?.ok) host.say(r?.error || "Could not rename the project.");
     else await host.projectRenamed(path, clean);
-  };
-
-  const startChatOn = (targetM: string, path: string, group?: ProjectGroup | null) => {
-    closeSidebarTray();
-    const match = group?.paths.find((p) => machineOf(p) === targetM);
-    if (match) { host.newChat(match); return; }
-    if (machineOf(path) === targetM) { host.newChat(path); return; }
-    (choose as (m: string, opts?: { sourcePath?: string }) => void)(targetM, { sourcePath: path });
-  };
-
-  const startChatFromTray = () => {
-    const g = groups.find((x) => x.key === ncKey) || activeGroup || groups[0];
-    if (!g) { closeSidebarTray(); host.showNewProject(); return; }
-    const hasMulti = onlineMachines.length > 0 || !!machineOf(g.primary.path);
-    if (hasMulti) startChatOn(ncMachine, g.primary.path, g);
-    else { closeSidebarTray(); host.newChat(g.primary.path); }
   };
 
   const newLabel = activeGroup ? `New chat in ${activeGroup.name} (Shift+click for instant)` : !projects.length ? "Create a project" : "New chat";
@@ -442,8 +418,6 @@ export function ProjectBar() {
     const hereBox = boxOfProject(actionProj);
     const badge = actionGroup ? actionGroup.badge : projectBadge(actionProj.name, actionProj.icon, actionProj.icon_color);
     const where = actionGroup?.where || (machineOf(path) ? nameOf(machineOf(path)) : "");
-    const multiMachine = onlineMachines.length > 0 || !local;
-    const localLabel = nameOf("");
 
     trayBody = (
       <div class="sb-view" key={"actions:" + path} role="dialog" aria-label={`Actions for ${actionProj.name}`}>
@@ -477,25 +451,9 @@ export function ProjectBar() {
         </div>
 
         <div class="pa-sec">
-          {multiMachine ? (
-            <>
-              <div class="pa-label"><span>New chat on</span></div>
-              <div class="pa-chip-row">
-                <button type="button" class="pa-chip" onClick={() => startChatOn("", path, actionGroup)}>
-                  <span class="pa-dot" aria-hidden="true" /><span>{localLabel}</span>
-                </button>
-                {onlineMachines.map((m: any) => (
-                  <button key={m.id} type="button" class="pa-chip" onClick={() => startChatOn(m.id, path, actionGroup)}>
-                    <span class="pa-dot" aria-hidden="true" /><span>{m.name}</span>
-                  </button>
-                ))}
-              </div>
-            </>
-          ) : (
-            <button type="button" class="pa-act" onClick={() => { closeSidebarTray(); host.newChat(path); }}>
-              {ComposeIcon}<span>New chat</span>
-            </button>
-          )}
+          <button type="button" class="pa-act" onClick={() => openChatDraft(path)}>
+            {ComposeIcon}<span>New chat</span>
+          </button>
         </div>
 
         <div class="pa-sec">
@@ -549,69 +507,30 @@ export function ProjectBar() {
       </div>
     );
   } else if (renderedTray === "newchat") {
-    const selGroup = groups.find((g) => g.key === ncKey) || activeGroup || groups[0] || null;
-    const showMachines = onlineMachines.length > 0 || (selGroup ? !!machineOf(selGroup.primary.path) : false);
-    const localLabel = nameOf("");
-    const targetMachineLabel = ncMachine ? (onlineMachines.find((m: any) => m.id === ncMachine)?.name || nameOf(ncMachine)) : localLabel;
-
     trayBody = (
       <div class="sb-view" key="newchat" role="dialog" aria-label="New chat">
         <div class="nc-head">
           <span>New chat</span>
-          <small>{showMachines ? "Pick project & host" : "Pick project"}</small>
+          <small>Pick project</small>
         </div>
         <div class="nc-proj-grid">
-          {groups.map((g) => {
-            const sel = selGroup?.key === g.key;
-            return (
-              <button
-                key={g.key}
-                type="button"
-                class={"nc-proj-pill" + (sel ? " on" : "")}
-                aria-pressed={sel ? "true" : "false"}
-                onClick={() => {
-                  setNcKey(g.key);
-                  const m = machineOf(g.primary.path);
-                  setNcMachine(m && !troubleOf(m) ? m : "");
-                }}
-              >
-                <ProjectBadgeMark badge={g.badge} size="xs" />
-                <span class="nc-proj-name">{g.name}</span>
-              </button>
-            );
-          })}
+          {groups.map((g) => (
+            <button
+              key={g.key}
+              type="button"
+              class="nc-proj-pill"
+              onClick={() => openChatDraft(chatPathFor(g))}
+            >
+              <ProjectBadgeMark badge={g.badge} size="xs" />
+              <span class="nc-proj-name">{g.name}</span>
+            </button>
+          ))}
         </div>
-        {showMachines && (
-          <div class="pa-sec nc-mach-sec">
-            <div class="pa-label"><span>Run on computer</span></div>
-            <div class="pa-chip-row">
-              <button
-                type="button"
-                class={"pa-chip" + (ncMachine === "" ? " on" : "")}
-                aria-pressed={ncMachine === "" ? "true" : "false"}
-                onClick={() => setNcMachine("")}
-              >
-                <span class="pa-dot" aria-hidden="true" /><span>{localLabel}</span>
-              </button>
-              {onlineMachines.map((m: any) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  class={"pa-chip" + (ncMachine === m.id ? " on" : "")}
-                  aria-pressed={ncMachine === m.id ? "true" : "false"}
-                  onClick={() => setNcMachine(m.id)}
-                >
-                  <span class="pa-dot" aria-hidden="true" /><span>{m.name}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+        {!groups.length && (
+          <button type="button" class="pa-act" onClick={() => { closeSidebarTray(); host.showNewProject(); }}>
+            {PlusIcon}<span>Create a project</span>
+          </button>
         )}
-        <button type="button" class="nc-go" onClick={startChatFromTray}>
-          {selGroup
-            ? showMachines ? `Start in ${selGroup.name} · ${targetMachineLabel}` : `Start in ${selGroup.name}`
-            : "Create a project"}
-        </button>
       </div>
     );
   }
