@@ -1,12 +1,12 @@
 {
-  "built_at": 1796950946,
+  "built_at": 1796952004,
   "files": {
     "app.css": {
       "sha256": "af73ba4c9fa5f0715adb2e9e24405582592a5569a79a0a6141474e8fb51597d1",
       "size": 198313
     },
     "app.js": {
-      "sha256": "242399427028326669def9efabffef94cce20bef1ce5fd075d8c70caaeefa2e8",
+      "sha256": "43436dc890abc270faed2a4771af09d2991a6f11be4ea655c585d1e0726aa63f",
       "size": 90730
     },
     "chunks/IntegrationsTab-ORP7Y6MC.js": {
@@ -37,8 +37,8 @@
       "sha256": "7c4a31628ad48ed68edeb601e71fd2a100827534119e90848f8ff53588a4a6ad",
       "size": 71015
     },
-    "chunks/Settings-T5PF3VLA.js": {
-      "sha256": "a151d889b22a99f543c43f5eb38350ddb769baa7f0c46229969ed2fc74bc473c",
+    "chunks/Settings-SULMUZLP.js": {
+      "sha256": "b205953a6234e6c644dec1405057c7646ea0f981f3ff05a06348199e921c037c",
       "size": 79560
     },
     "chunks/UsageWindow-WLRRYSTH.js": {
@@ -186,6 +186,6 @@
       "size": 37323
     }
   },
-  "hash": "946a2f55baf3872235278e79d4bb322d0798b04bb224566c7a7716a763c5d598",
-  "version": "3.0.8"
+  "hash": "95b0616a317a097cc075d4e818461feaa9625af8b350179adc488da4704bf0d7",
+  "version": "3.0.9"
 }
