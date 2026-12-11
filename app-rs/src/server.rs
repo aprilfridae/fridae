@@ -1696,10 +1696,30 @@ impl HttpPool {
 
 static HTTP_POOL: std::sync::LazyLock<HttpPool> = std::sync::LazyLock::new(|| HttpPool::new(4));
 
+/// Routes that hold their thread for long: streams and long polls, and calls that wait on the network, a writer
+/// model or the user (git push/pull and AI-written commits, GitHub, the skill marketplace, pairing with another
+/// computer, the search index rebuild, pattern synthesis, the native file picker). They get their own thread, so a
+/// few of them at once can't take every worker of the shared pool and stall status, send and stop for every chat.
 fn is_long_lived_route(url: &str) -> bool {
     let path = url.split('?').next().unwrap_or("/");
-    matches!(path, "/api/events/stream" | "/api/remote/events/stream" | "/api/events" | "/api/chat-relay/poll" | "/mcp")
-        || path.starts_with("/m/")
+    matches!(
+        path,
+        "/api/events/stream"
+            | "/api/remote/events/stream"
+            | "/api/events"
+            | "/api/chat-relay/poll"
+            | "/mcp"
+            | "/api/git"
+            | "/api/marketplace"
+            | "/api/remote/discover"
+            | "/api/remote/pair"
+            | "/api/remote/ask"
+            | "/api/remote/ask-wait"
+            | "/api/rag/rebuild"
+            | "/api/learning/synthesize"
+            | "/api/pick-files"
+    ) || path.starts_with("/m/")
+        || path.starts_with("/api/github/")
 }
 
 fn spawn_accept_loop(server: Arc<Server>, token: String, web: Option<Arc<crate::web_ui::WebState>>, allow_mcp: bool) {
@@ -1800,6 +1820,18 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_that_wait_long_get_their_own_thread_and_quick_ones_share_the_pool() {
+        for url in ["/api/events/stream", "/api/events?after=3&wait=20", "/mcp", "/m/x", "/api/git", "/api/github/repos",
+                    "/api/marketplace?refresh=1", "/api/remote/ask", "/api/remote/ask-wait", "/api/remote/pair",
+                    "/api/remote/discover", "/api/rag/rebuild", "/api/learning/synthesize", "/api/pick-files"] {
+            assert!(is_long_lived_route(url), "{url}");
+        }
+        for url in ["/api/status", "/api/send", "/api/stop", "/api/history?id=c1", "/api/settings-start", "/api/remote/machines"] {
+            assert!(!is_long_lived_route(url), "{url}");
+        }
+    }
 
     #[test]
     fn streaming_assets_support_gzip_head_ranges_and_utf8_disposition() {
