@@ -1,13 +1,11 @@
 //! Core orchestration primitives shared across HTTP command handlers, chat turns, post-turn checkpointing,
-//! and scheduled limit recovery (adapted from T3 Code's Orchestration V2 architecture):
+//! (adapted from T3 Code's Orchestration V2 architecture):
 //!
 //! 1. [`CommandReceipts`]: idempotent request receipts keyed by `(client_request_id)` so retries and double-clicks
 //!    return the original outcome while cross-chat / cross-action reuse fails loudly with a conflict error.
 //! 2. [`EffectLane`]: per-chat ordered background worker queue so slow post-turn side effects (non-invasive git
 //!    snapshots and diffs in `turns`) settle off the UI's `"done"` path while guaranteeing next-turn sends, rewinds,
 //!    forks, and reverts await any in-flight capture (`awaitsCheckpointCapture`).
-//! 3. [`LimitRecovery`]: scheduled Studio run auto-resume tracker capped at 24 hours and cancelled whenever the
-//!    user manually stops, resumes, or ends the run.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -274,89 +272,6 @@ impl EffectLane {
 
 pub static EFFECTS: LazyLock<EffectLane> = LazyLock::new(EffectLane::new);
 
-// ------------------------------------------------------------------ scheduled usage-limit recovery
-
-/// Maximum horizon (24h) for auto-resuming a Studio run paused on a provider usage limit (mirrors T3 Code).
-pub const MAX_OVERDUE_ARM_SECS: f64 = 86_400.0;
-/// Small buffer past reported reset timestamp to avoid immediate clock-skew re-limit on wake.
-pub const RECOVERY_GRACE_SECS: f64 = 15.0;
-
-#[derive(Clone, Debug)]
-struct RecoveryArm {
-    project: String,
-    lead_id: String,
-    resume_at: f64,
-}
-
-/// Tracks Studio runs paused on a usage limit that reported a concrete reset timestamp, so `limits::watch`
-/// wakes and resumes them automatically when the window resets (unless stopped, resumed, or ended manually).
-pub struct LimitRecovery {
-    armed: Mutex<Vec<RecoveryArm>>,
-}
-
-impl LimitRecovery {
-    pub const fn new() -> Self {
-        Self { armed: Mutex::new(Vec::new()) }
-    }
-
-    /// Schedule auto-resume for `project` led by `lead_id` when `reset_at` is in `(now, now + MAX_OVERDUE_ARM_SECS]`.
-    pub fn arm(&self, project: &str, lead_id: &str, reset_at: f64, now: f64) -> bool {
-        if project.trim().is_empty() || lead_id.trim().is_empty() || !reset_at.is_finite() || !now.is_finite() {
-            return false;
-        }
-        let delta = reset_at - now;
-        if delta <= 0.0 || delta > MAX_OVERDUE_ARM_SECS {
-            return false;
-        }
-        let resume_at = reset_at + RECOVERY_GRACE_SECS;
-        let mut list = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        list.retain(|e| !projects::same(&e.project, project) && e.lead_id != lead_id);
-        list.push(RecoveryArm { project: project.to_string(), lead_id: lead_id.to_string(), resume_at });
-        true
-    }
-
-    /// Cancel any scheduled auto-resume for `project`.
-    pub fn cancel(&self, project: &str) -> bool {
-        let mut list = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        let before = list.len();
-        list.retain(|e| !projects::same(&e.project, project));
-        list.len() < before
-    }
-
-    /// Cancel any scheduled auto-resume owned by `lead_id`.
-    pub fn cancel_for_lead(&self, lead_id: &str) -> bool {
-        let mut list = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        let before = list.len();
-        list.retain(|e| e.lead_id != lead_id);
-        list.len() < before
-    }
-
-    /// Pop all due recoveries (`now >= resume_at`) as `(project, lead_id)` pairs.
-    pub fn take_due(&self, now: f64) -> Vec<(String, String)> {
-        let mut list = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        let mut due = Vec::new();
-        let mut keep = Vec::with_capacity(list.len());
-        for entry in list.drain(..) {
-            if now >= entry.resume_at {
-                due.push((entry.project, entry.lead_id));
-            } else {
-                keep.push(entry);
-            }
-        }
-        *list = keep;
-        due
-    }
-
-    /// Time until the earliest scheduled auto-resume, or `None` when none are armed.
-    pub fn next_delay(&self, now: f64) -> Option<Duration> {
-        let list = self.armed.lock().unwrap_or_else(|e| e.into_inner());
-        let min_at = list.iter().map(|e| e.resume_at).reduce(f64::min)?;
-        Some(Duration::from_secs_f64((min_at - now).max(0.0)))
-    }
-}
-
-pub static LIMIT_RECOVERY: LimitRecovery = LimitRecovery::new();
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,30 +375,5 @@ mod tests {
         TEST_LANE.await_pending("chat-a");
         assert_eq!(*order.lock().unwrap(), vec![1, 2]);
         assert!(!TEST_LANE.lanes.lock().unwrap().get("chat-a").is_some_and(|l| l.pending > 0 || l.active));
-    }
-
-    #[test]
-    fn limit_recovery_arms_takes_due_and_cancels() {
-        let rec = LimitRecovery::new();
-        let now = 1_000.0;
-
-        assert!(!rec.arm("/proj/a", "lead-1", now - 10.0, now), "past reset ignored");
-        assert!(!rec.arm("/proj/a", "lead-1", now + MAX_OVERDUE_ARM_SECS + 1.0, now), "over 24h ignored");
-        assert!(rec.arm("/proj/a", "lead-1", now + 60.0, now));
-        assert!(rec.arm("/proj/b", "lead-2", now + 300.0, now));
-
-        let delay = rec.next_delay(now).unwrap();
-        assert!((delay.as_secs_f64() - (60.0 + RECOVERY_GRACE_SECS)).abs() < 0.01);
-
-        // Before grace period elapses: nothing due.
-        assert!(rec.take_due(now + 65.0).is_empty());
-        // After grace period elapses: /proj/a pops while /proj/b stays armed.
-        let due = rec.take_due(now + 60.0 + RECOVERY_GRACE_SECS + 0.1);
-        assert_eq!(due, vec![("/proj/a".to_string(), "lead-1".to_string())]);
-        assert!(!rec.armed.lock().unwrap().iter().any(|e| projects::same(&e.project, "/proj/a")));
-        assert!(rec.armed.lock().unwrap().iter().any(|e| projects::same(&e.project, "/proj/b")));
-
-        assert!(rec.cancel_for_lead("lead-2"));
-        assert!(rec.next_delay(now).is_none());
     }
 }

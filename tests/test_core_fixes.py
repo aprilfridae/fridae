@@ -24,63 +24,6 @@ except ImportError:
     HAS_IMG_DEPS = False
 
 
-class StageMediaTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="core_stage_")
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.project = os.path.join(self.tmp, "proj")
-        self.work = os.path.join(self.tmp, "work")
-        os.makedirs(self.project)
-        os.makedirs(self.work)
-        p = mock.patch.object(rbxpaths, "WORK", self.work)
-        p.start()
-        self.addCleanup(p.stop)
-
-    def test_copy_media_rejects_symlinks_git_protected_and_dedups_case_insensitively(self):
-        import rbxstage
-        # Regular files differing only in case
-        d1 = os.path.join(self.project, "a")
-        d2 = os.path.join(self.project, "b")
-        os.makedirs(d1)
-        os.makedirs(d2)
-        f1 = os.path.join(d1, "Shot.png")
-        f2 = os.path.join(d2, "shot.png")
-        with open(f1, "wb") as f:
-            f.write(b"\x89PNG\r\n\x1a\n1")
-        with open(f2, "wb") as f:
-            f.write(b"\x89PNG\r\n\x1a\n2")
-
-        # File inside .git
-        git_dir = os.path.join(self.project, ".git")
-        os.makedirs(git_dir)
-        git_file = os.path.join(git_dir, "leak.png")
-        with open(git_file, "wb") as f:
-            f.write(b"secret")
-
-        # File inside protected app folder in WORK
-        chats_dir = os.path.join(self.work, "chats")
-        os.makedirs(chats_dir)
-        chat_file = os.path.join(chats_dir, "priv.png")
-        with open(chat_file, "wb") as f:
-            f.write(b"secret")
-
-        # Symlink inside project
-        sym = os.path.join(self.project, "link.png")
-        try:
-            os.symlink(f1, sym)
-            has_sym = True
-        except (OSError, NotImplementedError):
-            has_sym = False
-
-        paths = [f1, f2, git_file, chat_file] + ([sym] if has_sym else [])
-        kept, skipped = rbxstage._copy_media(self.project, "item1", paths)
-        self.assertEqual(kept, ["Shot.png", "shot-2.png"])
-        skipped_text = "\n".join(skipped)
-        self.assertIn("leak.png", skipped_text)
-        self.assertIn("priv.png", skipped_text)
-        if has_sym:
-            self.assertIn("link.png", skipped_text)
-
 
 class ProjectFixesTests(unittest.TestCase):
     def setUp(self):
@@ -274,15 +217,6 @@ class McpFixesTests(unittest.TestCase):
         ):
             p.start()
             self.addCleanup(p.stop)
-
-    def test_t_stage_lesson_is_recorded_in_ledger(self):
-        import rbxkit_mcp
-        import rbxlearn
-        res = rbxkit_mcp.t_stage({"action": "lesson", "text": "Always check bounds first", "scope": "game"})
-        self.assertFalse(res["isError"], res)
-        hist = rbxlearn.history()
-        self.assertEqual(len(hist), 1)
-        self.assertEqual((hist[0]["kind"], hist[0]["action"], hist[0]["by"]), ("note", "create", "ai:c99"))
 
     def test_t_guide_records_read_skills(self):
         import rbxkit_mcp

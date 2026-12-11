@@ -16,13 +16,13 @@ INSTRUCTIONS = (
     "rbxkit: Roblox Studio toolkit alongside Studio MCP (execute_luau, screen_capture, start_stop_play). "
     "rbx_studio_snippet returns ready-made Luau; rbx_codemap maps scripts and remotes; rbx_image generates or keeps "
     "project artwork (never upload unasked); rbx_generate_texture creates surface textures/decals; rbx_project handles "
-    "script checkpoints; rbx_economy simulates progression/drops; rbx_market looks up public experiences; rbx_team "
-    "delegates workers/critics in parallel. Inspect every generated image or capture before reporting done.\n"
+    "script checkpoints; rbx_economy simulates progression/drops; rbx_market looks up public experiences. "
+    "Inspect every generated image or capture before reporting done.\n"
 )
 ROBLOX_TOOLS = frozenset({
     "rbx_studio_snippet", "rbx_blender", "rbx_texture", "rbx_check_images", "rbx_icon", "rbx_animation",
     "rbx_studio_lock", "rbx_generate_texture", "rbx_vfx_package", "rbx_project", "rbx_economy",
-    "rbx_research", "rbx_market", "rbx_promo", "rbx_guide", "rbx_stage", "rbx_doctor",
+    "rbx_research", "rbx_market", "rbx_promo", "rbx_guide", "rbx_doctor",
 })
 PROJECT_TOOLS = frozenset({"rbx_codemap", "rbx_board"})
 PREFACE = (
@@ -51,7 +51,7 @@ def _general_instructions():
     extra = (" rbx_codemap maps project code before grep/reads; rbx_board tracks todo/doing/needs/done cards."
              if proj or "RBXKIT_PROJECT" not in os.environ else "")
     return ("rbxkit: Fridae tools. rbx_vault searches/saves persistent notes and profile; rbx_skill lists/loads skills; "
-            "rbx_team runs parallel specialist workers (/swarm); rbx_image creates/crops images; rbx_video inspects video." + extra)
+            "rbx_image creates/crops images; rbx_video inspects video." + extra)
 
 def roblox_on():
     return os.environ.get("RBXKIT_ROBLOX", "1").strip() != "0"
@@ -676,7 +676,6 @@ PROJECT_ACTIONS = ("info", "export_scripts", "checkpoint", "changes", "restore_s
 LEDGER_VAULT_ACTIONS = ("note", "forget", "rule_edit")
 t_market = _mod_tool("rbxmarket", lambda a: a.get("action") or ("details" if a.get("universe_ids") else "search"))
 t_research = _mod_tool("rbxresearch", "snapshot")
-t_team = _mod_tool("rbxteam", "status")
 t_board = _mod_tool("rbxboard", "list")
 
 def t_project(a):
@@ -698,16 +697,6 @@ def t_economy(a):
         return result("Give 'config': one object describing the economy (income, upgrades, ...) or the drop table "
                       '(mode "drops", items). Call with example true to see both shapes.', False)
     return _direct(rbxeconomy.run, cfg)
-
-def t_stage(a):
-    import rbxstage
-    action = a.get("action") or "status"
-    if action != "lesson":
-        return _direct(rbxstage.run, action, a)
-    import rbxlearn, rbxnotes
-    with rbxlearn.watching([(rbxnotes, "_atomic_write")]) as seen:
-        res = _direct(rbxstage.run, action, a)
-    return _recorded(res, seen)
 
 def t_vault(a):
     import rbxvault
@@ -1229,14 +1218,8 @@ def _run_tool(fn, args):
     except Exception as e:
         return result("%s: %s" % (type(e).__name__, e), False)
 
-def _team_in_time(fn, args, deadline):
-    if (args.get("action") or "").lower() in ("wait", "wait_board"):
-        left = int(deadline - time.monotonic() - BUDGET_SLACK)
-        args = dict(args, timeout=max(1, min(int(args.get("timeout") or 600), left)))
-    return fn(args)
-
 def _budgeted(name, fn, args, deadline, call=None, placed=None):
-    as_job = not (name == "rbx_job" or name in INLINE or name == "rbx_team"
+    as_job = not (name == "rbx_job" or name in INLINE
                   or (name == "rbx_promo" and args.get("action") in PROMO_INLINE))
     if placed is not None and not as_job:
         placed.set()
@@ -1245,8 +1228,6 @@ def _budgeted(name, fn, args, deadline, call=None, placed=None):
     if name in INLINE:
         with _INLINE_LOCK:
             return _run_tool(fn, args)
-    if name == "rbx_team":
-        return _run_tool(lambda a: _team_in_time(fn, a, deadline), args)
     if name == "rbx_promo" and args.get("action") in PROMO_INLINE:
         return _run_tool(fn, args)
     job = _start_job(name, args)
@@ -1541,35 +1522,6 @@ TOOLS = [
              "note": _s("add/update: optional detail, one or two sentences"),
              "column": _e(["todo", "doing", "needs", "done"], "add (default doing) / move"),
              "id": _s("move/update: the card's id from list or add")}, ["action"]), t_board),
-    ("rbx_stage",
-     "Studio mode: move the project through its stages (idea, design, build, test, launch, promote), file review items "
-     "with pictures or clips for the user to approve in the app, read their decisions, and keep lessons. Load the `studio` guide "
-     "before using it.",
-     schema({"action": _e(["status", "stage", "review", "decisions", "lesson"]),
-             "id": _e(["idea", "design", "build", "test", "launch", "promote"], "stage: which stage"),
-             "status": _e(["start", "done"], "stage: start or finish it"),
-             "title": _s("review: short title"), "summary": _s("review: what was done and what the user should check"),
-             "media": _a("review: picture or video file paths (png, jpg, webp, mp4, mov; 8 at most)"),
-             "expert": _s("review: the expert that made the work"), "blocking": _b("review: true if the run must wait for the user's yes"),
-             "replaces": _s("review: id of the older item this one replaces"),
-             "force": _b("review: replace even an item the user already approved (only when the plan itself must change)"),
-             "text": _s("lesson: one short sentence"), "scope": _e(["game", "all"], "lesson: this game or every game (default game)")}, ["action"]), t_stage),
-    ("rbx_team",
-     "Orchestrate parallel workers and critics: 'spawn' (role worker|critic, name, task >=80 chars, optional ai/model/member/expert), 'wait' (ids, timeout), 'status', 'models', 'post' (to, text, kind msg|done|verify), 'board', 'wait_board', 'studio_turn' (take|give|status).",
-     schema({"action": _e(["spawn", "status", "wait", "models", "post", "board", "wait_board", "studio_turn"]),
-             "member": _s('spawn (optional): the member\'s handle on the board, such as "shop-ui" (default: from name)'),
-             "to": _a('post: who it is for: "@name", "@role", "@all" or "@lead"'),
-             "text": _s("post: the message (for kind done, a one-line summary of your part)"),
-             "kind": _e(["msg", "done", "verify"], "post: msg (default); done when your part is finished; verify for a verifier's PASS or FAIL"),
-             "since": _n("board, wait_board: only posts after this time (a [t] from the board)"),
-             "limit": _i("board: posts to show, at most 40"), "op": _e(["take", "give", "status"], "studio_turn"),
-             "role": _e(["worker", "critic"], "spawn"), "name": _s("spawn: short title shown in the app, 34 characters at most"),
-             "task": _s("spawn: the full instructions for the new agent"),
-             "ids": _a("status (optional) and wait: task ids returned by spawn"),
-             "timeout": _i("wait: seconds, default 600, at most 840; wait_board: default 300"),
-             "expert": _s("spawn (Studio mode): a roster expert id such as coder or security; its role comes from the roster and the task is added to the expert's own instructions"),
-             "ai": _e(["claude", "gemini", "cursor", "opencode"], "spawn (optional, use sparingly): run the new agent on this AI instead of your own. The user's Setup > Experts choice for that expert wins over it; an AI that is not installed is refused with the reason. models (optional): list this AI's models in full"),
-             "model": _s("spawn (optional): a model id of that AI (or of yours when ai is left out), exactly as action 'models' lists it; one it does not offer runs on the nearest it has or on its default, and the result says which and why")}, ["action"]), t_team),
     ("rbx_promo",
      "Make vertical promo videos for a game (TikTok, Shorts, Reels): probe clips, render a recipe, check it. "
      "Read the guide first: rbx_guide topic `promo`. A long render returns a job id; poll it with action 'job'.",
@@ -1608,23 +1560,11 @@ def handle(msg, began=None, placed=None):
             raise KeyError("unknown tool: %s" % name)
         arguments, budget = clean_arguments(name, params.get("arguments")), _budget()
         if budget is not None:
-            return _with_board(_budgeted(name, fn, arguments, (began or time.monotonic()) + budget, mid, placed))
-        return _with_board(_run_tool(fn, arguments))
+            return _budgeted(name, fn, arguments, (began or time.monotonic()) + budget, mid, placed)
+        return _run_tool(fn, arguments)
     if mid is None:
         return None
     raise NotImplementedError(method)
-
-def _with_board(res):
-    if not isinstance(res, dict) or not isinstance(res.get("content"), list):
-        return res
-    try:
-        import rbxteam
-        note = rbxteam.unseen_note()
-    except Exception:
-        note = ""
-    if note:
-        res["content"].append({"type": "text", "text": note})
-    return res
 
 def _reply(msg, began=None, placed=None):
     mid = msg.get("id")

@@ -111,16 +111,6 @@ def vault_check_chars(task):
 QUESTIONS = ["how many players can one Roblox server hold", "what is the difference between a RemoteEvent and a RemoteFunction"]
 
 
-def check_expert_files():
-    """The bench's expert model must be what the files say: every guide it loads is named in the file."""
-    import rbxroster
-    for task, (expert, whole, outline) in EXPERT_NEW.items():
-        text = " ".join(rbxroster.expert(expert)["text"].split())
-        for g in whole + outline:
-            if g != "minimalist-skill":  # "the style guide PROJECT.md's Art direction names"
-                assert "`%s`" % g in text, (expert, g)
-
-
 def main():
     import rbxpaths
     rbxpaths.WORK = tempfile.mkdtemp(prefix="knowledge-bench ")
@@ -133,7 +123,6 @@ def main():
     t = time.time()
     rbxvault.load_index()
     t_vault = time.time() - t
-    check_expert_files()
     print("Index build (cold): guides+team sections %.2f s, vault notes %.2f s" % (t_sec, t_vault))
     print()
     print("| Task | Chat old | Chat new | Chat % | Expert | Expert old | Expert new | Expert % | Vault check (all) |")

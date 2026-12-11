@@ -118,7 +118,6 @@ pub fn send_as_you(agent: &Arc<Agent>, text: &str) -> Result<(), String> {
         autopilot: last.autopilot,
         overnight: last.overnight,
         full: last.full,
-        studio: last.studio,
         model: last.model.clone(),
         effort: last.effort.clone(),
         from: Sender::You,

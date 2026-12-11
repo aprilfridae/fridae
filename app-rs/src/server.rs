@@ -18,7 +18,7 @@ use crate::{
     agents::{self, MODELS},
     antigravity, attach, board, codex, cursor, expert_ai, media, opencode,
     paths::{self, PATHS, VERSION},
-    plugin, projects, promo, promo_tab, remote_common as rc, studio_run, studio_watch, team, textures, update, usage,
+    plugin, projects, promo, promo_tab, remote_common as rc, textures, update, usage,
 };
 
 // the diagnostic report (Settings › About) and the first run's welcome card
@@ -249,6 +249,15 @@ fn resolve_static_file(path: &str) -> Option<(PathBuf, &'static str, bool, bool)
     }
 }
 
+/// GET /api/review?path=<project>: the project's board cards that wait on the user ("Needs you").
+fn needs_of(path: &str) -> Value {
+    let Some(project) = projects::list().iter().filter_map(|p| p["path"].as_str()).find(|p| projects::same(p, path)).map(str::to_string) else {
+        return json!({"ok": false, "error": "That is not one of your projects."});
+    };
+    let needs: Vec<Value> = board::get(&project)["cards"].as_array().into_iter().flatten().filter(|c| c["column"] == "needs").cloned().collect();
+    json!({"ok": true, "project": project, "run": null, "items": [], "needs": needs, "lead_live": false, "waiting": false, "lead_active": false, "experts": {}})
+}
+
 #[cfg(test)]
 fn send_file_with(path: PathBuf, if_none_match: &str, cache_ctl: &str, sandbox: bool, as_attachment: bool) -> Reply {
     let resp = send_file_stream(path, if_none_match, "", "", "", cache_ctl, sandbox, as_attachment, false);
@@ -265,9 +274,6 @@ fn serve_media(path: &str, range: &str, if_range: &str, head_only: bool) -> Opti
         promo::media(&rc::unescape_url(a, false), b)
     } else if let Some(rest) = path.strip_prefix("/media/promo-style/") {
         promo_tab::style_still(&rc::unescape_url(rest, false)).map(|f| (f, "image/jpeg"))
-    } else if let Some(rest) = path.strip_prefix("/media/review/") {
-        let mut p = rest.splitn(3, '/').map(|s| rc::unescape_url(s, false));
-        studio_run::media(&p.next().unwrap_or_default(), &p.next().unwrap_or_default(), &p.next().unwrap_or_default())
     } else {
         return None;
     };
@@ -354,7 +360,7 @@ pub(crate) fn status() -> Value {
         },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
         "busy": any_busy, "max_agents": Value::Null, "slots_used": slots_used, "models": MODELS,
-        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "strong_lead": guarded.strong_lead, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "swarm_ceiling": crate::swarm::ceiling_in(&cfg), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
+        "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
         "autonomous_agents": paths::autonomous_agents_on_of(&cfg, crate::web_ui::ENABLED_ON_THIS_BUILD),
@@ -456,7 +462,6 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/chat-usage" => send_json(usage::chat_total(&qp(url, "chat"))),
         "/api/knowledge-note" => send_json(crate::knowledge_graph::note(&qp(url, "path"))),
         "/api/notes" => send_json(crate::notes::info(&qp(url, "path"))),
-        "/api/review" => send_json(studio_run::list(&qp(url, "path"))),
         "/api/events" => {
             let after = rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
             let wait = rc::query_param(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
@@ -489,7 +494,8 @@ fn get(path: &str, url: &str) -> Reply {
             send_json(crate::memory::api_get(kind.as_deref(), project.as_deref(), q.as_deref(), rc::query_param(url, "include_guides") == Some("1"), limit))
         }
         "/api/github/status" => send_json(crate::github::status(q_opt("project").as_deref())),
-        "/api/swarm" => send_json(crate::swarm::api_get(&qp(url, "lead"), rc::query_param(url, "since").and_then(|v| v.parse().ok()))),
+        "/api/agy-swarm" => send_json(crate::agy_helpers::swarm_api(&qp(url, "chat"))),
+        "/api/review" => send_json(needs_of(&qp(url, "path"))),
         "/api/rag/status" => send_json(crate::rag::status(rc::query_param(url, "mode"))),
         "/api/ui-sync/manifest" => send_json(crate::ui_sync::manifest_api()),
         "/api/dev-releases/manifest" => send_json(update::dev_releases_manifest()),
@@ -721,9 +727,7 @@ pub(crate) fn restart_into_update() {
 fn build_ask(body: &Value) -> agents::Ask {
     let flag = |k: &str| body[k].as_bool().unwrap_or(false);
     let str_opt = |k: &str| body[k].as_str().map(str::to_string);
-    // Studio mode implies full auto and overnight's loop
-    let studio = flag("studio");
-    let overnight = studio || flag("overnight");
+    let overnight = flag("overnight");
     agents::Ask {
         selftest: flag("selftest"),
         gemini: flag("gemini"),
@@ -734,7 +738,6 @@ fn build_ask(body: &Value) -> agents::Ask {
         effort: str_opt("effort"),
         attachments: body["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect(),
         kickoff: str_opt("kickoff"),
-        studio,
         app: flag("app"),
         silent: false,
         steer: body["steer"].as_bool(),
@@ -854,15 +857,12 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/compact-settings" => return send_json(paths::set_compact_settings(&body)),
         "/api/theme-now" => return send_json(crate::app_mcp::events::report_theme(&body)),
         "/api/user-theme" => return send_json(crate::user_theme::handle_post(&body)),
-        "/api/swarm" => return send_json(crate::swarm::api_post(&body)),
         "/api/memory" => return send_json(crate::memory::api_post(&body)),
         "/api/memory/sync" => return send_json(crate::memory::sync::handle_sync_post(&body)),
         "/api/skills" => return send_json(crate::skills::api_post(&body)),
         "/api/promo" => return send_json(promo::act(&body)),
         "/api/promo-engine" => return send_json(promo::engine(&body)),
         "/api/promo-start" => return send_json(promo_tab::start(&body)),
-        "/api/review" => return send_json(studio_run::review(&body)),
-        "/api/studio-run" => return send_json(studio_run::studio_run(&body)),
         "/api/project-copy" => return send_json(crate::project_copy::api(&body)),
         "/api/alerts" => return send_json(crate::alerts::set(&body)),
         "/api/background-mode" => return send_json(paths::set_background_mode(&body)),
@@ -919,10 +919,9 @@ fn post(path: &str, body: Value) -> Reply {
             }
             let project = live.and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
             if let Some(p) = project.as_deref() {
-                let mut active: Vec<PathBuf> = agents::agents().into_iter().filter(|a| a.busy()).filter_map(|a| a.project().map(PathBuf::from)).collect();
-                active.extend(crate::swarm::active_worktrees());
+                let active: Vec<PathBuf> = agents::agents().into_iter().filter(|a| a.busy()).filter_map(|a| a.project().map(PathBuf::from)).collect();
                 if !crate::turns::is_restore_isolated(Path::new(p), &active) {
-                    return json_err("Wait until every chat or swarm worktree on this project has finished.");
+                    return json_err("Wait until every chat on this project has finished.");
                 }
             }
             if path == "/api/changes/put-back" {
@@ -947,7 +946,6 @@ fn post(path: &str, body: Value) -> Reply {
             send_json(crate::orchestrator::RECEIPTS.check_or_record(body["client_request_id"].as_str(), agent_key, "stop", || {
                 if let Some(a) = target.clone() {
                     a.stop_with_helpers();
-                    crate::studio_undo::pause_if_lead(&a);
                 }
                 rc::ok_json()
             }))
@@ -1227,12 +1225,6 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/alert-test" => {
             let chat = target.as_ref().map(|a| a.id.clone()).or_else(|| agents::agents().first().map(|a| a.id.clone())).unwrap_or_default();
             send_json(crate::alerts::test(&chat))
-        }
-        "/api/strong-lead" => {
-            if let Some(on) = body["on"].as_bool() {
-                paths::update_config(|cfg| { cfg.insert(crate::swarm::STRONG_LEAD_KEY.into(), json!(on)); });
-            }
-            send_json(json!({"ok": true, "strong_lead": paths::strong_lead_on()}))
         }
         "/api/agy-fast" => send_json(match text_of("action").as_str() {
             "toggle" => crate::agy_fast::set_enabled(body["enabled"].as_bool().unwrap_or(true)),
@@ -1768,15 +1760,13 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
     let url = format!("http://127.0.0.1:{local_port}/?t={token}");
     let watchers: &[fn()] = if cfg!(feature = "window") {
         &[
-            textures::watch, team::watch, crate::swarm::watch, promo::watch, crate::limits::watch, studio_watch::watch,
-            crate::studio_undo::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            textures::watch, promo::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
         ]
     } else {
         // Headless server skips desktop-only Roblox Studio & clipboard polling threads.
         &[
-            team::watch, crate::swarm::watch, crate::limits::watch,
-            crate::skills::upkeep_watch, || crate::skills::warm(None),
+            crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
         ]
     };

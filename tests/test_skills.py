@@ -553,13 +553,11 @@ class GuideSkillTests(unittest.TestCase):
         self.assertEqual(both.count(preface), 1)
         self.assertIn("Run /PLUGROOT/scripts/x.py", both)
 
-    def test_user_skill_with_shipped_name_keeps_roster_valid(self):
-        import rbxroster
+    def test_user_skill_with_shipped_name_keeps_the_kit_copy(self):
         import rbxvault
         skill(at(self.user, "unslop"), "unslop", "My own unslop.", "User unslop.")
         self.assertIn("unslop", self.mcp._kit_guides(), "a user copy never removes a kit name")
         self.assertIn("unslop", self.mcp.KIT_GUIDES)
-        self.assertTrue(rbxroster.load())
         kit_path = os.path.normpath(os.path.join(self.mcp.KIT, self.mcp.KIT_GUIDES["unslop"][0]))
         self.assertIn(("unslop", kit_path), rbxvault.guide_files(), "the guides shelf keeps the kit's copy")
         text = self.text(self.load(name="unslop"))

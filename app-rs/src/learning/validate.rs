@@ -86,7 +86,7 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 /// The quote check: `because` stands in one of the user's own messages (`librarian::quote_found`: word for word after
 /// normalising, else about 90% of its words in one stretch).
 pub fn quoted(because: &str, span: &Span) -> bool {
-    !because.trim().is_empty() && span.user.iter().any(|m| crate::swarm::librarian::quote_found(because, m))
+    !because.trim().is_empty() && span.user.iter().any(|m| crate::librarian::quote_found(because, m))
 }
 
 fn caps_problem(item: &Value) -> Option<String> {

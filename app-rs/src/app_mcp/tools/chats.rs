@@ -468,7 +468,7 @@ fn wait(call: &Call, args: &Map<String, Value>) -> Outcome {
     call.links(vec![chip(&target)]);
     let answer = |timed_out: bool| {
         let mut out = json!({"chatId": target.id, "runId": run_id(target.turn_started()), "status": status_of(&target), "timedOut": timed_out});
-        if timed_out && target.studio_lead_loop() {
+        if timed_out && target.loops_on_its_own() {
             out["next"] = json!({"action": "end_turn", "why": "It keeps working on its own. Its replies stay in that chat: read them later with chat_read."});
         }
         out
@@ -597,11 +597,10 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
     if let Some(why) = target.refuses_messages() { return Err(fail("invalid_request", why)); }
     call.links(vec![chip(&target)]);
     let own = target.last_ask();
-    let ask = Ask { full: own.full, studio: own.studio, model: own.model, effort: own.effort, from: Sender::Chat(caller.agent.id.clone()), ..Default::default() };
+    let ask = Ask { full: own.full, model: own.model, effort: own.effort, from: Sender::Chat(caller.agent.id.clone()), ..Default::default() };
     let mut restarted = false;
     if mode_str == "restart" && target.is_working() {
         target.stop();
-        crate::studio_undo::pause_if_lead(&target);
         let end = Instant::now() + Duration::from_secs(5);
         while target.is_working() && Instant::now() < end { std::thread::sleep(Duration::from_millis(50)); }
         restarted = true;
@@ -631,7 +630,6 @@ fn interrupt(call: &Call, args: &Map<String, Value>) -> Outcome {
         return Err(fail("run_not_found", "That run is not the chat's running turn. Leave runId out for the newest."));
     }
     target.stop_with_helpers();
-    crate::studio_undo::pause_if_lead(&target);
     Ok(json!({"chatId": target.id, "runId": current, "status": "interrupt_requested"}))
 }
 
@@ -1264,20 +1262,6 @@ mod tests {
         let t = test_chat("claude");
         let got = ok(&call(&a, "chat_wait", json!({"chatId": t.id})));
         assert_eq!((got["status"].as_str(), got["timedOut"].as_bool()), (Some("idle"), Some(false)));
-        drop_chat(&t);
-        drop_chat(&a);
-    }
-
-    #[test]
-    fn chat_wait_next_for_a_studio_lead() {
-        let _serial = serial();
-        let a = caller(false);
-        let t = test_chat("claude");
-        t.set_last_ask_for_test(Ask { studio: true, ..Default::default() });
-        t.set_running_for_test(true);
-        let got = ok(&call(&a, "chat_wait", json!({"chatId": t.id, "timeoutMs": 100})));
-        assert_eq!(got["timedOut"], true);
-        assert_eq!(got["next"]["action"], "end_turn");
         drop_chat(&t);
         drop_chat(&a);
     }

@@ -28,7 +28,6 @@ export type Host = {
   setScale(v: number): void;
   setTheme(next: { id: string; mode: string }): void;
   themes(): { THEMES: any; ORDER: string[]; colors(id: string, appearance: string): any };
-  swarmCeiling(n: number): void;
   remoteEvents(list: any[]): void;
 };
 export let host: Host = new Proxy({}, { get: () => () => undefined }) as Host;

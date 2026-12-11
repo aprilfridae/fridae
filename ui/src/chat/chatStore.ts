@@ -420,7 +420,6 @@ export function event(p: any, e: any): string | void {
   const tl = tlOf(p), live = e.id > H.bootMark;
   let queueGrew = false;
   if (e.kind === "user") p.userN = (p.userN || 0) + 1;
-  if (C.startingRun && e.agent === C.startingRun && ["user", "busy", "error", "done"].includes(e.kind)) C.startingRun = "";
 
   switch (e.kind) {
     case "agent_new":

@@ -48,7 +48,7 @@ pub struct Caller {
 /// runs in Full auto (`agents::helper_ask`), so as a chat a call changes it counts as Full auto whatever it last ran.
 pub fn limits_of(agent: &agents::Agent) -> Limits {
     let ask = agent.last_ask();
-    let full = ask.full || ask.studio || agent.is_subagent();
+    let full = ask.full || agent.is_subagent();
     Limits { runtime: if full { Runtime::FullAccess } else { Runtime::ApprovalRequired } }
 }
 
@@ -203,8 +203,6 @@ mod tests {
         assert_eq!(limits_of(&a).runtime, Runtime::ApprovalRequired);
         a.set_last_ask_for_test(full());
         assert_eq!(limits_of(&a).runtime, Runtime::FullAccess);
-        a.set_last_ask_for_test(Ask { studio: true, ..Default::default() });
-        assert_eq!(limits_of(&a).runtime, Runtime::FullAccess, "Studio runs in full auto");
         a.set_last_ask_for_test(Ask { autopilot: true, overnight: true, ..Default::default() });
         assert_eq!(limits_of(&a).runtime, Runtime::ApprovalRequired, "autopilot and overnight add no rank");
         drop_chat(&a);

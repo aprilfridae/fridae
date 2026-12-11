@@ -212,7 +212,7 @@ export const aiName = (id: string) => app.AIS.find((x) => x[0] === id)?.[1] ?? (
 export const caps = (ai: string) => boxStatus()?.ai?.caps?.[ai] || {};
 export function modeKept(ai: string, id: string) {
   const m = caps(ai).modes;
-  return !m || (id === "ask" ? m.ask !== false : id === "studio" ? m.studio !== false : m.full !== false);
+  return !m || (id === "ask" ? m.ask !== false : m.full !== false);
 }
 export const allowed = () => app.status.commands || [];
 

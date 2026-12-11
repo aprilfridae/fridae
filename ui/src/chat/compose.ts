@@ -25,7 +25,7 @@ export const C = {
   runMode: "full", autoPilot: false, overNight: false, fullAuto: true,
   selfTest: get("selftest") === "1", geminiMode: get("gemini") === "1",
   chosenModel: json("models") as Record<string, string>, chosenEffort: json("efforts") as Record<string, string>,
-  pending: [] as Att[], pop: "", draftAccount: null as { ai: string; name: string } | null, startingRun: "",
+  pending: [] as Att[], pop: "", draftAccount: null as { ai: string; name: string } | null,
   followUp: (get("followup") === "steer" ? "steer" : "queue") as FollowUp,
   box: null as HTMLTextAreaElement | null,
 };
@@ -332,7 +332,7 @@ export function kickoffChat(p: any, kind: string) {
   api("/api/send", { agent: p.id, text: said, kickoff: kind, model: modelOf(p) || null, effort: effortOf(p), selftest: false, gemini: false, attachments: [], client_request_id: reqId() });
 }
 export function sendApp(p: any, said: string) {
-  api("/api/send", { agent: p.id, text: said, app: true, studio: !!p.studio, ...sendOpts(p, { overnight: C.overNight || !!p.studio, full: C.fullAuto || !!p.studio }), attachments: [], client_request_id: reqId() });
+  api("/api/send", { agent: p.id, text: said, app: true, ...sendOpts(p), attachments: [], client_request_id: reqId() });
 }
 
 function offline() {
@@ -373,7 +373,6 @@ export function send(overrideSteer?: boolean) {
   if ((!said && !ready.length) || C.pending.some((a) => !a.name && !a.failed)) return;
   if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
   const steer = !p.busy ? undefined : overrideSteer !== undefined ? overrideSteer : C.followUp === "steer" ? true : undefined;
-  if (H.leadsRun(p)) { void studioSend(p, said, ready, false, steer); return; }
   const first = idleDue(p) && !keeps(p);
   C.box!.value = ""; C.pending = []; fit(); setKeep(p, false);
   plainSend(p, said, ready, first, steer);
@@ -421,45 +420,6 @@ function unsent(p: any, said: string, ready: Att[]) {
   else { fit(); note("Your message did not go through, and you have typed something new, so it is not in the box. It said: " + said); }
 }
 
-async function studioSend(p: any, said: string, ready: Att[], chosen: boolean, steer?: boolean) {
-  const names = ready.map((a) => a.name);
-  C.box!.value = ""; C.pending = []; fit();
-  const back = (why: string, link?: string) => {
-    if (!text().trim()) C.box!.value = said;
-    if (!C.pending.length) C.pending = ready;
-    fit();
-    if (link) {
-      const b = document.createElement("button"); b.className = "linkish"; b.textContent = "Open its chat";
-      b.onclick = () => { b.parentElement?.classList.remove("on"); H.openWaiting(link); };
-      H.say(why, b);
-    } else note(why);
-  };
-  const pr = p.project;
-  if (!pr) { plainSend(p, said, ready, false, steer); return; }
-  const r = await api("/api/review?path=" + encodeURIComponent(pr.path)).catch(() => null);
-  if (!r?.ok) return back(r?.error || "Could not reach the app.");
-  H.rvAll[pr.path] = r;
-  const full = p.seed ? `${said}\n\n${p.seed}` : said;
-  if (H.runActive(r.run) && r.run.lead === p.id) {
-    p.seed = null; toLatest(tlOf(p));
-    api("/api/send", {
-      agent: p.id, text: full, studio: true, ...sendOpts(p, { autopilot: false, overnight: true, full: true }),
-      attachments: names, client_request_id: reqId(), ...(typeof steer === "boolean" ? { steer } : {}),
-    }).then((x: any) => { if (!x?.ok) unsent(p, said, ready); }, () => unsent(p, said, ready));
-    return;
-  }
-  if (!chosen) { poke(); plainSend(p, said, ready, false, steer); return; }
-  if (H.runActive(r.run)) return back("This project's studio run is led by another chat.", pr.path);
-  if (names.length) return back("Send files once the run has started: the message that starts it is words only.");
-  if (!said) return back("Say what to make, then send.");
-  C.startingRun = p.id; poke();
-  const res = await api("/api/studio-run", { action: "start", path: pr.path, idea: full, agent: p.id }).catch(() => ({ ok: false, error: "Could not reach the app." }));
-  if (!res.ok) { C.startingRun = ""; return back(res.error || "Could not start the studio run."); }
-  if (res.agent && res.agent !== p.id) C.startingRun = "";
-  p.seed = null;
-  if (res.warning) note(res.warning);
-  H.loadReview(pr.path);
-}
 
 const waitingAsk = () => { const p = cur(); return p?.asks ? Object.keys(p.asks).find((k) => p.asks[k]?.k === "tex") || null : null; };
 const sendTextureBlob = (ask: string, blob: Blob) => { const r = new FileReader(); r.onload = () => api("/api/texture", { id: ask, action: "image", data: r.result }); r.readAsDataURL(blob); };

@@ -28,7 +28,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::agents::{self, Agent};
 
@@ -64,10 +64,10 @@ const HELPER_FILE_CAP: u64 = 256 * 1024;
 /// folders: a link in agy's folder is not followed (an agent may write in a conversation's folder).
 pub fn helpers_in(dir: &Path) -> Vec<Helper> {
     let subs = dir.join(".system_generated").join("subagents");
-    if !plain_below(&subs, dir.parent().unwrap_or(dir)) {
-        return Vec::new();
-    }
-    let mut files: Vec<(PathBuf, SystemTime)> = fs::read_dir(&subs)
+    let subs_ok = plain_below(&subs, dir.parent().unwrap_or(dir));
+    let mut files: Vec<(PathBuf, SystemTime)> = subs_ok
+        .then(|| fs::read_dir(&subs).ok())
+        .flatten()
         .into_iter()
         .flatten()
         .flatten()
@@ -94,8 +94,130 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
         })
         .filter(|h| h.kind != "image-generator")
         .collect();
+    for m in swarm_members(dir) {
+        if !out.iter().any(|h| h.conversation == m.conversation) {
+            out.push(m);
+        }
+    }
     out.sort_by_key(|h| h.modified);
     out
+}
+
+/// The most bytes read of a swarm's `members.json`, and of its `board.jsonl` (its newest posts).
+const SWARM_FILE_CAP: u64 = 1024 * 1024;
+const BOARD_SHOWN: usize = 300;
+
+/// agy's own swarm (`/swarm <task>`, agy 1.6+): the chat that ran it is the coordinator, and its conversation keeps
+///   brain/<c>/.system_generated/swarm/members.json  {"title", "members": {name: {"conversation_id", "role",
+///                                                    "killed", "model", ...}}}
+///   brain/<c>/.system_generated/swarm/board.jsonl   one post a line ({"seq", "from", "to", "text", ...})
+/// Each worker runs in a conversation of its own, read like a helper's.
+fn swarm_dir(dir: &Path) -> PathBuf { dir.join(".system_generated").join("swarm") }
+
+fn read_capped(path: &Path, base: &Path, tail: bool) -> Option<String> {
+    if !plain_below(path, base) {
+        return None;
+    }
+    let mut f = fs::File::open(path).ok()?;
+    let len = f.metadata().ok().filter(|m| m.is_file())?.len();
+    if tail && len > SWARM_FILE_CAP {
+        f.seek(SeekFrom::Start(len - SWARM_FILE_CAP)).ok()?;
+    }
+    let mut buf = Vec::new();
+    f.take(SWARM_FILE_CAP).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn roster(dir: &Path) -> Option<(Value, SystemTime)> {
+    let file = swarm_dir(dir).join("members.json");
+    let base = dir.parent().unwrap_or(dir);
+    let modified = file.symlink_metadata().ok()?.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+    let v: Value = serde_json::from_str(&read_capped(&file, base, false)?).ok()?;
+    v.is_object().then_some((v, modified))
+}
+
+/// The workers of agy's swarm in conversation `dir`, as helpers (none when it ran no swarm).
+pub fn swarm_members(dir: &Path) -> Vec<Helper> {
+    let Some((v, modified)) = roster(dir) else { return Vec::new() };
+    let Some(members) = v["members"].as_object() else { return Vec::new() };
+    members
+        .iter()
+        .take(MOST_HELPERS)
+        .filter_map(|(name, m)| {
+            let conversation = m["conversation_id"].as_str().filter(|c| plain(c))?.to_string();
+            let role = m["role"].as_str().map(str::trim).filter(|r| !r.is_empty());
+            let role = match role {
+                Some(r) if !r.eq_ignore_ascii_case(name) => format!("{name} ({r})"),
+                _ => name.to_string(),
+            };
+            let state = m["state"].as_str().unwrap_or("").to_ascii_lowercase();
+            let stopped = m["killed"] == true || matches!(state.as_str(), "killed" | "stopped" | "done" | "finished");
+            Some(Helper { conversation, role, kind: "swarm".into(), working: !stopped && state == "working", stopped, modified })
+        })
+        .collect()
+}
+
+/// The (size, time) of the swarm's roster and board, to see that either moved.
+fn swarm_sig(dir: &Path) -> [(u64, Option<SystemTime>); 2] {
+    let d = swarm_dir(dir);
+    let of = |f: &str| d.join(f).symlink_metadata().map(|m| (m.len(), m.modified().ok())).unwrap_or((0, None));
+    [of("members.json"), of("board.jsonl")]
+}
+
+/// Which conversation folder each Gemini chat last worked in (newest kept), for `swarm_api`.
+static CHAT_DIRS: Mutex<VecDeque<(String, PathBuf)>> = Mutex::new(VecDeque::new());
+const MOST_CHAT_DIRS: usize = 256;
+
+fn note_chat_dir(chat: &str, dir: &Path) {
+    let mut all = CHAT_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(c, _)| c != chat);
+    all.push_back((chat.to_string(), dir.to_path_buf()));
+    while all.len() > MOST_CHAT_DIRS {
+        all.pop_front();
+    }
+}
+
+/// `GET /api/agy-swarm?chat=<id>`: agy's own swarm run by this chat, read only: its title, its workers (each with the
+/// app chat that shows its work, once shown) and its board's newest posts. `{"swarm": null}` when it ran none.
+pub fn swarm_api(chat: &str) -> Value {
+    let dir = CHAT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(c, _)| c == chat).map(|(_, d)| d.clone());
+    let Some(dir) = dir else { return json!({"ok": true, "swarm": null}) };
+    swarm_of(&dir)
+}
+
+pub(crate) fn swarm_of(dir: &Path) -> Value {
+    let Some((v, _)) = roster(dir) else { return json!({"ok": true, "swarm": null}) };
+    let members: Vec<Value> = swarm_members(dir)
+        .into_iter()
+        .map(|h| {
+            let chat = shown_as(&h.conversation).map(|(id, _)| id);
+            let busy = chat.as_deref().and_then(agents::get).is_some_and(|a| a.busy());
+            let state = if h.stopped { "stopped" } else if busy || h.working { "working" } else { "waiting" };
+            json!({"name": h.role, "chat": chat, "state": state})
+        })
+        .collect();
+    let base = dir.parent().unwrap_or(dir);
+    let board = read_capped(&swarm_dir(dir).join("board.jsonl"), base, true).unwrap_or_default();
+    let mut posts: Vec<Value> = board
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|p| p.is_object())
+        .map(|p| {
+            let text = p["text"].as_str().or_else(|| p["content"].as_str()).unwrap_or("");
+            let from = p["from"].as_str().or_else(|| p["sender"].as_str()).unwrap_or("");
+            let to: Vec<&str> = match &p["to"] {
+                Value::String(t) => vec![t.as_str()],
+                Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+                _ => Vec::new(),
+            };
+            let t = ["ts", "time", "t", "created_at"].iter().find_map(|k| p[*k].as_f64());
+            json!({"seq": p["seq"], "t": t, "from": from, "to": to, "text": crate::store_util::clamp_chars(text, 4000)})
+        })
+        .collect();
+    let skip = posts.len().saturating_sub(BOARD_SHOWN);
+    posts.drain(..skip);
+    let title = v["title"].as_str().unwrap_or("").to_string();
+    json!({"ok": true, "swarm": {"title": title, "members": members, "posts": posts}})
 }
 
 /// Whether `path` and every folder between it and `base` exist and none of them is a link.
@@ -234,6 +356,7 @@ impl Drop for Watching {
 /// A Gemini chat's turn is in conversation `dir` (`brain/<c>`): show the helpers it starts, from `since` on (a
 /// helper started by an earlier turn is shown again only if the app had not shown it, and it is still working).
 pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
+    note_chat_dir(&chat.id, &dir);
     watch_with(chat, dir, since, Duration::from_secs(1), SETTLE, GONE, 60);
 }
 
@@ -258,6 +381,7 @@ pub(crate) fn watch_with(
         let brain = dir.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut mirrors: HashMap<String, Mirror> = HashMap::new();
         let mut quiet = 0u32;
+        let mut swarm_seen = swarm_sig(&dir);
         loop {
             let mut changed = false;
             let busy = chat.busy();
@@ -350,6 +474,13 @@ pub(crate) fn watch_with(
             }
             // the look ends a minute after the chat's turn and all its helpers are over and nothing has moved, and at
             // once when the chat is closed or the app is closing
+            // agy's own swarm board or roster moved: the window reads it again (`swarm_api`)
+            let sig = swarm_sig(&dir);
+            if sig != swarm_seen {
+                swarm_seen = sig;
+                changed = true;
+                agents::BUS.put("swarm", json!({"lead": chat.id}));
+            }
             let anyone = busy || mirrors.values().any(|m| m.working);
             quiet = if changed || anyone { 0 } else { quiet + 1 };
             if quiet >= quiet_limit || agents::get(&chat.id).is_none() || agents::shutting() {
@@ -411,6 +542,40 @@ fn new_steps_capped(path: &Path, from: Reading, cap: u64) -> (Vec<Value>, Readin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agys_own_swarm_shows_its_workers_and_its_board() {
+        let root = crate::paths::test_dir("agy-swarm").join("brain");
+        let _ = fs::remove_dir_all(&root);
+        let conv = root.join("coord-1");
+        let swarm = conv.join(".system_generated").join("swarm");
+        fs::create_dir_all(&swarm).unwrap();
+        assert!(swarm_members(&conv).is_empty(), "no roster yet: no workers");
+        fs::write(swarm.join("members.json"), r#"{"title": "Shop redo", "members": {
+            "ui": {"conversation_id": "w-ui-1", "role": "Shop UI"},
+            "data": {"conversation_id": "w-data-2", "role": "data", "killed": true},
+            "bad": {"conversation_id": "../../etc", "role": "x"}}}"#).unwrap();
+        fs::write(swarm.join("board.jsonl"), "{\"seq\": 1, \"from\": \"queen\", \"to\": [\"ui\"], \"text\": \"build the shop\", \"ts\": 1700000000}\nnot json\n{\"seq\": 2, \"sender\": \"ui\", \"content\": \"done\"}\n").unwrap();
+        let mut m = swarm_members(&conv);
+        m.sort_by(|a, b| a.conversation.cmp(&b.conversation));
+        assert_eq!(m.len(), 2, "a worker whose id could leave agy's folder is left out: {m:?}");
+        assert_eq!((m[0].conversation.as_str(), m[0].stopped), ("w-data-2", true));
+        assert_eq!((m[1].conversation.as_str(), m[1].role.as_str(), m[1].kind.as_str()), ("w-ui-1", "ui (Shop UI)", "swarm"));
+        assert!(helpers_in(&conv).iter().any(|h| h.conversation == "w-ui-1"), "its workers are shown like helpers");
+        let v = swarm_of(&conv);
+        assert_eq!(v["swarm"]["title"], "Shop redo");
+        assert_eq!(v["swarm"]["members"].as_array().unwrap().len(), 2);
+        let posts = v["swarm"]["posts"].as_array().unwrap();
+        assert_eq!(posts.len(), 2, "a line that is not JSON is skipped");
+        assert_eq!((posts[0]["from"].as_str(), posts[0]["text"].as_str(), posts[0]["t"].as_f64()), (Some("queen"), Some("build the shop"), Some(1700000000.0)));
+        assert_eq!((posts[1]["from"].as_str(), posts[1]["text"].as_str()), (Some("ui"), Some("done")), "agy's other field names");
+        let before = swarm_sig(&conv);
+        fs::write(swarm.join("board.jsonl"), "{\"seq\": 3, \"from\": \"queen\", \"text\": \"next\"}\n").unwrap();
+        assert_ne!(before, swarm_sig(&conv), "a board that moved is seen");
+        // a chat that ran no swarm: none
+        assert_eq!(swarm_of(&root.join("plain"))["swarm"], Value::Null);
+        assert_eq!(swarm_api("never-ran-one")["swarm"], Value::Null);
+    }
     use serde_json::json;
 
     #[test]

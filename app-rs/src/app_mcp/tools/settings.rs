@@ -8,19 +8,18 @@ use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, car
 use crate::paths;
 
 /// The settings an agent may change: (argument, config key, Setup's words, guarded so always a card).
-const SETTABLE: [(&str, &str, &str, bool); 6] = [
+const SETTABLE: [(&str, &str, &str, bool); 5] = [
     ("newChatAi", "chat_ai", "The AI new chats start on", false),
     ("autoUpdate", "auto_update", "Install updates by itself", false),
-    ("strongLead", crate::swarm::STRONG_LEAD_KEY, "Keep the Lead on a strong model", true),
     ("leadPicksAi", crate::expert_ai::LEAD_PICKS, "Lead may pick the AI", true),
     ("geminiImages", "gemini_images", "Agents may generate images with Gemini", true),
     ("geminiPaidTextures", "gemini_use_api", "paid Gemini textures", true),
 ];
 
 /// What no tool can change, in Setup's words (the user changes these in Setup).
-const NEVER_SETTABLE: [&str; 11] = [
+const NEVER_SETTABLE: [&str; 10] = [
     "Gemini API key", "programs agents may run", "Use API keys from my environment", "Studio plugin link", "list of games",
-    "Experts table", "Knowledge index", "Most experts working at once", "OpenCode's model", "Second accounts", "Let my other computers connect",
+    "Experts table", "Knowledge index", "OpenCode's model", "Second accounts", "Let my other computers connect",
 ];
 
 pub fn defs() -> Vec<ToolDef> {
@@ -50,7 +49,6 @@ fn preferences() -> Value {
     json!({
         "newChatAi": paths::default_ai(),
         "autoUpdate": crate::update::state()["auto"].as_bool().unwrap_or(true),
-        "strongLead": paths::strong_lead_on(),
         "leadPicksAi": paths::setting(crate::expert_ai::LEAD_PICKS).as_bool().unwrap_or(true),
         "geminiImages": paths::gemini_images_on(),
         "geminiPaidTextures": paths::setting("gemini_use_api").as_bool().unwrap_or(false),
@@ -167,7 +165,7 @@ mod tests {
     #[test]
     fn settings_update_ordinary_and_guarded() {
         let _serial = serial();
-        let (chat_ai, images, strong) = (config("chat_ai"), config("gemini_images"), config(crate::swarm::STRONG_LEAD_KEY));
+        let (chat_ai, images, strong) = (config("chat_ai"), config("gemini_images"), config(crate::expert_ai::LEAD_PICKS));
         let a = caller(true);
         let n = bus_len();
         let got = ok(&call(&a, "settings_update", json!({"newChatAi": "gemini"})));
@@ -186,17 +184,17 @@ mod tests {
         let card = card.join().unwrap();
         assert_eq!((card["title"].as_str(), card["text"].as_str(), card["allow"].as_str()), (Some("Change a setting"), Some("Turn on \"Agents may generate images with Gemini\"."), Some("Turn it on")));
         let card = answer_card(&a, true);
-        ok(&call(&a, "settings_update", json!({"geminiImages": false, "strongLead": true})));
+        ok(&call(&a, "settings_update", json!({"geminiImages": false, "leadPicksAi": true})));
         let card = card.join().unwrap();
         assert_eq!((card["title"].as_str(), card["allow"].as_str()), (Some("Change settings"), Some("Change them")));
-        assert_eq!(card["text"], "Turn on \"Keep the Lead on a strong model\". Turn off \"Agents may generate images with Gemini\".", "one line each, in Setup's order");
+        assert_eq!(card["text"], "Turn on \"Lead may pick the AI\". Turn off \"Agents may generate images with Gemini\".", "one line each, in Setup's order");
         assert!(!paths::gemini_images_on());
 
         assert_eq!(rpc_error(&a, "settings_update", json!({"geminiKey": "x"})).0, -32602, "never settable");
         crate::app_mcp::drop_chat(&a);
         put_back("chat_ai", chat_ai);
         put_back("gemini_images", images);
-        put_back(crate::swarm::STRONG_LEAD_KEY, strong);
+        put_back(crate::expert_ai::LEAD_PICKS, strong);
     }
 
     #[test]
@@ -205,7 +203,7 @@ mod tests {
         let was = config("chat_ai");
         let a = caller(true);
         // The handler itself is called, so a raw null (which the MCP layer strips) still exercises the guard.
-        let args = json!({"newChatAi": "gemini", "strongLead": null}).as_object().cloned().unwrap_or_default();
+        let args = json!({"newChatAi": "gemini", "leadPicksAi": null}).as_object().cloned().unwrap_or_default();
         let sc = scope(&a);
         let flag = std::sync::atomic::AtomicBool::new(false);
         let call = crate::app_mcp::Call::new(&sc, &flag, crate::app_mcp::exposure::Mode::Full);
@@ -239,7 +237,7 @@ mod tests {
         let got = ok(&r);
         assert_eq!(got["app"], "Fridae");
         assert_eq!(got["version"], paths::VERSION);
-        for k in ["newChatAi", "autoUpdate", "strongLead", "leadPicksAi", "geminiImages", "geminiPaidTextures"] {
+        for k in ["newChatAi", "autoUpdate", "leadPicksAi", "geminiImages", "geminiPaidTextures"] {
             assert!(got["preferences"].get(k).is_some(), "{k}");
             assert!(got["labels"][k].is_string(), "{k}");
         }

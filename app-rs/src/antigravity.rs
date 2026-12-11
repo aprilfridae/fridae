@@ -360,7 +360,7 @@ fn mcp_config_path(workspace: &Path) -> PathBuf {
 
 /// Installs the swarm board `PreInvocation` hook in `<workspace>/.agents/hooks.json` (never through symlinks).
 pub(crate) fn write_hooks(workspace: &Path, agent_id: &str) {
-    let Some(hook) = crate::swarm::live::gemini_hook(agent_id) else { return };
+    let Some(hook) = crate::steer::gemini_hook(agent_id) else { return };
     let dir = workspace.join(".agents");
     let path = dir.join("hooks.json");
     if is_link(&dir) || is_link(&path) {
@@ -382,7 +382,7 @@ pub fn hook_in_place(workspace: &Path) -> bool {
     if is_link(&dir) || is_link(&path) {
         return false;
     }
-    let Some(ours) = crate::swarm::live::hook_command("gemini", "x") else { return false };
+    let Some(ours) = crate::steer::hook_command("gemini", "x") else { return false };
     let prefix = &ours[..ours.len() - 1];
     let cfg = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
     cfg[HOOK_NAME]["PreInvocation"].as_array().into_iter().flatten().filter_map(|h| h["command"].as_str())

@@ -198,10 +198,6 @@ class LongCalls(unittest.TestCase):
         # an unknown tool is the same protocol error
         ea, eb = a.reply(a.start("rbx_nope")), b.reply(b.start("rbx_nope"))
         self.assertEqual(ea["error"], eb["error"])
-        # a wait with a timeout that is no number is the same tool error, not a protocol error
-        ta, tb = a.reply(a.start("rbx_team", action="wait", ids=["w1"], timeout="soon")), b.reply(b.start("rbx_team", action="wait", ids=["w1"], timeout="soon"))
-        self.assertEqual(ta["result"], tb["result"])
-        self.assertTrue(tb["result"]["isError"])
         self.assertIn("rbx_job", b.tools())
         self.assertEqual([t for t in b.tools() if t != "rbx_job"], a.tools())
 
@@ -383,16 +379,6 @@ class LongCalls(unittest.TestCase):
         # each call's sheet is its own, not the other's or a half-written one
         self.assertEqual(got_a["content"][1]["data"], expected["small"])
         self.assertEqual(got_b["content"][1]["data"], expected["big"])
-
-    # ------------------------------------------------- waits need no job
-    def test_a_team_wait_returns_inside_the_budget_and_says_to_wait_again(self):
-        s = self.server(budget=4)
-        t0 = time.time()
-        r = s.call("rbx_team", action="wait", ids=["w1"], timeout=600)
-        self.assertLess(time.time() - t0, 4.0)
-        self.assertIn("Call wait again", text(r))
-        self.assertNotIn("NOT FINISHED YET", text(r))
-        self.assertIn("No jobs", text(s.call("rbx_job", action="list")))
 
     # ------------------------------------------ a call the client gave up
     def test_a_call_the_client_cancelled_answers_nothing_and_spends_no_result(self):

@@ -253,7 +253,6 @@ static STORE_CACHE: Mutex<Option<(PathBuf, crate::store_util::FileSig, Map<Strin
 static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 static WATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WATCH_FORCE: AtomicBool = AtomicBool::new(false);
-static WATCH_RECOVERY: AtomicBool = AtomicBool::new(false);
 static WATCH_PARKED: AtomicBool = AtomicBool::new(false);
 static LAST_PROBE: Mutex<Option<Instant>> = Mutex::new(None);
 
@@ -268,18 +267,6 @@ pub fn note_activity() {
     let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
     WATCH_ACTIVE.store(true, Ordering::SeqCst);
     if WATCH_PARKED.load(Ordering::SeqCst) { WATCH_WAKE.1.notify_all(); }
-}
-
-pub fn wake_recovery() {
-    let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-    WATCH_RECOVERY.store(true, Ordering::SeqCst);
-    WATCH_WAKE.1.notify_all();
-}
-
-fn run_due_recoveries() {
-    for (project, _) in crate::orchestrator::LIMIT_RECOVERY.take_due(paths::now_secs()) {
-        std::thread::spawn(move || { let _ = crate::studio_run::resume_from_recovery(&project); });
-    }
 }
 
 pub fn stale(max_age: Duration) -> bool {
@@ -676,7 +663,6 @@ pub fn watch() {
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
         if !WATCH_ACTIVE.swap(false, Ordering::SeqCst)
             && !WATCH_FORCE.load(Ordering::SeqCst)
-            && !WATCH_RECOVERY.load(Ordering::SeqCst)
             && !crate::agents::shutting()
         {
             drop(WATCH_WAKE.1.wait_timeout(g, Duration::from_secs(12)));
@@ -684,16 +670,11 @@ pub fn watch() {
     }
     let (mut fails, mut wait) = (0u32, EVERY);
     while !crate::agents::shutting() {
-        run_due_recoveries();
         let forced = WATCH_FORCE.swap(false, Ordering::SeqCst);
-        let _ = WATCH_RECOVERY.swap(false, Ordering::SeqCst);
-        let rec_hint = crate::orchestrator::LIMIT_RECOVERY.next_delay(paths::now_secs());
-        if !forced && let Some(rem) = probe_remaining(wait) {
-            let sleep_for = rec_hint.map_or(rem, |d| rem.min(d));
+        if !forced && let Some(sleep_for) = probe_remaining(wait) {
             if !sleep_for.is_zero() {
                 let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
                 if !WATCH_FORCE.load(Ordering::SeqCst)
-                    && !WATCH_RECOVERY.load(Ordering::SeqCst)
                     && !crate::agents::shutting()
                 {
                     drop(WATCH_WAKE.1.wait_timeout(g, sleep_for));
@@ -702,26 +683,17 @@ pub fn watch() {
             continue;
         }
         wait = if probe_all() { fails = 0; EVERY } else { fails += 1; RETRY.saturating_mul(1 << (fails - 1).min(6)).min(EVERY) };
-        run_due_recoveries();
-        let _ = WATCH_RECOVERY.swap(false, Ordering::SeqCst);
-        let rec_hint = crate::orchestrator::LIMIT_RECOVERY.next_delay(paths::now_secs());
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
         let active = WATCH_ACTIVE.swap(false, Ordering::SeqCst)
             || crate::agents::agents().iter().any(|a| a.busy()) || any_exhausted() || fails > 0;
-        let sleep_for = if active { Some(rec_hint.map_or(wait, |d| wait.min(d))) } else { rec_hint };
-        if let Some(d) = sleep_for {
-            if !d.is_zero()
-                && !WATCH_FORCE.load(Ordering::SeqCst)
-                && !WATCH_RECOVERY.load(Ordering::SeqCst)
-                && !crate::agents::shutting()
-            {
-                drop(WATCH_WAKE.1.wait_timeout(g, d));
+        if active {
+            if !wait.is_zero() && !WATCH_FORCE.load(Ordering::SeqCst) && !crate::agents::shutting() {
+                drop(WATCH_WAKE.1.wait_timeout(g, wait));
             }
         } else {
             WATCH_PARKED.store(true, Ordering::SeqCst);
             if !WATCH_ACTIVE.load(Ordering::SeqCst)
                 && !WATCH_FORCE.load(Ordering::SeqCst)
-                && !WATCH_RECOVERY.load(Ordering::SeqCst)
                 && !crate::agents::shutting()
             {
                 drop(WATCH_WAKE.1.wait(g));

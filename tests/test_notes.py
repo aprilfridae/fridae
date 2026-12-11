@@ -312,23 +312,14 @@ class Round3Tests(NotesTestCase):
             self.assertIn("[game] Boss arena lava", self.vault("search", query="how fast does the lava rise in the boss arena", shelf="game"))
             self.assertIn("[game] Boss arena lava", self.vault("search", query="how fast does the lava rise in the boss arena"))
 
-    def test_helpers_keep_lessons_to_the_game(self):
-        import rbxstage
+    def test_helpers_keep_notes_to_the_game(self):
         with self.in_project(), mock.patch.dict(os.environ, {"RBXKIT_AGENT_ROLE": "worker"}):
             for call in (lambda: self.vault("note", text="x", scope="all"),
                          lambda: self.vault("note", text="Always x.", rule=True, scope="game"),
-                         lambda: self.vault("rule_edit", old="x", text="y", scope="game"),
-                         lambda: rbxstage.run("lesson", {"project": self.project, "text": "Gaps for JumpPower 50.",
-                                                         "scope": "all"})):
+                         lambda: self.vault("rule_edit", old="x", text="y", scope="game")):
                 with self.assertRaises(KitError):
                     call()
-            rbxstage.run("lesson", {"project": self.project, "text": "Gaps for JumpPower 50 need 12 studs.", "scope": "game"})
-            text = self.vault("search", query="JumpPower gaps", shelf="game")
-        self.assertRegex(text, r"\[game\] .*\[lesson · this game ")
         self.assertFalse(os.path.exists(self.notes))
-        with self.in_project():  # the Lead or an ordinary chat may save for every game
-            rbxstage.run("lesson", {"project": self.project, "text": "Brief experts with PROJECT.md's remotes.", "scope": "all"})
-        self.assertRegex(self.vault("search", query="brief experts remotes", shelf="yours"), r"\[yours\] .*\[lesson · ")
 
 
 class StudioOffTests(unittest.TestCase):

@@ -117,10 +117,10 @@ def write_json(path, data, **options):
 
 # ------------------------------------------------------------------ write confinement
 CASE_BLIND = sys.platform in ("win32", "darwin")
-APP_FILES = ("processes.json", "usage.jsonl", "limits.json", "team-models.json", "team-models.tmp")
+APP_FILES = ("processes.json", "usage.jsonl", "limits.json")
 APP_FOLDERS = (
-    "swarm", "processes", "chats", "team-requests", "stage-requests", "texture-requests", "team-results",
-    "team-nudge", "agent-tools", "before-undo", "tool-pictures", "tool-jobs", "antigravity", ".agents",
+    "steer", "processes", "chats", "texture-requests",
+    "agent-tools", "before-undo", "tool-pictures", "tool-jobs", "antigravity", ".agents",
     "promo-cards", "no-browser",
 )
 PROJECT_PROTECTED = (".git", ".agents", ".claude", ".cursor", ".codex", ".opencode", ".mcp.json", "opencode.json")

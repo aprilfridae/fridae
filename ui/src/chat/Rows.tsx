@@ -500,7 +500,7 @@ function QueueBox({ row }: { row: Row }) {
           <div class={"you queued" + (leaving ? "" : " morph-in")}>
             <div>{q.text}</div>
             <span class="qmeta">
-              {row.paused ? "Held while the studio run is paused. Sent when you press Resume." : row.kept ? "Kept. Sent with your next message." : "Queued · sends next"}
+              {row.kept ? "Kept. Sent with your next message." : "Queued · sends next"}
               {!row.paused && !leaving && <button title={tip} onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, act)}>{act}</button>}
               {!leaving && <button onClick={(ev) => queueCall(ev, "/api/unqueue", p.id, q.qid, "Remove")}>Remove</button>}
             </span>

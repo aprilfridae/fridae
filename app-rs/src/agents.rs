@@ -30,7 +30,7 @@ use crate::{
     paths::{self, PATHS},
     plugin, projects,
     store_util::clamp_chars,
-    studio_undo, team, textures, usage,
+    textures, usage,
 };
 
 pub const MAX_ATTACH: usize = 10;
@@ -86,23 +86,19 @@ const LONG_CALLS_PROMPT: &str = include_str!("text/long_calls.txt");
 const AUTOPILOT_PROMPT: &str = include_str!("text/autopilot.txt");
 const FULL_PROMPT: &str = include_str!("text/full.txt");
 const OVERNIGHT_PROMPT: &str = include_str!("text/overnight.txt");
-const STUDIO_PROMPT: &str = include_str!("text/studio.txt");
-const KICKOFF_STUDIO: &str = include_str!("text/kickoff_studio.txt");
-const STUDIO_ROBLOX_PROMPT: &str = include_str!("text/studio_roblox.txt");
-const STUDIO_PLAIN_PROMPT: &str = include_str!("text/studio_plain.txt");
 /// Standing guidance appended to top-level chats so users can call any Fridae feature in plain English or via /command.
 const FEATURES_PROMPT: &str = "\n\n## Fridae Features (Plain English & /commands)\n\
 Keep regular project chats simple, natural, and back-and-forth. Whenever the user asks for any Fridae capability in plain English OR with a `/command`, act on it immediately:\n\
-- **Swarm (`/swarm` or \"swarm this\", \"run a swarm\", \"spin up workers\", \"do these in parallel\"):** Use `rbx_team` (`action: \"spawn\"` with distinct specialist roles, briefs, and isolated worktrees when editing; coordinate via `board`, `post`, `wait`). No special mode is required.\n\
+- **Swarm (`/swarm` or \"swarm this\", \"do these in parallel\"):** Use your own built-in subagents or swarm (Antigravity: `/swarm`; Claude Code: the Agent tool) to run independent parts in parallel, then check and combine their results.\n\
 - **Permanent Memory (`/remember` or \"remember this\", \"note that...\", dropping random tidbits/facts/decisions):** Immediately save and organize it into Fridae's Knowledge Vault with `rbx_vault` (`action: \"note\"`) in the right category/project note (never store raw secrets/passwords).\n\
 - **Memory & History Recall (`/recall` or \"what did we decide\", \"check past chats/notes\"):** Search `rbx_vault` (`action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`).\n\
 - **Goal Verification (`/goal` or \"keep going until tests pass\"):** Work end-to-end and verify with real build/test commands (and critic/visual checks where relevant) before concluding.\n\
-- **Plan & Review (`/plan`, `/review`):** Inspect first before editing for `/plan`; run an adversarial bug/security review (using a read-only `rbx_team` critic when helpful) for `/review`.";
+- **Plan & Review (`/plan`, `/review`):** Inspect first before editing for `/plan`; run an adversarial bug/security review (using a read-only subagent critic when helpful) for `/review`.";
 
 /// Expands Fridae feature slash commands (`/swarm`, `/goal`, `/remember`, `/recall`, `/plan`, `/review`)
 /// into explicit tool/workflow directives before sending to the AI, while preserving the user's original
 /// clean `/command` text in the chat transcript. Native CLI commands (`/compact`, `/learn`, etc.) pass through unchanged.
-pub(crate) fn expand_feature_command(raw: &str) -> String {
+pub(crate) fn expand_feature_command(raw: &str, ai: &str) -> String {
     let trimmed = raw.trim();
     let Some(rest_after_slash) = trimmed.strip_prefix('/') else {
         return raw.to_string();
@@ -112,12 +108,12 @@ pub(crate) fn expand_feature_command(raw: &str) -> String {
         None => (rest_after_slash, ""),
     };
     match cmd.to_ascii_lowercase().as_str() {
+        // Antigravity has a swarm of its own (`/swarm <task>`: a coordinator, workers in their own conversations, a
+        // shared board), shown in the app by `agy_helpers`: it gets the command as typed.
+        "swarm" if ai == "gemini" => raw.to_string(),
         "swarm" => {
-            if arg.is_empty() {
-                "Execute this as a Fridae Swarm: split the current task into independent specialist roles and spawn parallel workers using `rbx_team` (`action: \"spawn\"`, isolated worktrees for code edits, clear briefs), monitor with `board`/`wait`, review outputs, and synthesize the final result.".into()
-            } else {
-                format!("Execute this as a Fridae Swarm: split the request into independent specialist roles and spawn parallel workers using `rbx_team` (`action: \"spawn\"`, isolated worktrees for code edits, clear briefs), monitor with `board`/`wait`, review outputs, and synthesize the final result.\n\nRequest: {arg}")
-            }
+            let how = "Execute this as a swarm with your own built-in subagents (Claude Code: the Agent/Task tool; Codex and others: their own sub-agent feature): split the work into independent parts, run them in parallel, then check and combine their results.";
+            if arg.is_empty() { how.into() } else { format!("{how}\n\nRequest: {arg}") }
         }
         "goal" => {
             if arg.is_empty() {
@@ -149,9 +145,9 @@ pub(crate) fn expand_feature_command(raw: &str) -> String {
         }
         "review" => {
             if arg.is_empty() {
-                "The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review of the recent changes (using a read-only `rbx_team` critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.".into()
+                "The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review of the recent changes (using a read-only subagent critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.".into()
             } else {
-                format!("The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review (using a read-only `rbx_team` critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.\n\nScope: {arg}")
+                format!("The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review (using a read-only subagent critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.\n\nScope: {arg}")
             }
         }
         _ => raw.to_string(),
@@ -177,7 +173,6 @@ pub struct Ask {
     pub effort: Option<String>,
     pub attachments: Vec<String>,
     pub kickoff: Option<String>,
-    pub studio: bool,
     pub wake: bool,
     pub app: bool,
     pub typed: Option<String>,
@@ -249,8 +244,6 @@ enum Mode {
     Stopped,
     Held,
     Overnight,
-    Studio,
-    StudioLate,
     Autopilot,
 }
 
@@ -265,25 +258,17 @@ struct LoopState {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Step {
     CarryOn(&'static str),
-    Wait,
     End(&'static str),
     Idle,
 }
 
-fn loop_mode(stopped: bool, held: bool, night: bool, studio: bool) -> Mode {
-    match (stopped, held, night, studio) {
+fn loop_mode(stopped: bool, held: bool, night: bool) -> Mode {
+    match (stopped, held, night) {
         (true, ..) => Mode::Stopped,
-        (_, true, ..) => Mode::Held,
-        (_, _, true, true) => Mode::Studio,
-        (_, _, true, false) => Mode::Overnight,
-        (_, _, false, true) => Mode::StudioLate,
+        (_, true, _) => Mode::Held,
+        (_, _, true) => Mode::Overnight,
         _ => Mode::Autopilot,
     }
-}
-
-fn effective_ask(ask: &Ask, waiting: bool, last: &Ask) -> Ask {
-    let (studio, overnight, full) = if waiting && last.studio { (true, last.overnight, last.full) } else { (ask.studio, ask.overnight, ask.full) };
-    Ask { studio, overnight: overnight || studio, full: full || studio, ..ask.clone() }
 }
 
 fn cancel_ahead_in(st: &mut State, bump_gen: bool) {
@@ -316,30 +301,25 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
     st.halted = false;
     st.near_window = None;
     cancel_ahead_in(st, true);
-    let waiting = st.studio_waiting;
     st.ctx_fresh = false;
     st.compact_echo = None;
     st.turn_tools = 0;
     st.job_polls = None;
-    st.turn_progress = false;
     st.phase = TurnPhase::Preparing;
     if ask.compact.is_some() {
         st.turn_auto = false;
-        return Some(waiting);
+        return Some(false);
     }
     if !auto && ask.resend.is_none() {
-        st.pause_told = false;
         st.autopilot_left = if ask.autopilot || ask.full { AUTOPILOT_TURNS } else { 0 };
-        if !waiting {
-            st.overnight_until = if ask.overnight { now + OVERNIGHT_SECS } else { 0.0 };
-        }
+        st.overnight_until = if ask.overnight { now + OVERNIGHT_SECS } else { 0.0 };
         st.overnight_fails = 0;
         st.overnight_done = 0;
     }
     st.last_ask = Ask { attachments: Vec::new(), kickoff: None, resend: None, silent: false, ..ask.clone() };
     st.turn_auto = auto;
     st.last_used = now;
-    Some(waiting)
+    Some(false)
 }
 
 fn queue_shown(st: &State) -> (Vec<Value>, bool) {
@@ -405,8 +385,6 @@ struct SavedQueueItem {
     effort: Option<String>,
     #[serde(default, deserialize_with = "null_to_default")]
     attachments: Vec<String>,
-    #[serde(default, deserialize_with = "null_to_default")]
-    studio: bool,
     #[serde(default)]
     from: Option<String>,
 }
@@ -427,7 +405,6 @@ fn saved_queue(q: &[(String, String, Ask)]) -> Vec<Value> {
                 model: a.model.clone(),
                 effort: a.effort.clone(),
                 attachments: a.attachments.clone(),
-                studio: a.studio,
                 from: Some(a.from.as_str()),
             })
             .ok()
@@ -451,7 +428,6 @@ fn load_queue(v: &Value) -> Vec<(String, String, Ask)> {
                 model: s.model,
                 effort: s.effort,
                 attachments: s.attachments,
-                studio: s.studio,
                 from: sender_of(&json!({"kind": "user", "from": s.from})),
                 ..Default::default()
             };
@@ -509,21 +485,6 @@ fn notify_turn_idle() {
     crate::routines::wake_waiters();
 }
 
-fn resume_from_wait(st: &mut State, now: f64) -> Option<f64> {
-    if !std::mem::take(&mut st.studio_waiting) {
-        return None;
-    }
-    let left = std::mem::take(&mut st.overnight_left);
-    st.overnight_until = now + OVERNIGHT_SECS;
-    Some(left)
-}
-
-fn back_to_wait(st: &mut State, left: f64) {
-    st.studio_waiting = true;
-    st.overnight_left = left;
-    st.overnight_until = 0.0;
-}
-
 const NEXT_STEP: &str = "Carry on with the next step.";
 const TURN_FAILED: &str = "The last turn failed. Find out what went wrong, fix or work around it, then carry on.";
 
@@ -548,17 +509,10 @@ fn account_limit(msg: &str) -> bool {
         || low.contains("out of extra usage")
 }
 
-const LIMIT_END: &str = "Studio run paused: the AI's usage limit was reached. Press Resume at the top of the Lead's chat once it is back.";
-const FAILED_END: &str = "Studio run stopped: three turns in a row failed.";
 
 fn result_ok(e: &Value) -> bool { !e["is_error"].as_bool().unwrap_or(false) }
 
 fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) -> Step {
-    let studio = mode == Mode::Studio;
-    let to_wait = |s: &mut LoopState| {
-        (s.fails, s.done, s.night) = (0, 0, false);
-        Step::Wait
-    };
     match mode {
         Mode::Stopped | Mode::Held => {
             state.autopilot_left = 0;
@@ -567,50 +521,33 @@ fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) ->
             }
             Step::Idle
         }
-        Mode::Overnight | Mode::Studio => {
+        Mode::Overnight => {
             if !got_result {
                 state.fails += 1;
                 if state.fails >= 3 {
                     state.night = false;
-                    Step::End(if studio { FAILED_END } else { "Overnight mode stopped: three turns in a row failed." })
+                    Step::End("Overnight mode stopped: three turns in a row failed.")
                 } else {
                     Step::CarryOn(TURN_FAILED)
                 }
-            } else if studio && said.starts_with("STATUS: WAITING") {
-                to_wait(state)
             } else if said.starts_with("STATUS: DONE") {
                 state.fails = 0;
                 state.done += 1;
                 if state.done >= 2 {
                     state.night = false;
-                    Step::End(if studio {
-                        "Studio run finished: twice in a row there was nothing more it could do without you. What needs you is at the end of this chat."
-                    } else {
-                        "Overnight mode finished: twice in a row there was nothing more it could do without you. What needs you is at the end of this chat."
-                    })
+                    Step::End("Overnight mode finished: twice in a row there was nothing more it could do without you. What needs you is at the end of this chat.")
                 } else {
-                    Step::CarryOn(if studio {
-                        "Studio run: call rbx_stage decisions and act on every answer, then, within any limits I set in this chat, hand the next job the stages need to the right expert. If everything left waits on my answer, end with STATUS: WAITING. If the run is truly finished, say so and end with STATUS: DONE."
-                    } else {
-                        "Overnight mode: within any limits I set in this chat, pick the next most valuable thing you can do without me (the board's todo cards first, then what PROJECT.md says is missing, then bugs, polish and playtesting) and do it. If nothing inside my limits is left, say so and end with STATUS: DONE."
-                    })
+                    Step::CarryOn("Overnight mode: within any limits I set in this chat, pick the next most valuable thing you can do without me (the board's todo cards first, then what PROJECT.md says is missing, then bugs, polish and playtesting) and do it. If nothing inside my limits is left, say so and end with STATUS: DONE.")
                 }
             } else if said.starts_with("STATUS: NEEDS YOU") {
                 (state.fails, state.done) = (0, 0);
-                Step::CarryOn(if studio {
-                    "I am away. Put what you need from me on the board under needs if it is not there yet (or file it with rbx_stage review, blocking, if the run cannot pass a gate without it), then carry on with the next job that does not depend on it."
-                } else {
-                    "I am away. Put what you need from me on the board under needs if it is not there yet, then carry on with the next most valuable thing you can do without me."
-                })
+                Step::CarryOn("I am away. Put what you need from me on the board under needs if it is not there yet, then carry on with the next most valuable thing you can do without me.")
             } else {
                 (state.fails, state.done) = (0, 0);
-                Step::CarryOn(if studio { "Carry on with the next step. Call rbx_stage decisions first and act on any answer." } else { NEXT_STEP })
+                Step::CarryOn(NEXT_STEP)
             }
         }
-        Mode::Autopilot | Mode::StudioLate => {
-            if mode == Mode::StudioLate && got_result && said.starts_with("STATUS: WAITING") {
-                return to_wait(state);
-            }
+        Mode::Autopilot => {
             let go = got_result && state.autopilot_left > 0 && said.starts_with("STATUS: CONTINUE");
             state.autopilot_left = if go { state.autopilot_left - 1 } else { 0 };
             if go { Step::CarryOn(NEXT_STEP) } else { Step::Idle }
@@ -618,128 +555,14 @@ fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) ->
     }
 }
 
-const PAUSE_TEXT: &str = "The studio run is paused. Let the experts already at work finish (wait for their results with rbx_team action wait), start nothing new and hand out no new jobs, then end with STATUS: WAITING.";
-
-fn pause_step(step: Step, paused: bool, told: &mut bool, state: &mut LoopState) -> Step {
-    if !paused {
-        *told = false;
-        return step;
-    }
-    match step {
-        Step::CarryOn(_) if !*told => {
-            *told = true;
-            Step::CarryOn(PAUSE_TEXT)
-        }
-        Step::CarryOn(_) => {
-            state.night = false;
-            Step::Wait
-        }
-        other => other,
-    }
-}
-
-fn paused_carry_on<'a>(text: &'a str, told: &mut bool) -> Option<&'a str> {
-    if text == PAUSE_TEXT {
-        return Some(PAUSE_TEXT);
-    }
-    if *told {
-        return None;
-    }
-    *told = true;
-    Some(PAUSE_TEXT)
-}
-
-fn merged_studio(held: &[(String, String, Ask)], newest: bool) -> bool { newest || held.iter().any(|(_, _, a)| a.studio) }
-
-fn drop_wakes(queue: &mut Vec<(String, String, Ask)>, ended: bool) -> bool {
+fn drop_wakes(queue: &mut Vec<(String, String, Ask)>) -> bool {
     let before = queue.len();
     queue.retain(|(_, _, a)| !a.wake);
-    let mut changed = queue.len() < before;
-    if ended {
-        for (_, _, a) in queue.iter_mut().filter(|(_, _, a)| a.studio) {
-            *a = ordinary(a);
-            changed = true;
-        }
-    }
-    changed
+    queue.len() < before
 }
 
-fn ordinary(ask: &Ask) -> Ask {
-    Ask { studio: false, overnight: false, full: false, autopilot: false, wake: false, ..ask.clone() }
-}
-
-fn lead_ask(ask: &Ask, run: studio_undo::LeadOf, waiting: bool, last: &Ask) -> Option<Ask> {
-    if !run.ended {
-        return Some(effective_ask(&studio_message(ask, run.leads), waiting, last));
-    }
-    if ask.wake || (ask.kickoff.as_deref() == Some("auto") && last.studio) {
-        return None;
-    }
-    Some(if ask.studio { ordinary(ask) } else { effective_ask(ask, false, last) })
-}
 
 fn helper_ask(ask: &Ask, helper: bool) -> Ask { Ask { full: ask.full || helper, ..ask.clone() } }
-
-const RUN_ENDED: &str = "Studio run ended. Its files and the work it filed for you are kept.";
-
-fn ended_step(step: Step, ended: bool, state: &mut LoopState) -> Step {
-    match step {
-        Step::CarryOn(_) | Step::Wait if ended => {
-            state.night = false;
-            Step::End(RUN_ENDED)
-        }
-        other => other,
-    }
-}
-
-const IDLE_TURNS: u32 = 3;
-const STUCK_TURNS: u32 = 6;
-
-fn bump_turn_guard(active: bool, counter: &mut u32, limit: u32) -> bool {
-    if !active {
-        *counter = 0;
-        return false;
-    }
-    *counter += 1;
-    if *counter >= limit {
-        *counter = 0;
-        return true;
-    }
-    false
-}
-
-fn no_progress(studio: bool, carry_on: bool, got_result: bool, tools: u32, idle: &mut u32) -> bool {
-    bump_turn_guard(studio && carry_on && got_result && tools == 0, idle, IDLE_TURNS)
-}
-
-fn guarded(studio_lead: bool, experts_working: bool) -> bool { studio_lead && !experts_working }
-
-fn progress_call(name: &str, input: &Value) -> bool {
-    let short = name.rsplit("__").next().unwrap_or(name).to_ascii_lowercase();
-    let action = input["action"].as_str().map(str::to_ascii_lowercase);
-    match short.as_str() {
-        "rbx_stage" => action.map_or(input.is_null(), |a| matches!(a.as_str(), "stage" | "review" | "lesson")),
-        "rbx_team" => action.map_or(input.is_null(), |a| a == "spawn"),
-        "write" | "edit" | "multiedit" | "notebookedit" | "write_file" | "edit_file" | "apply_patch" | "replace" | "delete" => true,
-        _ => studio_tool(name),
-    }
-}
-
-fn no_progress_call(studio: bool, carry_on: bool, got_result: bool, progress: bool, stuck: &mut u32) -> bool {
-    bump_turn_guard(studio && carry_on && got_result && !progress, stuck, STUCK_TURNS)
-}
-
-fn studio_message(ask: &Ask, leads_run: bool) -> Ask { Ask { studio: ask.studio || leads_run, ..ask.clone() } }
-
-const STUDIO_FALLBACK: &str = "Studio needs a game folder, so this message ran in Ask me.";
-
-fn studio_fallback(ask: &Ask, has_project: bool) -> (Ask, Option<&'static str>) {
-    if ask.studio && !has_project {
-        (Ask { studio: false, overnight: false, full: false, autopilot: false, ..ask.clone() }, Some(STUDIO_FALLBACK))
-    } else {
-        (ask.clone(), None)
-    }
-}
 
 #[derive(Debug, PartialEq)]
 struct ModelLine {
@@ -874,35 +697,11 @@ fn account_pick_place(ai: &str, pick: &str) -> u8 {
     if pick.is_empty() { 1 } else { crate::accounts::position(ai, pick).unwrap_or(0) }
 }
 
-fn takes_night_checkpoint(ask: &Ask, auto: bool, resumed: bool, run_started: bool) -> bool {
-    ask.overnight && !auto && !resumed && !(ask.studio && run_started)
+fn takes_night_checkpoint(ask: &Ask, auto: bool, resumed: bool) -> bool {
+    ask.overnight && !auto && !resumed
 }
 
 fn studio_tool(name: &str) -> bool { name.to_ascii_lowercase().contains("roblox_studio") }
-
-fn studio_steps_since(log: &[Value], since: f64) -> Vec<Value> {
-    log.iter()
-        .filter(|e| e["kind"] == "tool" && e["studio"] == true)
-        .filter_map(|e| Some(json!({"label": e["label"], "t": e["t"].as_f64().filter(|t| *t >= since)?})))
-        .collect()
-}
-
-fn merge_run_log(log: &[Value]) -> Vec<Value> {
-    let mut out: Vec<Value> = studio_steps_since(log, f64::MIN).into_iter().map(|s| json!({"t": s["t"], "by": "Lead", "label": s["label"]})).collect();
-    for e in log.iter().filter(|e| e["kind"] == "helper_steps") {
-        let by = e["name"].as_str().unwrap_or("Expert");
-        for step in e["steps"].as_array().into_iter().flatten().filter(|s| s["t"].is_number()) {
-            out.push(json!({"t": step["t"], "by": by, "label": step["label"]}));
-        }
-    }
-    out.sort_by(|a, b| a["t"].as_f64().unwrap_or(0.0).total_cmp(&b["t"].as_f64().unwrap_or(0.0)));
-    out
-}
-
-pub fn saved_run_log(chat_id: &str) -> Vec<Value> {
-    let d = read_chat_json(chat_id).unwrap_or(Value::Null);
-    merge_run_log(d["events"].as_array().map(Vec::as_slice).unwrap_or(&[]))
-}
 
 static FRIENDLY: LazyLock<Map<String, Value>> = LazyLock::new(|| serde_json::from_str(include_str!("text/friendly.json")).unwrap_or_default());
 static GEMINI_PHRASE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)\bgemini\b.*\b(textur\w*|images?|sprites?|decals?)\b|\b(textur\w*|images?|sprites?|decals?)\b.*\bgemini\b").unwrap());
@@ -1118,7 +917,6 @@ struct State {
     writer_of: Option<String>,
     last_event: f64,
     parent: Option<String>,
-    pause_told: bool,
     swap_told: Option<String>,
     told: Vec<String>,
     model_note: Option<String>,
@@ -1152,8 +950,6 @@ struct State {
     claim: u64,
     overnight_fails: u32,
     overnight_done: u32,
-    studio_waiting: bool,
-    overnight_left: f64,
     ai: Option<String>,
     model: Option<String>,
     handover: Option<String>,
@@ -1166,12 +962,9 @@ struct State {
     turn_tools: u32,
     job_polls: Option<Instant>,
     jobs_lost: Option<String>,
-    idle_turns: u32,
     moving: bool,
     move_id: Option<String>,
     move_until: f64,
-    turn_progress: bool,
-    stuck_turns: u32,
     ctx: Context,
     ctx_fresh: bool,
     compacting: Option<CompactRow>,
@@ -2491,7 +2284,6 @@ fn idle_due(st: &State, mode: &str, now: f64) -> bool {
         && st.ai.as_deref() == Some("claude")
         && !working(st)
         && st.queue.is_empty()
-        && !st.studio_waiting
         && st.session.is_some()
         && !st.last_compacted
         && st.replies > st.idle_seen
@@ -3669,12 +3461,11 @@ fn merge_held_ask(held: &[(String, String, Ask)], tail: Option<(&str, &Ask)>) ->
     let from = merged_from(&asks);
     let base = tail.map(|(_, a)| a.clone()).unwrap_or_else(|| held.last().unwrap().2.clone());
     let attachments = asks.iter().flat_map(|a| a.attachments.iter().cloned()).collect();
-    let studio = merged_studio(held, base.studio);
     let wake = asks.iter().all(|a| a.wake);
     let app = asks.iter().all(|a| a.app || a.wake);
     let silent = asks.iter().all(|a| a.silent || a.kickoff.as_deref() == Some("auto"));
     let kickoff = if tail.is_some() { base.kickoff } else { None };
-    (text, Ask { kickoff, attachments, studio, wake, app, silent, typed, from, ..base })
+    (text, Ask { kickoff, attachments, wake, app, silent, typed, from, ..base })
 }
 
 #[derive(Serialize)]
@@ -3727,7 +3518,6 @@ impl Agent {
     fn lock_unpoisoned(&self) -> MutexGuard<'_, State> { lock_or_recover(&self.st) }
     fn put_error(&self, text: impl Into<String>) { self.put("error", json!({"text": text.into()})); }
     fn put_done(&self) { self.put("done", json!({})); }
-    fn put_studio_waiting(&self, value: bool, left: f64) { self.put("studio_waiting", json!({"value": value, "left": left.round()})); }
 
     fn touch_bus(st: &mut State, bus_id: usize) {
         if bus_id > 0 {
@@ -3742,7 +3532,7 @@ impl Agent {
         if held.is_empty() {
             return;
         }
-        if (respect_moving && self.lock().moving) || (self.studio_lead() && self.paused_run()) {
+        if respect_moving && self.lock().moving {
             self.keep_held(held);
         } else {
             self.send_held(held);
@@ -3767,7 +3557,7 @@ impl Agent {
 
     fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
         let mut out = Vec::new();
-        let (name, ai, opt_fields, project, model, account, account_pick, persistent, mut log, busy, queue, waiting, left, agent_bus_id) = {
+        let (name, ai, opt_fields, project, model, account, account_pick, persistent, mut log, busy, queue, agent_bus_id) = {
             let st = self.lock();
             let (items, kept) = queue_shown(&st);
             let q = (!items.is_empty()).then_some(json!({"agent": self.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
@@ -3792,8 +3582,6 @@ impl Agent {
                 st.log.clone(),
                 working(&st) || st.phase == TurnPhase::Ending,
                 q,
-                st.studio_waiting,
-                st.overnight_left,
                 st.last_bus_id,
             )
         };
@@ -3841,9 +3629,6 @@ impl Agent {
         if let Some(q) = queue {
             out.push(q);
         }
-        if waiting {
-            out.push(json!({"agent": self.id, "kind": "studio_waiting", "value": true, "left": left.round()}));
-        }
         (out, agent_bus_id)
     }
 
@@ -3882,11 +3667,10 @@ impl Agent {
     pub fn holds_slot(&self) -> bool { holds_slot(&self.lock()) }
 
     pub fn end_run(&self) {
-        let (was_waiting, requeued, live) = {
+        let (requeued, live) = {
             let mut st = self.lock();
-            let requeued = drop_wakes(&mut st.queue, true);
+            let requeued = drop_wakes(&mut st.queue);
             st.overnight_until = 0.0;
-            st.overnight_left = 0.0;
             st.autopilot_left = 0;
             let live = if !working(&st) {
                 st.halted = true;
@@ -3894,14 +3678,11 @@ impl Agent {
             } else {
                 None
             };
-            (std::mem::take(&mut st.studio_waiting), requeued, live)
+            (requeued, live)
         };
         spawn_close(live);
         if requeued {
             self.show_queue();
-        }
-        if was_waiting {
-            self.put_studio_waiting(false, 0.0);
         }
     }
 
@@ -3938,9 +3719,6 @@ impl Agent {
     }
 
     #[cfg(test)]
-    pub fn set_waiting_for_test(&self, on: bool) { self.lock().studio_waiting = on; }
-
-    #[cfg(test)]
     pub fn detached_for_test(id: &str, project: Option<&str>) -> Arc<Agent> {
         let a = Agent::new(id.to_string(), "Lead");
         a.lock().project = project.map(str::to_string);
@@ -3949,26 +3727,6 @@ impl Agent {
 
     pub fn parent(&self) -> Option<String> { self.lock().parent.clone() }
     pub fn note(&self, text: &str) { self.lock().notes.push(text.to_string()); }
-    pub fn run_log(&self) -> Vec<Value> { merge_run_log(&self.lock().log) }
-    pub fn studio_lead(&self) -> bool {
-        let st = self.lock();
-        st.last_ask.studio && st.role.is_none()
-    }
-
-    pub fn hand_steps_to_lead(&self) {
-        let Some(lead) = self.parent().and_then(|p| get(&p)).filter(|l| l.studio_lead()) else { return };
-        let steps = {
-            let st = self.lock();
-            studio_steps_since(&st.log, st.turn_started)
-        };
-        if !steps.is_empty() {
-            lead.put("helper_steps", json!({"name": self.name(), "agent": self.id, "steps": steps}));
-        }
-    }
-
-    fn paused_run(&self) -> bool {
-        self.project().is_some_and(|p| studio_undo::paused_lead(&p, &self.id))
-    }
 
     pub fn set_writer(&self, project: &str) { self.lock().writer_of = Some(project.to_string()); }
     pub fn writer(&self) -> Option<String> { self.lock().writer_of.clone() }
@@ -4182,11 +3940,8 @@ impl Agent {
         let Some(night) = night else {
             return json!({"ok": false, "text": "There is no overnight run in this chat to undo."});
         };
-        if night["run"] == true {
-            return json!({"ok": false, "text": "This chat leads a studio run: use Undo this run, which also puts the run's stages and review back."});
-        }
-        let back = studio_undo::put_back(
-            &studio_undo::Checkpoint {
+        let back = crate::night_undo::put_back(
+            &crate::night_undo::Checkpoint {
                 at: night["start"].as_f64().unwrap_or(0.0),
                 studio: night["studio"] == true,
                 project: night["project"].as_str(),
@@ -4196,7 +3951,7 @@ impl Agent {
                 skip_studio: files_only.then_some("Studio: left as it is (you chose to undo the files only)."),
                 exact: false,
             },
-            &studio_undo::Live,
+            &crate::night_undo::Live,
         );
         if let Some(why) = back.refused {
             let has_commit = night["commit"].is_string();
@@ -4413,7 +4168,7 @@ impl Agent {
                 remember_open();
             }
         };
-        let terminal = matches!(kind, "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "studio_waiting" | "helper_steps" | "run_undone" | "rollover" | "moved" | "compact" | "changes" | "question");
+        let terminal = matches!(kind, "images" | "error" | "done" | "renamed" | "texdone" | "night" | "night_undone" | "rollover" | "moved" | "compact" | "changes" | "question");
         let debounced = matches!(kind, "user" | "text" | "thinking" | "tool" | "context") && (kind == "user" || stale);
         if terminal || (debounced && cfg!(test)) {
             save_sync();
@@ -4722,17 +4477,10 @@ impl Agent {
             return Err(why.to_string());
         }
         let auto = ask.kickoff.as_deref() == Some("auto");
-        let hold = !auto && !self.busy() && self.paused_run();
+        let hold = false;
         let typed = !auto && !ask.wake && !ask.app && !ask.silent && ask.resend.is_none() && ask.attachments.is_empty();
-        if ask.steer.is_none() && typed && !hold && self.busy() && self.holds_slot()
-            && (crate::swarm::steer(self, text, ask) || (crate::swarm::leads(&self.id) && try_steer_codex_live(&self.lock(), text)))
-        {
-            on_accept();
-            self.put("user", json!({"text": text, "steered": true, "from": sender_for(ask).as_str()}));
-            return Ok(None);
-        }
         let want_steer = ask.steer == Some(true) && !hold && !auto && ask.resend.is_none() && ask.compact.is_none();
-        let hook_ready = want_steer && crate::swarm::steerable_now(self);
+        let hook_ready = want_steer && crate::steer::steerable_now(self);
         enum Outcome {
             SteeredHook,
             Queued { stop_running: bool },
@@ -4774,7 +4522,6 @@ impl Agent {
                 if typed {
                     self.save();
                 }
-                self.nudge();
                 if stop_running {
                     self.stop();
                 }
@@ -4791,41 +4538,6 @@ impl Agent {
         self.show_queue();
         Ok(Some(merge_held_ask(&held, Some((text, ask)))))
     }
-
-    pub fn wake_studio(self: &Arc<Self>, text: &str) {
-        if self.paused_run() {
-            return;
-        }
-        let ask = {
-            let st = self.lock();
-            Ask { studio: true, full: true, overnight: true, wake: true, model: st.last_ask.model.clone(), effort: st.last_ask.effort.clone(), from: Sender::App, ..Default::default() }
-        };
-        let (me, text) = (self.clone(), text.to_string());
-        thread::spawn(move || me.ask(&text, &ask));
-    }
-
-    fn nudge(&self) {
-        if !self.studio_lead() {
-            return;
-        }
-        let (typed, wakes) = {
-            let st = self.lock();
-            if !working(&st) || st.queue.is_empty() {
-                return;
-            }
-            let wakes = st.queue.iter().filter(|(_, _, a)| a.wake).count();
-            (st.queue.len() - wakes, wakes)
-        };
-        let dir = paths::work("team-nudge");
-        let _ = fs::create_dir_all(&dir);
-        let tmp = dir.join(format!("{}.tmp", self.id));
-        if fs::write(&tmp, json!({"typed": typed, "wakes": wakes}).to_string()).is_ok() {
-            let _ = fs::rename(&tmp, dir.join(&self.id));
-        }
-    }
-
-    pub fn nudge_file(&self) -> PathBuf { paths::work("team-nudge").join(&self.id) }
-    fn clear_nudge(&self) { let _ = fs::remove_file(self.nudge_file()); }
 
     pub fn btw(self: &Arc<Self>, question: &str) -> Option<String> {
         let question = clamp_chars(question.trim(), 4_000);
@@ -4963,7 +4675,7 @@ impl Agent {
 
     pub fn steer_hook_ready(&self) -> bool {
         match self.ai().as_str() {
-            "claude" => crate::swarm::live::hook_command("claude", &self.id).is_some(),
+            "claude" => crate::steer::hook_command("claude", &self.id).is_some(),
             "gemini" => self.lock().hook_workspace.clone().is_some_and(|w| antigravity::hook_in_place(&w)),
             _ => false,
         }
@@ -4973,11 +4685,11 @@ impl Agent {
         ask.attachments.is_empty()
             && (try_steer_claude_live(st, text)
                 || try_steer_codex_live(st, text)
-                || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::swarm::steer_now(&self.id, text, ask)))
+                || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::steer::steer_now(&self.id, text, ask)))
     }
 
     pub fn send_now(self: &Arc<Self>, qid: &str) -> bool {
-        let hook = crate::swarm::steerable_now(self);
+        let hook = crate::steer::steerable_now(self);
         enum Now {
             Idle(String, Ask),
             Steered(String, bool, Sender),
@@ -5006,10 +4718,7 @@ impl Agent {
                 self.save();
                 self.ask(&text, &ask);
             }
-            Now::Steered(text, empty, from) => {
-                if empty {
-                    self.clear_nudge();
-                }
+            Now::Steered(text, _, from) => {
                 self.show_queue();
                 self.save();
                 self.put("user", json!({"text": text, "steered": true, "from": from.as_str()}));
@@ -5026,15 +4735,12 @@ impl Agent {
     }
 
     pub fn unqueue(&self, qid: &str) -> bool {
-        let (removed, empty) = {
+        let removed = {
             let mut st = self.lock();
             let before = st.queue.len();
             st.queue.retain(|(id, _, _)| id != qid);
-            (st.queue.len() < before, st.queue.is_empty())
+            st.queue.len() < before
         };
-        if empty {
-            self.clear_nudge();
-        }
         self.show_queue();
         if removed {
             self.save();
@@ -5043,7 +4749,6 @@ impl Agent {
     }
 
     pub fn overnight(&self) -> bool { self.lock().overnight_until > paths::now_secs() }
-    pub fn studio_waiting(&self) -> bool { self.lock().studio_waiting }
     fn used(&self, turn: &usage::Turn) { self.used_in(turn, None); }
 
     fn used_in(&self, turn: &usage::Turn, session: Option<&str>) {
@@ -5192,8 +4897,7 @@ impl Agent {
     fn show_queue(&self) {
         let (items, idle) = queue_shown(&self.lock());
         let kept = idle && !items.is_empty();
-        let paused = kept && self.paused_run();
-        self.put("queued", json!({"items": items, "paused": paused, "kept": kept && !paused}));
+        self.put("queued", json!({"items": items, "paused": false, "kept": kept}));
     }
 
     fn name_from(&self, title: String) {
@@ -5235,7 +4939,6 @@ impl Agent {
             Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
             Err(e) => Err(format!("Could not start the texture tool: {e}")),
         };
-        let mut stopped = false;
         match result {
             Ok(r) => {
                 let file = r["file"].as_str().unwrap_or("");
@@ -5268,12 +4971,11 @@ impl Agent {
             }
             Err(e) => {
                 let short = e.split("\n\nPROMPT:").next().unwrap_or("").trim().to_string();
-                stopped = std::mem::take(&mut self.lock().stopped);
+                let stopped = std::mem::take(&mut self.lock().stopped);
                 self.put_error(if stopped { "Stopped.".to_string() } else { short });
             }
         }
         self.end_send();
-        team::finished(self, stopped);
         let held = self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default();
         self.dispatch_held(held, false);
     }
@@ -5295,28 +4997,7 @@ impl Agent {
             "opencode" => opencode::pick_model(asked),
             _ => asked.filter(|m| codex::models().iter().any(|(id, _)| id == m)).map(str::to_string).or_else(codex::default_model),
         };
-        let leads = !helper && self.role().is_none() && ((ask.studio && has_project) || crate::swarm::leads(&self.id));
-        let strong = crate::swarm::lead_model(leads, paths::strong_lead_on(), &self.ai(), model.as_deref(), &crate::swarm::lead_world()).filter(|(ai, _)| *ai == self.ai() || !resend);
-        let (model, lead_swap) = match strong {
-            Some((ai, strong_model)) => {
-                let (from_ai, from_model) = (self.ai(), model.unwrap_or_default());
-                if ai != from_ai {
-                    self.carry_on_with(&ai);
-                }
-                let shown = match strong_model.as_deref() {
-                    Some(m) if ai == from_ai => crate::expert_ai::model_name(&ai, m),
-                    Some(m) => format!("{} {}", crate::expert_ai::ai_name(&ai), crate::expert_ai::model_name(&ai, m)),
-                    None => crate::expert_ai::ai_name(&ai).to_string(),
-                };
-                let swap = crate::expert_ai::Swap {
-                    chat: format!("A run's Lead plans the work, so this ran on {shown}, not {}. Setup, Experts can change that.", crate::swarm::cheap_name(&from_model)),
-                    lead: format!("it ran on {}, not the cheap \"{from_model}\" as set: a run's Lead never runs on a cheap model.", strong_model.as_deref().unwrap_or(&ai)),
-                    free: false,
-                };
-                (strong_model, Some(swap))
-            }
-            None => (model, None),
-        };
+        let lead_swap: Option<crate::expert_ai::Swap> = None;
         let model_note = if compacting {
             None
         } else {
@@ -5365,10 +5046,6 @@ impl Agent {
             Some(_) => prompt += WORKER_PROMPT,
             None => {}
         }
-        if ask.studio && role.is_none() {
-            prompt += if roblox { STUDIO_ROBLOX_PROMPT } else { STUDIO_PLAIN_PROMPT };
-            prompt += &studio_lead_text(project);
-        }
         if let Some(t) = expert_text.map(str::trim).filter(|t| !t.is_empty()) {
             prompt += &format!("\n\n{t}");
         }
@@ -5377,7 +5054,6 @@ impl Agent {
             prompt += FEATURES_PROMPT;
         }
         prompt += &crate::server_agents::standing_chat_prompt(&self.id);
-        prompt += &crate::swarm::member_prompt(&self.id);
         let sort = sort_for(&self.id, project);
         if !has_session || matches!(kind, "claude" | "opencode") {
             prompt += &crate::skills::catalog(kind, sort, project, second_dir.filter(|_| kind == "claude"));
@@ -5447,25 +5123,13 @@ impl Agent {
         self.check_settings();
         crate::rag::wake();
         let has_project = self.project().is_some_and(|p| Path::new(&p).is_dir());
-        let run = match self.project().filter(|_| has_project && self.role().is_none()) {
-            Some(p) => studio_undo::lead_of(&p, &self.id),
-            None => studio_undo::LeadOf::default(),
-        };
-        let lead = {
-            let st = self.lock();
-            if compacting.is_some() { Some(ask.clone()) } else { lead_ask(ask, run, st.studio_waiting, &st.last_ask) }
-        };
-        let Some(ask) = lead else { return };
         let (ask, fallback) = if compacting.is_some() {
-            (ask, None)
+            (ask.clone(), None)
         } else {
-            let ask = &helper_ask(&ask, is_helper(&self.lock()));
-            let (mut ask, fallback) = studio_fallback(ask, has_project);
-            let (full, studio, mode_note) = crate::caps::mode_for(&self.ai(), ask.full, ask.studio);
-            if mode_note.is_some() {
-                ask = Ask { full, studio, overnight: false, autopilot: false, ..ask };
-            }
-            (ask, fallback.or(mode_note))
+            let ask = &helper_ask(ask, is_helper(&self.lock()));
+            let (full, mode_note) = crate::caps::mode_for(&self.ai(), ask.full);
+            let ask = if mode_note.is_some() { Ask { full, overnight: false, autopilot: false, ..ask.clone() } } else { ask.clone() };
+            (ask, mode_note)
         };
         let ask = &ask;
         let (selftest, mut gemini, autopilot) = (ask.selftest, ask.gemini, ask.autopilot || ask.full);
@@ -5477,17 +5141,6 @@ impl Agent {
         let (attachments, kickoff) = (ask.attachments.as_slice(), ask.kickoff.as_deref());
         let auto = kickoff == Some("auto");
         let silent = auto || ask.silent;
-        let text: &str = if auto && self.studio_lead() && self.paused_run() {
-            if resend {
-                return;
-            }
-            match paused_carry_on(text, &mut self.lock().pause_told) {
-                Some(t) => t,
-                None => return,
-            }
-        } else {
-            text
-        };
         #[cfg(test)]
         if let Some(f) = BEFORE_CLAIM_FOR_TEST.with(|f| f.borrow_mut().take()) {
             f();
@@ -5520,10 +5173,6 @@ impl Agent {
         if !resend && let Some(c) = TEXTURE_COMMAND.captures(text.trim()) {
             return self.make_texture(&c[1].to_lowercase(), c[2].trim());
         }
-        let was_left = if compacting.is_some() { None } else { resume_from_wait(&mut self.lock(), paths::now_secs()) };
-        if was_left.is_some() {
-            self.put_studio_waiting(false, 0.0);
-        }
         if !gemini && GEMINI_PHRASE.is_match(text) {
             gemini = true;
             BUS.put("mode", json!({"gemini": true}));
@@ -5553,7 +5202,7 @@ impl Agent {
                 json!({
                     "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": autopilot || ask.overnight, "auto": silent, "app": ask.wake || ask.app, "typed": ask.typed,
                     "from": sender_for(ask).as_str(), "overnight": ask.overnight, "full": ask.full, "until": self.lock().overnight_until,
-                    "studio": ask.studio, "studio_waiting": false, "fallback": fallback,
+                    "fallback": fallback,
                     "model_note": model_note.as_ref().map(|l| l.text.as_str()), "model_swap": model_note.as_ref().map(|l| l.swap), "model_told": model_note.as_ref().map(|l| l.told.clone()),
                     "images": infos.iter().filter(|i| i.kind == "image").map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>(),
                     "files": infos.iter().filter(|i| i.kind != "image").map(|i| i.label.clone()).collect::<Vec<_>>(),
@@ -5570,7 +5219,6 @@ impl Agent {
         match kickoff.filter(|_| !resend) {
             Some("new") => text += KICKOFF_NEW,
             Some("existing") => text += KICKOFF_EXISTING,
-            Some("studio") => text += KICKOFF_STUDIO,
             _ => {}
         }
         let plugin_begin = {
@@ -5595,20 +5243,13 @@ impl Agent {
                 _ => None,
             }
         };
-        if !resend && compacting.is_none() && takes_night_checkpoint(ask, auto, resumed, run.started) {
+        if !resend && compacting.is_none() && takes_night_checkpoint(ask, auto, resumed) {
             let start = self.turn_started();
             plugin::pin(start);
             let project = self.project().filter(|p| Path::new(p).is_dir());
-            if let Some(p) = project.as_deref().filter(|_| ask.studio) {
-                studio_undo::ensure_gitignore(Path::new(p));
-            }
-            let commit = project.as_deref().and_then(|p| projects::night_checkpoint(p, ask.studio));
+            let commit = project.as_deref().and_then(|p| projects::night_checkpoint(p, false));
             let studio = plugin::connected() && roblox_for(&self.id, project.as_deref());
-            self.put("night", json!({"start": start, "commit": commit, "project": project, "studio": studio, "run": ask.studio}));
-            if let Some(p) = project.as_deref().filter(|_| ask.studio) {
-                let saved = studio_undo::Saved { git_failed: commit.is_none() && projects::is_repo(p), commit, studio, at: start };
-                studio_undo::record_start(p, &self.id, &saved);
-            }
+            self.put("night", json!({"start": start, "commit": commit, "project": project, "studio": studio}));
         }
         let notes = if resend || compacting.is_some() { Vec::new() } else { std::mem::take(&mut self.lock().notes) };
         if !notes.is_empty() {
@@ -5670,15 +5311,9 @@ impl Agent {
             self.end_send();
             crate::turns::forget(&self.id);
             self.put_error(missing);
-            #[cfg(not(test))]
-            team::finished(self, false);
             self.put_done();
             if !self.lock().queue.is_empty() {
                 self.show_queue();
-            }
-            if let Some(left) = was_left {
-                back_to_wait(&mut self.lock(), left);
-                self.put_studio_waiting(true, left);
             }
             return;
         };
@@ -5710,10 +5345,10 @@ impl Agent {
         if compacting.is_some() && { let st = self.lock(); st.session.is_none() || st.handover.is_some() } {
             return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
-        text = expand_feature_command(&text);
+        text = expand_feature_command(&text, &self.ai());
         let body = text.clone();
         text = with_handover(&self.lock(), &text);
-        let switches = [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (autopilot || ask.overnight, AUTOPILOT_PROMPT), (ask.overnight, OVERNIGHT_PROMPT), (ask.full, FULL_PROMPT), (ask.studio, STUDIO_PROMPT)]
+        let switches = [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (autopilot || ask.overnight, AUTOPILOT_PROMPT), (ask.overnight, OVERNIGHT_PROMPT), (ask.full, FULL_PROMPT)]
             .iter()
             .filter(|(on, _)| *on)
             .map(|(_, t)| *t)
@@ -5899,7 +5534,7 @@ impl Agent {
                     prompt: &prompt, prompt_file: &write_prompt_file(&self.id, &prompt),
                     kit: &PATHS.kit, project: project.as_deref(), model, effort, work: &PATHS.work,
                     keys_on: paths::env_keys_on(), config_dir: second_dir.as_deref(),
-                    settings: crate::swarm::live::claude_settings(&self.id).as_deref(),
+                    settings: crate::steer::claude_settings(&self.id).as_deref(),
                 });
                 launch.toolbox(toolbox.as_ref());
                 launch.auto_compact = paths::compact_after();
@@ -5984,15 +5619,13 @@ impl Agent {
     fn ended_early(self: &Arc<Self>, reason: &str, stopped: bool) {
         self.end_send();
         let before = self.queued();
-        crate::swarm::steer_left(self);
+        crate::steer::steer_left(self);
         let steered_back = self.queued() > before;
         if self.lock().compact_turn.is_some() {
-            team::release(self);
             return self.end_compact_turn(stopped, (!stopped).then(|| reason.to_string()));
         }
         crate::turns::forget(&self.id);
         self.put_error(reason);
-        team::finished(self, stopped);
         self.lock().jobs_lost = None;
         let held = if stopped {
             self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default()
@@ -6632,9 +6265,6 @@ impl Agent {
                                         st.skill_calls.insert(id.to_string(), loads);
                                     }
                                 }
-                                if progress_call(full, &b["input"]) {
-                                    self.lock().turn_progress = true;
-                                }
                                 if !self.toolbox_step(full) {
                                     self.show_step(&short, studio_tool(full), &b["input"], b["id"].as_str());
                                 }
@@ -6825,9 +6455,6 @@ impl Agent {
 
     fn handle_other_tool(&self, name: &str, input: &Value, has_args: bool) {
         self.flush_thinking();
-        if progress_call(name, input) {
-            self.lock().turn_progress = true;
-        }
         if has_args {
             let loads = crate::skills::skill_loads(name, input);
             if !loads.is_empty() {
@@ -7129,7 +6756,6 @@ impl Agent {
         }
         crate::turns::forget(&self.id);
         self.put_error("Stopped.");
-        team::finished(self, true);
         self.lock().jobs_lost = None;
         let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
         if let Some(p) = self.project() {
@@ -7302,11 +6928,9 @@ impl Agent {
                 self.keychain_warning(kind, &name);
             }
         }
-        self.clear_nudge();
         self.drop_jobs(Some(&crate::jobs::file(&self.id)), false);
         let held = std::mem::take(&mut self.lock().roll_hold);
         if !stopped && result_error && account_limit_of(kind, &result_text) && self.roll_over(kind, &result_text, limit_reset, held) {
-            self.nudge();
             crate::limits::wake_watch();
             return;
         }
@@ -7390,7 +7014,6 @@ impl Agent {
             row.state = if stopped { "stopped" } else if failure.is_some() { "failed" } else { "done" };
             self.show_row(&row, None, failure.as_deref().filter(|_| row.state == "failed"));
         }
-        team::finished(self, stopped);
         self.lock().jobs_lost = None;
         if crate::turns::has_pending(&self.id) {
             let me = self.clone();
@@ -7404,49 +7027,22 @@ impl Agent {
         crate::learning::after_turn(self, &crate::learning::End { stopped, failed: result_error || !got_result, compaction });
         let reply = self.last_reply();
         let last_line = reply.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
-        let mut said = last_line.to_uppercase();
-        let paused = self.studio_lead() && self.paused_run();
-        let ended = self.studio_lead() && self.project().is_some_and(|p| studio_undo::lead_of(&p, &self.id).ended);
-        let experts_working = !working_helpers_of(&self.id).is_empty();
-        {
-            let mut st = self.lock();
-            let lead = guarded(st.last_ask.studio && st.role.is_none(), experts_working);
-            let (carry_on, tools, progress) = (st.turn_auto, st.turn_tools, st.turn_progress);
-            let ok = got_result && !result_error;
-            let idle = no_progress(lead, carry_on, ok, tools, &mut st.idle_turns);
-            let stuck = no_progress_call(lead, carry_on, ok, progress, &mut st.stuck_turns);
-            if idle || stuck {
-                said = "STATUS: WAITING".to_string();
-            }
-        }
+        let said = last_line.to_uppercase();
         let moving = self.lock().moving;
-        if (paused || moving) && !held.is_empty() {
+        if moving && !held.is_empty() {
             self.keep_held(std::mem::take(&mut held));
         }
         let mut night_over: Option<&str> = None;
-        let mut waiting: Option<f64> = None;
         let carry_on: Option<(Ask, &str)> = {
             let mut st = self.lock();
             let next = Ask { kickoff: Some("auto".to_string()), from: Sender::App, ..st.last_ask.clone() };
             let now = paths::now_secs();
             let night = st.overnight_until > now;
             let mut ls = LoopState { autopilot_left: st.autopilot_left, fails: st.overnight_fails, done: st.overnight_done, night };
-            let step = next_step(loop_mode(stopped, !held.is_empty(), night, st.last_ask.studio), got_result && !result_error, &said, &mut ls);
-            let step = ended_step(pause_step(step, paused, &mut st.pause_told, &mut ls), ended, &mut ls);
-            let step = if night && st.last_ask.studio && !stopped && !ended && result_error && usage_limit(&result_text) {
-                ls.night = false;
-                Step::End(LIMIT_END)
-            } else {
-                step
-            };
+            let step = next_step(loop_mode(stopped, !held.is_empty(), night), got_result && !result_error, &said, &mut ls);
             st.autopilot_left = ls.autopilot_left;
             st.overnight_fails = ls.fails;
             st.overnight_done = ls.done;
-            if step == Step::Wait {
-                st.studio_waiting = true;
-                st.overnight_left = (st.overnight_until - now).max(0.0);
-                waiting = Some(st.overnight_left);
-            }
             if stopped || (night && !ls.night) {
                 st.overnight_until = 0.0;
             }
@@ -7456,27 +7052,11 @@ impl Agent {
                     night_over = Some(why);
                     None
                 }
-                Step::Wait | Step::Idle => None,
+                Step::Idle => None,
             }
         };
-        if let Some(left) = waiting {
-            self.put_studio_waiting(true, left);
-        }
         if let Some(why) = night_over {
             self.put_error(why);
-            if why == LIMIT_END {
-                studio_undo::pause_with_note(self, &format!("limit: {}", clamp_chars(&result_text, 200)));
-                let now = paths::now_secs();
-                let (until, told) = crate::accounts::back_at(&result_text, limit_reset, now, crate::accounts::day_secs(now));
-                if told
-                    && let Some(project) = self.project()
-                    && crate::orchestrator::LIMIT_RECOVERY.arm(&project, &self.id, until, now)
-                {
-                    crate::limits::wake_recovery();
-                }
-            } else if why == FAILED_END {
-                studio_undo::pause_with_note(self, "failed");
-            }
         }
         {
             use crate::alerts::Outcome;
@@ -7485,10 +7065,6 @@ impl Agent {
                 ("doing", None, Outcome::Going)
             } else if stopped {
                 ("todo", Some("Stopped before it finished.".to_string()), Outcome::Stopped)
-            } else if waiting.is_some() && paused {
-                ("needs", Some("The studio run is paused. Resume it in the Lead's chat".to_string()), Outcome::Needs("the studio run is paused".into()))
-            } else if waiting.is_some() {
-                ("needs", Some("Waiting for your answer in the Lead's chat".to_string()), Outcome::Needs("waiting for your answer".into()))
             } else if said.starts_with("STATUS: NEEDS YOU") {
                 let why = last_line.splitn(2, ':').nth(1).and_then(|r| r.splitn(2, ':').nth(1)).unwrap_or("").trim().to_string();
                 ("needs", Some(why.clone()), Outcome::Needs(why))
@@ -7540,10 +7116,7 @@ impl Agent {
 
     /// Stop this turn and any non-Studio helpers it started.
     pub fn stop_with_helpers(&self) {
-        let helpers_too = !self.studio_lead() && {
-            let st = self.lock();
-            st.role.is_none() && !st.last_ask.studio
-        };
+        let helpers_too = self.lock().role.is_none();
         self.stop();
         if helpers_too {
             for child in working_helpers_of(&self.id) {
@@ -7556,13 +7129,12 @@ impl Agent {
         if let Some(c) = &self.lock_unpoisoned().btw {
             c.store(true, Ordering::SeqCst);
         }
-        team::release(self);
         let dropped = {
             let mut st = self.lock();
             let then = st.compact_then.take();
             let before = st.queue.len();
             st.queue.retain(|(id, _, _)| Some(id) != then.as_ref());
-            drop_wakes(&mut st.queue, false) || st.queue.len() != before
+            drop_wakes(&mut st.queue) || st.queue.len() != before
         };
         if dropped {
             self.show_queue();
@@ -7573,12 +7145,6 @@ impl Agent {
                 st.overnight_until = 0.0;
                 st.autopilot_left = 0;
                 st.halted = true;
-                let was_waiting = std::mem::take(&mut st.studio_waiting);
-                st.overnight_left = 0.0;
-                drop(st);
-                if was_waiting {
-                    self.put_studio_waiting(false, 0.0);
-                }
                 return None;
             }
             st.stopped = true;
@@ -7597,12 +7163,10 @@ impl Agent {
     pub fn is_subagent(&self) -> bool { is_helper(&self.lock()) }
     pub fn is_closed(&self) -> bool { self.lock().closed }
     pub fn is_working(&self) -> bool { working(&self.lock()) }
-    pub fn studio_lead_loop(&self) -> bool {
-        let st = self.lock();
-        st.overnight_until > paths::now_secs() || st.last_ask.studio
-    }
+    /// Whether this chat carries on by itself (overnight mode): a wait on it may end long before it does.
+    pub fn loops_on_its_own(&self) -> bool { self.lock().overnight_until > paths::now_secs() }
     fn in_a_run(&self) -> bool {
-        self.studio_lead_loop() || self.parent().and_then(|p| get(&p)).is_some_and(|l| l.studio_lead_loop())
+        self.loops_on_its_own() || self.parent().and_then(|p| get(&p)).is_some_and(|l| l.loops_on_its_own())
     }
     pub fn log_snapshot(&self) -> Vec<Value> { self.lock().log.clone() }
     pub fn queue_items(&self) -> Vec<(String, String)> {
@@ -8556,7 +8120,7 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
         .queue
         .iter()
         .filter(|(_, _, a)| !a.wake && !a.app)
-        .map(|(_, t, a)| json!({"text": t, "model": a.model, "effort": a.effort, "full": a.full, "studio": a.studio, "autopilot": a.autopilot, "overnight": a.overnight, "attachments": a.attachments}))
+        .map(|(_, t, a)| json!({"text": t, "model": a.model, "effort": a.effort, "full": a.full, "autopilot": a.autopilot, "overnight": a.overnight, "attachments": a.attachments}))
         .collect();
     let summary = st.handover_summary.as_ref().map(Stored::json);
     let mut out = json!({"id": agent.id, "name": st.name, "ai": ai, "model": st.model, "events": st.log, "handover": handover, "handover_summary": summary, "queued": queued});
@@ -8700,7 +8264,6 @@ fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
         model: last("model").filter(|_| same_ai),
         effort: last("effort").filter(|_| same_ai),
         full: any("full"),
-        studio: any("studio"),
         autopilot: any("autopilot"),
         overnight: any("overnight"),
         attachments: list.iter().flat_map(|q| q["attachments"].as_array().into_iter().flatten()).filter_map(Value::as_str).map(String::from).collect(),
@@ -8948,7 +8511,7 @@ pub(crate) fn purge_stale_helpers(chats: Vec<Arc<Agent>>, now: f64, done_settle:
                 let last = if st.last_used > 0.0 { st.last_used } else { st.last_event.max(st.saved_at) };
                 let idle = (now - last).max(0.0);
                 let done = st.role.as_deref() == Some(GEMINI_HELPER)
-                    || (st.result_written && !crate::swarm::is_active_member(&a.id))
+                    || st.result_written
                     || (st.turned && st.team.is_none());
                 (done && idle >= done_settle) || idle >= idle_ttl
             }
@@ -9009,7 +8572,6 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
         hit
     };
     crate::app_mcp::keys::global().revoke_chat(agent_id);
-    crate::orchestrator::LIMIT_RECOVERY.cancel_for_lead(agent_id);
     crate::opencode::forget_chat(agent_id);
     let mut removed_id = None;
     if let Some(agent) = found {
@@ -9027,7 +8589,6 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
             let a = agent.clone();
             thread::spawn(move || a.close_live());
         }
-        team::release(&agent);
         opencode::clear_once(agent_id);
         if save {
             agent.save();
@@ -9041,7 +8602,6 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
             if save { remove_agent(&helper.id); } else { purge_helper(&helper.id); }
         }
         remember_open();
-        team::slot_freed();
         paths::return_freed_memory();
     }
     if AGENTS.lock().unwrap().is_empty() {
@@ -9103,19 +8663,6 @@ pub fn shut_down() {
         a.save();
     }
     remember_open();
-}
-
-fn studio_lead_text(project: Option<&str>) -> String {
-    studio_lead_text_in(&PATHS.kit, project)
-}
-
-fn studio_lead_text_in(kit: &Path, project: Option<&str>) -> String {
-    let mut files = Vec::new();
-    if let Some(p) = project {
-        files.push(Path::new(p).join(".fridae").join("team").join("experts").join("lead.md"));
-    }
-    files.push(paths::kit_team(kit).join("lead.md"));
-    files.iter().find_map(|f| fs::read_to_string(f).ok()).filter(|t| !t.trim().is_empty()).map(|t| format!("\n\n{}", t.trim())).unwrap_or_default()
 }
 
 pub(crate) const ABOUT_YOU_CAP: usize = 1500;
@@ -9213,7 +8760,8 @@ fn team_prompt(me: &Agent, roblox: bool) -> String {
 fn no_studio() -> bool { std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) }
 
 fn roblox_for(agent_id: &str, project: Option<&str>) -> bool {
-    crate::swarm::project_of(agent_id).as_deref().or(project).filter(|p| !p.is_empty()).is_some_and(projects::is_game)
+    let _ = agent_id;
+    project.filter(|p| !p.is_empty()).is_some_and(projects::is_game)
 }
 
 fn sort_for(agent_id: &str, project: Option<&str>) -> &'static str {
@@ -9590,21 +9138,6 @@ mod tests {
     }
 
     #[test]
-    fn lead_text_comes_from_the_vault_or_the_games_override() {
-        let kit = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let vault = fs::read_to_string(kit.join("vault").join("Fridae").join("Team").join("lead.md")).unwrap();
-        assert_eq!(studio_lead_text_in(kit, None), format!("\n\n{}", vault.trim()));
-        let tmp = std::env::temp_dir().join(format!("fridae lead é {}", std::process::id()));
-        let experts = tmp.join(".fridae").join("team").join("experts");
-        fs::create_dir_all(&experts).unwrap();
-        let project = tmp.to_str().unwrap();
-        assert_eq!(studio_lead_text_in(kit, Some(project)), format!("\n\n{}", vault.trim()), "no override yet");
-        fs::write(experts.join("lead.md"), "  This game's Lead: zebra rules.\n").unwrap();
-        assert_eq!(studio_lead_text_in(kit, Some(project)), "\n\nThis game's Lead: zebra rules.");
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
     fn handover_is_the_users_and_agents_words_only() {
         let log = vec![
             json!({"kind": "user", "text": "Make a café sign"}),
@@ -9903,7 +9436,7 @@ mod tests {
         for word in ["NOT FINISHED YET", "rbx_job", "\"wait\"", "report"] {
             assert!(LONG_CALLS_PROMPT.contains(word), "{word}");
         }
-        assert!(!SYSTEM_PROMPT.contains("rbx_job") && !STUDIO_PROMPT.contains("rbx_job"), "Claude's standing text is unchanged");
+        assert!(!SYSTEM_PROMPT.contains("rbx_job"), "Claude's standing text is unchanged");
     }
 
     #[test]
@@ -10025,15 +9558,6 @@ mod tests {
         assert!(gone(&grandchild));
         let mut child = child;
         let _ = child.wait();
-    }
-
-    #[test]
-    fn an_experts_lead_is_told_of_work_its_turns_end_threw_away() {
-        let lost = crate::jobs::dropped_text(&["rbx_blender".to_string()]);
-        let told = team::with_lost_work("The chair model is done.".to_string(), Some(lost.clone()));
-        assert!(told.starts_with("The chair model is done.\n\n[Fridae, not the agent: The turn ended before the result of rbx_blender was collected"), "{told}");
-        assert!(told.contains("it was not finished"));
-        assert_eq!(team::with_lost_work("Done.".to_string(), None), "Done.", "nothing lost: the reply as it is");
     }
 
     #[test]
@@ -10502,27 +10026,22 @@ mod tests {
         assert!(gone(line.trim()));
     }
 
-    fn typed(text: &str, studio: bool) -> (String, String, Ask) {
-        ("q".into(), text.into(), Ask { studio, ..Default::default() })
+    fn typed(text: &str) -> (String, String, Ask) {
+        ("q".into(), text.into(), Ask { full: true, ..Default::default() })
     }
 
     fn woken(text: &str) -> (String, String, Ask) {
-        ("w".into(), text.into(), Ask { studio: true, full: true, overnight: true, wake: true, ..Default::default() })
+        ("w".into(), text.into(), Ask { full: true, overnight: true, wake: true, ..Default::default() })
     }
 
     #[test]
     fn stop_and_end_drop_the_apps_own_wakes() {
-        let mut q = vec![woken("Resume the studio run."), typed("Keep it under five minutes", true), woken("Review: Plan — approved")];
-        assert!(drop_wakes(&mut q, false), "Stop: the wakes go");
+        let mut q = vec![woken("Carry on."), typed("Keep it under five minutes"), woken("Carry on again.")];
+        assert!(drop_wakes(&mut q), "the wakes go");
         assert_eq!(q.len(), 1);
         assert_eq!(q[0].1, "Keep it under five minutes");
-        assert!(q[0].2.studio, "Stop alone keeps what the user typed as it was");
-        assert!(drop_wakes(&mut q, true), "End: the typed message stays, as an ordinary one");
-        assert_eq!(q.len(), 1);
-        assert!(!q[0].2.studio && !q[0].2.overnight && !q[0].2.full);
-        assert!(!drop_wakes(&mut q, true), "nothing more to change");
-        let mut plain = vec![typed("hello", false)];
-        assert!(!drop_wakes(&mut plain, true), "an ordinary message is left alone");
+        assert!(q[0].2.full, "what the user typed stays as it was");
+        assert!(!drop_wakes(&mut q), "nothing more to change");
     }
 
     #[test]
@@ -10530,32 +10049,6 @@ mod tests {
         assert!(helper_ask(&Ask::default(), true).full);
         assert!(!helper_ask(&Ask::default(), false).full);
         assert!(helper_ask(&Ask { full: true, ..Default::default() }, false).full);
-    }
-
-    #[test]
-    fn an_ended_runs_lead_is_an_ordinary_chat_again() {
-        let ended = studio_undo::LeadOf { leads: false, started: false, ended: true };
-        let running = studio_undo::LeadOf { leads: true, started: true, ended: false };
-        let last = Ask { studio: true, full: true, overnight: true, ..Default::default() };
-        // the app's wakes and the loop's carry-ons for an ended run go nowhere
-        assert!(lead_ask(&woken("Resume the studio run.").2, ended, false, &last).is_none());
-        let carry = Ask { kickoff: Some("auto".into()), ..last.clone() };
-        assert!(lead_ask(&carry, ended, false, &last).is_none());
-        // a message typed in Studio mode goes as Ask me: no Studio mode, so no night checkpoint
-        let a = lead_ask(&Ask { studio: true, ..Default::default() }, ended, true, &last).unwrap();
-        assert!(!a.studio && !a.overnight && !a.full && !a.autopilot);
-        assert!(!takes_night_checkpoint(&a, false, false, false));
-        // an ordinary message in an ordinary mode keeps its settings (overnight is an ordinary overnight)
-        let night = Ask { overnight: true, ..Default::default() };
-        let a = lead_ask(&night, ended, false, &Ask::default()).unwrap();
-        assert!(a.overnight && !a.studio);
-        // a running run's Lead: as before (any message is a Studio message, the start checkpoint is kept)
-        let a = lead_ask(&Ask::default(), running, false, &last).unwrap();
-        assert!(a.studio && a.overnight && a.full);
-        assert!(!takes_night_checkpoint(&a, false, false, true));
-        // no run at all: unchanged
-        let a = lead_ask(&Ask::default(), studio_undo::LeadOf::default(), false, &Ask::default()).unwrap();
-        assert!(!a.studio && !a.overnight);
     }
 
     #[test]
@@ -10571,30 +10064,6 @@ mod tests {
         assert!(!working_helper_of(&st, ""));
         st.team = None;
         assert!(!working_helper_of(&st, "lead"), "a chat the user opened is not a helper");
-    }
-
-    #[test]
-    fn a_busy_leads_held_message_nudges_its_wait() {
-        let a = Agent::detached_for_test("nudge-lead", None);
-        let _ = fs::remove_file(a.nudge_file());
-        {
-            let mut st = a.st.lock().unwrap();
-            st.last_ask.studio = true;
-            st.phase = TurnPhase::Preparing; // working
-        }
-        a.ask("Also keep the course under five minutes", &Ask::default());
-        let n: Value = serde_json::from_str(&fs::read_to_string(a.nudge_file()).unwrap()).unwrap();
-        assert_eq!(n, json!({"typed": 1, "wakes": 0}));
-        a.ask("Review: Plan — approved", &woken("x").2);
-        let n: Value = serde_json::from_str(&fs::read_to_string(a.nudge_file()).unwrap()).unwrap();
-        assert_eq!(n, json!({"typed": 1, "wakes": 1}));
-        a.clear_nudge(); // the turn ended
-        assert!(!a.nudge_file().exists());
-        // an ordinary chat's held message nudges nothing
-        let b = Agent::detached_for_test("nudge-plain", None);
-        b.st.lock().unwrap().phase = TurnPhase::Preparing;
-        b.ask("hello", &Ask::default());
-        assert!(!b.nudge_file().exists());
     }
 
     #[test]
@@ -10635,63 +10104,6 @@ mod tests {
         remove_agent(&id);
     }
 
-
-    #[test]
-    fn progress_calls_are_the_ones_that_move_the_run_on() {
-        assert!(progress_call("mcp__rbxkit__rbx_stage", &json!({"action": "review", "title": "Plan"})));
-        assert!(progress_call("mcp__rbxkit__rbx_stage", &json!({"action": "stage", "id": "build"})));
-        assert!(progress_call("mcp__rbxkit__rbx_stage", &json!({"action": "lesson"})));
-        assert!(!progress_call("mcp__rbxkit__rbx_stage", &json!({"action": "decisions"})));
-        assert!(!progress_call("mcp__rbxkit__rbx_stage", &json!({"action": "status"})));
-        assert!(progress_call("mcp__rbxkit__rbx_team", &json!({"action": "spawn"})));
-        assert!(!progress_call("mcp__rbxkit__rbx_team", &json!({"action": "wait", "ids": ["w1"]})));
-        assert!(!progress_call("mcp__rbxkit__rbx_team", &json!({"action": "status"})));
-        assert!(progress_call("mcp__Roblox_Studio__run_code", &json!({})));
-        assert!(progress_call("Edit", &json!({"file_path": "PROJECT.md"})));
-        assert!(progress_call("Write", &json!({})));
-        assert!(!progress_call("Read", &json!({})));
-        assert!(!progress_call("mcp__rbxkit__rbx_board", &json!({"action": "list"})));
-        // an AI that does not report the arguments: rbx_stage and rbx_team count
-        assert!(progress_call("rbx_team", &Value::Null));
-    }
-
-    #[test]
-    fn six_carry_ons_without_progress_count_as_waiting() {
-        let mut n = 0;
-        for _ in 0..5 {
-            assert!(!no_progress_call(true, true, true, false, &mut n));
-        }
-        assert!(no_progress_call(true, true, true, false, &mut n), "the sixth trips it");
-        assert_eq!(n, 0, "and the count starts again");
-        for _ in 0..5 {
-            no_progress_call(true, true, true, false, &mut n);
-        }
-        assert!(!no_progress_call(true, true, true, true, &mut n), "a progress call resets it");
-        assert_eq!(n, 0);
-        for (studio, carry_on, ok) in [(false, true, true), (true, false, true), (true, true, false)] {
-            let mut n = 5;
-            assert!(!no_progress_call(studio, carry_on, ok, false, &mut n));
-            assert_eq!(n, 0, "not a Lead, a user's turn, or a failed turn: no count");
-        }
-        // the three-turns-without-any-tool rule is unchanged
-        let mut idle = 0;
-        assert!(!no_progress(true, true, true, 0, &mut idle));
-        assert!(!no_progress(true, true, true, 0, &mut idle));
-        assert!(no_progress(true, true, true, 0, &mut idle));
-    }
-
-    #[test]
-    fn the_guards_hold_off_while_the_leads_experts_work() {
-        assert!(guarded(true, false));
-        assert!(!guarded(true, true), "experts at work: the Lead is waiting for them, not stuck");
-        assert!(!guarded(false, false));
-        // held off, the counts start again, so neither guard fires
-        let (mut idle, mut stuck) = (2, 5);
-        let lead = guarded(true, true);
-        assert!(!no_progress(lead, true, true, 0, &mut idle));
-        assert!(!no_progress_call(lead, true, true, false, &mut stuck));
-        assert_eq!((idle, stuck), (0, 0));
-    }
 
     #[test]
     fn nothing_starts_once_the_app_is_quitting() {
@@ -10736,12 +10148,10 @@ mod tests {
 
     #[test]
     fn mode_is_chosen_as_before() {
-        assert_eq!(loop_mode(true, true, true, true), Mode::Stopped);
-        assert_eq!(loop_mode(false, true, true, true), Mode::Held);
-        assert_eq!(loop_mode(false, false, true, false), Mode::Overnight);
-        assert_eq!(loop_mode(false, false, true, true), Mode::Studio);
-        assert_eq!(loop_mode(false, false, false, true), Mode::StudioLate);
-        assert_eq!(loop_mode(false, false, false, false), Mode::Autopilot);
+        assert_eq!(loop_mode(true, true, true), Mode::Stopped);
+        assert_eq!(loop_mode(false, true, true), Mode::Held);
+        assert_eq!(loop_mode(false, false, true), Mode::Overnight);
+        assert_eq!(loop_mode(false, false, false), Mode::Autopilot);
     }
 
     #[test]
@@ -10828,24 +10238,6 @@ mod tests {
     }
 
     #[test]
-    fn studio_waiting_waits_and_resets_counters() {
-        let mut s = night();
-        next_step(Mode::Studio, true, "STATUS: DONE", &mut s);
-        next_step(Mode::Studio, false, "", &mut s);
-        assert_eq!((s.fails, s.done), (1, 1));
-        assert_eq!(next_step(Mode::Studio, true, "STATUS: WAITING", &mut s), Step::Wait);
-        assert_eq!((s.fails, s.done, s.night), (0, 0, false)); // the clock stops
-    }
-
-    #[test]
-    fn studio_done_twice_ends() {
-        let mut s = night();
-        assert!(matches!(next_step(Mode::Studio, true, "STATUS: DONE", &mut s), Step::CarryOn(_)));
-        assert!(matches!(next_step(Mode::Studio, true, "STATUS: DONE", &mut s), Step::End(_)));
-        assert!(!s.night);
-    }
-
-    #[test]
     fn an_error_result_is_a_failed_turn() {
         let signed_out = json!({"type": "result", "subtype": "success", "is_error": true, "result": "Not logged in · Please run /login"});
         assert!(usage_limit("You've hit your 5-hour limit \u{b7} resets 12:50am (America/Los_Angeles)"));
@@ -10855,28 +10247,12 @@ mod tests {
         assert!(!result_ok(&signed_out));
         assert!(result_ok(&json!({"type": "result", "subtype": "success", "is_error": false, "result": "Done."})));
         assert!(result_ok(&json!({"type": "result", "result": "Done."})));
-        // three such turns in a row end a studio run instead of carrying on for 24 hours
+        // three such turns in a row end an overnight run instead of carrying on for 24 hours
         let mut ls = LoopState { autopilot_left: 0, fails: 0, done: 0, night: true };
         let said = "NOT LOGGED IN · PLEASE RUN /LOGIN";
-        assert!(matches!(next_step(Mode::Studio, result_ok(&signed_out), said, &mut ls), Step::CarryOn(_)));
-        assert!(matches!(next_step(Mode::Studio, result_ok(&signed_out), said, &mut ls), Step::CarryOn(_)));
-        assert!(matches!(next_step(Mode::Studio, result_ok(&signed_out), said, &mut ls), Step::End(_)));
-    }
-
-    #[test]
-    fn studio_three_failures_end_and_failed_turn_never_waits() {
-        let mut s = night();
-        assert_eq!(next_step(Mode::Studio, false, "STATUS: WAITING", &mut s), Step::CarryOn(FAILED));
-        next_step(Mode::Studio, false, "", &mut s);
-        assert!(matches!(next_step(Mode::Studio, false, "", &mut s), Step::End(_)));
-    }
-
-    #[test]
-    fn studio_other_lines_carry_on() {
-        let mut s = night();
-        assert!(matches!(next_step(Mode::Studio, true, "STATUS: CONTINUE", &mut s), Step::CarryOn(_)));
-        assert!(matches!(next_step(Mode::Studio, true, "STATUS: NEEDS YOU: A KEY", &mut s), Step::CarryOn(_)));
-        assert_eq!((s.fails, s.done, s.night), (0, 0, true));
+        assert!(matches!(next_step(Mode::Overnight, result_ok(&signed_out), said, &mut ls), Step::CarryOn(_)));
+        assert!(matches!(next_step(Mode::Overnight, result_ok(&signed_out), said, &mut ls), Step::CarryOn(_)));
+        assert!(matches!(next_step(Mode::Overnight, result_ok(&signed_out), said, &mut ls), Step::End(_)));
     }
 
     #[test]
@@ -10887,128 +10263,6 @@ mod tests {
         let mut s = LoopState { autopilot_left: 5, ..Default::default() };
         assert_eq!(next_step(Mode::Autopilot, true, "STATUS: WAITING", &mut s), Step::Idle);
         assert_eq!(s.autopilot_left, 0);
-    }
-
-    #[test]
-    fn studio_late_waits_but_otherwise_is_autopilot() {
-        let mut s = LoopState { autopilot_left: 3, fails: 1, done: 1, night: false };
-        assert_eq!(next_step(Mode::StudioLate, true, "STATUS: WAITING", &mut s), Step::Wait);
-        assert_eq!((s.fails, s.done, s.night), (0, 0, false));
-        let mut s = LoopState { autopilot_left: 3, ..Default::default() };
-        assert_eq!(next_step(Mode::StudioLate, false, "STATUS: WAITING", &mut s), Step::Idle);
-        let mut s = LoopState { autopilot_left: 3, ..Default::default() };
-        assert_eq!(next_step(Mode::StudioLate, true, "STATUS: CONTINUE", &mut s), Step::CarryOn(NEXT));
-        assert_eq!(s.autopilot_left, 2);
-        assert_eq!(next_step(Mode::StudioLate, true, "STATUS: DONE", &mut s), Step::Idle);
-        assert_eq!(s.autopilot_left, 0);
-    }
-
-    #[test]
-    fn studio_without_a_project_falls_back_to_ask_me() {
-        // what the server makes of a Studio message (studio implies overnight and full)
-        let studio = Ask { studio: true, overnight: true, full: true, autopilot: true, model: Some("opus".into()), ..Default::default() };
-        let (a, line) = studio_fallback(&studio, false);
-        assert!(!a.studio && !a.overnight && !a.full && !a.autopilot, "Ask me: does what it is asked, then waits");
-        assert_eq!(a.model.as_deref(), Some("opus"));
-        assert_eq!(line, Some(STUDIO_FALLBACK));
-        let (a, line) = studio_fallback(&studio, true);
-        assert!(a.studio && a.overnight && line.is_none(), "a game project: Studio as asked");
-        let night = Ask { overnight: true, full: true, ..Default::default() };
-        let (a, line) = studio_fallback(&night, false);
-        assert!(a.overnight && a.full && line.is_none(), "other modes are not touched");
-    }
-
-    #[test]
-    fn held_studio_message_takes_no_checkpoint() {
-        let studio = Ask { studio: true, overnight: true, full: true, ..Default::default() };
-        // a message to the Lead of a run that has its start checkpoint (a reply while it works, a decision, Resume)
-        assert!(!takes_night_checkpoint(&studio, false, false, true));
-        // the run's first message takes the start checkpoint
-        assert!(takes_night_checkpoint(&studio, false, false, false));
-        // a waiting run going on, and the loop's own carry-ons, never do
-        assert!(!takes_night_checkpoint(&studio, false, true, false));
-        assert!(!takes_night_checkpoint(&studio, true, false, false));
-        // Overnight for an ordinary chat: as before, every message of the user's starts a night
-        let night = Ask { overnight: true, full: true, ..Default::default() };
-        assert!(takes_night_checkpoint(&night, false, false, false));
-        assert!(takes_night_checkpoint(&night, false, false, true), "only a studio message keeps the run's checkpoint");
-        assert!(!takes_night_checkpoint(&Ask::default(), false, false, false));
-    }
-
-    #[test]
-    fn resume_takes_no_checkpoint() {
-        // Resume (and a decision) reach the Lead through wake_studio: a non-carry-on Studio message
-        let wake = Ask { studio: true, full: true, overnight: true, ..Default::default() };
-        let mut st = State { last_ask: wake.clone(), ..Default::default() };
-        let ask = effective_ask(&studio_message(&wake, true), st.studio_waiting, &st.last_ask);
-        let resumed = begin_send(&mut st, &ask, false, 10.0).unwrap();
-        assert!(!takes_night_checkpoint(&ask, false, resumed, true));
-    }
-
-    #[test]
-    fn a_message_to_the_lead_is_a_studio_message_whatever_its_mode() {
-        let last = Ask { studio: true, overnight: true, full: true, ..Default::default() };
-        for typed in [Ask::default(), Ask { full: true, ..Default::default() }, Ask { overnight: true, full: true, ..Default::default() }] {
-            let a = effective_ask(&studio_message(&typed, true), false, &last);
-            assert!(a.studio && a.overnight && a.full, "the Lead of a running run stays in Studio mode");
-            let a = effective_ask(&studio_message(&typed, false), false, &last);
-            assert!(!a.studio, "not a run's Lead: the message's own mode");
-        }
-        // messages held while it worked go as one turn: Studio is kept if any of them was a Studio message
-        let held = vec![("q1".to_string(), "a".to_string(), Ask { studio: true, ..Default::default() }), ("q2".to_string(), "b".to_string(), Ask::default())];
-        assert!(merged_studio(&held, false));
-        assert!(!merged_studio(&held[1..], false));
-        assert!(merged_studio(&held[1..], true));
-    }
-
-    #[test]
-    fn no_progress_guard_waits_after_three_idle_carry_ons() {
-        let mut idle = 0;
-        assert!(!no_progress(true, true, true, 0, &mut idle));
-        assert!(!no_progress(true, true, true, 0, &mut idle));
-        assert!(no_progress(true, true, true, 0, &mut idle), "the third idle carry-on counts as STATUS: WAITING");
-        assert_eq!(idle, 0, "and the count starts again");
-        // a tool call, a message from the user, or a failed turn breaks the run of idle turns
-        for (carry_on, got, tools) in [(true, true, 1), (false, true, 0), (true, false, 0)] {
-            let mut idle = 2;
-            assert!(!no_progress(true, carry_on, got, tools, &mut idle));
-            assert_eq!(idle, 0);
-        }
-        // not a Studio Lead: never
-        let mut idle = 0;
-        for _ in 0..5 {
-            assert!(!no_progress(false, true, true, 0, &mut idle));
-        }
-        // the turn it trips on waits like a Lead that said STATUS: WAITING
-        let mut s = night();
-        assert_eq!(next_step(Mode::Studio, true, "STATUS: WAITING", &mut s), Step::Wait);
-    }
-
-    #[test]
-    fn an_ended_run_stops_carrying_on_and_waiting() {
-        let mut s = night();
-        assert_eq!(ended_step(Step::CarryOn(NEXT), true, &mut s), Step::End(RUN_ENDED));
-        assert!(!s.night);
-        let mut s = night();
-        assert_eq!(ended_step(Step::Wait, true, &mut s), Step::End(RUN_ENDED));
-        assert_eq!(ended_step(Step::Idle, true, &mut s), Step::Idle);
-        let mut s = night();
-        assert_eq!(ended_step(Step::CarryOn(NEXT), false, &mut s), Step::CarryOn(NEXT));
-        assert!(s.night);
-        // the Lead itself: the clock, autopilot and a wait end, and the next carry-on is dropped
-        let a = Agent::new("c-end-test".into(), "Lead");
-        {
-            let mut st = a.st.lock().unwrap();
-            st.studio_waiting = true;
-            st.overnight_until = 1e12;
-            st.autopilot_left = 5;
-        }
-        a.end_run();
-        {
-            let st = a.st.lock().unwrap();
-            assert!(!st.studio_waiting && st.overnight_until == 0.0 && st.autopilot_left == 0 && st.halted);
-        }
-        assert_eq!(begin_send(&mut a.st.lock().unwrap(), &Ask { kickoff: Some("auto".into()), ..Default::default() }, true, 1.0), None);
     }
 
     #[test]
@@ -11159,44 +10413,6 @@ mod tests {
     #[test]
     fn tests_use_a_temporary_work_folder() {
         assert!(PATHS.work.starts_with(std::env::temp_dir()), "{}", PATHS.work.display());
-    }
-
-    #[test]
-    fn studio_implies_overnight_and_full() {
-        let a = effective_ask(&Ask { studio: true, ..Default::default() }, false, &Ask::default());
-        assert!(a.studio && a.overnight && a.full);
-        let a = effective_ask(&Ask { overnight: true, ..Default::default() }, false, &Ask::default());
-        assert!(!a.studio && a.overnight && !a.full); // the server turns full on for overnight, as before
-    }
-
-    #[test]
-    fn a_waiting_run_resumes_in_studio_mode_whatever_was_sent() {
-        let last = Ask { studio: true, overnight: true, full: true, ..Default::default() };
-        let plain = Ask { model: Some("opus".into()), ..Default::default() };
-        let a = effective_ask(&plain, true, &last);
-        assert!(a.studio && a.overnight && a.full);
-        assert_eq!(a.model.as_deref(), Some("opus"));
-        // not waiting: the message's own mode wins
-        assert!(!effective_ask(&plain, false, &last).studio);
-    }
-
-    #[test]
-    fn begin_send_leaves_a_waiting_run_waiting_until_the_turn_starts() {
-        let mut st = State { studio_waiting: true, overnight_left: 500.0, overnight_until: 0.0, ..Default::default() };
-        let ask = effective_ask(&Ask::default(), true, &Ask { studio: true, overnight: true, full: true, ..Default::default() });
-        assert_eq!(begin_send(&mut st, &ask, false, 1000.0), Some(true));
-        assert!(st.studio_waiting);
-        assert_eq!((st.overnight_until, st.overnight_left), (0.0, 500.0));
-        assert!(st.last_ask.studio);
-        // the turn starts: full 24 hours from now
-        assert_eq!(resume_from_wait(&mut st, 1000.0), Some(500.0));
-        assert!(!st.studio_waiting);
-        assert_eq!((st.overnight_until, st.overnight_left), (1000.0 + OVERNIGHT_SECS, 0.0));
-        assert_eq!(resume_from_wait(&mut st, 1000.0), None);
-        // no AI after all: back to waiting as it was
-        back_to_wait(&mut st, 500.0);
-        assert!(st.studio_waiting);
-        assert_eq!((st.overnight_until, st.overnight_left), (0.0, 500.0));
     }
 
     #[test]
@@ -11885,78 +11101,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert_eq!((st.autopilot_left, st.overnight_until), (0, 0.0));
     }
 
-    #[test]
-    fn pause_replaces_carry_on() {
-        // not paused: whatever next_step decided goes ahead, and the "told" mark is cleared
-        let (mut told, mut s) = (true, night());
-        assert_eq!(pause_step(Step::CarryOn(NEXT), false, &mut told, &mut s), Step::CarryOn(NEXT));
-        assert!(!told && s.night);
-        // paused: the first carry-on becomes the one pause message
-        let mut s = night();
-        assert_eq!(pause_step(Step::CarryOn(NEXT), true, &mut told, &mut s), Step::CarryOn(PAUSE_TEXT));
-        assert!(told && s.night);
-        assert!(PAUSE_TEXT.contains("STATUS: WAITING") && PAUSE_TEXT.contains("start nothing new"));
-        // after that it waits, whatever the Lead said, and the clock stops
-        assert_eq!(pause_step(Step::CarryOn(NEXT), true, &mut told, &mut s), Step::Wait);
-        assert!(told && !s.night);
-        // waiting, ending and idling are left as they are
-        let mut s = night();
-        assert_eq!(pause_step(Step::Wait, true, &mut told, &mut s), Step::Wait);
-        assert_eq!(pause_step(Step::Idle, true, &mut told, &mut s), Step::Idle);
-        assert!(matches!(pause_step(Step::End("x"), true, &mut told, &mut s), Step::End("x")));
-        // a fresh pause after a resume tells it again
-        let mut told = false;
-        assert_eq!(pause_step(Step::CarryOn(TURN_FAILED), true, &mut told, &mut night()), Step::CarryOn(PAUSE_TEXT));
-    }
-
-    #[test]
-    fn paused_run_replaces_or_drops_a_late_carry_on() {
-        let mut told = false;
-        assert_eq!(paused_carry_on(NEXT, &mut told), Some(PAUSE_TEXT));
-        assert!(told);
-        assert_eq!(paused_carry_on(NEXT, &mut told), None, "told once: the next is dropped");
-        assert_eq!(paused_carry_on(PAUSE_TEXT, &mut told), Some(PAUSE_TEXT), "the pause message itself goes");
-        let mut told = false;
-        assert_eq!(paused_carry_on(PAUSE_TEXT, &mut told), Some(PAUSE_TEXT));
-        // halted (an undo, or Stop) drops the carry-on whatever it says
-        let mut st = State { halted: true, ..Default::default() };
-        assert_eq!(begin_send(&mut st, &Ask { kickoff: Some("auto".into()), ..Default::default() }, true, 1.0), None);
-    }
-
-    #[test]
-    fn helper_steps_join_run_log() {
-        let log = vec![
-            json!({"kind": "user", "text": "go"}),
-            json!({"kind": "tool", "label": "Reading files"}),
-            json!({"kind": "tool", "label": "Moving a part", "studio": true, "t": 30.0}),
-            json!({"kind": "helper_steps", "name": "Coder: Shop", "steps": [{"label": "Editing a script", "t": 10.0}, {"label": "Adding a part", "t": 40.0}]}),
-            json!({"kind": "tool", "label": "Playtest", "studio": true, "t": 20.0}),
-            json!({"kind": "helper_steps", "name": "UI builder: HUD", "steps": [{"label": "Making a frame", "t": 35.0}, {"label": "bad"}]}),
-        ];
-        let merged = merge_run_log(&log);
-        let row = |i: usize| (merged[i]["t"].as_f64().unwrap(), merged[i]["by"].as_str().unwrap().to_string(), merged[i]["label"].as_str().unwrap().to_string());
-        assert_eq!(merged.len(), 5, "a step without a time and tools outside Studio are left out");
-        assert_eq!(row(0), (10.0, "Coder: Shop".into(), "Editing a script".into()));
-        assert_eq!(row(1), (20.0, "Lead".into(), "Playtest".into()));
-        assert_eq!(row(2), (30.0, "Lead".into(), "Moving a part".into()));
-        assert_eq!(row(3), (35.0, "UI builder: HUD".into(), "Making a frame".into()));
-        assert_eq!(row(4), (40.0, "Coder: Shop".into(), "Adding a part".into()));
-        // what a helper hands over: its own Studio steps from this turn on
-        let helper = vec![json!({"kind": "tool", "label": "Old", "studio": true, "t": 5.0}), json!({"kind": "tool", "label": "New", "studio": true, "t": 50.0}), json!({"kind": "tool", "label": "Read"})];
-        let own = studio_steps_since(&helper, 10.0);
-        assert_eq!(own, vec![json!({"label": "New", "t": 50.0})]);
-    }
-
-    #[test]
-    fn studio_prompt_and_kickoff_name_the_real_tools() {
-        for word in ["rbx_stage", "rbx_team", "decisions", "STATUS: WAITING", "`studio`", "replaces", "wait"] {
-            assert!(STUDIO_PROMPT.contains(word), "studio.txt should mention {word}");
-        }
-        for word in ["design", "idea", "scout", "PROJECT.md", "the plan for this run"] {
-            assert!(KICKOFF_STUDIO.contains(word), "kickoff_studio.txt should mention {word}");
-        }
-    }
-
     // ------------------------------------------------------------ Fridae's toolbox (app_mcp), as each AI is handed it
 
     /// `send` with the toolbox's endpoint at `url` for this thread only (the global endpoint stays None for others).
@@ -12222,15 +11366,16 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
 
     #[test]
     fn feature_slash_commands_expand_cleanly_while_native_commands_pass_through() {
-        assert!(expand_feature_command("/swarm build auth and tests").contains("rbx_team"));
-        assert!(expand_feature_command("/swarm build auth and tests").contains("build auth and tests"));
-        assert!(expand_feature_command("/remember dockert1 is 10.0.1.8").contains("rbx_vault"));
-        assert!(expand_feature_command("/recall server architecture").contains("summarize: true"));
-        assert!(expand_feature_command("/goal make cargo test pass").contains("verification"));
-        assert!(expand_feature_command("/plan add webhooks").contains("step-by-step"));
-        assert!(expand_feature_command("/review src/server.rs").contains("adversarial"));
-        assert_eq!(expand_feature_command("/compact"), "/compact");
-        assert_eq!(expand_feature_command("just normal chat"), "just normal chat");
+        assert!(expand_feature_command("/swarm build auth and tests", "claude").contains("built-in subagents"));
+        assert!(expand_feature_command("/swarm build auth and tests", "claude").contains("build auth and tests"));
+        assert_eq!(expand_feature_command("/swarm build auth and tests", "gemini"), "/swarm build auth and tests", "agy's own swarm");
+        assert!(expand_feature_command("/remember dockert1 is 10.0.1.8", "claude").contains("rbx_vault"));
+        assert!(expand_feature_command("/recall server architecture", "claude").contains("summarize: true"));
+        assert!(expand_feature_command("/goal make cargo test pass", "claude").contains("verification"));
+        assert!(expand_feature_command("/plan add webhooks", "claude").contains("step-by-step"));
+        assert!(expand_feature_command("/review src/server.rs", "claude").contains("adversarial"));
+        assert_eq!(expand_feature_command("/compact", "claude"), "/compact");
+        assert_eq!(expand_feature_command("just normal chat", "claude"), "just normal chat");
     }
 
     fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -12309,7 +11454,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert!(not(&|st| st.ctx.cache_until = None), "its cache time is not known");
         assert!(not(&|st| st.phase = TurnPhase::Running), "working");
         assert!(not(&|st| st.queue.push(("q".into(), "next".into(), Ask::default()))), "a message waits");
-        assert!(not(&|st| st.studio_waiting = true), "waiting on the user");
         assert!(not(&|st| st.last_compacted = true), "its last turn was a compaction");
         assert!(not(&|st| st.ai = Some("gemini".into())), "Claude only");
         assert!(not(&|st| st.session = None), "no conversation");
@@ -12665,12 +11809,12 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let queue: Vec<String> = a.st.lock().unwrap().queue.iter().map(|(id, _, _)| id.clone()).collect();
             if steers {
                 assert_eq!(queue, ["q-older"], "{ai}: given over at its next step, out of the queue");
-                assert_eq!(crate::swarm::live::take_steer(&a.id), ["Use blue instead"], "{ai}: the hook has it");
+                assert_eq!(crate::steer::take_steer(&a.id), ["Use blue instead"], "{ai}: the hook has it");
                 let last = a.st.lock().unwrap().log.last().cloned().unwrap();
                 assert_eq!((last["kind"].as_str(), last["steered"].as_bool()), (Some("user"), Some(true)));
             } else {
                 assert_eq!(queue, ["q-1", "q-older"], "{ai}: first in line for when its stopped turn ends");
-                assert!(crate::swarm::live::take_steer(&a.id).is_empty());
+                assert!(crate::steer::take_steer(&a.id).is_empty());
             }
             let id = a.id.clone();
             remove_agent(&id);
@@ -12698,10 +11842,10 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             st.phase = TurnPhase::Running;
             st.hook_workspace = Some(ws);
         }
-        assert!(!crate::swarm::steerable_now(&g));
+        assert!(!crate::steer::steerable_now(&g));
         assert!(g.send_now("q-1"));
         assert_eq!(queue(&g), ["q-1"]);
-        assert!(crate::swarm::live::take_steer(&g.id).is_empty(), "nothing left for a hook that is not there");
+        assert!(crate::steer::take_steer(&g.id).is_empty(), "nothing left for a hook that is not there");
         remove_agent(&g.id.clone());
         // a Claude turn being started, ended or compacting: first in line, never in the hook's file, where its end
         // would not look
@@ -12720,7 +11864,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             }
             assert!(c.send_now("q-1"), "{how}");
             assert_eq!(queue(&c), ["q-1"], "{how}: waits first in line for the turn's end to take it");
-            assert!(crate::swarm::live::take_steer(&c.id).is_empty(), "{how}");
+            assert!(crate::steer::take_steer(&c.id).is_empty(), "{how}");
             c.st.lock().unwrap().queue.clear();
             remove_agent(&c.id.clone());
         }
@@ -12739,7 +11883,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         // (`spawn_turn` ends it early): what Send now had kept for the hook is back first in the queue
         let a = new_background_chat("Steered then ended early", None).unwrap();
         a.st.lock().unwrap().ai = Some("claude".into());
-        assert!(crate::swarm::steer_now(&a.id, "Use blue instead", &Ask::default()));
+        assert!(crate::steer::steer_now(&a.id, "Use blue instead", &Ask::default()));
         a.st.lock().unwrap().queue.push(("q-older".into(), "older".into(), Ask::default()));
         assert!(!a.spawn_turn(Command::new("/nonexistent/fridae-no-such-ai"), "claude", "hello"));
         {
@@ -12748,7 +11892,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             assert_eq!(queue, [("Use blue instead", true), ("older", false)], "first, and not shown in the chat again");
             assert_eq!(st.phase, TurnPhase::Idle, "the chat is free");
         }
-        assert!(crate::swarm::live::take_steer(&a.id).is_empty(), "nothing left for a hook");
+        assert!(crate::steer::take_steer(&a.id).is_empty(), "nothing left for a hook");
         remove_agent(&a.id.clone());
     }
 
@@ -13020,7 +12164,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             st.phase = TurnPhase::Running;
         }
         a.ask("user follow-up", &Ask { full: true, ..Default::default() });
-        a.ask("auto wake", &Ask { wake: true, studio: true, ..Default::default() });
+        a.ask("auto wake", &Ask { wake: true, ..Default::default() });
         a.ask("carry on", &Ask { kickoff: Some("auto".into()), ..Default::default() });
         assert_eq!(a.queue_items().len(), 3);
         let id = a.id.clone();
@@ -13041,7 +12185,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
-    fn non_studio_parent_stop_cascades_to_helpers_while_studio_lead_keeps_experts() {
+    fn a_parents_stop_cascades_to_its_helpers() {
         let _serial = crate::app_mcp::tools::testing::serial();
         // Non-Studio parent stops its running helper.
         let parent = crate::app_mcp::test_chat("claude");
@@ -13057,22 +12201,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let helper_stopped = helper.st.lock().unwrap().stopped;
         crate::app_mcp::drop_chat(&helper);
         crate::app_mcp::drop_chat(&parent);
-        assert!(helper_stopped, "non-Studio parent stop must stop active helper");
-
-        // Studio turn parent leaves its running expert untouched on Lead Stop.
-        let studio_parent = crate::app_mcp::test_chat("claude");
-        studio_parent.set_last_ask_for_test(Ask { studio: true, ..Default::default() });
-        let expert = spawn_helper(Some("team-2"), "worker", "Expert", None, None, Some(&studio_parent.id)).unwrap();
-        {
-            let mut st = expert.st.lock().unwrap();
-            st.phase = TurnPhase::Running;
-            st.stopped = false;
-        }
-        studio_parent.stop_with_helpers();
-        let expert_stopped = expert.st.lock().unwrap().stopped;
-        crate::app_mcp::drop_chat(&expert);
-        crate::app_mcp::drop_chat(&studio_parent);
-        assert!(!expert_stopped, "Studio parent stop must leave running expert intact");
+        assert!(helper_stopped, "a parent's stop must stop its active helper");
     }
 
     #[test]

@@ -387,7 +387,6 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .bd-m { display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); font: 12px/1 var(--mono); color: var(--c, var(--text)); transition: background-color 140ms ease, border-color 140ms ease; }
 .bd-m[aria-pressed="true"] { background: var(--press); border-color: color-mix(in srgb, var(--c, var(--text)) 55%, transparent); }
 .bd-m .dot, .bd-opt .dot { width: 6px; height: 6px; }
-.bd-turn { font: 500 12px/1 var(--sans); font-style: normal; color: var(--text); padding: 2px 6px; margin-right: -4px; border-radius: 999px; background: var(--press); }
 .bd-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .bd-filter .seg button .n { margin-left: 6px; font: 500 12px/1 var(--mono); color: var(--text); }
 .bd-only { font-size: 12px; color: var(--dim); white-space: nowrap; }
@@ -800,19 +799,19 @@ if (window.__fridaeFrame !== "mac" && /Chrome|Chromium|Edg\//.test(navigator.use
       <aside class="board" id="board" hidden aria-label="Team board">
         <div class="bd-glass" id="bd-glass" aria-hidden="true"></div>
         <svg class="bd-edge" id="bd-edge" aria-hidden="true"><path id="bd-edge-path"></path></svg>
-        <button class="bd-rail" id="bd-rail" aria-expanded="false" aria-controls="bd-panel" title="Show the team board"><svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 2 3 4.5 5.5 7"/></svg><span class="bd-unread" id="bd-unread" hidden></span></button>
-        <button class="bd-foot" id="bd-foot" tabindex="-1" inert aria-hidden="true" aria-label="Hide the team board" title="Hide the team board"><svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2 6 4.5 3.5 7"/></svg></button>
+        <button class="bd-rail" id="bd-rail" aria-expanded="false" aria-controls="bd-panel" title="Show the swarm board"><svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 2 3 4.5 5.5 7"/></svg><span class="bd-unread" id="bd-unread" hidden></span></button>
+        <button class="bd-foot" id="bd-foot" tabindex="-1" inert aria-hidden="true" aria-label="Hide the swarm board" title="Hide the swarm board"><svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2 6 4.5 3.5 7"/></svg></button>
         <div class="bd-clip" id="bd-clip">
           <div class="bd-panel" id="bd-panel">
-            <header class="bd-head"><b>Team board</b><button class="icon" id="bd-shut" aria-label="Hide the team board" title="Hide the team board"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button><small id="bd-sum"></small></header>
+            <header class="bd-head"><b>Swarm</b><button class="icon" id="bd-shut" aria-label="Hide the swarm board" title="Hide the swarm board"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></button><small id="bd-sum"></small></header>
             <div class="bd-tools">
               <div class="bd-who" id="bd-who" role="group" aria-label="Members: press one to see only its lines"></div>
               <div class="bd-filter"><div class="seg" id="bd-seg"><button data-f="all">All</button><button data-f="me">To you</button></div><span class="bd-only" id="bd-only" hidden></span></div>
             </div>
-            <div class="bd-log" id="bd-log" role="log" aria-label="What the team says"></div>
+            <div class="bd-log" id="bd-log" role="log" aria-label="What the swarm says"></div>
             <div class="bd-post">
               <div class="bd-ac" id="bd-ac" role="listbox" aria-label="Who to write to"></div>
-              <div class="bd-box"><textarea id="bd-say" rows="1" placeholder="@name or @all, then your message" aria-label="A message for the team" autocomplete="off" spellcheck="true"></textarea><button class="send" id="bd-send" aria-label="Post" title="Post" disabled><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button></div>
+              <div class="bd-box"><textarea id="bd-say" rows="1" placeholder="@name or @all, then your message" aria-label="A message for the swarm" autocomplete="off" spellcheck="true"></textarea><button class="send" id="bd-send" aria-label="Post" title="Post" disabled><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg></button></div>
               <p class="bd-hint" id="bd-hint" role="status"></p>
             </div>
           </div>

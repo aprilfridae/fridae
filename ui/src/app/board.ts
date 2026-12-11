@@ -30,24 +30,25 @@ export function swarmSoon(lead: string) {
   swTimers.set(lead, setTimeout(() => { swTimers.delete(lead); loadSwarm(lead); }, 120));
 }
 
+// agy's own /swarm: workers and their board, read from the coordinator chat's swarm folder.
 export async function loadSwarm(lead: string) {
   if (swBusy.has(lead)) { swBusy.set(lead, "again"); return; }
   swBusy.set(lead, true);
-  let again = false;
   try {
-    const had = app.swarm.get(lead), last = had?.run && had.board.length ? had.board[had.board.length - 1].t : 0;
-    const r = await api("/api/swarm?lead=" + encodeURIComponent(lead) + (last ? "&since=" + last : ""));
-    if (!r || typeof r !== "object" || !("run" in r)) return;
-    if (last && r.run !== had.run) { app.swarm.delete(lead); teamsToStore(); again = true; return; }
-    const s = had && had.run === r.run ? had : { board: [] as any[], seen: 0, gen: 0 };
-    s.run = r.run || null;
-    s.ceiling = r.ceiling;
-    s.members = Array.isArray(r.members) ? r.members.filter((m: any) => m?.id) : [];
-    if (!s.run) { s.board = []; s.seen = 0; }
-    for (const l of (s.run && r.board) || []) {
-      if (!l || typeof l.t !== "number") continue;
-      if (l.t < last || (l.t === last && s.board.some((x: any) => x.t === l.t && x.from === l.from && x.text === l.text))) continue;
-      s.board.push(l);
+    const r = await api("/api/agy-swarm?chat=" + encodeURIComponent(lead));
+    if (!r?.ok) return;
+    const had = app.swarm.get(lead), sw = r.swarm;
+    if (!sw) {
+      if (had) { app.swarm.delete(lead); teamsToStore(); if (bdLead() === lead) paintBoard(); }
+      return;
+    }
+    const run = sw.title || "swarm";
+    const s = had && had.run === run ? had : { board: [] as any[], seen: 0, gen: 0, run };
+    s.members = (sw.members || []).filter((m: any) => m?.chat).map((m: any) => ({ id: m.chat, name: m.name, status: m.state === "waiting" ? "parked" : m.state }));
+    const last = s.board.length ? s.board[s.board.length - 1].seq : -1;
+    for (const l of sw.posts || []) {
+      if (!l || typeof l.seq !== "number" || l.seq <= last) continue;
+      s.board.push({ ...l, t: typeof l.t === "number" ? l.t : l.seq, kind: "msg" });
     }
     if (s !== had) s.seen = s.board.length;
     if (s.board.length > 600) {
@@ -60,13 +61,12 @@ export async function loadSwarm(lead: string) {
   } catch {} finally {
     const more = swBusy.get(lead) === "again";
     swBusy.delete(lead);
-    if (again || more) swarmSoon(lead);
+    if (more) swarmSoon(lead);
   }
 }
 
 export function swarmPrime() {
   const leads = new Set<string>();
-  for (const r of Object.values(app.rvAll)) if (r?.run?.lead) leads.add(r.run.lead);
   for (const h of app.agents.values()) if (isHelper(h) && h.parent) leads.add(h.parent);
   const p = app.current ? app.agents.get(app.current) : null;
   if (p) leads.add(isHelper(p) ? p.parent : p.id);
@@ -282,10 +282,10 @@ function paintPost() {
   h.classList.remove("bad");
   const naming = /(^|[^\w-])@[\w.-]*$/.test(ta.value.slice(0, ta.selectionStart));
   h.textContent = text && !t.to.length && naming ? "Pick a name, or keep typing."
-    : text && !t.to.length ? (t.unknown.length ? `No one on this team is called @${t.unknown[0]}. Type @ to pick a name.` : "Start with @ and a name, or @all, so it reaches someone.")
-    : t.to.includes("all") ? "Goes to everyone on the team. Enter posts."
-    : t.to.length ? `Goes to ${t.to.map((n) => (n === "lead" ? "the Lead" : "@" + n)).join(", ")}, and wakes ${t.to.length === 1 ? "it" : "them"} if parked. Enter posts.`
-    : "@name wakes one member, @all reaches everyone. The Lead reads it all.";
+    : text && !t.to.length ? (t.unknown.length ? `No one in this swarm is called @${t.unknown[0]}. Type @ to pick a name.` : "Start with @ and a name, or @all, so it reaches someone.")
+    : t.to.includes("all") ? "The coordinator passes it to everyone. Enter sends."
+    : t.to.length ? `The coordinator passes it to ${t.to.map((n) => (n === "lead" ? "itself" : "@" + n)).join(", ")}. Enter sends.`
+    : "Write @name or @all. It goes to the coordinator chat, which passes it on.";
 }
 
 async function bdPost() {
@@ -296,13 +296,13 @@ async function bdPost() {
   const { to } = bdTargets(s, text);
   if (!to.length) { paintPost(); return; }
   send.dataset.busy = "1"; paintPost();
-  const r = await api("/api/swarm", { action: "post", lead, to, text }).catch(() => ({ ok: false, error: "Could not reach the app." }));
+  const r = await api("/api/send", { agent: lead, text, client_request_id: "bd-" + Date.now() + Math.random().toString(36).slice(2) }).catch(() => ({ ok: false, error: "Could not reach the app." }));
   delete send.dataset.busy;
   if (r?.ok) {
     ta.value = ""; bdFit(); bdHint("");
     if (bdFilter.f === "me") bdFilter = { f: "all", name: "" };
-    loadSwarm(lead);
-  } else bdHint(r?.error || "That did not post. Try again.", true);
+    bdHint("Sent to the coordinator. It passes it on.");
+  } else bdHint(r?.error || "That did not send. Try again.", true);
 }
 
 let bdAc = { items: [] as any[], at: 0, from: 0, q: null as string | null };
@@ -315,7 +315,7 @@ function bdAcPaint() {
   if (!s || !m || document.activeElement !== ta || ta.selectionStart !== ta.selectionEnd) return closeAc();
   const q = m[2].toLowerCase(), members = s.members || [];
   const all = [
-    { n: "all", what: "Everyone on the team", dot: "", c: "" },
+    { n: "all", what: "Everyone in the swarm", dot: "", c: "" },
     ...(members.some((x: any) => bdName(x.name) === "lead") ? [] : [{ n: "lead", what: "The Lead, who sees everything", dot: "", c: "" }]),
     ...members.map((x: any) => ({ n: bdName(x.name), what: [x.role, SW[x.status]?.word].filter(Boolean).join(" · "), dot: SW[x.status]?.dot || "", c: bdHue(s, x.name) })),
   ];
@@ -366,29 +366,22 @@ export function paintBoard(animate = false) {
   const count: Record<string, number> = {};
   members.forEach((m: any) => { count[m.status] = (count[m.status] || 0) + 1; });
   const parts = ["working", "verifying", "parked", "merged", "failed", "stopped"].filter((k) => count[k]).map((k) => `${count[k]} ${SW[k].word}`);
-  const cap = typeof s.ceiling === "number" ? s.ceiling : app.status.swarm_ceiling, sum = docEl("bd-sum"), ssig = `${parts.join()}|${cap}`;
+  const sum = docEl("bd-sum"), ssig = parts.join();
   if (sum && sum.dataset.sig !== ssig) {
     sum.dataset.sig = ssig;
-    sum.textContent = (parts.length ? parts.join(" · ") : "The team is getting ready") + (cap ? " · " : "");
-    if (cap) {
-      const b = el("button", "linkish", `up to ${cap} at once`);
-      b.title = "How many experts may work at the same time: Settings, Experts";
-      b.onclick = () => hooks.openSetup("experts");
-      sum.appendChild(b);
-    }
+    sum.textContent = parts.length ? parts.join(" · ") : "The swarm is getting ready";
     sum.title = sum.textContent;
   }
 
-  const who = docEl("bd-who"), wsig = members.map((m: any) => [m.id, m.name, m.role, m.status, m.ai, m.model, m.studio_turn ? 1 : 0].join("|")).join("\n") + "\n" + bdFilter.f + bdFilter.name;
+  const who = docEl("bd-who"), wsig = members.map((m: any) => [m.id, m.name, m.role, m.status, m.ai, m.model].join("|")).join("\n") + "\n" + bdFilter.f + bdFilter.name;
   if (who && who.dataset.sig !== wsig) {
     who.dataset.sig = wsig;
     who.replaceChildren(...members.map((m: any) => {
       const n = bdName(m.name), sw = SW[m.status] || { word: m.status || "", dot: "" };
       const c = el("button", "bd-m" + (m.status === "parked" || m.status === "stopped" ? " dim" : ""), `<span class="dot${sw.dot}"></span><span></span>`);
       c.style.setProperty("--c", bdHue(s, n)); c.lastChild.textContent = n;
-      if (m.studio_turn) c.appendChild(el("i", "bd-turn", "Studio"));
       const ai = m.ai ? aiName(m.ai) + (m.model ? " · " + m.model : "") : "";
-      c.title = [["@" + n, m.role, sw.word, ai].filter(Boolean).join(" · ") + ".", swTip(m.status, thing, m.role), m.studio_turn ? "It has the Studio turn." : "", "Press to see only its lines."].filter(Boolean).join(" ");
+      c.title = [["@" + n, m.role, sw.word, ai].filter(Boolean).join(" · ") + ".", swTip(m.status, thing, m.role), "Press to see only its lines."].filter(Boolean).join(" ");
       const pressed = bdFilter.f === "one" && bdFilter.name === n;
       c.setAttribute("aria-pressed", pressed ? "true" : "false");
       c.onclick = () => setFilter(pressed ? "all" : "one", pressed ? "" : n);
@@ -403,7 +396,7 @@ export function paintBoard(animate = false) {
     if (b.dataset.f === "me") {
       const t = "To you" + (toMe ? `<span class="n">${toMe}</span>` : "");
       if (b.innerHTML !== t) b.innerHTML = t;
-      b.title = "Only what the team wrote to you";
+      b.title = "Only what the swarm wrote to you";
     }
   });
   const only = docEl("bd-only"), m1 = bdFilter.f === "one" && members.find((m: any) => bdName(m.name) === bdFilter.name);
@@ -437,7 +430,7 @@ export function paintBoard(animate = false) {
   if (!log.querySelector(".bd-l")) {
     const say0 = bdFilter.f === "me" ? "Nothing written to you yet. When a member needs you, it shows here."
       : bdFilter.f === "one" ? `Nothing from or to @${bdFilter.name} yet.`
-      : `Nothing on the board yet. The team writes here as it works on your ${thing}: who is doing what, questions for each other, and every check.`;
+      : `Nothing on the board yet. The workers write here as they work on your ${thing}: who is doing what and what they found.`;
     let e0 = log.querySelector(".bd-empty");
     if (!e0) { e0 = el("p", "bd-empty"); log.appendChild(e0); }
     putText(e0, say0);
@@ -448,7 +441,7 @@ export function paintBoard(animate = false) {
   const unread = Math.max(0, s.board.length - s.seen), u = docEl("bd-unread");
   const hadUnread = !u.hidden, prevBadge = u.textContent || "", nextBadge = unread > 99 ? "99+" : String(unread);
   u.hidden = !unread || open; putText(u, nextBadge);
-  putTitle(docEl("bd-rail"), `Show the team board${unread ? ` (${unread} new ${unread === 1 ? "line" : "lines"})` : ""}`);
+  putTitle(docEl("bd-rail"), `Show the swarm board${unread ? ` (${unread} new ${unread === 1 ? "line" : "lines"})` : ""}`);
   bdSync(animate || (bdSpring.ready && !open && (hadUnread !== !u.hidden || (!u.hidden && prevBadge !== nextBadge))));
   paintPost();
 }

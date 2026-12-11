@@ -693,12 +693,12 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
     let w = &PATHS.work;
     let know = crate::categories::knowledge(&PATHS.home);
     let mut out = vec![(config_file(), false), (guard_copy(), false)];
-    for f in ["processes.json", "usage.jsonl", "limits.json", "team-models.json", "team-models.tmp"] {
+    for f in ["processes.json", "usage.jsonl", "limits.json"] {
         out.push((w.join(f), false));
     }
     for d in [
-        "swarm", "processes", "chats", "team-requests", "stage-requests", "texture-requests",
-        "team-results", "team-nudge", "agent-tools", "before-undo", "tool-pictures", "tool-jobs",
+        "steer", "processes", "chats", "texture-requests",
+        "agent-tools", "before-undo", "tool-pictures", "tool-jobs",
         "antigravity", ".agents", "routines", "promo-cards", "no-browser", "chat-index",
     ] {
         out.push((w.join(d), true));
@@ -814,8 +814,8 @@ pub fn update_config<R>(change: impl FnOnce(&mut Map<String, Value>) -> R) -> R 
 /// authoritative; cross-window changes sync via `guard_copy()` outside every AI-accessible folder.
 pub const GUARDED: &[&str] = &[
     "allowed_commands", "use_env_keys", "gemini_use_api", "gemini_key", "gemini_images",
-    "projects", "plugin_token", "expert_ai", "lead_picks_ai", crate::swarm::STRONG_LEAD_KEY,
-    "rag_mode", crate::swarm::CEILING_KEY, crate::opencode::PICK_KEY,
+    "projects", "plugin_token", "expert_ai", "lead_picks_ai",
+    "rag_mode", crate::opencode::PICK_KEY,
     crate::opencode::PICK_SIGNED_KEY, crate::accounts::SETTING, "remote_listen",
     "learning", "learning_save", "learning_models", "skills_cleanup", "skills_merge",
 ];
@@ -832,9 +832,7 @@ pub fn setting_name(key: &str) -> &'static str {
         "plugin_token" => "Studio plugin link",
         "expert_ai" => "Experts table",
         "lead_picks_ai" => "Lead may pick the AI",
-        "strong_lead" => "Keep the Lead on a strong model",
         "rag_mode" => "Knowledge index",
-        "swarm_ceiling" => "Most experts working at once",
         "second_accounts" => "Second accounts",
         "remote_listen" => "Let my other computers connect",
         "learning" => "Learn from my chats",
@@ -1040,7 +1038,7 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
             |e| e["name"].as_str().is_some_and(|n| !n.is_empty()) && e["path"].as_str().is_some_and(|p| Path::new(p).is_absolute()),
             ToString::to_string,
         ),
-        "use_env_keys" | "gemini_use_api" | "gemini_images" | "lead_picks_ai" | "strong_lead" | "opencode_model_signed_in" | "remote_listen" => v.as_bool().map(Value::from),
+        "use_env_keys" | "gemini_use_api" | "gemini_images" | "lead_picks_ai" | "opencode_model_signed_in" | "remote_listen" => v.as_bool().map(Value::from),
         "gemini_key" | "plugin_token" => v.as_str().map(Value::from),
         "opencode_model" => v.as_str().filter(|m| crate::expert_ai::model_id_ok(m)).map(Value::from),
         "rag_mode" => v.as_str().filter(|m| crate::rag::MODES.contains(m)).map(Value::from),
@@ -1048,7 +1046,6 @@ fn checked(key: &str, v: &Value) -> (Option<Value>, Vec<String>) {
         "learning_save" => v.as_str().filter(|m| matches!(*m, "now" | "ask")).map(Value::from),
         "learning_models" => v.as_object().filter(|m| m.iter().all(|(ai, model)| matches!(ai.as_str(), "claude" | "gemini" | "cursor" | "opencode" | "chatgpt") && model.as_str().is_some_and(|m| m.is_empty() || crate::expert_ai::model_id_ok(m)))).map(|_| v.clone()),
         "expert_ai" => v.as_object().map(|_| v.clone()),
-        "swarm_ceiling" => v.as_i64().filter(|n| (1..=crate::swarm::MAX_CEILING as i64).contains(n)).map(Value::from),
         "second_accounts" => crate::accounts::checked_setting(v),
         _ => None,
     };
@@ -1298,7 +1295,6 @@ pub(crate) struct StatusGuarded {
     pub gemini: bool,
     pub gemini_api: bool,
     pub gemini_images: bool,
-    pub strong_lead: bool,
     pub env_keys: bool,
     pub commands: Vec<String>,
     pub put_back: Value,
@@ -1316,7 +1312,6 @@ pub(crate) fn status_guarded() -> StatusGuarded {
     debug_assert!(GUARDED.contains(&"gemini_key"));
     debug_assert!(GUARDED.contains(&"gemini_use_api"));
     debug_assert!(GUARDED.contains(&"gemini_images"));
-    debug_assert!(GUARDED.contains(&crate::swarm::STRONG_LEAD_KEY));
     debug_assert!(GUARDED.contains(&"use_env_keys"));
     debug_assert!(GUARDED.contains(&"allowed_commands"));
     let env_gemini = ["GEMINI_API_KEY", "GOOGLE_API_KEY"].into_iter().any(|k| env::var(k).ok().is_some_and(|v| !v.is_empty()));
@@ -1327,12 +1322,11 @@ pub(crate) fn status_guarded() -> StatusGuarded {
     let gemini = env_gemini || known.and_then(|m| m.get("gemini_key")).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
     let gemini_api = gemini && get_bool("gemini_use_api", false);
     let gemini_images = get_bool("gemini_images", true);
-    let strong_lead = get_bool(crate::swarm::STRONG_LEAD_KEY, true);
     let env_keys = get_bool("use_env_keys", false);
     let commands = known.and_then(|m| m.get("allowed_commands")).and_then(Value::as_array).into_iter().flatten()
         .filter_map(Value::as_str).filter(|n| program_name(n).as_deref() == Some(*n)).map(str::to_string).collect();
     let put_back = start_note_json(g.as_ref().and_then(|x| x.at_start.as_ref()));
-    StatusGuarded { gemini, gemini_api, gemini_images, strong_lead, env_keys, commands, put_back }
+    StatusGuarded { gemini, gemini_api, gemini_images, env_keys, commands, put_back }
 }
 
 pub fn guarded_settings() -> Map<String, Value> {
@@ -2710,7 +2704,6 @@ pub fn gemini_api_on() -> bool {
 }
 
 cfg_bool!(gemini_images_on, "gemini_images", true, "Whether agents may generate images on the user's Gemini plan (`rbx_image generate`).");
-cfg_bool!(strong_lead_on, crate::swarm::STRONG_LEAD_KEY, true, "Whether a run's Lead is kept off cheap models (`swarm::lead_model`).");
 
 pub const COMPACT_IDLE_MODES: &[&str] = &["on_return", "before_cache_expires", "off"];
 pub const COMPACT_AFTER_RANGE: std::ops::RangeInclusive<u64> = 100_000..=1_000_000;
@@ -4030,15 +4023,6 @@ mod tests {
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         let many: std::collections::HashSet<String> = (0..2000).map(|_| random_hex(1)).collect();
         assert_eq!(many.len(), 2000, "no two of them alike, even made in the same instant");
-    }
-
-    #[test]
-    fn the_most_experts_at_once_is_kept_when_it_is_a_number_the_app_allows() {
-        assert!(GUARDED.contains(&crate::swarm::CEILING_KEY));
-        assert_eq!(checked("swarm_ceiling", &serde_json::json!(2)).0, Some(serde_json::json!(2)));
-        assert!(checked("swarm_ceiling", &serde_json::json!(0)).0.is_none(), "at least one");
-        assert!(checked("swarm_ceiling", &serde_json::json!(crate::swarm::MAX_CEILING + 1)).0.is_none(), "at most the app's own limit");
-        assert!(checked("swarm_ceiling", &serde_json::json!("4")).0.is_none(), "only a number");
     }
 
     #[test]

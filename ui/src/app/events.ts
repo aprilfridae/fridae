@@ -101,7 +101,6 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean) => void> = {
   clips: (e, live) => { if (live) (app.view === "promos" ? fridaeApp().promos.addPaths : addClips)(e.paths || []); },
   attached: (e, live) => { if (live) attachedHere(e); },
   promo: onPromo, review: onReviewItem,
-  studio_run: (e) => { if (app.rvAll[e.project]) { app.rvAll[e.project].run = e.run; chatPoke(); } reloadReview(); },
   swarm: (e) => swarmSoon(e.lead),
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },
   routines_changed: (_e, live) => { if (live) { fridaeApp().routines.soon(); refreshAgents(); } },
@@ -283,7 +282,6 @@ export function bootApp() {
     },
     setTheme: (next: { id: string; mode: string }) => { setTheme(next); f.store.set({ theme: { ...themeChoice } }); },
     themes: () => ({ THEMES, ORDER: THEME_ORDER, colors: themeColors }),
-    swarmCeiling: (n: number) => { app.status.swarm_ceiling = n; for (const s of app.swarm.values()) s.ceiling = n; paintBoard(); statusToStore(); },
   });
 
   f.store.set({ theme: { ...themeChoice } });

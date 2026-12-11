@@ -29,12 +29,6 @@ export const head = { closeConv: () => {}, closeRun: (_refocus?: boolean) => {} 
 const isDirectorPane = (p: any, ids: string[]) => !!p && (!!p.persistent || isDirectorChatId(p.id) || ids.includes(p.id));
 const directorSrvId = (p: any, primaryId?: string) => directorForChat(p.id) ?? (machineOf(p.id) || primaryId || "");
 
-async function studioRunApi(path: string, body: Record<string, unknown>) {
-  const res = await api("/api/studio-run", { path, ...body }).catch(() => ({ ok: false, error: "Could not reach the app." }));
-  H.loadReview(path);
-  return res;
-}
-
 export function TopBar() {
   useTick(); promoPick.use(); lib.use();
   const mode = ovMode.use(), actOpen = chatActOpen.use(), csOpen = changesShown(sheet.use());
@@ -44,7 +38,6 @@ export function TopBar() {
   const isDir = view === "chat" && isDirectorPane(cur, directorChatIds);
   const srvId = isDir ? directorSrvId(cur, primary?.id) : "";
   const dirSrvName = (srvId && servers.find((s) => s.id === srvId)?.name) || primary?.name || (srvId ? "Server" : "This server");
-  const r = view === "chat" && curProj ? H.rvAll[curProj] : null, going = !!(r?.run && H.runActive(r.run));
   const pr = projectsList.find((x: any) => x.path === curProj) || (H.projects.projects || []).find((x: any) => x.path === curProj);
   const name = view === "newproj" ? "New project" : view === "all" ? "3D Map" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "Chat";
   const crumb = view === "all" ? ["3D Map", mode === "knowledge" ? "Knowledge" : mode === "about" ? "What Fridae knows" : "Chats"] : view === "promos" ? [name, "Promos", promoTitle()] : null;
@@ -61,7 +54,6 @@ export function TopBar() {
     ) : <span class="pname loose" id="b-proj">{name}</span>}
     <span class="grow" />
     {isDir && autonomous && <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>Open Agent Panel</button>}
-    {going && <span class="top-run"><RunPlay path={curProj} /><RunBar /></span>}
     {view === "chat" && cur && <>
       <button type="button" class={"icon" + (csOpen ? " on" : "")} id="chat-changes" aria-label="Show changes" aria-pressed={csOpen ? "true" : "false"}
         title={chatHasChanges(cur.id) ? "Changes in this chat (⌘D)" : "No file changes in this chat yet"}
@@ -78,34 +70,16 @@ function useSure(ms: number): [string, (id: string) => boolean] {
 }
 
 function metaOf(p: any): [string, boolean, string] {
-  const path = p?.project?.path, r = path && H.rvAll[path], run = r?.run, live = p?.overnight && p.overnight > Date.now() / 1000;
-  let text = "", review = false;
+  const path = p?.project?.path, live = p?.overnight && p.overnight > Date.now() / 1000;
+  let text = "";
+  const review = false;
   if (!p) text = "";
   else if (H.isHelper(p)) { const m = H.memberOf(p.id), sw = m && H.SW[m.status]; text = [p.runsOn || H.aiName(H.chatAi(p)), sw && !(p.busy && m.status === "working") ? sw.word : H.xpState(p)[0]].join(" · "); }
-  else if (H.leadsRun(p)) { text = H.runState(r, run)[0]; review = true; }
-  else if (p.studio && p.studioWaiting) { text = "Waiting for you"; review = true; }
   else if (p.busy) text = "Working";
   else if (live) text = "Overnight until " + new Date(p.overnight * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   else if (p.last === "Needs you" || p.last === "Stopped") text = p.last;
   else if (p.last === "Needs attention") text = "Stopped with an error";
   return [text, review, path || ""];
-}
-
-function RunPlay({ path }: { path: string }) {
-  const r = H.rvAll[path], run = r?.run, [state, why, action, more] = run ? H.runState(r, run) : ["", "", "", ""];
-  const [want, setWant] = useState<{ going: boolean; at: number } | null>(null), [err, setErr] = useState("");
-  const going = action === "pause", shown = want && want.going !== going && Date.now() - want.at < 6000 ? want.going : going;
-  useEffect(() => { if (want && want.going === going) setWant(null); }, [going]);
-  if (!action) return <span>{state}</span>;
-  const press = async () => { setErr(""); setWant({ going: !going, at: Date.now() }); const res = await studioRunApi(path, { action }); if (!res?.ok) { setWant(null); setErr(res?.error || "That did not work."); } };
-  const tip = `${state}. ${more || why}${going ? " Press to pause the run." : " Press to resume the run."}${err ? " " + err : ""}`;
-  return <>
-    {state === "Waiting for you" && <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{state}</button>}
-    <button class={"run-play" + (shown ? " going" : "") + (err ? " err" : "")} type="button" onClick={press} title={tip}
-      aria-label={going ? `The run is going (${state}). Pause it` : "The run is paused. Resume it"} aria-pressed={shown ? "false" : "true"}>
-      <span class="rp-ico" aria-hidden="true"><i /><i /></span>
-    </button>
-  </>;
 }
 
 const ARROW = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 1.5v7M1.5 5.5 5 9l3.5-3.5" /></svg>;
@@ -197,103 +171,8 @@ export function ChatHead() {
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void finish(true); } else if (e.key === "Escape") { e.stopPropagation(); void finish(false); } }} />}
       </span>
       <ContextTop p={p} />
-      <span class="meta" id="chat-meta">{p && H.leadsRun(p) ? null : !text ? null : review ? <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{text}</button> : text}</span>
+      <span class="meta" id="chat-meta">{!text ? null : review ? <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{text}</button> : text}</span>
     </PullBar>
   );
 }
 
-const cpName = (c: any) => `${c.stage === "start" ? "Start of the run" : "After " + H.stageName(c.stage).toLowerCase()} · ${ago(c.at || 0)}`;
-function UndoRun({ path, shut }: { path: string; shut(): void }) {
-  const run = H.rvAll[path]?.run, seen = new Set<string>();
-  const list = useRef<any[]>((run?.checkpoints || []).slice().reverse().filter((c: any) => c?.stage && !seen.has(c.stage) && seen.add(c.stage))).current;
-  const [pick, setPick] = useState(list[0]?.stage || ""), [busy, setBusy] = useState(""), [said, setSaid] = useState(""), [files, setFiles] = useState(false), [undone, setUndone] = useState(false);
-  const run1 = async (filesOnly: boolean) => {
-    setBusy(filesOnly ? "files" : "go");
-    const res = await studioRunApi(path, { action: "undo", stage: pick, files_only: filesOnly }); setBusy("");
-    if (res?.ok) { setUndone(true); setSaid(res.text || " "); }
-    else { setSaid(res?.error || res?.text || "Could not undo the run."); if (res?.files_only) setFiles(true); }
-  };
-  const some = list.length > 0 && !undone;
-  return (
-    <div class="ask night-ask run-undo enter">
-      <h4>{undone ? "The run was undone" : "Undo this run?"}</h4>
-      <p>{said ? said.trim() : list.length
-        ? "Goes back to the checkpoint you pick. The project's files go back to how they were then (the run's versions stay in git history). In Studio, the agents' changes since then are undone step by step, stopping at the first step that is yours; and the text of every script goes back to how it was at the checkpoint, your own and other chats' script edits included. First, the scripts as they are now are saved in the game's folder, in .fridae/before-undo/ under the time of the undo (the reply names the folder). Studio must still be open on the same place, without a restart since the checkpoint, with the current Fridae plugin. Later stages are to do again, review items filed since then move to the archive, and the run is left paused. The task cards are kept."
-        : "This run has no checkpoints yet. One is taken when the run starts and after each finished stage."}</p>
-      {some && <div class="cp-list" role="group" aria-label="Checkpoints, newest first">
-        {list.map((c) => <button type="button" aria-pressed={pick === c.stage ? "true" : "false"} onClick={() => setPick(c.stage)} title={[c.commit ? "the project's files" : "", c.studio ? "Studio's scripts" : ""].filter(Boolean).join(" and ") || "No files or scripts were saved here: only the run's stages and review go back"}>{cpName(c)}</button>)}
-      </div>}
-      <div class="act">
-        {some && <button class="pill" disabled={!!busy} onClick={() => void run1(false)}>{busy === "go" ? "Undoing..." : "Undo this run"}</button>}
-        {some && <button class="pill" hidden={!files} disabled={!!busy} onClick={() => void run1(true)}>{busy === "files" ? "Undoing..." : "Undo the files only"}</button>}
-        <button class="pill" disabled={!!busy} onClick={shut}>{some ? "Keep it" : "Close"}</button>
-      </div>
-    </div>
-  );
-}
-
-function EndRun({ path, shut }: { path: string; shut(): void }) {
-  const [busy, setBusy] = useState(false), [said, setSaid] = useState("");
-  const go = async () => {
-    setBusy(true); const r = await studioRunApi(path, { action: "end" });
-    if (r?.ok) { shut(); if (H.rvAll[path]?.run) H.rvAll[path].run.on = false; poke(); } else { setBusy(false); setSaid(r?.error || "Could not end the run."); }
-  };
-  return (
-    <div class="ask night-ask enter">
-      <h4>End this run?</h4>
-      <p>{said || `The Lead and the experts it started are stopped now, and nothing new starts. The ${H.thingOf(path)}'s files, review items, checkpoints and task cards stay as they are. Afterwards you can start a new run for it.`}</p>
-      <div class="act"><button class="pill" disabled={busy} onClick={() => void go()}>{busy ? "Ending..." : "End this run"}</button><button class="pill" disabled={busy} onClick={shut}>Keep it</button></div>
-    </div>
-  );
-}
-
-function RunBar() {
-  const path = H.view === "chat" && H.curProj ? H.curProj : "", r = path ? H.rvAll[path] : null, run = r?.run?.on ? r.run : null;
-  const [open, setOpen] = useState(false), [box, setBox] = useState({ path: "", undo: 0, end: 0, err: "" }), [toggling, setToggling] = useState(false);
-  const more = useRef<HTMLButtonElement>(null), gates = useRef<HTMLDivElement>(null), max = useRef<HTMLDivElement>(null), setBusy = useRef(false), n = useRef(0);
-  const mine = box.path === path ? box : { path, undo: 0, end: 0, err: "" }, shown = open && !!run && box.path === path;
-  head.closeRun = (refocus) => { if (!shown) return; setOpen(false); if (refocus) more.current?.focus(); };
-
-  useEffect(() => { const out = (ev: MouseEvent) => { if (!(ev.target as Element).closest("#runbar")) setOpen(false); }; document.addEventListener("mousedown", out); return () => document.removeEventListener("mousedown", out); }, []);
-  useEffect(() => {
-    if (!run || setBusy.current || !gates.current || !max.current) return;
-    const g = run.gates || [];
-    gates.current.querySelectorAll("input").forEach((i) => (i.checked = g.includes(i.value)));
-    max.current.querySelectorAll("button").forEach((b) => b.classList.toggle("on", +b.dataset.n! === (run.max_experts || 2)));
-  });
-
-  const [, why, action] = run ? H.runState(r, run) : ["", "", ""];
-  const runAction = async (body: Record<string, unknown>, fallbackErr: string, onBusy: (b: boolean) => void) => {
-    onBusy(true); setBox({ ...mine, err: "" });
-    const res = await studioRunApi(path, body);
-    onBusy(false);
-    if (!res?.ok) setBox((b) => (b.path === path ? { ...b, err: res?.error || fallbackErr } : b));
-  };
-
-  return (
-    <span class="run-ctl" id="runbar" hidden={!run} onKeyDown={(ev) => { if (ev.key === "Escape" && shown) { ev.preventDefault(); ev.stopPropagation(); head.closeRun(true); } }}>
-      <button class="icon" id="run-more" ref={more} aria-label="The run" title="The run: pause, settings, undo, end" aria-haspopup="dialog" aria-expanded={shown ? "true" : "false"}
-        onClick={(ev) => { ev.stopPropagation(); if (shown) { setOpen(false); return; } closePops(); head.closeConv(); if (box.path !== path) setBox(mine); setOpen(true); }}>
-        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></svg>
-      </button>
-      <div class={"menu down run-menu" + (shown ? " on" : "")} id="run-menu" role="dialog" aria-label="The run">
-        <button class="pill" data-r="rv-toggle" hidden={!action} disabled={toggling} title={why} onClick={() => void runAction({ action }, "That did not work.", setToggling)}>{action === "resume" ? "Resume the run" : "Pause the run"}</button>
-        <span class="pr-label">Wait for my approval after</span>
-        <div class="rv-gates" data-r="rv-gates" ref={gates} onChange={() => void runAction({ action: "settings", gates: [...gates.current!.querySelectorAll("input:checked")].map((i) => (i as HTMLInputElement).value) }, "Could not change the settings.", (b) => { setBusy.current = b; })}>
-          {H.STAGE_NAMES.map(([id, name]: [string, string]) => <label class="check-row"><input type="checkbox" value={id} /><span>{name}</span></label>)}
-        </div>
-        <span class="pr-label">Experts at once</span>
-        <div class="seg" data-r="rv-max" ref={max} onClick={(e) => { const b = (e.target as Element).closest("button"); if (!b) return; max.current!.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b)); void runAction({ action: "settings", max_experts: +b.dataset.n! }, "Could not change the settings.", (v) => { setBusy.current = v; }); }}>
-          {[1, 2, 3, 4].map((k) => <button data-n={k}>{k}</button>)}
-        </div>
-        <div class="act">
-          <button class="pill sm" data-r="rv-undo" title="Put the project back as it was at one of the run's checkpoints" onClick={() => setBox({ ...mine, undo: ++n.current })}>Undo this run</button>
-          <button class="pill sm" data-r="rv-end" title="Stop this run so a new one can start. The project's files, finished work and checkpoints stay." onClick={() => setBox({ ...mine, end: ++n.current })}>End this run</button>
-        </div>
-        <div data-r="rv-undo-box">{mine.undo > 0 && <UndoRun key={mine.undo} path={path} shut={() => setBox((b) => ({ ...b, undo: 0 }))} />}</div>
-        <div data-r="rv-end-box">{mine.end > 0 && <EndRun key={mine.end} path={path} shut={() => setBox((b) => ({ ...b, end: 0 }))} />}</div>
-        <p class="rv-err" data-r="rv-err">{mine.err}</p>
-      </div>
-    </span>
-  );
-}

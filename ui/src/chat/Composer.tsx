@@ -42,7 +42,7 @@ export const wayTip = (way: string) => {
 };
 
 const COMMANDS: [string, string, string?][] = [
-  ["/swarm", "Spawn parallel specialist workers on the team board (or just ask in plain English)"],
+  ["/swarm", "Run the AI's own swarm (Antigravity's /swarm); its workers and board show beside the chat"],
   ["/goal", "Work autonomously and verify with real tests/checks until done"],
   ["/remember", "Save a tidbit, fact, preference, or decision to permanent memory"],
   ["/recall", "Search permanent memory, notes, and past chats"],
@@ -253,7 +253,6 @@ export function Dock() {
   let now = null;
   if (busy) now = p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} />{p.now}</span> : <span class="now">{p.now || "Starting"}</span>;
   else if (copying) now = <span class="now">{draftCopyLine()}</span>;
-  else if (C.startingRun && p && C.startingRun === p.id) now = <span class="now">Starting the studio run…</span>;
   else if (st.plugin?.connected && st.plugin.selection?.count && H.isGameProj(p ? p.project : H.curProj)) {
     const it = st.plugin.selection.items || [], first = it[0] ? `${it[0].path.split(".").pop()} (${it[0].class})` : "";
     now = <span class="sel" title="The agent is told what you have selected in Studio.">{`Selected in Studio: ${first}${st.plugin.selection.count > 1 ? " +" + (st.plugin.selection.count - 1) : ""}`}</span>;

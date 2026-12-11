@@ -621,11 +621,10 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
                 return Err(("invalid_request".into(), why.to_string()));
             }
             let own = target.last_ask();
-            let ask = Ask { full: own.full, studio: own.studio, model: own.model.clone(), effort: own.effort.clone(), from: Sender::Chat(from_chat), ..Default::default() };
+            let ask = Ask { full: own.full, model: own.model.clone(), effort: own.effort.clone(), from: Sender::Chat(from_chat), ..Default::default() };
             let mut restarted = false;
             if payload["mode"].as_str() == Some("restart") && target.is_working() {
                 target.stop();
-                crate::studio_undo::pause_if_lead(&target);
                 let end = Instant::now() + Duration::from_secs(5);
                 while target.is_working() && Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(50));
@@ -680,7 +679,6 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
                 return Ok(json!({"chatId": target.id, "title": target.name(), "runId": null, "status": "no_active_run"}));
             }
             target.stop_with_helpers();
-            crate::studio_undo::pause_if_lead(&target);
             notify();
             Ok(json!({"chatId": target.id, "title": target.name(), "runId": current, "status": "interrupt_requested"}))
         }

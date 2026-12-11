@@ -35,6 +35,7 @@ mod github;
 mod headless;
 mod fridae_lock;
 mod jobs;
+mod librarian;
 mod knowledge_graph;
 mod learning;
 mod limits;
@@ -44,6 +45,7 @@ mod memory;
 mod notes;
 mod accounts;
 mod compact;
+mod night_undo;
 mod opencode;
 mod orchestrator;
 mod signin;
@@ -70,13 +72,9 @@ mod server_hooks;
 mod skill_marketplace;
 #[cfg(feature = "window")]
 mod splash;
+mod steer;
 mod store_util;
-mod studio_run;
-mod studio_undo;
-mod studio_watch;
-mod swarm;
 mod task_queue;
-mod team;
 mod textures;
 mod turns;
 mod ui_sync;
@@ -105,8 +103,6 @@ fn self_test(message: &str) {
     if let Some(p) = var("RBXKIT_PROJECT") {
         who.set_project(&p);
     }
-    thread::spawn(team::watch);
-    thread::spawn(swarm::watch); // the swarm's watchdog: app code, no tokens
     let mut atts = Vec::new();
     if let Some(path) = var("RBXKIT_ATTACH") {
         use base64::Engine;
@@ -156,7 +152,6 @@ fn app_start() -> Option<String> {
     procs::reap_orphans();
     paths::start_settings(); // the guarded settings: the copy outside the AIs' folders wins (paths::GUARDED)
     opencode::reap();
-    thread::spawn(swarm::reconcile_on_startup);
     let testing = env::var("RBXKIT_SELFTEST").ok().filter(|v| !v.is_empty());
     agents::new_agent(None);
     agents::keep_awake();
@@ -206,11 +201,11 @@ fn main() {
     if let Some(code) = github::askpass_main() {
         std::process::exit(code);
     }
-    // run by an AI before its next step: what is new on its swarm's board (swarm/live.rs). First, so it starts fast
+    // run by an AI before its next step: what the user wrote to it while it worked (steer.rs). First, so it starts fast
     {
         let args: Vec<String> = env::args().collect();
         if let Some(i) = args.iter().position(|a| a == "--board-hook") {
-            std::process::exit(swarm::live::hook_main(&args[i + 1..]));
+            std::process::exit(steer::hook_main(&args[i + 1..]));
         }
         // run by an AI as its stdio tool server: Fridae's toolbox over stdio (app_mcp/bridge.rs). Before any startup work
         if args.iter().any(|a| a == "--mcp-bridge") {

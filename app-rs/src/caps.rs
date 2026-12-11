@@ -13,8 +13,6 @@ pub struct Modes {
     pub ask: bool,
     /// Full auto (and Overnight): nothing asks, the app's own files are still refused.
     pub full: bool,
-    /// Studio: Full auto for a Lead and its experts.
-    pub studio: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +61,7 @@ pub struct Caps {
     pub modes: Modes,
 }
 
-const ALL_MODES: Modes = Modes { ask: true, full: true, studio: true };
+const ALL_MODES: Modes = Modes { ask: true, full: true };
 
 /// The table. Every AI keeps to every mode today: by its own rules (Claude Code's permission modes and deny rules,
 /// Antigravity's settings and `--dangerously-skip-permissions` on a process per message, Codex's `workspace-write`
@@ -114,26 +112,23 @@ pub fn table() -> Value {
             json!({"experts": c.experts, "pickable": c.pickable, "resume": c.resume, "usage": c.usage, "limits": c.limits, "images": c.images,
                    "sandbox": c.sandbox, "live_permissions": c.live_permissions, "effort": c.effort, "steerable_hooks": c.steerable_hooks, "live_steer": c.live_steer, "grouped_models": c.grouped_models, "live": c.live,
                    "tool_call_limit": c.tool_call_limit, "tool_call_limit_kept": c.tool_call_limit_kept,
-                   "modes": {"ask": c.modes.ask, "full": c.modes.full, "studio": c.modes.studio}, "available": available(c.id)}),
+                   "modes": {"ask": c.modes.ask, "full": c.modes.full}, "available": available(c.id)}),
         );
     }
     Value::Object(out)
 }
 
 /// The mode a message runs in on this AI: the one asked for when the AI keeps to it, else Ask me (and a note for the
-/// chat). `full` and `studio` as the message asked; returns (full, studio, note).
-pub fn mode_for(ai: &str, full: bool, studio: bool) -> (bool, bool, Option<&'static str>) {
-    fall_back(of(ai).modes, full, studio)
+/// chat). `full` as the message asked; returns (full, note).
+pub fn mode_for(ai: &str, full: bool) -> (bool, Option<&'static str>) {
+    fall_back(of(ai).modes, full)
 }
 
-fn fall_back(m: Modes, full: bool, studio: bool) -> (bool, bool, Option<&'static str>) {
-    if studio && !m.studio {
-        return (false, false, Some("This AI cannot keep to Studio's rules by itself, so this message went as Ask me."));
-    }
+fn fall_back(m: Modes, full: bool) -> (bool, Option<&'static str>) {
     if full && !m.full {
-        return (false, false, Some("This AI cannot keep to Full auto's rules by itself, so this message went as Ask me."));
+        return (false, Some("This AI cannot keep to Full auto's rules by itself, so this message went as Ask me."));
     }
-    (full, studio, None)
+    (full, None)
 }
 
 #[cfg(test)]
@@ -144,17 +139,17 @@ mod tests {
     fn the_table_is_pinned() {
         let row = |id: &str| {
             let c = of(id);
-            [c.experts, c.pickable, c.resume, c.usage, c.limits, c.images, c.sandbox, c.live_permissions, c.effort, c.grouped_models, c.live, c.modes.ask, c.modes.full, c.modes.studio]
+            [c.experts, c.pickable, c.resume, c.usage, c.limits, c.images, c.sandbox, c.live_permissions, c.effort, c.grouped_models, c.live, c.modes.ask, c.modes.full]
         };
-        //                       experts pick  resume usage limits images sandbox asks   effort group  live   ask   full  studio
-        assert_eq!(row("claude"), [true, true, true, true, true, true, false, false, true, false, true, true, true, true]);
-        assert_eq!(row("gemini"), [true, true, true, true, true, true, false, false, true, false, true, true, true, true]);
-        assert_eq!(row("chatgpt"), [true, true, true, true, true, true, true, false, true, false, true, true, true, true]);
-        assert_eq!(mode_for("chatgpt", true, false), (true, false, None));
-        assert_eq!(mode_for("chatgpt", true, true), (true, true, None));
+        //                       experts pick  resume usage limits images sandbox asks   effort group  live   ask   full
+        assert_eq!(row("claude"), [true, true, true, true, true, true, false, false, true, false, true, true, true]);
+        assert_eq!(row("gemini"), [true, true, true, true, true, true, false, false, true, false, true, true, true]);
+        assert_eq!(row("chatgpt"), [true, true, true, true, true, true, true, false, true, false, true, true, true]);
+        assert_eq!(mode_for("chatgpt", true), (true, None));
+        assert_eq!(mode_for("chatgpt", true), (true, None));
         assert!(paths::AIS.contains(&"chatgpt"), "ChatGPT (Codex) is offered for new chats");
-        assert_eq!(row("cursor"), [true, true, true, true, false, true, true, false, false, false, true, true, true, true]);
-        assert_eq!(row("opencode"), [true, true, true, true, false, true, false, true, false, true, false, true, true, true]);
+        assert_eq!(row("cursor"), [true, true, true, true, false, true, true, false, false, false, true, true, true]);
+        assert_eq!(row("opencode"), [true, true, true, true, false, true, false, true, false, true, false, true, true]);
         assert_eq!(TABLE.len(), 5);
         assert_eq!(of("unknown").id, "claude");
         // the longest a tool call may run, per message and kept, as measured: only Cursor (both) and Gemini's kept process
@@ -197,15 +192,11 @@ mod tests {
 
     #[test]
     fn a_mode_an_ai_cannot_keep_to_falls_back_to_ask_me() {
-        assert_eq!(mode_for("claude", true, true), (true, true, None));
-        assert_eq!(mode_for("opencode", true, false), (true, false, None));
-        // the rule itself, on made-up entries (none of today's AIs lacks a mode)
-        let no_full = Modes { ask: true, full: false, studio: false };
-        assert!(matches!(fall_back(no_full, true, false), (false, false, Some(n)) if n.contains("Full auto")));
-        assert!(matches!(fall_back(no_full, true, true), (false, false, Some(n)) if n.contains("Studio")));
-        assert_eq!(fall_back(no_full, false, false), (false, false, None));
-        let no_studio = Modes { ask: true, full: true, studio: false };
-        assert!(matches!(fall_back(no_studio, true, true), (false, false, Some(_))));
-        assert_eq!(fall_back(no_studio, true, false), (true, false, None));
+        assert_eq!(mode_for("claude", true), (true, None));
+        assert_eq!(mode_for("opencode", true), (true, None));
+        // the rule itself, on a made-up entry (none of today's AIs lacks a mode)
+        let no_full = Modes { ask: true, full: false };
+        assert!(matches!(fall_back(no_full, true), (false, Some(n)) if n.contains("Full auto")));
+        assert_eq!(fall_back(no_full, false), (false, None));
     }
 }
