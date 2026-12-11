@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, Condvar, LazyLock, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -1054,6 +1054,104 @@ pub fn next_best(ai: &str, added: &[String], slots: &[bool], model: Option<&str>
 
 pub fn ready(ai: &str, name: &str) -> bool { usable_of(ai, name) && signed_in_of(ai, name) }
 
+/// Gemini turns on this computer run on one Google account at a time: two sign-ins active at once on one machine
+/// reads as login pooling and risks the accounts. Turns on the account already running share it; a turn that needs
+/// another account waits until every turn on the running one has ended.
+pub static GEMINI_GATE: TurnGate = TurnGate::new();
+
+/// A hold left by a turn that never released it is taken over after this long, so one lost hold can't stall Gemini.
+pub const GATE_TAKEOVER: f64 = 7_200.0;
+
+pub struct TurnGate {
+    st: Mutex<GateState>,
+    cv: Condvar,
+}
+
+struct GateState {
+    account: Option<String>,
+    holders: Vec<(u64, String, f64)>,
+    next: u64,
+}
+
+impl TurnGate {
+    pub const fn new() -> Self {
+        TurnGate { st: Mutex::new(GateState { account: None, holders: Vec::new(), next: 1 }), cv: Condvar::new() }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> { self.st.lock().unwrap_or_else(|e| e.into_inner()) }
+
+    /// The account turns run on now ("" for the user's own), if any turn holds the gate.
+    pub fn running(&self) -> Option<String> { self.state().account.clone() }
+
+    /// Drop holds that are too old or whose chat is no longer running a turn. `alive` is asked outside the gate's
+    /// lock, so it may lock chats without ever ordering against a chat that releases while holding its own lock.
+    fn prune(&self, now: f64, alive: &dyn Fn(&str) -> bool) {
+        let held: Vec<(u64, String, f64)> = self.state().holders.clone();
+        let dead: Vec<u64> = held.into_iter().filter(|(_, chat, since)| now - since >= GATE_TAKEOVER || !alive(chat)).map(|(t, ..)| t).collect();
+        if dead.is_empty() { return; }
+        let mut st = self.state();
+        st.holders.retain(|(t, ..)| !dead.contains(t));
+        if st.holders.is_empty() { st.account = None; }
+        drop(st);
+        self.cv.notify_all();
+    }
+
+    fn try_claim(&self, chat: &str, account: &str, now: f64) -> Option<u64> {
+        let mut st = self.state();
+        if st.account.as_deref().is_some_and(|a| a != account) { return None; }
+        let token = st.next;
+        st.next += 1;
+        st.account = Some(account.to_string());
+        st.holders.push((token, chat.to_string(), now));
+        Some(token)
+    }
+
+    /// Hold the gate for a turn on `account`, waiting while another account runs. `waiting` is called once, when
+    /// the turn has to wait; `stop` ends the wait (None).
+    pub fn claim(&self, chat: &str, account: &str, alive: &dyn Fn(&str) -> bool, stop: &dyn Fn() -> bool, waiting: &mut dyn FnMut()) -> Option<u64> {
+        let mut told = false;
+        loop {
+            let now = paths::now_secs();
+            self.prune(now, alive);
+            if let Some(token) = self.try_claim(chat, account, now) { return Some(token); }
+            if stop() { return None; }
+            if !told {
+                told = true;
+                waiting();
+            }
+            let st = self.state();
+            if st.account.as_deref().is_some_and(|a| a != account) {
+                drop(self.cv.wait_timeout(st, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()));
+            }
+        }
+    }
+
+    pub fn release(&self, token: u64) {
+        let mut st = self.state();
+        let before = st.holders.len();
+        st.holders.retain(|(t, ..)| *t != token);
+        if st.holders.len() == before { return; }
+        if st.holders.is_empty() { st.account = None; }
+        drop(st);
+        self.cv.notify_all();
+    }
+}
+
+/// A turn's hold on a `TurnGate`, released exactly once: when the turn ends or, failing that, when it is dropped.
+pub struct GateHold {
+    gate: &'static TurnGate,
+    token: u64,
+    pub account: String,
+}
+
+impl GateHold {
+    pub fn new(gate: &'static TurnGate, token: u64, account: &str) -> Self { GateHold { gate, token, account: account.to_string() } }
+}
+
+impl Drop for GateHold {
+    fn drop(&mut self) { self.gate.release(self.token); }
+}
+
 pub fn pick(slots: &[bool]) -> u8 {
     slots.iter().position(|u| *u).and_then(|i| u8::try_from(i + 1).ok()).unwrap_or(1)
 }
@@ -1152,6 +1250,57 @@ pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gate() -> &'static TurnGate { Box::leak(Box::new(TurnGate::new())) }
+
+    #[test]
+    fn the_gate_lets_turns_share_the_running_account_and_holds_another_account_back() {
+        let g = gate();
+        let (alive, never) = (|_: &str| true, || false);
+        let a = g.claim("c1", "", &alive, &never, &mut || {}).unwrap();
+        let b = g.claim("c2", "", &alive, &never, &mut || {}).unwrap();
+        assert_eq!(g.running().as_deref(), Some(""), "two turns on the user's own account run together");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waited = Arc::new(Mutex::new(false));
+        let w = waited.clone();
+        let other = std::thread::spawn(move || {
+            let t = g.claim("c3", "gemini-2-x", &|_: &str| true, &|| false, &mut || *w.lock().unwrap() = true);
+            tx.send(t).unwrap();
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "another account waits while the first runs");
+        assert!(*waited.lock().unwrap(), "and the chat is told it is waiting");
+        g.release(a);
+        assert!(rx.recv_timeout(Duration::from_millis(400)).is_err(), "still one turn on the first account");
+        g.release(b);
+        g.release(b);
+        let t = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        other.join().unwrap();
+        assert_eq!(g.running().as_deref(), Some("gemini-2-x"));
+        g.release(t);
+        assert_eq!(g.running(), None);
+    }
+
+    #[test]
+    fn a_turn_waiting_at_the_gate_can_be_stopped_and_lost_holds_are_taken_over() {
+        let g = gate();
+        let held = g.claim("c1", "", &|_: &str| true, &|| false, &mut || {}).unwrap();
+        assert_eq!(g.claim("c2", "gemini-2-x", &|_: &str| true, &|| true, &mut || {}), None, "stopped while waiting");
+        // the holder's chat no longer runs a turn: its hold is stale and the other account goes ahead
+        let t = g.claim("c2", "gemini-2-x", &|c: &str| c != "c1", &|| false, &mut || {}).unwrap();
+        g.release(held);
+        assert_eq!(g.running().as_deref(), Some("gemini-2-x"), "a stale hold's late release frees nothing else");
+        g.release(t);
+        // a hold older than the takeover time is dropped even if its chat looks busy
+        let old = g.claim("c1", "", &|_: &str| true, &|| false, &mut || {}).unwrap();
+        g.state().holders.iter_mut().for_each(|h| h.2 -= GATE_TAKEOVER + 1.0);
+        let t = g.claim("c2", "gemini-2-x", &|_: &str| true, &|| false, &mut || {}).unwrap();
+        assert_eq!(g.running().as_deref(), Some("gemini-2-x"));
+        g.release(old);
+        g.release(t);
+        // a hold is released when it is dropped
+        drop(GateHold::new(g, g.claim("c1", "", &|_: &str| true, &|| false, &mut || {}).unwrap(), ""));
+        assert_eq!(g.running(), None);
+    }
 
     #[test]
     fn the_second_accounts_folder_is_the_apps_own_and_nothing_else() {

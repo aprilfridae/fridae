@@ -688,6 +688,34 @@ fn account_for_spent(was: u8, here: Option<u8>, signed_out: bool, cur_spent: boo
     }
 }
 
+const GATE_WAIT: &str = "Waiting for the Gemini chat running on another Google account to finish: this computer runs one Google account at a time.";
+
+#[cfg(test)]
+static GATE_FOR_TEST: Mutex<Vec<(String, &'static crate::accounts::TurnGate)>> = Mutex::new(Vec::new());
+#[cfg(test)]
+static ALIVE_FOR_TEST: Mutex<Vec<Arc<Agent>>> = Mutex::new(Vec::new());
+
+/// The gate a chat's turn of `kind` goes through: Gemini, once an added Google account exists on this computer.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn turn_gate(chat: &str, kind: &str) -> Option<&'static crate::accounts::TurnGate> {
+    #[cfg(test)]
+    return GATE_FOR_TEST.lock().unwrap().iter().find(|(c, _)| c == chat).map(|(_, g)| *g).filter(|_| kind == "gemini");
+    #[cfg(not(test))]
+    (kind == "gemini" && crate::accounts::any("gemini")).then_some(&crate::accounts::GEMINI_GATE)
+}
+
+/// Whether a chat is still running a turn (a gate hold of a chat that is not is stale).
+fn turn_alive(id: &str) -> bool {
+    #[cfg(test)]
+    let found = ALIVE_FOR_TEST.lock().unwrap().iter().find(|a| a.id == id).cloned().or_else(|| get(id));
+    #[cfg(not(test))]
+    let found = get(id);
+    found.is_some_and(|a| {
+        let st = a.lock();
+        working(&st) || st.pid.is_some()
+    })
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 fn account_for(was: u8, here: Option<u8>, signed_out: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool) -> u8 {
     account_for_spent(was, here, signed_out, false, has_conversation, slots, reset_to, pinned, crate::accounts::pick(slots))
@@ -931,6 +959,8 @@ struct State {
     agent_owner: Option<String>,
     keychain_warned: Option<String>,
     roll_hold: bool,
+    /// This turn's hold on the Gemini account gate (`accounts::GEMINI_GATE`), released when the turn's AI process ends.
+    gate: Option<crate::accounts::GateHold>,
     #[cfg(test)]
     accounts_for_test: Option<crate::accounts::StandIn>,
     resend_due: bool,
@@ -6360,6 +6390,7 @@ impl Agent {
             st.phase = phase;
             st.pid = None;
             st.proc_ = None;
+            st.gate = None;
             st.turned = true;
             st.last_used = paths::now_secs();
             let stopped = std::mem::take(&mut st.stopped);
@@ -6518,7 +6549,15 @@ impl Agent {
         let list = crate::accounts::list(kind);
         let now = paths::now_secs();
         let slots = crate::accounts::slots_for(kind, &list, model, now);
-        let best = crate::accounts::pick_best(kind, &list, &slots, model, now);
+        let mut best = crate::accounts::pick_best(kind, &list, &slots, model, now);
+        // A chat free to choose joins the account already running, rather than waiting for it (a Gemini Lead's
+        // own Gemini helpers would otherwise wait on the Lead's turn).
+        if let Some(running) = turn_gate(&self.id, kind).and_then(|g| g.running()) {
+            let at = if running.is_empty() { Some(1) } else { list.iter().position(|n| *n == running).map(account_place) };
+            if let Some(n) = at.filter(|n| slots.get(*n as usize - 1).copied().unwrap_or(false)) {
+                best = n;
+            }
+        }
         let (account, name, was, picked, reset_switched, spent_switched) = {
             let mut st = self.lock();
             let was = st.account;
@@ -6709,6 +6748,9 @@ impl Agent {
 
     fn before_it_goes_for(self: &Arc<Self>, kind: &str, model: Option<&str>) -> Option<(u8, Option<String>)> {
         let account = self.turn_account_for(kind, model);
+        if !self.hold_gate(kind, account.1.as_deref()) {
+            return None;
+        }
         #[cfg(test)]
         AFTER_ACCOUNT_FOR_TEST.with(|f| {
             if let Some(f) = f.borrow().as_ref() {
@@ -6722,6 +6764,27 @@ impl Agent {
             stale_chat(&mut self.lock(), ai_label(kind), |_| saved);
         }
         self.compact_handover(kind).then_some(account)
+    }
+
+    /// Hold the account gate for this turn, waiting while another account runs (false: stopped while waiting).
+    fn hold_gate(&self, kind: &str, name: Option<&str>) -> bool {
+        let Some(gate) = turn_gate(&self.id, kind) else { return true };
+        let key = name.unwrap_or_default().to_string();
+        let old = {
+            let mut st = self.lock();
+            if st.gate.as_ref().is_some_and(|h| h.account == key) {
+                return true;
+            }
+            st.gate.take()
+        };
+        drop(old);
+        let id = self.id.clone();
+        let alive = |chat: &str| chat == id || turn_alive(chat);
+        let stop = || self.stop_requested();
+        let mut waiting = || self.put("tool", json!({"label": GATE_WAIT, "app": true}));
+        let Some(token) = gate.claim(&id, &key, &alive, &stop, &mut waiting) else { return false };
+        self.lock().gate = Some(crate::accounts::GateHold::new(gate, token, &key));
+        true
     }
 
     /// Install a native conversation carried from another computer into the target AI/account store.
@@ -6769,6 +6832,7 @@ impl Agent {
         let mut st = self.lock();
         st.phase = TurnPhase::Ending;
         st.claim += 1;
+        st.gate = None;
     }
 
     fn keep_held(&self, held: Vec<(String, String, Ask)>) {
@@ -6823,6 +6887,11 @@ impl Agent {
                 return false;
             }
             let Some((raw, body, ask)) = st.sent.clone() else { return false };
+            // At most one automatic account change per message: a second limit on it ends the turn (the account is
+            // noted used up above); the user's next message may change once more.
+            if !st.tried.is_empty() {
+                return false;
+            }
             let tried: Vec<u8> = st.tried.iter().filter_map(|name| if name.is_empty() { Some(1) } else { at(name) }).collect();
             let Some(to) = crate::accounts::next_best(kind, &list, &slots, model.as_deref(), now, from.unwrap_or(0), &tried) else { return false };
             let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
@@ -10599,6 +10668,80 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert!(kinds_after(&a, at).contains(&"done".to_string()) && !kinds_after(&a, at).contains(&"rollover".to_string()), "{:?}", kinds_after(&a, at));
         let st = a.st.lock().unwrap();
         assert_eq!((st.account, st.resent_for_test.len()), (2, 1));
+    }
+
+    #[test]
+    fn only_one_gemini_account_runs_at_a_time_on_this_machine() {
+        crate::accounts::stand_in(true, true);
+        let g: &'static crate::accounts::TurnGate = Box::leak(Box::new(crate::accounts::TurnGate::new()));
+        let pid = std::process::id();
+        let lead = chat_on_first(&format!("c-gate-lead-{pid}"));
+        let other = chat_on_first(&format!("c-gate-other-{pid}"));
+        let fresh = Agent::detached_for_test(&format!("c-gate-fresh-{pid}"), None);
+        for a in [&lead, &other, &fresh] {
+            a.st.lock().unwrap().ai = Some("gemini".into());
+            GATE_FOR_TEST.lock().unwrap().push((a.id.clone(), g));
+            ALIVE_FOR_TEST.lock().unwrap().push(a.clone());
+        }
+        // a Lead's turn runs on the added Google account
+        let added = crate::accounts::name_at("gemini", 2).unwrap();
+        {
+            let mut st = lead.st.lock().unwrap();
+            st.account = 2;
+            st.account_name = Some(added.clone());
+        }
+        assert!(lead.hold_gate("gemini", Some(&added)));
+        lead.st.lock().unwrap().phase = TurnPhase::Running;
+        // a chat free to choose (a new helper) joins the running account instead of waiting on it
+        assert_eq!(fresh.turn_account("gemini").0, 2);
+        // a chat that lives on the user's own account waits: two Google accounts never run at once here
+        let o = other.clone();
+        let sent = thread::spawn(move || {
+            crate::accounts::stand_in(true, true);
+            o.send("Make it blue", &Ask::default());
+        });
+        thread::sleep(Duration::from_millis(500));
+        assert!(other.st.lock().unwrap().went_for_test.is_empty(), "nothing went while the other account ran");
+        assert!(other.st.lock().unwrap().log.iter().any(|e| e["kind"] == "tool" && e["label"] == GATE_WAIT), "the chat says why it waits");
+        assert_eq!(g.running().as_deref(), Some(added.as_str()));
+        // the Lead's AI process ends: its hold goes, and the waiting message goes on the user's own account
+        lead.turn_over();
+        sent.join().unwrap();
+        let st = other.st.lock().unwrap();
+        assert_eq!((st.went_for_test.clone(), st.account), (vec!["Make it blue".to_string()], 1));
+        drop(st);
+        assert_eq!(g.running(), None, "the turn that could not start let go too");
+        for a in [&lead, &other, &fresh] {
+            GATE_FOR_TEST.lock().unwrap().retain(|(c, _)| *c != a.id);
+            ALIVE_FOR_TEST.lock().unwrap().retain(|x| x.id != a.id);
+        }
+    }
+
+    #[test]
+    fn a_message_changes_accounts_on_its_own_at_most_once() {
+        crate::accounts::stand_in_many(&[("b", true), ("c", true)]);
+        let now = paths::now_secs();
+        let a = chat_on_first("c-roll-once");
+        a.send("Now add a lock", &Ask::default());
+        a.after_turn("claude", limit_end(Some(now + 7_200.0)), "", Some((false, 1)), false);
+        assert_eq!(a.st.lock().unwrap().account, 2, "the first limit moves the message to another account");
+        let again = a.st.lock().unwrap().resent_for_test[0].clone();
+        a.resend(&again);
+        // the second account runs out on the same message: a third is free, but the message does not move again
+        let at = a.st.lock().unwrap().log.len();
+        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
+        assert!(crate::accounts::used_until("claude", 2, paths::now_secs()).is_some(), "the account is noted used up");
+        let kinds = kinds_after(&a, at);
+        assert!(kinds.contains(&"done".to_string()) && !kinds.contains(&"rollover".to_string()), "{kinds:?}");
+        {
+            let st = a.st.lock().unwrap();
+            assert_eq!((st.account, st.resent_for_test.len()), (2, 1));
+        }
+        // the user's next message may move once more
+        a.send("Try again", &Ask::default());
+        a.after_turn("claude", limit_end(None), "", Some((false, 1)), false);
+        let st = a.st.lock().unwrap();
+        assert_eq!((st.account, st.resent_for_test.len()), (3, 2));
     }
 
     #[test]
