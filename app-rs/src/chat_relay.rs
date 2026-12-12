@@ -8,7 +8,6 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    fs,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, LazyLock, Mutex, MutexGuard,
@@ -16,6 +15,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(test)]
+use std::fs;
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -761,8 +762,7 @@ fn collect_local_chat_by_id(raw_chat_id: &str) -> Option<StreamedChat> {
     if let Some(a) = agents::get(&clean) {
         return Some(open_agent_to_streamed(&a, true));
     }
-    let path = paths::work("chats").join(format!("{clean}.json"));
-    let d: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    let d = crate::chat_db::ChatDb::shared().read_chat_json(&clean)?;
     if d["id"].as_str() != Some(clean.as_str()) {
         return None;
     }
@@ -1299,7 +1299,11 @@ mod tests {
         let none = execute_local_command(&json!({"action": "launch", "title": "No such", "project_name": "Nowhere"})).unwrap();
         assert!(none["projectId"].is_null());
         assert!(none["note"].as_str().unwrap().contains("Nowhere"));
-        for c in [&got, &none] { agents::remove_agent(c["chatId"].as_str().unwrap()); }
+        for c in [&got, &none] {
+            let cid = c["chatId"].as_str().unwrap();
+            agents::remove_agent(cid);
+            crate::chat_db::ChatDb::shared().purge_chat(cid);
+        }
         crate::projects::forget(&path);
         let _ = fs::remove_dir_all(&dir);
     }

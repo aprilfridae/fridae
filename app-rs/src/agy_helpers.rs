@@ -813,6 +813,8 @@ mod tests {
             thread::sleep(Duration::from_millis(15));
         }
         assert!(agents::get(&first_helper_id).is_none());
+        assert!(!crate::chat_db::ChatDb::shared().exists_active(&first_helper_id));
+        assert!(!crate::chat_db::ChatDb::shared().exists_in_state(&first_helper_id, "deleted"));
         assert!(!crate::paths::work("chats").join(format!("{first_helper_id}.json")).exists());
         assert!(!crate::paths::work("chats").join("deleted").join(format!("{first_helper_id}.json")).exists());
 

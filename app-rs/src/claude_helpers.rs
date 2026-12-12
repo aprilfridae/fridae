@@ -422,6 +422,7 @@ mod tests {
         fs::write(&meta, r#"{"agentType":"general-purpose","description":"Backend worker","toolUseId":"toolu_1","finished":true}"#).unwrap();
         until("the finished helper's chat goes", || agents::helpers_of(&lead.id).is_empty());
         assert!(agents::get(&helper.id).is_none());
+        assert!(!crate::chat_db::ChatDb::shared().exists_active(&helper.id));
         assert!(!crate::paths::work("chats").join(format!("{}.json", helper.id)).exists());
         // given more to do (a message sent to it): it is shown again, once, from the new lines on
         fs::write(&meta, r#"{"agentType":"general-purpose","description":"Backend worker","toolUseId":"toolu_1"}"#).unwrap();

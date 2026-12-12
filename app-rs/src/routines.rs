@@ -3207,6 +3207,8 @@ mod tests {
 
         crate::agents::remove_agent(&bot_chat.id);
         crate::agents::remove_agent(&dir_chat.id);
+        crate::chat_db::ChatDb::shared().purge_chat(&bot_chat.id);
+        crate::chat_db::ChatDb::shared().purge_chat(&dir_chat.id);
         let _ = std::fs::remove_file(paths::work("chats").join(format!("{}.json", bot_chat.id)));
         let _ = std::fs::remove_file(paths::work("chats").join(format!("{}.json", dir_chat.id)));
     }

@@ -688,14 +688,15 @@ pub fn diff_files(repo: &Path, before: &str, after: &str) -> Value {
     json!({"ok": true, "files": out})
 }
 
-/// The folder a saved chat works in, from its disk file: its project's, or the copy in its own worktree.
+/// The folder a saved chat works in, from SQLite metadata: its project's, or the copy in its own worktree.
 pub fn saved_project(chat: &str) -> Option<String> {
-    let file = paths::work("chats").join(format!("{}.json", paths::base_name(chat)));
-    let d = serde_json::from_str::<Value>(&fs::read_to_string(file).ok()?).ok()?;
-    if let Some(t) = crate::chat_tree::ChatTree::read(&d["tree"]) {
+    let rec = crate::chat_db::ChatDb::shared().read_meta(chat)?;
+    if let Some(tv) = rec.tree_json.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok())
+        && let Some(t) = crate::chat_tree::ChatTree::read(&tv)
+    {
         return Some(t.folder().display().to_string());
     }
-    d["project"].as_str().map(str::to_string)
+    rec.project
 }
 
 #[derive(Clone, Debug, PartialEq)]

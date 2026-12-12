@@ -184,6 +184,7 @@ mod tests {
     fn cleanup(a: &Agent) {
         let id = a.id.clone();
         crate::app_mcp::drop_chat(a);
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
     }
 
