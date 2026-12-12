@@ -361,6 +361,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("game")).unwrap();
         git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "core.autocrlf", "false"]);
         fs::write(dir.join("game/shop.luau"), "local price = 10\n").unwrap();
         git(&dir, &["add", "-A"]);
         git(&dir, &["-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-q", "-m", "First"]);
@@ -384,7 +385,7 @@ mod tests {
         assert_eq!((tree.branch.as_str(), tree.base.as_str(), tree.sub.as_str()), ("fridae/fix-the-shop", "main", "game"));
         assert!(tree.present() && Path::new(&tree.path).starts_with(root()), "{tree:?}");
         assert!(!Path::new(&tree.path).starts_with(&dir), "never inside the project");
-        assert_eq!(fs::read_to_string(tree.folder().join("shop.luau")).unwrap(), "local price = 10\n", "the AI's folder is the project's, in the copy");
+        assert_eq!(fs::read_to_string(tree.folder().join("shop.luau")).unwrap().replace("\r\n", "\n"), "local price = 10\n", "the AI's folder is the project's, in the copy");
         assert_eq!(ChatTree::read(&tree.json()), Some(tree.clone()), "saved and read back");
         // a second chat with the same words gets a branch of its own
         let other = create(&project, "fix the shop").unwrap();
@@ -425,7 +426,7 @@ mod tests {
         assert!(looks_secret("a/id_ed25519") && looks_secret("cfg/.env.local") && !looks_secret(".env.sample") && !looks_secret("keys.lua"));
         let forked = fork(&project, &tree, "Sword (fork)").unwrap();
         assert_eq!((forked.branch.as_str(), forked.base.as_str()), ("fridae/sword-fork", "main"), "its own branch, its request into the same place");
-        assert_eq!(fs::read_to_string(forked.folder().join("sword.luau")).unwrap(), "shine = true\n", "it starts where the chat's branch is");
+        assert_eq!(fs::read_to_string(forked.folder().join("sword.luau")).unwrap().replace("\r\n", "\n"), "shine = true\n", "it starts where the chat's branch is");
         for t in [&tree, &forked] { release(&project, t, "x").unwrap(); }
         let _ = fs::remove_dir_all(&dir);
     }

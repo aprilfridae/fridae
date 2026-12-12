@@ -1346,13 +1346,18 @@ mod tests {
         fs::create_dir_all(proj.join("art")).unwrap();
         fs::write(proj.join("small.txt"), "hi\n").unwrap();
         let big = vec![7u8; (BIG_FILE + 1) as usize];
-        fs::write(proj.join("art").join("big [1] *x?.bin"), &big).unwrap();
+        let (big_odd, small_odd) = if cfg!(windows) {
+            ("big [1] x.bin", "small [1] x.bin")
+        } else {
+            ("big [1] *x?.bin", "small [1] *x?.bin")
+        };
+        fs::write(proj.join("art").join(big_odd), &big).unwrap();
         fs::write(proj.join("art").join("big two .wav"), &big).unwrap();
-        fs::write(proj.join("art").join("small [1] *x?.bin"), b"tiny").unwrap();
+        fs::write(proj.join("art").join(small_odd), b"tiny").unwrap();
         let snap = snapshot(&root, &proj, "c", 1, None).unwrap();
         let repo = repo_for(&root, &proj);
         let names = text(git(&repo, None, None, &["ls-tree", "-r", "--name-only", &snap.tree], None).unwrap());
-        assert!(names.contains("small.txt") && names.contains("art/small [1] *x?.bin"), "{names}");
+        assert!(names.contains("small.txt") && names.contains(&format!("art/{small_odd}")), "{names}");
         assert!(!names.contains("big"), "big new files are left out: {names}");
         fs::write(proj.join("small.txt"), "changed\n").unwrap();
         let after = snapshot(&root, &proj, "c", 1, Some(&snap.commit)).unwrap();
