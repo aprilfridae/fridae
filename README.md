@@ -126,7 +126,7 @@ in Cursor, Codex, Gemini CLI and other agents.
 
 ## Download
 
-The latest version is **3.0.15**. Pick the download for your computer from the [latest release](../../releases/latest):
+The latest version is **3.0.16**. Pick the download for your computer from the [latest release](../../releases/latest):
 
 | Your computer | Download | Status |
 |---|---|---|
