@@ -4275,12 +4275,14 @@ mod tests {
                 assert_eq!(decides(&r, "read", "/S/FRIDAE STUDIOS/GITHUB/TOKEN"), "deny");
             }
         }
-        // the rules a turn gets carry every secret, the GitHub sign-in among them. Held under the accounts tests' lock:
-        // an account folder one of them has on disk for a moment adds its `data` place to the secrets, and on Windows
-        // that place's short-name rule (`C:/Users/RUNNER~*/data/*`) also covers this store when %TEMP% is spelled short.
-        let _accounts = crate::accounts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // the rules a turn gets carry every secret, the GitHub sign-in among them. The added accounts' folders are left
+        // out here: other tests leave some in the shared test folder, each adds its `data` place to the secrets, and on
+        // Windows that place's short-name rule (`C:/Users/RUNNER~*/data/*`) also covers this store when %TEMP% is
+        // spelled short, which says nothing about the store's own rules checked below.
+        let accounts = crate::accounts::base();
+        let secrets: Vec<PathBuf> = paths::app_secrets().into_iter().filter(|p| !p.starts_with(&accounts)).collect();
         let mut r = permissions(true, "c1", &[], &f, &[]);
-        deny_secrets(&mut r, &paths::app_secrets(), f.location);
+        deny_secrets(&mut r, &secrets, f.location);
         assert_eq!(decides(&r, "read", &format!("{}/token", as_pattern(&crate::github::folder()))), "deny");
         // OpenCode's own sign-in is, its data folder around it is not: it saves cut-off tool output there for the
         // agent to read and search (a deny rule would beat every mode). Checked for both raw and canonicalized store
