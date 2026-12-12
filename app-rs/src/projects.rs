@@ -58,6 +58,12 @@ fn git_with(dir: &Path, start: &[&str], specs: &[String]) -> (bool, String) {
     run_git(dir, &args)
 }
 
+fn git_with_bounded(dir: &Path, start: &[&str], specs: &[String], cap: u64) -> (bool, String) {
+    let mut args: Vec<&str> = start.to_vec();
+    args.extend(specs.iter().map(String::as_str));
+    run_git_bounded(dir, &args, cap)
+}
+
 /// Stage everything in the repository for a commit Fridae makes (a checkpoint, a project's first commit, a chat's
 /// worktree), except Fridae's own files: those stay out even when something staged them before.
 pub(crate) fn stage_all(dir: &Path) -> (bool, String) {
@@ -818,7 +824,7 @@ pub fn git_state(path: &str) -> Value {
             .and_then(|c| c.get(&cache_key).filter(|h| h.fp == *cur_fp && h.at.elapsed() < GIT_STATE_TTL).map(|h| h.value.clone()));
         if let Some(v) = hit { return v; }
     }
-    let (_, status) = run_git(&dir, &["status", "--porcelain=v1", "-b"]);
+    let (_, status) = git_with(&dir, &["status", "--porcelain=v1", "-b", "--", ":/"], &own_files("top,exclude,glob"));
     let mut lines = status.lines();
     let track = tracking(lines.next().unwrap_or("").trim_start_matches("## "));
     let changes: Vec<String> = lines.map(str::to_string).collect();
@@ -880,7 +886,7 @@ fn branches(dir: &Path) -> Vec<String> {
 
 fn switch_branch(dir: &Path, name: &str) -> (bool, String) {
     if name.is_empty() || name.starts_with('-') { return (false, "That branch name is not valid.".to_string()); }
-    let (_, status) = run_git(dir, &["status", "--porcelain=v1"]);
+    let (_, status) = git_with(dir, &["status", "--porcelain=v1", "--", ":/"], &own_files("top,exclude,glob"));
     if !branches(dir).iter().any(|b| b == name) {
         (false, "That branch is not in this project. Pick one from the list.".to_string())
     } else if !status.trim().is_empty() {
@@ -905,7 +911,8 @@ fn new_branch_refusal(dir: &Path, name: &str, have: &[String]) -> Option<String>
 }
 
 fn changes_text(dir: &Path) -> String {
-    let (ok_z, status_z) = run_git_bounded(dir, &["status", "--porcelain=v1", "-uall", "-z"], 256 * 1024);
+    let excl = own_files("top,exclude,glob");
+    let (ok_z, status_z) = git_with_bounded(dir, &["status", "--porcelain=v1", "-uall", "-z", "--", ":/"], &excl, 256 * 1024);
     if !ok_z || status_z.is_empty() { return String::new(); }
     let (mut status_lines, mut untracked) = (Vec::new(), Vec::new());
     let mut entries = status_z.split('\0').filter(|s| !s.is_empty());
@@ -920,11 +927,11 @@ fn changes_text(dir: &Path) -> String {
     const DIFF: [&str; 5] = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M"];
     let diff_cap = (CHANGES_CAP * 4) as u64;
     let diff = if run_git(dir, &["rev-parse", "--verify", "-q", "HEAD"]).0 {
-        run_git_bounded(dir, &[&DIFF[..], &["HEAD", "--"]].concat(), diff_cap).1
+        git_with_bounded(dir, &[&DIFF[..], &["HEAD", "--", ":/"]].concat(), &excl, diff_cap).1
     } else {
         [
-            run_git_bounded(dir, &[&DIFF[..], &["--cached", "--"]].concat(), diff_cap).1,
-            run_git_bounded(dir, &[&DIFF[..], &["--"]].concat(), diff_cap).1,
+            git_with_bounded(dir, &[&DIFF[..], &["--cached", "--", ":/"]].concat(), &excl, diff_cap).1,
+            git_with_bounded(dir, &[&DIFF[..], &["--", ":/"]].concat(), &excl, diff_cap).1,
         ].join("\n")
     };
     let mut text = format!("Changed files (git status):\n{}\n\nThe changes (git diff):\n{diff}\n", status_lines.join("\n"));
@@ -1105,7 +1112,7 @@ pub fn git(path: &str, action: &str, body: &Value) -> Value {
             if message.is_empty() {
                 (false, "Write a short note about what changed first.".to_string())
             } else {
-                let (added, out) = run_git(&dir, &["add", "-A"]);
+                let (added, out) = stage_all(&dir);
                 if added { run_git(&dir, &["commit", "-m", &message]) } else { (false, out) }
             }
         }
@@ -1581,5 +1588,38 @@ mod tests {
         let cleared = with_icon(after_touch, "/tmp/fl-studio", Some(""), Some("")).unwrap();
         assert!(cleared[0].get("icon").is_none());
         assert!(cleared[0].get("icon_color").is_none());
+    }
+
+    #[test]
+    fn the_project_panels_commit_leaves_fridaes_own_files_out() {
+        let dir = repo("git-panel-own-files");
+        let path = dir.display().to_string();
+        add(&path, Some("plain")).unwrap();
+        assert!(git(&path, "identity", &json!({"name": "Test", "email": "test@localhost"}))["ok"] == true);
+
+        fs::create_dir_all(dir.join(".agents")).unwrap();
+        fs::write(dir.join(".agents/mcp_config.json"), "{\"mcpServers\":{\"fridae\":{\"url\":\"http://127.0.0.1:1\"}}}").unwrap();
+        fs::write(dir.join(".agents/hooks.json"), "{\"hooks\":{}}").unwrap();
+        fs::write(dir.join("shop.luau"), "local price = 42\n").unwrap();
+
+        let state = git_state(&path);
+        assert_eq!(state["changes"], json!([" M shop.luau"]), "own .agents files stay hidden from panel status");
+        assert!(!changes_text(&dir).contains("mcp_config.json"), "own .agents files stay out of diff summary");
+
+        // Even if pre-staged beforehand, the panel's Commit leaves them out of HEAD.
+        assert!(run_git(&dir, &["add", "-f", ".agents/mcp_config.json", ".agents/hooks.json"]).0);
+        let res = git(&path, "commit", &json!({"message": "Raise price"}));
+        assert!(res["ok"] == true, "{res}");
+        let (_, tree) = run_git(&dir, &["ls-tree", "-r", "--name-only", "HEAD"]);
+        assert!(tree.lines().any(|f| f == "shop.luau"), "{tree}");
+        assert!(!tree.contains(".agents/mcp_config.json") && !tree.contains(".agents/hooks.json"), "never committed: {tree}");
+        assert!(dir.join(".agents/mcp_config.json").exists(), "files stay on disk for Gemini");
+        assert_eq!(res["state"]["changes"], json!([]), "clean status afterwards");
+
+        assert!(run_git(&dir, &["switch", "-q", "-c", "feature"]).0);
+        assert!(switch_branch(&dir, "main").0, "own .agents files never block switching branches");
+
+        forget(&path);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

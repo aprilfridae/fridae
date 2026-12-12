@@ -672,8 +672,8 @@ mod tests {
     #[test]
     fn claude_names_a_folder_as_claude_code_does() {
         // (each checked against Claude Code 2.1.319's own function, run in node)
-        assert_eq!(claude_project_name("/Users/angela/fridae studios"), "-Users-angela-fridae-studios");
-        assert_eq!(claude_project_name(r"C:\Users\Ann\Fridae Studios\games\Odd One In é"), "C--Users-Ann-Fridae-Studios-games-Odd-One-In--");
+        assert_eq!(claude_project_name("/Users/user/fridae studios"), "-Users-user-fridae-studios");
+        assert_eq!(claude_project_name(r"C:\Users\User\Fridae Studios\games\Odd One In é"), "C--Users-User-Fridae-Studios-games-Odd-One-In--");
         let long = format!("/srv/games/{}", "Castle Gates é ".repeat(20));
         let name = claude_project_name(&long);
         assert_eq!(name.len(), 207);
@@ -686,8 +686,8 @@ mod tests {
     fn md5_is_md5() {
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(md5_hex(b"The quick brown fox jumps over the lazy dog"), "9e107d9d372bb6826bd81d3542a419d6");
-        // Cursor's folder for chats in /Users/angela (measured)
-        assert_eq!(md5_hex(b"/Users/angela"), "1f34a0673a996e3c25f548ff55f9bc70");
+        // Cursor's folder for chats in /home/user
+        assert_eq!(md5_hex(b"/home/user"), "172a819acda4cd9aa2f1541b25ea0a9e");
         assert_eq!(md5_hex(&[b'a'; 200]).len(), 32);
     }
 
@@ -775,15 +775,15 @@ mod tests {
         let files = codex_export(&from, id).expect("found");
         assert_eq!(files[0].path, rel);
         let n = Native { ai: "chatgpt".into(), session: id.into(), files };
-        assert_eq!(codex_install(&to, &n, "/home/river/Fridae Studios/castle"), Ok(id.to_string()));
+        assert_eq!(codex_install(&to, &n, "/home/user/Fridae Studios/castle"), Ok(id.to_string()));
         let text = fs::read_to_string(to.join(&rel)).unwrap();
         let (first, rest) = text.split_once('\n').unwrap();
         let first: Value = serde_json::from_str(first).unwrap();
-        assert_eq!(first["payload"]["cwd"], "/home/river/Fridae Studios/castle");
-        assert_eq!(first["payload"]["runtime_workspace_roots"], json!(["/home/river/Fridae Studios/castle"]), "the old folder is the new one; another system's root goes");
+        assert_eq!(first["payload"]["cwd"], "/home/user/Fridae Studios/castle");
+        assert_eq!(first["payload"]["runtime_workspace_roots"], json!(["/home/user/Fridae Studios/castle"]), "the old folder is the new one; another system's root goes");
         assert!(first["payload"].get("dynamic_tools").is_none());
         assert_eq!(rest, "{\"type\":\"response_item\"}\n", "the conversation itself as it was");
-        assert_eq!(codex_install(&to, &n, "/home/river/Fridae Studios/castle"), Ok(id.to_string()), "the same copy again");
+        assert_eq!(codex_install(&to, &n, "/home/user/Fridae Studios/castle"), Ok(id.to_string()), "the same copy again");
         assert!(codex_install(&to, &n, "/elsewhere").is_err(), "another copy is there: left as it is");
         // a fork reads its parents' files too: not carried
         let fork = format!("sessions/2026/11/30/rollout-2026-11-30T11-00-00-{id}f.jsonl");
@@ -826,7 +826,7 @@ mod tests {
         let files = cursor_export(&from, id).expect("found");
         assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["chat/meta.json", "chat/store.db"], "not the shared-memory file");
         let n = Native { ai: "cursor".into(), session: id.into(), files };
-        let ws = "/home/river/work/cursor/chats/c1-1";
+        let ws = "/home/user/work/cursor/chats/c1-1";
         assert_eq!(cursor_install(&to, &n, ws), Ok(id.to_string()));
         let dir = to.join("chats").join(md5_hex(ws.as_bytes())).join(id);
         assert_eq!(fs::read(dir.join("store.db")).unwrap(), b"SQLite format 3\0...");
@@ -855,8 +855,8 @@ mod tests {
             *sent.borrow_mut() = b.clone();
             Ok((200, json!({"data": {"id": id}})))
         };
-        assert_eq!(opencode_install_with(&n, Path::new("/home/river/castle"), &ok, &|_| None), Ok(id.to_string()));
-        assert_eq!(sent.borrow()["location"]["directory"], "/home/river/castle");
+        assert_eq!(opencode_install_with(&n, Path::new("/home/user/castle"), &ok, &|_| None), Ok(id.to_string()));
+        assert_eq!(sent.borrow()["location"]["directory"], "/home/user/castle");
         assert_eq!(sent.borrow()["messages"], conv["messages"]);
         // already there: resumed only when it is the same conversation
         let exists = |_: &Value| Ok((409, Value::Null));
