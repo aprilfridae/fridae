@@ -15,8 +15,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-#[cfg(not(test))]
-use std::time::SystemTime;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -369,6 +367,8 @@ fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
 
 fn rewind_state(st: &mut State, at: usize) -> (Vec<Value>, Option<Arc<Live>>) {
     st.log.truncate(at);
+    st.persisted_log_len = st.persisted_log_len.min(at);
+    st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
     st.handover = None;
     st.compact = None;
     st.carry = None;
@@ -968,6 +968,8 @@ struct State {
     retiring: Vec<Arc<Live>>,
     closed: bool,
     log: Vec<Value>,
+    persisted_log_len: usize,
+    log_dirty_epoch: u64,
     session: Option<String>,
     last_turn_ai: Option<String>,
     last_session_seen: Option<String>,
@@ -3619,39 +3621,6 @@ fn merge_held_ask(held: &[(String, String, Ask)], tail: Option<(&str, &Ask)>) ->
     (text, Ask { kickoff, attachments, wake, app, silent, typed, from, ..base })
 }
 
-#[derive(Serialize)]
-struct SavedChatHeader<'a> {
-    id: &'a str,
-    name: &'a str,
-    session: &'a Option<String>,
-    project: &'a Option<String>,
-    role: &'a Option<String>,
-    expert: &'a Option<String>,
-    expert_text: &'a Option<String>,
-    parent: &'a Option<String>,
-    team: &'a Option<String>,
-    result_written: bool,
-    ai: &'a Option<String>,
-    model: &'a Option<String>,
-    account: u8,
-    account_name: &'a Option<String>,
-    account_at: f64,
-    account_pinned: bool,
-    account_pick: &'a Option<String>,
-    handover: &'a Option<String>,
-    handover_summary: Option<Value>,
-    carry: Option<Value>,
-    carry_fallback: Option<String>,
-    pinned: bool,
-    archived: bool,
-    persistent: bool,
-    agent_owner: &'a Option<String>,
-    updated: f64,
-    user_count: usize,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    queued: Vec<Value>,
-}
-
 impl Agent {
     fn new(id: String, name: &str) -> Arc<Agent> {
         Arc::new(Agent {
@@ -4331,7 +4300,11 @@ impl Agent {
                 };
                 ev.insert("kind".into(), json!(kind));
                 match older {
-                    Some(at) => st.log[at] = Value::Object(ev),
+                    Some(at) => {
+                        st.log[at] = Value::Object(ev);
+                        st.persisted_log_len = st.persisted_log_len.min(at);
+                        st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
+                    }
                     None => st.log.push(Value::Object(ev)),
                 }
             }
@@ -4523,56 +4496,58 @@ impl Agent {
     }
 
     pub fn save(&self) {
-        let (bytes, closed) = {
+        let (rec, events, clean_prefix, snap_epoch, closed) = {
             let st = self.lock();
             if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && !st.log.iter().any(is_user)) {
                 return;
             }
-            let header = SavedChatHeader {
-                id: &self.id,
-                name: &st.name,
-                session: &st.session,
-                project: &st.project,
-                role: &st.role,
-                expert: &st.expert,
-                expert_text: &st.expert_text,
-                parent: &st.parent,
-                team: &st.team,
+            let queued = saved_queue(&st.queue);
+            let queued_json = if queued.is_empty() {
+                "[]".to_string()
+            } else {
+                serde_json::to_string(&queued).unwrap_or_else(|_| "[]".into())
+            };
+            let handover_summary_json = st
+                .handover_summary
+                .as_ref()
+                .and_then(|s| serde_json::to_string(&s.json()).ok());
+            let carry_json = st
+                .carry
+                .as_ref()
+                .and_then(|c| serde_json::to_string(&c.json()).ok());
+            let rec = crate::chat_db::ChatRecord {
+                id: self.id.clone(),
+                state: "active".into(),
+                name: st.name.clone(),
+                session: st.session.clone(),
+                project: st.project.clone(),
+                role: st.role.clone(),
+                expert: st.expert.clone(),
+                expert_text: st.expert_text.clone(),
+                parent: st.parent.clone(),
+                team: st.team.clone(),
                 result_written: st.result_written,
-                ai: &st.ai,
-                model: &st.model,
+                ai: st.ai.clone().unwrap_or_else(|| "claude".into()),
+                model: st.model.clone(),
                 account: st.account,
-                account_name: &st.account_name,
+                account_name: st.account_name.clone(),
                 account_at: st.account_at,
                 account_pinned: st.account_pinned,
-                account_pick: &st.account_pick,
-                handover: &st.handover,
-                handover_summary: st.handover_summary.as_ref().map(Stored::json),
-                carry: st.carry.as_ref().map(CarryWaiting::json),
+                account_pick: st.account_pick.clone(),
+                handover: st.handover.clone(),
+                handover_summary_json,
+                carry_json,
                 carry_fallback: st.carry_fallback.as_ref().and_then(|(h, _)| h.clone()),
                 pinned: st.pinned,
                 archived: st.archived,
                 persistent: st.persistent,
-                agent_owner: &st.agent_owner,
+                agent_owner: st.agent_owner.clone(),
                 updated: paths::now_secs(),
                 user_count: st.log.iter().filter(|e| is_user(e)).count(),
-                queued: saved_queue(&st.queue),
+                queued_json,
+                extra_json: "{}".into(),
             };
-            let mut buf = Vec::with_capacity(4096 + st.log.len().saturating_mul(128));
-            if serde_json::to_writer(&mut buf, &header).is_err() || buf.pop() != Some(b'}') {
-                return;
-            }
-            buf.extend_from_slice(b",\"events\":[");
-            for (i, ev) in st.log.iter().enumerate() {
-                if i > 0 {
-                    buf.push(b',');
-                }
-                if serde_json::to_writer(&mut buf, ev).is_err() {
-                    return;
-                }
-            }
-            buf.extend_from_slice(b"]}");
-            (buf, st.closed)
+            (rec, st.log.clone(), st.persisted_log_len, st.log_dirty_epoch, st.closed)
         };
         #[cfg(test)]
         if let Some(f) = BEFORE_SAVE_LOCK_FOR_TEST.with(|f| f.borrow_mut().take()) {
@@ -4583,13 +4558,18 @@ impl Agent {
             let st = self.lock();
             (closed || st.closed, st.purged)
         };
-        if purged || (closed && !chat_file(&self.id).exists()) {
+        if purged || (closed && !chat_exists(&self.id)) {
             return;
         }
-        let target = paths::work("chats").join(format!("{}.json", self.id));
-        let _ = paths::write_atomic_file(&target, &bytes, true);
-        crate::chat_index::note_saved(&self.id);
-        self.lock().saved_at = paths::now_secs();
+        let saved_len = events.len();
+        if crate::chat_db::ChatDb::shared().save_chat(&rec, &events, clean_prefix).is_ok() {
+            crate::chat_index::note_saved(&self.id);
+            let mut st = self.lock();
+            st.saved_at = paths::now_secs();
+            if st.log_dirty_epoch == snap_epoch {
+                st.persisted_log_len = saved_len.min(st.log.len());
+            }
+        }
     }
 
     pub fn rename(&self, name: &str) -> bool {
@@ -4837,6 +4817,8 @@ impl Agent {
             if let Some(obj) = put_card.as_object_mut() {
                 obj.remove("kind");
             }
+            st.persisted_log_len = 0;
+            st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
             (prev, put_card)
         };
         self.put("question", put_card);
@@ -7666,8 +7648,6 @@ pub fn keep_awake() {
 
 /// Persist the list of open top-level chats so they reopen on next startup.
 pub fn remember_open() {
-    let dir = paths::work("chats");
-    let _ = fs::create_dir_all(&dir);
     let ids: Vec<String> = agents()
         .iter()
         .filter(|a| {
@@ -7676,30 +7656,25 @@ pub fn remember_open() {
         })
         .map(|a| a.id.clone())
         .collect();
-    let _ = fs::write(dir.join("_open.txt"), ids.join("\n"));
+    let _ = crate::chat_db::ChatDb::shared().save_open_ids(&ids);
 }
 
+#[cfg(test)]
 fn saved_helper(d: &Value) -> bool {
     d["parent"].is_string() || d["team"].is_string()
 }
 
+fn chat_exists(chat_id: &str) -> bool {
+    crate::chat_db::ChatDb::shared().exists_active(chat_id)
+}
+
 fn read_chat_json(chat_id: &str) -> Option<Value> {
-    serde_json::from_str(&fs::read_to_string(chat_file(chat_id)).ok()?).ok()
+    crate::chat_db::ChatDb::shared().read_chat_json(chat_id)
 }
 
 /// Reopen the chats that were open last time.
 pub fn restore_open() -> usize {
-    let Ok(text) = fs::read_to_string(paths::work("chats").join("_open.txt")) else { return 0 };
-    let listed: Vec<String> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .filter(|id| {
-            let d = read_chat_json(id).unwrap_or(Value::Null);
-            !saved_helper(&d)
-        })
-        .map(str::to_string)
-        .collect();
+    let listed = crate::chat_db::ChatDb::shared().load_open_ids();
     listed.iter().filter(|id| open_chat(id).is_some()).count()
 }
 
@@ -7710,23 +7685,13 @@ fn chat_file(chat_id: &str) -> PathBuf {
 /// Saved chats that are not open right now, newest first (including archived).
 pub fn history() -> Vec<Value> {
     let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
-    saved_in(&paths::work("chats"), &open, None)
+    crate::chat_db::ChatDb::shared().list_summaries("active", &open, None)
 }
 
-#[cfg(not(test))]
-#[derive(Clone)]
-struct SavedSummary {
-    archived: bool,
-    value: Value,
-}
-
-#[cfg(not(test))]
-static SAVED_SUMMARIES: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, u64, SavedSummary)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Both non-archived (`listed`) and archived (`archived`) saved chats, read in a single pass over `chats/`.
+/// Both non-archived (`listed`) and archived (`archived`) saved chats from SQLite.
 pub fn listed_and_archived() -> (Vec<Value>, Vec<Value>) {
     let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
-    saved_in_split(&paths::work("chats"), &open)
+    crate::chat_db::ChatDb::shared().list_split_summaries(&open)
 }
 
 /// Chats pinned to the top of their project in the sidebar (open and saved).
@@ -7736,10 +7701,7 @@ pub fn pinned(saved: &[Value]) -> Vec<String> {
 }
 
 fn mark_saved(chat_id: &str, key: &str, value: Value) -> bool {
-    let file = chat_file(chat_id);
-    let Some(mut d) = read_chat_json(chat_id).filter(Value::is_object) else { return false };
-    d[key] = value;
-    paths::write_atomic_file(&file, d.to_string().as_bytes(), true).is_ok()
+    crate::chat_db::ChatDb::shared().update_field(chat_id, key, &value)
 }
 
 fn update_open_or_saved(chat_id: &str, key: &str, value: Value, on_open: impl FnOnce(&Arc<Agent>)) -> bool {
@@ -7786,7 +7748,7 @@ pub fn is_protected_standing_chat(chat_id: &str) -> bool {
     !cid.is_empty()
         && (crate::server_agents::is_director_chat(&cid)
             || get(&cid).is_some_and(|a| a.is_persistent())
-            || read_chat_json(&cid).is_some_and(|d| d["persistent"] == true))
+            || crate::chat_db::ChatDb::shared().read_meta(&cid).is_some_and(|m| m.persistent))
 }
 
 /// Clear a chat's conversation in place while keeping the same chat ID.
@@ -7799,6 +7761,8 @@ pub fn clear_chat(chat_id: &str) -> Result<(), String> {
             return Err("Wait until it finishes working before clearing.".into());
         }
         st.log.clear();
+        st.persisted_log_len = 0;
+        st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
         st.session = None;
         st.ctx = Context::default();
         st.handover = None;
@@ -7819,10 +7783,11 @@ pub fn clear_chat(chat_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Light metadata read of a saved chat JSON file without loading or occupying an open agent slot.
+/// Light metadata read of a saved chat without loading events or occupying an open agent slot.
 pub fn saved_chat_meta(chat_id: &str) -> Option<(String, bool, f64)> {
-    let d = read_chat_json(chat_id)?;
-    Some((d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat").to_string(), d["persistent"] == true, d["updated"].as_f64().unwrap_or(0.0)))
+    let m = crate::chat_db::ChatDb::shared().read_meta(chat_id)?;
+    let name = if m.name.is_empty() { "Chat".to_string() } else { m.name };
+    Some((name, m.persistent, m.updated))
 }
 
 /// Archive a finished chat, closing it if open and hiding it from the main list.
@@ -7843,9 +7808,9 @@ pub fn archive_chat(chat_id: &str) -> Result<(), String> {
             st.archived = true;
         }
         remove_agent(&chat_id);
-        return if chat_file(&chat_id).exists() { Ok(()) } else { Err("The chat could not be saved, so it was not archived.".into()) };
+        return if chat_exists(&chat_id) { Ok(()) } else { Err("The chat could not be saved, so it was not archived.".into()) };
     }
-    if !chat_file(&chat_id).exists() {
+    if !chat_exists(&chat_id) {
         return Err("That chat is gone.".into());
     }
     if mark_saved(&chat_id, "archived", json!(true)) { Ok(()) } else { Err("The chat could not be archived.".into()) }
@@ -7856,11 +7821,13 @@ pub fn unarchive_chat(chat_id: &str) -> bool {
     update_open_or_saved(chat_id, "archived", json!(false), |a| a.lock().archived = false)
 }
 
+#[cfg(test)]
 fn deleted_dir() -> PathBuf { paths::work("chats").join("deleted") }
 
 /// Chats that were deleted and can still be put back, newest first.
-pub fn deleted() -> Vec<Value> { saved_in(&deleted_dir(), &[], None) }
+pub fn deleted() -> Vec<Value> { crate::chat_db::ChatDb::shared().list_summaries("deleted", &[], None) }
 
+#[cfg(test)]
 fn json_skip_ws(b: &[u8], mut i: usize) -> usize {
     while b.get(i).is_some_and(u8::is_ascii_whitespace) {
         i += 1;
@@ -7868,6 +7835,7 @@ fn json_skip_ws(b: &[u8], mut i: usize) -> usize {
     i
 }
 
+#[cfg(test)]
 fn json_skip_string(b: &[u8], mut i: usize) -> Option<usize> {
     if b.get(i) != Some(&b'"') {
         return None;
@@ -7883,6 +7851,7 @@ fn json_skip_string(b: &[u8], mut i: usize) -> Option<usize> {
     None
 }
 
+#[cfg(test)]
 fn json_skip_value(b: &[u8], mut i: usize) -> Option<usize> {
     match *b.get(i)? {
         b'"' => json_skip_string(b, i),
@@ -7916,6 +7885,7 @@ fn json_skip_value(b: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
+#[cfg(test)]
 fn json_walk_object(b: &[u8], mut i: usize, mut on_field: impl FnMut(&[u8], (usize, usize)) -> bool) -> Option<usize> {
     if b.get(i) != Some(&b'{') {
         return None;
@@ -7942,6 +7912,7 @@ fn json_walk_object(b: &[u8], mut i: usize, mut on_field: impl FnMut(&[u8], (usi
 }
 
 /// Count `{"kind":"user",...}` items in a JSON array slice without allocating a DOM for event bodies.
+#[cfg(test)]
 fn count_user_events_slice(b: &[u8]) -> Option<usize> {
     let mut i = json_skip_ws(b, 0);
     if b.get(i) != Some(&b'[') {
@@ -7971,6 +7942,7 @@ fn count_user_events_slice(b: &[u8]) -> Option<usize> {
     (b.get(i) == Some(&b']')).then_some(count)
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct SummaryFields {
     pinned: bool,
@@ -7988,6 +7960,7 @@ struct SummaryFields {
     expert_is_str: bool,
 }
 
+#[cfg(test)]
 impl SummaryFields {
     fn into_summary(self, stem: &str, messages: usize) -> (bool, Value) {
         let raw_name = self.name.as_deref().unwrap_or("");
@@ -8006,6 +7979,7 @@ impl SummaryFields {
     }
 }
 
+#[cfg(test)]
 fn parse_saved_summary_fast(b: &[u8], stem: &str) -> Option<(bool, Value)> {
     let mut f = SummaryFields::default();
     let (mut user_count, mut events_span) = (None::<usize>, None::<(usize, usize)>);
@@ -8036,113 +8010,6 @@ fn parse_saved_summary_fast(b: &[u8], stem: &str) -> Option<(bool, Value)> {
     })?;
     let messages = user_count.unwrap_or_else(|| events_span.and_then(|(s, e)| count_user_events_slice(&b[s..e])).unwrap_or(0));
     Some(f.into_summary(stem, messages))
-}
-
-#[cfg(not(test))]
-fn evict_saved_summary(path: &Path) {
-    SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
-}
-
-#[cfg(test)]
-fn evict_saved_summary(_path: &Path) {}
-
-fn parse_saved_summary_bytes(bytes: &[u8], stem: &str) -> Option<(bool, Value)> {
-    if let Some(fast) = parse_saved_summary_fast(bytes, stem) {
-        return Some(fast);
-    }
-    let d: Value = serde_json::from_slice(bytes).ok()?;
-    let messages = d["user_count"]
-        .as_u64()
-        .map(|n| n as usize)
-        .unwrap_or_else(|| d["events"].as_array().map(|e| e.iter().filter(|e| is_user(e)).count()).unwrap_or(0));
-    let f = SummaryFields {
-        pinned: d["pinned"] == true,
-        archived: d["archived"] == true,
-        persistent: d["persistent"] == true,
-        agent_owner: d["agent_owner"].clone(),
-        id: d["id"].as_str().map(str::to_string),
-        name: d["name"].as_str().map(str::to_string),
-        updated: d["updated"].as_f64().unwrap_or(0.0),
-        ai: d["ai"].as_str().map(str::to_string),
-        project: d["project"].clone(),
-        role: d["role"].clone(),
-        parent: d["parent"].clone(),
-        team: d["team"].clone(),
-        expert_is_str: d["expert"].is_string(),
-    };
-    Some(f.into_summary(stem, messages))
-}
-
-fn parse_saved_summary(path: &Path, stem: &str) -> Option<(bool, Value)> {
-    parse_saved_summary_bytes(&fs::read(path).ok()?, stem)
-}
-
-fn load_saved_summary(entry: &fs::DirEntry, stem: &str) -> Option<(bool, Value)> {
-    let path = entry.path();
-    #[cfg(not(test))]
-    if let Ok(meta) = entry.metadata() {
-        let sig = (meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len());
-        if let Some((t, l, cached)) = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner()).get(&path).cloned()
-            && t == sig.0
-            && l == sig.1
-        {
-            return Some((cached.archived, cached.value));
-        }
-        let parsed = parse_saved_summary(&path, stem)?;
-        let mut cache = SAVED_SUMMARIES.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= 512 && !cache.contains_key(&path) {
-            let mut by_age: Vec<(SystemTime, PathBuf)> = cache.iter().map(|(p, (t, _, _))| (*t, p.clone())).collect();
-            by_age.sort_by_key(|(t, _)| *t);
-            for (_, old_path) in by_age.into_iter().take(cache.len() / 2) {
-                cache.remove(&old_path);
-            }
-            paths::return_freed_memory();
-        }
-        cache.insert(path, (sig.0, sig.1, SavedSummary { archived: parsed.0, value: parsed.1.clone() }));
-        return Some(parsed);
-    }
-    #[cfg(test)]
-    let _ = entry;
-    parse_saved_summary(&path, stem)
-}
-
-fn finish_saved(mut list: Vec<Value>) -> Vec<Value> {
-    list.sort_by(|a, b| b["updated"].as_f64().partial_cmp(&a["updated"].as_f64()).unwrap_or(std::cmp::Ordering::Equal));
-    list.truncate(200);
-    list
-}
-
-fn scan_saved_dir(dir: &Path, open: &[String], mut on_item: impl FnMut(bool, Value)) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let Some(stem) = name.strip_suffix(".json") else { continue };
-        if open.iter().any(|id| id == stem) {
-            continue;
-        }
-        let Some((is_arch, summary)) = load_saved_summary(&entry, stem) else { continue };
-        if summary["persistent"] == true || summary["agent_owner"].as_str().is_some_and(|s| !s.trim().is_empty()) {
-            continue;
-        }
-        on_item(is_arch, summary);
-    }
-}
-
-fn saved_in_split(dir: &Path, open: &[String]) -> (Vec<Value>, Vec<Value>) {
-    let (mut listed, mut archived_out) = (Vec::new(), Vec::new());
-    scan_saved_dir(dir, open, |is_arch, summary| {
-        if is_arch { archived_out.push(summary); } else { listed.push(summary); }
-    });
-    (finish_saved(listed), finish_saved(archived_out))
-}
-
-fn saved_in(dir: &Path, open: &[String], archived: Option<bool>) -> Vec<Value> {
-    let mut out = Vec::new();
-    scan_saved_dir(dir, open, |is_arch, summary| {
-        if archived.is_none_or(|want| want == is_arch) {
-            out.push(summary);
-        }
-    });
-    finish_saved(out)
 }
 
 fn restored_event(id: &str, name: &str, d: &Value) -> Value {
@@ -8203,7 +8070,8 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);
         st.queue = load_queue(&d["queued"]);
-        stop_open_rows(&mut st.log);
+        let cleaned = stop_open_rows(&mut st.log);
+        st.persisted_log_len = if cleaned == 0 { st.log.len() } else { 0 };
         let (items, kept) = queue_shown(&st);
         let q = (!items.is_empty()).then_some(json!({"items": items, "paused": false, "kept": kept}));
         (st.log.clone(), q)
@@ -8266,7 +8134,6 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
 
 // ------------------------------------------------------------------------------- moving a chat to another computer
 
-fn moved_dir() -> PathBuf { paths::work("chats").join("moved") }
 fn carried_dir(chat_id: &str) -> PathBuf { paths::work("chats").join("carried").join(paths::base_name(chat_id)) }
 
 /// A native conversation carried from another computer (its files wait in `carried_dir`).
@@ -8565,24 +8432,17 @@ fn valid_chat_id(given: &str) -> bool {
 }
 
 fn moved_id(given: &str) -> String {
-    if valid_chat_id(given) && !chat_file(given).exists() && get(given).is_none() {
+    if valid_chat_id(given) && !chat_exists(given) && get(given).is_none() {
         return given.to_string();
     }
     next_chat_id()
-}
-
-fn move_chat_file(src: &Path, dst_dir: &Path, id: &str) -> bool {
-    let _ = fs::create_dir_all(dst_dir);
-    let dst = dst_dir.join(format!("{id}.json"));
-    let _ = fs::remove_file(&dst);
-    fs::rename(src, &dst).is_ok()
 }
 
 /// Import a chat moved from another computer (`move_out`), opening it and queuing any pending messages.
 pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Result<String, String> {
     if !mv.is_empty()
         && let Some((_, id)) = MOVED_IN.lock().unwrap().iter().find(|(m, _)| m == mv)
-        && chat_file(id).exists()
+        && chat_exists(id)
     {
         return Ok(id.clone());
     }
@@ -8590,7 +8450,8 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
     let was = chat["ai"].as_str().filter(|a| paths::AIS.contains(a)).unwrap_or("claude").to_string();
     let ai = if paths::find_ai(&was).is_some() { was.clone() } else { paths::default_ai() };
     let given = chat["id"].as_str().unwrap_or("");
-    if valid_chat_id(given) && get(given).is_none() && chat_file(given).exists() && move_chat_file(&chat_file(given), &moved_dir(), given) {
+    let store = crate::chat_db::ChatDb::shared();
+    if valid_chat_id(given) && get(given).is_none() && store.exists_active(given) && store.transition_state(given, "active", "moved") {
         crate::chat_index::note_deleted(given);
     }
     let id = moved_id(given);
@@ -8610,10 +8471,9 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
         "ai": ai, "model": if ai == was { chat["model"].clone() } else { Value::Null },
         "handover_summary": summary.as_ref().map(Stored::json), "updated": paths::now_secs(), "events": kept,
     });
-    let _ = fs::create_dir_all(paths::work("chats"));
-    fs::write(chat_file(&id), data.to_string()).map_err(|_| "Fridae couldn't save the chat on this computer.".to_string())?;
+    store.save_chat_json(&id, "active", &data).map_err(|_| "Fridae couldn't save the chat on this computer.".to_string())?;
     let Some(agent) = open_chat(&id) else {
-        let _ = fs::remove_file(chat_file(&id));
+        store.purge_chat(&id);
         return Err("Fridae couldn't reopen the moved chat on this computer.".into());
     };
     if let Some(p) = project.filter(|p| !p.is_empty()) {
@@ -8646,13 +8506,12 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
     Ok(id)
 }
 
-fn detach_chat_file<T, E>(open: Option<&Arc<Agent>>, id: &str, save_on_close: bool, op: impl FnOnce(&Path) -> Result<T, E>) -> Result<(Option<String>, T), E> {
+fn detach_chat_record<T, E>(open: Option<&Arc<Agent>>, id: &str, save_on_close: bool, op: impl FnOnce(&crate::chat_db::ChatDb) -> Result<T, E>) -> Result<(Option<String>, T), E> {
     let removed_id = open.and_then(|_| remove_agent_opts(id, false, save_on_close));
     let val = {
         let _guard = open.map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
-        let path = chat_file(id);
-        let val = op(&path)?;
-        evict_saved_summary(&path);
+        let store = crate::chat_db::ChatDb::shared();
+        let val = op(&store)?;
         crate::chat_index::note_deleted(id);
         remember_open();
         val
@@ -8663,7 +8522,7 @@ fn detach_chat_file<T, E>(open: Option<&Arc<Agent>>, id: &str, save_on_close: bo
     Ok((removed_id, val))
 }
 
-/// Close a moved chat here and park its saved file in `moved_dir`.
+/// Close a moved chat here and park its saved record in `'moved'` state.
 pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
     let id = paths::base_name(id);
     let open = get(&id);
@@ -8675,8 +8534,8 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
         this_move(&st, mv)?;
         st.moving = false;
     }
-    detach_chat_file(open.as_ref(), &id, true, |path| {
-        if !move_chat_file(path, &moved_dir(), &id) {
+    detach_chat_record(open.as_ref(), &id, true, |store| {
+        if !store.transition_state(&id, "active", "moved") {
             return Err("That chat is gone.".to_string());
         }
         let _ = fs::remove_dir_all(carried_dir(&id));
@@ -8686,15 +8545,15 @@ pub fn moved_away(id: &str, mv: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Move a chat to the `deleted/` folder so it can still be restored.
+/// Move a chat to `'deleted'` state so it can still be restored.
 pub fn delete_chat(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
     if is_protected_standing_chat(&chat_id) {
         return false;
     }
     let open = get(&chat_id);
-    let Ok((_, ok)) = detach_chat_file(open.as_ref(), &chat_id, true, |path| {
-        let moved = move_chat_file(path, &deleted_dir(), &chat_id);
+    let Ok((_, ok)) = detach_chat_record(open.as_ref(), &chat_id, true, |store| {
+        let moved = store.transition_state(&chat_id, "active", "deleted");
         let removed_ref = crate::server_agents::remove_agent_chat(&chat_id);
         crate::opencode::forget_chat(&chat_id);
         Ok::<_, ()>(moved || removed_ref)
@@ -8708,7 +8567,11 @@ pub fn delete_chat(chat_id: &str) -> bool {
 /// Put a deleted chat back among the saved ones.
 pub fn restore_chat(chat_id: &str) -> bool {
     let chat_id = paths::base_name(chat_id);
-    fs::rename(deleted_dir().join(format!("{chat_id}.json")), chat_file(&chat_id)).is_ok() && { crate::chat_index::note_restored(&chat_id); true }
+    crate::chat_db::ChatDb::shared().transition_state(&chat_id, "deleted", "active")
+        && {
+            crate::chat_index::note_restored(&chat_id);
+            true
+        }
 }
 
 /// Delete a project after ensuring none of its open chats are busy, then close its idle chats.
@@ -8740,25 +8603,26 @@ pub fn purge_helper(chat_id: &str) -> bool {
         }
         st.purged = true;
     } else {
-        let Ok(bytes) = fs::read(chat_file(&chat_id)) else { return false };
-        let Some((_, summary)) = parse_saved_summary_bytes(&bytes, &chat_id) else { return false };
-        if !saved_helper(&summary) || summary["persistent"] == true {
+        let Some(meta) = crate::chat_db::ChatDb::shared().read_meta(&chat_id) else { return false };
+        if !meta.is_helper() || meta.persistent {
             return false;
         }
     }
-    let Ok((removed_id, file_removed)) = detach_chat_file(open.as_ref(), &chat_id, false, |path| {
-        let unlinked = path.exists() && fs::remove_file(path).is_ok();
+    let Ok((removed_id, purged)) = detach_chat_record(open.as_ref(), &chat_id, false, |store| {
+        let deleted = store.purge_chat(&chat_id);
+        let legacy_path = chat_file(&chat_id);
+        let unlinked = legacy_path.exists() && fs::remove_file(&legacy_path).is_ok();
         let _ = fs::remove_dir_all(carried_dir(&chat_id));
         crate::opencode::forget_chat(&chat_id);
-        Ok::<_, ()>(unlinked)
+        Ok::<_, ()>(deleted || unlinked)
     }) else {
         return false;
     };
-    if removed_id.is_none() && file_removed {
+    if removed_id.is_none() && purged {
         BUS.put("history_changed", json!({}));
     }
     crate::chat_relay::notify();
-    open.is_some() || file_removed
+    open.is_some() || purged
 }
 
 /// Purge open helper chats that have finished (after `done_settle`) or remained unused past `idle_ttl`.
@@ -8785,37 +8649,16 @@ pub(crate) fn purge_stale_helpers(chats: Vec<Arc<Agent>>, now: f64, done_settle:
     purged
 }
 
-/// Permanently delete closed saved helper `.json` files in `dir` matching `max_age_secs` (<=0 wipes all) or `GEMINI_HELPER`.
+/// Permanently delete closed saved helper chats in `dir` matching `max_age_secs` (<=0 wipes all) or `GEMINI_HELPER`.
 pub(crate) fn purge_saved_helpers_in(dir: &Path, open: &[String], now: f64, max_age_secs: f64) -> usize {
-    let mut removed = 0;
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let Some(stem) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".json")) else { continue };
-        if open.iter().any(|id| id == stem) {
-            continue;
-        }
-        let Some((_, summary)) = parse_saved_summary(&path, stem) else { continue };
-        if !saved_helper(&summary) || summary["persistent"] == true {
-            continue;
-        }
-        let updated = summary["updated"].as_f64().filter(|t| *t > 0.0).unwrap_or_else(|| {
-            entry
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0)
-        });
-        let expired = max_age_secs <= 0.0 || summary["role"].as_str() == Some(GEMINI_HELPER) || (now - updated) >= max_age_secs;
-        if expired && fs::remove_file(&path).is_ok() {
-            let _ = fs::remove_dir_all(dir.join("carried").join(stem));
-            evict_saved_summary(&path);
-            crate::chat_index::note_deleted(stem);
-            removed += 1;
-        }
+    let store = crate::chat_db::ChatDb::for_dir(dir);
+    let removed = store.purge_saved_helpers(open, now, max_age_secs, GEMINI_HELPER);
+    for id in &removed {
+        let _ = fs::remove_file(dir.join(format!("{id}.json")));
+        let _ = fs::remove_dir_all(dir.join("carried").join(id));
+        crate::chat_index::note_deleted(id);
     }
-    removed
+    removed.len()
 }
 
 pub fn purge_saved_helpers_on_startup() -> usize {
@@ -10368,7 +10211,7 @@ mod tests {
         a.save();
         let id = a.id.clone();
         remove_agent(&id);
-        let d: Value = serde_json::from_str(&fs::read_to_string(chat_file(&id)).unwrap()).unwrap();
+        let d = read_chat_json(&id).unwrap();
         assert_eq!(d["team"], "w-restart");
         assert_eq!(d["result_written"], true);
         let b = open_chat(&id).unwrap();
@@ -10615,8 +10458,8 @@ mod tests {
 
         moved_away(&old, "").expect("put away");
         assert!(get(&old).is_none(), "closed where it was");
-        assert!(moved_dir().join(format!("{old}.json")).is_file(), "kept, not deleted");
-        assert!(!chat_file(&old).exists());
+        assert!(crate::chat_db::ChatDb::shared().exists_in_state(&old, "moved"), "kept, not deleted");
+        assert!(!chat_exists(&old));
         assert!(history().iter().all(|c| c["id"] != old.as_str()) && deleted().iter().all(|c| c["id"] != old.as_str()), "and in neither list");
         // moved on again once its id is free there: the same id, so it keeps its place in the list
         let out = move_out(&id, "").unwrap();
@@ -11277,18 +11120,18 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "hello"}));
         AGENTS.lock().unwrap().push(a.clone());
         a.save();
-        assert!(chat_file(&a.id).exists());
+        assert!(chat_exists(&a.id));
         assert!(delete_chat(&a.id));
         // its turn, stopping on its own thread, ends after the delete and saves
         a.st.lock().unwrap().log.push(json!({"kind": "error", "text": "Stopped."}));
         a.save();
-        assert!(!chat_file(&a.id).exists(), "the deleted chat stays deleted");
-        assert!(restore_chat(&a.id) && chat_file(&a.id).exists());
+        assert!(!chat_exists(&a.id), "the deleted chat stays deleted");
+        assert!(restore_chat(&a.id) && chat_exists(&a.id));
         // a chat that was only closed keeps its turn's last words
         a.st.lock().unwrap().log.push(json!({"kind": "done"}));
         a.save();
-        assert!(fs::read_to_string(chat_file(&a.id)).unwrap().contains("\"done\""));
-        let _ = fs::remove_file(chat_file(&a.id));
+        assert!(read_chat_json(&a.id).unwrap().to_string().contains("\"done\""));
+        crate::chat_db::ChatDb::shared().purge_chat(&a.id);
     }
 
     #[test]
@@ -11302,22 +11145,22 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         // pinned while open: listed as pinned, and saved so
         assert!(set_pinned(&a.id, true));
         assert!(pinned(&[]).contains(&a.id));
-        let file = || serde_json::from_str::<Value>(&fs::read_to_string(chat_file(&a.id)).unwrap()).unwrap();
-        assert_eq!(file()["pinned"], true);
+        let saved = || read_chat_json(&a.id).unwrap();
+        assert_eq!(saved()["pinned"], true);
         // archiving a working chat is refused; a finished one closes and leaves the lists, without being deleted
         a.st.lock().unwrap().phase = TurnPhase::Running;
         assert!(archive_chat(&a.id).is_err_and(|e| e.contains("still working")));
         a.st.lock().unwrap().phase = TurnPhase::Idle;
         assert!(archive_chat(&a.id).is_ok());
         assert!(get(&a.id).is_none(), "it closed");
-        assert!(chat_file(&a.id).exists(), "it is still saved");
+        assert!(chat_exists(&a.id), "it is still saved");
         assert!(!listed(&a.id) && is_archived(&a.id), "out of the list, in the archive");
         assert!(history().iter().any(|c| c["id"] == a.id.as_str() && c["archived"] == true), "the app toolbox still finds it");
         // a late save of the closed chat (its turn's end) keeps it archived
         a.save();
         assert!(is_archived(&a.id));
         // a saved chat can be unpinned, and put back
-        assert!(set_pinned(&a.id, false) && file()["pinned"] == false);
+        assert!(set_pinned(&a.id, false) && saved()["pinned"] == false);
         assert!(unarchive_chat(&a.id));
         assert!(listed(&a.id) && !is_archived(&a.id));
         // opened again: it comes back with its pin, never archived
@@ -11332,7 +11175,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert!(archive_chat(&empty.id).is_err_and(|e| e.contains("empty")) && get(&empty.id).is_some());
         remove_agent(&empty.id);
         assert!(archive_chat("c-no-such-chat").is_err());
-        let _ = fs::remove_file(chat_file(&a.id));
+        crate::chat_db::ChatDb::shared().purge_chat(&a.id);
     }
 
     #[test]
@@ -11340,18 +11183,19 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let a = Agent::new("c-save-delete-race".into(), "Deleted meanwhile");
         a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "Build the shop"}));
         a.save();
-        assert!(chat_file(&a.id).exists());
-        // the chat is closed and its file taken away (as `delete_chat` does) after `save` read the chat
+        assert!(chat_exists(&a.id));
+        // the chat is closed and removed (as `delete_chat` does) after `save` read the chat
         let other = a.clone();
         BEFORE_SAVE_LOCK_FOR_TEST.with(|f| {
             *f.borrow_mut() = Some(Box::new(move || {
                 other.st.lock().unwrap().closed = true;
                 let _guard = other.save_lock.lock().unwrap();
-                let _ = fs::remove_file(chat_file(&other.id));
+                crate::chat_db::ChatDb::shared().transition_state(&other.id, "active", "deleted");
             }))
         });
         a.save();
-        assert!(!chat_file(&a.id).exists(), "the deleted chat stays deleted");
+        assert!(!chat_exists(&a.id), "the deleted chat stays deleted");
+        crate::chat_db::ChatDb::shared().purge_chat(&a.id);
     }
 
     #[test]
@@ -11553,7 +11397,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert!(!open(&one) && !open(&two) && open(&other));
         assert!(one.st.lock().unwrap().closed && two.st.lock().unwrap().closed && !other.st.lock().unwrap().closed);
         // as a chat the user closed: its log is kept among the saved chats
-        assert!(chat_file(&one.id).exists());
+        assert!(chat_exists(&one.id));
         remove_agent(&other.id);
     }
 
@@ -12989,18 +12833,18 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let out1 = move_out(&id, "").unwrap();
         let mark = BUS.cursor();
         moved_away(&id, "").unwrap();
-        assert!(!chat_file(&id).exists(), "chats/<id>.json must already be moved before agent_removed");
+        assert!(!chat_exists(&id), "chat must already be moved before agent_removed");
         assert!(history().iter().all(|c| c["id"] != id.as_str()), "history() must not see moved chat");
         let evs = BUS.after(mark, 0.0);
         assert!(evs.iter().any(|e| e["kind"] == "agent_removed" && e["agent"] == id.as_str()));
 
-        // Move back in and away a second time (overwriting existing moved/<id>.json cleanly)
+        // Move back in and away a second time (overwriting existing moved state cleanly)
         let id2 = move_in(&out1, None, "Server", "").unwrap();
         assert_eq!(id2, id);
         let mark2 = BUS.cursor();
         moved_away(&id2, "").unwrap();
-        assert!(!chat_file(&id2).exists());
-        assert!(moved_dir().join(format!("{id2}.json")).is_file());
+        assert!(!chat_exists(&id2));
+        assert!(crate::chat_db::ChatDb::shared().exists_in_state(&id2, "moved"));
         assert!(BUS.after(mark2, 0.0).iter().any(|e| e["kind"] == "agent_removed" && e["agent"] == id2.as_str()));
     }
 
@@ -13012,15 +12856,15 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         a.put("done", json!({}));
         let id = a.id.clone();
         let out = move_out(&id, "").unwrap();
-        // Close normally without moved_away so a closed chat_file(&id) lingers on disk
+        // Close normally without moved_away so a closed chat lingers in SQLite
         remove_agent(&id);
-        assert!(chat_file(&id).exists());
+        assert!(chat_exists(&id));
         assert!(history().iter().any(|c| c["id"] == id.as_str()));
 
         let landed = move_in(&out, None, "Server", "").unwrap();
         assert_eq!(landed, id, "move_in must reuse id instead of minting a duplicate");
         assert!(history().iter().all(|c| c["id"] != id.as_str()), "stale closed duplicate must leave history()");
-        assert!(moved_dir().join(format!("{id}.json")).is_file());
+        assert!(crate::chat_db::ChatDb::shared().exists_in_state(&id, "active"));
         remove_agent(&landed);
     }
 
@@ -13057,15 +12901,16 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let h = spawn_helper(Some("w-purge-1"), "worker", "Worker: one", None, None, Some(&lead.id)).unwrap();
         let hid = h.id.clone();
         h.put("user", json!({"text": "Work"}));
-        assert!(chat_file(&hid).exists(), "helper saved during work");
+        assert!(chat_exists(&hid), "helper saved during work");
 
-        // Open helper is permanently deleted (not moved to deleted/) and save() cannot resurrect it
+        // Open helper is permanently deleted (not moved to deleted) and save() cannot resurrect it
         assert!(purge_helper(&hid));
         assert!(get(&hid).is_none());
-        assert!(!chat_file(&hid).exists());
+        assert!(!chat_exists(&hid));
+        assert!(!crate::chat_db::ChatDb::shared().exists_in_state(&hid, "deleted"));
         assert!(!deleted_dir().join(format!("{hid}.json")).exists());
         h.save();
-        assert!(!chat_file(&hid).exists(), "purged helper must never re-save");
+        assert!(!chat_exists(&hid), "purged helper must never re-save");
 
         // Closed helper file already on disk is permanently deleted by purge_helper
         let saved_hid = format!("c-saved-helper-{}", paths::random_hex(3));
@@ -13076,6 +12921,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         )
         .unwrap();
         assert!(purge_helper(&saved_hid));
+        assert!(!chat_exists(&saved_hid));
         assert!(!chat_file(&saved_hid).exists());
         assert!(!deleted_dir().join(format!("{saved_hid}.json")).exists());
 
@@ -13083,7 +12929,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         lead.put("user", json!({"text": "keep me"}));
         assert!(!purge_helper(&lead.id));
         assert!(get(&lead.id).is_some());
-        assert!(chat_file(&lead.id).exists());
+        assert!(chat_exists(&lead.id));
 
         let pers = new_persistent_routine_chat("Director: stay", None, None, None).unwrap();
         {
@@ -13094,10 +12940,10 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert!(get(&pers.id).is_some());
 
         remove_agent(&lead.id);
-        let _ = fs::remove_file(chat_file(&lead.id));
+        crate::chat_db::ChatDb::shared().purge_chat(&lead.id);
         let pid = pers.id.clone();
         AGENTS.lock().unwrap().retain(|a| a.id != pid);
-        let _ = fs::remove_file(chat_file(&pid));
+        crate::chat_db::ChatDb::shared().purge_chat(&pid);
     }
 
     #[test]

@@ -2,10 +2,7 @@
 //! empty start. It is decided once, the first time the app can tell: a brand-new install (no AI signed in, no project
 //! and no chat) gets the card, and any other install never does. The answer is kept in the settings file
 //! (`first_run`: "open" while the card shows, "done" once it is finished or skipped), so the card goes away for good.
-use std::{
-    fs,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 
@@ -17,7 +14,7 @@ static DONE: AtomicBool = AtomicBool::new(false);
 /// How many real chats already exist on this install: persisted chat logs plus any live chat that has messages.
 /// The empty bootstrap slot created at startup does not count as an existing chat.
 fn existing_chats() -> usize {
-    let saved = fs::read_dir(paths::work("chats")).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count();
+    let saved = crate::chat_db::ChatDb::shared().count_active();
     saved + agents::agents().iter().filter(|a| a.has_messages()).count()
 }
 

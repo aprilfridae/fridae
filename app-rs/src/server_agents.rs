@@ -985,29 +985,18 @@ pub fn ensure_director() -> Result<ServerAgent, String> {
         .ok_or_else(|| created["error"].as_str().unwrap_or("Could not initialize Director agent.").to_string())
 }
 
-fn saved_director_chats() -> Vec<(f64, String, PathBuf)> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(paths::work("chats")).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if !path.extension().is_some_and(|e| e == "json") { continue; }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
-        let Ok(raw) = fs::read_to_string(&path) else { continue };
-        let Ok(d) = serde_json::from_str::<Value>(&raw) else { continue };
-        let is_dir_name = d["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case("director"));
-        let is_top = !d["parent"].is_string() && !d["team"].is_string();
-        if is_dir_name && is_top { found.push((d["updated"].as_f64().unwrap_or(0.0), stem, path)); }
-    }
-    found.sort_by(|a, b| b.0.total_cmp(&a.0));
-    found
+fn saved_director_chats() -> Vec<(f64, String)> {
+    crate::chat_db::ChatDb::shared().find_director_chats()
 }
 
-/// Scans saved chats for older duplicate `"Director"` files other than `canonical_id`, preserving their logs
+/// Scans saved chats for older duplicate `"Director"` records other than `canonical_id`, preserving their logs
 /// under `"Director (earlier — <date>)"` (clearing `persistent`) rather than ever silently deleting them.
 pub fn dedupe_director_chats(canonical_id: Option<&str>) -> Vec<String> {
     let found = saved_director_chats();
     let keep_id = canonical_id.map(str::to_string).or_else(|| found.first().map(|x| x.1.clone()));
     let mut preserved = Vec::new();
-    for (upd, stem, path) in found {
+    let store = crate::chat_db::ChatDb::shared();
+    for (upd, stem) in found {
         if keep_id.as_deref() == Some(stem.as_str()) { continue; }
         let label = if upd > 1000.0 {
             format!("Director (earlier · day {})", (upd.floor() as i64).div_euclid(86_400))
@@ -1018,13 +1007,9 @@ pub fn dedupe_director_chats(canonical_id: Option<&str>) -> Vec<String> {
             open.set_persistent(false);
             open.rename(&label);
             open.save();
-        } else if let Ok(raw) = fs::read_to_string(&path)
-            && let Ok(mut d) = serde_json::from_str::<Value>(&raw)
-            && let Some(obj) = d.as_object_mut()
-        {
-            obj.insert("name".into(), json!(label));
-            obj.insert("persistent".into(), json!(false));
-            let _ = remote_common::write_private(&path, d.to_string().as_bytes());
+        } else {
+            store.update_field(&stem, "name", &json!(label));
+            store.update_field(&stem, "persistent", &json!(false));
         }
         preserved.push(format!("{stem} -> {label}"));
     }
@@ -1032,7 +1017,7 @@ pub fn dedupe_director_chats(canonical_id: Option<&str>) -> Vec<String> {
 }
 
 fn newest_saved_director_chat_id() -> Option<String> {
-    saved_director_chats().into_iter().next().map(|(_, id, _)| id)
+    saved_director_chats().into_iter().next().map(|(_, id)| id)
 }
 
 static DIRECTOR_DEDUPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -2551,6 +2536,8 @@ mod tests {
 
         agents::remove_agent(&c_old.id);
         agents::remove_agent(&c_new.id);
+        crate::chat_db::ChatDb::shared().purge_chat(&c_old.id);
+        crate::chat_db::ChatDb::shared().purge_chat(&c_new.id);
         let _ = fs::remove_file(paths::work("chats").join(format!("{}.json", c_old.id)));
         let _ = fs::remove_file(paths::work("chats").join(format!("{}.json", c_new.id)));
     }

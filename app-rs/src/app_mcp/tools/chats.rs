@@ -171,8 +171,7 @@ fn saved_item(c: &Value, items: Option<usize>) -> Value {
 }
 
 fn saved_file(id: &str) -> Option<Value> {
-    let path = paths::work("chats").join(format!("{}.json", paths::base_name(id.trim())));
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    crate::chat_db::ChatDb::shared().read_chat_json(id.trim())
 }
 
 fn project_scope(caller: &access::Caller, args: &Map<String, Value>, all: bool) -> Result<Option<Option<String>>, Failure> {
@@ -877,6 +876,7 @@ mod tests {
         assert_eq!((sub["subagent"].as_bool(), sub["parentChatId"].as_str()), (Some(true), Some(a.id.as_str())));
         drop_chat(&helper);
         drop_chat(&a);
+        crate::chat_db::ChatDb::shared().purge_chat(&gone_id);
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{gone_id}.json")));
         crate::projects::forget(&dir);
     }
@@ -923,9 +923,11 @@ mod tests {
         assert_eq!(ok(&call(&a, "chat_search", json!({"query": word, "since": "2020-01-01"})))["matches"].as_array().unwrap().len(), 1);
         assert!(ok(&call(&a, "chat_search", json!({"query": word, "until": "2020-01-01"})))["matches"].as_array().unwrap().is_empty());
         drop_chat(&other);
+        crate::chat_db::ChatDb::shared().purge_chat(&other.id);
         let _ = std::fs::remove_file(file);
         let own = crate::paths::work("chats").join(format!("{}.json", a.id));
         drop_chat(&a);
+        crate::chat_db::ChatDb::shared().purge_chat(&a.id);
         let _ = std::fs::remove_file(own);
     }
 
@@ -958,6 +960,7 @@ mod tests {
         assert!(row["links"][0]["past"]["marks"].as_array().is_some_and(|x| !x.is_empty()));
         for (c, f) in [(top, f1), (second, f2)] {
             drop_chat(&c);
+            crate::chat_db::ChatDb::shared().purge_chat(&c.id);
             let _ = std::fs::remove_file(f);
         }
         drop_chat(&a);
@@ -965,7 +968,7 @@ mod tests {
 
     /// Where a message is in a saved chat's log.
     fn msgs_pos(id: &str, text: &str) -> usize {
-        let d: Value = serde_json::from_str(&std::fs::read_to_string(crate::paths::work("chats").join(format!("{id}.json"))).unwrap()).unwrap();
+        let d = crate::chat_db::ChatDb::shared().read_chat_json(id).unwrap();
         d["events"].as_array().unwrap().iter().position(|e| e["text"] == text).unwrap()
     }
 
@@ -991,6 +994,7 @@ mod tests {
         let saved = ok(&call(&a, "chat_read", json!({"chatId": id, "around": first, "radius": 2})));
         let texts: Vec<&str> = saved["items"].as_array().unwrap().iter().map(|x| x["text"].as_str().unwrap()).collect();
         assert_eq!(texts, ["m0", "m1", "m2"]);
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = std::fs::remove_file(file);
         drop_chat(&a);
     }
@@ -1011,12 +1015,11 @@ mod tests {
         assert!(ids(&a).is_empty(), "never shown after it was deleted");
         assert!(agents::restore_chat(&id));
         assert_eq!(ids(&a), [id.clone()], "back once restored");
-        // moved away by hand (another computer took it): gone too
-        let away = std::env::temp_dir().join(format!("{id}-away.json"));
-        std::fs::rename(&file, &away).unwrap();
+        // moved away (another computer took it): gone too
+        assert!(crate::chat_db::ChatDb::shared().transition_state(&id, "active", "moved"));
         assert!(ids(&a).is_empty());
-        let _ = std::fs::remove_file(away);
-        let _ = std::fs::remove_file(crate::paths::work("chats").join("deleted").join(format!("{id}.json")));
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
+        let _ = std::fs::remove_file(&file);
         drop_chat(&a);
     }
 
@@ -1072,6 +1075,7 @@ mod tests {
         let saved = ok(&call(&a, "chat_read", json!({"chatId": id, "limit": 1})));
         assert_eq!(saved["chat"]["closed"], true);
         assert!(saved["items"][0]["text"].as_str().unwrap().starts_with("199 "));
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
         drop_chat(&a);
     }
@@ -1100,6 +1104,7 @@ mod tests {
         let row = a.log_snapshot().into_iter().rev().find(|e| e["kind"] == "apptool").unwrap();
         assert_eq!(row["links"][0], json!({"kind": "chat", "id": id, "title": "Build the shop"}));
         drop_id(&id);
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
         drop_chat(&a);
         crate::projects::forget(&dir);
@@ -1234,6 +1239,7 @@ mod tests {
         assert!(!t.last_ask().full, "the target's own mode, never the caller's Full auto");
         let id = t.id.clone();
         drop_chat(&t);
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
         drop_chat(&a);
     }
@@ -1318,6 +1324,7 @@ mod tests {
         let got = ok(&call(&a, "chat_organize", json!({"chatId": id, "action": "unarchive"})));
         assert_eq!(got, json!({"chatId": id, "link": chat_link(&id, &agents::get(&id).unwrap().name()), "closed": false}));
         drop_id(&id);
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
         drop_chat(&a);
     }
@@ -1401,6 +1408,7 @@ mod tests {
         assert_eq!(agents::sender_of(&ev), agents::Sender::Chat(a.id.clone()));
         let id = t.id.clone();
         drop_chat(&t);
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
         drop_chat(&a);
     }

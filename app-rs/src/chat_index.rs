@@ -11,7 +11,7 @@ use std::{
     ops::ControlFlow,
     path::{Path, PathBuf},
     sync::{Condvar, LazyLock, Mutex, MutexGuard, Once},
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 const K1: f64 = 1.2;
@@ -342,75 +342,20 @@ fn unit_text(e: &Value) -> Option<(Kind, String)> {
     }
 }
 
-fn event_ranges(b: &[u8]) -> Option<Vec<(usize, usize)>> {
-    let ws = |mut i: usize| { while b.get(i).is_some_and(u8::is_ascii_whitespace) { i += 1; } i };
-    let mut i = ws(0);
-    if *b.get(i)? != b'{' { return None; }
-    i += 1;
-    loop {
-        i = ws(i);
-        match *b.get(i)? { b',' => { i += 1; continue; } b'"' => {} _ => return None }
-        let key_at = i;
-        i = skip_string(b, i)?;
-        let key = &b[key_at..i];
-        i = ws(i);
-        if *b.get(i)? != b':' { return None; }
-        i = ws(i + 1);
-        if key != b"\"events\"" { i = skip_value(b, i)?; continue; }
-        if *b.get(i)? != b'[' { return None; }
-        i += 1;
-        let mut out = Vec::new();
-        loop {
-            i = ws(i);
-            match *b.get(i)? {
-                b']' => return Some(out),
-                b',' => i += 1,
-                _ => { let at = i; i = skip_value(b, i)?; out.push((at, i)); }
-            }
-        }
-    }
+struct Log {
+    payloads: Vec<String>,
+    byte_len: usize,
 }
-
-fn skip_string(b: &[u8], mut i: usize) -> Option<usize> {
-    i += 1;
-    loop {
-        match *b.get(i)? { b'\\' => i += 2, b'"' => return Some(i + 1), _ => i += 1 }
-    }
-}
-
-fn skip_value(b: &[u8], mut i: usize) -> Option<usize> {
-    match *b.get(i)? {
-        b'"' => skip_string(b, i),
-        b'{' | b'[' => {
-            let mut depth = 0usize;
-            loop {
-                match *b.get(i)? {
-                    b'"' => i = skip_string(b, i)?,
-                    b'{' | b'[' => { depth += 1; i += 1; }
-                    b'}' | b']' => { depth -= 1; i += 1; if depth == 0 { return Some(i); } }
-                    _ => i += 1,
-                }
-            }
-        }
-        _ => {
-            while b.get(i).is_some_and(|c| !matches!(c, b',' | b'}' | b']') && !c.is_ascii_whitespace()) { i += 1; }
-            Some(i)
-        }
-    }
-}
-
-struct Log { bytes: Vec<u8>, ranges: Vec<(usize, usize)> }
 
 impl Log {
-    fn read(path: &Path) -> Option<Log> {
-        let bytes = fs::read(path).ok()?;
-        let ranges = event_ranges(&bytes)?;
-        Some(Log { bytes, ranges })
+    fn read_from_db(chats_dir: &Path, id: &str) -> Option<Log> {
+        let payloads = crate::chat_db::ChatDb::for_dir(chats_dir).read_chat_event_payloads(id)?;
+        let byte_len = payloads.iter().map(String::len).sum();
+        Some(Log { payloads, byte_len })
     }
-    fn len(&self) -> usize { self.ranges.len() }
+    fn len(&self) -> usize { self.payloads.len() }
     fn get(&self, i: usize) -> Option<Value> {
-        let (a, b) = *self.ranges.get(i)?;
-        serde_json::from_slice(&self.bytes[a..b]).ok()
+        serde_json::from_str(self.payloads.get(i)?).ok()
     }
 }
 
@@ -558,23 +503,6 @@ fn from_json(v: &Value) -> Option<Built> {
     Some(Built { stamp: (v["mtime"].as_u64()?, v["len"].as_u64()?), meta, units, words: words.clone(), terms, posts, shards })
 }
 
-fn stamp_of_meta(m: &fs::Metadata) -> Option<Stamp> {
-    if !m.is_file() { return None; }
-    Some((m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos() as u64, m.len()))
-}
-
-fn stamp_of(path: &Path) -> Option<Stamp> {
-    stamp_of_meta(&fs::metadata(path).ok()?)
-}
-
-fn stamp_of_entry(ent: &fs::DirEntry) -> Option<Stamp> {
-    let m = ent.metadata().ok()?;
-    if m.file_type().is_symlink() {
-        return stamp_of(&ent.path());
-    }
-    stamp_of_meta(&m)
-}
-
 fn read_json(path: &Path) -> Option<Value> { serde_json::from_slice(&fs::read(path).ok()?).ok() }
 fn id_ok(id: &str) -> bool { !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) }
 
@@ -621,7 +549,7 @@ struct LogCache {
 }
 
 impl LogCache {
-    fn get_or_load(&mut self, id: &str, stamp: Stamp, path: &Path) -> Option<&mut CachedLog> {
+    fn get_or_load(&mut self, id: &str, stamp: Stamp, chats_dir: &Path) -> Option<&mut CachedLog> {
         self.tick = self.tick.wrapping_add(1);
         let now = self.tick;
         let hit = self.entries.get(id).is_some_and(|(_, c)| c.stamp == stamp);
@@ -631,10 +559,10 @@ impl LogCache {
             return Some(&mut entry.1);
         }
         if let Some((_, old)) = self.entries.remove(id) {
-            self.total_bytes = self.total_bytes.saturating_sub(old.log.bytes.len());
+            self.total_bytes = self.total_bytes.saturating_sub(old.log.byte_len);
         }
-        let log = Log::read(path)?;
-        let sz = log.bytes.len();
+        let log = Log::read_from_db(chats_dir, id)?;
+        let sz = log.byte_len;
         while !self.entries.is_empty()
             && (self.entries.len() >= LOG_CACHE_MAX_ENTRIES || self.total_bytes + sz > LOG_CACHE_MAX_BYTES)
         {
@@ -645,7 +573,7 @@ impl LogCache {
                 .map(|(k, _)| k.clone());
             let Some(k) = victim else { break };
             if let Some((_, evicted)) = self.entries.remove(&k) {
-                self.total_bytes = self.total_bytes.saturating_sub(evicted.log.bytes.len());
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.log.byte_len);
             }
         }
         self.total_bytes += sz;
@@ -655,7 +583,7 @@ impl LogCache {
 
     fn remove(&mut self, id: &str) {
         if let Some((_, old)) = self.entries.remove(id) {
-            self.total_bytes = self.total_bytes.saturating_sub(old.log.bytes.len());
+            self.total_bytes = self.total_bytes.saturating_sub(old.log.byte_len);
         }
     }
 }
@@ -667,9 +595,9 @@ fn load_or_build(chats_dir: &Path, cache_dir: &Path, id: &str, stamp: Stamp, for
     {
         return Some(b);
     }
-    let path = chats_dir.join(format!("{id}.json"));
-    let d = read_json(&path).filter(Value::is_object)?;
-    let b = build(id, &d, stamp_of(&path).unwrap_or(stamp));
+    let store = crate::chat_db::ChatDb::for_dir(chats_dir);
+    let d = store.read_chat_json(id).filter(Value::is_object)?;
+    let b = build(id, &d, store.chat_stamp(id).unwrap_or(stamp));
     let _ = paths::write_atomic_file(&cache, to_json(&b).to_string().as_bytes(), false);
     Some(b)
 }
@@ -706,6 +634,7 @@ pub(crate) struct Index {
     lens: u64,
     dead: usize,
     refresh_gen: u64,
+    last_db_gen: u64,
     loaded: bool,
 }
 
@@ -724,11 +653,11 @@ impl Index {
             lens: 0,
             dead: 0,
             refresh_gen: 0,
+            last_db_gen: 0,
             loaded: false,
         }
     }
 
-    fn chat_path(&self, id: &str) -> PathBuf { self.chats_dir.join(format!("{id}.json")) }
     fn blocks(&self, word: &str) -> Option<&Vec<Block>> { self.postings[shard_of(word) as usize].get(word) }
     fn insert(&mut self, id: &str, b: Built) { self.insert_many(vec![(id.into(), b)]); }
 
@@ -792,7 +721,8 @@ impl Index {
 
     fn reindex_inner(&mut self, id: &str, force: bool) {
         if !id_ok(id) { return; }
-        match stamp_of(&self.chat_path(id)) {
+        let store = crate::chat_db::ChatDb::for_dir(&self.chats_dir);
+        match store.chat_stamp(id) {
             None => self.remove(id),
             Some(stamp) if force || !self.slot_matches(id, stamp) => {
                 match load_or_build(&self.chats_dir, &self.cache_dir, id, stamp, force) {
@@ -805,15 +735,19 @@ impl Index {
     }
 
     pub(crate) fn refresh(&mut self) {
+        let store = crate::chat_db::ChatDb::for_dir(&self.chats_dir);
         #[cfg(target_os = "linux")]
         {
             if self.loaded && let Some(w) = &self.watch {
                 match w.drain() {
-                    WatchDelta::Clean => return,
-                    WatchDelta::Changed(ids) => {
+                    WatchDelta::Clean if store.generation() == self.last_db_gen => return,
+                    WatchDelta::Clean => {}
+                    WatchDelta::Changed(ids) if store.generation() == self.last_db_gen => {
                         for id in ids { self.reindex_inner(&id, true); }
+                        self.last_db_gen = store.generation();
                         return;
                     }
+                    WatchDelta::Changed(_) => {}
                     WatchDelta::FullRescan => {
                         self.watch = DirWatch::new(&self.chats_dir);
                     }
@@ -827,11 +761,9 @@ impl Index {
         let prev_count = self.by_id.len();
         let mut seen_existing = 0usize;
         let mut todo: Vec<(String, Stamp)> = Vec::new();
-        for ent in fs::read_dir(&self.chats_dir).into_iter().flatten().flatten() {
-            let name = ent.file_name();
-            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")).filter(|id| id_ok(id)) else { continue };
-            let Some(stamp) = stamp_of_entry(&ent) else { continue };
-            if let Some(&slot) = self.by_id.get(id)
+        for (id, stamp) in store.list_active_stamps() {
+            if !id_ok(&id) { continue; }
+            if let Some(&slot) = self.by_id.get(&id)
                 && let Some(e) = self.slots[slot as usize].as_mut()
             {
                 if e.seen_gen != scan_gen {
@@ -839,11 +771,11 @@ impl Index {
                     seen_existing += 1;
                 }
                 if e.stamp != stamp {
-                    todo.push((id.to_string(), stamp));
+                    todo.push((id, stamp));
                 }
                 continue;
             }
-            todo.push((id.to_string(), stamp));
+            todo.push((id, stamp));
         }
         if seen_existing < prev_count {
             let gone: Vec<String> = self
@@ -860,18 +792,21 @@ impl Index {
             }
             if !fresh.is_empty() { self.insert_many(fresh); }
         }
+        self.last_db_gen = store.generation();
         if !self.loaded { self.loaded = true; self.prune_cache(); }
     }
 
     fn prune_cache(&self) {
         let Ok(rd) = fs::read_dir(&self.cache_dir) else { return };
-        let deleted = self.chats_dir.join("deleted");
+        let store = crate::chat_db::ChatDb::for_dir(&self.chats_dir);
         for ent in rd.flatten() {
             let name = ent.file_name();
             let Some(name) = name.to_str() else { continue };
             match name.strip_suffix(".json") {
                 None if name.contains(".tmp.") => { let _ = fs::remove_file(ent.path()); }
-                Some(id) if !self.by_id.contains_key(id) && !deleted.join(name).exists() && !self.chat_path(id).exists() => { let _ = fs::remove_file(ent.path()); }
+                Some(id) if !self.by_id.contains_key(id) && !store.exists_in_state(id, "deleted") && !store.exists_active(id) => {
+                    let _ = fs::remove_file(ent.path());
+                }
                 _ => {}
             }
         }
@@ -1023,8 +958,7 @@ impl Index {
         for (slot, score, unit) in ranked {
             if hits.len() >= limit { break; }
             let Some(e) = self.slots[slot as usize].as_ref() else { continue };
-            let path = self.chat_path(&e.id);
-            let Some(cached_log) = cache.get_or_load(&e.id, e.stamp, &path) else { continue };
+            let Some(cached_log) = cache.get_or_load(&e.id, e.stamp, &self.chats_dir) else { continue };
             let mut u = e.units[unit as usize];
             if u.kind == Kind::Title && let Some(other) = self.best_message(slot, e, q, &terms) { u = other; }
             let (kind, snippet, marks) = if u.kind == Kind::Title {
@@ -1475,6 +1409,7 @@ mod tests {
         assert!(crate::agents::restore_chat(&id));
         assert_eq!(index().find(&Query::new(&word)).0.len(), 1, "back at once (note_restored)");
         assert_eq!(ids(&word), [id.clone()]);
+        crate::chat_db::ChatDb::shared().purge_chat(&id);
         let _ = fs::remove_file(&file);
         let _ = fs::remove_file(paths::work("chat-index").join(format!("{id}.json")));
         assert!(ids(&word).is_empty());

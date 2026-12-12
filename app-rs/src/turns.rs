@@ -547,10 +547,9 @@ pub fn diff_files(repo: &Path, before: &str, after: &str) -> Value {
     json!({"ok": true, "files": out})
 }
 
-/// Project path of a saved chat from its disk file.
+/// Project path of a saved chat from SQLite metadata.
 pub fn saved_project(chat: &str) -> Option<String> {
-    let file = paths::work("chats").join(format!("{}.json", paths::base_name(chat)));
-    serde_json::from_str::<Value>(&fs::read_to_string(file).ok()?).ok()?["project"].as_str().map(str::to_string)
+    crate::chat_db::ChatDb::shared().read_meta(chat)?.project
 }
 
 #[derive(Clone, Debug, PartialEq)]

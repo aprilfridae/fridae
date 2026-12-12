@@ -1,5 +1,5 @@
-"""Point stores for the knowledge index: QdrantStore (Heavy) and MemStore (Light)."""
-import contextlib, json, math, os, shutil, tempfile, threading, uuid, warnings
+"""Point stores for the knowledge index: QdrantStore (Heavy), MemStore (Light legacy), and SqliteStore (embedded SQLite + FTS5)."""
+import contextlib, json, math, os, shutil, sqlite3, tempfile, threading, uuid, warnings
 import rbxpaths
 
 LABEL_FIELDS = ("kind", "source")
@@ -600,3 +600,461 @@ class _Empty:
         self.doc_of = self.i_col = self.part_col = self.tlen = np.zeros(0, dtype=np.int32)
         self.toff, self.ids, self.headings, self.docs = np.zeros(0, dtype=np.int64), [], [], []
         self.extra, self.doc_slots, self.by_title, self.sparse = {}, {}, {}, {}
+
+
+class _SqliteSnap:
+    """Immutable in-memory matrix view built lazily from SqliteStore for fast vectorized ranking."""
+
+    def __init__(self, np, dim, dtype, rows, shelves):
+        self.n, self.dim = len(rows), dim
+        self.shelf_codes = {s: i for i, s in enumerate(shelves)}
+        self.ids, self.payloads, self.by_title = [], [], {}
+        self.i = np.zeros(self.n, dtype=np.int32)
+        self.shelf = np.full(self.n, -1, dtype=np.int8)
+        self.day = np.zeros(self.n, dtype=np.int32)
+        self.kind, self.source, self.project_vals = [], [], []
+        dense_parts, sparse_rows = [], []
+
+        for idx, row in enumerate(rows):
+            (pid, shelf, title, heading, path, rel, project, game, kind, source, date, day,
+             sec_i, part, text, extra_json, dense_blob, sp_idx_blob, sp_val_blob) = row
+            extra = json.loads(extra_json) if extra_json and extra_json != "{}" else {}
+            pay = {
+                "id": pid, "shelf": shelf, "title": title, "heading": heading, "path": path,
+                "rel": rel, "project": project, "game": game, "kind": kind, "source": source,
+                "date": date, "i": int(sec_i), "part": int(part), "text": text, **extra,
+            }
+            self.ids.append(pid)
+            self.payloads.append(pay)
+            self.by_title.setdefault((shelf, title), []).append(idx)
+            self.i[idx] = int(sec_i)
+            self.shelf[idx] = self.shelf_codes.get(shelf, -1)
+            self.day[idx] = int(day)
+            self.kind.append(kind)
+            self.source.append(source)
+            self.project_vals.append(project)
+            dense_parts.append(np.frombuffer(dense_blob, dtype=dtype))
+            if sp_idx_blob and sp_val_blob:
+                sparse_rows.append((idx, np.frombuffer(sp_idx_blob, dtype=np.int64), np.frombuffer(sp_val_blob, dtype=np.float32)))
+
+        self.projects = [""] + sorted(set(self.project_vals) - {""})
+        pcode = {p: i for i, p in enumerate(self.projects)}
+        self.proj = np.array([pcode[p] for p in self.project_vals], dtype=np.int32) if self.n else np.zeros(0, dtype=np.int32)
+        self.dense = np.vstack(dense_parts) if dense_parts else np.zeros((0, dim), dtype=dtype)
+        self.alive = np.ones(self.n, dtype=bool)
+        self.live = self.n
+
+        if sparse_rows:
+            all_t = np.concatenate([t for _, t, _ in sparse_rows])
+            all_v = np.concatenate([v for _, _, v in sparse_rows])
+            all_r = np.repeat(
+                np.array([r for r, _, _ in sparse_rows], dtype=np.int32),
+                np.array([len(t) for _, t, _ in sparse_rows], dtype=np.int64),
+            )
+            order = np.argsort(all_t, kind="stable")
+            all_t, self.post_rows, self.post_vals = all_t[order], all_r[order], all_v[order]
+            self.terms, self.starts, counts = np.unique(all_t, return_index=True, return_counts=True)
+            self.ends = self.starts + counts
+        else:
+            self.terms = np.zeros(0, dtype=np.int64)
+            self.starts = self.ends = np.zeros(0, dtype=np.int64)
+            self.post_rows = np.zeros(0, dtype=np.int32)
+            self.post_vals = np.zeros(0, dtype=np.float32)
+
+
+class SqliteStore:
+    """Single-file SQLite knowledge index (`knowledge.db`) with dense/sparse vectors + FTS5 full-text search."""
+    needs_sparse = False
+
+    def __init__(self, folder, shelves=None, dtype=DTYPE, filename="knowledge.db"):
+        import numpy as np, rbxvault
+        self.np = np
+        self.folder = folder
+        self.db_path = os.path.join(folder, filename)
+        self.shelves = tuple(shelves or rbxvault.SHELVES)
+        self.dtype = np.dtype(dtype)
+        self.dim = 0
+        self._gen = None
+        self._lock = threading.RLock()
+        self._conn = None
+        self._snap = None
+        self._dirty = True
+
+    def _connect(self):
+        if self._conn is not None:
+            return self._conn
+        os.makedirs(self.folder, exist_ok=True)
+        conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA synchronous = NORMAL")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS points (
+                id TEXT PRIMARY KEY,
+                shelf TEXT NOT NULL,
+                title TEXT NOT NULL,
+                heading TEXT NOT NULL,
+                path TEXT NOT NULL,
+                rel TEXT NOT NULL,
+                project TEXT NOT NULL,
+                game TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                source TEXT NOT NULL,
+                date TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                i INTEGER NOT NULL,
+                part INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                extra_json TEXT NOT NULL,
+                dense BLOB NOT NULL,
+                sparse_idx BLOB,
+                sparse_val BLOB
+            );
+            CREATE INDEX IF NOT EXISTS idx_points_shelf_proj ON points(shelf, project);
+            CREATE INDEX IF NOT EXISTS idx_points_path ON points(path);
+            CREATE INDEX IF NOT EXISTS idx_points_title ON points(shelf, title);
+            CREATE INDEX IF NOT EXISTS idx_points_day ON points(day);
+            CREATE VIRTUAL TABLE IF NOT EXISTS points_fts USING fts5(
+                id UNINDEXED,
+                title,
+                heading,
+                text,
+                tokenize = 'unicode61'
+            );
+            """
+        )
+        conn.commit()
+        self._conn = conn
+        return conn
+
+    def close(self):
+        with self._lock:
+            if self._conn is not None:
+                with contextlib.suppress(Exception):
+                    self._conn.close()
+                self._conn = None
+
+    def __del__(self):
+        with contextlib.suppress(Exception):
+            self.close()
+
+    def _norm(self, v):
+        np = self.np
+        arr = np.asarray(v, dtype=np.float32)
+        n = float(np.linalg.norm(arr))
+        return arr / n if n else arr
+
+    def open(self, manifest):
+        with self._lock:
+            if not os.path.isfile(self.db_path):
+                return False
+            try:
+                conn = self._connect()
+                meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+                dim = int(meta.get("dim") or 0)
+                gen = meta.get("generation")
+                dtype_name = meta.get("dtype") or str(self.dtype)
+            except (sqlite3.Error, ValueError):
+                return False
+            if dim <= 0:
+                return False
+            want_gen = (manifest or {}).get("generation") if isinstance(manifest, dict) else None
+            if want_gen and gen != want_gen:
+                return False
+            self.dim = dim
+            self._gen = gen
+            self.dtype = self.np.dtype(dtype_name)
+            self._dirty = True
+            self._ensure_snap()
+            return True
+
+    def reset(self, dim):
+        with self._lock:
+            conn = self._connect()
+            self.dim = int(dim)
+            self._gen = uuid.uuid4().hex[:12]
+            with conn:
+                conn.execute("DELETE FROM points")
+                conn.execute("DELETE FROM points_fts")
+                conn.executemany(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                    [("dim", str(self.dim)), ("dtype", str(self.dtype)), ("generation", self._gen), ("version", "1")],
+                )
+            self._dirty = True
+            self._ensure_snap()
+
+    def upsert(self, points):
+        if not points:
+            return
+        np = self.np
+        rows, fts_ids, fts_rows = [], [], []
+        for pid, dense, sp, payload in points:
+            vec = self._norm(dense).astype(self.dtype)
+            dense_blob = vec.tobytes()
+            sp_idx_blob = sp_val_blob = None
+            if sp is not None and len(sp[0]):
+                sp_idx_blob = np.asarray(sp[0], dtype=np.int64).tobytes()
+                sp_val_blob = np.asarray(sp[1], dtype=np.float32).tobytes()
+            extra = {k: v for k, v in payload.items() if k not in _ROW_KEYS}
+            extra_json = json.dumps(extra, ensure_ascii=False) if extra else "{}"
+            date_s = str(payload.get("date") or "")
+            title = str(payload.get("title") or "")
+            heading = str(payload.get("heading") or "")
+            text = str(payload.get("text") or "")
+            rows.append((
+                str(pid),
+                str(payload.get("shelf") or ""),
+                title,
+                heading,
+                str(payload.get("path") or ""),
+                str(payload.get("rel") or ""),
+                str(payload.get("project") or ""),
+                str(payload.get("game") or ""),
+                str(payload.get("kind") or ""),
+                str(payload.get("source") or ""),
+                date_s,
+                day_of(date_s),
+                int(payload.get("i") or 0),
+                int(payload.get("part") or 0),
+                text,
+                extra_json,
+                sqlite3.Binary(dense_blob),
+                sqlite3.Binary(sp_idx_blob) if sp_idx_blob is not None else None,
+                sqlite3.Binary(sp_val_blob) if sp_val_blob is not None else None,
+            ))
+            fts_ids.append((str(pid),))
+            fts_rows.append((str(pid), title, heading, text))
+
+        with self._lock:
+            conn = self._connect()
+            with conn:
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO points (
+                        id, shelf, title, heading, path, rel, project, game, kind, source,
+                        date, day, i, part, text, extra_json, dense, sparse_idx, sparse_val
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows,
+                )
+                conn.executemany("DELETE FROM points_fts WHERE id = ?", fts_ids)
+                conn.executemany("INSERT INTO points_fts (id, title, heading, text) VALUES (?, ?, ?, ?)", fts_rows)
+            self._dirty = True
+
+    def delete(self, ids):
+        ids = [str(i) for i in ids]
+        if not ids:
+            return
+        with self._lock:
+            conn = self._connect()
+            with conn:
+                for n in range(0, len(ids), 400):
+                    chunk = ids[n:n + 400]
+                    q = ",".join("?" for _ in chunk)
+                    conn.execute(f"DELETE FROM points WHERE id IN ({q})", chunk)
+                    conn.execute(f"DELETE FROM points_fts WHERE id IN ({q})", chunk)
+            self._dirty = True
+
+    def repath(self, mapping):
+        if not mapping:
+            return 0
+        changed = 0
+        with self._lock:
+            conn = self._connect()
+            with conn:
+                for old_p, new_p in mapping.items():
+                    if old_p != new_p:
+                        cur = conn.execute("UPDATE points SET path = ? WHERE path = ?", (new_p, old_p))
+                        if cur.rowcount:
+                            changed += 1
+            if changed:
+                self._dirty = True
+        return changed
+
+    def commit(self):
+        with self._lock:
+            conn = self._connect()
+            self._gen = uuid.uuid4().hex[:12]
+            with conn:
+                conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('generation', ?)", (self._gen,))
+            self._dirty = True
+            self._ensure_snap()
+            return self._gen
+
+    def _ensure_snap(self):
+        if not self._dirty and self._snap is not None:
+            return self._snap
+        conn = self._connect()
+        rows = conn.execute(
+            """
+            SELECT id, shelf, title, heading, path, rel, project, game, kind, source,
+                   date, day, i, part, text, extra_json, dense, sparse_idx, sparse_val
+            FROM points
+            """
+        ).fetchall()
+        self._snap = _SqliteSnap(self.np, self.dim, self.dtype, rows, self.shelves)
+        self._dirty = False
+        return self._snap
+
+    def _mask(self, s, flt):
+        np, mask = self.np, s.alive.copy()
+        if flt.get("shelves") is not None:
+            mask &= np.isin(s.shelf, np.array([s.shelf_codes[x] for x in flt["shelves"] if x in s.shelf_codes], dtype=np.int8))
+        project, shared, game = flt.get("project"), s.proj == 0, flt.get("game")
+        mine = (s.proj == s.projects.index(project)) if project and project in s.projects else None
+        mask &= (mine if mine is not None else np.zeros(s.n, dtype=bool)) if game == "this" else (shared | mine if (mine is not None and game != "general") else shared)
+        if s.n:
+            for key in LABEL_FIELDS:
+                if flt.get(key):
+                    want = set(flt[key])
+                    vals = s.kind if key == "kind" else s.source
+                    mask &= np.array([v in want for v in vals], dtype=bool)
+            if flt.get("since"):
+                mask &= s.day >= int(flt["since"])
+        if project and flt.get("hide_team"):
+            for t in flt["hide_team"]:
+                for idx in s.by_title.get(("team", t), ()):
+                    if s.project_vals[idx] == "":
+                        mask[idx] = False
+        return mask
+
+    def _sims(self, s, q):
+        np = self.np
+        if s.dense.dtype == np.float32:
+            return s.dense @ q
+        out = np.empty(s.n, dtype=np.float32)
+        for a in range(0, s.n, BLOCK):
+            out[a:a + BLOCK] = s.dense[a:a + BLOCK].astype(np.float32) @ q
+        return out
+
+    def _top(self, scores, allowed, k):
+        np, cand = self.np, self.np.flatnonzero(allowed)
+        if not len(cand):
+            return []
+        sc = scores[cand]
+        if len(cand) > k:
+            part = np.argpartition(-sc, k - 1)[:k]
+            cand, sc = cand[part], sc[part]
+        return [int(i) for i in cand[np.argsort(-sc, kind="stable")]]
+
+    def _sparse_top(self, s, sparse, mask, limit):
+        np = self.np
+        if not len(s.terms):
+            return []
+        acc, touched = np.zeros(s.n, dtype=np.float32), np.zeros(s.n, dtype=bool)
+        for t, qv in zip(*sparse):
+            k = int(np.searchsorted(s.terms, int(t)))
+            if k < len(s.terms) and s.terms[k] == int(t):
+                a, b = s.starts[k], s.ends[k]
+                rows, df = s.post_rows[a:b], b - a
+                np.add.at(acc, rows, np.float32(float(qv) * np.log((s.live - df + 0.5) / (df + 0.5) + 1.0)) * s.post_vals[a:b])
+                touched[rows] = True
+        return self._top(acc, mask & touched, limit) if touched.any() else []
+
+    def search(self, dense, sparse, flt):
+        with self._lock:
+            s = self._ensure_snap()
+        if not s.n or not (mask := self._mask(s, flt)).any():
+            return []
+        q, fused = self._norm(dense), {}
+        for ranking in (
+            self._top(self._sims(s, q), mask, PREFETCH) if len(q) == s.dense.shape[1] else [],
+            self._sparse_top(s, sparse, mask, PREFETCH),
+        ):
+            for pos, row in enumerate(ranking):
+                fused[row] = fused.get(row, 0.0) + 1.0 / (pos + RRF_K)
+        return [s.payloads[r] for r in sorted(fused, key=lambda r: -fused[r])[:FUSED]]
+
+    def rankings(self, dense, sparse, flt, keys=(), limit=PREFETCH):
+        with self._lock:
+            s = self._ensure_snap()
+        if not s.n or not (mask := self._mask(s, flt)).any():
+            return [], [], []
+        q = self._norm(dense)
+        sims = self._sims(s, q) if len(q) == s.dense.shape[1] else None
+        dense_top = self._top(sims, mask, limit) if sims is not None else []
+        sparse_top = self._sparse_top(s, sparse, mask, limit) if len(sparse[0]) else []
+        kw, seen = [], set()
+        for key in keys:
+            rows = [r for r in s.by_title.get((key[0], key[1]), ()) if mask[r] and (key[2] is None or s.i[r] == key[2])]
+            if rows and (best := (max(rows, key=lambda r: sims[r]) if sims is not None else rows[0])) not in seen:
+                seen.add(best)
+                kw.append(best)
+        return [[s.payloads[r] for r in x] for x in (dense_top, sparse_top, kw)]
+
+    def best_parts(self, dense, flt, keys):
+        with self._lock:
+            s = self._ensure_snap()
+        if not s.n or not keys or len(q := self._norm(dense)) != s.dense.shape[1]:
+            return {}
+        mask, out = self._mask(s, flt), {}
+        for key in keys:
+            if rows := [r for r in s.by_title.get((key[0], key[1]), ()) if mask[r] and (key[2] is None or s.i[r] == key[2])]:
+                sims = s.dense[rows].astype(self.np.float32) @ q
+                j = int(self.np.argmax(sims))
+                out[tuple(key)] = (float(sims[j]), s.payloads[rows[j]])
+        return out
+
+    def fts_search(self, query, flt=None, limit=PREFETCH):
+        """Native SQLite FTS5 BM25 keyword search over indexed chunks."""
+        terms = [t.replace('"', '""') for t in str(query or "").split() if t.strip()]
+        if not terms:
+            return []
+        fts_q = " OR ".join(f'"{t}"' for t in terms)
+        where, params = ["points_fts MATCH ?"], [fts_q]
+        flt = flt or {}
+        if flt.get("shelves") is not None:
+            shelves = list(flt["shelves"])
+            if not shelves:
+                return []
+            where.append("p.shelf IN (%s)" % ",".join("?" for _ in shelves))
+            params.extend(shelves)
+        project, game = flt.get("project"), flt.get("game")
+        if project and game == "this":
+            where.append("p.project = ?")
+            params.append(project)
+        elif project and game != "general":
+            where.append("p.project IN ('', ?)")
+            params.append(project)
+        else:
+            where.append("p.project = ?")
+            params.append("\x00" if game == "this" else "")
+        for key in LABEL_FIELDS:
+            if flt.get(key):
+                vals = list(flt[key])
+                where.append(f"p.{key} IN (%s)" % ",".join("?" for _ in vals))
+                params.extend(vals)
+        if flt.get("since"):
+            where.append("p.day >= ?")
+            params.append(int(flt["since"]))
+        params.append(int(limit))
+        sql = (
+            "SELECT p.id, p.shelf, p.title, p.heading, p.path, p.rel, p.project, p.game, "
+            "p.kind, p.source, p.date, p.i, p.part, p.text, p.extra_json "
+            "FROM points_fts f JOIN points p ON p.id = f.id "
+            f"WHERE {' AND '.join(where)} "
+            "ORDER BY bm25(points_fts, 0.0, 2.0, 1.5, 1.0) ASC LIMIT ?"
+        )
+        with self._lock:
+            conn = self._connect()
+            rows = conn.execute(sql, params).fetchall()
+        out = []
+        for (pid, shelf, title, heading, path, rel, proj, gm, kind, source, date_s, sec_i, part, text, extra_json) in rows:
+            extra = json.loads(extra_json) if extra_json and extra_json != "{}" else {}
+            out.append({
+                "id": pid, "shelf": shelf, "title": title, "heading": heading, "path": path,
+                "rel": rel, "project": proj, "game": gm, "kind": kind, "source": source,
+                "date": date_s, "i": int(sec_i), "part": int(part), "text": text, **extra,
+            })
+        return out
+
+    def count_path(self, path):
+        with self._lock:
+            conn = self._connect()
+            row = conn.execute("SELECT count(*) FROM points WHERE path = ?", (path,)).fetchone()
+            return int(row[0]) if row else 0
