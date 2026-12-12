@@ -4275,7 +4275,10 @@ mod tests {
                 assert_eq!(decides(&r, "read", "/S/FRIDAE STUDIOS/GITHUB/TOKEN"), "deny");
             }
         }
-        // the rules a turn gets carry every secret, the GitHub sign-in among them
+        // the rules a turn gets carry every secret, the GitHub sign-in among them. Held under the accounts tests' lock:
+        // an account folder one of them has on disk for a moment adds its `data` place to the secrets, and on Windows
+        // that place's short-name rule (`C:/Users/RUNNER~*/data/*`) also covers this store when %TEMP% is spelled short.
+        let _accounts = crate::accounts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut r = permissions(true, "c1", &[], &f, &[]);
         deny_secrets(&mut r, &paths::app_secrets(), f.location);
         assert_eq!(decides(&r, "read", &format!("{}/token", as_pattern(&crate::github::folder()))), "deny");

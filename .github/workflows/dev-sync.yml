@@ -42,7 +42,7 @@ jobs:
       - name: Python libraries and PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123"
+          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123" "sherpa-onnx==2.0.*"
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
@@ -75,7 +75,7 @@ jobs:
       - name: Python libraries and PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123"
+          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123" "sherpa-onnx==2.0.*"
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
@@ -110,7 +110,7 @@ jobs:
       - name: Python libraries and PyInstaller
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123"
+          python -m pip install pyinstaller numpy pillow opencv-python-headless "fastembed==0.9.*" "qdrant-client==1.20.*" "graphifyy==0.9.123" "sherpa-onnx==2.0.*"
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - uses: Swatinem/rust-cache@v2
