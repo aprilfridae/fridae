@@ -79,6 +79,16 @@ fn host_local(media_dir: std::path::PathBuf) -> u16 {
                 }
                 let url = req.url().to_string();
                 let path = url.split('?').next().unwrap_or("").to_string();
+                if path == "/api/attach" {
+                    let post: Value = serde_json::from_str(&body).unwrap();
+                    let got = crate::attach::save_attachment(post["data"].as_str().unwrap(), post["filename"].as_str()).unwrap();
+                    return drop(req.respond(tiny_http::Response::from_string(got.to_string()).with_header(header("Content-Type", "application/json"))));
+                }
+                if let Some(id) = path.strip_prefix("/att/") {
+                    let info = crate::attach::info(id).unwrap();
+                    let bytes = std::fs::read(crate::paths::work("attachments").join(info.name)).unwrap();
+                    return drop(req.respond(tiny_http::Response::from_data(bytes)));
+                }
                 if path == "/media/clip" {
                     let range = head("Range").unwrap_or_default();
                     return drop(req.respond(crate::media::serve(&clip_path, "video/mp4", &range)));
@@ -338,6 +348,20 @@ fn remote_e2e_a_paired_computer_is_reached_through_the_real_host() {
     assert!(r.body == clip()[1000..2000], "the asked-for part");
     let whole = page(port, "GET", &format!("{m}/media/clip"), &[], b"");
     assert_eq!((whole.status, whole.body.len()), (200, 100_000));
+
+    // Real attachment storage over the paired transport, including binary and image payloads.
+    use base64::Engine as _;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(3, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for (filename, bytes) in [("shot.png", png.into_inner()), ("mix.wav", b"RIFF\0audio".to_vec()), ("report.pdf", b"%PDF-test".to_vec()), ("raw.xyz", vec![0, 255])] {
+        let post = json!({"filename":filename, "data":base64::engine::general_purpose::STANDARD.encode(&bytes)});
+        let uploaded = page(port, "POST", &format!("{m}/api/attach"), &[("Content-Type","application/json")], post.to_string().as_bytes());
+        let id = uploaded.json()["name"].as_str().unwrap().to_owned();
+        let got = page(port, "GET", &format!("{m}/att/{id}"), &[], b"");
+        assert_eq!(got.status, 200);
+        if filename == "shot.png" { assert_eq!(image::load_from_memory(&got.body).unwrap().width(), 3); }
+        else { assert_eq!(got.body, bytes); }
+    }
 
     // an attachment-sized upload (1.5 MB) arrives whole
     let upload: Vec<u8> = (0..1_500_000u32).map(|i| b'a' + (i % 26) as u8).collect();

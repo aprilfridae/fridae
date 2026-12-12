@@ -1,3 +1,4 @@
+import { Coffee } from "../ui/Coffee";
 /* Per-turn and whole-chat file diff sheet (after T3 Code's DiffPanel.tsx, MIT; see THIRD_PARTY.md). */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { cell } from "../store";
@@ -38,10 +39,79 @@ export const sheet = cell({ open: false, chat: "", pick: 0, n: 0 });
 const listOf = (id: string): TurnChanges[] => (id && H.agents?.get(id)?.changes) || [];
 export const chatHasChanges = (id: string) => listOf(id).length > 0;
 
+const parseCache = new WeakMap<FileDiff, Line[]>();
+function parsedOf(f: FileDiff): Line[] {
+  let lines = parseCache.get(f);
+  if (!lines) { lines = parse(f.diff); parseCache.set(f, lines); }
+  return lines;
+}
+
+const CACHE_TTL = 120_000, CACHE_MAX_ITEMS = 8, CACHE_MAX_BYTES = 2_000_000;
+const diffCache = new Map<string, { files: FileDiff[]; until: number; bytes: number }>();
+const inflight = new Map<string, Promise<FileDiff[]>>();
+let cacheBytes = 0;
+
+function cacheUrl(chat: string, before: string, after: string) {
+  return `/api/changes?chat=${encodeURIComponent(chat)}&before=${before}&after=${after}`;
+}
+function cacheGet(url: string): FileDiff[] | undefined {
+  const hit = diffCache.get(url);
+  if (!hit) return undefined;
+  if (hit.until <= Date.now()) { diffCache.delete(url); cacheBytes -= hit.bytes; return undefined; }
+  // Refresh LRU order.
+  diffCache.delete(url); diffCache.set(url, hit);
+  return hit.files;
+}
+function cachePut(url: string, files: FileDiff[]) {
+  const bytes = files.reduce((n, f) => n + (f.diff?.length || 0), 0);
+  if (bytes > CACHE_MAX_BYTES) return;
+  const old = diffCache.get(url);
+  if (old) { diffCache.delete(url); cacheBytes -= old.bytes; }
+  while (diffCache.size >= CACHE_MAX_ITEMS || (diffCache.size > 0 && cacheBytes + bytes > CACHE_MAX_BYTES)) {
+    const oldest = diffCache.keys().next().value;
+    if (!oldest) break;
+    const entry = diffCache.get(oldest)!;
+    diffCache.delete(oldest); cacheBytes -= entry.bytes;
+  }
+  diffCache.set(url, { files, until: Date.now() + CACHE_TTL, bytes });
+  cacheBytes += bytes;
+}
+function fetchDiff(url: string): Promise<FileDiff[]> {
+  const hit = cacheGet(url);
+  if (hit) return Promise.resolve(hit);
+  const existing = inflight.get(url);
+  if (existing) return existing;
+  const req = api(url).then((r) => {
+    inflight.delete(url);
+    if (!r?.ok) throw new Error(r?.error || "The changes couldn't be read.");
+    const files: FileDiff[] = r.files || [];
+    cachePut(url, files);
+    return files;
+  }, (err) => {
+    inflight.delete(url);
+    throw err instanceof Error ? err : new Error("The app didn't answer.");
+  });
+  inflight.set(url, req);
+  return req;
+}
+
+export function changesPrefetch(chat: string, pick?: number) {
+  const list = listOf(chat);
+  if (!list.length) return;
+  const idx = pick !== undefined ? (pick >= list.length ? list.length - 1 : pick) : list.length - 1;
+  const range = idx < 0 ? { before: list[0].before, after: list[list.length - 1].after } : list[idx] ? { before: list[idx].before, after: list[idx].after } : null;
+  if (!range) return;
+  const url = cacheUrl(chat, range.before, range.after);
+  if (cacheGet(url) || inflight.has(url)) return;
+  fetchDiff(url).catch(() => {});
+}
+
 export function changesOpen(chat: string, pick?: number) {
   const list = listOf(chat), s = sheet.get();
+  const nextPick = pick !== undefined ? pick : list.length - 1;
+  changesPrefetch(chat, nextPick);
   findClose(); head.closeConv(); peekGone();
-  sheet.set({ open: true, chat, pick: pick !== undefined ? pick : list.length - 1, n: s.n + 1 });
+  sheet.set({ open: true, chat, pick: nextPick, n: s.n + 1 });
 }
 export const changesShown = (s: { open: boolean; chat: string }) => s.open && s.chat === H.current && listOf(s.chat).length > 0;
 
@@ -54,13 +124,14 @@ export function changesPeek(chat: string) {
   clearTimeout(peekT);
   const n = peek.get().n + 1;
   peek.set({ chat, n });
+  changesPrefetch(chat);
   peekT = window.setTimeout(() => { if (peek.get().n === n) peek.set({ chat: "", n }); }, PEEK_MS);
 }
 export const peekShown = (k: { chat: string }) => !!k.chat && k.chat === H.current && listOf(k.chat).length > 0;
 function peekGone() { clearTimeout(peekT); const k = peek.get(); if (k.chat) peek.set({ chat: "", n: k.n }); }
 export function SeeChanges() {
   const k = peek.use();
-  return <div class="hf-peek"><button class="see-changes" title="Show what this turn changed" onClick={() => { const c = k.chat; peekGone(); if (c) changesOpen(c); }}>See changes?</button></div>;
+  return <div class="hf-peek"><button class="see-changes" title="Show what this turn changed" onPointerEnter={() => k.chat && changesPrefetch(k.chat)} onFocus={() => k.chat && changesPrefetch(k.chat)} onClick={() => { const c = k.chat; peekGone(); if (c) changesOpen(c); }}>See changes?</button></div>;
 }
 export function changesClose() { const s = sheet.get(); if (s.open) sheet.set({ ...s, open: false }); }
 export function changesToggle() {
@@ -76,13 +147,28 @@ const sumOf = (files: FileStat[]) => files.reduce((s, f) => ({ add: s.add + (f.a
 const quote = (s: string) => { const t = (s || "").replace(/\s+/g, " ").trim(); return t ? `“${t.length > 56 ? t.slice(0, 54).trimEnd() + "…" : t}”` : ""; };
 const SHOW = 400;
 const QUOTE_LINES = 14;
-const Num = ({ n }: { n?: number }) => <span class="cd-n">{n === undefined ? "" : n}</span>;
-
-function Stacked({ lines, html, ask }: { lines: Line[]; html: string[]; ask(at: number): void }) {
-  return <div class="cd-rows">{lines.map((ln, i) => ln.t === "@"
-    ? <div class="cd-hunk" key={i}><span dangerouslySetInnerHTML={{ __html: ln.text ? html[i] : "⋯" }} /><button class="cd-hask" onClick={() => ask(i)}>Ask about this part</button></div>
-    : ln.t === "\\" ? <div class="cd-l tx" key={i}><Num /><Num /><span class="cd-s" /><code>{ln.text}</code></div>
-    : <div class={"cd-l t" + (ln.t === "+" ? "a" : ln.t === "-" ? "d" : "c")} key={i}><Num n={ln.old} /><Num n={ln.neu} /><span class="cd-s">{ln.t}</span><code dangerouslySetInnerHTML={{ __html: html[i] || " " }} /></div>)}</div>;
+// A run shares a background and four preformatted columns. Keep the full
+// diff selectable without mounting a grid and components for every line.
+function stacked(lines: Line[], end: number, lang: string, ask: (at: number) => void) {
+  const rows = [];
+  for (let i = 0; i < end;) {
+    const start = i, { t, text } = lines[i++];
+    if (t === "@") {
+      rows.push(<div class="cd-hunk" key={start}><span dangerouslySetInnerHTML={{ __html: text ? highlight(text, lang) : "⋯" }} /><button class="cd-hask" onClick={() => ask(start)}>Ask about this part</button></div>);
+      continue;
+    }
+    while (i < end && lines[i].t === t) i++;
+    const run = lines.slice(start, i);
+    const kind = t === "+" ? "a" : t === "-" ? "d" : t === " " ? "c" : "x";
+    const html = run.map((line, j) => start + j < SHOW && line.text.length <= 2048 && kind !== "x" ? highlight(line.text || " ", lang) : escHtml(line.text || " ")).join("\n");
+    rows.push(<div class={"cd-l t" + kind} key={start}>
+      <span class="cd-n">{run.map(l => l.old ?? " ").join("\n")}</span>
+      <span class="cd-n">{run.map(l => l.neu ?? " ").join("\n")}</span>
+      <span class="cd-s">{run.map(() => kind === "x" ? " " : t).join("\n")}</span>
+      <code dangerouslySetInnerHTML={{ __html: html }} />
+    </div>);
+  }
+  return <div class="cd-rows">{rows}</div>;
 }
 
 export function quoteOf(path: string, status: string, lines: Line[], at: number): string {
@@ -150,23 +236,36 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
   );
 }
 
+const FOLD_MS = 260;
 function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolean; toggle(): void; id: string; r: Range; where: string }) {
   const rvKey = `${r.chat}|${r.before}|${r.after}|${f.path}`;
   const [all, setAll] = useState(false), [rv, setRvState] = useState<Rv>(() => rvKept.get(rvKey) || { k: "idle" });
   const setRv = (x: Rv) => { if (x.k === "idle" || x.k === "ask") rvKept.delete(rvKey); else rvKept.set(rvKey, x); setRvState(x); };
-  useEffect(() => { setRvState(rvKept.get(rvKey) || { k: "idle" }); }, [rvKey]);
-  const lines = useMemo(() => (open ? parse(f.diff) : []), [open, f.diff]);
-  const shown = all ? lines : lines.slice(0, SHOW);
-  const html = useMemo(() => {
-    if (!open) return [];
-    const lang = langOf(f.path);
-    return shown.map((l, idx) => (l.t === "\\" ? "" : idx < SHOW ? highlight(l.text || " ", lang) : escHtml(l.text || " ")));
-  }, [open, shown, f.path]);
+  // Keep the body mounted through the collapse (and mount it shut before
+  // opening) so the fold animates instead of popping: same entering/open/
+  // leaving pattern as ThinkingBlock in Rows.tsx. Files open on first
+  // render start expanded, so the sheet itself doesn't re-animate them.
+  const [foldShown, setFoldShown] = useState(open), [foldOpen, setFoldOpen] = useState(open);
+  useLayoutEffect(() => {
+    if (open) {
+      setFoldShown(true);
+      let raf2 = 0; const raf1 = requestAnimationFrame(() => { raf2 = requestAnimationFrame(() => setFoldOpen(true)); });
+      return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+    }
+    if (!foldShown) return;
+    setFoldOpen(false);
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { setFoldShown(false); return; }
+    const t = window.setTimeout(() => setFoldShown(false), FOLD_MS);
+    return () => clearTimeout(t);
+  }, [open]);
+  const lines = useMemo(() => (foldShown ? parsedOf(f) : []), [foldShown, f]);
+  const rows = useMemo(() => foldShown ? stacked(lines, all ? lines.length : Math.min(SHOW, lines.length), langOf(f.path),
+    at => askAbout(quoteOf(f.path, f.status, lines, at))) : null, [lines, all, foldShown, f.path, f.status]);
   const name = f.path.split("/").pop() || f.path, dir = f.path.slice(0, f.path.length - name.length);
   const held = rv.k !== "idle", reverted = rv.k === "done" || rv.k === "undoing";
   const reveal = () => api("/api/reveal", { path: `${where}/${f.path}` }).then((x) => { if (!x?.ok) H.say?.("That file isn't there any more, or can't be shown here."); }, () => { H.say?.("Could not reach the app."); });
   return (
-    <section class={"cd-file" + (open ? " open" : "") + (reverted ? " reverted" : "")} id={id}>
+    <section class={"cd-file" + (open ? " open" : "") + (foldShown ? " shown" : "") + (reverted ? " reverted" : "")} id={id}>
       <div class={"cd-fhw" + (held ? " held" : "")}>
         <button class="cd-fh" aria-expanded={open ? "true" : "false"} onClick={toggle} title={f.old ? `${f.old} → ${f.path}` : f.path}>
           <svg class="cd-chev" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2 6.5 5l-3 3" /></svg>
@@ -175,44 +274,65 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
           <span class="cd-pm">{f.add !== null && <i class="a">+{f.add}</i>}{f.del !== null && <i class="d">−{f.del}</i>}{f.add === null && <i>picture or other file</i>}</span>
         </button>
         <div class="cd-acts" role="group" aria-label={"What to do with " + name}>
-          {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines.length ? lines : parse(f.diff), -1))} title="Put a short quote of this change in the message box">Ask about this change</button>}
+          {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines.length ? lines : parsedOf(f), -1))} title="Put a short quote of this change in the message box">Ask about this change</button>}
           {!held && where && f.status !== "D" && <button class="cd-act" onClick={reveal}>{MAC ? "Show in Finder" : "Show in folder"}</button>}
           <Revert f={f} r={r} rv={rv} setRv={setRv} />
         </div>
       </div>
-      {open && (f.binary || f.add === null ? <p class="cd-note">This isn't a text file, so there are no lines to show.</p>
+      {foldShown && <div class={"cd-expand" + (foldOpen ? " open" : "")} inert={!foldOpen} aria-hidden={foldOpen ? undefined : "true"}><div class="cd-expand-in">
+        {f.binary || f.add === null ? <p class="cd-note">This isn't a text file, so there are no lines to show.</p>
         : f.big ? <p class="cd-note">Too big to show here ({(f.add || 0) + (f.del || 0)} lines changed). Open the file in your editor to see it.</p>
         : !lines.length ? <p class="cd-note">{f.status === "D" ? "The file was deleted." : f.status === "R" ? "Only its name changed." : "Nothing to show."}</p>
-        : <div class="cd-body"><Stacked lines={shown} html={html} ask={(at) => askAbout(quoteOf(f.path, f.status, lines, at))} />
-            {lines.length > SHOW && !all && <button class="linkish cd-all" onClick={() => setAll(true)}>Show the other {lines.length - SHOW} lines</button>}</div>)}
+        : <div class="cd-body">{rows}
+            {lines.length > SHOW && !all && <button class="linkish cd-all" onClick={() => setAll(true)}>Show the other {lines.length - SHOW} lines</button>}</div>}
+      </div></div>}
     </section>
   );
 }
 
 export function ChangesSheet() {
   useTick();
-  const s = sheet.use(), list = listOf(s.chat), on = changesShown(s);
-  const [files, setFiles] = useState<FileDiff[] | null>(null), [err, setErr] = useState(""), [shut, setShut] = useState<Record<string, boolean>>({});
-  const body = useRef<HTMLDivElement>(null), me = useRef<HTMLDivElement>(null);
+  const s = sheet.use(), list = listOf(s.chat), on = s.chat === H.current && list.length > 0;
   const pick = s.pick >= list.length ? list.length - 1 : s.pick;
   const range = pick < 0 ? (list.length ? { before: list[0].before, after: list[list.length - 1].after } : null) : list[pick] ? { before: list[pick].before, after: list[pick].after } : null;
 
-  useEffect(() => {
-    if (!on || !range) return;
-    let live = true; setFiles(null); setErr(""); setShut({});
-    api(`/api/changes?chat=${encodeURIComponent(s.chat)}&before=${range.before}&after=${range.after}`)
-      .then((r) => { if (!live) return; if (r?.ok) setFiles(r.files || []); else setErr(r?.error || "The changes couldn't be read."); })
-      .catch(() => { if (live) setErr("The app didn't answer."); });
+  const pc = H.agents?.get(s.chat), where = !machineOf(s.chat) && pc?.project?.path ? String(pc.project.path).replace(/[\\/]+$/, "") : "";
+  // Chat ticks can arrive on every token. The snapshot itself never streams.
+  return useMemo(() => on && range
+    ? <Snapshot key={JSON.stringify([s.chat, range.before, range.after])} s={s} list={list} pick={pick} range={range} where={where} />
+    : null, [on, s.chat, s.n, list, list.length, pick, range?.before, range?.after, where]);
+}
+
+function Snapshot({ s, list, pick, range, where }: {
+  s: ReturnType<typeof sheet.get>; list: TurnChanges[]; pick: number; range: { before: string; after: string }; where: string;
+}) {
+  const url = cacheUrl(s.chat, range.before, range.after);
+  const [files, setFiles] = useState<FileDiff[] | null>(() => cacheGet(url) || null), [err, setErr] = useState(""), [shut, setShut] = useState<Record<string, boolean>>({});
+  const body = useRef<HTMLDivElement>(null), me = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const cached = cacheGet(url);
+    if (cached) { setFiles(cached); return; }
+    let live = true;
+    fetchDiff(url)
+      .then((result) => { if (live) setFiles(result); })
+      .catch((e) => { if (live) setErr(e?.message || "The app didn't answer."); });
     return () => { live = false; };
-  }, [on, range?.before, range?.after, s.chat]);
-  useEffect(() => { if (on) me.current?.focus(); }, [s.n]);
-  if (!on) return null;
+  }, [url]);
+  useEffect(() => { me.current?.focus({ preventScroll: true }); }, [s.n]);
 
   const stats = pick < 0 ? (files || []) as FileStat[] : list[pick].files, sum = sumOf(stats);
-  const isOpen = (f: FileDiff, i: number) => (f.path in shut ? !shut[f.path] : i < 8);
+  const chips: FileStat[] = files || (pick >= 0 ? stats : []);
+  // Keep the usual eight previews for small edits. For larger patches open
+  // about one file preview's worth of lines, retaining every header and jump.
+  let initial = 0, remaining = SHOW;
+  for (const f of files || []) {
+    const cost = f.big || f.binary ? 0 : Math.max((f.add || 0) + (f.del || 0), Math.ceil((f.diff?.length || 0) / 80));
+    if (initial === 8 || (initial && cost > remaining)) break;
+    initial++; remaining -= cost;
+  }
+  const isOpen = (f: FileDiff, i: number) => (Object.prototype.hasOwnProperty.call(shut, f.path) ? !shut[f.path] : i < initial);
   const allOpen = !!files && files.every((f, i) => isOpen(f, i));
   const r: Range = { chat: s.chat, before: range?.before || "", after: range?.after || "", whole: pick < 0 };
-  const pc = H.agents?.get(s.chat), where = !machineOf(s.chat) && pc?.project?.path ? String(pc.project.path).replace(/[\\/]+$/, "") : "";
   const goFile = (i: number) => {
     const f = files?.[i]; if (!f) return;
     setShut((x) => ({ ...x, [f.path]: false }));
@@ -235,9 +355,9 @@ export function ChangesSheet() {
         {files && files.length > 1 && <button class="linkish cd-fold" onClick={() => setShut(Object.fromEntries(files.map((f) => [f.path, allOpen])))}>{allOpen ? "Fold all" : "Open all"}</button>}
         <button class="cd-x" title={`Close (${labelOf("changes")})`} aria-label="Close changes" onClick={changesClose}><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" /></svg></button>
       </div>
-      {files && files.length > 1 && <ul class="cd-files" aria-label="Files">{files.map((f, i) => <li><button onClick={() => goFile(i)} title={f.path}><span class={"cd-st s" + f.status}>{f.status}</span>{f.path.split("/").pop()}<i class="a">{f.add ? "+" + f.add : ""}</i><i class="d">{f.del ? "−" + f.del : ""}</i></button></li>)}</ul>}
+      {chips.length > 1 && <ul class="cd-files" aria-label="Files">{chips.map((f, i) => <li><button onClick={() => goFile(i)} title={f.path}><span class={"cd-st s" + f.status}>{f.status}</span>{f.path.split("/").pop()}<i class="a">{f.add ? "+" + f.add : ""}</i><i class="d">{f.del ? "−" + f.del : ""}</i></button></li>)}</ul>}
       <div class="cd-scroll" ref={body}>
-        {err ? <p class="cd-note">{err}</p>
+        {err ? <Coffee icon="changes" title="Changes couldn’t load" body="Close this view and try again." raw={err} />
           : !files ? <p class="cd-note cd-wait">Reading the changes…</p>
           : !files.length ? <p class="cd-note">No files changed here.</p>
           : files.map((f, i) => <FileFold key={f.path} id={"cd-f" + i} f={f} r={r} where={where} open={isOpen(f, i)} toggle={() => setShut((x) => ({ ...x, [f.path]: isOpen(f, i) }))} />)}

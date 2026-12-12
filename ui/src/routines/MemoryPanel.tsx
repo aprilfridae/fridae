@@ -1,9 +1,10 @@
 /* Unified Memory browser (`GET/POST /api/memory`): BM25 search, kind filters, add/edit/delete, server-backed memory status. */
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { at } from "../remote/route";
 import { useStore } from "../store";
 import { SlideTabs } from "../ui/SlideTabs";
+import { Grow, morphHeight } from "../ui/MorphPane";
 
 export type MemoryKind = "about" | "rule" | "note" | "reflection";
 
@@ -40,6 +41,9 @@ type MemoryFormState = {
   proj: string;
 };
 
+/* how many entries the page shows before the rest fold into their own scrolling box */
+const SHOWN = 2;
+
 const EMPTY_FORM: MemoryFormState = { open: false, editId: null, kind: "note", title: "", content: "", proj: "" };
 
 const KIND_LABELS: Record<string, string> = {
@@ -49,6 +53,38 @@ const KIND_LABELS: Record<string, string> = {
   note: "Notes",
   reflection: "Reflections",
 };
+
+/* a note's text as the card shows it: without the file's front matter and a first heading that repeats the title */
+function bodyText(item: MemoryItem): string {
+  let t = String(item.content ?? item.snippet ?? "").replace(/\r\n?/g, "\n");
+  const fm = /^---\n[\s\S]*?\n---\n?/.exec(t);
+  if (fm) t = t.slice(fm[0].length);
+  t = t.replace(/^\s*#\s+[^\n]*\n?/, "");
+  return t.trim();
+}
+
+/* one memory card; --i staggers its entrance (capped so a long box does not wait on its last rows). Cards are
+   keyed by memory id, so a card that is in both the old and the new list stays put and only new ones rise in. */
+function Entry({ item, i, busy, onEdit, onDelete }: { item: MemoryItem; i: number; busy: boolean; onEdit(item: MemoryItem): void; onDelete(item: MemoryItem): void }) {
+  return (
+    <li class="mem-item" style={{ "--i": Math.min(i, 6) }}>
+      <div class="mem-item-head">
+        <span class={"mem-badge is-" + item.kind}>{KIND_LABELS[item.kind] || item.kind}</span>
+        <strong class="mem-title">{item.title || item.id}</strong>
+        {item.readonly && <span class="rt-chip-meta">Guide</span>}
+        {item.project && <span class="rt-chip-meta">{item.project.split(/[\\/]/).pop() || item.project}</span>}
+        <span class="grow"></span>
+        {!item.readonly && (
+          <div class="mem-actions">
+            <button type="button" class="rt-link-btn" onClick={() => onEdit(item)}>Edit</button>
+            <button type="button" class="rt-link-btn danger" disabled={busy} onClick={() => onDelete(item)}>Delete</button>
+          </div>
+        )}
+      </div>
+      <p class="mem-body">{bodyText(item)}</p>
+    </li>
+  );
+}
 
 const FORM_KINDS: [MemoryKind, string][] = [
   ["note", "Note"],
@@ -61,13 +97,18 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
   const isServerHost = useStore((s) => !!s.status?.web_mode || !!s.status?.always_on_capable);
   const [kind, setKind] = useState("all");
   const [query, setQuery] = useState("");
-  const [entries, setEntries] = useState<MemoryItem[]>([]);
+  /* What the list shows and which request it answers ("k:<kind>" or "q:<search>"). It changes only when an
+     answer lands: until then the old list stays put (dimmed), so a tab click never replays the old cards'
+     entrance or flashes an empty state before the new ones arrive. */
+  const [shown, setShown] = useState<{ key: string; entries: MemoryItem[] }>({ key: "", entries: [] });
+  const shownKey = useRef(""), pane = useRef<HTMLDivElement>(null), fromH = useRef(0);
   const [byKind, setByKind] = useState<Record<string, number>>({});
   const [sync, setSync] = useState<SyncInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState("");
   const [form, setForm] = useState<MemoryFormState>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
+  const [more, setMore] = useState(false);
   const reqSeq = useRef(0);
 
   const load = useCallback(async (qText = query, k = kind) => {
@@ -87,7 +128,12 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
       const r: any = await api(at(machine, "/api/memory?" + qs.toString()));
       if (seq !== reqSeq.current) return;
       if (!r || r.ok === false) { setErr((r && r.error) || "Could not load memory."); return; }
-      setEntries(Array.isArray(r.hits) ? r.hits : Array.isArray(r.entries) ? r.entries : []);
+      const key = qText.trim() ? "q:" + qText.trim() : "k:" + k;
+      // a new list starts folded; the height glide starts from what is on screen right now
+      if (shownKey.current !== key) setMore(false);
+      shownKey.current = key;
+      if (pane.current) fromH.current = pane.current.offsetHeight;
+      setShown({ key, entries: Array.isArray(r.hits) ? r.hits : Array.isArray(r.entries) ? r.entries : [] });
       if (r.by_kind && typeof r.by_kind === "object") setByKind(r.by_kind);
       if (r.sync && typeof r.sync === "object") setSync(r.sync);
     } catch {
@@ -135,13 +181,26 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
     );
   };
 
-  const filtered = query.trim() && kind !== "all" ? entries.filter((e) => e.kind === kind) : entries;
+  const filtered = query.trim() && kind !== "all" ? shown.entries.filter((e) => e.kind === kind) : shown.entries;
+  const viewKey = shown.key + (query.trim() ? "|" + kind : "");
+  const waiting = !!shown.key && shown.key !== (query.trim() ? "q:" + query.trim() : "k:" + kind);
+  useLayoutEffect(() => {
+    const b = pane.current, from = fromH.current;
+    fromH.current = 0;
+    if (b && from) morphHeight(b, from);
+  }, [shown, viewKey]);
+  const pickKind = (k: string) => { if (pane.current) fromH.current = pane.current.offsetHeight; setKind(k); };
+  const edit = (item: MemoryItem) => {
+    setErr("");
+    setForm({ open: true, editId: item.id, kind: item.kind || "note", title: item.title || "", content: item.content ?? item.snippet ?? "", proj: item.project || "" });
+  };
+  const remove = (item: MemoryItem) => void mutateMemory({ action: "delete", id: item.id }, "Could not remove memory entry.");
   const remoteName = machine ? (serverName || machine) : (sync?.server || "");
   const onServer = !!remoteName || isServerHost;
-  const syncLabel = remoteName ? `Server · ${remoteName}` : isServerHost ? "Server memory" : "Local fallback · offline";
+  const syncLabel = remoteName ? `On ${remoteName}` : isServerHost ? "On this server" : "On this computer";
   const syncTitle = onServer
-    ? "Memory lives on the server and desktop clients read it over the network"
-    : "No paired server is online right now; showing local fallback";
+    ? "Memory lives on the server; every computer paired with it reads the same memory"
+    : "Memory is kept on this computer. Pair an always-on server to share it between computers";
 
   return (
     <div class={"mem-panel" + (compact ? " is-compact" : "")} id="mem-panel">
@@ -161,14 +220,14 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
             cls="compact mem-kinds"
             label="Memory categories"
             value={kind}
-            onChange={setKind}
+            onChange={pickKind}
             items={(["all", "about", "rule", "note", "reflection"] as const).map((k) => {
               const count = k === "all" ? 0 : (byKind[k] ?? 0);
               return { id: k, label: KIND_LABELS[k], count: count > 0 ? count : undefined };
             })}
           />
           <span class="mem-sync-quiet" title={syncTitle}>
-            <span class={"rt-dot " + (onServer ? "ok" : "warn")} aria-hidden="true"></span>
+            <span class={"rt-dot " + (onServer ? "ok" : "idle")} aria-hidden="true"></span>
             {syncLabel}
           </span>
         </div>
@@ -176,7 +235,8 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
 
       {err && <div class="rt-err-banner" role="alert">{err}</div>}
 
-      {form.open && (
+      <div class={"wg-grow mem-grow" + (form.open ? " open" : "")} {...({ inert: !form.open } as any)}>
+        <div class="wg-grow-in">
         <form class="sg mem-form" onSubmit={handleSave}>
           <div class="mem-form-row">
             <select class="r-sel" aria-label="Memory kind" value={form.kind} disabled={!!form.editId}
@@ -200,43 +260,32 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
             </button>
           </div>
         </form>
-      )}
+        </div>
+      </div>
 
-      {loading && filtered.length === 0 ? (
-        <p class="mem-empty">Loading unified memory…</p>
-      ) : filtered.length === 0 ? (
-        <p class="mem-empty">
-          {query.trim() ? "No matching memories found." : "Nothing saved yet. Tell Fridae what you prefer or add a note above."}
-        </p>
-      ) : (
-        <ul class="mem-list">
-          {filtered.map((item) => (
-            <li class="mem-item" key={item.id}>
-              <div class="mem-item-head">
-                <span class={"mem-badge is-" + item.kind}>{KIND_LABELS[item.kind] || item.kind}</span>
-                <strong class="mem-title">{item.title || item.id}</strong>
-                {item.readonly && <span class="rt-chip-meta">Guide</span>}
-                {item.project && <span class="rt-chip-meta">{item.project.split(/[\\/]/).pop() || item.project}</span>}
-                <span class="grow"></span>
-                {!item.readonly && (
-                  <div class="mem-actions">
-                    <button type="button" class="rt-link-btn" onClick={() => {
-                      setErr("");
-                      setForm({
-                        open: true, editId: item.id, kind: item.kind || "note",
-                        title: item.title || "", content: item.content ?? item.snippet ?? "", proj: item.project || "",
-                      });
-                    }}>Edit</button>
-                    <button type="button" class="rt-link-btn danger" disabled={busy}
-                      onClick={() => void mutateMemory({ action: "delete", id: item.id }, "Could not remove memory entry.")}>Delete</button>
-                  </div>
-                )}
-              </div>
-              <p class="mem-body">{item.content ?? item.snippet ?? ""}</p>
-            </li>
-          ))}
-        </ul>
-      )}
+      <div class={"mem-pane" + (waiting ? " is-wait" : "")} ref={pane} aria-busy={waiting ? "true" : undefined}>
+        {!shown.key && loading ? (
+          <p class="mem-empty">Loading unified memory…</p>
+        ) : filtered.length === 0 ? (
+          <p class="mem-empty">
+            {query.trim() ? "No matching memories found." : "Nothing saved yet. Tell Fridae what you prefer or add a note above."}
+          </p>
+        ) : (
+          <>
+            <ul class="mem-list">{filtered.slice(0, SHOWN).map((item, i) => <Entry key={item.id} item={item} i={i} busy={busy} onEdit={edit} onDelete={remove} />)}</ul>
+            {filtered.length > SHOWN && (
+              <>
+                <Grow key={viewKey} open={more} cls="mem-more">
+                  <ul class="mem-list mem-more-list" aria-label="More memories">{more && filtered.slice(SHOWN).map((item, i) => <Entry key={item.id} item={item} i={i} busy={busy} onEdit={edit} onDelete={remove} />)}</ul>
+                </Grow>
+                <button type="button" class="linkish mem-more-btn" aria-expanded={more ? "true" : "false"} onClick={() => setMore((m) => !m)}>
+                  {more ? "Show fewer" : `Show ${filtered.length - SHOWN} more`}
+                </button>
+              </>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

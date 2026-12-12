@@ -4,15 +4,15 @@ import { ago } from "../util";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops } from "./compose";
-import { isHome, machineOf } from "../remote/route";
+import { isHome, machineOf, nameOf } from "../remote/route";
 import { cell, useStore } from "../store";
 import { clearDirectorChat, directorForChat, isDirectorChatId, useAutonomousAgentsEnabled, useHeadlessServers } from "../agents/servers";
 import { openRoutines } from "../windows";
 import { archiveChat } from "../sidebar/ProjectMenu";
 import { PullBar } from "./PullBar";
-import { jumpToLatest, useLatest } from "./Timeline";
+import { jumpToLatest, useLatest, scrollFromBar } from "./Timeline";
 import { FindBar, finder, findClose } from "./Find";
-import { ChangesSheet, changesShown, changesClose, changesToggle, chatHasChanges, sheet, peek, peekShown, SeeChanges } from "../changes/Changes";
+import { ChangesSheet, changesShown, changesClose, changesToggle, changesPrefetch, chatHasChanges, sheet, peek, peekShown, SeeChanges } from "../changes/Changes";
 import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
 import { lib, promoPick, promoTitle } from "../promos/lib";
@@ -55,10 +55,11 @@ export function TopBar() {
     <span class="grow" />
     {isDir && autonomous && <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>Open Agent Panel</button>}
     {view === "chat" && cur && <>
-      <button type="button" class={"icon" + (csOpen ? " on" : "")} id="chat-changes" aria-label="Show changes" aria-pressed={csOpen ? "true" : "false"}
+      <button type="button" class={"icon" + (csOpen ? " on" : "")} id="chat-changes" onWheel={scrollFromBar} aria-label="Show changes" aria-pressed={csOpen ? "true" : "false"}
         title={chatHasChanges(cur.id) ? "Changes in this chat (⌘D)" : "No file changes in this chat yet"}
+        onPointerEnter={() => changesPrefetch(cur.id)} onFocus={() => changesPrefetch(cur.id)}
         onClick={(ev) => { ev.stopPropagation(); closePops(); head.closeRun(); chatActOpen.set(false); changesToggle(); }}>{ChangesIcon}</button>
-      <button type="button" class={"icon" + (actOpen ? " on" : "")} id="chat-actions" aria-label="Chat actions" aria-haspopup="menu" aria-expanded={actOpen ? "true" : "false"} title="Chat actions"
+      <button type="button" class={"icon" + (actOpen ? " on" : "")} id="chat-actions" onWheel={scrollFromBar} aria-label="Chat actions" aria-haspopup="menu" aria-expanded={actOpen ? "true" : "false"} title="Chat actions"
         onClick={(ev) => { ev.stopPropagation(); const next = !chatActOpen.get(); if (next) { closePops(); head.closeRun(); findClose(); changesClose(); } chatActOpen.set(next); }}>{MoreDots}</button>
     </>}
   </>;
@@ -75,7 +76,7 @@ function metaOf(p: any): [string, boolean, string] {
   const review = false;
   if (!p) text = "";
   else if (H.isHelper(p)) { const m = H.memberOf(p.id), sw = m && H.SW[m.status]; text = [p.runsOn || H.aiName(H.chatAi(p)), sw && !(p.busy && m.status === "working") ? sw.word : H.xpState(p)[0]].join(" · "); }
-  else if (p.busy) text = "Working";
+  else if (p.busy) text = "";
   else if (live) text = "Overnight until " + new Date(p.overnight * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   else if (p.last === "Needs you" || p.last === "Stopped") text = p.last;
   else if (p.last === "Needs attention") text = "Stopped with an error";
@@ -98,6 +99,14 @@ function ChatActionsMenu({ p, isDir, clearing, sureClear, onRename, onClear, onC
   p: any; isDir: boolean; clearing: boolean; sureClear: string; onRename: () => void; onClear: () => void; onClose: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onEsc = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault(); ev.stopPropagation(); onClose(); document.getElementById("chat-actions")?.focus({ preventScroll: true });
+    };
+    document.addEventListener("keydown", onEsc, true);
+    return () => document.removeEventListener("keydown", onEsc, true);
+  }, [onClose]);
   const onKeyDown = (ev: KeyboardEvent) => {
     const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>("button:not([disabled])") || [])], i = items.indexOf(document.activeElement as HTMLButtonElement);
     if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); onClose(); document.getElementById("chat-actions")?.focus({ preventScroll: true }); }
@@ -147,6 +156,7 @@ export function ChatHead() {
   };
 
   const [text, review, path] = metaOf(p);
+  const label = useStore(() => text || (p && document.body.classList.contains("framed") ? nameOf(machineOf(p.id)) : ""));
   const fo = finder.use().open, cs = changesShown(sheet.use()), pk = peekShown(peek.use()), latest = useLatest();
   const handleClearDirector = async () => {
     if (!p || clearing || !askClear(p.id)) return;
@@ -155,23 +165,23 @@ export function ChatHead() {
   };
 
   const drawer = actOpen && p
-    ? { w: 224, h: "fit" as const, align: "right" as const, noFoot: true, stay: "#chat-actions", dismiss: close, body: <ChatActionsMenu p={p} isDir={isDir} clearing={clearing} sureClear={sureClear} onRename={rename} onClear={() => void handleClearDirector()} onClose={close} /> }
-    : cs ? { w: 1240, h: "fit" as const, dismiss: changesClose, stay: "#chat-changes", body: <ChangesSheet /> }
+    ? { w: 248, h: "fit" as const, lockWidth: true, stay: "#chat-actions", dismiss: close, body: <ChatActionsMenu p={p} isDir={isDir} clearing={clearing} sureClear={sureClear} onRename={rename} onClear={() => void handleClearDirector()} onClose={close} /> }
+    : cs ? { w: 1240, h: "fit" as const, lockWidth: true, dismiss: changesClose, stay: "#chat-changes", body: <ChangesSheet /> }
     : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> }
     : pk ? { w: 150, h: 30, body: <SeeChanges /> }
     : latest && H.current ? { w: p?.busy ? 148 : 164, h: 30, body: <Latest busy={!!p?.busy} /> } : null;
 
   return (
     <PullBar keep="headout" what="the chat's bar" bar="chathead" onTuck={() => { close(); closePops(); }} drawer={drawer}>
-      <span class="conv">
+      <span class="conv" onWheel={scrollFromBar}>
         <span class="chat-title-text" id="chat-title" hidden={renaming} title={!isDir && p && !H.isHelper(p) ? "Double-click to rename" : undefined} onDblClick={rename}>
           <span id="chat-name">{isDir ? "Director" : p ? p.name : "New chat"}</span>
         </span>
         {renaming && <input class="title-edit" ref={input} aria-label="Chat name" onBlur={() => void finish(true)}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void finish(true); } else if (e.key === "Escape") { e.stopPropagation(); void finish(false); } }} />}
       </span>
+      <span class="meta" id="chat-meta" title={label || undefined}>{!label ? null : review ? <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{text}</button> : label}</span>
       <ContextTop p={p} />
-      <span class="meta" id="chat-meta">{!text ? null : review ? <button class="linkish" title="Show what waits for you" onClick={() => H.openWaiting(path)}>{text}</button> : text}</span>
     </PullBar>
   );
 }

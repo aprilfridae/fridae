@@ -63,11 +63,11 @@ export function LearnedChip({ row }: { row: Row }) {
   const wrap = useRef<HTMLDivElement>(null), chip = useRef<HTMLButtonElement>(null), card = useRef<HTMLDivElement>(null);
   const [, redraw] = useState(0), [closing, setClosing] = useState(false), rowRef = useRef(row); rowRef.current = row;
   const sp = useRef({
-    w: 0, h: 0, vw: 0, vh: 0, cw: 0, ch: 28, fw: 0, fh: 0, fr: 12, peak: 29, measuredKey: "",
+    w: 0, h: 0, vw: 0, vh: 0, cw: 0, ch: 28, fw: 0, fh: 0, fr: 16, peak: 29,
     opening: false, closing: false, arrived: false, side: 0, raf: 0, running: false,
     pendingOpen: false, pendingPin: false, focusChip: false,
     scrollEl: null as HTMLElement | null, followMode: "none" as "none" | "bottom" | "reveal", padBot: 124,
-    ghostEl: null as HTMLElement | null, innerEl: null as HTMLElement | null, offCancel: null as (() => void) | null,
+    innerEl: null as HTMLElement | null, offCancel: null as (() => void) | null,
   });
 
   const detachCancel = () => { const fn = sp.current.offCancel; if (fn) { sp.current.offCancel = null; fn(); } };
@@ -95,30 +95,31 @@ export function LearnedChip({ row }: { row: Row }) {
     if (w) w.style.height = "";
     if (c) {
       c.style.width = c.style.height = c.style.borderRadius = "";
-      const inner = s.innerEl || c.querySelector<HTMLElement>(".lc-in"), ghost = s.ghostEl || c.querySelector<HTMLElement>(".lc-ghost");
+      const inner = s.innerEl || c.querySelector<HTMLElement>(".lc-in");
       if (inner) inner.style.width = inner.style.opacity = "";
-      if (ghost) ghost.style.opacity = "";
+      if (chip.current) chip.current.style.opacity = "";
     }
-    s.innerEl = s.ghostEl = null;
+    s.innerEl = null;
   };
   const measureCard = (c: HTMLElement) => {
     const s = sp.current, r = parseFloat(getComputedStyle(c).borderTopLeftRadius);
-    s.fw = c.offsetWidth; s.fh = c.offsetHeight; s.fr = Number.isFinite(r) ? r : 12; s.peak = Math.max(s.ch + 1, s.fh);
+    const rect = c.getBoundingClientRect();
+    s.fw = rect.width; s.fh = rect.height; s.fr = Number.isFinite(r) ? r : 16; s.peak = Math.max(s.ch + 1, s.fh);
   };
 
   const drawFrame = () => {
     const w = wrap.current, c = card.current, s = sp.current;
     if (!w || !c) return;
-    const th = s.opening ? s.fh : s.ch, dw = Math.max(s.opening ? s.cw * 0.6 : s.cw, s.w), dh = Math.max(s.opening ? s.ch * 0.6 : s.ch, s.h);
+    const th = s.opening ? s.fh : s.ch, dw = Math.max(s.opening ? s.cw * 0.6 : s.cw, s.w), dh = Math.max(s.opening ? s.ch * 0.6 : s.ch, s.opening ? s.h : s.ch + Math.round(s.h - s.ch));
     if (s.opening && !s.arrived) { const sd = Math.abs(dh - th) < 0.5 ? 0 : Math.sign(dh - th); if (sd === 0 || (s.side && sd !== s.side)) s.arrived = true; else s.side = sd; }
     const there = s.opening && s.arrived, k = there ? 1 : Math.max(0, Math.min(1, (dh - s.ch) / Math.max(1, s.peak - s.ch)));
     const preOverflow = s.opening && s.followMode === "reveal" && s.scrollEl ? c.getBoundingClientRect().top + dh - (s.scrollEl.getBoundingClientRect().bottom - (s.padBot || 124)) : undefined;
-    const ghost = s.ghostEl || (s.ghostEl = c.querySelector<HTMLElement>(".lc-ghost")), inner = s.innerEl || (s.innerEl = c.querySelector<HTMLElement>(".lc-in"));
-    Object.assign(c.style, { width: dw.toFixed(2) + "px", height: dh.toFixed(2) + "px", borderRadius: (s.ch / 2 + (s.fr - s.ch / 2) * k).toFixed(2) + "px" });
+    const inner = s.innerEl || (s.innerEl = c.querySelector<HTMLElement>(".lc-in"));
+    Object.assign(c.style, { width: dw.toFixed(2) + "px", height: dh.toFixed(2) + "px", borderRadius: (s.fr * (1 + k) / 2).toFixed(2) + "px" });
     w.style.height = dh.toFixed(2) + "px";
     if (s.opening && s.followMode !== "none") applyFollow(preOverflow);
     else if (s.closing && s.scrollEl) syncScrollIfFollowing(s.scrollEl);
-    if (ghost) ghost.style.opacity = String(Math.max(0, 1 - k * 2.5));
+    if (chip.current) chip.current.style.opacity = String(Math.max(0, 1 - k * 2.5));
     if (inner) {
       inner.style.width = Math.max(0, s.fw - 2) + "px";
       inner.style.opacity = String(there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, s.opening ? 1 - Math.max(0, dh - th) / 40 : 1)));
@@ -156,13 +157,13 @@ export function LearnedChip({ row }: { row: Row }) {
     if (s.pendingOpen && c) {
       s.pendingOpen = false; clearInline(); measureCard(c);
       s.padBot = s.scrollEl ? parseFloat(getComputedStyle(s.scrollEl).paddingBottom) || 124 : 124;
-      s.ghostEl = c.querySelector<HTMLElement>(".lc-ghost"); s.innerEl = c.querySelector<HTMLElement>(".lc-in");
+      s.innerEl = c.querySelector<HTMLElement>(".lc-in");
       Object.assign(s, { w: s.cw, h: s.ch, vw: 0, vh: 0, opening: true, arrived: false, side: 0 });
       drawFrame(); runSpring(); c.focus({ preventScroll: true });
     } else if (s.pendingPin && c) {
       s.pendingPin = false; applyFollow(); s.followMode = "none"; c.focus({ preventScroll: true });
     } else if (s.focusChip && ch) {
-      s.focusChip = false; if (wrap.current) { void wrap.current.offsetHeight; wrap.current.style.height = ""; }
+      s.focusChip = false; ch.style.opacity = ""; if (wrap.current) { void wrap.current.offsetHeight; wrap.current.style.height = ""; }
       syncScrollIfFollowing(s.scrollEl); ch.focus({ preventScroll: true });
     }
   });
@@ -175,15 +176,11 @@ export function LearnedChip({ row }: { row: Row }) {
   }
   if (!l.items.length) return null;
 
-  const words = chipWords(l), pillKey = `${words.warn ? 1 : 0}:${words.text}`;
-  const measurePill = () => {
-    const w = wrap.current, s = sp.current;
-    if (s.cw > 0 && s.ch > 0 && s.measuredKey === pillKey) return;
-    if (!w) { s.cw = 132; s.ch = 28; s.measuredKey = pillKey; return; }
-    const probe = document.createElement("button");
-    probe.className = "learn-chip"; probe.style.cssText = "position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;";
-    probe.innerHTML = card.current?.querySelector(".lc-ghost")?.innerHTML || "";
-    w.appendChild(probe); s.cw = probe.offsetWidth || 132; s.ch = probe.offsetHeight || 28; s.measuredKey = pillKey; probe.remove();
+  const words = chipWords(l);
+  const measureChip = () => {
+    const rect = chip.current?.getBoundingClientRect();
+    sp.current.cw = rect?.width || 132;
+    sp.current.ch = rect?.height || 28;
   };
 
   const open = () => {
@@ -191,7 +188,7 @@ export function LearnedChip({ row }: { row: Row }) {
     s.closing = false; s.scrollEl = sc; s.followMode = sc ? (sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 96 ? "bottom" : "reveal") : "none";
     if (still() || !ch || !w) { s.pendingPin = s.followMode !== "none"; l.open = true; touch(row); return; }
     if (sc && s.followMode !== "none") attachCancel(sc);
-    Object.assign(s, { cw: ch.offsetWidth || 132, ch: ch.offsetHeight || 28, measuredKey: pillKey, pendingOpen: true });
+    measureChip(); s.pendingOpen = true;
     l.open = true; touch(row);
   };
 
@@ -199,14 +196,14 @@ export function LearnedChip({ row }: { row: Row }) {
     const c = card.current, w = wrap.current, s = sp.current;
     detachCancel(); s.followMode = "none"; s.scrollEl = w?.closest<HTMLElement>(".scroll") || null;
     if (still() || !c || !w) {
-      cancelAnimationFrame(s.raf); s.running = s.closing = false; measurePill();
+      cancelAnimationFrame(s.raf); s.running = s.closing = false; measureChip();
       if (w) w.style.height = (s.ch || 28) + "px"; if (c) c.style.height = (s.ch || 28) + "px";
       syncScrollIfFollowing(s.scrollEl); s.focusChip = true; setClosing(false); l.open = false; touch(row); return;
     }
     if (s.closing && s.running) return;
-    measurePill();
+    measureChip();
     if (!s.running) { measureCard(c); Object.assign(s, { w: s.fw, h: s.fh, vw: 0, vh: 0 }); }
-    Object.assign(s, { opening: false, closing: true, arrived: false, side: 0 });
+    Object.assign(s, { opening: false, closing: true, vw: 0, vh: 0, arrived: false, side: 0 });
     setClosing(true); drawFrame(); runSpring();
   };
 
@@ -236,13 +233,12 @@ export function LearnedChip({ row }: { row: Row }) {
   const wait = l.items.some(waiting) || (l.ask && l.items.every((it) => it.status !== "saved" && it.status !== "undone")), showCard = !!l.open || closing;
   return (
     <div class="learn" ref={wrap}>
-      {!showCard ? (
-        <button class="learn-chip" ref={chip} aria-expanded="false" onClick={open} title={wait ? "See what Fridae wants to remember from this chat" : "See what Fridae learned from this chat"}>
+      {/* Keep the label on one element so glyphs never swap layers at rest. */}
+      <button class="learn-chip" ref={chip} inert={showCard} aria-expanded={showCard} onClick={open} title={wait ? "See what Fridae wants to remember from this chat" : "See what Fridae learned from this chat"}>
           {words.warn ? <span class="wait" aria-hidden="true" /> : SPARK}{words.text}{CHEV}
-        </button>
-      ) : (
+      </button>
+      {showCard && (
         <div class={"learn-card" + (closing ? " closing" : "")} ref={card} tabIndex={closing ? undefined : -1} inert={closing} role="region" aria-label="Learned from this chat" onKeyDown={(e) => { if (e.key === "Escape" && !closing) { e.stopPropagation(); close(); } }}>
-          <span class="lc-ghost" aria-hidden="true">{words.warn ? <span class="wait" /> : SPARK}{words.text}{CHEV}</span>
           <div class="lc-in">
             <div class="lc-head"><h4>{SPARK}{wait ? "Fridae wants to remember" : "Learned from this chat"}</h4><button class="lc-x" aria-label="Close" title="Close" onClick={close}>{CLOSE}</button></div>
             <ul class="lc-items">

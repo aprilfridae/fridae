@@ -231,7 +231,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
       <div class="pal-in">
         {st.mode === "keys" ? I.keys : I.find}
         <button class={"pal-chip" + (st.mode !== "all" ? " on" : "")} ref={chip} tabIndex={-1} aria-hidden={st.mode === "all" ? "true" : undefined} title="Back to everything" onClick={() => openPalette("all")}><span>{chipText.current}</span></button>
-        <input ref={input} value={q} placeholder={PLACE[st.mode]} spellcheck={false} autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list" readOnly={!st.open} aria-activedescendant={flat[sel] ? "pal-" + sel : undefined} onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
+        <input ref={input} value={q} aria-label={PLACE[st.mode]} placeholder={PLACE[st.mode]} spellcheck={false} autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list" readOnly={!st.open} aria-activedescendant={flat[sel] ? "pal-" + sel : undefined} onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
         {looking && <span class="pal-spin" aria-label="Looking in every chat" />}
         <kbd>{label("esc")}</kbd>
       </div>

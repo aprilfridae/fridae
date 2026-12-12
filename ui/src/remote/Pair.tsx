@@ -128,16 +128,16 @@ export function PairGroup() {
                 {f.paired ? <span class="pair-done">Paired</span> : <button class="pill sm main" onClick={() => ask(f)}>Pair</button>}</div>
             ))}
           </div>}
-          {!machines.length && !found.length && <p class="pair-none">{s.looked ? "No computers found on this network yet. One shows here once Fridae is open there with Let my other computers connect on." : "Looking on this network…"}</p>}
+          {!machines.length && !found.length && <p class="pair-none">{s.looked ? "No computers found on this network yet." : "Looking on this network…"}</p>}
           <div class={"pair-add-box" + (adding ? " open" : "")}>
             <button class="pair-add" id="pair-add" hidden={adding} aria-expanded={adding} onClick={() => setAdding(true)}>+ Add by name or address</button>
             <div class="pair-grow"><div>
               <div class="keyrow">
-                <input class="field" id="pair-addr" type="text" ref={addr} placeholder="desktop, 100.64.0.7 or desktop:47531" aria-label="Computer name or address" autocomplete="off" spellcheck={false} tabIndex={adding ? undefined : -1} onKeyDown={(ev) => { if (ev.key === "Enter") { ev.preventDefault(); byAddress(); } }} />
+                <input class="field" id="pair-addr" type="text" ref={addr} placeholder="Computer name or address" aria-label="Computer name or address" autocomplete="off" spellcheck={false} tabIndex={adding ? undefined : -1} onKeyDown={(ev) => { if (ev.key === "Enter") { ev.preventDefault(); byAddress(); } }} />
                 <button class="pill main" id="pair-next" tabIndex={adding ? undefined : -1} onClick={byAddress}>Pair</button>
                 <button class="pill" tabIndex={adding ? undefined : -1} onClick={() => { setAdding(false); focusAdd(); }}>Cancel</button>
               </div>
-              <p class="pair-hint">A Tailscale name works too.</p>
+              <p class="pair-hint">Tailscale names and ports work too, e.g. desktop:47531.</p>
             </div></div>
           </div>
           {s.error && <p class="pair-err" role="alert">{s.error}</p>}
@@ -156,7 +156,8 @@ export function PairGroup() {
           <div class="act"><button class="pill" id="pair-back" onClick={back}>Back</button><button class="pill main" id="pair-go" disabled={s.busy || s.code.replace(/-/g, "").length !== 10} onClick={send}>{s.busy ? "Pairing…" : "Pair"}</button></div>
         </>}
       </div>
-      {!s.to && <p class="st-note">The other computer needs Fridae open with Let my other computers connect on (a server running Fridae headless always is). Press Pair, then Allow there.</p>}
+      {!s.to && <p class="st-note">Open Fridae on the other computer and turn on <strong>Let my other computers connect</strong>. Select <strong>Pair</strong> here, then <strong>Allow</strong> there.</p>}
+      {!s.to && <details class="moreinfo"><summary>Pairing a headless server</summary><p>Headless servers already accept pairing requests. Select Pair here, then approve on the server or a computer paired with it.</p></details>}
     </Group>
   );
 }

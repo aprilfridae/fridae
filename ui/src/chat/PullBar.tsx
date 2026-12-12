@@ -4,7 +4,7 @@ import { pal, palView, closePalette } from "../palette/state";
 import { TabShape, drawerPaths, drawerRadius } from "./tab";
 
 export const TAB_W = 148, TAB_H = 16, STIFF = 380, DAMP = 30, SWAP_FADE = 140;
-const TOP = 48, FOOT_W = 64, FOOT_H = 16;
+const TOP = 48, FOOT_W = 64, FOOT_H = 16, SHEET_STIFF = 580, SHEET_DAMP = 48.2;
 
 export const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 const noHover = () => typeof matchMedia === "function" && matchMedia("(hover: none)").matches;
@@ -31,7 +31,7 @@ function withFoot(w: number, h: number, at: { dx: number; dy?: number; k: number
 }
 
 export type Drawer = {
-  w: number; h: number | "fit"; body: any; most?: number; fill?: boolean; dim?: boolean;
+  w: number; h: number | "fit"; body: any; most?: number; lockWidth?: boolean; fill?: boolean; dim?: boolean;
   align?: "center" | "left" | "right"; noFoot?: boolean; dismiss?(): void; stay?: string;
 } | null;
 
@@ -81,6 +81,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const leavingRef = useRef<{ d: NonNullable<Drawer>; at: number; op: number; dim: number } | null>(null), [, redraw] = useState(0);
   const drawn = useRef<Drawer>(null), opNow = useRef(0), dimNow = useRef(0), watch = useRef<any>(null), arrived = useRef(false), side = useRef(0);
   const layout = useRef({ left: 0, right: 0, top: 0, bottom: 0, width: 800, height: 0, dockTop: 0, ready: false });
+  const fitH = useRef(200), fitDirty = useRef(true), lockedW = useRef(0), glassBottom = useRef(-1);
 
   const measureLayout = () => {
     const el = me.current, main = el?.parentElement;
@@ -91,12 +92,28 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     layout.current = { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height, dockTop: dock ? dock.getBoundingClientRect().top : main.getBoundingClientRect().bottom, ready: true };
   };
   const room = () => { if (!layout.current.ready) measureLayout(); return Math.max(120, layout.current.dockTop - (layout.current.bottom - 1) - 14); };
+  const targetWidth = (d: NonNullable<Drawer>, W: number, align: "center" | "left" | "right") =>
+    Math.max(TAB_W, Math.min(d.w, W - (align === "center" ? 32 : 24)));
+  const applyKid = (kid: HTMLElement | null, d: Drawer, targetW: number) => {
+    if (!kid) return;
+    if (d?.lockWidth && targetW > 0) {
+      const wPx = targetW + "px";
+      if (kid.style.width !== wPx) kid.style.width = wPx;
+      if (kid.style.flex !== "none") kid.style.flex = "none";
+    } else if (kid.style.width || kid.style.flex) {
+      kid.style.width = ""; kid.style.flex = "";
+    }
+    if (d) {
+      const mh = d.h === "fit" && !d.fill ? Math.min(room(), d.most || Infinity) + "px" : "";
+      if (kid.style.maxHeight !== mh) kid.style.maxHeight = mh;
+    }
+  };
   const closingState = (d: Drawer) => {
     const mode = alignMode.current, targetAlign: "center" | "left" | "right" = d?.align || "center";
     return { mode, targetAlign, closingSide: mode !== "center" && (!d || targetAlign !== mode), closingCenter: mode === "center" && !!d && targetAlign !== "center" };
   };
 
-  const want = () => {
+  const want = (forceFit = false) => {
     if (!layout.current.ready) measureLayout();
     const d = live.current, W = layout.current.width || 800, { targetAlign, closingSide, closingCenter } = closingState(d);
     if (closingSide) return { w: 120, h: TAB_H, p: size.current.h < 38 ? 0 : 1 };
@@ -105,9 +122,19 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       const p = sayRef.current || outRef.current || hov.current || keys.current || noHover() ? 1 : 0;
       return { w: sayRef.current && sayEl.current ? Math.max(TAB_W, Math.min(W - 32, sayEl.current.offsetWidth + 44)) : TAB_W, h: TAB_H, p };
     }
+    const tw = targetWidth(d, W, targetAlign);
+    if (d.lockWidth) lockedW.current = tw;
     let h = d.h as number;
-    if (d.h === "fit") { const kid = box.current?.firstElementChild as HTMLElement | null; h = Math.min(room(), d.most || Infinity, Math.max(60, kid ? (d.fill ? fitOf(kid) : kid.offsetHeight) + 1 : 200)); }
-    return { w: Math.max(TAB_W, Math.min(d.w, W - (targetAlign === "center" ? 32 : 24))), h, p: 1 };
+    if (d.h === "fit") {
+      const kid = box.current?.firstElementChild as HTMLElement | null;
+      if (kid && (forceFit || fitDirty.current)) {
+        applyKid(kid, d, tw);
+        fitH.current = (d.fill ? fitOf(kid) : kid.offsetHeight) + 1;
+        fitDirty.current = false;
+      }
+      h = Math.min(room(), d.most || Infinity, Math.max(60, kid ? fitH.current : 200));
+    }
+    return { w: tw, h, p: 1 };
   };
 
   const draw = (prefit?: { w: number; h: number; p: number }) => {
@@ -133,7 +160,13 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const f = menu.current && dw >= FOOT_W + 60 ? Math.max(0, Math.min(1, (k - 0.6) / 0.4)) * outP : 0, r = drawerRadius(dw, dh);
     const p = withFoot(dw, dh, { dx: x, k: outP, flushLeft }, f);
     edge.current?.setAttribute("d", (flushLeft ? p.line : `M0 0.5H${x}L` + p.line.slice(1)) + `H${w.toFixed(2)}`);
-    g.style.bottom = -Math.ceil(Math.max(0, oh + FOOT_H * f + 2)) + "px";
+    // Keep the frosted-glass backing box stable while animating so the GPU
+    // allocates the backdrop-filter surface once instead of every frame.
+    const rawBottom = Math.ceil(Math.max(0, oh + FOOT_H * f + 2));
+    const needBottom = running.current
+      ? Math.max(glassBottom.current, rawBottom, live.current && !closing ? Math.ceil(t.h + FOOT_H + 2) : 0)
+      : rawBottom;
+    if (glassBottom.current !== needBottom) { glassBottom.current = needBottom; g.style.bottom = -needBottom + "px"; }
     const gEdge = withFoot(dw, dh, { dx: x, dy: TOP + h - 1, k: outP, flushLeft }, f);
     setClipPath(g, `path('${(flushLeft ? gEdge.line : `M0 ${(TOP + h - 0.5).toFixed(2)}H${x}L` + gEdge.line.slice(1)) + `H${w.toFixed(2)}`}V0H0Z')`);
     if (foot.current) {
@@ -141,12 +174,17 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       Object.assign(foot.current.style, { left: (x + (flushLeft ? (dw - 2 * r - FOOT_W) / 2 : (dw - FOOT_W) / 2)) + "px", top: `calc(100% + ${(oh - 1.5).toFixed(2)}px)`, height: (FOOT_H * f).toFixed(2) + "px", opacity: String(Math.max(0, (f - 0.4) / 0.6)), pointerEvents: hidden ? "none" : "" });
       foot.current.tabIndex = hidden ? -1 : 0; foot.current.toggleAttribute("inert", hidden); foot.current.setAttribute("aria-hidden", hidden ? "true" : "false");
     }
-    const boxStyle = { left: (mode === "right" ? x + r : x) + "px", width: (flushLeft ? Math.max(0, dw - r - 1) : mode === "right" ? Math.max(0, dw - 2 * r) : dw) + "px", height: oh + "px", borderBottomRightRadius: flushLeft ? `${Math.max(0, r - 0.5).toFixed(2)}px ${Math.max(0, (r - 0.5) * outP).toFixed(2)}px` : "" };
+    const activeD = (live.current && !closing ? live.current : shownRef.current) || null;
+    const justify = activeD?.lockWidth ? (mode === "right" ? "flex-end" : mode === "left" ? "flex-start" : "center") : "";
+    const br = `${Math.max(0, r - 0.5).toFixed(2)}px ${Math.max(0, (r - 0.5) * outP).toFixed(2)}px`;
+    const boxStyle = { left: (mode === "right" ? x + r : x) + "px", width: (flushLeft ? Math.max(0, dw - r - 1) : mode === "right" ? Math.max(0, dw - 2 * r) : dw) + "px", height: oh + "px", justifyContent: justify, borderBottomLeftRadius: flushLeft ? "" : br, borderBottomRightRadius: br };
     if (box.current) {
-      const op = (there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, live.current && !closing ? 1 - Math.max(0, dh - t.h) / 40 : 1))) * (closing ? outP : 1);
+      const boxW = live.current && !closing ? t.w : lockedW.current;
+      const fadeIn = activeD?.lockWidth ? (boxW > 0 && boxW <= 360 ? (k - 0.30) / 0.45 : (k - 0.62) / 0.38) : (k - 0.55) / 0.45;
+      const op = (there ? 1 : Math.max(0, Math.min(fadeIn, live.current && !closing ? 1 - Math.max(0, dh - t.h) / 40 : 1))) * (closing ? outP : 1);
       Object.assign(box.current.style, boxStyle, { opacity: String(op) }); opNow.current = op;
       const kid = box.current.firstElementChild as HTMLElement | null;
-      if (kid && live.current && !closing) kid.style.maxHeight = live.current.h === "fit" && !live.current.fill ? Math.min(room(), live.current.most || Infinity) + "px" : "";
+      if (kid && activeD) applyKid(kid, activeD, live.current && !closing ? t.w : lockedW.current);
     }
     const lv = leavingRef.current, gone = lv ? Math.max(0, 1 - (performance.now() - lv.at) / SWAP_FADE) : 0;
     if (lv && leaveBox.current) Object.assign(leaveBox.current.style, boxStyle, { opacity: String(lv.op * gone) });
@@ -168,8 +206,9 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const run = () => {
     const s = size.current;
     if (still()) {
+      cancelAnimationFrame(raf.current); running.current = false;
       alignMode.current = live.current?.align || "center"; leavingRef.current = null;
-      const t = want(); Object.assign(s, { w: t.w, h: t.h, p: t.p, vw: 0, vh: 0, vp: 0 });
+      const t = want(true); Object.assign(s, { w: t.w, h: t.h, p: t.p, vw: 0, vh: 0, vp: 0 });
       drawRef.current(t); setShown(live.current); return;
     }
     if (running.current) return;
@@ -178,13 +217,14 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     const step = (now: number) => {
       let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000)); then = now;
       const t = want();
-      while (left > 0) { const dt = Math.min(0.004, left); left -= dt; stepSpring(s, t.w, t.h, STIFF, DAMP, dt, t.p); }
+      const crisp = !!(live.current?.lockWidth || (!live.current && shownRef.current?.lockWidth));
+      const stiff = crisp ? SHEET_STIFF : STIFF, damp = crisp ? SHEET_DAMP : DAMP;
+      while (left > 0) { const dt = Math.min(0.004, left); left -= dt; stepSpring(s, t.w, t.h, stiff, damp, dt, t.p); }
       const { targetAlign, closingSide, closingCenter } = closingState(live.current);
       const done = ((closingSide || closingCenter) && t.p === 0 && s.p <= 0.005) || (Math.abs(t.w - s.w) < 0.3 && Math.abs(t.h - s.h) < 0.3 && Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2 && Math.abs(t.p - s.p) < 0.01 && Math.abs(s.vp) < 0.1);
-      if (done) Object.assign(s, { w: t.w, h: t.h, p: t.p, vw: 0, vh: 0, vp: 0 });
+      if (done) { Object.assign(s, { w: t.w, h: t.h, p: t.p, vw: 0, vh: 0, vp: 0 }); if (!leavingRef.current) running.current = false; }
       drawRef.current(t);
       if (!done || leavingRef.current) { raf.current = requestAnimationFrame(step); return; }
-      running.current = false;
       if (closingSide || closingCenter) {
         alignMode.current = live.current ? targetAlign : "center"; leavingRef.current = null; setShown(live.current || null);
         resetFlat(live.current && targetAlign !== "center" ? 120 : TAB_W); drawRef.current();
@@ -201,7 +241,18 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
 
   useLayoutEffect(() => {
     measureLayout(); drawRef.current();
-    const onResize = () => { measureLayout(); if (layout.current.ready) drawRef.current(); if (live.current) runRef.current(); };
+    const onResize = () => {
+      fitDirty.current = true; measureLayout();
+      if (layout.current.ready) {
+        if (live.current) {
+          const t = want(true);
+          if (!running.current || size.current.w > t.w) { size.current.w = t.w; size.current.vw = 0; }
+          if (!running.current || size.current.h > t.h) { size.current.h = t.h; size.current.vh = 0; }
+          drawRef.current(t);
+        } else drawRef.current();
+      }
+      if (live.current) runRef.current();
+    };
     const ro = new ResizeObserver(onResize), el = me.current!, main = el.parentElement, dock = main?.querySelector(":scope > .dock, .dir-chat-pane > .dock");
     ro.observe(el); if (main) ro.observe(main); if (dock) ro.observe(dock);
     window.addEventListener("resize", onResize, { passive: true });
@@ -245,6 +296,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const onKeys = (on: boolean) => { const v = on && !!tab.current?.matches(":focus-visible"); if (v !== keys.current) { keys.current = v; runRef.current(); } };
   const open = !!drawer, dW = drawer?.w || 0, dH = drawer?.h || 0, dAlign: "center" | "left" | "right" = drawer?.align || "center", body0 = drawer?.body.type || null;
   useLayoutEffect(() => {
+    fitDirty.current = true;
     if (open) {
       if (dAlign !== "center") {
         if (alignMode.current !== dAlign) { if (still() || (!shownRef.current && size.current.p <= 0.01)) { alignMode.current = dAlign; resetFlat(120); setShown(drawer!); } }
@@ -262,7 +314,8 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (watched.current?.el === part) return;
     watched.current?.ro.disconnect(); watched.current = null;
     if (!part) return;
-    const ro = new ResizeObserver(() => runRef.current()); ro.observe(part); watched.current = { el: part, ro };
+    fitDirty.current = true;
+    const ro = new ResizeObserver(() => { fitDirty.current = true; runRef.current(); }); ro.observe(part); watched.current = { el: part, ro };
   });
   useEffect(() => () => { watched.current?.ro.disconnect(); watched.current = null; }, []);
   useEffect(() => { runRef.current(); }, [out]);
@@ -277,7 +330,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   const isClosingSide = alignMode.current !== "center" && (!drawer || dAlign !== alignMode.current);
   const isClosingCenter = alignMode.current === "center" && !!drawer && dAlign !== "center" && !still() && (!!shown || size.current.p > 0.01);
   const now = isClosingSide || isClosingCenter ? shown : drawer || shown, body = now?.body || null, bodyId = body ? bodyKey(body.type) : "";
-  useLayoutEffect(() => { if (box.current) drawRef.current(); }, [bodyId]);
+  useLayoutEffect(() => { fitDirty.current = true; if (box.current) drawRef.current(); }, [bodyId]);
   const was = drawn.current;
   if (was && now && was.body.type !== now.body.type && (was.align || "center") === (now.align || "center") && opNow.current > 0.02 && !still()) leavingRef.current = { d: was, at: performance.now(), op: opNow.current, dim: dimNow.current };
   if (leavingRef.current && now && leavingRef.current.d.body.type === now.body.type) leavingRef.current = null;
@@ -296,7 +349,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       </button>
       <button class="hf-foot" ref={foot} tabIndex={-1} inert aria-hidden="true" aria-label="Close" title="Close" onClick={() => live.current?.dismiss?.()}>{UP}</button>
       {lv && <div key={"lv:" + bodyKey(lv.d.body.type)} class={"hf-drawer" + (lv.d.fill ? " fill" : "")} ref={leaveBox} inert>{lv.d.body}</div>}
-      {body && <div key={bodyId} class={"hf-drawer" + (now?.fill ? " fill" : "")} ref={box}>{body}</div>}
+      {body && <div key={bodyId} class={"hf-drawer" + (now?.fill ? " fill" : "")} ref={box} inert={!drawer || isClosingSide || isClosingCenter}>{body}</div>}
     </div>
   );
 }

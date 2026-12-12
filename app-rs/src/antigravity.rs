@@ -21,7 +21,7 @@ const HOOK_NAME: &str = "fridae-board";
 const ASIDE_DENIED: [&str; 6] = [READ_ANY, "write_file(*)", COMMANDS_REFUSED, "mcp(*)", "read_url(*)", "execute_url(*)"];
 const PICTURE_ENDINGS: [&str; 4] = [".png", ".jpg", ".jpeg", ".webp"];
 const PICTURE_CAP: u64 = 20 * 1024 * 1024;
-const QUOTA_PREFIXES: [&str; 5] = ["individual quota reached", "quota reached", "model quota reached", "weekly quota reached", "daily quota reached"];
+const QUOTA_PREFIXES: [&str; 7] = ["model quota exhausted", "individual quota exhausted", "individual quota reached", "quota reached", "model quota reached", "weekly quota reached", "daily quota reached"];
 
 /// Workspace `.agents` files managed by Fridae and protected against agent edits.
 pub const OWN_FILES: [&str; 2] = ["mcp_config.json", "hooks.json"];
@@ -161,6 +161,11 @@ pub fn models() -> Vec<(String, String)> {
 /// Models offered to `account` (`None` = primary), with fallback.
 pub fn models_of(account: Option<&str>) -> Vec<(String, String)> {
     with_lists(|lists| menu_list(lists, account))
+}
+
+/// Do not use a different account’s fallback menu to qualify a rollover target.
+pub fn offers_for(account: Option<&str>, model: &str) -> bool {
+    with_lists(|lists| lists.get(account.unwrap_or_default()).is_none_or(|models| models.is_empty() || models.iter().any(|(id, _)| id == model)))
 }
 
 /// True if any Gemini account offers `id`.
@@ -815,7 +820,8 @@ impl Turn {
 
 /// True if `said` reports an Antigravity quota-reached error.
 pub fn quota_reached(said: &str) -> bool {
-    said.to_lowercase().contains("quota reached")
+    let low = said.to_ascii_lowercase();
+    low.contains("quota reached") || low.contains("model quota exhausted") || low.contains("individual quota exhausted")
 }
 
 fn strip_level_prefix(s: &str) -> &str {

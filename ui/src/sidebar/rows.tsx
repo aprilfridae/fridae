@@ -60,19 +60,21 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
         onClick={() => (saved ? void host.openSaved(id, "chat") : host.openChat(id))}
       >
         <div class="t3-top">
-          <span class="t3-proj">
-            <ProjectBadgeMark badge={badge} />
-            <span class="t3-proj-name">{projectName}</span>
-          </span>
+          <span class="t3-title">{name}</span>
           <span class="t3-meta">
             {pinned && <span class="s-pin" title="Pinned to the top">{PIN}</span>}
             {asking ? <span class="s-ind"><span class="s-ask" role="img" aria-label="A question waits for your answer" /></span> : live ? <WorkAtom /> : null}
             {age && <span class="t3-age">{age}</span>}
           </span>
         </div>
-        <div class="t3-title">{name}</div>
         <div class="t3-bot">
-          <span class="t3-host">{LaptopIcon}<span>{hostName}</span></span>
+          <span class="t3-context">
+            <span class="t3-proj">
+              <ProjectBadgeMark badge={badge} />
+              <span class="t3-proj-name">{projectName}</span>
+            </span>
+            <span class="t3-host" title={hostName}>{LaptopIcon}<span>{hostName}</span></span>
+          </span>
           <span class="t3-bot-r">
             {count > 0 && (
               <span

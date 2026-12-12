@@ -1,4 +1,5 @@
 /* Custom window frame controls (Windows), sliding highlight pill (.slide-hi), and right-edge SideDrawer helpers. */
+body.framed { --caption-width: 138px; }
 #win-bar { display: contents; }
 .win-ctl { position: fixed; z-index: 80; top: 0; right: 0; display: flex; height: 48px; }
 .win-b { width: 46px; height: 100%; display: grid; place-items: center; color: var(--dim); background: transparent; border-radius: 0; transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
@@ -7,12 +8,18 @@
 .win-b.close:hover { background: #c42b1c; color: #fff; }
 .win-b.close:active { background: #b22a1b; color: #fff; }
 .win-b:focus-visible { outline-offset: -2px; }
-.win-edge { position: fixed; z-index: 81; top: 0; left: 0; right: 138px; height: 4px; cursor: ns-resize; }
+.win-edge { position: fixed; z-index: 81; top: 0; left: 0; right: var(--caption-width); height: 4px; cursor: ns-resize; }
 body.win-max .win-edge { display: none; }
-body.framed .top, body.framed .modal .st-head { padding-right: 154px; }
+body.framed .top, body.framed .modal .st-head { padding-right: calc(var(--caption-width) + 16px); }
+/* Align both chat actions with the icons above, independently of status length. */
+body.framed .chathead { padding-right: 0; }
+body.framed .chathead .ctx-top { margin-right: 0; }
+body.framed .chathead .meta {
+  order: 1; flex: 0 0 var(--caption-width); min-width: 0; margin-left: 4px;
+  display: block; text-align: center; padding-inline: 8px; overflow: hidden; text-overflow: ellipsis;
+}
 body.framed [data-drag], body.mac-frame [data-drag] { -webkit-user-select: none; user-select: none; }
 body.framed .drawer { top: 52px; }
-.slide-hi { position: absolute; z-index: 0; left: 0; top: 0; height: 0; opacity: 0; border-radius: var(--r-s); pointer-events: none; will-change: transform, height; background: color-mix(in srgb, var(--text) 10%, transparent); }
 .bd-panel.sd-panel { display: flex; flex-direction: column; will-change: transform; }
 .sd-tab { pointer-events: auto; }
 .sd-tab svg { flex: none; will-change: transform; }

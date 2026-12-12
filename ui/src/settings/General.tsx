@@ -35,6 +35,10 @@ export function General() {
         <SettingsRow id="set-followup" find="steer queue follow-up busy interrupt" title="When sending while a chat works"
           desc="Queue waits for the current turn to finish; Steer injects at the next step (or interrupts if the AI has no steering hook). Press Cmd/Ctrl+Enter for the opposite."
           ctl={<Segmented id="followup-seg" label="Follow-up behavior" pressed value={followUp} onPick={setFollowUp} options={[{ value: "queue", label: "Queue" }, { value: "steer", label: "Steer" }]} />} />
+        <SettingsRow id="set-suggest" find="suggest next prompt predict autocomplete tab ghost" title="Suggest my next message"
+          desc="After a turn, the empty message box shows what you might say next. Tab takes it, Esc hides it."
+          more="The chat's own AI writes the suggestion once its turn is done, as one small extra request on your plan. Claude chats have it today; turning this off takes effect from a chat's next start."
+          ctl={<Switch id="suggest-on" on={st.prompt_suggestions !== false} onChange={toggle("/api/prompt-suggestions")} />} />
       </Group>
       {!webMode ? (
         <Group id="set-alerts" title="Alerts">

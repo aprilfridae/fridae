@@ -1,0 +1,35 @@
+/* Mermaid diagrams in replies (diagram.ts). The card is the code block's own: same line, corner and ground, so
+   flipping between the diagram and its code changes what is inside, not the block. Colours reach the drawing only
+   through pele's variables, set here from the theme's tokens: a theme change recolours it without drawing it again. */
+.dg {
+  position: relative; margin: 0 0 12px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--code-bg); overflow: hidden;
+  --pele-bg: var(--code-bg); --pele-fg: var(--text); --pele-muted: var(--dim); --pele-line: var(--faint);
+  --pele-surface: var(--raised); --pele-surface-alt: color-mix(in srgb, var(--text) 10%, var(--code-bg));
+  --pele-border: var(--outline); --pele-accent: var(--accent); --pele-critical: var(--bad);
+  --pele-font: var(--sans); --pele-font-mono: var(--code-face); --pele-radius: var(--r-s); --pele-title-weight: 600;
+  /* Chart series: Usage's own hues, a step quieter and at one lightness, so a chart reads as one set. */
+  --pele-series-1: oklch(0.68 0.115 242); --pele-series-2: oklch(0.70 0.115 156); --pele-series-3: oklch(0.68 0.12 278);
+  --pele-series-4: oklch(0.71 0.115 316); --pele-series-5: oklch(0.74 0.105 70); --pele-series-6: oklch(0.70 0.095 200);
+  --pele-series-7: oklch(0.68 0.12 25); --pele-series-8: var(--dim);
+}
+.dg.dg > pre { margin: 0; border: 0; border-radius: 0; background: none; }
+/* The code's language tag gives way to the controls, as it does on any code block that is pointed at. */
+.prose .dg:hover pre code[data-lang]::before, .prose .dg:focus-within pre code[data-lang]::before { opacity: 0; }
+.dg[data-view="diagram"] > pre, .dg[data-view="code"] > .dg-pic, .dg:not(.bad) > .dg-err, .dg:is(.wait, .bad) .dg-flip { display: none; }
+
+.dg-pic { display: block; width: 100%; margin: 0; padding: 20px 16px; border: 0; border-radius: 0; background: none; color: inherit; cursor: zoom-in; }
+.dg-pic > svg { display: block; margin: 0 auto; max-width: 100%; max-height: min(70vh, 640px); height: auto; }
+.dg-pic:focus-visible { outline: 1px solid var(--focus); outline-offset: -4px; border-radius: var(--r-m); }
+.dg.in .dg-pic > svg { animation: dg-in var(--t-slow) var(--ease) both; }
+@keyframes dg-in { from { opacity: 0; } }
+
+/* The two controls sit where a code block's language tag does and stay out of the way until the block is pointed at. */
+.dg-bar { position: absolute; top: 6px; right: 6px; z-index: 1; display: flex; gap: 2px; border-radius: var(--r-s); background: var(--code-bg); opacity: 0; transition: opacity var(--t-fast) ease; }
+.dg:hover > .dg-bar, .dg-bar:focus-within { opacity: 1; }
+.dg-bar .icon { width: var(--h-s); height: var(--h-s); color: var(--faint); }
+.dg-bar .icon:hover { color: var(--text); }
+
+.dg-err { margin: 0; padding: 0 16px 12px; font-size: 12px; line-height: 16px; color: var(--faint); }
+
+@media (hover: none) { .dg-bar { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .dg.in .dg-pic > svg { animation: none; } .dg-bar { transition: none; } }

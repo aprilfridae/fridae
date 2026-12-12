@@ -563,5 +563,17 @@ export function bindBoardAndGlobalListeners() {
     else if (e.key === "-" || e.key === "_") { e.preventDefault(); setScale(app.scale - 10); }
     else if (e.key === "0") { e.preventDefault(); setScale(100); }
   });
-  window.addEventListener("wheel", (e: WheelEvent) => { if (e.ctrlKey) { e.preventDefault(); setScale(app.scale + (e.deltaY < 0 ? 5 : -5)); } }, { passive: false });
+  // Ordinary wheels can stay on the compositor. Only Ctrl+wheel needs cancellation.
+  const zoomWheel = (e: WheelEvent) => {
+    if (!e.ctrlKey) { releaseZoom(); return; }
+    if (!e.deltaY) return;
+    e.preventDefault();
+    setScale(app.scale + (e.deltaY < 0 ? 5 : -5));
+  };
+  const releaseZoom = () => window.removeEventListener("wheel", zoomWheel);
+  window.addEventListener("keydown", e => {
+    if (e.key === "Control" && !e.repeat) window.addEventListener("wheel", zoomWheel, { passive: false });
+  }, true);
+  window.addEventListener("keyup", e => { if (!e.ctrlKey) releaseZoom(); }, true);
+  window.addEventListener("blur", releaseZoom);
 }

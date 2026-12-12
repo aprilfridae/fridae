@@ -1,3 +1,4 @@
+import { CompactNav } from "./CompactNav";
 import { useEffect, useLayoutEffect } from "preact/hooks";
 import { useStore } from "../store";
 import { DeleteChat } from "./DeleteChat";
@@ -9,7 +10,7 @@ import { ProjectBar } from "./ProjectBar";
 import { ProjectMenu } from "./ProjectMenu";
 import { RenameBox } from "./Rename";
 import "./sidebar.css";
-import { Brand } from "../ui/Brand";
+import { SideHead } from "./SideHead";
 import { PromoNav } from "../promos/PromoNav";
 import { OvNav } from "../overview/OvNav";
 import { useHeadlessServers } from "../agents/servers";
@@ -24,7 +25,7 @@ export function Sidebar() {
   useLayoutEffect(() => { document.body.classList.toggle("promos-side", sideAlt); }, [sideAlt]);
   return (
     <>
-      <div class="mark" data-drag><Brand /></div>
+      <div class="mark" data-drag><SideHead /></div>
       <div class="side-body-wrap">
         <ProjectBar />
         <List />
@@ -38,5 +39,5 @@ export function Sidebar() {
 }
 
 export function SideOver() {
-  return <><ProjectMenu /><DeleteProject /><DeleteChat /><WizardPreviewModal /></>;
+  return <><CompactNav /><ProjectMenu /><DeleteProject /><DeleteChat /><WizardPreviewModal /></>;
 }

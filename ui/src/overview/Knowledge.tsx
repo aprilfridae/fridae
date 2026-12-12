@@ -155,7 +155,7 @@ function Panel({ map, i, go, close, reload, machine = "" }: { map: KnowledgeMap;
           </> : !machine ? <button class="pill sm" onClick={async () => { const r = await api("/api/knowledge-open", { path: note.path }).catch(() => null); setSaid(r?.ok ? "" : r?.error || "It could not be opened."); }} title={note.path}>Open in editor</button> : null}
       </div>}
       {said && <p class="kn-said" role="status">{said}</p>}
-      {err ? <p class="kn-said" role="status">{err}</p> : text === null ? <p class="kn-wait">Opening…</p> : null}
+      {err ? <p class="kn-said coffee-inline" role="status">{err}</p> : text === null ? <p class="kn-wait">Opening…</p> : null}
       {editing ? (
         <div class="kn-edit" key="edit">
           <textarea class="kn-ta" ref={ta} aria-label={"Edit " + note.title} value={draft} disabled={busy}
@@ -283,7 +283,7 @@ export function Knowledge() {
   return (
     <div class="kn">
       <div class="g3 kn-host" ref={host} role="img" aria-label={map ? `Map of ${map.g.notes.length} notes in ${map.cats.length} ${map.cats.length === 1 ? "category" : "categories"} (${map.cats.join(", ")}), and ${map.g.links.length} links between them` : "Map of your notes"} />
-      {words && <p class="kn-state">{words}{state === "error" && <> <button class="linkish" onClick={() => again.current()}>Try again</button></>}</p>}
+      {words && <p class={state === "error" ? "kn-state coffee-inline" : "kn-state"}>{words}{state === "error" && <> <button class="linkish" onClick={() => again.current()}>Try again</button></>}</p>}
       {map && <LearnedChip map={map} />}
       {map && open >= 0 && <Panel map={map} i={open} go={setOpen} close={() => setOpen(-1)} reload={() => again.current()} machine={machine} />}
     </div>

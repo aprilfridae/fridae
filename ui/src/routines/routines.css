@@ -87,8 +87,7 @@
   color: var(--dim);
 }
 
-.dir-srv-name, .agp-dir-copy b, .agp-dir-copy small, .agp-agent-btn b,
-.agp-chat-btn span:first-child, .dir-top-meta {
+.dir-srv-name, .agp-dir-copy b, .agp-dir-copy small, .dir-top-meta {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -174,8 +173,8 @@
 }
 
 .agp-nav-in { gap: 6px !important; padding: 6px 8px 24px !important; }
-.agp-nav-in > .slide-hi.agp-hi { border: 1px solid transparent; transition: border-radius 140ms var(--ease), border-color 140ms ease; }
-.agp-nav-in > .slide-hi.agp-hi.is-pin { border-radius: var(--r-m); border-color: var(--line-strong); }
+.agp-nav-in > .slide-hi.agp-hi { transition: border-radius 140ms var(--ease); }
+.agp-nav-in > .slide-hi.agp-hi.is-pin { border-radius: var(--r-m); --hl-rim: var(--line-strong); }
 
 .agp-srv-pick { margin-bottom: 6px; }
 .agp-srv-pick .dir-srv-sel { width: 100%; }
@@ -252,8 +251,9 @@
 .agp-tw svg { transition: transform 160ms var(--ease); }
 .agp-tw[aria-expanded="true"] svg { transform: rotate(90deg); }
 
-.agp-agent-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 4px; text-align: left; }
-.agp-agent-btn b { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: var(--side-ink); }
+.agp-agent-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 4px; text-align: left; }
+.agp-agent-btn b, .agp-chat-btn span:first-child { flex: 1; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; line-height: 18px; }
+.agp-agent-btn b { font-size: 13px; font-weight: 500; color: var(--side-ink); }
 .agp-ai { flex: none; display: grid; place-items: center; opacity: 0.65; }
 .agp-badge {
   flex: none;
@@ -271,8 +271,8 @@
   align-items: center;
   gap: 7px;
   width: 100%;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 28px;
+  padding: 5px 8px;
   border-radius: var(--r-s);
   text-align: left;
   font-size: 12.5px;
@@ -282,7 +282,6 @@
 .agp-chat-btn:hover { background: var(--side-hover); color: var(--side-ink); }
 .agp-chat-btn.on { background: var(--side-on); color: var(--side-ink); font-weight: 500; }
 .agp-chat-btn.agp-hi-on, .agp-chat-btn.agp-hi-on:hover { background: transparent; }
-.agp-chat-btn span:first-child { flex: 1; min-width: 0; }
 .agp-chat-empty { padding: 4px 8px; text-align: left; font-size: 12px; color: var(--faint); border-radius: var(--r-s); }
 .agp-chat-empty:hover { background: var(--side-hover); color: var(--side-ink); }
 

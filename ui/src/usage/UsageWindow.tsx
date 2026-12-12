@@ -6,7 +6,7 @@ import { aiName, caps } from "../ai";
 import { HERE } from "../remote/route";
 import { openSetup } from "../windows";
 import { AiLogo } from "../ui/AiLogo";
-import { Brand } from "../ui/Brand";
+import { SideHead } from "../sidebar/SideHead";
 import { Grip } from "../sidebar/Grip";
 import { Group } from "../ui/Group";
 import { Grow, hueOf, initialOf, MorphPane } from "../ui/MorphPane";
@@ -14,9 +14,9 @@ import { SlideTabs } from "../ui/SlideTabs";
 import { navListKey, useNavSlide } from "../ui/slide";
 import { Chevron } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
-import { aiColor, Days, LimitWindows, useNow } from "./Charts";
+import { aiColor, Days, LimitWindows, ShareBar, useNow } from "./Charts";
 import { checkedLine, formatResetsIn, mergeLimitAccounts, overallLeft, type LimitSource, type MergedAccount } from "./limits";
-import { emptySum, loadAllRemoteUsage, loadUsage, mergeUsageRecords, newTokens, remoteUsageCache, setUsageMetric, setUsageWindow, summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageWindow, type UsageMetric, type WindowDays } from "./usage";
+import { emptySum, loadAllRemoteUsage, loadUsage, mergeUsageRecords, newTokens, remoteUsageCache, setUsageMetric, setUsageWindow, summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageUnavailable, usageWindow, type UsageMetric, type WindowDays } from "./usage";
 
 const ALL_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13.5V9M8 13.5V3M13 13.5V6.5" /></svg>;
 const ROW_CHEV = <svg class="us-chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2.5L7.8 6L4.2 9.5" /></svg>;
@@ -40,7 +40,7 @@ function AccountRow({ acc, showAi, expanded, onToggle, now }: { acc: MergedAccou
         {showAi ? <span class="wg-mark us-mark"><AiLogo ai={acc.aiId} size={15} /></span> : <span class={"wg-av us-av " + hueOf(acc.key)} aria-hidden="true">{initialOf(acc.who)}</span>}
         <span class="us-id"><strong class="us-who">{acc.who}</strong><span class={"us-sub" + (acc.error && !hasBar ? " warn" : "")}>{accountSubtitle(acc, showAi, now)}</span></span>
         <span class="us-right">
-          {hasBar ? <><span class="us-meter" aria-hidden="true"><span class={"us-meter-fill" + (low ? " low" : "")} style={{ width: acc.remaining + "%" }} /></span><span class={"us-pct" + (low ? " low" : "")}>{acc.remaining}%</span></>
+          {hasBar ? <><span class="us-meter" aria-hidden="true"><span class={"us-meter-fill" + (low ? " low" : "")} style={{ width: acc.remaining + "%" }} /></span><span class={"us-pct" + (low ? " low" : "")}>{acc.remaining}% left</span></>
             : acc.error ? <span class="us-pill warn">{acc.error.toLowerCase().includes("verif") ? "Verify" : "Issue"}</span>
             : <span class="us-pct muted">–</span>}
           {ROW_CHEV}
@@ -65,6 +65,7 @@ export function UsageWindow() {
   const status = useStore((s) => s.status), ais = useStore((s) => s.ais), usage = useStore((s) => s.usage);
   const projects = useStore((s) => s.projects), machines = useStore((s) => s.machines), hereName = useStore((s) => s.here) || HERE;
   const open = useStore((s) => s.usageOpen), now = useNow(open), remCache = remoteUsageCache.use();
+  const unavailable = usageUnavailable.use();
   const pick = usagePick.use(), winDays = usageWindow.use(), metric: UsageMetric = usageMetric.use() === "turns" ? "turns" : "new";
   const [busy, setBusy] = useState(false), [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const navWrap = useRef<HTMLDivElement>(null), navPill = useRef<HTMLSpanElement>(null);
@@ -99,6 +100,12 @@ export function UsageWindow() {
   const refreshTitle = "Check all accounts" + (syncedNames.length ? " · Synced: " + syncedNames.join(", ") : "") + (offlineNames.length ? " · Offline: " + offlineNames.join(", ") : "");
 
   const win = summarizeWindow(mergedUsage.records, winDays, projects, here);
+  const hasUsage = !!usage || machines.some((m) => remCache[m.id]?.usage);
+  const activityNote = !hasUsage ? (unavailable ? "Activity unavailable. Try refreshing." : "Loading activity…")
+    : !win.all.turns ? (mergedUsage.first ? "Waiting for the first turn…" : `No activity in the last ${winDays} days.`)
+    : metric === "new" && !newTokens(win.all) ? (win.all.quiet ? "Token counts unavailable. Switch to Turns to see activity." : "No new tokens in this period.")
+    : "";
+  const tokenCount = (s: typeof win.all) => s.turns && s.turns === s.quiet ? "–" : fmtTokens(newTokens(s));
   const avgDailyNew = newTokens(win.all) / Math.max(win.activeDays || 1, 1);
   const todaySum = here === "all" ? mergedUsage.all : mergedUsage.today[here] || emptySum();
   const cachePct = win.cacheHitRate !== null ? Math.round(win.cacheHitRate * 100) + "%" : "–";
@@ -109,7 +116,7 @@ export function UsageWindow() {
   return (
     <>
       <nav class="st-nav us-nav" aria-label="Usage by AI">
-        <div class="side-head" data-drag><Brand /></div>
+        <div class="side-head" data-drag><SideHead /></div>
         <div class="st-nav-in" id="us-list">
           <div class="us-nav-wrap" ref={navWrap} onKeyDown={navListKey(navWrap, "[data-u]")}>
             <span class="slide-hi" ref={navPill} aria-hidden="true" />
@@ -123,15 +130,17 @@ export function UsageWindow() {
         </div>
         <Grip />
       </nav>
-      <div class="st-main">
+      <div class="st-main us-main">
         <header class="st-head" data-drag>
           <nav aria-label="Usage breadcrumb"><ol class="st-crumb"><li>Usage</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li aria-current="page">{here === "all" ? "All accounts" : aiName(here)}</li></ol></nav>
-          <span class="st-head-note" id="us-checked" title={syncedNames.length > 1 ? "Synced across " + syncedNames.join(", ") : undefined}>{newest ? "Checked " + ago(newest) : ""}</span>
-          <span class="grow" />
-          <SlideTabs<string> id="us-win-seg" cls="compact us-win-seg" label="Time window" value={String(winDays)} onChange={(v) => setUsageWindow(Number(v) as WindowDays)} items={WIN_TABS} />
-          <button type="button" class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title={refreshTitle} onClick={again}>
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></svg>
-          </button>
+          <div class="us-tools">
+            <span class="st-head-note" id="us-checked" title={syncedNames.length > 1 ? "Synced across " + syncedNames.join(", ") : undefined}>{newest ? "Checked " + ago(newest) : ""}</span>
+            <span class="grow" />
+            <SlideTabs<string> id="us-win-seg" cls="compact us-win-seg" label="Time window" value={String(winDays)} onChange={(v) => setUsageWindow(Number(v) as WindowDays)} items={WIN_TABS} />
+            <button type="button" class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title={refreshTitle} onClick={again}>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></svg>
+            </button>
+          </div>
         </header>
         <div class="su-body" id="us-body"><div class="st-page us-page">
           <Group id="us-sec-accts" title="Accounts" titleId="us-h-limits" act={accountsAside ? <span class="us-sec-aside">{accountsAside}</span> : undefined}>
@@ -144,19 +153,23 @@ export function UsageWindow() {
             </MorphPane>
           </Group>
           <Group id="us-sec-activity" title="Activity" titleId="us-h-days" act={<SlideTabs<UsageMetric> id="us-metric-seg" cls="compact us-metric-seg" label="Activity metric" value={metric} onChange={setUsageMetric} items={METRIC_TABS} />}>
-            <div class="us-summary">
-              <Stat label="Today" value={metric === "turns" ? String(todaySum.turns) : mergedUsage.first ? "…" : fmtTokens(newTokens(todaySum))} tip={todayTip} />
-              <Stat label={`Last ${winDays}d`} value={metric === "turns" ? String(win.all.turns) : fmtTokens(newTokens(win.all))} tip={winTip} />
+            {unavailable && hasUsage && <p class="us-empty coffee-inline" role="status">Refresh failed. Showing previously loaded activity.</p>}
+            {hasUsage && <div class="us-summary">
+              <Stat label="Today" value={metric === "turns" ? String(todaySum.turns) : mergedUsage.first ? "…" : tokenCount(todaySum)} tip={todayTip} />
+              <Stat label={`Last ${winDays}d`} value={metric === "turns" ? String(win.all.turns) : tokenCount(win.all)} tip={winTip} />
               {win.all.cost > 0 ? <Stat label="Est. API value" value={`$${win.all.cost.toFixed(2)}`} tip={`${win.activeDays}/${winDays} active days · Today $${todaySum.cost.toFixed(2)} (reported at API rates)`} />
                 : <Stat label="Active days" value={`${win.activeDays}/${winDays}`} tip={`${win.chats} chats · ${win.all.turns} turns across ${win.activeDays} active days`} />}
-            </div>
+            </div>}
             <div class="us-chart-wrap">
-              <Days days={win.days} ais={chartAis} metric={metric} label={(metric === "turns" ? "Turns" : "Tokens") + " each day" + (here === "all" ? "" : ", " + aiName(here))} />
-              {here === "all" && win.byAi.length > 1 && <ul class="us-legend" aria-label="Filter by AI">
-                {win.byAi.map(([id, s]) => <li key={id}><button type="button" class="us-leg-btn" onClick={() => usagePick.set(id)} title={`Show ${aiName(id)} only`}>
-                  <i class="us-sw" style={{ background: aiColor(id) }} aria-hidden="true" /><span>{aiName(id)}</span><em>{metric === "turns" ? String(s.turns) : fmtTokens(newTokens(s))}</em>
-                </button></li>)}
-              </ul>}
+              <Days days={win.days} ais={chartAis} metric={metric} note={activityNote || undefined} label={(metric === "turns" ? "Turns" : "Tokens") + " each day" + (here === "all" ? "" : ", " + aiName(here))} />
+              {!activityNote && here === "all" && win.byAi.length > 1 && <>
+                <ShareBar label={(metric === "turns" ? "Turns" : "Tokens") + " by AI"} parts={win.byAi.map(([id, s]) => ({ id, value: metric === "turns" ? s.turns : newTokens(s), said: metric === "turns" ? s.turns + " turns" : fmtTokens(newTokens(s)) }))} />
+                <ul class="us-legend" aria-label="Filter by AI">
+                  {win.byAi.map(([id, s]) => <li key={id}><button type="button" class="us-leg-btn" onClick={() => usagePick.set(id)} title={`Show ${aiName(id)} only`}>
+                    <i class="us-sw" style={{ background: aiColor(id) }} aria-hidden="true" /><span>{aiName(id)}</span><em>{metric === "turns" ? String(s.turns) : fmtTokens(newTokens(s))}</em>
+                  </button></li>)}
+                </ul>
+              </>}
             </div>
           </Group>
         </div></div>

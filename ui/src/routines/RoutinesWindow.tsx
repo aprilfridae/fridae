@@ -19,7 +19,7 @@ import { MAC } from "../palette/keys";
 import { useAgain, useStore } from "../store";
 import { cssZoom, post } from "../util";
 import { closeRoutines, openSetup } from "../windows";
-import { Brand } from "../ui/Brand";
+import { SideHead } from "../sidebar/SideHead";
 import { Grip } from "../sidebar/Grip";
 import { AgentIcon, Chevron, MoreDots, X } from "../ui/icons";
 import { SideDrawer } from "../ui/SideDrawer";
@@ -206,6 +206,7 @@ function ChatNavItems(p: {
             key={c.chatId}
             type="button"
             class={"agp-chat-btn" + (isChatOn ? " on agp-hi-on" : "")}
+            title={displayName}
             aria-current={isChatOn ? "page" : undefined}
             onClick={() => p.onSelect(c.chatId)}
             onContextMenu={(ev) => {
@@ -861,7 +862,7 @@ export function RoutinesWindow() {
   return (
     <>
       <nav class="st-nav agp-nav" aria-label="Agents">
-        <div class="side-head" data-drag><Brand /></div>
+        <div class="side-head" data-drag><SideHead /></div>
         <div class="st-nav-in agp-nav-in" ref={navListRef}>
           <span class="slide-hi agp-hi" ref={navPillRef} aria-hidden="true" />
           {hasServer && servers.length === 1 && activeServer && (
@@ -939,7 +940,7 @@ export function RoutinesWindow() {
                       <div class={"agp-agent-row" + (isSelected ? " on" : "") + (rowHiOn ? " agp-hi-on" : "")}>
                         <button type="button" class="agp-tw" aria-expanded={isExpanded ? "true" : "false"} aria-label={(isExpanded ? "Collapse " : "Expand ") + agent.name}
                           onClick={() => setExpandedAgents((prev) => ({ ...prev, [agent.id]: !isExpanded }))}>{Chevron}</button>
-                        <button type="button" class="agp-agent-btn" title={agent.role_summary || agent.name} onClick={() => selectAgent(agent)}>
+                        <button type="button" class="agp-agent-btn" title={[agent.name, agent.role_summary].filter(Boolean).join(" · ")} onClick={() => selectAgent(agent)}>
                           <b>{agent.name}</b>
                           {activeJobs > 0 && <small class="agp-badge">{activeJobs}</small>}
                           {st === "working" ? (
@@ -992,7 +993,7 @@ export function RoutinesWindow() {
         </header>
 
         <PullBar keep="fridae-agent-head" what="the agent's bar" bar="chathead" drawer={menuOpen ? {
-          w: 212, h: "fit", align: "right", noFoot: true, dismiss: () => setMenuOpen(false), stay: "#agent-actions",
+          w: 236, h: "fit", lockWidth: true, dismiss: () => setMenuOpen(false), stay: "#agent-actions",
           body: (
             <div ref={moreMenuRef} class="top-morph-menu" role="menu" aria-label="Agent actions"
               onKeyDown={(ev) => cycleMenuKey(moreMenuRef.current, ev, {

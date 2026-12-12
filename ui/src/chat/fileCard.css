@@ -1,0 +1,52 @@
+.file-card {
+  display:inline-flex; position:relative; vertical-align:middle; align-items:center; gap:8px;
+  width:fit-content; max-width:min(270px,100%); box-sizing:border-box; padding:8px 10px;
+  border-radius:var(--r-m); background:var(--raised); color:var(--text);
+  text-align:left; white-space:normal; font-family:inherit;
+}
+.file-card .fc-body { min-width:0; display:block; }
+.file-card .fc-name,.file-card .fc-info { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; line-height:17px; font-weight:550; }
+.file-card .fc-info { font-size:11.5px; line-height:15px; color:var(--dim); font-weight:400; margin-top:1px; }
+.file-card .fc-tile,.file-card a.output-download {
+  display:grid; place-items:center; flex:none; width:30px; height:30px; padding:0;
+  color:var(--accent); background:var(--ctl-hover); border-radius:var(--r-s);
+}
+.file-card svg { width:18px; height:18px; }
+.file-card a.output-download { width:20px; color:var(--dim); background:none; margin-left:auto; }
+.file-card a.output-download::after { content:""; position:absolute; inset:0; }
+.file-card[data-audio] a.output-download::after { left:auto; width:34px; }
+.file-card a.output-download:hover,.file-card .fc-play:hover { color:var(--text); }
+.fc-wrap { display:inline-flex; min-width:0; max-width:100%; }
+.atts .att.doc { max-width:min(260px,100%); padding:0; min-width:0; height:auto; width:fit-content; border:none; background:none; }
+.atts .doc .file-card { padding:6px 32px 6px 10px; background:var(--ctl-hover); }
+.atts .doc .fc-tile { width:26px; height:26px; }
+.atts .att.doc button { opacity:1; right:4px; top:50%; transform:translateY(-50%); width:26px; height:26px; color:var(--dim); background:none; }
+.atts .att.doc button:hover { color:var(--text); }
+.atts .att:not(.doc) { width:45px; height:45px; }
+
+.you .docs .file-card { background:var(--ctl-hover); color:var(--msg-ink); }
+.file-card button.fc-play { background:var(--main); color:var(--main-ink); border-radius:50%; transition:background var(--t-fast) var(--ease); }
+.file-card button.fc-play:hover { background:var(--main-hover); color:var(--main-ink); }
+.file-card a.output-download svg { width:15px; height:15px; }
+
+/* Streamed upload progress for large attachments */
+.atts .att { position:relative; }
+.atts .att .att-prog {
+  position:absolute; left:3px; right:3px; bottom:3px; height:2.5px;
+  border-radius:999px; overflow:hidden; pointer-events:none;
+  background:color-mix(in srgb, var(--text) 16%, transparent);
+}
+.atts .att .att-prog i {
+  display:block; height:100%; background:var(--main);
+  border-radius:inherit; transition:width 90ms linear;
+}
+.atts .att:not(.doc) .att-pct {
+  position:absolute; inset:0; display:grid; place-items:center;
+  font:600 10.5px/1 var(--mono); color:#fff; pointer-events:none;
+  background:rgb(0 0 0 / 0.48); border-radius:inherit;
+}
+.atts .att.doc .att-pct {
+  position:absolute; right:30px; top:50%; transform:translateY(-50%);
+  font:500 11px/1 var(--mono); color:var(--dim); pointer-events:none;
+}
+.atts .att.doc.wait .file-card { padding-right:64px; }

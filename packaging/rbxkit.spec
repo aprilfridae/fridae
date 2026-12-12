@@ -15,8 +15,8 @@ datas = [(os.path.join(HERE, d), d) for d in ("blender", "studio", "agents", "ri
 for folder, dirs, files in os.walk(os.path.join(HERE, "ui")):
     dirs[:] = [d for d in dirs if not (folder == os.path.join(HERE, "ui") and d in ("src", "vendor", "__pycache__"))]
     datas += [(os.path.join(folder, f), os.path.relpath(folder, HERE)) for f in files if f not in ("build.py", "tsconfig.json", ".DS_Store")]
-# the vault file by file, leaving out dot-folders, dot-files and vault/Roblox/_tools; every category's notes and skills
-# go in, the Roblox guides whole (the one-time move copies them into Knowledge)
+# only Fridae's own vault folder (vault/Fridae: its guides, the Studio team and the code's data), file by file; the
+# knowledge categories beside it are the maintainer's own vault and never ship, so Knowledge starts empty
 datas += build_datas.vault_datas(HERE)
 datas.append((os.path.join(HERE, "README.md"), "."))
 datas.append((os.path.join(HERE, "THIRD_PARTY.md"), "."))
@@ -30,7 +30,7 @@ for folder, dirs, files in os.walk(os.path.join(HERE, "promo")):
         if f not in (".DS_Store", "font_metrics.py") and not f.endswith((".test.mjs", ".test.ts"))
     ]
 hidden = ["rbx", "rbxtex", "rbximg", "rbximage", "rbxvideo", "rbxpack", "rbxgen", "rbxkit_mcp", "rbxpaths",
-          "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxteam", "rbxboard", "rbxstage", "rbxroster", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxlearn", "rbxcodemap", "rbxcategories",
+          "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxteam", "rbxboard", "rbxstage", "rbxroster", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxlearn", "rbxcodemap", "rbxcategories", "rbxstt",
           "rbxpromo", "rbxpromo.cli", "rbxpromo.tool", "rbxpromo.engine", "rbxpromo.probe", "rbxpromo.reference",
           "rbxpromo.audio", "rbxpromo.render", "rbxpromo.check", "rbxpromo.recipe",
           "rbxrag", "rbxrag.chunks", "rbxrag.engine", "rbxrag.stores", "rbxrag.models", "rbxrag.net", "rbxrag.setup",
@@ -42,7 +42,8 @@ hidden = ["rbx", "rbxtex", "rbximg", "rbximage", "rbxvideo", "rbxpack", "rbxgen"
 # (fast model downloads) by its metadata, so that goes in too.
 from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs, copy_metadata
 binaries = []
-for pkg in ("fastembed", "qdrant_client", "tokenizers", "py_rust_stemmers"):
+# sherpa_onnx (voice messages, rbxstt) carries its own native runtime and reads its version from its metadata
+for pkg in ("fastembed", "qdrant_client", "tokenizers", "py_rust_stemmers", "sherpa_onnx"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
@@ -51,7 +52,7 @@ for pkg in ("fastembed", "qdrant_client", "tokenizers", "py_rust_stemmers"):
 # training, quantization and transformers tools (which pull in onnx, sympy and torch when present)
 binaries += collect_dynamic_libs("onnxruntime")
 hidden += ["onnxruntime", "onnxruntime.capi._pybind_state", "mmh3", "loguru", "huggingface_hub"]
-for dist in ("fastembed", "qdrant-client", "onnxruntime", "tokenizers", "huggingface-hub", "hf-xet", "py-rust-stemmers"):
+for dist in ("fastembed", "qdrant-client", "onnxruntime", "tokenizers", "huggingface-hub", "hf-xet", "py-rust-stemmers", "sherpa-onnx", "sherpa-onnx-core"):
     datas += copy_metadata(dist)
 # the code map (rbxcodemap): Graphify (Apache-2.0, see THIRD_PARTY.md) reads code with tree-sitter, one reader package
 # per language, each loaded by name only when a file of its language turns up; networkx keeps the map and rapidfuzz

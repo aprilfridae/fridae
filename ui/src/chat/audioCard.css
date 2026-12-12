@@ -1,0 +1,16 @@
+.file-card.fc-expanded { width: min(254px,100%); max-width: 100%; }
+.file-card.fc-expanded .fc-body { flex: 1; display: block; }
+.file-card.fc-expanded .fc-name { display: inline-block; vertical-align: middle; max-width: 100%; }
+.file-card.fc-expanded .fc-info { display: inline-block; vertical-align: middle; margin-left: 6px; }
+.file-card .fc-wave:not([hidden]) {
+  display:flex; position:relative; justify-content:space-between; flex-wrap:wrap;
+  font-size:11px; line-height:15px; font-variant-numeric:tabular-nums; color:var(--dim);
+}
+.file-card .fc-bars {
+  display:flex; flex:0 0 100%; height:24px; margin:4px 0 1px; gap:2px; align-items:center;
+  background:transparent;
+}
+.file-card .fc-bars i { flex:1; border-radius:2px; background:color-mix(in srgb,var(--text) 26%,transparent); }
+.file-card .fc-wave input[type=range] { position:absolute; inset:0; margin:0; width:100%; height:30px; cursor:pointer; opacity:0; }
+.file-card .fc-wave:focus-within .fc-bars { outline:1px solid currentColor; outline-offset:2px; }
+.file-card .fc-bars i.played { background:var(--accent); }

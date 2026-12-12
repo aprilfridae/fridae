@@ -108,6 +108,8 @@ export function putAttr(n: Element | null, k: string, v: string | null) {
 
 export function slideMark(host: HTMLElement | null) {
   if (!host) return;
+  /* The dock switcher's pill slides to the pressed panel at once, on its own transition: it is the control
+     that was pressed, so it answers the press and is never held back or hidden for the panel's entrance. */
   let m = host.querySelector(":scope > .slide-mark") as HTMLElement | null;
   if (!m) {
     m = el("span", "slide-mark");
@@ -123,10 +125,13 @@ export function slideMark(host: HTMLElement | null) {
     host.classList.remove("marked");
     return;
   }
-  m!.style.transform = `translate(${on.offsetLeft}px, ${on.offsetTop}px)`;
-  m!.style.width = on.offsetWidth + "px";
-  m!.style.height = on.offsetHeight + "px";
-  m!.style.opacity = "1";
+  // Write only on change: hosts re-call this on every resize/render, and
+  // rewriting identical values churns style recalc without moving anything.
+  const tr = `translate(${on.offsetLeft}px, ${on.offsetTop}px)`;
+  if (m!.style.transform !== tr) m!.style.transform = tr;
+  const w = on.offsetWidth + "px"; if (m!.style.width !== w) m!.style.width = w;
+  const h = on.offsetHeight + "px"; if (m!.style.height !== h) m!.style.height = h;
+  if (m!.style.opacity !== "1") m!.style.opacity = "1";
   host.classList.add("marked");
   if (!m!.classList.contains("go")) requestAnimationFrame(() => requestAnimationFrame(() => m!.classList.add("go")));
 }

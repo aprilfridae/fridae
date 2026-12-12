@@ -71,7 +71,7 @@ function stepsAt(m: string, id: string, a: any, act: (id: string, action: string
   }
   if (said?.text) return <div class="wg-steps" role="status"><span>{said.text}</span>{said.confirm && <Press onPress={() => act(id, "sure")}>Sign in anyway</Press>}</div>;
   if (!oc && login.state === "failed" && s.state === "out") {
-    return <div class="wg-steps" role="status"><span>{"The sign-in did not finish" + (login.message ? ": " + login.message + (/[.!?]$/.test(login.message) ? "" : ".") : ".") + " Press Sign in to try again."}</span></div>;
+    return <div class="wg-steps" role="status"><span class="coffee-inline">{"The sign-in did not finish" + (login.message ? ": " + login.message + (/[.!?]$/.test(login.message) ? "" : ".") : ".") + " Press Sign in to try again."}</span></div>;
   }
   return null;
 }
@@ -85,7 +85,7 @@ function stepsHere(id: string) {
   const done = async (text: string) => { await api("/api/signin", { ai: id, action: "paste", text }); await host.refresh(); };
   return (
     <div class="wg-steps" role="status">
-      <span>{hasCode ? linkLine(id, login, true) : n.text}</span>
+      <span class={login.state === "failed" ? "coffee-inline" : ""}>{hasCode ? linkLine(id, login, true) : n.text}</span>
       {hasCode && <Code code={login.code} />}
       {paste && <PasteBox done={done} />}
       {n.buttons.map(([label, action]) => <SignIn ai={id} label={label} action={action} main={action === "open" || action === "login" || action === "sure"} />)}
@@ -114,19 +114,33 @@ function NotInstalled({ ai: [id, name, , how], on }: { ai: Ai; on: On }) {
   const can = !!on.go && (i.can || []).includes(id);
   return <Row id={id} mark={<Mark ai={id} />} name={name} line={failed ? "Didn't install" : "Not installed"} title={!on.m && !failed ? how || undefined : undefined}
     act={can && <button class="pill sm" onClick={() => on.go!([id])}>{failed ? "Try again" : "Install"}</button>}
-    steps={failed && done.note ? <div class="wg-steps"><span>{done.note}</span></div> : null} />;
+    steps={failed && done.note ? <div class="wg-steps"><span class="coffee-inline">{done.note}</span></div> : null} />;
 }
 
 function OpenCode({ on }: { on: On }) {
-  const here = !on.m, oc = on.a.opencode || {}, signed: string[] = oc.signed_in || [], waiting = waitingIn(oc);
-  const s = here ? openCodeSignIn() : null, steps = here ? stepsHere("opencode") : stepsAt(on.m, "opencode", on.a, on.act);
+  const here = !on.m, a = on.a, oc = a.opencode || {}, signed: string[] = oc.signed_in || [], waiting = waitingIn(oc);
+  const si = a.sign_in || {}, acc = (a.accounts || {}).opencode || {}, list: any[] = acc.accounts || [];
+  const others = list.map((x) => si[x.id]).filter((x) => x?.state === "in").map((x) => x.who || "another account");
+  const s = here ? openCodeSignIn() : null, steps = here ? stepsHere("opencode") : stepsAt(on.m, "opencode", a, on.act);
   const unsure = oc.known === false && !!oc.checked, settled = oc.known !== false || unsure;
-  const line = waiting ? <><Dots />Signing in...</> : signed.length ? signed.join(", ") : oc.pending ? "Signed in"
+  const baseLine = waiting ? <><Dots />Signing in...</> : signed.length ? signed.join(", ") : oc.pending ? "Signed in"
     : unsure ? "Couldn't check the sign-in just now. Fridae tries again every minute." : oc.known === false ? "Checking the sign-in..." : "Free models only";
-  const act = waiting || oc.pending ? null
+  const line = typeof baseLine === "string" && others.length ? `${baseLine} + ${others.length} more` : baseLine;
+  const signIn = waiting || oc.pending ? null
     : here ? (signed.length ? (!s!.buttons.length && <SignIn ai="opencode" label="Sign in again" action="login" busy={on.busy} />) : settled && !steps && <SignIn ai="opencode" label="Sign in" action="login" main />)
     : !signed.length && settled && <Press cls="pill sm main" onPress={() => on.act("opencode", "login")}>Sign in</Press>;
-  return <Row id="opencode" mark={<Mark ai="opencode" />} name="OpenCode" line={line} title="Fridae's own OpenCode sign-in. Your own OpenCode is never changed." act={act} steps={steps} />;
+  const add = acc.offered && list.length < (acc.most || 20)
+    && <button class="pill sm wg-add" disabled={on.busy} onClick={() => account(on.m, "opencode", "add", "", on.again)}>+ Add account</button>;
+  const notes = [here ? accError.opencode : "", here && (acc.left || []).length ? "A removed account's folder could not be deleted and may still hold its sign-in. Delete it yourself: " + acc.left.join(", ") : "",
+    !acc.offered && acc.why_not ? acc.why_not : ""].filter(Boolean);
+  return (
+    <div class="wg-ai" data-ai="opencode">
+      <Row id="opencode" mark={<Mark ai="opencode" />} name="OpenCode" line={line} title="Fridae's own OpenCode sign-in. Your own OpenCode is never changed."
+        act={(signIn || add) && <>{signIn}{add}</>}
+        steps={steps || notes.length ? <>{steps}{notes.map((t) => <div class="wg-steps"><span>{t}</span></div>)}</> : null} />
+      {list.length > 0 && <div class="wg-subs">{list.map((x) => <Added key={x.id} ai="opencode" x={x} on={on} />)}</div>}
+    </div>
+  );
 }
 
 function Added({ ai, x, on }: { ai: string; x: any; on: On }) {
@@ -164,7 +178,15 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
   const steps = here ? stepsHere(id) : stepsAt(on.m, id, a, on.act);
   const notes = [here ? accError[id] : "", here && (acc.left || []).length ? "A removed account's folder could not be deleted and may still hold its sign-in. Delete it yourself: " + acc.left.join(", ") : "",
     mine !== null && !acc.offered && acc.why_not ? acc.why_not : ""].filter(Boolean);
-  const signIn = s?.state === "out" && s.offered && !waiting
+  const unchecked = id === "claude" && s?.state === "unknown" && s.checked && !waiting;
+  const retry = unchecked && !steps && <Press onPress={async () => {
+    try {
+      await api(here ? "/api/signin" : at(on.m, "/api/signin"), { ai: id, action: "check" });
+      setOutSaid({ k: key, t: "" });
+      if (here) await host.refresh(); else on.again();
+    } catch { setOutSaid({ k: key, t: "Couldn't reach Fridae. Try again." }); }
+  }}>Check again</Press>;
+  const signIn = (s?.state === "out" || unchecked) && s.offered && !waiting
     && (here ? !steps && <SignIn ai={id} label="Sign in" action="login" main /> : !(elsewhereSaid.get()[on.m + "|" + id] || {}).confirm && <Press cls="pill sm main" onPress={() => on.act(id, "login")}>Sign in</Press>);
   const add = acc.offered && list.length < (acc.most || 20)
     && <button class="pill sm wg-add" disabled={on.busy} onClick={() => account(on.m, id, "add", "", on.again)}>+ Add account</button>;
@@ -178,8 +200,8 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
   return (
     <div class="wg-ai" data-ai={id}>
       <Row id={id} mark={<Mark ai={id} />} name={name} line={line} who={mine !== null ? [mine || "Signed in", ...others] : []}
-        act={(signIn || out || add) && <>{signIn}{out}{add}</>}
-        steps={steps || notes.length || sure || outText ? <>{sure}{outText && <div class="wg-steps" role="status"><span>{outText}</span></div>}{steps}{notes.map((t) => <div class="wg-steps"><span>{t}</span></div>)}</> : null} />
+        act={(retry || signIn || out || add) && <>{retry}{signIn}{out}{add}</>}
+        steps={steps || notes.length || sure || outText ? <>{sure}{outText && <div class="wg-steps" role="status"><span>{outText}</span></div>}{steps}{notes.map((t) => <div class="wg-steps"><span class="coffee-inline">{t}</span></div>)}</> : null} />
       {list.length > 0 && <div class="wg-subs">{list.map((x) => <Added key={x.id} ai={id} x={x} on={on} />)}</div>}
     </div>
   );

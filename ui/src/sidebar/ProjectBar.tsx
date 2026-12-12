@@ -451,7 +451,7 @@ export function ProjectBar() {
         </div>
 
         <div class="pa-sec">
-          <button type="button" class="pa-act" onClick={() => openChatDraft(path)}>
+          <button type="button" class="pa-act" data-open-main="" onClick={() => openChatDraft(path)}>
             {ComposeIcon}<span>New chat</span>
           </button>
         </div>
@@ -527,7 +527,7 @@ export function ProjectBar() {
           ))}
         </div>
         {!groups.length && (
-          <button type="button" class="pa-act" onClick={() => { closeSidebarTray(); host.showNewProject(); }}>
+          <button type="button" class="pa-act" data-open-main="" onClick={() => { closeSidebarTray(); host.showNewProject(); }}>
             {PlusIcon}<span>Create a project</span>
           </button>
         )}
@@ -612,7 +612,7 @@ export function ProjectBar() {
               </button>
               <button
                 type="button"
-                id="t3-new-chat"
+                id="t3-new-chat" data-open-main={!projects.length ? "" : undefined}
                 class={"sb-btn" + (newOn ? " on" : "")}
                 aria-expanded={newOn ? "true" : "false"}
                 aria-haspopup="dialog"

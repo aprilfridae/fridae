@@ -103,24 +103,22 @@ agents also work in your open Roblox Studio place and in Blender:
 - Draw particle textures, render item icons, animate rigs, and run real playtests with simulated clicks and keys.
 - Cut your gameplay clips into a vertical promo video ([Promo maker](#promo-maker)).
 
-The agents look things up instead of reading whole manuals: one search covers the bundled Roblox
-notes, Fridae's own how-to guides, the Studio team's notes and your game's own notes (PROJECT.md and the lessons a run
-keeps), and the agent reads only the part it needs. The Roblox notes are a trimmed copy of
-[LihFolk Vault V2](https://github.com/lihfolk-cy/v2-vault) (CC BY 4.0). The rules every agent must follow are always given in full.
+The agents look things up instead of reading whole manuals: one search covers your Knowledge folder, Fridae's own
+how-to guides, the Studio team's notes and your game's own notes (PROJECT.md and the lessons a run keeps), and the
+agent reads only the part it needs. The rules every agent must follow are always given in full.
 
-You choose your knowledge vault: **Fridae's vault** (those Roblox notes plus UI and coding notes, copied into your
-Knowledge folder) or **My own vault** (an empty Knowledge folder that fills only with what you and your AIs save).
-Nothing is copied until you pick; the welcome card asks first, otherwise each new chat asks above its start card.
-Settings, Knowledge, **Which vault** switches later: going to your own vault moves Fridae's notes and skills you
-haven't changed to the Trash (the ones you changed stay, as yours), and going back copies them in again without
-writing over anything there.
+Your knowledge is your own: a new install's **Knowledge** folder starts empty and fills only with what you and your
+AIs save. The app ships no notes of its own beyond its guides. The Roblox notes in this repository's `vault/Roblox`
+(a trimmed copy of [LihFolk Vault V2](https://github.com/lihfolk-cy/v2-vault), CC BY 4.0) and the design and coding
+guides beside them are the maintainer's vault: copy any folder you want into your Knowledge folder and the app reads
+it like your own notes.
 
 `fridae-cli --mcp` (`fridae-cli.exe` on Windows) is a standard MCP tool server, so the same tools work
 in Cursor, Codex, Gemini CLI and other agents.
 
 ## Download
 
-The latest version is **3.0.12**. Pick the download for your computer from the [latest release](../../releases/latest):
+The latest version is **3.0.13**. Pick the download for your computer from the [latest release](../../releases/latest):
 
 | Your computer | Download | Status |
 |---|---|---|
@@ -299,7 +297,7 @@ exactly as written). The AIs search past chats the same way before asking you to
 **Searched past chats for "…"** line opens to the chats found, each with its project, date and the matched words,
 the best one with the messages around it, and **Open chat at this message**. On a Mac the menu bar has Edit (copy, paste,
 undo), View (zoom in and out), Window (minimize, zoom) and Quit (<kbd>⌘</kbd> <kbd>Q</kbd>). Fridae opens where you
-left it, at the same size. The first time you open it, a welcome card walks you through choosing your knowledge vault,
+left it, at the same size. The first time you open it, a welcome card walks you through
 signing in to an AI, checking Studio and Blender, and making your first project. If something goes wrong, Settings, About, **Copy
 diagnostic report** copies what to send (versions and recent errors, with keys, emails and your home folder taken
 out).
@@ -344,9 +342,8 @@ Knowledge folder, quotes your own words, and can be undone.
   everything else back.
 - **On the Usage page.** The **Learning** tile counts the notes, rules and skills learned in the days shown, the
   reviews run and the reviewer's tokens.
-- **My own vault or Fridae's vault.** Start with **Fridae's vault** (Roblox, UI and coding notes copied in) or **My own
-  vault** (an empty Knowledge folder that fills only with what you and your AIs save). Settings › Knowledge › **Which
-  vault** switches later; see [Roblox, built in](#roblox-built-in).
+- **Your own vault from day one.** Knowledge starts empty and holds only what you and your AIs save; nothing of
+  Fridae's is copied in. See [Roblox, built in](#roblox-built-in) for the maintainer's notes you can copy by hand.
 - **It looks before it asks.** Before asking you to repeat something, an AI searches your past chats (`chat_search`):
   one ranked search over every chat's words, best match first, with words in quotes found exactly. Its **Searched
   past chats for "…"** line opens to the chats found and **Open chat at this message**. The same search is yours in

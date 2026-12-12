@@ -3,7 +3,7 @@ import { api, streamSse } from "../api";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { poke } from "../chat/chatStore";
-import { C } from "../chat/compose";
+import { C, moveAttachments } from "../chat/compose";
 import { store, type Machine } from "../store";
 import { sayChip } from "./notice";
 import { at, bare, eventFrom, isHome, machineOf, markOnline, nameOf, troubleOf, troubleSaid, withM } from "./route";
@@ -294,7 +294,9 @@ export function choose(m: string, opts?: { loose?: boolean; sourcePath?: string 
 
   const resetDraftBox = (changed: boolean) => {
     if (!changed) return;
-    C.pending = []; C.draftAccount = null; H.setDraftAi(null);
+    if (H.draftOn && !opts) moveAttachments(m);
+    else C.pending = [];
+    C.draftAccount = null; H.setDraftAi(null);
   };
 
   if (opts?.loose) {

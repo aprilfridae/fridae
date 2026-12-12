@@ -59,6 +59,7 @@ mod projects;
 mod promo;
 mod promo_tab;
 mod rag;
+mod stt;
 mod remote_client;
 mod remote_common;
 mod remote_host;

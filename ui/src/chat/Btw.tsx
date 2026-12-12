@@ -1,3 +1,4 @@
+import { Coffee } from "../ui/Coffee";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { api } from "../api";
 import { H } from "./host";
@@ -113,7 +114,7 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
               <div class="btw-q">{x.question}</div>
               {x.state === "asking" && <div class="btw-a wait">Thinking<span class="dots" /></div>}
               {x.state === "done" && <Answer text={x.answer || ""} from={p.id} />}
-              {x.state === "failed" && <div class="btw-a err">{"No answer: " + (x.error || "something went wrong.")}</div>}
+              {x.state === "failed" && <Coffee icon="side" title="No reply this time" body="Try asking your side question again." raw={x.error} />}
             </div>
           ))}
         </div>

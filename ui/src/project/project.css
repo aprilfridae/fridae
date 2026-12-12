@@ -521,6 +521,7 @@
 
 /* Inline Git Author setup banner */
 .pd-author-box {
+  container: author / inline-size;
   margin: 0 12px 12px;
   padding: 12px;
   border-radius: var(--r-s);
@@ -540,6 +541,11 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) auto;
   gap: 8px;
   align-items: center;
+}
+
+@container author (max-width: 360px) {
+  .pd-author-fields { grid-template-columns: minmax(0, 1fr); }
+  .pd-author-fields button { justify-self: end; }
 }
 
 .pd-input {

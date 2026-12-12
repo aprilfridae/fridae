@@ -275,6 +275,13 @@ let sayTimer: any = 0;
 export function say(text: string, more?: HTMLElement) {
   const hostEl = (app.view === "chat" && composerEl()) || document.querySelector(".stage");
   if (!hostEl) return;
+  const feedback = hostEl.querySelector("[data-composer-feedback]");
+  if (feedback) {
+    clearTimeout(sayTimer);
+    sayTip.classList.remove("on");
+    feedback.dispatchEvent(new CustomEvent("feedback", { detail: { text, more } }));
+    return;
+  }
   if (sayTip.parentNode !== hostEl) hostEl.appendChild(sayTip);
   sayTip.classList.toggle("free", !hostEl.classList.contains("composer"));
   sayTip.textContent = text;

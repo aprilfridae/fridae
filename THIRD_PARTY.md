@@ -248,6 +248,12 @@ Both were checked against the npm registry's sha512 when they were added (2026-1
   Overview's 3D views (`ui/src/graph3d`) into `ui/graph3d.js`, which ships with the app and is loaded the first time
   a 3D view opens.
 
+- **pele** 1.13.0 by kepano (Obsidian), https://github.com/obsidianmd/pele, MIT
+  (`licenses/pele-LICENSE.txt`, also `ui/vendor/pele/LICENSE`). `ui/vendor/pele/pele.js` is the npm package's built
+  module `dist/pele.js`, unchanged (sha512 checked against the npm registry when it was added, 2026-12-11). It draws
+  the Mermaid diagrams in chat replies (`ui/src/chat/diagram.ts`) and is bundled as its own chunk under `ui/chunks/`,
+  which ships with the app and is loaded the first time a reply holds a diagram.
+
 ## Icons from the Noun Project
 
 Six icons in the sidebar's foot (`ui/src/sidebar/Foot.tsx`) and chat top bar (`ui/src/ui/icons.tsx`) are from the Noun Project (https://thenounproject.com),

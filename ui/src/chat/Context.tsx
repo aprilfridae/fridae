@@ -4,7 +4,11 @@ import { api } from "../api";
 import { poke } from "./chatStore";
 import { cacheState, cannotCompact, compactNow, ctxOf, idleDue, keeps, meterOf, tokens, wakeAtExpiry } from "./compact";
 
-export const SHRINK = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" /></svg>;
+export const SHRINK = (
+  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M8 1v5M5.5 3.5 8 6l2.5-2.5M2 8h12M8 15v-5m-2.5 2.5L8 10l2.5 2.5"/>
+  </svg>
+);
 
 const used: Record<string, { at: number; asking: boolean; v: any }> = {};
 function chatUsage(id: string, fresh: number) {
@@ -30,53 +34,26 @@ export function usageLine(u: any): string {
   return line + cost;
 }
 
-function Meter({ p, label }: { p: any; label?: boolean }) {
+function Meter({ p }: { p: any }) {
+  const [now, setNow] = useState(() => Date.now() / 1000);
   const c = ctxOf(p), id = p && !p.draft ? String(p.id || "") : "";
   useEffect(() => { if (c && id) chatUsage(id, 30_000); }, [id, !!c]);
   const all = usageLine(id ? used[id]?.v : null);
   if (!c) return null;
   const m = meterOf(c);
+  const cache = cacheState(c, now);
+  const details = [m.tip, cache?.tip, all].filter(Boolean).join("\n\n");
+  const refresh = () => { setNow(Date.now() / 1000); chatUsage(id, 5_000); };
   return (
     <span class={"ctx-meter" + (m.tone ? " " + m.tone : "")} tabIndex={0} role="meter" aria-label={"Context: " + (m.pct !== null ? m.pct + "% used" : tokens(c.used) + " tokens used")}
-      aria-valuemin={0} aria-valuemax={100} aria-valuenow={m.pct ?? undefined} title={m.tip + (all ? "\n\n" + all : "")} aria-description={all || undefined}
-      onMouseEnter={() => chatUsage(id, 5_000)} onFocus={() => chatUsage(id, 5_000)}>
-      {label && <span class="ctx-l">Context</span>}
-      {m.pct !== null && (
-        <span class="ctx-bar">
-          {m.pct > 0 && <span class="ctx-fill" style={{ width: "max(" + m.pct + "%, 6px)" }} />}
-          {m.tick !== null && <span class="ctx-tick" style={{ left: "clamp(0.5px, " + m.tick + "%, calc(100% - 0.5px))" }} />}
-        </span>
-      )}
-      <span class="ctx-v">{m.value}</span>
-    </span>
-  );
-}
-
-function CacheBadge({ p }: { p: any }) {
-  const c = ctxOf(p);
-  const until = c && typeof c.cache_until === "number" && Number.isFinite(c.cache_until) && c.cache_until > 0 ? c.cache_until : 0;
-  const [nowSecs, setNowSecs] = useState(() => Date.now() / 1000);
-  useEffect(() => {
-    if (!until) return;
-    let timer = 0;
-    const schedule = () => {
-      if (document.hidden) return;
-      const now = Date.now() / 1000, rem = until - now;
-      setNowSecs(now);
-      if (rem > 0) timer = window.setTimeout(schedule, rem <= 120 ? 1000 : 15000);
-    };
-    const onVis = () => { clearTimeout(timer); if (!document.hidden) schedule(); };
-    schedule();
-    document.addEventListener("visibilitychange", onVis);
-    return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", onVis); };
-  }, [until]);
-
-  const info = cacheState(c, nowSecs);
-  if (!info) return null;
-  return (
-    <span class={"ctx-cache " + info.status} aria-label={info.label} title={info.tip}>
-      <span class="ctx-cache-dot" aria-hidden="true" />
-      <span>{info.label}</span>
+      aria-valuemin={0} aria-valuemax={100} aria-valuenow={m.pct ?? undefined} title={details} aria-description={details}
+      onMouseEnter={refresh} onFocus={refresh}>
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+        <circle cx="10" cy="10" r="7.5" opacity=".24" />
+        {m.pct === null ? <circle cx="10" cy="10" r="2" fill="currentColor" stroke="none" /> :
+          <circle class="ctx-progress" cx="10" cy="10" r="7.5" transform="rotate(-90 10 10)"
+            pathLength="100" stroke-dasharray="100" stroke-dashoffset={100 - m.pct} />}
+      </svg>
     </span>
   );
 }
@@ -86,10 +63,9 @@ export function ContextTop({ p }: { p: any }) {
   const why = cannotCompact(p);
   return (
     <span class="ctx-wrap ctx-top">
-      <Meter p={p} label />
-      <CacheBadge p={p} />
-      <button class="ctx-btn" type="button" aria-label="Compact" disabled={!!why} title={why || "Summarize the chat so far to use fewer tokens"} onClick={() => compactNow(p)}>
-        {SHRINK}<span>Compact</span>
+      <Meter p={p} />
+      <button class="ctx-btn" type="button" aria-label="Compact" disabled={!!why} title={why || "Compact chat to free up context"} onClick={() => compactNow(p)}>
+        {SHRINK}
       </button>
     </span>
   );

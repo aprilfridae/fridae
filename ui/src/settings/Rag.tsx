@@ -4,6 +4,7 @@ import { api } from "../api";
 import { cell } from "../store";
 import { quiet } from "../util";
 import { Group } from "../ui/Group";
+import { Segmented } from "../ui/Segmented";
 import { SettingsRow } from "../ui/SettingsRow";
 import { DotRow, Field } from "../ui/controls";
 import { shown, whenOpened, whenShown } from "./state";
@@ -128,27 +129,14 @@ export function Rag() {
     await ragPost("/api/rag/mode", { mode: m });
     ragChoosing = false; testReset.set(testReset.get() + 1); await loadRag();
   };
-  const key = (e: KeyboardEvent) => {
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
-    const all = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLButtonElement>("[role=radio]")].filter((b) => !b.disabled), at = all.indexOf(document.activeElement as HTMLButtonElement);
-    if (at < 0) return;
-    const to = e.key === "ArrowRight" || e.key === "ArrowDown" ? (at + 1) % all.length : e.key === "ArrowLeft" || e.key === "ArrowUp" ? (at - 1 + all.length) % all.length : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : -1;
-    if (to < 0) return;
-    e.preventDefault(); all[to].focus(); choose(all[to].dataset.m!);
-  };
   const p = rag?.process || {}, s = service(), ck = rag?.check || {}, errs = [ragFail, ragNote];
   if (mode === "light" || mode === "heavy") errs.push(ck.error ? "Could not check what is set up: " + ck.error : "", p.error || (gaveUp() ? "Fridae stopped trying to start the index after 5 tries in a row. Press Try again." : ""), s?.error);
   const lines: Record<string, string> = { off: "Simple word search (what Fridae does today).", light: "Works out of the box. Downloads one small model (about 65 MB) once.", heavy: win ? "Mac only for now." : "Fastest and smartest. Needs Ollama and Qdrant, which Fridae can set up for you." };
   return (
     <Group id="set-rag" find="search index ollama qdrant lookup" title="Knowledge index" titleId="rag-title">
       <SettingsRow id="set-rag-mode" title="How the AIs look things up" desc="Lets the AIs look up just the right bits of your notes, guides and project docs instead of reading whole files. Runs on this computer; nothing is sent anywhere."
-        ctl={<div class="seg rag-seg" id="rag-seg" role="radiogroup" aria-labelledby="rag-title" aria-busy={painted || ragChoosing ? (ragChoosing ? "true" : "false") : undefined} onKeyDown={key}>
-          {MODES.map(([m, name]) => {
-            const on = m === mode;
-            return <button role="radio" class={on ? "on" : ""} aria-checked={on ? "true" : "false"} tabindex={on || (!/^(off|light|heavy)$/.test(mode) && m === "off") ? 0 : -1} data-m={m} aria-describedby={"rag-d-" + m}
-              disabled={m === "heavy" && win && !on} onClick={() => choose(m)}>{name}{m === "heavy" && <span class="rag-x"> (Ollama + Qdrant)</span>}</button>;
-          })}
-        </div>}
+        ctl={<Segmented id="rag-seg" labelledBy="rag-title" busy={painted || ragChoosing ? ragChoosing : undefined} value={/^(off|light|heavy)$/.test(mode) ? mode : null} onPick={choose}
+          options={MODES.map(([m, name]) => ({ value: m, label: name, off: m === "heavy" && win && m !== mode, title: m === "heavy" && win ? "Mac only for now." : undefined, data: { "data-m": m } }))} />}
         after={<>
           <ul class="rag-modes" id="rag-modes">{MODES.map(([m, name]) => <li data-m={m} class={m === mode ? "on" : ""}><b>{name + ":"}</b> <span id={"rag-d-" + m}>{lines[m]}</span></li>)}</ul>
           <div class="rag-light" id="rag-light" hidden={mode !== "light"}><Light still={mode !== "light"} /></div>

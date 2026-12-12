@@ -1,3 +1,4 @@
+import { errorCopy } from "../ui/Coffee";
 import { AiLogo } from "../ui/AiLogo";
 import { CopyBtn } from "../ui/controls";
 import { Fragment } from "preact";
@@ -6,18 +7,19 @@ import { api } from "../api";
 import { noticeOf, pressOpenCode, pressSignIn } from "../ai";
 import { pressServerAiNotice, serverAiNotice } from "../agents/serverModels";
 import { MAC } from "../palette/keys";
-import { useStore } from "../store";
+import { store, useStore } from "../store";
+import { isChat } from "../sidebar/model";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
 import {
   C, EFFORT_NAMES, SLASH, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
-  mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, projectOf, putMention, removeAtt, rowOf,
+  mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, pickerChat, projectOf, putChatLink, putMention, removeAtt, rowOf,
   send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
   typed, wayName, type EffortChoice, type ModelRow,
 } from "./compose";
 import { FileTile } from "./Rows";
-import { relayout } from "./Timeline";
+import { relayout, scrollFromBar } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import { MachineChip, MachineMenu } from "../remote/Machines";
 import { AccountSection, accountChoice, TICK } from "./AccountChip";
@@ -26,14 +28,21 @@ import { HERE } from "../remote/route";
 import { CompactWake, compactSend } from "./Context";
 import { Sprout } from "./Sprout";
 import { BtwCard, closeBtw, openBtw } from "./Btw";
+import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
+import { shortAgo } from "../sidebar/badge";
+import { VoiceBar, MicButton } from "./VoiceBar";
+import { V } from "./voiceNote";
 import { openRoutines, openSetup } from "../windows";
 import { isAutonomousAgentsEnabled } from "../agents/servers";
+import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 
 const byId = (id: string) => document.getElementById(id);
 export const effortWord = (id: string) => wayName(id);
 const EFFORT_TIPS: Record<string, string> = {
   low: "Quick answers, least thinking", medium: "Some thinking", high: "Thinks things through (the usual choice)",
   xhigh: "Extra-high: more thinking for hard problems", max: "Thinks as long as it needs; slowest and uses the most",
+  ultra: "Maximum reasoning with automatic task delegation",
+  persistent: "Persistent reasoning for long-horizon autonomous work",
 };
 export const wayTip = (way: string) => {
   const w = way.split("-"), lv = w.find((x) => EFFORT_TIPS[x]);
@@ -55,15 +64,16 @@ const COMMANDS: [string, string, string?][] = [
   ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
   ["/compact", "Summarize the conversation and reduce context usage"],
   ["/btw", "Ask a side question without interrupting the current turn"],
+  ["/voice", "Toggle Voice Control so you can talk or yell hands-free"],
 ];
 const GAME_COMMANDS: [string, string, string?][] = [
   ["/texture", "A surface material that tiles: stone, wood, metal"],
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
 ];
-const WHOLE = new Set(["/compact", "/learn", "/director", "/agents", "/skills"]);
+const WHOLE = new Set(["/compact", "/learn", "/director", "/agents", "/skills", "/voice"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
-const slash = { on: false, sel: 0 }, MOST = 40;
+const slash = { on: false, sel: 0, stash: false }, MOST = 40;
 type Hit = { key: string; code: string; what: string; group: string; tip?: string; note?: boolean; pick(): void };
 
 function slashHits(p: any): Hit[] {
@@ -81,6 +91,7 @@ function slashHits(p: any): Hit[] {
           if (cmd === "/director" || cmd === "/agents") { if (autoOn) { setText("", false); openRoutines(cmd === "/director" ? "overview" : undefined); } return; }
           if (cmd === "/skills") { setText("", false); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }
           if (cmd === "/btw") { setText("/btw ", true); closePops(); openBtw(p); return; }
+          if (cmd === "/voice") { setText("", false); closePops(); toggleVoice(); return; }
           setText(put || (WHOLE.has(cmd) ? cmd : cmd + " "), true);
         },
       }));
@@ -102,7 +113,22 @@ function slashHits(p: any): Hit[] {
     .map(({ f }): Hit => ({ key: "f:" + f, code: f.slice(f.lastIndexOf("/") + 1), what: dirOf(f) || "In the project's folder", group: "Files", tip: f, pick: () => putMention(at.from, f) }));
   const noteHits = notes.map((n) => ({ n, s: fuzzy(q, n.title) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 12 : 6)
     .map(({ n }): Hit => ({ key: "n:" + n.path, code: n.title, what: n.category ? "Note in " + n.category : "Note", group: "Knowledge notes", note: true, tip: n.path, pick: () => putMention(at.from, n.path) }));
-  return dirHit.concat(fileHits, noteHits).slice(0, MOST);
+  // Other chats: picking one puts its link in the message, which the AI can open and read (chat_read).
+  const st = store.get(), seen = new Set<string>([p?.id || ""]);
+  const chats = [...st.chats.filter((c) => isChat(c, st.directorChatIds, st.agentChatIds) && c.started).map((c) => ({ id: c.id, name: c.name, when: c.when || 0, project: c.project })),
+    ...((st.saved?.chats || []) as any[]).filter((c) => !c.parent && !c.persistent && !c.agent_owner).map((c) => ({ id: c.id as string, name: c.name as string, when: (c.updated || c.ts || 0) as number, project: (c.project || "") as string }))]
+    .filter((c) => c.id && c.name && !seen.has(c.id) && !!seen.add(c.id));
+  const chatHits = chats.map((c) => ({ c, s: q ? fuzzy(q, c.name) : (c.project === project ? 1 : 0) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s || b.c.when - a.c.when).slice(0, q ? 8 : 4)
+    .map(({ c }): Hit => ({ key: "c:" + c.id, code: c.name, what: shortAgo(c.when) ? "Chat · " + shortAgo(c.when) : "Chat", group: "Chats", note: true, tip: "Puts a link to this chat in your message, so the AI can read it", pick: () => putChatLink(at.from, c.id, c.name) }));
+  return dirHit.concat(fileHits, chatHits, noteHits).slice(0, MOST);
+}
+
+/** The stash as a list in the same popup as commands and mentions: picking one puts it back in the box. */
+function stashHits(): Hit[] {
+  return stashed().slice(0, MOST).map((x): Hit => ({
+    key: "st:" + x.at, code: shortAgo(x.at / 1000) || "now", what: x.text.trim().replace(/\s+/g, " ").slice(0, 160), group: "Stashed prompts", tip: x.text.slice(0, 600),
+    pick: () => setText(takeStashed(x.at), true),
+  }));
 }
 
 function ExpertBar({ h }: { h: any }) {
@@ -153,15 +179,35 @@ export function ModelPickerPanel({
   const q = find.ai === ai ? find.q : "", words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = list.filter((r) => words.every((w) => (r.id + " " + r.name).toLowerCase().includes(w)));
   let group = "";
+  const rail = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const wrap = rail.current!;
+    const active = wrap.querySelector<HTMLElement>('[aria-checked="true"]');
+    const pill = wrap.querySelector<HTMLElement>(".pk-slide")!;
+    pill.hidden = !active;
+    if (!active) return;
+    const place = () => {
+      pill.style.width = active.offsetWidth + "px";
+      pill.style.height = active.offsetHeight + "px";
+      pill.style.transform = `translate(${active.offsetLeft}px,${active.offsetTop}px)`;
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(wrap);
+    observer.observe(active);
+    return () => observer.disconnect();
+  }, [ai, ais.length]);
   const aiLabel = ais.find(([id]) => id === ai)?.[1] || H.aiName(ai);
 
   return <>
-    <div class="pk-ais" id={ids?.aiPick} role="radiogroup" aria-label="Which AI this chat uses">
+    <div ref={rail} class="pk-ais" id={ids?.aiPick} role="radiogroup" aria-label="Which AI this chat uses">
+      <span class="pk-slide" aria-hidden="true" />
       {ais.map(([id, name]) => (
         <button type="button" key={id} class={"pk-ai" + (have[id] === false ? " missing" : "")} role="radio" aria-checked={id === ai ? "true" : "false"}
           aria-label={name + (have[id] === false ? ", not installed" : "")} disabled={!!disabled || (!!aiDisabled && id !== ai)} onClick={() => onSwitchAi(id)}
           title={aiTitle ? aiTitle(id, name, have[id] === false) : (id === ai ? `This chat uses ${name}.` : `Use ${name} for this chat.`)}>
           <AiLogo ai={id} size={20} />
+          <span class="pk-provider">{name}</span>
         </button>
       ))}
     </div>
@@ -172,7 +218,7 @@ export function ModelPickerPanel({
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
           <input type="search" placeholder={"Search " + aiLabel + " models"} aria-label="Search models" value={q} onInput={(e) => setFind({ ai, q: e.currentTarget.value })} />
         </label>
-        <div class="mlist">
+        <div class="mlist" key={ai}>
           {!list.length && <p class="m-empty">Its model list has not arrived yet.</p>}
           {list.length > 0 && !shown.length && <p class="m-empty">No model matches.</p>}
           {shown.map((r) => {
@@ -196,18 +242,21 @@ export function ModelPickerPanel({
 }
 
 const Picker = keep(function PickerBody({ p }: { p: any }) {
+  p = pickerChat(p);
   const ai = H.chatAi(p), list = modelRows(ai), chosen = modelOf(p), effort = effortOf(p), have = H.status.ai?.installed || {};
   const eff = effortChoice(ai, chosen, effort), acct = accountChoice(p, ai);
   return (
-    <ModelPickerPanel
-      ais={H.AIS} ai={ai} have={have} list={list} chosen={chosen} eff={eff}
-      notice={<Notice ai={ai} />} effortExtra={acct ? <AccountSection p={p} ai={ai} /> : null}
-      ids={{ aiPick: "ai-pick", modelMenu: "model-menu", effortWrap: "effort-wrap", effort: "effort" }}
-      onSwitchAi={(id) => switchAi(id, () => byId("model")!.focus())}
-      onPickRow={(r) => { void Promise.resolve(pickRow(ai, r, effort, chosen)).then(() => tellPick(p)); }}
-      onPickEffort={(id) => { if (eff) void Promise.resolve(eff.pick(id)).then(() => tellPick(p)); }}
-      aiTitle={(id, name, missing) => (id === ai ? `This chat uses ${name}.` : p?.started ? `Carry on this chat with ${name}. It is handed the chat so far.` : `Use ${name} for this chat.`) + (missing ? ` ${name} is not set up on this computer yet: Settings, Connections says how.` : "")}
-    />
+    <div class={"menu picker" + (!eff && !acct ? " own" : "")} id="settings-panel" role="dialog" aria-label="AI and model">
+      <ModelPickerPanel
+        ais={H.AIS} ai={ai} have={have} list={list} chosen={chosen} eff={eff}
+        notice={<Notice ai={ai} />} effortExtra={acct ? <AccountSection p={p} ai={ai} /> : null}
+        ids={{ aiPick: "ai-pick", modelMenu: "model-menu", effortWrap: "effort-wrap", effort: "effort" }}
+        onSwitchAi={(id) => switchAi(id, () => byId("model")!.focus())}
+        onPickRow={(r) => { void Promise.resolve(pickRow(ai, r, effort, chosen)).then(() => tellPick(p)); }}
+        onPickEffort={(id) => { if (eff) void Promise.resolve(eff.pick(id)).then(() => tellPick(p)); }}
+        aiTitle={(id, name, missing) => (id === ai ? `This chat uses ${name}.` : p?.started ? `Carry on this chat with ${name}. It is handed the chat so far.` : `Use ${name} for this chat.`) + (missing ? ` ${name} is not set up on this computer yet: Settings, Connections says how.` : "")}
+      />
+    </div>
   );
 }, () => C.pop !== "model");
 
@@ -220,7 +269,39 @@ export function showRow(list: Element | null, row: Element | null) {
 export function Dock() {
   useTick();
   const followUp = useStore((s) => s.followUp), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
+  const v = voice.use();
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
+  const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
+
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "v" || e.key === "V" || e.code === "KeyV")) {
+        e.preventDefault();
+        toggleVoice();
+      } else if (e.key === "Escape" && voice.get().on) {
+        e.preventDefault();
+        stopVoice();
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, []);
+
+  // Optional Voice Reply: when a turn finishes and Speak is toggled on, read the latest reply aloud.
+  useEffect(() => {
+    const id = p?.id || "";
+    const prev = wasBusyRef.current;
+    wasBusyRef.current = { id, busy };
+    if (!v.speak || !id || prev.id !== id || !prev.busy || busy) return;
+    const rows: any[] = p?.rows || p?.log || [];
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row && (row.kind === "assistant" || row.k === "say" || row.role === "assistant")) {
+        const txt = String(row.text ?? row.d?.text ?? row.content ?? "");
+        if (txt.trim()) { speakReplyIfWanted(id, String(row.id ?? i), txt); break; }
+      }
+    }
+  }, [p?.id, busy, v.speak]);
 
   useLayoutEffect(() => {
     C.box = box.current;
@@ -245,7 +326,7 @@ export function Dock() {
   useEffect(() => { const m = C.pop === "model" && byId("model-menu"); if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]')); }, [C.pop]);
 
   const ai = H.chatAi(p), chosen = modelOf(p), effort = effortOf(p), cur = rowOf(ai, chosen), eff = effortChoice(ai, chosen, effort);
-  const something = !!text().trim() || C.pending.some((a) => a.name), stop = busy && !something;
+  const something = !!text().trim() || C.pending.some((a) => a.name), stop = busy && !something, vn = V.use();
   const extras = [C.selfTest ? "Self-test" : "", C.geminiMode ? "Gemini textures" : ""].filter(Boolean);
   const gap = (C.fullAuto && st.ai?.gaps?.[ai]?.full) || "";
 
@@ -258,23 +339,37 @@ export function Dock() {
     now = <span class="sel" title="The agent is told what you have selected in Studio.">{`Selected in Studio: ${first}${st.plugin.selection.count > 1 ? " +" + (st.plugin.selection.count - 1) : ""}`}</span>;
   }
 
-  const hits = slash.on ? slashHits(p) : [];
+  const hits = slash.on ? (slash.stash ? stashHits() : slashHits(p)) : [];
+  const sug = hits.length ? "" : suggestionOf(p);
   if (slash.sel >= hits.length) slash.sel = 0;
   const slashList = useRef<HTMLDivElement>(null), slashPill = useRef<HTMLDivElement>(null);
   useSlideOn(slashList, slashPill, "button.sel", slash.sel, hits.map((h) => h.key).join(" "));
   useEffect(() => { const l = slashList.current; if (l) showRow(l, l.querySelector("button.sel")); }, [slash.sel, hits.length]);
 
   const cs = compactSend(p), modKey = MAC ? "⌘↵" : "Ctrl+Enter";
-  const pickSlash = (h: Hit) => { slash.on = false; h.pick(); box.current!.focus(); poke(); };
+  const pickSlash = (h: Hit) => { slash.on = false; slash.stash = false; h.pick(); box.current!.focus(); poke(); };
+  // Ctrl/Cmd+S: a draft goes to the stash; from an empty box the stash comes back (one: straight in, more: a list).
+  const stashKey = () => {
+    if (text().trim()) { const n = stashDraft(); H.say(`Stashed. ${MAC ? "⌘S" : "Ctrl+S"} in the empty box brings it back${n > 1 ? ` (${n} stashed)` : ""}.`); poke(); return; }
+    const all = stashed();
+    if (!all.length) { H.say(`Nothing is stashed. ${MAC ? "⌘S" : "Ctrl+S"} puts what you have typed aside for later.`); return; }
+    if (all.length === 1) { setText(takeStashed(all[0].at), true); poke(); return; }
+    closePops(); slash.on = true; slash.stash = true; slash.sel = 0; poke();
+  };
   const onKey = (e: KeyboardEvent) => {
     if (slash.on && hits.length && !e.isComposing) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slash.sel = (slash.sel + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; poke(); return; }
       if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); slash.on = false; poke(); return; }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); slash.on = false; slash.stash = false; poke(); return; }
     }
     if (e.key === "Escape" && closeBtw(p)) { e.preventDefault(); e.stopPropagation(); return; }
     const mod = MAC ? e.metaKey : e.ctrlKey;
-    if (e.isComposing) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    const bare = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+    if (sug && bare && (e.key === "Tab" || e.key === "ArrowRight")) { e.preventDefault(); acceptSuggestion(p); poke(); return; }
+    if (sug && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dismissSuggestion(p); return; }
+    if (bare && (e.key === "ArrowUp" || e.key === "ArrowDown") && recallKey(p, e.key === "ArrowUp")) { e.preventDefault(); poke(); return; }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); stashKey(); return; }
     if (e.key === "Enter" && mod && e.shiftKey && !e.altKey && p?.q?.items?.length && !p.q.paused) { e.preventDefault(); void steerOldestQueued(p); return; }
     if (e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey && box.current?.selectionStart === 0 && box.current.selectionEnd === 0 && p?.q?.items?.length) { e.preventDefault(); void editNewestQueued(p); return; }
     if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && busy && something) { e.preventDefault(); send(followUp !== "steer"); return; }
@@ -287,12 +382,12 @@ export function Dock() {
   const menu = (which: string) => {
     if (which === "add") return (
       <div class="menu" id="add-menu" role="menu" aria-label="Add files">
-        <button class="opt" id="attach" role="menuitem" onClick={() => { chose("add"); file.current!.click(); }}><span class="tick" /><span><b>Images or documents</b></span></button>
+        <button class="opt" id="attach" role="menuitem" onClick={() => { chose("add"); file.current!.click(); }}><span class="tick" /><span><b>Attach files</b></span></button>
         <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose("add"); const r = await api("/api/pick-files", { kind: "clips" }); addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
       </div>
     );
     if (which === "machine") return <MachineMenu p={p} />;
-    if (which === "model") return <div class={"menu picker" + (!eff && !accountChoice(p, ai) ? " own" : "")} id="settings-panel" role="dialog" aria-label="AI and model"><Picker p={p} /></div>;
+    if (which === "model") return <Picker p={p} />;
     if (which === "mode") return (
       <div class="menu" id="mode-menu" role="menu" aria-label="Turn options">
         <button class="switch" id="selftest" role="switch" aria-checked={C.selfTest ? "true" : "false"} title="It checks its work with screenshots and playtests and fixes what it finds, up to five rounds." onClick={() => setSelfTest(!C.selfTest)}><span class="track"><span class="knob" /></span><span><span class="swl">Self-test</span><small>Checks its own work and fixes it.</small></span></button>
@@ -307,7 +402,7 @@ export function Dock() {
       <ExpertBar h={p} />
       <div class="composer" hidden={helper}>
         <div class="cm-glass" aria-hidden="true" />
-        <div class="c-bar">
+        <div class="c-bar" onWheel={scrollFromBar}>
           <span class="c-picks">
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title="Add images, documents or video clips. You can also paste them or drop them on the window." onClick={pop("add")}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg></button></span>
             <MachineChip p={p} />
@@ -329,24 +424,39 @@ export function Dock() {
         </div>
         <div class={"atts" + (C.pending.length ? " has" : "")} id="atts">
           {C.pending.map((a) => (
-            <div class={"att" + (a.image ? "" : " doc") + (a.name ? "" : " wait")} title={a.label}>
-              {a.image ? <img src={a.preview} alt="Attached image" /> : <FileTile label={a.label} />}
-              <button aria-label={"Remove " + a.label} onClick={() => removeAtt(a)}><svg width="8" height="8" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg></button>
+            <div class={"att" + (a.image ? "" : " doc") + (a.name ? "" : " wait")} title={a.name ? a.label : `${a.label} (${a.progress ?? 0}%)`}>
+              {a.image ? <img src={a.preview} alt="Attached image" /> : <FileTile label={a.label} bytes={a.file?.size} />}
+              {!a.name && typeof a.progress === "number" && (
+                <>
+                  <span class="att-pct" aria-hidden="true">{a.progress}%</span>
+                  <span class="att-prog" aria-hidden="true"><i style={{ width: a.progress + "%" }} /></span>
+                </>
+              )}
+              <button aria-label={"Remove " + a.label} onClick={() => removeAtt(a)}><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd" aria-hidden="true"><path d="M12 1A11 11 0 1 0 12 23A11 11 0 1 0 12 1M7 9L9 7L12 10L15 7L17 9L14 12L17 15L15 17L12 14L9 17L7 15L10 12Z"/></svg></button>
             </div>
           ))}
         </div>
         <input type="file" id="file" ref={file} multiple hidden onChange={(e) => { [...(e.currentTarget.files || [])].forEach(addFile); e.currentTarget.value = ""; }} />
-        <div class="c-write">
+        <div class={"c-write" + (vn.on ? " voice" : "")}>
+          {vn.on && <VoiceBar v={vn} />}
           <textarea id="box" ref={box} rows={1} autofocus
-            placeholder={busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : "Ask anything."}
-            onInput={() => { slash.on = true; slash.sel = 0; typed(true); }}
+            placeholder={sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : "Ask anything."}
+            aria-description={sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
+            onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(true); }}
             onKeyUp={(e) => { if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(true); }}
             onClick={() => { if (slash.on) typed(true); }}
-            onBlur={() => { if (slash.on) { slash.on = false; poke(); } }}
+            onBlur={() => { if (slash.on) { slash.on = false; slash.stash = false; poke(); } }}
             onKeyDown={onKey} />
+          {sug && (
+            <span class="c-ghost" key={sug} aria-hidden="true">
+              <span class="c-ghost-t">{sug}</span>
+              <button type="button" class="sb-kbd c-ghost-k" tabIndex={-1} title="Use this as your message (Tab). Esc hides it." onMouseDown={(ev) => ev.preventDefault()} onClick={() => { acceptSuggestion(p); poke(); }}>Tab</button>
+            </span>
+          )}
           {busy && something && !/^\/(compact$|btw\b)/i.test(text().trim()) && (
             <button class="c-alt-send" type="button" title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${modKey})`} onClick={() => send(followUp !== "steer")}>{followUp === "steer" ? "Queue" : "Steer"}</button>
           )}
+          {!vn.on && !something && <MicButton />}
           <button class={"send" + (stop ? " stop" : busy && followUp === "steer" ? " steer" : "")} id="send"
             aria-label={stop ? "Stop" : busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : cs ? cs.label : "Send"}
             title={stop ? "Stop" : busy ? (followUp === "steer" ? `Steer right now (Enter). ${modKey} queues instead.` : `Queue until it finishes (Enter). ${modKey} steers now.`) : cs ? cs.tip : ""}
@@ -357,8 +467,35 @@ export function Dock() {
           </button>
         </div>
         <BtwCard key={p?.id || ""} p={p} hide={hits.length > 0 || popOn} />
+        <Sprout open={(v.on || v.phase === "transcribing") && hits.length === 0 && !popOn} id="voice-wrap" cls="voice-sprout" kind="voice">
+          <div class="voice-bar" role="status" aria-live="polite">
+            <span class={"v-wave" + (v.phase === "speaking" ? " speaking" : "")} aria-hidden="true">
+              {v.bars.map((b, i) => <i key={i} style={{ transform: `scaleY(${b})` }} />)}
+            </span>
+            <span class="v-copy">
+              {v.status ? v.status
+                : v.phase === "transcribing" ? "Transcribing…"
+                : v.phase === "speaking" ? "Speaking reply…"
+                : v.interim ? v.interim
+                : v.mode === "handsfree" ? "Listening — auto-sends on pause"
+                : "Listening — say “send it” or press Enter"}
+            </span>
+            <button type="button" class={"v-pill" + (v.mode === "handsfree" ? " on" : "")} aria-pressed={v.mode === "handsfree" ? "true" : "false"}
+              title="Automatically send after a short pause so you can talk hands-free" onClick={() => toggleVoiceMode()}>Auto-send</button>
+            <button type="button" class={"v-ico" + (v.speak ? " on" : "")} aria-pressed={v.speak ? "true" : "false"}
+              aria-label={v.speak ? "Turn off voice replies" : "Read replies aloud"} title={v.speak ? "Voice replies on" : "Read replies aloud"}
+              onClick={() => toggleVoiceSpeak()}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                {v.speak
+                  ? <path d="M3 9v6h4l5 4.5V4.5L7 9H3Zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.49 4.49 0 0 0 16.5 12ZM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z" />
+                  : <path d="M3 9v6h4l5 4.5V4.5L7 9H3Zm13.59 3 2.7 2.7-1.41 1.41L15.17 13.4l-2.7 2.7-1.42-1.41 2.71-2.7-2.71-2.7 1.42-1.41 2.7 2.7 2.71-2.7 1.41 1.41L16.59 12Z" />}
+              </svg>
+            </button>
+            <button type="button" class="v-stop" onClick={() => stopVoice()}>Done</button>
+          </div>
+        </Sprout>
         <Sprout open={hits.length > 0} id="slash-wrap" kind={SLASH.test(text()) ? "slash" : "at"}>
-          <div class="slash on" role="listbox" aria-label={SLASH.test(text()) ? "Commands and skills" : "Files and notes"} onMouseDown={(ev) => ev.preventDefault()}>
+          <div class="slash on" role="listbox" aria-label={slash.stash ? "Stashed prompts" : SLASH.test(text()) ? "Commands and skills" : "Files and notes"} onMouseDown={(ev) => ev.preventDefault()}>
             <div class="sl-list" ref={slashList}>
               <div class="slide-hi" ref={slashPill} aria-hidden="true" />
               {hits.map((h, i) => (
@@ -375,9 +512,42 @@ export function Dock() {
             <div class="how">Up and Down to choose · Enter to pick · Esc to close</div>
           </div>
         </Sprout>
-        <Sprout open={popOn} id="pop-wrap" cls="pop" kind={C.pop}>{popOn && <div class="pop-in" key={C.pop}>{menu(C.pop)}</div>}</Sprout>
+        <ComposerPopup key={p?.id || ""} blocked={hits.length > 0} kind={popOn ? C.pop : ""}>
+          {popOn && <div class="pop-in" key={C.pop}>{menu(C.pop)}</div>}
+        </ComposerPopup>
       </div>
       <p class="aigap" id="ai-gap" hidden={!gap}>{gap}</p>
     </div>
   );
+}
+
+type Feedback = { text: string; more?: HTMLElement };
+
+// Keep a single Sprout mounted so a rejected switch retargets the picker in place.
+function ComposerPopup({ blocked, kind, children }: { blocked: boolean; kind: string; children: any }) {
+  const target = useRef<HTMLSpanElement>(null);
+  const [message, setMessage] = useState<Feedback | null>(null);
+  useLayoutEffect(() => {
+    const node = target.current!;
+    const show = (e: Event) => setMessage((e as CustomEvent<Feedback>).detail);
+    node.addEventListener("feedback", show);
+    return () => node.removeEventListener("feedback", show);
+  }, []);
+  useEffect(() => {
+    if (!message || blocked || kind) return;
+    const timer = setTimeout(() => setMessage(null), message.more ? 8000 : 6000);
+    return () => clearTimeout(timer);
+  }, [message, blocked, kind]);
+  // A reopened menu replaces the previous notice. Don't replay it on dismissal.
+  useLayoutEffect(() => { if (kind) setMessage(null); }, [kind]);
+  const feedback = !kind && !!message && !blocked;
+  return <>
+    <span hidden data-composer-feedback ref={target} />
+    <Sprout open={!!kind || feedback} id="pop-wrap" cls={feedback ? "pop feedback" : "pop"} kind={kind || "feedback"}>
+      {kind ? children : message && <div role="status" data-error-icon={errorCopy(message.text).icon} class={"composer-feedback" + (/can’t|cannot|couldn.t|could not|failed|error|unable|went wrong|didn.t|not available|too (large|big)|try again|offline|not connected/i.test(message.text) ? " coffee-inline" : "")}>
+        {message.text}
+        {message.more && <span ref={el => { if (el) el.replaceChildren(message.more!); }} />}
+      </div>}
+    </Sprout>
+  </>;
 }

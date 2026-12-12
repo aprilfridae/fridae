@@ -1,7 +1,7 @@
 """Paths, atomic file I/O, write-confinement, and lock-file helpers for rbxkit."""
 import contextlib, json, os, re, secrets, shutil, sys, time
 
-VERSION = "3.0.12"
+VERSION = "3.0.13"
 UPDATE_REPO = "aprilfridae/fridae"
 FORMER_REPO = "aprilfridae/fridae-studios"
 

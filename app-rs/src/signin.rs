@@ -378,8 +378,21 @@ fn ask(ai: &str) -> Answer {
         if let Some(("gemini", name)) = extra(ai) {
             return antigravity::ask_models_of(Some(name)).map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
         }
-        if ai == "chatgpt"
-            && let Some(Ok(reply)) = crate::limits::codex_account_request("account/read", json!({"refreshToken": false}), CHECK_WAIT)
+        if let Some(("opencode", name)) = extra(ai) {
+            let probe = |args: &[&str]| {
+                let cmd = ai_tool_command(ai, args, "OpenCode account unavailable.").ok()?;
+                let (out, _, ok) = run_limited(cmd, CHECK_WAIT)?;
+                ok.then_some(out)
+            };
+            let Some(out) = probe(&["--standalone", "auth", "list"]) else { return Answer::default() };
+            let signed = crate::opencode::parse_auth_list(&out).iter().any(|x| x.to_ascii_lowercase().contains("opencode"));
+            if signed && let Some(models) = probe(&["--standalone", "models"]) {
+                crate::opencode::cache_profile_models(name, &models);
+            }
+            return Answer { known: if signed { Known::In(None) } else { Known::Out }, ..Default::default() };
+        }
+        if tool(ai) == "chatgpt"
+            && let Some(Ok(reply)) = crate::limits::codex_account_request(extra(ai).map(|(_, n)| n), "account/read", json!({"refreshToken": false}), CHECK_WAIT)
         {
             let answer = parse_codex_account(&reply["result"]);
             if answer.known != Known::Unknown { return answer; }
@@ -413,14 +426,23 @@ fn tool_env(cmd: &mut Command, id: &str) -> bool {
     }
 }
 
+// A missing CLI is not a failed account check. Leave the first probe due so
+// the next status poll picks up installs from Settings or the terminal.
+fn poll_accounts(now: bool) {
+    for ai in ids() {
+        if tool(ai) == "claude" && paths::find_agent().is_none() { continue; }
+        check(ai, now);
+    }
+}
+
 pub fn start() {
     #[cfg(not(test))]
     hydrate_boot_cache();
-    for ai in ids() { check(ai, true); }
+    poll_accounts(true);
 }
 
 pub fn refresh() {
-    for ai in ids() { check(ai, false); }
+    poll_accounts(false);
 }
 
 #[derive(Debug, PartialEq)]
@@ -490,7 +512,7 @@ fn reason(line: &str) -> Option<String> {
     (wrong && !low.contains("http://") && !low.contains("https://")).then(|| plain.chars().take(200).collect())
 }
 
-fn link_way(ai: &str, elsewhere: bool) -> bool { elsewhere || crate::remote_host::headless() || tool(ai) == "chatgpt" }
+fn link_way(ai: &str, elsewhere: bool) -> bool { elsewhere || crate::remote_host::headless() || matches!(tool(ai), "chatgpt" | "opencode") }
 fn pastes(ai: &str) -> bool { matches!(tool(ai), "claude" | "gemini") }
 
 fn login_args(ai: &str, link: bool) -> &'static [&'static str] {
@@ -498,6 +520,7 @@ fn login_args(ai: &str, link: bool) -> &'static [&'static str] {
         ("claude", _) => &["auth", "login"],
         ("cursor", _) => &["login"],
         ("chatgpt", _) => &["login", "--device-auth"],
+        ("opencode", _) => &["--standalone", "auth", "login", "opencode", "--method", "device"],
         (_, true) => &["acp", "--login"],
         _ => &["acp"],
     }
@@ -556,7 +579,7 @@ fn put_stand_in(file: &std::path::Path) -> bool {
     ours(file)
 }
 
-#[cfg(not(test))]
+#[allow(dead_code)]
 fn ai_tool_command(ai: &str, args: &[&str], env_err: &str) -> Result<Command, String> {
     let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", crate::expert_ai::ai_name(tool(ai))))?;
     let mut cmd = Command::new(exe);
@@ -593,6 +616,7 @@ pub fn sign_in_link(url: &str) -> bool {
 pub fn open_link(url: &str) -> bool { sign_in_link(url) && paths::open_that(url).is_ok() }
 
 fn link_line(ai: &str, line: &str) -> (Option<String>, Option<String>) {
+    if tool(ai) == "opencode" { return crate::opencode::login_line(line); }
     let line = crate::opencode::strip_ansi(line);
     let url = line.split_whitespace().map(|w| w.trim_end_matches(['.', ',', ')', '"', '\''])).find(|w| sign_in_link(w)).map(str::to_string);
     let word = line.trim();
@@ -754,6 +778,10 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
             mine
         });
         if mine == Some(true) {
+            if ok && let Some(("opencode", name)) = extra(ai)
+                && let Some(dir) = crate::accounts::folder_of("opencode", name) {
+                crate::opencode::forget_profile(&dir);
+            }
             check(ai, true);
             if ok && tool(ai) == "chatgpt" {
                 crate::codex::load_models();
@@ -762,7 +790,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         }
     });
     if link {
-        let (until, wants_code) = (Instant::now() + LINK_WAIT, tool(ai) == "chatgpt");
+        let (until, wants_code) = (Instant::now() + LINK_WAIT, matches!(tool(ai), "chatgpt" | "opencode"));
         while Instant::now() < until
             && with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting" && (e.login.url.is_empty() || (wants_code && e.login.code.is_empty()))) == Some(true)
         {
@@ -1174,10 +1202,11 @@ mod tests {
         // each added account's sign-in is in the status once it exists, under its own name, however many there are
         crate::accounts::stand_in_many(&[("standin", true), ("third", false)]);
         let with_three = state();
-        assert_eq!(with_three.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["chatgpt", "claude", "claude:claude-2-standin", "claude:claude-2-third", "cursor", "gemini", "gemini:gemini-2-standin", "gemini:gemini-2-third"]);
+        assert_eq!(with_three.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["chatgpt", "chatgpt:chatgpt-2-standin", "chatgpt:chatgpt-2-third", "claude", "claude:claude-2-standin", "claude:claude-2-third", "cursor", "cursor:cursor-2-standin", "cursor:cursor-2-third", "gemini", "gemini:gemini-2-standin", "gemini:gemini-2-third", "opencode:opencode-2-standin", "opencode:opencode-2-third"]);
+        assert!(offered("chatgpt:chatgpt-2-third") && with_three["chatgpt:chatgpt-2-third"]["offered"] == true, "an added ChatGPT account signs in on every OS");
         assert!(offered("claude:claude-2-third") && with_three["claude:claude-2-third"]["offered"] == true, "an added Claude account signs in on Windows too");
         assert!(offered("gemini:gemini-2-third") == crate::accounts::offered("gemini") && with_three["gemini:gemini-2-third"]["offered"] == crate::accounts::offered("gemini"));
-        assert!(extra("claude:claude-2-third") == Some(("claude", "claude-2-third")) && extra("claude").is_none() && extra("claude:../../x").is_none() && extra("cursor:cursor-2-abcdef").is_none());
+        assert!(extra("claude:claude-2-third") == Some(("claude", "claude-2-third")) && extra("claude").is_none() && extra("claude:../../x").is_none() && extra("cursor:cursor-2-abcdef").is_some());
         crate::accounts::stand_in(false, false);
         assert_eq!(login_start("gemini:gemini-2-standin", true, false)["ok"], false);
         // a sign-in for anything else is never started
@@ -1464,7 +1493,7 @@ mod tests {
         let here_id = here["id"].as_str().expect("the second new account").to_string();
         assert_eq!((here["login"]["state"].as_str(), here["login"].get("link")), (Some("waiting"), None), "{here}");
         // an AI with no added accounts adds none, from anywhere
-        assert_eq!(add_account("cursor", true)["ok"], false);
+        assert_eq!(add_account("unknown", true)["ok"], false);
         shut_down();
         for id in [id, here_id] {
             let name = id.split_once(':').unwrap().1.to_string();

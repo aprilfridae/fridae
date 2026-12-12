@@ -22,7 +22,7 @@
   --warn: #e5a23c; --bad: #e5484d; --bad-ink: #ff6467; --bad-bg: color-mix(in srgb, var(--bad) 14%, transparent); --warn-ink: #ffb900; --warn-bg: color-mix(in srgb, var(--warn) 14%, transparent);
   --r-s: 8px; --r-m: 12px; --r-l: 16px; --h-s: 28px; --h-m: 32px; --h-l: 40px; --side-col: min(var(--side-w, 232px), 50vw);
   --ease: cubic-bezier(0.23, 1, 0.32, 1); --t-fast: 120ms; --t-mid: 160ms; --t-slow: 220ms;
-  --sans: "Geist", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --mono: var(--sans);
+  --sans: "Geist", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --mono: var(--sans); --code-face: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
 }
 pre, code, kbd, samp { font-family: var(--mono); }
 * { box-sizing: border-box; }
@@ -163,7 +163,11 @@ button.g-row:hover .go { color: var(--text); transform: translate(1px, -1px); }
 .col { max-width: 800px; margin: 0 auto; overflow-wrap: anywhere; }
 
 /* ---------- conversation ---------- */
-.prose, .you > div, .err, .ask pre, .modal pre, .step { -webkit-user-select: text; user-select: text; }
+/* Selecting text: only the conversation's own words and what you type. The app around them (navs, buttons,
+   headers, labels, cards) is not selectable, so a drag or double-click never paints the chrome blue. */
+body, button, [role="button"] { -webkit-user-select: none; user-select: none; }
+#scroll .col :is(.prose, .you > div, .err, .step), .ask pre, .modal pre, .cd-l code, .diag-text,
+input, textarea, [contenteditable]:not([contenteditable="false"]) { -webkit-user-select: text; user-select: text; }
 .you { display: flex; flex-direction: column; align-items: flex-end; margin: 24px 0 8px; }
 .you > div { max-width: 80%; padding: 10px 16px; border-radius: var(--r-l); white-space: pre-wrap; word-break: break-word; background: var(--msg-bg); color: var(--msg-ink); }
 .you.queued { margin: 14px 0 6px; }
@@ -174,7 +178,7 @@ button.g-row:hover .go { color: var(--text); transform: translate(1px, -1px); }
 .you.queued .qmeta button:hover { background: var(--press); color: var(--text); border-color: var(--line-strong); }
 .you .pics, .you .docs { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-bottom: 8px; background: none; border: 0; padding: 0; max-width: 100%; }
 .you .pics img { height: 92px; max-width: 180px; object-fit: cover; border-radius: var(--r-s); border: 1px solid var(--line); cursor: zoom-in; display: block; }
-.you .docs span.d { display: inline-flex; flex-direction: column; gap: 2px; max-width: 220px; padding: 8px 12px; border-radius: var(--r-s); border: 1px solid var(--line); }
+.you .docs .d { color: inherit; text-decoration: none; display: inline-flex; flex-direction: column; gap: 2px; max-width: 220px; padding: 8px 12px; border-radius: var(--r-s); border: 1px solid var(--line); }
 .turn { margin: 16px 0 8px; }
 .label { font-family: var(--mono); font-size: 12px; letter-spacing: 0.01em; color: var(--faint); margin-bottom: 8px; }
 .steps { position: relative; margin: 4px 0 12px; padding-left: 16px; }
@@ -201,7 +205,7 @@ html[data-transparent="1"] .step::before { background: var(--quiet); }
 .prose strong { font-weight: 600; }
 .prose code { font-family: var(--mono); font-size: 12px; padding: 1px 4px; border-radius: calc(var(--r-s) * 0.5); background: var(--hover); border: 1px solid var(--line); word-break: break-all; }
 .prose pre { position: relative; margin: 0 0 12px; padding: 12px 16px; border-radius: var(--r-m); background: var(--code-bg); border: 1px solid var(--line); overflow-x: auto; }
-.prose pre code { padding: 0; border: 0; background: none; line-height: 1.55; white-space: pre; word-break: normal; }
+.prose pre code { font-family: var(--code-face); padding: 0; border: 0; background: none; line-height: 1.55; white-space: pre; word-break: normal; }
 .md-table { overflow-x: auto; margin: 0 0 12px; overflow-wrap: normal; }
 .md-table table { border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 .md-table th { text-align: left; font-weight: 500; color: var(--dim); }
@@ -319,8 +323,8 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .opt[aria-selected="true"] .tick, .opt[aria-checked="true"] .tick, .pk-er[aria-checked="true"] .tick { visibility: visible; }
 #add-menu { width: 240px; }
 #mode-menu { width: 320px; }
-.picker { width: min(556px, calc(100vw - min(var(--side-w, 232px), 50vw) - 64px)); height: auto; max-height: min(346px, 72vh); padding: 0; display: grid; grid-template-columns: 44px minmax(0, 1fr) 176px; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
-.picker.own { width: min(380px, calc(100vw - min(var(--side-w, 232px), 50vw) - 64px)); grid-template-columns: 44px minmax(0, 1fr); }
+.picker { width: min(556px, calc(100vw - var(--side-col) - 48px)); height: auto; max-height: min(346px, 72vh); padding: 0; display: grid; grid-template-columns: 44px minmax(0, 1fr) 176px; grid-template-rows: minmax(0, 1fr); overflow: hidden; }
+.picker.own { width: min(380px, calc(100vw - var(--side-col) - 48px)); grid-template-columns: 44px minmax(0, 1fr); }
 .pk-ais { display: flex; flex-direction: column; gap: 4px; padding: 4px; overflow-y: auto; scrollbar-width: none; background: color-mix(in srgb, var(--muted-bg) 30%, transparent); }
 .pk-ai { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1; padding: 0; border-radius: calc(var(--r-s) * 0.75); transition: background-color 140ms ease; }
 .pk-ai:hover, .pk-ai:focus-visible { background: color-mix(in srgb, var(--text) 10%, transparent); outline: 0; }
@@ -513,6 +517,8 @@ body.setup #sd, body.usage #ud, body.routines #rd { pointer-events: none; visibi
 .modal > .st-nav { grid-column: 1; margin-bottom: var(--foot-h, 52px); }
 .modal > .st-main { grid-column: 2; background: transparent; }
 body:is(.setup, .usage, .routines) :is(.stage, .side-list, .pr-side, .side > .mark), body.promos-side .side-list { visibility: hidden; }
+/* what the chat forces visible on its own (the hover actions under a turn, an open menu or tip) stays hidden behind a modal screen too */
+body:is(.setup, .usage, .routines) .stage :is(.turn-acts, .you-acts, .menu.on, .saytip.on, .tick) { visibility: hidden; }
 html[data-slide="prep"] body:not(.setup):not(.usage):not(.routines) :is(.main > .scroll-frame, #allproj .o-graph > :not(.ov-fold), #allproj .ov-about-wrap, #promos, #newproj, .stage > .top > *, .headfold.out > .hf-in > *),
 html[data-slide="prep"] :is(body.setup #sd, body.usage #ud) > .st-main > .su-body,
 html[data-slide="prep"] :is(body.setup #sd, body.usage #ud) > .st-main > .st-head > :not(.sprout),
@@ -535,6 +541,10 @@ html[data-slide="on"] body.routines #rd > .st-main :is(.top > *, .headfold.out >
 html[data-slide="on"] :is(body.setup #sd, body.usage #ud, body.routines #rd) > .st-nav > .st-nav-foot { animation: scr-fade 200ms ease backwards; }
 html[data-slide="on"] .side-list :is(.s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past),
 html[data-slide="on"] .st-nav-in :is(h3, li, .dir-srv-pill, .agp-srv-pick, .agp-dir-pin, .agp-sec-head, .agp-empty-nav) { animation: scr-row 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards; animation-delay: calc(40ms + var(--i, 0) * 28ms); }
+/* a list's row highlight waits out the prep beat, then fades in with its row (never rendered ahead of it).
+   The dock switcher's pill (.slide-mark) is not in this: it slides from the old panel's button to the new one. */
+html[data-slide="prep"] .slide-hi { opacity: 0 !important; }
+html[data-slide="on"] .slide-hi { animation: scr-fade 300ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both; }
 html[data-slide] :is(.su-body > section.on > .st-page, #newproj > .r-col, .scroll > .col) { animation-duration: 0s; }
 html[data-slide] :is(#side, .modal > .st-nav) { overflow: clip; z-index: 2; }
 .side-head { flex: none; height: 48px; }
@@ -644,7 +654,7 @@ html:not(.mac) ::-webkit-scrollbar-button, :is(.moreinfo, .pr-more) > summary::-
 
 @media (max-width: 980px) { :root { --side-col: min(var(--side-w, 232px), 40vw); } .nav .tab { padding: 0 8px; } }
 @media (max-width: 760px) {
-  :root { --side-col: 168px; }
+  :root { --side-col: 184px; }
   .picker, .picker.own { grid-template-columns: 44px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; height: min(420px, 72vh); }
   .pk-ais { grid-row: 1 / 3; }
   .pk-effort { grid-column: 2; border-left: 0; border-top: 1px solid var(--line); }

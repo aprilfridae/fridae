@@ -7,6 +7,30 @@ const HUES = ["a1", "a2", "a3", "a4"];
 export const hueOf = (k: string) => HUES[[...k].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];
 export const initialOf = (who: string) => (who.match(/[a-z0-9]/i) || ["?"])[0].toUpperCase();
 
+/* Glide a block's height from `from` px to its new natural height (call in a layout effect right after
+   its content swapped). Same motion as .wg-pane; the block gets .is-morphing (clip) only while it moves,
+   and a newer glide takes over from wherever an older one is. */
+const morphs = new WeakMap<HTMLElement, () => void>();
+export function morphHeight(b: HTMLElement, from: number) {
+  morphs.get(b)?.();
+  // Heights to and from auto never transition, so measuring and pinning the start need no
+  // transition switch-off (which would also cut short any other fade running on the block).
+  b.style.height = "";
+  const to = b.offsetHeight;
+  if (reduced() || !from || Math.abs(from - to) < 0.5) return;
+  b.style.height = from + "px"; b.classList.add("is-morphing"); void b.offsetHeight;
+  b.style.height = to + "px";
+  let t = 0;
+  const done = (e?: TransitionEvent) => {
+    if (e && (e.target !== b || e.propertyName !== "height")) return;
+    b.removeEventListener("transitionend", done); clearTimeout(t); morphs.delete(b);
+    b.style.height = ""; b.classList.remove("is-morphing");
+  };
+  b.addEventListener("transitionend", done);
+  t = setTimeout(done, 420) as unknown as number;
+  morphs.set(b, () => { b.removeEventListener("transitionend", done); clearTimeout(t); morphs.delete(b); });
+}
+
 export function Grow({ open, cls, children }: { open?: boolean; cls?: string; children?: any }) {
   const has = open !== undefined ? open : children !== null && children !== undefined && children !== false;
   const kept = useRef<any>(null), [, redo] = useState(0);

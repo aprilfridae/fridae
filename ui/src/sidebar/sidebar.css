@@ -16,10 +16,10 @@ body.mac-frame .brand { display: none; }
 .side-list { position: relative; isolation: isolate; flex: 1; overflow-y: auto; overflow-x: hidden; min-height: 0; padding: 48px 10px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; align-content: start; scroll-padding-bottom: 48px; scrollbar-width: none; }
 .side-list::-webkit-scrollbar { display: none; }
 .side-list > :not(.slide-hi) { position: relative; z-index: 1; }
-.side-list > .slide-hi.side-hi { border-radius: 10px; background: color-mix(in srgb, var(--side-on) 88%, var(--raised) 12%); border: 1px solid var(--line); transition: border-radius 140ms var(--ease), background-color 140ms ease, border-color 140ms ease; }
-.side-list > .slide-hi.side-hi.is-xp { border-radius: var(--r-s); background: var(--side-on); border-color: transparent; }
+.side-list > .slide-hi.side-hi { border-radius: 10px; transition: border-radius 140ms var(--ease); }
+.side-list > .slide-hi.side-hi.is-xp { border-radius: var(--r-s); --hl-rim: transparent; }
 html[data-slide="prep"] .side-list > .slide-hi { opacity: 0 !important; }
-html[data-slide="on"] .side-list > .slide-hi { animation: scr-fade 220ms ease 60ms both; }
+html[data-slide="on"] .side-list > .slide-hi { animation: scr-fade 300ms cubic-bezier(0.22, 1, 0.36, 1) 60ms both; }
 
 /* Context menu, inline rename, and confirmation dialogs */
 .menu.ctx { position: fixed; left: 0; top: 0; bottom: auto; z-index: 50; width: 208px; padding: 4px; border-radius: var(--r-m); transform: scale(0.97); transform-origin: top left; }
@@ -223,16 +223,18 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
 .s-chat > .s-row.t3-card:hover { background: color-mix(in srgb, var(--side-hover) 72%, transparent); }
 .s-chat > .s-row.t3-card.on, .s-chat > .s-row.t3-card.on:hover, .side-list .s-row.sx.on, .side-list .s-row.sx.on:hover { background: transparent; border-color: transparent; }
 .t3-top, .t3-bot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.t3-proj { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; }
+.t3-top { align-items: flex-start; }
+.t3-context { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; }
+.t3-proj, .t3-host { display: inline-flex; align-items: center; min-width: 0; max-width: 100%; gap: 5px; }
 .t3-proj-name { flex: 1; min-width: 0; font-size: 12px; line-height: 16px; font-weight: 500; color: var(--side-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color 140ms ease; }
 .t3-card:hover .t3-proj-name, .t3-card.on .t3-proj-name { color: color-mix(in srgb, var(--side-ink) 84%, transparent); }
-.t3-meta { flex: none; display: inline-flex; align-items: center; gap: 5px; }
+.t3-meta:empty { display: none; }
+.t3-meta { min-height: 18px; flex: none; display: inline-flex; align-items: center; gap: 5px; }
 .t3-age { font-size: 11.5px; line-height: 15px; font-variant-numeric: tabular-nums; color: var(--faint); }
 .t3-card.on .t3-age, .t3-card.on .t3-host { color: var(--side-dim); }
-.t3-title { font-size: 13.5px; line-height: 18px; font-weight: 500; color: color-mix(in srgb, var(--side-ink) 88%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color 140ms ease; }
+.t3-title { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; font-size: 13.5px; line-height: 18px; font-weight: 500; color: color-mix(in srgb, var(--side-ink) 88%, transparent); transition: color 140ms ease; }
 .t3-card:hover .t3-title, .t3-card.on .t3-title { color: var(--side-ink); }
-.t3-card.saved:not(.on) .t3-title { color: color-mix(in srgb, var(--side-ink) 74%, transparent); }
-.t3-host { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; line-height: 16px; color: var(--faint); }
+.t3-host { font-size: 12px; line-height: 16px; color: var(--faint); }
 .t3-host span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t3-host-ico { flex: none; opacity: 0.78; }
 .t3-bot-r { flex: none; display: inline-flex; align-items: center; gap: 6px; }
@@ -249,3 +251,42 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
   .sb-act-hi, .sb-dim, .sb-morph { transition: none; }
   .sb-view { animation: none; }
 }
+
+/* Top bar of the sidebar and of the panels that take its place: logo and name centred between back/forward, over a
+   small twinkling night sky. The sky's two tones come from the theme's accent, so every palette gets its own. */
+.side-top { position: relative; isolation: isolate; display: flex; align-items: center; justify-content: center; gap: 4px; height: 100%; padding: 0 10px; min-width: 0; }
+.side-top .brand { padding: 0 6px; min-width: 0; }
+.side-top .brand span { overflow: hidden; text-overflow: ellipsis; }
+/* The panels' column has no right border, the sidebar has 1px: keep the logo on the same pixel in both. */
+.side-head > .side-top { padding-right: 11px; }
+.side-top > .sky { position: absolute; z-index: -1; inset: 0 0 1px; overflow: hidden; pointer-events: none;
+  --sky-a: color-mix(in oklab, var(--accent) 50%, var(--side-bg)); --sky-b: var(--sky-a); --sky-star: var(--side-ink);
+  background:
+    radial-gradient(70% 160% at 0% 0%, color-mix(in oklab, var(--sky-a) 62%, transparent), transparent 70%),
+    radial-gradient(60% 170% at 100% 0%, color-mix(in oklab, var(--sky-b) 62%, transparent), transparent 72%),
+    linear-gradient(100deg, color-mix(in oklab, var(--sky-a) 50%, var(--side-bg)), color-mix(in oklab, var(--sky-b) 50%, var(--side-bg)));
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 55%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 55%, transparent 100%); }
+:root[data-appearance="light"] .side-top > .sky { --sky-star: var(--accent); }
+@supports (color: oklch(from red l c calc(h + 1))) {
+  /* Lightness follows how colourful the accent is, so a grey theme gets a quiet charcoal sky, not a milky band. */
+  .side-top > .sky { --sky-a: oklch(from var(--accent) calc(0.3 + c * 0.9) calc(c * 0.9) calc(h - 12)); --sky-b: oklch(from var(--accent) calc(0.28 + c * 0.8) calc(c * 0.9) calc(h + 38)); }
+  :root[data-appearance="light"] .side-top > .sky { --sky-a: oklch(from var(--accent) 0.87 calc(c * 0.55) calc(h - 12)); --sky-b: oklch(from var(--accent) 0.85 calc(c * 0.55) calc(h + 38)); }
+}
+.sky-s { position: absolute; top: 0; left: 0; width: 1px; height: 1px; border-radius: 50%; background: transparent; }
+.sky-s0 { animation: sky-tw 4.2s ease-in-out infinite; }
+.sky-s1 { animation: sky-tw 5.6s ease-in-out -2.1s infinite; }
+.sky-s2 { animation: sky-tw 3.1s ease-in-out -1.3s infinite; }
+@keyframes sky-tw { 0%, 100% { opacity: 1; } 50% { opacity: 0.28; } }
+@media (prefers-reduced-motion: reduce) { .sky-s { animation: none; } }
+.sh-btn { flex: none; width: 28px; height: 28px; color: var(--side-dim); -webkit-app-region: no-drag; }
+.sh-btn:hover { color: var(--side-ink); }
+.sh-btn:disabled { opacity: 0.36; pointer-events: none; }
+body.mac-frame .side-top { padding-left: 78px; }
+/* The search capsule's top outline sits on the same pixel row as the main header's bottom line: the list area starts
+   1px higher (it clips, so the capsule itself must not be moved above it). */
+.side > .side-body-wrap { margin-top: -1px; }
+/* A page header's line (New project, Promos) is drawn from the top like the chat header's, not as a bottom border,
+   so at any zoom it lands on the same pixel row as the search capsule's outline next to it. */
+.stage > .top { border-bottom-color: transparent; }
+body:is(.promos, .newproj) .stage > .top::after, .stage:not(:has(.headfold)) > .top::after { content: ""; position: absolute; left: 0; right: 0; top: 47px; border-top: 1px solid var(--fold-line); pointer-events: none; }

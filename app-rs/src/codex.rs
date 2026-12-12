@@ -4,7 +4,7 @@
 //! Tool servers and Fridae's toolbox are passed per-turn via `-c` overrides rather than workspace files.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -13,7 +13,7 @@ use std::{
         Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Instant, SystemTime},
 };
 
 use serde_json::{Map, Value, json};
@@ -28,22 +28,87 @@ const BEGIN: &str = "# fridae-studios:begin (written by Fridae Studios; edit out
 const END: &str = "# fridae-studios:end";
 const BUILTIN_SERVERS: [&str; 5] = ["rbxkit", "Roblox_Studio", "agy_fast", "fridae", "fridae-direct"];
 
-/// Cached Codex models, last probe time, and consecutive empty/failed probe count.
-static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
+const REFRESH_TTL_SECS: u64 = 5 * 60;
+const BINARY_CHECK_SECS: u64 = 30;
+
+type BinaryFp = (PathBuf, Option<SystemTime>);
+
+#[derive(Default)]
+struct ModelCache {
+    models: Vec<(String, String)>,
+    efforts: BTreeMap<String, Vec<String>>,
+    last_probe: Option<Instant>,
+    last_fp_check: Option<Instant>,
+    failures: u32,
+    binary_fp: Option<BinaryFp>,
+}
+
+/// Cached Codex models, per-model reasoning efforts, probe timestamps, and binary fingerprint.
+static MODELS: Mutex<ModelCache> = Mutex::new(ModelCache {
+    models: Vec::new(),
+    efforts: BTreeMap::new(),
+    last_probe: None,
+    last_fp_check: None,
+    failures: 0,
+    binary_fp: None,
+});
 static LOADING: AtomicBool = AtomicBool::new(false);
 
-/// Parses `codex debug models` JSON into `(slug, display_name)` pairs ordered by priority.
-pub fn parse_models(raw: &str) -> Vec<(String, String)> {
-    let Ok(d) = serde_json::from_str::<Value>(raw) else { return Vec::new() };
-    let mut list: Vec<(i64, String, String)> = d["models"]
+fn binary_fingerprint() -> Option<BinaryFp> {
+    let exe = paths::find_codex()?;
+    let real = fs::canonicalize(&exe).unwrap_or(exe);
+    let mtime = fs::metadata(&real).ok().and_then(|m| m.modified().ok());
+    Some((real, mtime))
+}
+
+fn refresh_due(empty: bool, elapsed_secs: Option<u64>, failures: u32, binary_changed: bool) -> bool {
+    let Some(elapsed) = elapsed_secs else { return true };
+    if empty {
+        elapsed >= backoff_secs(failures)
+    } else {
+        elapsed >= REFRESH_TTL_SECS || (binary_changed && elapsed >= BINARY_CHECK_SECS)
+    }
+}
+
+/// Parses `codex debug models` JSON into priority-ordered `(slug, display_name)` pairs and per-model effort lists.
+pub fn parse_catalog(raw: &str) -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
+    let Ok(d) = serde_json::from_str::<Value>(raw) else { return (Vec::new(), BTreeMap::new()) };
+    let mut list: Vec<(i64, String, String, Vec<String>)> = d["models"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|m| m["visibility"] == "list")
-        .filter_map(|m| Some((m["priority"].as_i64().unwrap_or(99), m["slug"].as_str()?.to_string(), m["display_name"].as_str()?.to_string())))
+        .filter_map(|m| {
+            let slug = m["slug"].as_str()?.to_string();
+            let name = m["display_name"].as_str()?.to_string();
+            let priority = m["priority"].as_i64().unwrap_or(99);
+            let mut efforts = Vec::new();
+            for lvl in m["supported_reasoning_levels"].as_array().into_iter().flatten() {
+                if let Some(e) = lvl["effort"].as_str()
+                    && crate::agents::ALL_EFFORTS.contains(&e)
+                    && !efforts.iter().any(|x| x == e)
+                {
+                    efforts.push(e.to_string());
+                }
+            }
+            Some((priority, slug, name, efforts))
+        })
         .collect();
     list.sort_by_key(|m| m.0);
-    list.into_iter().map(|(_, id, name)| (id, name)).collect()
+    let mut models = Vec::with_capacity(list.len());
+    let mut efforts = BTreeMap::new();
+    for (_, id, name, ef) in list {
+        if !ef.is_empty() {
+            efforts.insert(id.clone(), ef);
+        }
+        models.push((id, name));
+    }
+    (models, efforts)
+}
+
+/// Parses `codex debug models` JSON into `(slug, display_name)` pairs ordered by priority.
+pub fn parse_models(raw: &str) -> Vec<(String, String)> {
+    parse_catalog(raw).0
 }
 
 /// Fetches Codex's model catalog (`codex debug models`) in the background (with backoff via `refresh_models`).
@@ -51,42 +116,110 @@ pub fn load_models() {
     if LOADING.swap(true, Ordering::SeqCst) {
         return;
     }
-    lock(&MODELS).1 = Some(Instant::now());
+    {
+        let mut m = lock(&MODELS);
+        let now = Instant::now();
+        m.last_probe = Some(now);
+        m.last_fp_check = Some(now);
+    }
     std::thread::spawn(|| {
-        let list = paths::find_codex()
-            .and_then(|exe| {
-                let mut cmd = Command::new(exe);
-                cmd.args(["debug", "models"]);
-                paths::child_env(&mut cmd, "chatgpt");
-                run_captured(&mut cmd, std::time::Duration::from_secs(60), false)
+        let fp = binary_fingerprint();
+        let probe_with = |exe: &Path, account: Option<&str>| -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
+            let mut cmd = Command::new(exe);
+            cmd.args(["debug", "models"]);
+            paths::child_env(&mut cmd, "chatgpt");
+            if !crate::accounts::env_of(&mut cmd, "chatgpt", account) {
+                return (Vec::new(), BTreeMap::new());
+            }
+            run_captured(&mut cmd, std::time::Duration::from_secs(60), false)
+                .map(|(out, _)| parse_catalog(&out))
+                .unwrap_or_default()
+        };
+        let (list, efforts) = paths::find_codex()
+            .map(|exe| {
+                let first = if crate::signin::known_out("chatgpt") { (Vec::new(), BTreeMap::new()) } else { probe_with(&exe, None) };
+                if !first.0.is_empty() {
+                    return first;
+                }
+                for name in crate::accounts::list("chatgpt") {
+                    if crate::accounts::ready("chatgpt", &name) {
+                        let got = probe_with(&exe, Some(&name));
+                        if !got.0.is_empty() {
+                            return got;
+                        }
+                    }
+                }
+                if crate::signin::known_out("chatgpt") { probe_with(&exe, None) } else { first }
             })
-            .map(|(out, _)| parse_models(&out))
             .unwrap_or_default();
         let mut m = lock(&MODELS);
+        let now = Instant::now();
+        m.last_probe = Some(now);
+        m.last_fp_check = Some(now);
         if !list.is_empty() {
-            m.0 = list;
-            m.2 = 0;
+            m.models = list;
+            m.efforts = efforts;
+            m.failures = 0;
+            m.binary_fp = fp;
         } else {
-            m.2 = m.2.saturating_add(1);
+            m.failures = m.failures.saturating_add(1);
         }
         LOADING.store(false, Ordering::SeqCst);
     });
 }
 
-/// Retries `load_models` with exponential backoff while the model list is empty.
+/// Refreshes Codex's model catalog: retries with backoff when empty, every 5 minutes once loaded,
+/// or immediately after `codex` is upgraded on disk.
 pub fn refresh_models() {
-    let due = {
-        let m = lock(&MODELS);
-        m.0.is_empty() && m.1.is_none_or(|t| t.elapsed().as_secs() >= backoff_secs(m.2))
+    let (empty, elapsed, failures, check_fp, prev_fp) = {
+        let mut m = lock(&MODELS);
+        let empty = m.models.is_empty();
+        let elapsed = m.last_probe.map(|t| t.elapsed().as_secs());
+        let check_fp = !empty
+            && elapsed.is_some_and(|e| e >= BINARY_CHECK_SECS && e < REFRESH_TTL_SECS)
+            && m.last_fp_check.is_none_or(|t| t.elapsed().as_secs() >= BINARY_CHECK_SECS);
+        if check_fp {
+            m.last_fp_check = Some(Instant::now());
+        }
+        (empty, elapsed, m.failures, check_fp, if check_fp { m.binary_fp.clone() } else { None })
     };
-    if due {
+    let binary_changed = check_fp && binary_fingerprint() != prev_fp;
+    if refresh_due(empty, elapsed, failures, binary_changed) {
         load_models();
     }
 }
 
 /// Models Codex offers as `(id, name)`, best first (empty until loaded).
 pub fn models() -> Vec<(String, String)> {
-    lock(&MODELS).0.clone()
+    lock(&MODELS).models.clone()
+}
+
+/// Supported reasoning efforts per Codex model slug (only models whose catalog lists efforts).
+pub fn model_efforts() -> BTreeMap<String, Vec<String>> {
+    lock(&MODELS).efforts.clone()
+}
+
+/// Supported reasoning efforts for `model` (or the default Codex model when `None`), if known from the catalog.
+pub fn efforts_for(model: Option<&str>) -> Option<Vec<String>> {
+    let m = lock(&MODELS);
+    let key = model.map(str::to_string).or_else(|| {
+        m.models.iter().find(|(id, _)| id.contains("astra")).or(m.models.first()).map(|(id, _)| id.clone())
+    })?;
+    m.efforts.get(&key).cloned()
+}
+
+/// Union of reasoning efforts supported across loaded Codex models (in canonical order), falling back to base efforts.
+pub fn all_efforts() -> Vec<String> {
+    let m = lock(&MODELS);
+    let mut out: Vec<String> = crate::agents::ALL_EFFORTS
+        .iter()
+        .filter(|e| m.efforts.values().any(|list| list.iter().any(|x| x == **e)))
+        .map(|e| (*e).to_string())
+        .collect();
+    if out.is_empty() {
+        out = crate::agents::EFFORTS.iter().map(|e| (*e).to_string()).collect();
+    }
+    out
 }
 
 /// Default ChatGPT model: newest Astra, else first listed.
@@ -183,6 +316,56 @@ pub fn app_server_command(
     }
     cmd.current_dir(workspace);
     cmd
+}
+
+/// What a side run (`/btw`) turns off: Codex keeps some built-in tools whatever is asked, so what holds it is the
+/// read-only sandbox with no approvals, no shell, no web search, and none of the user's own MCP servers or hooks.
+const ASIDE_OFF: [&str; 10] = ["shell_tool", "code_mode_host", "image_generation", "browser_use", "computer_use", "apps", "plugins", "multi_agent", "goals", "hooks"];
+
+/// A side run, like Codex's own `/side`: an ephemeral fork of the chat's `thread` (nothing saved, the chat itself
+/// untouched), or a new ephemeral run given the chat as text when there is none. It reads its prompt on stdin.
+pub fn aside_command(exe: &Path, folder: &Path, thread: Option<&str>, model: Option<&str>) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.arg("exec");
+    if let Some(id) = thread {
+        cmd.args(["fork", id]);
+    }
+    cmd.args(["--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config"]);
+    // (`exec fork` takes no `--sandbox`: the setting itself, for both)
+    cmd.args(["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=\"never\"", "-c", "web_search=\"disabled\""]);
+    for f in ASIDE_OFF {
+        cmd.args(["--disable", f]);
+    }
+    if let Some(model) = model {
+        cmd.args(["--model", model]);
+    }
+    cmd.arg("-").current_dir(folder);
+    cmd
+}
+
+/// A side run's answer: its final message (commentary such as "I'll check…" left out), and what it used.
+pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn), String> {
+    let (mut last, mut fin, mut used, mut failed) = (None, None, crate::usage::Turn::default(), None);
+    for e in printed.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        let item = &e["item"];
+        match e["type"].as_str().unwrap_or("") {
+            "item.completed" if item["type"] == "agent_message" => {
+                if let Some(t) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                    if item["phase"] == "final_answer" {
+                        fin = Some(t.to_string());
+                    }
+                    last = Some(t.to_string());
+                }
+            }
+            "turn.completed" => used = crate::usage::Turn::from_codex(&e["usage"]),
+            "turn.failed" | "error" => failed = e["error"]["message"].as_str().or(e["message"].as_str()).map(str::to_string),
+            _ => {}
+        }
+    }
+    match fin.or(last) {
+        Some(t) => Ok((t, used)),
+        None => Err(failed.unwrap_or_else(|| "ChatGPT answered with nothing.".into())),
+    }
 }
 
 /// Fridae's toolbox overrides (`fridae` + `fridae-direct`) with bearer token passed via `FRIDAE_MCP_KEY`.
@@ -301,8 +484,8 @@ fn reported_model(log: &str, started: f64, turn: Option<&str>) -> Option<String>
     })
 }
 
-pub fn model_used(session: &str, started: f64, turn: Option<&str>) -> Option<String> {
-    let mut file = fs::File::open(crate::carry::codex_rollout(session)?).ok()?;
+pub fn model_used(session: &str, started: f64, turn: Option<&str>, codex_home: Option<&Path>) -> Option<String> {
+    let mut file = fs::File::open(crate::carry::codex_rollout(session, codex_home)?).ok()?;
     let start = file.metadata().ok()?.len().saturating_sub(4 * 1024 * 1024);
     file.seek(SeekFrom::Start(start)).ok()?;
     let mut bytes = Vec::new();
@@ -415,7 +598,34 @@ mod tests {
         ].map(|event| event.to_string()).join("\n");
         let start = crate::limits::iso_secs("2026-12-10T21:00:02Z").unwrap();
         assert_eq!(reported_model(&lines, start, None).as_deref(), Some("gpt-actual"));
+        assert_eq!(reported_model(&lines, start, Some("another-turn")), None);
         assert_eq!(reported_model(&lines, start + 3.0, None), None);
+    }
+
+    #[test]
+    fn a_side_run_forks_the_thread_ephemerally_read_only_and_keeps_only_the_final_answer() {
+        let args = |t: Option<&str>| aside_command(Path::new("/bin/codex"), Path::new("/tmp"), t, Some("gpt-x")).get_args().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>();
+        let forked = args(Some("th-1"));
+        assert_eq!(&forked[..3], ["exec", "fork", "th-1"]);
+        for want in ["--ephemeral", "--ignore-user-config", "sandbox_mode=\"read-only\"", "approval_policy=\"never\"", "shell_tool", "gpt-x"] {
+            assert!(forked.iter().any(|a| a == want), "{want} in {forked:?}");
+        }
+        assert!(!forked.iter().any(|a| a.contains("workspace-write") || a.contains("danger")), "{forked:?}");
+        assert_eq!(forked.last().unwrap(), "-");
+        assert!(!args(None).iter().any(|a| a == "fork"));
+
+        let printed = [
+            json!({"type": "item.completed", "item": {"type": "error", "message": "Code Mode is unavailable"}}),
+            json!({"type": "item.completed", "item": {"type": "agent_message", "text": "I'll check.", "phase": "commentary"}}),
+            json!({"type": "item.completed", "item": {"type": "agent_message", "text": "It is adding a lock.", "phase": "final_answer"}}),
+            json!({"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 3}}),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+        assert_eq!(aside_reply(&printed).unwrap().0, "It is adding a lock.");
+        assert_eq!(aside_reply(&json!({"type": "turn.failed", "error": {"message": "no thread"}}).to_string()).err().as_deref(), Some("no thread"));
     }
 
     #[test]
@@ -484,11 +694,28 @@ mod tests {
     #[test]
     fn parse_models_filters_and_sorts_by_priority() {
         let raw = r#"{"models":[
-            {"slug":"gpt-hidden","display_name":"Hidden","visibility":"hide","priority":0},
-            {"slug":"gpt-6.2-astra","display_name":"GPT-6.2-Astra","visibility":"list","priority":2},
-            {"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","priority":1}
+            {"slug":"gpt-hidden","display_name":"Hidden","visibility":"hide","priority":0,"supported_reasoning_levels":[{"effort":"persistent"}]},
+            {"slug":"gpt-6.2-astra","display_name":"GPT-6.2-Astra","visibility":"list","priority":2,"supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"}]},
+            {"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","priority":1,"supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"},{"effort":"unknown_tier"}]}
         ]}"#;
-        assert_eq!(parse_models(raw), vec![("gpt-6.2-sol".into(), "GPT-6.2-Sol".into()), ("gpt-6.2-astra".into(), "GPT-6.2-Astra".into())]);
+        let (models, efforts) = parse_catalog(raw);
+        assert_eq!(models, vec![("gpt-6.3-astra".into(), "GPT-6.3-Astra".into()), ("gpt-6.2-astra".into(), "GPT-6.2-Astra".into())]);
+        assert_eq!(parse_models(raw), models);
+        assert_eq!(efforts.get("gpt-6.3-astra").unwrap(), &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+        assert_eq!(efforts.get("gpt-6.2-astra").unwrap(), &["low", "ultra"]);
+        assert!(!efforts.contains_key("gpt-hidden"));
+    }
+
+    #[test]
+    fn refresh_due_handles_backoff_ttl_and_binary_upgrades() {
+        assert!(refresh_due(true, None, 0, false));
+        assert!(!refresh_due(true, Some(1), 1, false));
+        assert!(refresh_due(true, Some(backoff_secs(1)), 1, false));
+        // Loaded catalog stays fresh until TTL unless the codex binary changed
+        assert!(!refresh_due(false, Some(60), 0, false));
+        assert!(!refresh_due(false, Some(10), 0, true), "respects binary check cooldown");
+        assert!(refresh_due(false, Some(BINARY_CHECK_SECS), 0, true), "reloads after codex update");
+        assert!(refresh_due(false, Some(REFRESH_TTL_SECS), 0, false), "reloads after TTL even without binary change");
     }
 
     #[test]

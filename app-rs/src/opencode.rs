@@ -31,7 +31,9 @@ static AUTH_TRIED: AtomicBool = AtomicBool::new(false);
 static PRICES: Mutex<Option<Prices>> = Mutex::new(None);
 static RESTART: AtomicBool = AtomicBool::new(false);
 static PICK_TOLD: Mutex<Option<String>> = Mutex::new(None);
-static SERVER: Mutex<Option<Server>> = Mutex::new(None);
+// A server owns one account's sessions and integrations for its entire lifetime.
+static SERVERS: LazyLock<Mutex<HashMap<PathBuf, Server>>> = LazyLock::new(Default::default);
+static PROFILE_MODELS: LazyLock<Mutex<HashMap<String, HashSet<String>>>> = LazyLock::new(Default::default);
 static ACTIVE: Mutex<Option<HashMap<String, Arc<Active>>>> = Mutex::new(None);
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
@@ -109,13 +111,15 @@ fn settings() -> Value {
     })
 }
 
-fn environment(cmd: &mut Command) {
-    let s = store();
+fn environment(cmd: &mut Command) { profile_env(cmd, &store()); }
+
+/// Apply the same isolated data and configuration paths to login, probes and serve.
+pub fn profile_env(cmd: &mut Command, s: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::create_dir_all(&s);
-        let _ = fs::set_permissions(&s, fs::Permissions::from_mode(0o700));
+        let _ = fs::create_dir_all(s);
+        let _ = fs::set_permissions(s, fs::Permissions::from_mode(0o700));
     }
     for (k, _) in env::vars_os() {
         let ks = k.to_string_lossy();
@@ -289,6 +293,23 @@ pub fn parse_auth_list(text: &str) -> Vec<String> {
 }
 
 pub fn models() -> Vec<(String, String)> { lock(&MODELS).0.clone() }
+/// Update after an added account's model probe. A failed probe must not imply a plan.
+pub fn cache_profile_models(account: &str, output: &str) {
+    let ids = parse_models(output).into_iter().map(|(id, _)| id).collect();
+    lock(&PROFILE_MODELS).insert(account.to_string(), ids);
+}
+
+pub fn offers_for(account: Option<&str>, model: &str) -> bool {
+    let base = model.split('#').next().unwrap_or_default();
+    match account {
+        Some(name) => lock(&PROFILE_MODELS).get(name).is_some_and(|ids| ids.contains(base)),
+        None => {
+            let m = lock(&MODELS);
+            m.0.is_empty() || m.0.iter().any(|(id, _)| id == base)
+        }
+    }
+}
+
 pub fn signed_in() -> Vec<String> { lock(&SIGNED_IN).clone() }
 
 fn users_default() -> Option<String> {
@@ -1030,6 +1051,7 @@ pub fn instructions(project: Option<&str>, allowed: &[String], full: bool) -> St
 // ------------------------------------------------------------------- server
 
 struct Server {
+    dir: PathBuf,
     child: Child,
     port: u16,
     auth: String,
@@ -1058,11 +1080,13 @@ fn listening_port(line: &str) -> Option<u16> {
     line.split("listening on http://127.0.0.1:").nth(1)?.trim().trim_end_matches('/').parse().ok()
 }
 
-/// Serializes server startup without holding `SERVER`, so Stop and status never block on startup.
+/// Serializes server startup without holding `SERVERS`, so Stop and status never block on startup.
 static STARTING: Mutex<()> = Mutex::new(());
 
-fn ensure() -> Result<Conn, String> {
-    let check = || if crate::agents::shutting() { Some(Err("Fridae is closing.".into())) } else { running_conn().map(Ok) };
+fn ensure() -> Result<Conn, String> { ensure_for(&store()) }
+
+fn ensure_for(dir: &Path) -> Result<Conn, String> {
+    let check = || if crate::agents::shutting() { Some(Err("Fridae is closing.".into())) } else { running_conn(dir).map(Ok) };
     if let Some(res) = check() {
         return res;
     }
@@ -1070,14 +1094,15 @@ fn ensure() -> Result<Conn, String> {
     if let Some(res) = check() {
         return res;
     }
-    let server = start_server()?;
+    let exe = paths::find_opencode().ok_or("OpenCode is not installed.")?;
+    let server = start_server_in(&exe, dir)?;
     if crate::agents::shutting() {
         end_server(server);
         return Err("Fridae is closing.".into());
     }
-    let conn = Conn { port: server.port, auth: server.auth.clone() };
-    *lock(&SERVER) = Some(server);
-    note_costs(conn.clone());
+    let conn = server.conn();
+    lock(&SERVERS).insert(dir.to_path_buf(), server);
+    if dir == store() { note_costs(conn.clone()); }
     if !WATCHING.swap(true, Ordering::SeqCst) {
         std::thread::spawn(watch_idle);
     }
@@ -1105,6 +1130,14 @@ fn hash_str(s: &str) -> u64 {
 /// Pre-warms `opencode serve` in the background when OpenCode is installed.
 pub fn warm() { if paths::find_ai("opencode").is_some() { let _ = ensure(); } }
 
+/// Overlap startup with composing the first message, including after idle shutdown.
+/// The normal launch lock coalesces this with a send. No session or prompt is created.
+pub fn warm_on_select(ai: Option<&str>) {
+    if !cfg!(test) && ai == Some("opencode") {
+        std::thread::spawn(warm);
+    }
+}
+
 /// Drops any warm MCP servers kept for `agent_id` when the chat closes or is deleted.
 pub fn forget_chat(agent_id: &str) {
     let prefix = chat_prefix(agent_id);
@@ -1123,26 +1156,30 @@ pub fn forget_chat(agent_id: &str) {
     if removals.is_empty() {
         return;
     }
-    let Some(conn) = current() else { return };
+    let connections: HashMap<_, _> = lock(&SERVERS).values().map(|s| (s.port, s.conn())).collect();
     std::thread::spawn(move || {
         for (port, loc, name) in removals {
-            if port == conn.port {
-                let _ = request(&conn, "DELETE", &mcp_url(&name, &loc), None, Duration::from_secs(10));
+            if let Some(conn) = connections.get(&port) {
+                let _ = request(conn, "DELETE", &mcp_url(&name, &loc), None, Duration::from_secs(10));
             }
         }
     });
 }
 
-fn running_conn() -> Option<Conn> {
-    let mut guard = lock(&SERVER);
-    let s = guard.as_mut()?;
+impl Server {
+    fn conn(&self) -> Conn { Conn { port: self.port, auth: self.auth.clone() } }
+}
+
+fn running_conn(dir: &Path) -> Option<Conn> {
+    let mut guard = lock(&SERVERS);
+    let s = guard.get_mut(dir)?;
     if matches!(s.child.try_wait(), Ok(None)) {
         s.last_used = Instant::now();
-        return Some(Conn { port: s.port, auth: s.auth.clone() });
+        return Some(s.conn());
     }
     let port = s.port;
     procs::forget(s.child.id());
-    *guard = None;
+    guard.remove(dir);
     drop(guard);
     clear_server_caches(port);
     None
@@ -1155,22 +1192,20 @@ fn end_child(mut child: Child) {
     procs::forget(pid);
 }
 
-fn abandon(child: Child) {
+fn abandon(child: Child, dir: &Path) {
     end_child(child);
-    sweep_helpers();
+    sweep_helpers(dir);
 }
 
-fn start_server() -> Result<Server, String> {
-    let exe = paths::find_opencode().ok_or("OpenCode is not installed.")?;
-    start_server_at(&exe)
-}
+#[cfg(all(test, windows))]
+fn start_server_at(exe: &Path) -> Result<Server, String> { start_server_in(exe, &store()) }
 
-fn start_server_at(exe: &Path) -> Result<Server, String> {
+fn start_server_in(exe: &Path, dir: &Path) -> Result<Server, String> {
     let pw = password().ok_or("Fridae could not make a password for OpenCode's server (the system's random source could not be read), so it did not start it.")?;
     let mut cmd = Command::new(exe);
     cmd.args(["serve", "--hostname", "127.0.0.1", "--port", "0"]);
-    environment(&mut cmd);
-    cmd.env("OPENCODE_PASSWORD", &pw).current_dir(store()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    profile_env(&mut cmd, dir);
+    cmd.env("OPENCODE_PASSWORD", &pw).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
     let mut child = paths::end_with_app(&mut cmd).map_err(|e| format!("Could not start OpenCode: {e}"))?;
@@ -1206,7 +1241,7 @@ fn start_server_at(exe: &Path) -> Result<Server, String> {
     let port = match rx.recv_timeout(Duration::from_secs(30)) {
         Ok(p) => p,
         Err(_) => {
-            abandon(child);
+            abandon(child, dir);
             let said = lock(&tail).trim().to_string();
             return Err(if said.is_empty() { "OpenCode's server did not start.".into() } else { format!("OpenCode's server did not start: {said}") });
         }
@@ -1215,19 +1250,19 @@ fn start_server_at(exe: &Path) -> Result<Server, String> {
     // Verify OpenCode 2 API and mandatory password enforcement on both /api/info and /api/event.
     let with = call(&conn, "GET", "/api/info", None).map(|(s, _)| s);
     if with == Ok(404) {
-        abandon(child);
+        abandon(child, dir);
         return Err("Fridae needs OpenCode 2 or newer. Run `opencode upgrade` in a terminal, then send your message again.".into());
     }
     let without = [unauthenticated(port, "/api/info"), unauthenticated(port, "/api/event")];
     if with != Ok(200) || without != [Some(401), Some(401)] {
-        abandon(child);
+        abandon(child, dir);
         let fmt_opt = |o: Option<u16>| o.map_or_else(|| "nothing".into(), |s| s.to_string());
         return Err(format!(
             "OpenCode's server did not check its password the way Fridae requires (answered {} with it, {} and {} without it), so Fridae ended it. Updating OpenCode may help.",
             fmt_opt(with.ok()), fmt_opt(without[0]), fmt_opt(without[1])
         ));
     }
-    Ok(Server { child, port, auth, last_used: Instant::now() })
+    Ok(Server { dir: dir.to_path_buf(), child, port, auth, last_used: Instant::now() })
 }
 
 fn unauthenticated(port: u16, path: &str) -> Option<u16> {
@@ -1236,7 +1271,7 @@ fn unauthenticated(port: u16, path: &str) -> Option<u16> {
     read_head(&mut BufReader::new(s)).ok().map(|(status, _)| status)
 }
 
-fn current() -> Option<Conn> { lock(&SERVER).as_ref().map(|s| Conn { port: s.port, auth: s.auth.clone() }) }
+fn current(dir: &Path) -> Option<Conn> { lock(&SERVERS).get(dir).map(Server::conn) }
 
 fn active() -> MutexGuard<'static, Option<HashMap<String, Arc<Active>>>> {
     let mut g = lock(&ACTIVE);
@@ -1251,8 +1286,8 @@ fn watch_idle() {
         std::thread::sleep(Duration::from_secs(30));
         if stop_if_idle(IDLE) {
             let a = active();
-            let g = lock(&SERVER);
-            if a.as_ref().is_none_or(|a| a.is_empty()) && g.is_none() {
+            let g = lock(&SERVERS);
+            if a.as_ref().is_none_or(|a| a.is_empty()) && g.is_empty() {
                 WATCHING.store(false, Ordering::SeqCst);
                 return;
             }
@@ -1263,14 +1298,14 @@ fn watch_idle() {
 fn stop_if_idle(idle: Duration) -> bool {
     let (taken, nothing_left) = {
         let a = active();
-        let mut g = lock(&SERVER);
+        let mut g = lock(&SERVERS);
         let no_turn = a.as_ref().is_none_or(|a| a.is_empty());
-        let taken = if no_turn && g.as_ref().is_some_and(|s| s.last_used.elapsed() >= idle) { g.take() } else { None };
-        (taken, no_turn && g.is_none())
+        let taken: Vec<_> = g.extract_if(|dir, s| {
+            s.last_used.elapsed() >= idle && !a.as_ref().is_some_and(|m| m.values().any(|v| v.dir == *dir))
+        }).collect();
+        (taken, no_turn && g.is_empty())
     };
-    if let Some(s) = taken {
-        end_server(s);
-    }
+    for (_, s) in taken { end_server(s); }
     nothing_left
 }
 
@@ -1295,20 +1330,22 @@ fn leave(agent_id: &str, me: &Arc<Active>) -> Option<std::thread::JoinHandle<()>
             a.remove(agent_id);
         }
     }
-    if let Some(s) = lock(&SERVER).as_mut() {
+    if let Some(s) = lock(&SERVERS).get_mut(&me.dir) {
         s.last_used = Instant::now();
     }
     RESTART.load(Ordering::SeqCst).then(|| std::thread::spawn(restart_if_wanted))
 }
 
-fn stop_server_if(pred: impl FnOnce(&Server) -> bool) {
-    let taken = {
-        let mut g = lock(&SERVER);
-        if g.as_ref().is_some_and(pred) { g.take() } else { None }
-    };
-    if let Some(s) = taken {
-        end_server(s);
-    }
+fn stop_server_if(mut pred: impl FnMut(&Server) -> bool) {
+    let taken: Vec<_> = lock(&SERVERS).extract_if(|_, s| pred(s)).collect();
+    for (_, s) in taken { end_server(s); }
+}
+
+pub fn forget_profile(dir: &Path) {
+    let _one = lock(&STARTING);
+    if let Some(name) = dir.file_name().and_then(|n| n.to_str()) { lock(&PROFILE_MODELS).remove(name); }
+    let taken = lock(&SERVERS).remove(dir);
+    if let Some(s) = taken { end_server(s); }
 }
 
 fn stop_server() { stop_server_if(|_| true); }
@@ -1316,11 +1353,11 @@ fn stop_server_of(auth: &str) { stop_server_if(|s| s.auth == auth); }
 fn end_server(s: Server) {
     end_child(s.child);
     clear_server_caches(s.port);
-    sweep_helpers();
+    sweep_helpers(&s.dir);
 }
 
-fn sweep_helpers() {
-    let prefix = store().join("cache").join("opencode").join("bin").join("opencode-pty");
+fn sweep_helpers(dir: &Path) {
+    let prefix = dir.join("cache").join("opencode").join("bin").join("opencode-pty");
     if !prefix.exists() {
         return;
     }
@@ -1331,7 +1368,7 @@ fn sweep_helpers() {
 }
 
 /// Reaps any orphaned `opencode-pty` helpers left by a previous run.
-pub fn reap() { sweep_helpers(); }
+pub fn reap() { sweep_helpers(&store()); }
 
 /// Cancels any active sign-in and stops the OpenCode server and its helpers on app shutdown.
 pub fn shut_down() {
@@ -1556,16 +1593,22 @@ pub struct Spec {
 pub struct Ended {
     pub err: String,
     pub killed: bool,
+    /// Steering messages OpenCode had not read when the turn ended (oldest first), taken back out of its inbox so
+    /// the chat's queue sends them next.
+    pub left: Vec<String>,
 }
 
 #[derive(Default)]
 struct Active {
+    dir: PathBuf,
     session: Mutex<Option<String>>,
     server: Mutex<Option<String>>,
     cancelled: AtomicBool,
     done: AtomicBool,
     killed: AtomicBool,
     prompted: AtomicBool,
+    /// A steering message was handed to OpenCode this turn: its end is checked for one still on its way.
+    steered: AtomicBool,
 }
 
 /// Exports a saved OpenCode session for transfer between machines.
@@ -1586,12 +1629,85 @@ pub fn import_session(body: &Value) -> Result<(u16, Value), String> {
 }
 
 /// True if `session` still exists on the server (or server cannot be checked yet).
-pub fn chat_saved(session: &str) -> bool {
-    let Ok(conn) = ensure() else { return true };
+pub fn chat_saved(session: &str) -> bool { chat_saved_for(session, None) }
+
+pub fn chat_saved_for(session: &str, account_dir: Option<&Path>) -> bool {
+    let Ok(conn) = ensure_for(account_dir.unwrap_or(&store())) else { return true };
     if lock(&SESSION_CONFIGURED).contains_key(&(conn.port, session.to_string())) {
         return true;
     }
     !matches!(call(&conn, "GET", &session_url(session, ""), None), Ok((404, _)))
+}
+
+/// Whether `agent_id`'s turn runs on OpenCode right now and can take a steering message: its message is in, and the
+/// turn is neither stopping nor over.
+pub fn steer_ready(agent_id: &str) -> bool {
+    active().as_ref().and_then(|a| a.get(agent_id).cloned()).is_some_and(|me| takes_steer(&me))
+}
+
+fn takes_steer(me: &Active) -> bool {
+    me.prompted.load(Ordering::SeqCst) && !me.done.load(Ordering::SeqCst) && !me.cancelled.load(Ordering::SeqCst) && !me.killed.load(Ordering::SeqCst) && lock(&me.session).is_some()
+}
+
+/// Hands `text` to the running turn to be read before its next model call (OpenCode's "steer" delivery, which
+/// comes back at once and waits in the session's inbox). False when the turn is not running or OpenCode did not take
+/// it: the message then waits in the chat's queue instead.
+pub fn steer(agent_id: &str, text: &str) -> bool {
+    let me = active().as_ref().and_then(|a| a.get(agent_id).cloned());
+    let Some(me) = me.filter(|me| takes_steer(me)) else { return false };
+    let (Some(session), Some(conn)) = (lock(&me.session).clone(), current(&me.dir)) else { return false };
+    if lock(&me.server).as_deref() != Some(conn.auth.as_str()) {
+        return false; // the server was replaced under this turn
+    }
+    let took = matches!(request(&conn, "POST", &session_url(&session, "/prompt"), Some(&json!({"text": text, "delivery": "steer"})), STEER_WAIT), Ok((s, _)) if s < 300);
+    if took {
+        me.steered.store(true, Ordering::SeqCst);
+    }
+    took
+}
+
+const STEER_WAIT: Duration = Duration::from_secs(8);
+
+/// The steering messages waiting in the session's inbox: `(inbox id, text)`, oldest first.
+fn steers_waiting(conn: &Conn, session: &str) -> Vec<(String, String)> {
+    let Ok((200, text)) = request(conn, "GET", &session_url(session, "/inbox"), None, STEER_WAIT) else { return Vec::new() };
+    let v = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+    v["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["type"] == "user" && i["delivery"] == "steer")
+        .filter_map(|i| Some((i["id"].as_str()?.to_string(), i["payload"]["text"].as_str()?.to_string())))
+        .collect()
+}
+
+/// After a steered turn's work ended: whether the steering message is still to be read, in the session's inbox or as
+/// work OpenCode has already begun on it, so the turn is not over yet.
+fn steer_pending(conn: &Conn, session: &str) -> bool {
+    if !steers_waiting(conn, session).is_empty() {
+        return true;
+    }
+    match call(conn, "GET", &session_url(session, ""), None) {
+        Ok((200, v)) => {
+            let t = &v["data"]["time"];
+            t["busy"].as_u64().is_some_and(|b| t["idle"].as_u64().is_none_or(|i| b > i))
+        }
+        _ => false,
+    }
+}
+
+/// Takes the steering messages a stopped or failed turn never read back out of its inbox (OpenCode keeps them for
+/// the next message otherwise), to go first in the chat's queue.
+fn steer_left(me: &Active) -> Vec<String> {
+    let (Some(session), Some(conn)) = (lock(&me.session).clone(), current(&me.dir)) else { return Vec::new() };
+    if lock(&me.server).as_deref() != Some(conn.auth.as_str()) { return Vec::new(); }
+    let mut left = Vec::new();
+    for (id, text) in steers_waiting(&conn, &session) {
+        if matches!(request(&conn, "DELETE", &session_url(&session, &format!("/inbox/{}", quote(&id))), None, STEER_WAIT), Ok((s, _)) if s < 300) {
+            left.push(text);
+        }
+    }
+    left
 }
 
 fn reported_model(model: &Value) -> Option<String> {
@@ -1615,11 +1731,17 @@ fn model_ref(id: &str) -> Option<Value> {
 }
 
 /// Runs one turn on OpenCode, emitting normalized `Out` events to `put`.
-pub fn run(spec: &Spec, mut put: impl FnMut(Out)) -> Ended {
-    let me = Arc::new(Active::default());
+pub fn run(spec: &Spec, put: impl FnMut(Out)) -> Ended { run_for(spec, None, put) }
+
+pub fn run_for(spec: &Spec, account_dir: Option<&Path>, mut put: impl FnMut(Out)) -> Ended {
+    let dir = account_dir.map(Path::to_path_buf).unwrap_or_else(store);
+    let me = Arc::new(Active { dir, ..Active::default() });
     active().as_mut().unwrap().insert(spec.agent_id.clone(), me.clone());
-    let ended = run_with(spec, &me, &mut put);
+    let mut ended = run_with(spec, &me, &mut put);
     me.done.store(true, Ordering::SeqCst);
+    if me.steered.load(Ordering::SeqCst) {
+        ended.left = steer_left(&me);
+    }
     if let Some(m) = lock(&ONCE).as_mut() {
         m.remove(&spec.agent_id);
     }
@@ -1627,9 +1749,9 @@ pub fn run(spec: &Spec, mut put: impl FnMut(Out)) -> Ended {
     Ended { killed: me.killed.load(Ordering::SeqCst), ..ended }
 }
 
-fn fail(err: impl Into<String>) -> Ended { Ended { err: err.into(), killed: false } }
+fn fail(err: impl Into<String>) -> Ended { Ended { err: err.into(), ..Ended::default() } }
 fn run_with(spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Ended {
-    ensure().map_or_else(fail, |conn| turn_on(&conn, spec, me, put))
+    ensure_for(&me.dir).map_or_else(fail, |conn| turn_on(&conn, spec, me, put))
 }
 fn turn_on(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(Out)) -> Ended {
     *lock(&me.server) = Some(conn.auth.clone());
@@ -1774,7 +1896,16 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
     match call(&conn, "POST", &session_url(&session, &format!("/{route}")), Some(&body)) {
         Ok((s, _)) if (compact_only && s < 300) || s == 200 => {}
         Ok((409, _)) => return Err("OpenCode is still busy with this chat's last message. Wait a moment, or press Stop, then send again.".into()),
-        Ok((s, v)) => return Err(format!("{} ({s}): {}", if compact_only { "OpenCode could not compact this chat" } else { "OpenCode did not take the message" }, said(&v))),
+        Ok((s, v)) => {
+            if !compact_only && (400..500).contains(&s)
+                && let Some(why) = prompt_failure(&v, spec.model.as_deref())
+            {
+                put(Out::Failed(why));
+                put(Out::Finished);
+                return Ok(Ended::default());
+            }
+            return Err(format!("{} ({s}): {}", if compact_only { "OpenCode could not compact this chat" } else { "OpenCode did not take the message" }, said(&v)));
+        }
         Err(e) => return Err(e),
     }
     me.prompted.store(true, Ordering::SeqCst);
@@ -1829,7 +1960,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
             }
             if d.once && !rules_intact(&conn, &session, &rules) {
                 kill_tampered(&conn, me, put);
-                break Ended { err: String::new(), killed: true };
+                break Ended { killed: true, ..Ended::default() };
             }
             let mut body = json!({"decision": if d.once { "once" } else { "reject" }});
             if !d.once {
@@ -1841,6 +1972,10 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
             }
         }
         if step.ended {
+            if e["type"] == "session.execution.succeeded" && me.steered.swap(false, Ordering::SeqCst) && steer_pending(&conn, &session) {
+                progress = Instant::now(); // the steering message is read as the next piece of this same turn
+                continue;
+            }
             break Ended::default();
         }
     };
@@ -1993,10 +2128,16 @@ fn advice_writers_from(listed: &[String], general: &[String]) -> Vec<String> {
 /// Runs a tool-free, deny-all OpenCode session that returns only model text and deletes itself afterward.
 #[cfg_attr(test, allow(dead_code))]
 pub fn write_only(model: &str, prompt: &str, cancel: &AtomicBool) -> Result<Written, Failed> {
+    write_only_for(None, model, prompt, cancel)
+}
+
+#[cfg_attr(test, allow(dead_code))]
+pub fn write_only_for(profile: Option<&Path>, model: &str, prompt: &str, cancel: &AtomicBool) -> Result<Written, Failed> {
+    let dir = profile.map(Path::to_path_buf).unwrap_or_else(store);
     let key = format!("writer-{}", paths::random_hex(1));
-    let me = Arc::new(Active::default());
+    let me = Arc::new(Active { dir: dir.clone(), ..Active::default() });
     active().as_mut().unwrap().insert(key.clone(), me.clone());
-    let out = match ensure() {
+    let out = match ensure_for(&dir) {
         Ok(conn) => write_only_on(&conn, model, prompt, cancel, &crate::compact::folder()),
         Err(why) => Err(Failed { why, server: true }),
     };
@@ -2118,14 +2259,17 @@ fn sweep_writers(conn: &Conn, folder: &Path, now: f64) {
 pub fn stop(agent_id: &str, saved: Option<String>) {
     let me = active().as_ref().and_then(|a| a.get(agent_id).cloned());
     let Some(me) = me else {
-        if let (Some(s), Some(conn)) = (saved, current()) {
-            interrupt_session(&conn, &s);
+        if let Some(s) = saved {
+            let conns: Vec<_> = lock(&SERVERS).values().map(Server::conn).collect();
+            for conn in conns {
+                interrupt_session(&conn, &s);
+            }
         }
         return;
     };
     me.cancelled.store(true, Ordering::SeqCst);
     let session = lock(&me.session).clone();
-    if let (Some(s), Some(conn)) = (session, current()) {
+    if let (Some(s), Some(conn)) = (session, current(&me.dir)) {
         std::thread::spawn(move || interrupt_session(&conn, &s));
     }
     let setup_until = Instant::now() + SETUP_WAIT;
@@ -2399,6 +2543,7 @@ pub struct Turn {
     commands: HashMap<String, String>,
     searches: HashMap<String, String>,
     last_step: Option<u64>,
+    saw_model_step: bool,
     pub compact_only: bool,
 }
 
@@ -2441,6 +2586,11 @@ impl Turn {
         }
         if let Some(model) = reported_model(&d["model"]) { step.outs.push(Out::Model(model)); }
         match e["type"].as_str().unwrap_or("") {
+            // Some models reason silently. A step starts even when no reasoning text is exposed.
+            "session.step.started" | "session.step.first-token" if !self.saw_model_step => {
+                self.saw_model_step = true;
+                step.outs.push(Out::Starting("thinking"));
+            }
             k @ ("session.reasoning.delta" | "session.text.delta") => {
                 if let Some(piece) = d["delta"].as_str().filter(|t| !t.is_empty()) {
                     step.outs.push(if k == "session.text.delta" { Out::TextDelta(piece.into()) } else { Out::ThinkingDelta(piece.into()) });
@@ -2565,6 +2715,14 @@ fn picture(c: &Value) -> Option<String> {
         return (head.starts_with("data:image/") && head.ends_with(";base64") && !data.is_empty()).then(|| data.to_string());
     }
     (c["type"] == "image").then(|| c["data"].as_str().filter(|d| !d.is_empty()).map(str::to_string)).flatten()
+}
+
+// A provider can refuse a prompt before it emits an SSE event. Preserve the
+// reported usage failure without folding an HTTP status into the quota message.
+fn prompt_failure(body: &Value, model: Option<&str>) -> Option<String> {
+    let error = body.get("error").filter(|e| !e.is_null()).unwrap_or(body);
+    let message = error["message"].as_str().or(error.as_str())?.to_lowercase();
+    (message.contains("usage limit") || message.contains("quota")).then(|| failure_text(error, model))
 }
 
 fn failure_text(err: &Value, model: Option<&str>) -> String {
@@ -2747,6 +2905,26 @@ mod tests {
         #[cfg(unix)]
         paths::own_group(&mut c);
         c
+    }
+
+    #[test]
+    fn steering_needs_a_turn_with_its_message_in_and_a_server_to_take_it() {
+        let me = Arc::new(Active::default());
+        active().as_mut().unwrap().insert("steer-test".into(), me.clone());
+        assert!(!steer_ready("steer-test"), "its message is not in yet");
+        me.prompted.store(true, Ordering::SeqCst);
+        assert!(!steer_ready("steer-test"), "no session yet");
+        *lock(&me.session) = Some("ses_steer".into());
+        assert!(steer_ready("steer-test"));
+        assert!(!steer("steer-test", "Use blue instead"), "no server of its own to take it: the message waits in the queue");
+        assert!(!me.steered.load(Ordering::SeqCst));
+        me.cancelled.store(true, Ordering::SeqCst);
+        assert!(!steer_ready("steer-test"), "stopping");
+        me.cancelled.store(false, Ordering::SeqCst);
+        me.done.store(true, Ordering::SeqCst);
+        assert!(!steer_ready("steer-test"), "over");
+        leave("steer-test", &me);
+        assert!(!steer_ready("steer-test") && !steer("steer-test", "x"), "no such turn");
     }
 
     #[test]
@@ -3303,6 +3481,15 @@ mod tests {
     }
 
     #[test]
+    fn silent_model_steps_end_the_connection_phase_before_any_text() {
+        let mut turn = Turn::new("c1", &ours(), None);
+        let step = json!({"type":"session.step.started","data":{"sessionID":SID}});
+        assert!(turn.feed("another", &step).outs.is_empty());
+        assert!(matches!(&turn.feed(SID, &step).outs[..], [Out::Starting("thinking")]));
+        assert!(turn.feed(SID, &step).outs.is_empty());
+    }
+
+    #[test]
     fn a_turn_reads_like_the_chat_shows_it() {
         let mut t = Turn::new("c1", &ours(), Some("opencode/big-pickle".into()));
         assert!(feed(&mut t, SHELL_STARTED).outs.is_empty(), "the name comes first, the call after");
@@ -3436,6 +3623,16 @@ mod tests {
         let d = decide("external_directory", &["/Users/x/elsewhere/*".into()], &["git".into()]);
         assert!(!d.once && d.blocked.is_empty() && d.message.contains("outside"));
         assert!(!decide("edit", &["a.txt".into()], &[]).once);
+    }
+
+    #[test]
+    fn an_immediate_opencode_prompt_rejection_reports_the_same_quota_as_a_streamed_failure() {
+        let msg = "OpenCode Go weekly usage limit reached.";
+        let err = json!({"type":"provider.go-limit", "message":msg, "retryAfterMs":180000});
+        let body = json!({"error":err});
+        assert_eq!(prompt_failure(&body, None), Some(failure_text(&err, None)));
+        assert_eq!(prompt_failure(&json!({"message":msg}), None).as_deref(), Some(msg));
+        assert_eq!(prompt_failure(&json!({"code":429}), None), None);
     }
 
     #[test]
@@ -3851,10 +4048,44 @@ mod tests {
     }
 
     #[test]
+    fn added_opencode_catalog_requires_the_exact_route_and_allows_effort_suffixes() {
+        let name = "opencode-2-modeltest";
+        cache_profile_models(name, "opencode-go/model-1\nopencode/model-2");
+        assert!(offers_for(Some(name), "opencode-go/model-1#high"));
+        assert!(!offers_for(Some(name), "opencode/model-1"));
+        assert!(!offers_for(Some(name), "opencode-go/model-2"));
+        assert!(!offers_for(Some("opencode-2-unknown"), "opencode-go/model-1"));
+        cache_profile_models(name, "");
+        assert!(!offers_for(Some(name), "opencode-go/model-1"));
+    }
+
+    #[test]
+    fn added_opencode_account_uses_separate_runtime_and_cli_storage() {
+        let _state = TEST_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let extra = paths::test_dir("extra-oc-profile");
+        let mut cli = Command::new("unused");
+        profile_env(&mut cli, &extra);
+        let vars: HashMap<_, _> = cli.get_envs().filter_map(|(k, v)| v.map(|v| (k.to_string_lossy(), PathBuf::from(v)))).collect();
+        for (key, dir) in [("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state"), ("OPENCODE_CONFIG_DIR", "config")] {
+            assert_eq!(vars[key], extra.join(dir));
+            assert_ne!(vars[key], store().join(dir));
+        }
+        let extra_server = Server { dir: extra.clone(), child: stand_in().start().unwrap(), port: 2, auth: "test".into(), last_used: Instant::now() };
+        let pid = extra_server.child.id();
+        lock(&SERVERS).insert(extra.clone(), extra_server);
+        assert_eq!(running_conn(&extra).unwrap().port, 2);
+        assert!(running_conn(&store()).is_none());
+        assert!(running_conn(&paths::test_dir("another-oc-profile")).is_none());
+        forget_profile(&extra);
+        assert!(!still_runs(pid));
+        assert!(running_conn(&extra).is_none());
+    }
+
+    #[test]
     fn a_sign_in_during_a_turn_keeps_the_old_list_and_server_until_the_turn_is_over() {
         let _state = TEST_STATE.lock().unwrap_or_else(|e| e.into_inner());
         set_for_test(UNSIGNED_LIST, &[], true);
-        let turn = Arc::new(Active::default());
+        let turn = Arc::new(Active { dir: store(), ..Active::default() });
         active().as_mut().unwrap().insert("restart-test".into(), turn.clone());
         // a turn whose server is still starting (none yet): the restart is not taken for done
         login_ended(true);
@@ -3862,11 +4093,11 @@ mod tests {
         // a stand-in for the server: a process in a group of its own
         let child = stand_in().start().unwrap();
         let pid = child.id();
-        *SERVER.lock().unwrap() = Some(Server { child, port: 1, auth: "Basic test".into(), last_used: Instant::now() });
+        SERVERS.lock().unwrap().insert(store(), Server { dir: store(), child, port: 1, auth: "Basic test".into(), last_used: Instant::now() });
         // the sign-in ends while the turn runs (again, as the sign-in's own thread calls it): the server is left alone,
         // and so is the list: experts started meanwhile are given models the old server is known to run
         login_ended(true);
-        assert!(SERVER.lock().unwrap().is_some() && RESTART.load(Ordering::SeqCst), "a running turn keeps its server");
+        assert!(SERVERS.lock().unwrap().contains_key(&store()) && RESTART.load(Ordering::SeqCst), "a running turn keeps its server");
         assert_eq!(models().len(), 11, "the list from before the sign-in");
         assert_eq!(pick_model(Some("opencode-go/kimi-k3")).as_deref(), Some("opencode/big-pickle"), "still chosen from it");
         let st = state();
@@ -3877,7 +4108,7 @@ mod tests {
         // dropped and asked for again, with the sign-in
         let restart = leave("restart-test", &turn).expect("the restart that waited");
         restart.join().unwrap();
-        assert!(SERVER.lock().unwrap().is_none() && !RESTART.load(Ordering::SeqCst));
+        assert!(!SERVERS.lock().unwrap().contains_key(&store()) && !RESTART.load(Ordering::SeqCst));
         assert!(!still_runs(pid), "the old server is gone");
         assert!(models().is_empty() && state()["known"] == false, "asked for again: nothing is claimed meanwhile");
         assert_eq!(remember_pick("opencode/flint-40b-free"), Err("That model is not in the list any more. Pick another."));
@@ -3960,7 +4191,7 @@ mod tests {
     fn stop_ends_the_server_only_for_a_turn_the_server_has_taken() {
         for prompted in [false, true] {
             let id = format!("stop-setup-{prompted}");
-            let me = Arc::new(Active::default());
+            let me = Arc::new(Active { dir: store(), ..Active::default() });
             *me.server.lock().unwrap() = Some("not-the-running-server".into());
             me.prompted.store(prompted, Ordering::SeqCst);
             active().as_mut().unwrap().insert(id.clone(), me.clone());
@@ -3977,7 +4208,7 @@ mod tests {
         // Stop pressed while the turn is set up; the server takes the message just before STOP_WAIT has passed, and the
         // turn ends a moment after: the server is not ended for it
         let id = "stop-late-prompt".to_string();
-        let me = Arc::new(Active::default());
+        let me = Arc::new(Active { dir: store(), ..Active::default() });
         *me.server.lock().unwrap() = Some("not-the-running-server".into());
         active().as_mut().unwrap().insert(id.clone(), me.clone());
         let turn = {

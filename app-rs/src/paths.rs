@@ -2843,6 +2843,24 @@ pub fn set_background_mode(body: &Value) -> Value {
     json!({"ok": true, "background_mode": background_mode_on()})
 }
 
+pub const PROMPT_SUGGESTIONS_KEY: &str = "prompt_suggestions";
+
+/// Whether a chat may show a predicted next prompt in its empty composer (Settings, General). On unless turned off.
+pub(crate) fn prompt_suggestions_on_in(cfg: &Map<String, Value>) -> bool {
+    cfg_bool_in(cfg, PROMPT_SUGGESTIONS_KEY, true)
+}
+
+pub fn prompt_suggestions_on() -> bool {
+    prompt_suggestions_on_in(&load_config_arc())
+}
+
+pub fn set_prompt_suggestions(body: &Value) -> Value {
+    if let Some(on) = body["on"].as_bool() {
+        update_config(|cfg| cfg.insert(PROMPT_SUGGESTIONS_KEY.into(), json!(on)));
+    }
+    json!({"ok": true, "prompt_suggestions": prompt_suggestions_on()})
+}
+
 pub const AUTONOMOUS_AGENTS_KEY: &str = "autonomous_agents";
 
 pub fn autonomous_agents_on_of(cfg: &Map<String, Value>, always_on_host: bool) -> bool {

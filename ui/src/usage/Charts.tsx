@@ -1,5 +1,5 @@
 /* Usage's quota limit bars (LimitWindows, useNow) and daily stacked activity chart (Days, aiColor). */
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { UsageDay } from "../store";
 import { aiName } from "../ai";
 import { PACE, formatResetsAt, formatResetsIn, paceOf, paceRemainingPercent, remainingPercent, type Win } from "./limits";
@@ -54,67 +54,147 @@ const AI_COLORS: Record<string, string> = {
 };
 export const aiColor = (id: string) => AI_COLORS[id] || "var(--dim)";
 
-const fmtDay = (at: number, mode: "narrow" | "short" | "long") => new Date(at * 1000).toLocaleDateString([],
-  mode === "long" ? { weekday: "long", day: "numeric", month: "long" } : mode === "short" ? { month: "numeric", day: "numeric" } : { weekday: "narrow" });
+const fmtDay = (at: number, mode: "short" | "long") => new Date(at * 1000).toLocaleDateString([],
+  mode === "long" ? { weekday: "long", day: "numeric", month: "long" } : { month: "short", day: "numeric" });
 
-function nice(n: number) {
-  if (n <= 0) return 1;
-  const p = Math.pow(10, Math.floor(Math.log10(n))), f = n / p;
-  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+/* The axis: the smallest 1/2/5 x 10^n step that covers `max` in at most four intervals. Turns never step below 1. */
+function axis(max: number, metric: UsageMetric) {
+  const floor = metric === "cost" ? 0.01 : 1, raw = Math.max(max, floor) / 4;
+  const p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  const step = Math.max(floor, (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p), n = Math.max(2, Math.ceil(Math.max(max, floor) / step - 1e-9));
+  return { top: step * n, ticks: Array.from({ length: n + 1 }, (_, i) => step * (n - i)) };
 }
 
-const PLOT_BAR_PX = 118;
-const METRIC_NOUN: Record<UsageMetric, string> = { turns: "turns", cost: "est. API value", total: "total tokens", new: "new tokens" };
+const VW = 1000, VH = 400;
+/* A monotone cubic through the points (Fritsch-Carlson tangents as Bezier handles): it never dips under a day's value,
+   so a quiet day stays on the baseline instead of swinging below zero. */
+function curve(xs: number[], ys: number[], skip?: (i: number) => boolean): string {
+  const n = xs.length;
+  if (n < 2) return "";
+  const d: number[] = [], m: number[] = new Array(n);
+  for (let i = 0; i < n - 1; i++) d.push((ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]));
+  m[0] = d[0]; m[n - 1] = d[n - 2];
+  for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    if (d[i] === 0) { m[i] = m[i + 1] = 0; continue; }
+    const a = m[i] / d[i], b = m[i + 1] / d[i], h = Math.hypot(a, b);
+    if (h > 3) { m[i] = (3 * a / h) * d[i]; m[i + 1] = (3 * b / h) * d[i]; }
+  }
+  const r = (v: number) => Math.round(v * 100) / 100;
+  let out = "", pen = false;
+  for (let i = 0; i < n - 1; i++) {
+    if (skip?.(i)) { pen = false; continue; }
+    const w = (xs[i + 1] - xs[i]) / 3;
+    if (!pen) { out += `M${r(xs[i])},${r(ys[i])}`; pen = true; }
+    out += `C${r(xs[i] + w)},${r(ys[i] + m[i] * w)} ${r(xs[i + 1] - w)},${r(ys[i + 1] - m[i + 1] * w)} ${r(xs[i + 1])},${r(ys[i + 1])}`;
+  }
+  return out;
+}
 
-export function Days({ days, ais, metric, label }: { days: UsageDay[]; ais: string[]; metric: UsageMetric; label: string }) {
-  const [at, setAt] = useState(-1);
-  const totals = days.map((d) => ais.reduce((a, id) => a + metricValue(d.by[id], metric), 0));
-  const maxVal = Math.max(...totals, 0);
-  const top = metric === "cost" ? Math.max(Math.ceil(maxVal * 10) / 10, 0.1) : Math.max(nice(Math.max(maxVal, 1)), 1);
-  const avg = totals.length ? totals.reduce((a, b) => a + b, 0) / totals.length : 0;
-  const avgPct = maxVal > 0 ? Math.min(100, (avg / top) * 100) : 0;
-  const tip = at >= 0 && at < days.length ? days[at] : null;
+const METRIC_NOUN: Record<UsageMetric, string> = { turns: "turns", cost: "est. API value", total: "total tokens", new: "new tokens" };
+type Hover = { i: number; x: number; y: number; keys?: boolean };
+
+/* Each day of the window as a smooth line and a soft area per AI, every one drawn from zero (not stacked). The crosshair
+   snaps to the nearest day; Left and Right move it from the keyboard. `note` draws the empty frame with a line of words. */
+export function Days({ days, ais, metric, label, note }: { days: UsageDay[]; ais: string[]; metric: UsageMetric; label: string; note?: string }) {
+  const [hov, setHov] = useState<Hover | null>(null);
+  const plot = useRef<HTMLDivElement>(null), tipEl = useRef<HTMLDivElement>(null);
+  const n = days.length, idle = !!note || !n;
+  const vals = ais.map((id) => days.map((d) => metricValue(d.by[id], metric)));
+  const totals = days.map((_, i) => vals.reduce((a, v) => a + v[i], 0));
+  const peak = Math.max(0, ...vals.map((v) => Math.max(0, ...v)));
+  const { top, ticks } = axis(peak, metric);
+  const xOf = (i: number) => (n > 1 ? i / (n - 1) : 0.5), yOf = (v: number) => 1 - v / top;
+  const xs = days.map((_, i) => xOf(i) * VW);
+  /* the tallest series goes down first, so a small one is never buried under a big one's area */
+  const order = ais.map((id, k) => ({ id, v: vals[k], peak: Math.max(0, ...vals[k]) })).sort((a, b) => b.peak - a.peak);
+  const at = hov && hov.i >= 0 && hov.i < n ? hov.i : -1, tip = at >= 0 ? days[at] : null;
   const tipTurns = tip ? ais.reduce((a, id) => a + (tip.by[id]?.turns || 0), 0) : 0;
   const tipCost = tip ? ais.reduce((a, id) => a + (tip.by[id]?.cost || 0), 0) : 0;
-  const wide = days.length > 16, metricNoun = METRIC_NOUN[metric];
+  const noun = METRIC_NOUN[metric], dayName = (i: number, mode: "short" | "long") => (i === n - 1 ? "Today" : fmtDay(days[i].at, mode));
+  const said = (i: number) => `${dayName(i, "long")}: ${totals[i] ? `${formatMetric(totals[i], metric)} ${noun}` : "nothing"}`;
 
+  const near = (ev: PointerEvent) => {
+    const r = plot.current!.getBoundingClientRect(), rel = Math.min(1, Math.max(0, (ev.clientX - r.left) / Math.max(1, r.width)));
+    setHov({ i: n > 1 ? Math.round(rel * (n - 1)) : 0, x: ev.clientX - r.left, y: ev.clientY - r.top });
+  };
+  const onKey = (ev: KeyboardEvent) => {
+    const step = ev.key === "ArrowLeft" ? -1 : ev.key === "ArrowRight" ? 1 : 0;
+    if (ev.key === "Escape") { if (hov) { ev.stopPropagation(); setHov(null); } return; }
+    const to = ev.key === "Home" ? 0 : ev.key === "End" ? n - 1 : step ? Math.min(n - 1, Math.max(0, (at < 0 ? (step > 0 ? -1 : n) : at) + step)) : -1;
+    if (to < 0 || idle) return;
+    ev.preventDefault();
+    setHov({ i: to, x: xOf(to) * plot.current!.clientWidth, y: 0, keys: true });
+  };
+  /* 12px off the pointer, flipped to the other side when it would leave the plot */
+  useLayoutEffect(() => {
+    const t = tipEl.current, p = plot.current;
+    if (!t || !p || !hov) return;
+    const w = t.offsetWidth, h = t.offsetHeight, pw = p.clientWidth, ph = p.clientHeight;
+    const x = hov.x + 12 + w > pw ? hov.x - 12 - w : hov.x + 12, y = hov.keys ? 0 : Math.min(hov.y + 12, ph - h);
+    t.style.transform = `translate(${Math.round(Math.min(Math.max(0, x), Math.max(0, pw - w)))}px,${Math.round(Math.max(-8, y))}px)`;
+  }, [hov, metric, n]);
+
+  const mid = n > 2 ? Math.floor((n - 1) / 2) : -1;
   return (
-    <div class="days">
-      <div class="days-plot" onMouseLeave={() => setAt(-1)}>
-        <div class="days-grid" aria-hidden="true">
-          <span data-v={formatMetric(top, metric)} /><span data-v={formatMetric(top / 2, metric)} /><span data-v={metric === "cost" ? "$0" : "0"} />
+    <div class={"uc" + (idle ? " idle" : "")}>
+      <div class="uc-frame">
+        <div class="uc-grid" aria-hidden="true">
+          {(idle ? [3, 2, 1, 0] : ticks).map((v) => <span key={v} data-v={idle ? "" : formatMetric(v, metric)} />)}
         </div>
-        {avgPct > 3 && avgPct < 94 && Math.abs(avgPct - 50) > 10 && (
-          <div class="days-avg" style={{ bottom: `calc(22px + ${(avgPct * PLOT_BAR_PX / 100).toFixed(1)}px)` }} title={"Daily average: " + formatMetric(avg, metric)}>
-            <span>avg {formatMetric(avg, metric)}</span>
-          </div>
-        )}
-        <ol class={"days-cols" + (wide ? " wide" : "")} aria-label={label}>
-          {days.map((d, i) => {
-            const t = totals[i], last = i === days.length - 1, showTick = !wide || last || i === 0 || (days.length - 1 - i) % 5 === 0;
-            const said = `${fmtDay(d.at, "long")}: ${t ? `${formatMetric(t, metric)} ${metricNoun}` : "nothing"}`;
-            const segments = ais.length > 1 ? ais.map((id) => ({ id, v: metricValue(d.by[id], metric) })).filter((s) => s.v > 0) : [];
-            return (
-              <li key={d.at} class={"days-col" + (last ? " today" : "") + (i === at ? " on" : "")} tabindex={0} aria-label={said} onMouseEnter={() => setAt(i)} onFocus={() => setAt(i)} onBlur={() => setAt(-1)}>
-                <span class="days-bar" style={{ height: (t / top) * 100 + "%" }}>
-                  {segments.map((seg) => <i key={seg.id} class="days-seg" style={{ height: (seg.v / t) * 100 + "%", background: aiColor(seg.id) }} />)}
-                </span>
-                <small aria-hidden="true">{showTick ? (last ? "Today" : fmtDay(d.at, wide ? "short" : "narrow")) : ""}</small>
-              </li>
-            );
-          })}
-        </ol>
-        {tip && (
-          <div class="days-tip" role="presentation" style={{ left: `calc(48px + (100% - 48px) * ${(at + 0.5) / days.length})` }} data-side={at >= days.length * 0.52 ? "left" : "right"}>
-            <b>{at === days.length - 1 ? "Today" : fmtDay(tip.at, "long")}</b>
-            <span class="days-tip-n">{totals[at] ? formatMetric(totals[at], metric) + (metric === "cost" || metric === "turns" ? "" : " " + metricNoun) : "Nothing used"}</span>
-            {tipTurns > 0 && metric !== "turns" && <span class="days-tip-sub">{tipTurns} {tipTurns === 1 ? "turn" : "turns"}{tipCost > 0 && metric !== "cost" ? " · $" + tipCost.toFixed(2) : ""}</span>}
-            {ais.length > 1 && ais.filter((id) => metricValue(tip.by[id], metric) > 0).map((id) => (
-              <span key={id} class="days-tip-row"><i class="us-sw" style={{ background: aiColor(id) }} />{aiName(id)}<em>{formatMetric(metricValue(tip.by[id], metric), metric)}</em></span>
-            ))}
+        {idle ? <p class="uc-note" role="status">{note || "Nothing to show yet."}</p> : (
+          <div class="uc-plot" ref={plot} tabindex={0} role="group" aria-label={label + ". Left and Right arrows read each day."}
+            onPointerMove={near} onPointerDown={near} onPointerLeave={(ev) => { if (ev.pointerType === "mouse") setHov(null); }}
+            onKeyDown={onKey} onBlur={() => setHov(null)}>
+            <svg class="uc-svg" key={metric + n} viewBox={`0 0 ${VW} ${VH}`} preserveAspectRatio="none" aria-hidden="true">
+              {order.map(({ id, v }) => {
+                /* a stretch with nothing used is left to the baseline, so idle AIs do not pile their colours on it */
+                const ys = v.map((y) => yOf(y) * VH), fill = curve(xs, ys), line = curve(xs, ys, (i) => !v[i] && !v[i + 1]);
+                return fill && <g key={id} style={{ "--c": aiColor(id) }}>
+                  <path class="uc-area" d={`${fill}L${VW},${VH}L0,${VH}Z`} />
+                  {line && <path class="uc-line" d={line} vector-effect="non-scaling-stroke" />}
+                </g>;
+              })}
+            </svg>
+            {n === 1 && order.map(({ id, v }) => <i key={id} class="uc-dot" style={{ left: "50%", top: yOf(v[0]) * 100 + "%", background: aiColor(id) }} />)}
+            {tip && <>
+              <span class="uc-cross" style={{ left: xOf(at) * 100 + "%" }} />
+              {order.filter(({ v }) => v[at] > 0).map(({ id, v }) => <i key={id} class="uc-dot" style={{ left: xOf(at) * 100 + "%", top: yOf(v[at]) * 100 + "%", background: aiColor(id) }} />)}
+              <div class="uc-tip" ref={tipEl} role="presentation">
+                <b>{dayName(at, "long")}</b>
+                {tipTurns > 0 && metric !== "turns" && <span class="uc-tip-sub">{tipTurns} {tipTurns === 1 ? "turn" : "turns"}{tipCost > 0 && metric !== "cost" ? " · $" + tipCost.toFixed(2) : ""}</span>}
+                {!totals[at] && <span class="uc-tip-sub">Nothing used</span>}
+                {ais.filter((_, k) => vals[k][at] > 0).map((id) => (
+                  <span key={id} class="uc-tip-row"><i class="us-sw" style={{ background: aiColor(id) }} />{aiName(id)}<em>{formatMetric(metricValue(tip.by[id], metric), metric)}</em></span>
+                ))}
+                {ais.length > 1 && totals[at] > 0 && <span class="uc-tip-row total">Total<em>{formatMetric(totals[at], metric)}</em></span>}
+              </div>
+            </>}
+            <span class="uc-sr" aria-live="polite">{at >= 0 && hov?.keys ? said(at) : ""}</span>
           </div>
         )}
       </div>
+      <div class="uc-x" aria-hidden="true">
+        {!idle && n > 0 && <span>{dayName(0, "short")}</span>}
+        {!idle && mid > 0 && <span class="mid" style={{ left: xOf(mid) * 100 + "%" }}>{dayName(mid, "short")}</span>}
+        {!idle && n > 1 && <span class="today">Today</span>}
+      </div>
+      {!idle && <table class="uc-sr">
+        <caption>{label}</caption>
+        <thead><tr><th scope="col">Day</th>{ais.map((id) => <th scope="col" key={id}>{aiName(id)}</th>)}{ais.length > 1 && <th scope="col">Total</th>}</tr></thead>
+        <tbody>{days.map((d, i) => <tr key={d.at}><th scope="row">{dayName(i, "long")}</th>{ais.map((id, k) => <td key={id}>{formatMetric(vals[k][i], metric)}</td>)}{ais.length > 1 && <td>{formatMetric(totals[i], metric)}</td>}</tr>)}</tbody>
+      </table>}
+    </div>
+  );
+}
+
+/* Each AI's share of the window as one segmented bar; the legend under it is its key. */
+export function ShareBar({ parts, label }: { parts: { id: string; value: number; said: string }[]; label: string }) {
+  const sum = parts.reduce((a, p) => a + p.value, 0);
+  if (!(sum > 0)) return null;
+  return (
+    <div class="us-share" role="img" aria-label={label + ": " + parts.filter((p) => p.value > 0).map((p) => `${aiName(p.id)} ${Math.round((p.value / sum) * 100)}%`).join(", ")}>
+      {parts.filter((p) => p.value > 0).map((p) => <i key={p.id} style={{ flex: `${(p.value / sum) * 100} 1 0`, background: aiColor(p.id) }} title={`${aiName(p.id)} · ${p.said} · ${Math.round((p.value / sum) * 100)}%`} />)}
     </div>
   );
 }

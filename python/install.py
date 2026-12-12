@@ -12,7 +12,8 @@ KIT = SRC if getattr(sys, "frozen", False) else os.path.dirname(SRC)
 HOME = os.path.expanduser("~")
 SERVER = os.path.join(SRC, "rbxkit_mcp.py")
 LIBS = (("numpy", "numpy"), ("PIL", "pillow"), ("cv2", "opencv-python"),
-        ("fastembed", "fastembed==0.9.*"), ("qdrant_client", "qdrant-client==1.20.*"), ("graphify", "graphifyy==0.9.123"))
+        ("fastembed", "fastembed==0.9.*"), ("qdrant_client", "qdrant-client==1.20.*"), ("graphify", "graphifyy==0.9.123"),
+        ("sherpa_onnx", "sherpa-onnx==2.0.*"))
 CORE_GUIDE_NAMES = ("brutalist-skill", "critic", "economy-design", "emil-design-eng", "game-bible", "game-brainstorm",
                     "game-design", "market-research", "minimalist-skill", "motion-design", "player-testing", "playtest",
                     "producer", "promo", "rea-games", "redesign-skill", "reference-design-contract", "sim-ui",

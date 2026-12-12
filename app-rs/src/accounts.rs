@@ -1,4 +1,4 @@
-//! Secondary AI accounts (Claude & Gemini): isolated config/home folders, per-account macOS keychains, and limit rollover.
+//! Secondary AI accounts: isolated config/home folders, per-account macOS keychains, and limit rollover.
 
 use std::{
     collections::HashMap,
@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::paths;
 
-pub const AIS: [&str; 2] = ["claude", "gemini"];
+pub const AIS: [&str; 5] = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
 pub const SETTING: &str = "second_accounts";
 pub const MOST: usize = 20;
 pub const TRY_AGAIN: f64 = 3600.0;
@@ -24,11 +24,14 @@ const GEMINI_ADDED_HERE: bool = cfg!(any(windows, target_os = "macos", target_os
 const KEYCHAIN_KEY: &str = ".fridae-keychain-key";
 const KEYCHAIN_LIST_FILE: &str = "com.apple.security.plist";
 const SECURITY_LIMIT: Duration = Duration::from_secs(5);
-const SIGN_IN_PLACES: [&str; 5] = [".credentials.json", ".claude.json", ".gemini", "Library", KEYCHAIN_KEY];
+const SIGN_IN_PLACES: [&str; 8] = ["config", "data", ".credentials.json", ".claude.json", ".gemini", "Library", KEYCHAIN_KEY, "auth.json"];
 const CLAUDE_LINKED: [&str; 9] = ["settings.json", "skills", "plugins", "agents", "commands", "CLAUDE.md", "rules", "output-styles", "keybindings.json"];
 const GEMINI_LINKED: [&str; 1] = [".gitconfig"];
+const CODEX_LINKED: [&str; 1] = ["skills"];
+const CODEX_FILE_STORE_CONFIG: &str = "cli_auth_credentials_store = \"file\"\n";
 
-pub const SIGN_IN_FILES: [&str; 8] = [
+pub const SIGN_IN_FILES: [&str; 11] = [
+    "config", "data",
     ".credentials.json",
     ".claude.json",
     KEYCHAIN_KEY,
@@ -37,6 +40,7 @@ pub const SIGN_IN_FILES: [&str; 8] = [
     ".gemini/google_accounts.json",
     ".gemini/mcp-oauth-tokens.json",
     ".gemini/antigravity/oauth_creds.json",
+    "auth.json",
 ];
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -196,7 +200,7 @@ pub fn stand_in_now() -> Option<StandIn> { STAND_IN.with(|s| s.borrow().clone())
 pub fn stand_in_here(given: &StandIn) { STAND_IN.with(|s| *s.borrow_mut() = Some(given.clone())); }
 
 pub fn offered(ai: &str) -> bool {
-    match ai { "claude" => true, "gemini" => GEMINI_ADDED_HERE, _ => false }
+    match ai { "claude" | "chatgpt" | "opencode" => true, "cursor" => crate::caps::available(ai), "gemini" => GEMINI_ADDED_HERE, _ => false }
 }
 
 pub fn not_offered_why(ai: &str) -> Option<&'static str> {
@@ -264,6 +268,7 @@ fn change_list(ai: &str, change: impl FnOnce(&mut Vec<String>)) {
 
 pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
     let dir = folder_of(ai, name);
+    if ai == "opencode" && let Some(d) = &dir { crate::opencode::forget_profile(d); }
     change_list(ai, |names| names.retain(|n| n != name));
     if let Some(used) = USED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         used.remove(&(ai.to_string(), name.to_string()));
@@ -364,7 +369,7 @@ fn remove_folder(dir: &Path) -> bool {
         if fs::symlink_metadata(entry.path()).is_ok_and(|m| is_link(&m)) { remove_link(&entry.path()); }
     }
     #[cfg(windows)]
-    for name in CLAUDE_LINKED.iter().chain(GEMINI_LINKED.iter()) {
+    for name in CLAUDE_LINKED.iter().chain(GEMINI_LINKED.iter()).chain(CODEX_LINKED.iter()) {
         if real_file(&dir.join(name)) { let _ = fs::remove_file(dir.join(name)); }
     }
     for place in SIGN_IN_PLACES { remove_all(&dir.join(place)); }
@@ -432,12 +437,33 @@ pub(crate) fn users_claude() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
 }
 
+pub(crate) fn users_codex() -> PathBuf {
+    #[cfg(test)]
+    return paths::test_dir("users-codex");
+    #[allow(unreachable_code)]
+    std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
+}
+
 pub fn prepare_of(ai: &str, name: &str) -> Option<PathBuf> {
     let dir = folder_of(ai, name).filter(|d| in_accounts(d))?;
     match ai {
         "gemini" => prepare_in(&dir, &paths::home_dir(), &GEMINI_LINKED)
             .filter(|d| gemini_data_its_own(d) && !keychain_changed_in(d) && (!keychain_used() || list_its_own(d))),
-        _ => prepare_in(&dir, &users_claude(), &CLAUDE_LINKED),
+        "chatgpt" => prepare_in(&dir, &users_codex(), &CODEX_LINKED).filter(|d| ensure_codex_file_store(d)),
+        "cursor" | "opencode" => prepare_in(&dir, &dir, &[]).filter(|_| usable_of(ai, name)),
+        "claude" => prepare_in(&dir, &users_claude(), &CLAUDE_LINKED),
+        _ => None,
+    }
+}
+
+/// Ensures an isolated ChatGPT account keeps its OAuth credentials in `<dir>/auth.json` rather than
+/// the OS keychain (so macOS/Windows added accounts stay completely isolated from the user's own sign-in).
+fn ensure_codex_file_store(dir: &Path) -> bool {
+    let cfg = dir.join("config.toml");
+    match fs::symlink_metadata(&cfg) {
+        Ok(m) => m.file_type().is_file() && !is_link(&m),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => place_whole(&cfg, CODEX_FILE_STORE_CONFIG, true),
+        Err(_) => false,
     }
 }
 
@@ -468,6 +494,12 @@ fn usable_of(ai: &str, name: &str) -> bool {
     if fs::symlink_metadata(base).is_ok() && !real_folder(base) { return false; }
     let dir_exists = fs::symlink_metadata(&dir).is_ok();
     if dir_exists && !real_folder(&dir) { return false; }
+    if matches!(ai, "cursor" | "opencode") && dir_exists {
+        for sub in ["config", "data", "data/opencode", "state", "cache", "tmp"] {
+            let path = dir.join(sub);
+            if fs::symlink_metadata(&path).is_ok() && !real_folder(&path) { return false; }
+        }
+    }
     if ai == "gemini" && dir_exists {
         if !gemini_data_its_own(&dir) || keychain_changed_in(&dir) { return false; }
         if keychain_used() {
@@ -892,8 +924,15 @@ pub fn env_of(cmd: &mut std::process::Command, ai: &str, account: Option<&str>) 
     match (ai, ready_of(ai, name)) {
         ("claude", Some(dir)) => { point(cmd, &dir); true }
         ("gemini", Some(dir)) => { home(cmd, &dir); true }
+        ("cursor", Some(dir)) => { crate::cursor::profile_env(cmd, &dir); true }
+        ("opencode", Some(dir)) => { crate::opencode::profile_env(cmd, &dir); true }
+        ("chatgpt", Some(dir)) => { codex_home(cmd, &dir); true }
         _ => false,
     }
+}
+
+pub fn codex_home(cmd: &mut std::process::Command, dir: &Path) {
+    cmd.env("CODEX_HOME", dir);
 }
 
 pub fn home(cmd: &mut std::process::Command, dir: &Path) {
@@ -940,7 +979,10 @@ fn note_reset_at(key: (String, String), at: f64) {
 
 pub fn mark_reset_of(ai: &str, account: Option<&str>, now: f64) {
     let key = used_key(ai, account);
-    with_stamp_map(&USED, false, |m| m.remove(&key));
+    let prefix = format!("{ai}:");
+    with_stamp_map(&USED, false, |m| m.retain(|(provider, name), _| {
+        *name != key.1 || (provider != ai && !provider.starts_with(&prefix))
+    }));
     note_reset_at(key, now);
 }
 
@@ -972,18 +1014,38 @@ pub fn freshly_reset(ai: &str, added: &[String], slots: &[bool], since: f64, cur
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn mark_used_of(ai: &str, account: Option<&str>, until: f64) { mark_used_for(ai, account, None, until); }
 
+fn usage_key(ai: &str, account: Option<&str>, model: Option<&str>) -> (String, String) {
+    let mut key = used_key(ai, account);
+    if let Some(pool) = crate::limits::quota_pool(ai, model) {
+        key.0 = format!("{ai}:{pool}");
+    }
+    key
+}
+
 pub fn mark_used_for(ai: &str, account: Option<&str>, model: Option<&str>, until: f64) {
-    let key = used_key(ai, account);
+    let now = paths::now_secs();
+    // A confirmed model-specific limit already has its own reset. Do not
+    // turn it into a full-plan lockout when the failed turn is finalized.
+    if matches!(ai, "claude" | "chatgpt") && model.is_some()
+        && is_spent(ai, account, model, now) && !is_spent(ai, account, None, now)
+    {
+        return;
+    }
+    let key = usage_key(ai, account, model);
     if with_stamp_map(&USED, false, |m| m.insert(key, until)).0 { return; }
-    if until <= 0.0 || until > paths::now_secs() { crate::limits::mark_exhausted(ai, account, model, until); }
+    if until <= 0.0 || until > now { crate::limits::mark_exhausted(ai, account, model, until); }
     crate::limits::wake_watch();
 }
 
 pub fn used_until_of(ai: &str, account: Option<&str>, now: f64) -> Option<f64> {
-    let key = used_key(ai, account);
+    used_until_for(ai, account, None, now)
+}
+
+fn used_until_for(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) -> Option<f64> {
+    let key = usage_key(ai, account, model);
     let got = with_stamp_map(&USED, false, |m| m.get(&key).copied()).1?;
     if got > now { return Some(got); }
-    if got > 0.0 { note_reset_at(key, got); }
+    if got > 0.0 { note_reset_at(used_key(ai, account), got); }
     None
 }
 
@@ -1005,17 +1067,32 @@ pub fn slots_for(ai: &str, added: &[String], model: Option<&str>, now: f64) -> V
     let own_signed_in = !crate::signin::known_out(ai);
     #[cfg(test)]
     let own_signed_in = true;
-    let mut out = vec![own_signed_in && used_until_of(ai, None, now).is_none() && !is_spent(ai, None, model, now)];
+    let available = |account| {
+        used_until_for(ai, account, model, now).is_none() && !is_spent(ai, account, model, now)
+            && offers_model(ai, account, model)
+    };
+    let mut out = vec![own_signed_in && available(None)];
     for name in added {
-        out.push(ready(ai, name) && used_until_of(ai, Some(name), now).is_none() && !is_spent(ai, Some(name), model, now));
+        out.push(ready(ai, name) && available(Some(name.as_str())));
     }
     out
+}
+
+fn offers_model(ai: &str, account: Option<&str>, model: Option<&str>) -> bool {
+    #[cfg(test)]
+    if STAND_IN.with(|s| s.borrow().is_some()) { return true; }
+    let Some(id) = model.filter(|s| !s.is_empty()) else { return true };
+    match ai {
+        "gemini" => crate::antigravity::offers_for(account, id),
+        "opencode" => crate::opencode::offers_for(account, id),
+        _ => true,
+    }
 }
 
 fn is_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) -> bool {
     #[cfg(test)]
     if STAND_IN.with(|s| s.borrow().is_some()) { return false; }
-    matches!(ai, "gemini" | "claude") && crate::limits::account_spent(ai, account, model, now)
+    AIS.contains(&ai) && crate::limits::account_spent(ai, account, model, now)
 }
 
 pub fn probed_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) -> bool {
@@ -1023,7 +1100,7 @@ pub fn probed_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: f
     if STAND_IN.with(|s| s.borrow().is_some()) { return false; }
     #[cfg(not(test))]
     if account.is_none() && crate::signin::known_out(ai) { return true; }
-    is_spent(ai, account, model, now)
+    used_until_for(ai, account, model, now).is_some() || is_spent(ai, account, model, now)
 }
 
 pub fn pick_best(ai: &str, added: &[String], slots: &[bool], model: Option<&str>, now: f64) -> u8 {
@@ -1032,9 +1109,9 @@ pub fn pick_best(ai: &str, added: &[String], slots: &[bool], model: Option<&str>
 
 pub fn next_best(ai: &str, added: &[String], slots: &[bool], model: Option<&str>, now: f64, from: u8, tried: &[u8]) -> Option<u8> {
     #[cfg(test)]
-    let use_limits = STAND_IN.with(|s| s.borrow().is_none()) && matches!(ai, "gemini" | "claude");
+    let use_limits = STAND_IN.with(|s| s.borrow().is_none()) && AIS.contains(&ai);
     #[cfg(not(test))]
-    let use_limits = matches!(ai, "gemini" | "claude");
+    let use_limits = AIS.contains(&ai);
     if !use_limits {
         return if from == 0 && tried.is_empty() {
             slots.iter().position(|u| *u).and_then(|i| u8::try_from(i + 1).ok())
@@ -1310,14 +1387,14 @@ mod tests {
             assert!(!name_ok("claude", bad), "{bad}");
         }
         assert!(name_ok("gemini", "gemini-2-abcdef") && !name_ok("gemini", "claude-2-abcdef"), "each AI's own names only");
-        assert!(!name_ok("cursor", "cursor-2-abcdef") && !name_ok("opencode", "opencode-2-abcdef"), "no second account for the others");
+        assert!(name_ok("cursor", "cursor-2-abcdef") && name_ok("opencode", "opencode-2-abcdef"));
         let settings = |v: Value| v.as_object().unwrap().clone();
         assert_eq!(list_in(&settings(json!({"second_accounts": {"claude": "claude-2-abcdef"}})), "claude"), ["claude-2-abcdef"]);
         for bad in [json!({"second_accounts": {"claude": "../../Documents"}}), json!({"second_accounts": {"claude": "/etc"}}), json!({"second_accounts": "claude-2-abcdef"}), json!({})] {
             assert!(list_in(&settings(bad.clone()), "claude").is_empty(), "{bad}");
         }
         // as a guarded setting: what could not be the app's own is dropped when the file is read
-        assert_eq!(checked_setting(&json!({"claude": "claude-2-abcdef", "gemini": "gemini-2-abcdef", "cursor": "cursor-2-abcdef", "x": "/tmp"})), Some(json!({"claude": ["claude-2-abcdef"], "gemini": ["gemini-2-abcdef"]})));
+        assert_eq!(checked_setting(&json!({"claude": "claude-2-abcdef", "gemini": "gemini-2-abcdef", "cursor": "cursor-2-abcdef", "x": "/tmp"})), Some(json!({"claude": ["claude-2-abcdef"], "gemini": ["gemini-2-abcdef"], "cursor": ["cursor-2-abcdef"]})));
         assert_eq!(checked_setting(&json!({"claude": "gemini-2-abcdef", "gemini": "../x"})), Some(json!({"claude": [], "gemini": []})));
         assert_eq!(checked_setting(&json!("claude-2-abcdef")), None);
         // and no agent's file tools may write there
@@ -1474,7 +1551,7 @@ mod tests {
         assert!(offered("gemini"), "Gemini's added accounts are offered everywhere: a keychain of their own on a Mac, a token file of their own on Windows and Linux");
         assert_eq!(not_offered_why("gemini").is_some(), !offered("gemini"), "where it is not offered the window says why");
         assert_eq!(not_offered_why("claude"), None);
-        assert!(!offered("cursor") && !offered("opencode") && !offered(""));
+        assert!(offered("cursor") == crate::caps::available("cursor") && offered("opencode") && !offered(""));
         assert_eq!(state()["claude"]["offered"], true);
         assert_eq!(state()["gemini"]["offered"], offered("gemini"), "the page is told what is offered here");
     }
@@ -1580,14 +1657,14 @@ mod tests {
         assert!(list_in(&three, "cursor").is_empty() && list_in(&settings(json!({})), "claude").is_empty());
         // names the app could not have made, another AI's names and repeats are dropped; the order stays
         let messy = json!({"claude": ["claude-2-aaaaaa", "../../Documents", "gemini-2-dddddd", "claude-2-aaaaaa", 7, "claude-2-bbbbbb"], "gemini": "/etc", "cursor": ["cursor-2-aaaaaa"]});
-        assert_eq!(checked_setting(&messy), Some(json!({"claude": ["claude-2-aaaaaa", "claude-2-bbbbbb"], "gemini": []})));
+        assert_eq!(checked_setting(&messy), Some(json!({"claude": ["claude-2-aaaaaa", "claude-2-bbbbbb"], "gemini": [], "cursor": ["cursor-2-aaaaaa"]})));
         // the stand-in: three added accounts, by place, name and sign-in
         stand_in_many(&[("first", true), ("second", false), ("third", true)]);
         assert_eq!(list("claude"), ["claude-2-first", "claude-2-second", "claude-2-third"]);
         assert_eq!((name_at("claude", 1), name_at("claude", 2), name_at("claude", 4), name_at("claude", 5)), (None, Some("claude-2-first".to_string()), Some("claude-2-third".to_string()), None));
         assert_eq!((position("claude", "claude-2-third"), position("claude", "claude-2-gone")), (Some(4), None));
         assert_eq!(id_of("gemini", "gemini-2-second"), "gemini:gemini-2-second");
-        assert_eq!(ids().len(), 6, "each AI's three");
+        assert_eq!(ids().len(), AIS.len() * 3, "each AI's three");
         assert!(folder_of("claude", "claude-2-gone").is_none() && folder_of("claude", "gemini-2-first").is_none());
         // who can take a chat: the second is not signed in; a used-up one is passed over until its time
         let now = 1_000.0;
@@ -2107,9 +2184,9 @@ mod tests {
         stand_in(false, false);
         assert!(!env_of(&mut std::process::Command::new("claude"), "claude", Some("claude-2-standin")));
         assert!(!env_of(&mut std::process::Command::new("agy"), "gemini", Some("gemini-2-standin")));
-        // an AI that has none
+        // an extra Cursor profile
         stand_in(true, true);
-        assert!(!env_of(&mut std::process::Command::new("cursor-agent"), "cursor", Some("cursor-2-standin")));
+        assert!(env_of(&mut std::process::Command::new("cursor-agent"), "cursor", Some("cursor-2-standin")));
     }
 
     #[cfg(windows)]
@@ -2419,6 +2496,29 @@ mod tests {
         assert!(elsewhere.join("antigravity-cli").is_dir());
         let _ = remove_folder(&dir);
         let _ = fs::remove_dir_all(&elsewhere);
+        stand_in(false, false);
+    }
+
+    #[test]
+    fn chatgpt_added_account_isolates_codex_home_and_file_store() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(offered("chatgpt"));
+        assert!(name_ok("chatgpt", "chatgpt-2-abcd1234"));
+        stand_in_tagged("cgiso");
+        let name = "chatgpt-2-cgiso";
+        let dir = base().join(name);
+        let _ = remove_folder(&dir);
+        let prepared = prepare_of("chatgpt", name).expect("chatgpt account folder prepared");
+        assert_eq!(prepared, dir);
+        let cfg = fs::read_to_string(dir.join("config.toml")).expect("config.toml created");
+        assert!(cfg.contains("cli_auth_credentials_store = \"file\""), "{cfg}");
+        let mut cmd = std::process::Command::new("codex");
+        assert!(env_of(&mut cmd, "chatgpt", Some(name)));
+        let envs: Vec<(String, Option<String>)> = cmd.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|x| x.to_string_lossy().into_owned()))).collect();
+        assert!(envs.contains(&("CODEX_HOME".into(), Some(dir.to_string_lossy().into_owned()))), "{envs:?}");
+        assert!(!envs.iter().any(|(k, _)| k == "HOME"), "HOME is left untouched for Codex: {envs:?}");
+        assert!(sign_in_files().iter().any(|p| p == &dir.join("auth.json")), "auth.json is protected as a sign-in secret");
+        let _ = remove_folder(&dir);
         stand_in(false, false);
     }
 }

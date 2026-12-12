@@ -102,7 +102,7 @@ export function rowsOf(s: Slice): Row[] {
   const aiName = (id?: string) => s.ais.find((x) => x[0] === id)?.[1] ?? (id && AI_FALLBACK[id]) ?? "Claude";
   const chatAi = (p: Chat) => p.ai || s.defaultAi;
   const front = view === "chat" ? nav.chat : null;
-  const localHostName = (s.here || "").trim() || "This Mac";
+  const localHostName = (s.here || "").trim() || "This computer";
   const hostFor = (id: string) => {
     const mid = machineOf(id);
     if (!mid) return localHostName;

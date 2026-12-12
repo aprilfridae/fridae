@@ -3,6 +3,7 @@ import { btwEvent } from "./Btw";
 import { useEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
 import { cap } from "./md";
+import { at as machinePath, machineOf } from "../remote/route";
 import { C } from "./compose";
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
@@ -15,6 +16,7 @@ const START_LABELS: Record<string, (ai: string) => string> = {
   plugins: (ai) => `Loading ${ai} plugins`, mcp: (ai) => `Starting ${ai} MCP servers`,
   hooks: (ai) => `Loading ${ai} hooks`, skills: (ai) => `Loading ${ai} rules and skills`,
   resume: (ai) => `Resuming ${ai} session`, connecting: (ai) => `Connecting to ${ai}`,
+  retrying: () => "Claude request failed · Retrying",
   thinking: () => "Thinking",
 };
 export const startLabel = (phase: string, ai: string) => (START_LABELS[phase] ? START_LABELS[phase](ai) : `Starting ${ai}`);
@@ -357,6 +359,8 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
   drop(tl, tl.rows.find((r) => r.k === "hello"));
   const keptOpt = p.turn?.optimistic && !p.turn.parts.length && !e.auto ? p.turn : null;
   if (!keptOpt && p.turn?.optimistic && !p.turn.parts.length) drop(tl, p.turn);
+  if (e.model) p.sentModel = { ai: H.chatAi(p), model: e.model };
+  p.suggest = "";
   Object.assign(p, {
     turn: null, replyModel: null, started: true, autopilot: !!e.autopilot, overnight: e.overnight && e.until ? e.until : 0,
     lastCompacted: false, studio: !!e.studio, carried: e.auto ? (p.carried || 0) + 1 : 0,
@@ -371,7 +375,13 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
       you = r; if ((r.text || "").trim() === (e.text || "").trim()) break;
     }
   }
-  const uFields = { p, n: p.userN - 1, typed: !e.app, text: e.text, images: e.images?.length ? e.images : null, files: e.files?.length ? e.files : null };
+  // The host stores attachment IDs in original order, but labels only for non-images.
+  const images = new Set((Array.isArray(e.images) ? e.images : []).map((u: string) => u.split("/").pop()));
+  const spoken = new Set((Array.isArray(e.voice) ? e.voice : []).map((u: string) => u.split("/").pop()));
+  const downloads = (Array.isArray(e.att) ? e.att : []).filter((id: unknown) => typeof id === "string" && !images.has(id) && !spoken.has(id))
+    .map((id: string) => machinePath(machineOf(p.id), "/att/" + encodeURIComponent(id)));
+  const voice = [...spoken].map((id) => machinePath(machineOf(p.id), "/att/" + encodeURIComponent(id as string)));
+  const uFields = { downloads, p, n: p.userN - 1, typed: !e.app, text: e.text, images: e.images?.length ? e.images : null, files: e.files?.length ? e.files : null, voice: voice.length ? voice : null };
   if (you) { Object.assign(you, uFields, { optimistic: false }); touch(you); }
   else you = put(tl, mk("you", uFields));
   p.lastYou = you;
@@ -416,6 +426,46 @@ function handleText(p: any, e: any) {
   p.now = "Writing";
 }
 
+// Keep the same row during a quick A → B → A → B. Shrinking its entire
+// box lets the browser lower the scroll limit gradually for bottom readers.
+function providerNotice(tl: Timeline, from: string, to: string) {
+  const tail = tl.rows[tl.rows.length - 1];
+  const last = tail?.k === "queue" ? tl.rows[tl.rows.length - 2] : tail;
+  const row = last?.aiFrom ? last : null;
+  const origin = row?.aiFrom || from;
+  if (origin === to) {
+    if (!row) return;
+    if (row.exit) {
+      if (row.exit.playbackRate < 0) row.exit.reverse();
+      return;
+    }
+    const el: HTMLElement | undefined = row.el;
+    if (!el?.isConnected || !el.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      drop(tl, row);
+      return;
+    }
+    const exit = el.animate([
+      { height: el.offsetHeight + "px", opacity: 1 },
+      { height: "0px", opacity: 0 },
+    ], { duration: 230, easing: "ease-in-out", fill: "forwards" });
+    row.exit = exit;
+    exit.onfinish = () => {
+      row.exit = null;
+      if (exit.playbackRate > 0) drop(tl, row);
+      else exit.cancel(); // Release the fixed height after a reversal.
+    };
+    return;
+  }
+  const text = `Switched from ${H.aiName(origin)} to ${H.aiName(to)}. It gets the chat so far with your next message.`;
+  if (!row) {
+    put(tl, mk("tag", { aiFrom: origin, text }));
+    return;
+  }
+  if (row.exit?.playbackRate > 0) row.exit.reverse();
+  row.text = text;
+  touch(row);
+}
+
 export function event(p: any, e: any): string | void {
   const tl = tlOf(p), live = e.id > H.bootMark;
   let queueGrew = false;
@@ -450,11 +500,7 @@ export function event(p: any, e: any): string | void {
       p.ai = e.ai;
       if (e.from) {
         p.ctx = null; p.lastCompacted = false;
-        const last = tl.rows[tl.rows.length - 1], msg = (from: string) => `Switched from ${H.aiName(from)} to ${H.aiName(e.ai)}. It gets the chat so far with your next message.`;
-        if (last?.k === "tag" && last.cls === "tag ai-tag" && last.aiFrom) {
-          if (last.aiFrom === e.ai) drop(tl, last);
-          else { last.aiTo = e.ai; last.text = msg(last.aiFrom); touch(last); }
-        } else put(tl, mk("tag", { cls: "tag ai-tag", aiFrom: e.from, aiTo: e.ai, text: msg(e.from) }));
+        if (live && !p.replay) providerNotice(tl, e.from, e.ai);
         p.turn = null;
       }
       break;
@@ -478,6 +524,7 @@ export function event(p: any, e: any): string | void {
       put(tl, mk("card", { title: e.kind === "night_undone" ? "The night was undone" : "The run was undone", text: e.text || "" }));
       break;
     case "studio_waiting": studioWaitLine(p, !!e.value); break;
+    case "suggest": p.suggest = typeof e.text === "string" ? e.text : ""; break;
     case "changes": {
       const t = { turn: e.turn, before: e.before, after: e.after, files: Array.isArray(e.files) ? e.files : [], more: e.more || 0, ask: p.lastAsk || "" };
       if (t.files.length && /^[0-9a-f]{40}$/.test(t.before || "") && /^[0-9a-f]{40}$/.test(t.after || "")) { (p.changes ||= []).push(t); if (live && !p.replay) changesPeek(p.id); }
@@ -620,7 +667,7 @@ export function event(p: any, e: any): string | void {
     }
     case "error":
       closeStreaming(p, "prose");
-      add(p, part("err", { text: e.text, signIn: e.sign_in && live ? e.sign_in : "" }));
+      add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in && live ? e.sign_in : "" }));
       p.last = e.text === "Stopped." ? "Stopped" : "Needs attention"; pastApprovals(p); break;
     case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; p.handedBack = true; pastApprovals(p); break;
     case "starting": {

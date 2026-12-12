@@ -29,7 +29,7 @@ function picture(alt: string, url: string) {
   const src = pics && Object.prototype.hasOwnProperty.call(pics, url) ? withToken(pics[url]) : "";
   if (!src) return link(alt, url);
   const what = esc(alt.replace(/\\([[\]\\])/g, "$1"));
-  return `<button type="button" class="md-pic" title="${what || "Picture"}"><img loading="lazy" decoding="async" src="${esc(src)}" alt="${what}"></button>`;
+  return `<button type="button" class="md-pic" title="${what || "Picture"}"><img loading="eager" decoding="async" src="${esc(src)}" alt="${what}"></button>`;
 }
 
 export function fileOf(url: string): string {
@@ -60,6 +60,13 @@ const titled = (t: string) =>
 
 function link(title: string, url: string) {
   const t = titled(title.replace(/\\([[\]\\])/g, "$1"));
+  const download = pics && Object.prototype.hasOwnProperty.call(pics, url) ? withToken(pics[url]) : "";
+  if (download && download.includes("/att/")) {
+    let name = url.replace(/^attachment:/, "");
+    try { name = decodeURIComponent(name); } catch {}
+    name = name.split(/[\\/]/).pop() || "file";
+    return fileCard(name, download);
+  }
   const m = /^fridae:\/\/(chat|project)\/([\w.~-]{1,120})$/.exec(url);
   if (m) return `<a class="chip app-link" data-${m[1]}="${m[2]}" href="fridae://${m[1]}/${m[2]}">${t}</a>`;
   if (/^https?:\/\/[^\s"<>]+$/i.test(url)) return `<a class="ext-link" href="${esc(url)}" title="${esc(url)}">${t}</a>`;
@@ -256,3 +263,36 @@ export function md(src: string, depth = 0, shows?: Record<string, string> | null
 
 export const cap = (s: string) => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : s);
 export const extOf = (name: string) => (/\.([A-Za-z0-9]{1,5})$/.exec(name || "")?.[1].toLowerCase() || "file");
+
+const types: [RegExp, string, string][] = [
+  [/^(wav|mp3|flac|ogg|opus|m4a|aac|aiff?|weba)$/, "", "M7 5.6Q7 3 9.3 4.3L20 10.7Q22 12 20 13.3L9.3 19.7Q7 21 7 18.4Z"],
+  [/^(mp4|mov|mkv|webm|avi|m4v)$/, "", "M5 5H14Q17 5 17 8V16Q17 19 14 19H5Q2 19 2 16V8Q2 5 5 5M18.5 9L22 6.8V17.2L18.5 15Z"],
+  [/^(png|jpe?g|gif|webp|svg|bmp|heic|avif)$/, "", "M5 3H19Q22 3 22 6V18Q22 21 19 21H5Q2 21 2 18V6Q2 3 5 3M5 17H19L14 10L10 15L8 13ZM9 8A2 2 0 1 0 5 8A2 2 0 1 0 9 8"],
+  [/^flp$/, "FL Studio project", "M3 3H5V7H3ZM1 8H7V12H1ZM3 13H5V21H3ZM11 3H13V13H11ZM9 14H15V18H9ZM11 19H13V21H11ZM19 3H21V5H19ZM17 6H23V10H17ZM19 11H21V21H19Z"],
+  [/^(zip|rar|tar|gz|xz|7z|bz2)$/, "Archive", "M4 3H20Q22 3 22 5V8H2V5Q2 3 4 3M3 10H21V18Q21 21 18 21H6Q3 21 3 18ZM9 12V14H15V12Z"],
+  [/^(xlsx?|ods|csv|numbers)$/, "Spreadsheet", "M4 3H20Q22 3 22 5V19Q22 21 20 21H4Q2 21 2 19V5Q2 3 4 3M5 9H9V12H5ZM11 9H19V12H11ZM5 15H9V18H5ZM11 15H19V18H11Z"],
+  [/^(pptx?|key|odp)$/, "Presentation", "M2 3H22V6H21V17H13V20H17V22H7V20H11V17H3V6H2ZM10 8V15L16 11.5Z"],
+  [/^(gltf|glb|obj|stl|fbx|blend)$/, "3D model", "M12 1L22 6.5L12 12L2 6.5ZM2 8.5L11 13.5V23L2 18ZM22 8.5L13 13.5V23L22 18Z"],
+  [/^(tsx?|jsx?|lua|luau|py|rs|css|html|json|cpp|c|go|java|sh|rb)$/, "", "M6 5L8 7L3.5 12L8 17L6 19L0 12ZM18 5L24 12L18 19L16 17L20.5 12L16 7ZM13 3H16L11 21H8Z"],
+  [/^(docx?|odt|pdf|txt|rtf|md)$/, "Document", "M6 2H13V9H20V20Q20 22 18 22H6Q4 22 4 20V4Q4 2 6 2M15 2L20 7H15ZM7 12H17V14H7ZM7 16H14V18H7Z"],
+];
+const icon = (path: string) => `<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="${path}"/></svg>`;
+
+/// A voice message's player: the same audio card, without a file name to show. Only pass URLs resolved by withToken.
+export function voiceCard(url: string) {
+  const play = icon("M7 5.6Q7 3 9.3 4.3L20 10.7Q22 12 20 13.3L9.3 19.7Q7 21 7 18.4Z");
+  return `<span class="file-card voice-card" data-audio title="Voice message"><button type="button" class="fc-tile fc-play" aria-label="Play Voice message">${play}</button><span class="fc-body"><span class="fc-name">Voice message</span><span class="fc-info">Press to play</span><span class="fc-wave" hidden></span></span><a class="output-download" download="Voice message.wav" href="${esc(url)}" hidden aria-hidden="true" tabindex="-1"></a></span>`;
+}
+
+// Shared by Markdown output and Preact rows. Only pass URLs resolved by withToken.
+export function fileCard(label: string, url = "", bytes?: number) {
+  const name = esc(label.split(/[\\/]/).pop() || "file");
+  const ext = extOf(name), type = types.find(([pattern]) => pattern.test(ext));
+  const audio = !!url && type === types[0];
+  let info = ext === "file" ? "File" : ext === "pdf" ? "PDF" : type?.[1] || ext.toUpperCase();
+  if (bytes != null) info += " · " + (bytes < 1024 ? bytes + " B" : bytes < 1048576 ? Math.ceil(bytes/1024) + " KB" : +(bytes/1048576).toFixed(1) + " MB");
+  const glyph = icon(!url && type === types[0] ? "M9 5L21 2V17A4 3 0 1 1 19 14.4V7L11 9V19A4 3 0 1 1 9 16.4Z" : type?.[2] || "M6 2H13V9H20V20Q20 22 18 22H6Q4 22 4 20V4Q4 2 6 2M15 2L20 7H15Z");
+  const tile = audio ? `<button type="button" class="fc-tile fc-play" aria-label="Play ${name}">${glyph}</button>` : `<span class="fc-tile">${glyph}</span>`;
+  const action = url ? `<a class="output-download" download="${name}" href="${esc(url)}" title="Download ${name}" aria-label="Download ${name}">${icon("M10 2H14V10H19L12 17L5 10H10ZM3 15H6V19H18V15H21V20Q21 22 19 22H5Q3 22 3 20Z")}</a>` : "";
+  return `<span class="file-card"${audio ? " data-audio" : ""} title="${name}">${tile}<span class="fc-body"><span class="fc-name">${name}</span><span class="fc-info">${info}</span>${audio ? '<span class="fc-wave" hidden></span>' : ""}</span>${action}</span>`;
+}

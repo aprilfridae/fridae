@@ -41,6 +41,33 @@ const POLLED: &str = "\u{0}polled";
 const LEADER_GRACE: Duration = Duration::from_secs(5);
 pub const MODELS: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// All reasoning effort levels recognized across providers (Codex 6.2+ adds `ultra`, 6.3 adds `persistent`).
+pub const ALL_EFFORTS: [&str; 7] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+
+/// Validates and, if needed, clamps a known effort down to the highest tier supported by `(ai, model)`.
+/// Unknown effort strings always return `None`.
+pub fn normalize_effort(ai: &str, model: Option<&str>, effort: Option<&str>) -> Option<String> {
+    let e = effort?;
+    let idx = ALL_EFFORTS.iter().position(|&x| x == e)?;
+    if !crate::caps::of(ai).effort || (ai == "gemini" && model.is_some_and(|m| !antigravity::takes_effort(m))) {
+        return None;
+    }
+    let allowed: Vec<String> = if ai == "chatgpt" {
+        codex::efforts_for(model).unwrap_or_else(|| ALL_EFFORTS.iter().map(|s| (*s).to_string()).collect())
+    } else {
+        EFFORTS.iter().map(|s| (*s).to_string()).collect()
+    };
+    if allowed.iter().any(|a| a == e) {
+        return Some(e.to_string());
+    }
+    // Clamp a valid higher tier (e.g. `persistent` -> `ultra` or `max`) to the closest supported lower tier.
+    ALL_EFFORTS[..idx]
+        .iter()
+        .rev()
+        .find(|&&cand| allowed.iter().any(|a| a == cand))
+        .map(|s| (*s).to_string())
+        .or_else(|| allowed.last().cloned())
+}
 
 static SYSTEM_PROMPT: LazyLock<String> = LazyLock::new(|| include_str!("text/system.txt").to_string());
 static ROBLOX_PROMPT: LazyLock<String> = LazyLock::new(|| include_str!("text/roblox.txt").replace("{routing}", include_str!("../../python/routing.txt")));
@@ -496,12 +523,20 @@ fn usage_limit(msg: &str) -> bool {
 fn account_limit_of(kind: &str, msg: &str) -> bool {
     match kind {
         "gemini" => antigravity::quota_reached(msg),
+        "cursor" => cursor::quota_reached(msg),
+        "opencode" => {
+            let low = msg.to_ascii_lowercase().replace('’', "'");
+            ["usage limit reached", "usage limit exceeded", "quota exhausted", "quota reached", "quota exceeded", "hit your usage limit", "reached your usage limit"]
+                .iter().any(|s| low.contains(s))
+                && !["spending limit", "spend limit", "rate limit", "rate_limit", "429", "disk quota", "storage quota", "context window"].iter().any(|s| low.contains(s))
+        }
         _ => account_limit(msg),
     }
 }
 
 fn account_limit(msg: &str) -> bool {
-    let low = msg.to_lowercase();
+    // Codex formats "You’ve hit your usage limit" with a typographic apostrophe.
+    let low = msg.to_lowercase().replace('’', "'");
     if ["rate limit", "rate_limit", "429", "overloaded", "spend limit", "spending limit"].iter().any(|w| low.contains(w)) {
         return false;
     }
@@ -629,10 +664,14 @@ fn rollover_line(kind: &str, from: Option<u8>, to: u8, back: Option<&str>) -> St
 }
 
 fn limit_in_error_output(kind: &str, t: &mut TurnEnd, err: &str) {
-    if kind != "gemini" || t.result_error {
-        return;
-    }
-    if let Some(line) = antigravity::quota_line(err) {
+    if t.result_error || (t.got_result && kind != "gemini") { return; }
+    let quota = match kind {
+        "gemini" => antigravity::quota_line(err),
+        "cursor" => cursor::quota_line(err),
+        "claude" | "chatgpt" => err.lines().rev().find(|s| account_limit_of(kind, s)).map(str::to_string),
+        _ => None,
+    };
+    if let Some(line) = quota {
         t.result_error = true;
         t.result_said = true;
         t.result_text = line;
@@ -980,6 +1019,8 @@ struct State {
     claim: u64,
     overnight_fails: u32,
     overnight_done: u32,
+    /// Claude's predicted next prompt for the idle chat (`prompt_suggestion`); gone at the next message.
+    suggest: Option<String>,
     ai: Option<String>,
     model: Option<String>,
     handover: Option<String>,
@@ -999,7 +1040,7 @@ struct State {
     ctx_fresh: bool,
     compacting: Option<CompactRow>,
     start_phase: Option<&'static str>,
-    start_requested: bool,
+    claude_requested: Option<Instant>,
     #[cfg(test)]
     start_seen: Vec<Option<&'static str>>,
     handover_summary: Option<Stored>,
@@ -1195,6 +1236,35 @@ pub fn working_helpers_of(lead: &str) -> Vec<Arc<Agent>> {
 
 pub fn get(id: &str) -> Option<Arc<Agent>> { AGENTS.lock().unwrap().iter().find(|a| a.id == id).cloned() }
 fn is_user(e: &Value) -> bool { e["kind"] == "user" }
+
+/// The predicted next prompt in one Claude Code output line (`{"type":"prompt_suggestion","suggestion":…}`).
+fn claude_suggestion(line: &[u8]) -> Option<String> {
+    let head = &line[..line.len().min(96)];
+    if !head.windows(19).any(|w| w == b"\"prompt_suggestion\"") {
+        return None;
+    }
+    let e: Value = serde_json::from_slice(line).ok()?;
+    if e["type"] != "prompt_suggestion" || !e["parent_tool_use_id"].is_null() {
+        return None;
+    }
+    e["suggestion"].as_str().map(str::trim).filter(|s| !s.is_empty() && !s.starts_with("Delegated task")).map(str::to_string)
+}
+
+/// Whether this Claude Code knows `--prompt-suggestions` (asked once per program: an older one refuses the flag).
+fn claude_suggests(exe: &Path) -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    static KNOWN: LazyLock<Mutex<HashMap<PathBuf, bool>>> = LazyLock::new(Default::default);
+    if let Some(known) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(exe) {
+        return *known;
+    }
+    let mut cmd = Command::new(exe);
+    cmd.arg("--help");
+    let knows = crate::live::run_captured(&mut cmd, Duration::from_secs(8), false).is_some_and(|(out, _)| out.contains("--prompt-suggestions"));
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(exe.to_path_buf(), knows);
+    knows
+}
 fn user_at(log: &[Value], n: usize) -> Option<usize> { log.iter().enumerate().filter(|(_, e)| is_user(e)).nth(n).map(|(i, _)| i) }
 fn typed_by_user(e: &Value) -> bool { is_user(e) && e["auto"] != true && e["app"] != true && e["steered"] != true }
 
@@ -1508,6 +1578,15 @@ fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(Instant, bool
         }
         let (quiet, tool_open) = (l.0.elapsed(), l.2);
         drop(l);
+        // Claude can acknowledge the prompt and repeat "requesting" indefinitely.
+        // Only the first request counts. Content or a tool ends this deadline.
+        let connecting = || {
+            let st = me.lock();
+            st.start_phase == Some("connecting") && st.claude_requested.is_some_and(|at| at.elapsed() >= START_WAIT)
+        };
+        if !tool_open && connecting() {
+            return tp.trip_guard(&tp.stalled, || !connecting());
+        }
         if paths::stalled(quiet, false, tool_open) {
             return tp.trip_guard(&tp.stalled, || false);
         }
@@ -1627,16 +1706,16 @@ const FORM_REFUSED: &str = "A command was not run although its program is allowe
 
 /// Whether the AI still has a chat's conversation (Cursor's saved chats, OpenCode's server). Tests ask no tool:
 /// one test's own answer (`LOST_FOR_TEST`), kept unless it says otherwise.
-fn conversation_saved(kind: &str, session: &str) -> bool {
+fn conversation_saved(kind: &str, session: &str, profile: Option<&Path>) -> bool {
     #[cfg(test)]
     {
-        let _ = (kind, session);
+        let _ = (kind, session, profile);
         return !LOST_FOR_TEST.with(|l| l.get());
     }
     #[allow(unreachable_code)]
     match kind {
-        "cursor" => cursor::chat_saved(session),
-        "opencode" => opencode::chat_saved(session),
+        "cursor" => cursor::chat_saved_for(session, profile),
+        "opencode" => opencode::chat_saved_for(session, profile),
         _ => true,
     }
 }
@@ -2050,7 +2129,6 @@ const BTW_AT_ONCE: usize = 3;
 static BTW_RUNNING: AtomicUsize = AtomicUsize::new(0);
 const BTW_ONE_AT_A_TIME: &str = "This chat is still answering your last side question. Ask again once it has.";
 const BTW_TOO_MANY: &str = "Other chats are answering side questions right now. Ask again in a moment.";
-const BTW_NOT_ON_CHATGPT: &str = "Side questions aren't available on ChatGPT chats.";
 
 struct BtwRun(Arc<Agent>, Arc<AtomicBool>);
 
@@ -2120,16 +2198,21 @@ fn own_writes(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool) -
 
 /// `own_writes`, given `limit` to answer in. Every AI runs it without tools: it is given the text and answers, and
 /// reads, writes or runs nothing (Claude Code `--tools ""`, OpenCode's deny-all rules, Gemini and Cursor with every
-/// kind of tool denied). ChatGPT is never asked (`Writer::runs_without_tools`).
+/// kind of tool denied). ChatGPT is asked only side questions, read-only and without its shell
+/// (`codex::aside_command`); never a summary (`Writer::runs_without_tools`).
 pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, cancel: &AtomicBool, limit: Duration) -> crate::compact::Wrote {
     let folder = crate::compact::folder();
     let _ = fs::create_dir_all(&folder);
     let (name, model) = (w.account_name.as_deref(), w.model.as_deref());
     if w.ai == "opencode" {
+        let profile = match name {
+            Some(n) => Some(crate::accounts::ready_of("opencode", n).ok_or("The account's folder is not there.")?),
+            None => None,
+        };
         // (Fridae's own OpenCode server, as the chat's turns run on; a chat on OpenCode's default: its plan's first model)
         let model = w.model.clone().or_else(|| opencode::writers().into_iter().next()).ok_or("OpenCode has no model to write with.")?;
         // given up when `limit` has passed, as the other AIs' runs are (`signin::run_fed`)
-        return within(limit, cancel, |gave_up| opencode::write_only(&model, text, gave_up)).map(|x| (x.text, x.usage));
+        return within(limit, cancel, |gave_up| opencode::write_only_for(profile.as_deref(), &model, text, gave_up)).map(|x| (x.text, x.usage));
     }
     let exe = paths::find_ai(&w.ai).ok_or("The AI is not installed.")?;
     // (Cursor's own settings folder for the run, removed when it is over)
@@ -2161,15 +2244,28 @@ pub(crate) fn own_writes_within(w: &Writer, fork: Option<&str>, text: &str, canc
             (cmd, antigravity::message_line(text))
         }
         "cursor" => {
-            let (cmd, aside) = cursor::aside_command(&exe, &folder, model);
+            let profile = match name {
+                Some(n) => Some(crate::accounts::ready_of("cursor", n).ok_or("The account's folder is not there.")?),
+                None => None,
+            };
+            let (cmd, aside) = cursor::aside_command_for(&exe, &folder, model, profile.as_deref());
             _aside = Some(aside);
             (cmd, text.to_string())
         }
-        // (Codex has no run without tools: `Writer::runs_without_tools`)
-        _ => return Err("ChatGPT cannot be run without its tools.".into()),
+        // (side questions only: Codex keeps some built-in tools whatever is asked, so it runs in a read-only
+        // sandbox with no shell, as an ephemeral fork of the chat's own thread when there is one: `codex::aside_command`.
+        // Summaries are never asked of it: `Writer::runs_without_tools`)
+        "chatgpt" => {
+            let mut cmd = codex::aside_command(&exe, &folder, fork, model);
+            if !crate::accounts::env_of(&mut cmd, &w.ai, name) {
+                return Err("The account's folder is not there.".into());
+            }
+            return crate::compact::own_writes(cmd, text.to_string(), limit, cancel, &codex::aside_reply);
+        }
+        _ => return Err("This AI cannot be run without its tools.".into()),
     };
     cmd.current_dir(&folder);
-    if !crate::accounts::env_of(&mut cmd, &w.ai, name) {
+    if ai_id(&w.ai) != "cursor" && !crate::accounts::env_of(&mut cmd, &w.ai, name) {
         return Err("The account's folder is not there.".into());
     }
     let ai = w.ai.clone();
@@ -2472,8 +2568,10 @@ fn claude_transcript_valid(config_dir: Option<&Path>, session_id: &str) -> bool 
     false
 }
 
+fn ai_of(st: &State) -> String { st.ai.as_deref().map(str::to_string).unwrap_or_else(paths::default_ai) }
+
 fn try_steer_claude_live(st: &State, text: &str) -> bool {
-    let ai = st.ai.as_deref().map(str::to_string).unwrap_or_else(paths::default_ai);
+    let ai = ai_of(st);
     if ai != "claude" || st.phase != TurnPhase::Running || st.compact_turn.is_some() {
         return false;
     }
@@ -2550,6 +2648,9 @@ impl ClaudeLaunch {
             }
         }
         args.extend(["--settings".into(), claude_launch_settings(s.settings, s.full, s.allowed).into()]);
+        if paths::prompt_suggestions_on() && claude_suggests(s.exe) {
+            args.push("--prompt-suggestions".into());
+        }
         ClaudeLaunch {
             exe: s.exe.to_path_buf(),
             first: Vec::new(),
@@ -2592,6 +2693,10 @@ impl ClaudeLaunch {
         }
         cmd.current_dir(&self.cwd);
         configure_child_cmd(&mut cmd, "claude");
+        // The CLI's ten retries can hide a refused connection for several minutes.
+        if std::env::var_os("CLAUDE_CODE_MAX_RETRIES").is_none() {
+            cmd.env("CLAUDE_CODE_MAX_RETRIES", "3");
+        }
         if let Some(h) = claude_home() {
             cmd.env("HOME", h);
         }
@@ -2694,6 +2799,16 @@ impl Kept for ClaudeLaunch {
                 *active_e = self.effort.clone();
             }
         }
+        if first {
+            let me = Arc::downgrade(a);
+            live.set_aside(move |line| {
+                if let Some(text) = claude_suggestion(line)
+                    && let Some(a) = me.upgrade()
+                {
+                    a.suggest(&text);
+                }
+            });
+        }
         let message = claude_live::message_id();
         if live.say(&message, text).is_err() {
             tp.end();
@@ -2721,6 +2836,7 @@ struct CodexLaunch {
     images: Vec<PathBuf>,
     keys_on: bool,
     allowed: Vec<String>,
+    codex_home: Option<PathBuf>,
     prompt: String,
     body: String,
 }
@@ -2730,7 +2846,7 @@ impl CodexLaunch {
         let tb = self.toolbox.as_ref().map(|w| (&w.url, w.deferred));
         json!([
             self.exe, self.workspace, normalize_servers_for_key(&self.servers),
-            self.full, tb, self.keys_on, self.allowed
+            self.full, tb, self.keys_on, self.allowed, self.codex_home
         ])
         .to_string()
     }
@@ -2743,26 +2859,30 @@ impl Kept for CodexLaunch {
     fn start(&self, _session: Option<&str>, key: String) -> std::io::Result<Arc<Live>> {
         let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.full, self.toolbox.as_ref());
         configure_child_cmd(&mut cmd, "chatgpt");
+        if let Some(dir) = &self.codex_home {
+            crate::accounts::codex_home(&mut cmd, dir);
+        }
         let live = Live::start_as(cmd, key, "chatgpt", crate::codex_live::stray)?;
         live.set_state(Arc::new(crate::codex_live::CodexState::default()));
         Ok(live)
     }
 
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
-        (
-            codex::command(
-                &self.exe,
-                &self.workspace,
-                &self.servers,
-                session,
-                self.model.as_deref(),
-                self.effort.as_deref(),
-                self.full,
-                self.toolbox.as_ref(),
-                &self.images,
-            ),
-            text.to_string(),
-        )
+        let mut cmd = codex::command(
+            &self.exe,
+            &self.workspace,
+            &self.servers,
+            session,
+            self.model.as_deref(),
+            self.effort.as_deref(),
+            self.full,
+            self.toolbox.as_ref(),
+            &self.images,
+        );
+        if let Some(dir) = &self.codex_home {
+            crate::accounts::codex_home(&mut cmd, dir);
+        }
+        (cmd, text.to_string())
     }
 
     fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
@@ -2779,6 +2899,7 @@ impl Kept for CodexLaunch {
             model: self.model.clone(),
             effort: self.effort.clone(),
             full: self.full,
+            codex_home: self.codex_home.clone(),
         };
         let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
         let end = crate::codex_live::turn(live, &spec, resume.as_deref(), text, fresh.as_deref(), &self.images, &mut host);
@@ -3211,8 +3332,8 @@ impl CursorLaunch {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = cursor::kept_command(&self.exe, &self.first, &self.workspace, &self.servers, self.project.as_deref(), &self.kit);
-        cmd.env("CURSOR_CONFIG_DIR", &self.folders.0).env("CURSOR_DATA_DIR", &self.folders.1).env("MCP_TOOL_TIMEOUT", "900000");
+        let mut cmd = cursor::kept_command(&self.exe, &self.first, &self.workspace, &self.servers, self.project.as_deref(), &self.kit, &self.folders);
+        cmd.env("MCP_TOOL_TIMEOUT", "900000");
         paths::quiet(&mut cmd);
         paths::own_group(&mut cmd);
         cmd
@@ -3255,14 +3376,14 @@ impl Kept for CursorLaunch {
     }
 
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
-        let mut cmd = cursor::command_with(&self.exe, &self.first, &self.workspace, &self.servers, session, self.model.as_deref(), self.full, self.project.as_deref(), &self.kit);
+        let mut cmd = cursor::command_with(&self.exe, &self.first, &self.workspace, &self.servers, session, self.model.as_deref(), self.full, self.project.as_deref(), &self.kit, &self.folders);
         let text = toolbox_on_process(&mut cmd, self.spec.toolbox.as_ref(), session, text);
         (cmd, text)
     }
 
     fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
         let resume = a.lock().session.clone().filter(|s| self.kept_session(s));
-        cursor::prepare(&self.workspace, &self.servers);
+        cursor::prepare(&self.workspace, &self.servers, &self.folders);
         let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, "Cursor", resume.as_deref(), a, live, tp, text, last, first);
         let left = end.background || (!end.ended && tp.left_running());
         if left && !a.lock().stopped {
@@ -3587,7 +3708,7 @@ impl Agent {
 
     fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
         let mut out = Vec::new();
-        let (name, ai, opt_fields, project, model, account, account_pick, persistent, mut log, busy, queue, agent_bus_id) = {
+        let (name, ai, opt_fields, project, model, account, account_pick, persistent, mut log, busy, queue, agent_bus_id, suggest) = {
             let st = self.lock();
             let (items, kept) = queue_shown(&st);
             let q = (!items.is_empty()).then_some(json!({"agent": self.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
@@ -3613,6 +3734,7 @@ impl Agent {
                 working(&st) || st.phase == TurnPhase::Ending,
                 q,
                 st.last_bus_id,
+                st.suggest.clone(),
             )
         };
         if !busy {
@@ -3658,6 +3780,9 @@ impl Agent {
         }
         if let Some(q) = queue {
             out.push(q);
+        }
+        if let Some(text) = suggest.filter(|_| !busy) {
+            out.push(json!({"agent": self.id, "kind": "suggest", "text": text}));
         }
         (out, agent_bus_id)
     }
@@ -4059,6 +4184,7 @@ impl Agent {
         };
         crate::app_mcp::keys::global().revoke_chat(&self.id);
         self.put("ai", json!({"ai": kind, "from": from}));
+        opencode::warm_on_select(Some(kind));
         self.save();
         spawn_close(left);
         true
@@ -4066,8 +4192,9 @@ impl Agent {
 
     pub fn set_pick(&self, model: Option<&str>, effort: Option<&str>) {
         let mut st = self.lock();
+        let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
         let model = model.filter(|m| !m.is_empty()).map(str::to_string);
-        let effort = effort.filter(|e| EFFORTS.contains(e)).map(str::to_string);
+        let effort = normalize_effort(&ai, model.as_deref(), effort);
         st.last_ask.model = model.clone();
         st.last_ask.effort = effort.clone();
         for (_, _, a) in st.queue.iter_mut() {
@@ -4131,6 +4258,7 @@ impl Agent {
             st.ai = Some(kind.to_string());
         }
         self.put("ai", json!({"ai": kind}));
+        opencode::warm_on_select(Some(kind));
         true
     }
 
@@ -4146,6 +4274,20 @@ impl Agent {
     pub(crate) fn has_messages(&self) -> bool { self.lock().log.iter().any(is_user) }
     pub fn put(&self, kind: &str, data: Value) { self.put_then(kind, data, |_| ()); }
 
+    /// Shows `text` as the idle chat's predicted next prompt. Dropped while a turn runs or messages wait: it
+    /// predicted the reply to a turn that is no longer the last one.
+    pub fn suggest(&self, text: &str) {
+        let text = clamp_chars(text.trim(), 400);
+        {
+            let mut st = self.lock();
+            if text.is_empty() || working(&st) || !st.queue.is_empty() {
+                return;
+            }
+            st.suggest = Some(text.clone());
+        }
+        self.put("suggest", json!({"text": text}));
+    }
+
     fn done_take_held(&self) -> Vec<(String, String, Ask)> {
         self.put_then("done", json!({}), take_held)
     }
@@ -4154,8 +4296,11 @@ impl Agent {
         self.flush_deltas();
         crate::app_mcp::keys::global().redact_value(&mut data);
         if kind == "text" && data.is_object() && data.get("pics").is_none() {
-            let ws = self.project().map(PathBuf::from);
-            let pics = data["text"].as_str().map(|t| attach::pictures_in(t, ws.as_deref())).unwrap_or_default();
+            let ws = self.project().map(PathBuf::from).unwrap_or_else(|| {
+                let kind = self.ai();
+                if kind == "cursor" { cursor::workspace(&self.id) } else { paths::work(&kind).join(&self.id) }
+            });
+            let pics = data["text"].as_str().map(|t| attach::pictures_in(t, Some(&ws))).unwrap_or_default();
             if !pics.is_empty() {
                 data["pics"] = Value::Object(pics);
             }
@@ -4173,7 +4318,10 @@ impl Agent {
             }
             let first_user = kind == "user" && !st.log.iter().any(is_user);
             let out = then(&mut st);
-            if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw") {
+            if kind == "user" {
+                st.suggest = None;
+            }
+            if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw" | "suggest") {
                 let cid = ev.get("cid").cloned();
                 let older = match kind {
                     "context" => st.log.iter().rposition(|e| e["kind"] == "context"),
@@ -4578,9 +4726,6 @@ impl Agent {
         let cancel = Arc::new(AtomicBool::new(false));
         let refused = self.refuses_messages().or_else(|| {
             let mut st = self.lock();
-            if !Writer::of(&st).runs_without_tools() {
-                return Some(BTW_NOT_ON_CHATGPT);
-            }
             if st.btw.is_some() {
                 return Some(BTW_ONE_AT_A_TIME);
             }
@@ -4608,7 +4753,8 @@ impl Agent {
         let (me, id) = (self.clone(), bid.clone());
         thread::spawn(move || {
             let _run = run;
-            let fork = writer.session.clone().filter(|_| ai_id(&writer.ai) == "claude");
+            // (Claude Code and ChatGPT answer on a fork of the chat's own conversation, as their own side questions do)
+            let fork = writer.session.clone().filter(|_| matches!(ai_id(&writer.ai), "claude" | "chatgpt"));
             let prompt = btw_prompt(&question, fork.is_none().then_some(chat.as_str()), &steps, busy);
             #[cfg(test)]
             let got: crate::compact::Wrote = {
@@ -4623,7 +4769,18 @@ impl Agent {
                 }
             };
             #[cfg(not(test))]
-            let got = if !writer.can() { Err("Its account has reached its limit for now.".into()) } else { own_writes_within(&writer, fork.as_deref(), &prompt, &cancel, BTW_LIMIT) };
+            let got = if !writer.can() {
+                Err("Its account has reached its limit for now.".into())
+            } else {
+                let started = Instant::now();
+                match own_writes_within(&writer, fork.as_deref(), &prompt, &cancel, BTW_LIMIT) {
+                    // a ChatGPT thread that cannot be forked (gone, or another account's): asked again with the chat as text
+                    Err(_) if fork.is_some() && ai_id(&writer.ai) == "chatgpt" && !cancel.load(Ordering::SeqCst) && started.elapsed() < BTW_LIMIT / 2 => {
+                        own_writes_within(&writer, None, &btw_prompt(&question, Some(chat.as_str()), &steps, busy), &cancel, BTW_LIMIT - started.elapsed())
+                    }
+                    got => got,
+                }
+            };
             match got {
                 Ok((text, used)) => {
                     let cleaned = antigravity::strip_goal_markers(&text);
@@ -4707,6 +4864,7 @@ impl Agent {
         match self.ai().as_str() {
             "claude" => crate::steer::hook_command("claude", &self.id).is_some(),
             "gemini" => self.lock().hook_workspace.clone().is_some_and(|w| antigravity::hook_in_place(&w)),
+            "opencode" => opencode::steer_ready(&self.id),
             _ => false,
         }
     }
@@ -4715,7 +4873,10 @@ impl Agent {
         ask.attachments.is_empty()
             && (try_steer_claude_live(st, text)
                 || try_steer_codex_live(st, text)
-                || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && crate::steer::steer_now(&self.id, text, ask)))
+                || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && match st.ai.as_deref() {
+                    Some("opencode") => opencode::steer(&self.id, text),
+                    _ => crate::steer::steer_now(&self.id, text, ask),
+                }))
     }
 
     pub fn send_now(self: &Arc<Self>, qid: &str) -> bool {
@@ -5210,7 +5371,11 @@ impl Agent {
         if !resend && !silent && compacting.is_none() {
             self.name_from(text.split_whitespace().collect::<Vec<_>>().join(" "));
         }
-        self.lock().start_phase = Some("start");
+        {
+            let mut st = self.lock();
+            st.start_phase = Some("start");
+            st.claude_requested = None;
+        }
         self.put("busy", json!({"value": true}));
         if let Some(p) = self.project().filter(|_| !resend && compacting.is_none()) {
             let task = (!silent).then(|| board::gist(text, 90));
@@ -5224,7 +5389,8 @@ impl Agent {
         }
         let (model_owned, model_note) = self.resolve_turn_model(ask, asked_model, helper, has_project, resend, compacting.is_some());
         let model = model_owned.as_deref();
-        let effort = ask.effort.as_deref().filter(|e| EFFORTS.contains(e)).filter(|_| crate::caps::of(&self.ai()).effort).filter(|_| !(self.ai() == "gemini" && model.is_some_and(|m| !antigravity::takes_effort(m))));
+        let effort_owned = normalize_effort(&self.ai(), model, ask.effort.as_deref());
+        let effort = effort_owned.as_deref();
         let infos: Vec<attach::Info> = attachments.iter().take(MAX_ATTACH).map(|n| paths::base_name(n)).filter_map(|n| attach::info(&n)).collect();
         if !resend && !ask.shown {
             self.put(
@@ -5235,12 +5401,17 @@ impl Agent {
                     "fallback": fallback,
                     "model_note": model_note.as_ref().map(|l| l.text.as_str()), "model_swap": model_note.as_ref().map(|l| l.swap), "model_told": model_note.as_ref().map(|l| l.told.clone()),
                     "images": infos.iter().filter(|i| i.kind == "image").map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>(),
-                    "files": infos.iter().filter(|i| i.kind != "image").map(|i| i.label.clone()).collect::<Vec<_>>(),
+                    "files": infos.iter().filter(|i| i.kind != "image" && i.kind != "voice").map(|i| i.label.clone()).collect::<Vec<_>>(),
+                    "voice": infos.iter().filter(|i| i.kind == "voice").map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>(),
                     "att": infos.iter().map(|i| i.name.clone()).collect::<Vec<_>>(),
                 }),
             );
         }
         let mut text = resent.as_ref().map(|(_, body)| body.clone()).unwrap_or_else(|| text.to_string());
+        let (spoken, infos): (Vec<_>, Vec<_>) = infos.iter().partition(|i| i.kind == "voice");
+        if !spoken.is_empty() && !resend {
+            text += "\n\n[Spoken as a voice message: the text above is what was said, as transcribed.]";
+        }
         if !infos.is_empty() && !resend {
             text += &format!("\n\n[The user attached {} file(s). Read each one with the Read tool before answering:\n", infos.len());
             text += &infos.iter().map(|i| format!("- {}  ({})", i.read, i.note)).collect::<Vec<_>>().join("\n");
@@ -5310,7 +5481,10 @@ impl Agent {
         if compacting.is_some() {
             self.lock().sent = None;
         } else if !resend {
-            self.lock().sent = Some((raw, text.clone(), ask.clone()));
+            // Remember the resolved catalog entry even when the user chose the default.
+            let mut sent = ask.clone();
+            if sent.model.is_none() { sent.model = model_owned.clone(); }
+            self.lock().sent = Some((raw, text.clone(), sent));
         }
         let kind = self.ai();
         #[cfg(test)]
@@ -5459,7 +5633,7 @@ impl Agent {
                 toolbox,
             };
             let me = self.clone();
-            thread::spawn(move || me.read_opencode(spec));
+            thread::spawn(move || me.read_opencode(spec, second_dir));
             return;
         }
         self.lock().hook_workspace = (kind == "gemini").then(|| workspace.clone());
@@ -5518,6 +5692,7 @@ impl Agent {
                     images,
                     keys_on: paths::env_keys_on(),
                     allowed: paths::allowed_commands(),
+                    codex_home: second_dir,
                     prompt,
                     body,
                 };
@@ -5527,7 +5702,7 @@ impl Agent {
                 let mut launch = CursorLaunch::new(&CursorSettings {
                     exe: &exe, agent_id: &self.id, workspace: &workspace, kit: &PATHS.kit, project: project.as_deref(),
                     servers: &servers, model, full: ask.full, pictures: Some(&pictures), jobs: Some(&jobs),
-                    rules: &cursor::rules_now(&servers), folders: cursor::folders(), guarded: &paths::guarded_settings(),
+                    rules: &cursor::rules_now(&servers), folders: cursor::folders_for(second_dir.as_deref()), guarded: &paths::guarded_settings(),
                     keys_on: paths::env_keys_on(), prompt: &prompt, body: &body,
                 });
                 launch.toolbox(toolbox.as_ref());
@@ -5702,7 +5877,6 @@ impl Agent {
         let resumes = self.lock().session.as_deref().is_some_and(|s| cmd.get_args().any(|a| a == s));
         {
             let mut st = self.lock();
-            st.start_requested = false;
             start_running(&mut st, Some(child.id()), Some(tp.clone()));
             st.own_list = own_list;
         }
@@ -5759,11 +5933,7 @@ impl Agent {
         let live = match live {
             Some(l) => l,
             None => {
-                let session = {
-                    let mut st = self.lock();
-                    st.start_requested = false;
-                    st.session.clone()
-                };
+                let session = self.lock().session.clone();
                 if session.is_some() && launch.ai() == "claude" {
                     self.starting(Some("resume"));
                 }
@@ -6070,8 +6240,11 @@ impl Agent {
             None => TurnEnd::default(),
         };
         if kind == "chatgpt" {
-            let session = self.lock().session.clone();
-            if let Some(model) = session.as_deref().and_then(|id| codex::model_used(id, started, None)) {
+            let (session, codex_dir) = {
+                let st = self.lock();
+                (st.session.clone(), st.account_name.as_deref().and_then(|n| crate::accounts::folder_of("chatgpt", n)))
+            };
+            if let Some(model) = session.as_deref().and_then(|id| codex::model_used(id, started, None, codex_dir.as_deref())) {
                 self.put("model", json!({"name": model, "reported": true}));
             }
         }
@@ -6182,13 +6355,17 @@ impl Agent {
                         self.put_error(format!("Could not connect to: {}. Open Setup to see what is missing.", bad.join(", ")));
                     }
                 }
+                "system" if e["subtype"] == "api_retry" && e["parent_tool_use_id"].is_null() => {
+                    self.starting(Some("retrying"));
+                }
                 "system" if e["subtype"] == "thinking_tokens" => {
                     if let Some(n) = e["tokens"].as_u64().or_else(|| e["thinking_tokens"].as_u64()) {
                         self.put_thinking_tokens(n);
                     }
                 }
                 "system" if e["subtype"] == "status" => {
-                    if e["status"] == "requesting" && !std::mem::replace(&mut self.lock().start_requested, true) {
+                    if e["status"] == "requesting" && e["parent_tool_use_id"].is_null() {
+                        self.lock().claude_requested.get_or_insert_with(Instant::now);
                         self.starting(Some("connecting"));
                     }
                     if e["status"] == "compacting" {
@@ -6503,11 +6680,17 @@ impl Agent {
         }
     }
 
-    fn read_opencode(self: &Arc<Self>, spec: opencode::Spec) {
+    fn read_opencode(self: &Arc<Self>, spec: opencode::Spec, profile: Option<PathBuf>) {
         let mut t = TurnEnd::default();
-        let ended = opencode::run(&spec, |out| self.take(out, &mut t));
+        let ended = opencode::run_for(&spec, profile.as_deref(), |out| self.take(out, &mut t));
         self.check_settings();
-        let stopped = self.turn_over_with(true);
+        if !t.result_error && !ended.killed && account_limit_of("opencode", &ended.err) {
+            self.record_result_failure("opencode", &ended.err, &mut t);
+        }
+        for text in ended.left.iter().rev() {
+            self.queue_first(text, Ask { shown: true, ..Ask::default() });
+        }
+        let stopped = self.turn_over_at("opencode", &t);
         if ended.killed {
             self.put_error(if stopped {
                 "OpenCode did not stop when asked within a few seconds, so Fridae ended it (and any other OpenCode chat that was working)."
@@ -6760,7 +6943,8 @@ impl Agent {
         self.carry_in(kind, account.1.as_deref());
         if matches!(kind, "cursor" | "opencode") {
             let session = self.lock().session.clone();
-            let saved = session.as_deref().is_none_or(|s| conversation_saved(kind, s));
+            let dir = account.1.as_deref().and_then(|n| crate::accounts::folder_of(kind, n));
+            let saved = session.as_deref().is_none_or(|s| conversation_saved(kind, s, dir.as_deref()));
             stale_chat(&mut self.lock(), ai_label(kind), |_| saved);
         }
         self.compact_handover(kind).then_some(account)
@@ -7017,9 +7201,16 @@ impl Agent {
         let exit_failed = !exit.map(|(ok, _)| ok).unwrap_or(true);
         let generic = (!got_result && exit_failed) || (result_error && !result_said);
         let lost_carry = !got_result && !stopped && carry_lost(&mut self.lock());
+        let stall_reason = || {
+            if kind == "claude" && self.lock().start_phase == Some("connecting") {
+                "Claude didn't start a reply within 90 seconds. Check your connection and Claude sign-in in Settings → AIs, then send again.".to_string()
+            } else {
+                paths::stall_message()
+            }
+        };
         if compaction && (stopped || err == STALLED || err == POLLED) {
         } else if err == STALLED && !stopped {
-            self.put_error(paths::stall_message());
+            self.put_error(stall_reason());
         } else if err == POLLED && !stopped {
             self.put_error(paths::polled_message());
         } else if lost_carry {
@@ -7055,7 +7246,7 @@ impl Agent {
         }
         keep_lives();
         let failure = if err == STALLED {
-            Some(paths::stall_message())
+            Some(stall_reason())
         } else if err == POLLED {
             Some(paths::polled_message())
         } else if result_error {
@@ -7319,6 +7510,7 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
     agent.lock().ai = ai.map(str::to_string);
     agent.put("agent_new", json!({"name": agent.name(), "ai": ai}));
     crate::skills::warm(None);
+    opencode::warm_on_select(ai);
     if ai == Some("gemini") && cfg!(not(test)) {
         thread::spawn(warm_gemini_standby);
     }
@@ -8050,6 +8242,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     BUS.put_batch(batch);
     if agent.role().is_none() {
         crate::skills::warm(agent.project().as_deref());
+        opencode::warm_on_select(d["ai"].as_str());
         if d["ai"].as_str() == Some("gemini") && cfg!(not(test)) {
             thread::spawn(warm_gemini_standby);
         }
@@ -9438,6 +9631,17 @@ mod tests {
     }
 
     #[test]
+    fn normalize_effort_keeps_codex_tiers_and_clamps_others() {
+        assert_eq!(normalize_effort("chatgpt", Some("gpt-6.3-astra"), Some("persistent")).as_deref(), Some("persistent"));
+        assert_eq!(normalize_effort("chatgpt", Some("gpt-6.3-astra"), Some("ultra")).as_deref(), Some("ultra"));
+        assert_eq!(normalize_effort("claude", Some("opus"), Some("persistent")).as_deref(), Some("max"));
+        assert_eq!(normalize_effort("claude", Some("opus"), Some("ultra")).as_deref(), Some("max"));
+        assert_eq!(normalize_effort("claude", Some("opus"), Some("high")).as_deref(), Some("high"));
+        assert_eq!(normalize_effort("chatgpt", Some("gpt-6.3-astra"), Some("bogus")), None);
+        assert_eq!(normalize_effort("opencode", None, Some("high")), None);
+    }
+
+    #[test]
     #[cfg_attr(windows, ignore = "Cursor and OpenCode are not offered on Windows yet (paths::AIS)")]
     fn a_chat_switches_to_cursor_and_back() {
         let a = Agent::detached_for_test("switch-cursor", None);
@@ -10507,6 +10711,55 @@ mod tests {
     }
 
     #[test]
+    fn claude_suggestion_reads_only_a_main_chat_prompt_suggestion() {
+        let line = br#"{"type":"prompt_suggestion","suggestion":" run it with a few values of n ","uuid":"d43f","session_id":"5622"}"#;
+        assert_eq!(claude_suggestion(line).as_deref(), Some("run it with a few values of n"));
+        assert_eq!(claude_suggestion(br#"{"type": "prompt_suggestion", "suggestion": "ship it"}"#).as_deref(), Some("ship it"));
+        for other in [
+            &br#"{"type":"prompt_suggestion","suggestion":"   "}"#[..],
+            br#"{"type":"prompt_suggestion","suggestion":"Delegated task: carry on"}"#,
+            br#"{"type":"prompt_suggestion","suggestion":"from a helper","parent_tool_use_id":"toolu_1"}"#,
+            br#"{"type":"assistant","message":{"content":[{"type":"text","text":"the \"prompt_suggestion\" line"}]}}"#,
+            br#"{"type":"result","subtype":"success"}"#,
+            b"not json \"prompt_suggestion\"",
+        ] {
+            assert_eq!(claude_suggestion(other), None, "{}", String::from_utf8_lossy(other));
+        }
+    }
+
+    #[test]
+    fn a_suggestion_shows_on_an_idle_chat_is_never_logged_and_goes_with_the_next_message() {
+        let a = Agent::new("c-suggest-test".into(), "Lead");
+        let shown = |a: &Agent| a.replay_events_with_bus_id().0.into_iter().filter(|e| e["kind"] == "suggest").map(|e| e["text"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+        a.put("user", json!({"text": "make it a function"}));
+        a.put("done", json!({}));
+        let logged = a.st.lock().unwrap().log.len();
+        a.suggest("  run it  ");
+        assert_eq!(a.st.lock().unwrap().suggest.as_deref(), Some("run it"));
+        assert_eq!(a.st.lock().unwrap().log.len(), logged, "a suggestion is not part of the chat's history");
+        assert_eq!(a.st.lock().unwrap().log.last().unwrap()["kind"], "done", "the chat still reads as settled");
+        assert_eq!(shown(&a), ["run it"], "a page that loads later is told it");
+        // a newer one replaces it; an empty one changes nothing
+        a.suggest("add tests");
+        a.suggest("   ");
+        assert_eq!(shown(&a), ["add tests"]);
+        // while a turn runs, or with messages waiting, it predicted a turn that is no longer the last
+        a.st.lock().unwrap().phase = TurnPhase::Running;
+        a.suggest("too late");
+        assert_eq!(a.st.lock().unwrap().suggest.as_deref(), Some("add tests"));
+        assert!(shown(&a).is_empty(), "not shown while the chat works");
+        a.st.lock().unwrap().phase = TurnPhase::Idle;
+        a.st.lock().unwrap().queue.push(("q-1".into(), "waiting".into(), Ask::default()));
+        a.suggest("still too late");
+        assert_eq!(a.st.lock().unwrap().suggest.as_deref(), Some("add tests"));
+        a.st.lock().unwrap().queue.clear();
+        // the next message of the user's ends it
+        a.put("user", json!({"text": "do something else"}));
+        assert_eq!(a.st.lock().unwrap().suggest, None);
+        assert!(shown(&a).is_empty());
+    }
+
+    #[test]
     fn a_message_that_comes_as_a_turn_ends_never_makes_a_second_turn() {
         let a = Agent::new("c-done-take-test".into(), "Lead");
         let waiting = |a: &Agent| a.st.lock().unwrap().queue.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>();
@@ -10616,6 +10869,80 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
 
     fn kinds_after(a: &Arc<Agent>, from: usize) -> Vec<String> {
         a.st.lock().unwrap().log[from..].iter().map(|e| e["kind"].as_str().unwrap_or("").to_string()).collect()
+    }
+
+    #[test]
+    fn rollover_provider_matrix_preserves_message_and_stops_after_one_retry() {
+        for (kind, model, message) in [
+            ("claude", "opus", "You’ve hit your 5-hour limit · resets 4pm"),
+            ("claude", "sonnet", "Claude usage limit reached"),
+            ("gemini", "hydrogen", "Individual quota reached. Resets in 1h."),
+            ("gemini", "claude-opus", "Model quota exhausted. Resets in 1h."),
+            ("chatgpt", "gpt-6", "You’ve hit your usage limit."),
+            ("opencode", "opencode-go/glm-5.3", "OpenCode Go weekly usage limit reached."),
+            ("opencode", "opencode/beam-free", "Free usage limit reached."),
+            ("cursor", "auto", "You’ve hit your usage limit."),
+        ] {
+            crate::accounts::stand_in(true, true);
+            let a = chat_on_first(&format!("c-matrix-{kind}"));
+            a.lock().ai = Some(kind.to_owned());
+            a.send("continue this request", &Ask { model: Some(model.into()), ..Ask::default() });
+            let at = a.lock().log.len();
+            let fail = || {
+                let mut t = TurnEnd { got_result: true, ..TurnEnd::default() };
+                a.record_result_failure(kind, message, &mut t);
+                let stopped = a.turn_over_at(kind, &t);
+                a.after_turn(kind, t, "", Some((false, 1)), stopped);
+            };
+            fail();
+            assert_eq!(kinds_after(&a, at), ["account", "rollover"], "{kind} {model}");
+            let ask = a.lock().resent_for_test[0].clone();
+            assert_eq!(ask.model.as_deref(), Some(model));
+            a.resend(&ask);
+            assert_eq!(a.lock().account, 2);
+            assert_eq!(a.lock().went_for_test[1].matches("continue this request").count(), 1);
+            let at_second = a.lock().log.len();
+            fail();
+            assert_eq!(a.lock().resent_for_test.len(), 1);
+            assert!(!a.busy(), "{kind} still busy");
+            assert_eq!(kinds_after(&a, at_second).iter().filter(|k| *k == "done").count(), 1);
+            for ordinary in ["HTTP 429 rate limit", "Authentication failed", "Request was refused", "Context window limit exceeded"] {
+                assert!(!account_limit_of(kind, ordinary), "{kind}: {ordinary}");
+            }
+        }
+    }
+
+    #[test]
+    fn chatgpt_quota_retries_the_original_message_once_without_another_user_turn() {
+        crate::accounts::stand_in(true, true);
+        let a = chat_on_first("c-chatgpt-quota");
+        a.lock().ai = Some("chatgpt".into());
+        a.send("Continue the edit", &Ask { model: Some("gpt-5".into()), ..Ask::default() });
+        let at = a.lock().log.len();
+        let limit = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 7:00 PM.";
+        let fail = || {
+            let mut t = TurnEnd { got_result: true, ..TurnEnd::default() };
+            a.record_result_failure("chatgpt", limit, &mut t);
+            let stopped = a.turn_over_at("chatgpt", &t);
+            a.after_turn("chatgpt", t, "", Some((false, 1)), stopped);
+        };
+        fail();
+        assert_eq!(kinds_after(&a, at), ["account", "rollover"]);
+        assert_eq!(a.lock().account, 2);
+        let again = a.lock().resent_for_test[0].clone();
+        assert_eq!(again.model.as_deref(), Some("gpt-5"));
+        a.resend(&again);
+        {
+            let st = a.lock();
+            assert!(!st.resend_due);
+            assert_eq!(st.went_for_test.len(), 2);
+            assert_eq!(st.went_for_test[1].matches("Continue the edit").count(), 1);
+            assert!(st.went_for_test[1].contains("Make a door"));
+        }
+        fail();
+        assert_eq!(a.lock().resent_for_test.len(), 1);
+        assert!(!a.busy());
+        assert!(kinds_after(&a, at).contains(&"done".to_string()));
     }
 
     #[test]
@@ -10869,6 +11196,31 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
+    #[test]
+    fn claude_connection_retry_is_visible_until_the_result() {
+        let a = Agent::detached_for_test("c-connection-retry", None);
+        a.st.lock().unwrap().start_phase = Some("start");
+        let lines = concat!(
+            r#"{"type":"system","subtype":"status","status":"requesting"}"#, "\n",
+            r#"{"type":"system","subtype":"api_retry","attempt":1,"error":"unknown"}"#, "\n",
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"ECONNREFUSED"}"#, "\n",
+        );
+        let last = Mutex::new((std::time::Instant::now(), false, false));
+        a.consume(lines.as_bytes(), "claude", &last, || {});
+        assert_eq!(a.st.lock().unwrap().start_seen, [Some("connecting"), Some("retrying"), None]);
+    }
+
+    #[test]
+    fn claude_connection_retry_budget_applies_to_both_launch_modes() {
+        for live in [false, true] {
+            let cmd = toolbox_claude_launch().command(live, None);
+            if std::env::var_os("CLAUDE_CODE_MAX_RETRIES").is_some() {
+                assert!(!cmd.get_envs().any(|(k, _)| k == "CLAUDE_CODE_MAX_RETRIES"));
+            } else {
+                assert!(cmd.get_envs().any(|(k, v)| k == "CLAUDE_CODE_MAX_RETRIES" && v == Some(std::ffi::OsStr::new("3"))));
+            }
+        }
+    }
     fn keys_in_the_chat_are_masked_in_what_any_writer_is_sent() {
         let key = format!("sk-ant-api03-{}", "Zq7xK2mP9vL4wR8tY1uB6nC3".repeat(2));
         let a = Agent::detached_for_test("c-own-masked", None);
@@ -11897,6 +12249,28 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
+    fn a_side_question_to_a_chatgpt_chat_is_answered_and_frees_its_place() {
+        let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        *BTW_STAND_IN.lock().unwrap() = Some(Ok("It is adding a lock.".into()));
+        let c = Agent::detached_for_test("c-codex-btw", None);
+        c.st.lock().unwrap().ai = Some("chatgpt".into());
+        let bid = c.btw("what are you doing?").unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let done = loop {
+            if let Some(e) = BUS.after(0, 0.0).into_iter().find(|e| e["kind"] == "btw" && e["bid"] == bid.as_str() && e["state"] != "asking") {
+                break e;
+            }
+            assert!(Instant::now() < until, "answered in time");
+            thread::sleep(Duration::from_millis(10));
+        };
+        *BTW_STAND_IN.lock().unwrap() = None;
+        assert_eq!(done["state"], "done", "{done}");
+        assert_eq!(done["answer"], "It is adding a lock.");
+        thread::sleep(Duration::from_millis(50));
+        assert!(c.st.lock().unwrap().btw.is_none());
+    }
+
+    #[test]
     fn btw_is_answered_aside_and_never_joins_the_chat() {
         let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let a = new_background_chat("Side question", None).unwrap();
@@ -11932,6 +12306,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
 
     #[test]
     fn send_now_steers_claude_and_gemini_and_puts_it_first_for_the_others() {
+        // OpenCode is steered through its server, during a turn that really runs there: with none (tests start no
+        // AI), its message is first in line like the others'
         for (ai, steers) in [("claude", true), ("gemini", true), ("chatgpt", false), ("opencode", false)] {
             let a = new_background_chat(&format!("Send now {ai}"), None).unwrap();
             // Gemini's turn runs in a folder whose hooks file holds the board's hook
@@ -12468,6 +12844,33 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let idx_text = emitted.iter().position(|e| e["kind"] == "text").unwrap();
         assert!(idx_last_delta < idx_text, "buffered delta must flush strictly before text event");
         remove_agent(&a.id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_first_reply_times_out_even_after_acknowledgement() {
+        let a = Agent::detached_for_test("c-claude-no-reply", None);
+        let (mut child, grandchild) = shell_with_grandchild();
+        let tp = a.set_turn_pid_for_test(child.id());
+        tp.heard.store(true, Ordering::SeqCst);
+        a.lock().start_phase = Some("start");
+        let last = a.spawn_stall_watcher(&tp);
+        let requesting = br#"{"type":"system","subtype":"status","status":"requesting"}"#;
+        a.consume(&requesting[..], "claude", &last, || ());
+        assert_eq!(a.lock().start_phase, Some("connecting"));
+        for _ in 0..20 {
+            if tp.stalled.load(Ordering::SeqCst) { break; }
+            thread::sleep(Duration::from_millis(250));
+            a.consume(&requesting[..], "claude", &last, || ());
+        }
+        let stalled = tp.stalled.load(Ordering::SeqCst);
+        if !stalled { tp.end(); }
+        let _ = child.wait();
+        assert!(gone(&grandchild));
+        assert!(stalled, "repeated requesting events cannot extend the first reply deadline");
+        a.complete_process_turn("claude", TurnEnd::default(), &tp, String::new(), Some((false, -1)));
+        assert!(!a.busy());
+        assert!(a.lock().log.iter().any(|e| e["kind"] == "error" && e["text"].as_str().is_some_and(|s| s.contains("Claude") && s.contains("sign-in"))));
     }
 
     #[test]

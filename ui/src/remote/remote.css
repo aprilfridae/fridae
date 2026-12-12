@@ -25,7 +25,7 @@
 .sg.pair.stepping > * + * { border-top: 0; }
 .sg.pair.stepping .pair-step { font-size: 14px; font-weight: 600; }
 .sg.pair.stepping > .sub { margin: 0; font-size: 13px; line-height: 1.5; color: var(--dim); }
-.sg.pair .act { display: flex; gap: 8px; margin-top: 16px; }
+.sg.pair .act { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .pair-h3 { margin: 20px 0 8px; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--text); }
 .pair-h3.pair-step { margin-top: 0; }
 .pair-list { display: grid; }
@@ -50,8 +50,8 @@
 .pair-grow > div { overflow: hidden; min-height: 0; }
 .pair-add-box.open .pair-grow { grid-template-rows: 1fr; opacity: 1; }
 .pair-hint { margin: 6px 0 0; font-size: 12px; line-height: 1.45; color: var(--faint); }
-.sg.pair .keyrow { display: flex; gap: 8px; padding: 2px; }
-.sg.pair .keyrow .field { flex: 1; min-width: 0; }
+.sg.pair .keyrow { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px; }
+.sg.pair .keyrow .field { flex: 1 1 206px; min-width: 0; }
 .sg.pair .pair-code { display: block; width: 100%; margin: 16px 0 0; height: 40px; font: 500 18px/1 var(--mono); letter-spacing: 0.12em; text-align: center; }
 .pair-err { margin: 12px 0 0; padding-left: 8px; border-left: 2px solid var(--bad); font-size: 13px; line-height: 1.45; color: var(--text); }
 .pair-err:empty { display: none; }

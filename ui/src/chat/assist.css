@@ -1,0 +1,9 @@
+/* The predicted next prompt, written where the placeholder sits, with the key that takes it. */
+.c-write { position: relative; }
+.c-ghost { position: absolute; left: 16px; top: 6px; max-width: calc(100% - 16px - var(--c-ghost-end, 56px)); display: flex; align-items: center; gap: 8px; min-width: 0; line-height: 1.5; color: var(--placeholder); pointer-events: none; animation: c-ghost-in var(--t-slow) var(--ease) both; }
+.c-write:has(#voice-btn) { --c-ghost-end: 96px; }
+.c-ghost-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-ghost-k { flex: none; pointer-events: auto; cursor: pointer; font: inherit; font-size: 10px; line-height: 1.5; transition: color var(--t-fast) ease, border-color var(--t-fast) ease; }
+.c-ghost-k:hover { color: var(--text); border-color: var(--outline); }
+@keyframes c-ghost-in { from { opacity: 0; transform: translateY(2px); } }
+@media (prefers-reduced-motion: reduce) { .c-ghost { animation: none; } }

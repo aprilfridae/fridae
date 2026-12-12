@@ -100,6 +100,7 @@ pub struct Spec {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub full: bool,
+    pub codex_home: Option<PathBuf>,
 }
 
 /// Outcome of one kept Codex turn.
@@ -718,7 +719,7 @@ pub fn turn(
                 }
                 if method == "turn/completed"
                     && let Some(id) = params["turn"]["id"].as_str()
-                    && let Some(model) = crate::codex::model_used(&thread_id, started, Some(id))
+                    && let Some(model) = crate::codex::model_used(&thread_id, started, Some(id), spec.codex_home.as_deref())
                 {
                     host.out(Out::Model(model));
                 }
@@ -922,7 +923,7 @@ done
         paths::own_group(&mut cmd);
         let live = Live::start_as(cmd, "k".into(), "chatgpt", stray).unwrap();
         live.set_in_turn(true);
-        let spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.2-astra".into()), effort: Some("high".into()), full: true };
+        let spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.2-astra".into()), effort: Some("high".into()), full: true, codex_home: None };
 
         // Turn 1: steer accepted mid-turn
         let l1 = live.clone();

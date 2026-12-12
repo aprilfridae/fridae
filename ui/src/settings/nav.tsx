@@ -9,7 +9,7 @@ export const NAV: { title: string; pages: Page[] }[] = [
   ] },
   { title: "Intelligence", pages: [
     { id: "ais", name: "AIs", icon: svg(<><circle cx="4" cy="8" r="2" /><circle cx="12" cy="8" r="2" /><path d="M6 8h4" /></>), lede: "Your AIs and accounts, plus expert models, command permissions, and image generation." },
-    { id: "memory", name: "Memory", icon: svg(<><path d="M3 2.500h7.500a2 2 0 0 1 2 2v9H5a2 2 0 0 1-2-2z" /><path d="M3 11.500a2 2 0 0 1 2-2h7.5" /></>), lede: "Search and manage your unified memory, house rules, saved chats, and background learning." },
+    { id: "memory", name: "Memory", icon: svg(<><path d="M3 2.500h7.500a2 2 0 0 1 2 2v9H5a2 2 0 0 1-2-2z" /><path d="M3 11.500a2 2 0 0 1 2-2h7.5" /></>), lede: "Facts about you, house rules and notes that every AI here reads. Learning, saved chats and the index are under Advanced." },
     { id: "skills", name: "Skills", icon: svg(<><path d="M8 2l6 3-6 3-6-3z" /><path d="M2 8l6 3 6-3M2 11l6 3 6-3" /></>), lede: "One library of skills that every AI here uses: Fridae's own, shipped, and local." },
   ] },
   { title: "System", pages: [

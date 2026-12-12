@@ -30,6 +30,8 @@ function paintGaps(host: HTMLElement) {
   }
   const at = (i: number, side: "l" | "r") => (list[i] ? list[i][side].toFixed(2) + "px" : "calc(100% + 2px)");
   for (const i of [0, 1]) { host.style.setProperty(`--gap${i + 1}l`, at(i, "l")); host.style.setProperty(`--gap${i + 1}r`, at(i, "r")); }
+  if (list.length) host.dataset.gapped = "1";
+  else delete host.dataset.gapped;
 }
 function edgeGap(el: HTMLElement, x: number, w: number, down = false) {
   const host = el.parentElement, was = gaps.get(el), l = x + (down ? 0 : 1), r = l + w;
@@ -110,8 +112,10 @@ export function Sprout({ open, id, cls, kind = "", align = "center", down = fals
 
   const watch = useRef<string | null>(null), arrived = useRef(false), side = useRef(0), opNow = useRef(0), swapped = useRef(false);
   const leaving = useRef<{ node: any; at: number; op: number; w: number } | null>(null);
+  const feedbackSwap = useRef(false);
   const lastKind = useRef(kind), lastKids = useRef<any>(null), bodyW = useRef(0);
   if (open && kind !== lastKind.current) {
+    feedbackSwap.current = shown && (kind === "feedback" || lastKind.current === "feedback");
     if (lastKids.current && opNow.current > 0.02 && !still()) {
       leaving.current = { node: lastKids.current, at: performance.now(), op: opNow.current, w: bodyW.current };
       swapped.current = true;
@@ -149,7 +153,8 @@ export function Sprout({ open, id, cls, kind = "", align = "center", down = fals
     if (live.current.open) peak.current = Math.max(peak.current, t.h);
     const kindNow = live.current.open ? live.current.kind : null;
     if (watch.current !== kindNow) { watch.current = kindNow; arrived.current = false; side.current = 0; }
-    const near = 1 - Math.max(Math.abs(S.w - t.w), Math.abs(S.h - t.h)) / 48;
+    const fadeDistance = feedbackSwap.current && kindNow === "feedback" ? 112 : 48;
+    const near = 1 - Math.max(Math.abs(S.w - t.w), Math.abs(S.h - t.h)) / fadeDistance;
     if (kindNow !== null && !arrived.current) {
       if (swapped.current) { if (near > 0.88) arrived.current = true; }
       else {
@@ -207,7 +212,10 @@ export function Sprout({ open, id, cls, kind = "", align = "center", down = fals
     const step = (now: number) => {
       raf.current = 0;
       let left = Math.min(1 / 30, Math.max(0.001, (now - then) / 1000)); then = now;
-      const t = want(), opening = live.current.open, k = opening ? STIFF_OPEN : STIFF_CLOSE, c = opening ? DAMP_OPEN : DAMP_CLOSE;
+      // A tall picker collapsing to a single line must not bounce below the text.
+      const t = want(), opening = live.current.open, morph = opening && feedbackSwap.current;
+      const k = morph ? 625 : opening ? STIFF_OPEN : STIFF_CLOSE;
+      const c = morph ? 50 : opening ? DAMP_OPEN : DAMP_CLOSE;
       while (left > 0) { const dt = Math.min(0.004, left); left -= dt; stepSpring(S, t.w, t.h, k, c, dt, t.p, STIFF_P, DAMP_P); }
       const done = (!opening && t.p === 0 && S.p <= 0.012 && Math.abs(S.h - TAB_H) < 4) || isSettled(S, t);
       if (done) { Object.assign(S, { w: t.w, h: t.h, p: t.p, vw: 0, vh: 0, vp: 0 }); running.current = false; }

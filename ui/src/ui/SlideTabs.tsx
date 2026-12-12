@@ -21,11 +21,16 @@ export function SlideTabs<T extends string = string>({
     if (!l || !h) return;
     const on = l.querySelector<HTMLElement>(".wg-tab.on");
     if (!on) { h.style.opacity = "0"; h.style.width = "0px"; return; }
-    if (!slide) h.style.transition = "none";
-    h.style.opacity = "";
-    h.style.width = on.offsetWidth + "px";
-    h.style.transform = `translateX(${on.offsetLeft}px)`;
-    if (!slide) { void h.offsetWidth; h.style.transition = ""; }
+    // Skip the writes (and the snap path's forced reflow) when already placed:
+    // place() runs on every render and resize tick, usually to the same spot.
+    const tw = on.offsetWidth + "px", tx = `translateX(${on.offsetLeft}px)`;
+    if (h.style.width !== tw || h.style.transform !== tx) {
+      if (!slide) h.style.transition = "none";
+      h.style.opacity = "";
+      h.style.width = tw;
+      h.style.transform = tx;
+      if (!slide) { void h.offsetWidth; h.style.transition = ""; }
+    }
     placed.current = true;
     if (scrollTab && l.scrollWidth > l.clientWidth + 1) {
       const left = on.offsetLeft, right = left + on.offsetWidth;

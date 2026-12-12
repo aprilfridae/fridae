@@ -115,10 +115,11 @@ fn copy_with_retry(from: &Path, to: &Path) -> bool {
     false
 }
 
-/// Folders older versions shipped inside `_internal` that the new version no longer has (the knowledge now lives
-/// in `_internal/vault`). Path logic only: every path is inside `target/_internal`, and a folder the new version
-/// still ships is never listed.
-const STALE: [&str; 3] = ["skills", "guides", "team"];
+/// Folders older versions shipped inside `_internal` that the new version no longer has: the old `skills`, `guides`
+/// and `team` folders (moved into `_internal/vault`), and the knowledge categories older versions bundled beside
+/// `vault/Fridae` (the maintainer's own vault, which no longer ships: Knowledge starts empty). Path logic only: every
+/// path is inside `target/_internal`, and a folder the new version still ships is never listed.
+const STALE: [&str; 6] = ["skills", "guides", "team", "vault/Roblox", "vault/UI and UX", "vault/Coding workflow"];
 
 fn stale_folders(source: &Path, target: &Path, source_has: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     if same_folder(source, target) {
@@ -446,13 +447,13 @@ mod tests {
     fn stale_folders_are_inside_the_install_folder_only() {
         let (source, target) = (Path::new("/dl/Fridae Studios"), Path::new("/apps/Fridae Studios"));
         let dirs = stale_folders(source, target, |_| false);
-        assert_eq!(dirs.len(), 3);
-        for (d, name) in dirs.iter().zip(["skills", "guides", "team"]) {
+        assert_eq!(dirs.len(), STALE.len());
+        for (d, name) in dirs.iter().zip(STALE) {
             assert_eq!(d, &target.join("_internal").join(name));
             assert!(d.starts_with(target.join("_internal")));
         }
         // a folder the new version still ships is kept
-        let keep = stale_folders(source, target, |p| p.ends_with("guides"));
+        let keep = stale_folders(source, target, |p| p.ends_with("guides") || p.to_string_lossy().contains("vault"));
         assert_eq!(keep, vec![target.join("_internal").join("skills"), target.join("_internal").join("team")]);
         // never when the download folder is the install folder
         assert!(stale_folders(target, target, |_| false).is_empty());

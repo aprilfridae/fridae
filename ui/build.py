@@ -55,6 +55,8 @@ def bundle(watch=False):
            "--alias:preact=" + preact, "--alias:preact/hooks=" + os.path.join(preact, "hooks"),
            "--alias:preact/jsx-runtime=" + os.path.join(preact, "jsx-runtime"),
            "--define:__FRIDAE_UI_VERSION__=" + json.dumps(ui_version),
+           # the Mermaid renderer for diagrams in replies: its own chunk, fetched with the first diagram (chat/diagram.ts)
+           "--alias:pele=" + os.path.join(UI, "vendor", "pele", "pele.js"),
            "--minify", "--target=es2020", "--legal-comments=none",
            "--outdir=" + UI, "--entry-names=app", "--chunk-names=chunks/[name]-[hash]"]
     # the 3D views: Three.js's add-ons import it as "three", which is the vendored copy

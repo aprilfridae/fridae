@@ -50,7 +50,7 @@ function LongChats() {
         ctl={<input class="field ca-in" id="compact-after" type="text" inputMode="numeric" autocomplete="off" spellcheck={false} placeholder="AI's default" disabled={!known} title="400,000 unless you change it. Empty: the AI's default. Or 100,000 to 1,000,000 tokens." value={text}
           onInput={(e) => { setText((e.target as HTMLInputElement).value); if (note) setNote(""); }}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); saveAfter(); } }} onBlur={saveAfter} />}>
-        <p class="sr-status" id="compact-after-note" role="status">{note || "400,000 unless you change it. Empty: the AI's default. Or 100,000 to 1,000,000 tokens."}</p>
+        <p class={note ? "sr-status coffee-inline" : "sr-status"} id="compact-after-note" role="status">{note || "400,000 unless you change it. Empty: the AI's default. Or 100,000 to 1,000,000 tokens."}</p>
       </SettingsRow>
     </Group>
   );

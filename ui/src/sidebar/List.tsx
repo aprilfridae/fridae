@@ -62,7 +62,11 @@ export function List() {
   });
 
   useNavSlide(list, pill, ".s-row.on", undefined, {
-    open: !inModal,
+    /* While a modal panel (or Promos/Knowledge) covers this list, its layout
+       differs (padding, visibility): don't track it there. On return the pill
+       snaps fresh onto the active chat instead of springing from the stale
+       modal-layout spot, which left it stranded between rows. */
+    open: !(inModal || nav.view === "promos" || nav.view === "all"),
     freshKey: scope + "\0" + query,
     track: isEasing,
     onRow: (row) => { pill.current?.classList.toggle("is-xp", !!row && row.classList.contains("sx")); },

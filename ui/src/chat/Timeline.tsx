@@ -31,7 +31,10 @@ function tall(row: Row): number {
   if (row.k === "turn") {
     let n = 52;
     for (const pt of row.parts) {
-      if (pt.k === "prose") n += 34 + 0.34 * (pt.text || "").length;
+      if (pt.k === "prose") {
+        n += 34 + 0.34 * (pt.text || "").length;
+        if (pt.pics) n += 294 * Object.keys(pt.pics).length;
+      } else if (pt.k === "shots") n += 212 * Math.ceil(pt.urls.length / 2);
       else if (pt.k === "steps") n += 0;
       else if (pt.k === "thinking") n += pt.streaming ? 72 : 0;
       else if (pt.k === "app") n += 26;
@@ -55,8 +58,20 @@ const REVEAL_DY = 96;
 
 /* Per-container scroll helpers so expanding cards (e.g. LearnedChip) advance scroll in lockstep with
    their spring without breaking `tl.follow` or triggering "Jump to latest". */
-type ScrollCtl = { pinBottom: () => void; nudgeBy: (dy: number) => void; syncBottom: () => void };
+type ScrollCtl = { wheel: (e: WheelEvent) => void; pinBottom: () => void; nudgeBy: (dy: number) => void; syncBottom: () => void };
 const scrollCtls = new WeakMap<HTMLElement, ScrollCtl>();
+// The bars sit over the timeline as siblings. WebKit drops wheels here,
+// while Chromium may scroll behind them. Handle once, only on the bars.
+export function scrollFromBar(e: WheelEvent) {
+  if (!e.deltaY || e.ctrlKey || e.metaKey || e.shiftKey || e.defaultPrevented || !(e.target instanceof Element)) return;
+  if (e.target.closest("textarea,input,[contenteditable],.sprout,.menu")) return;
+  const pane = e.target.closest(".main") ?? e.target.closest(".stage")?.querySelector("#chat-main");
+  const sc = pane?.querySelector<HTMLElement>(":scope > .scroll-frame > .scroll");
+  const ctl = sc && scrollCtls.get(sc);
+  if (!ctl || sc.scrollHeight <= sc.clientHeight || pane?.querySelector(".sprout.on:not(.feedback), .hf-dim.on")) return;
+  e.preventDefault();
+  ctl.wheel(e);
+}
 export function followScrollBottom(sc: HTMLElement | null) {
   if (!sc) return;
   const ctl = scrollCtls.get(sc);
@@ -114,6 +129,10 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
   const again = useAgain(), col = useRef<HTMLDivElement>(null);
   const rows = hideHello ? tl.rows.filter((r) => r.k !== "hello") : tl.rows, n = rows.length;
   const w = useRef<{ a: number; b: number; top: number; bot: number } | null>(null);
+  // Keep measurement corrections in the virtual spacer for as long as
+  // it exists. Rewriting scrollTop after a timeout interrupts momentum.
+  const bias = useRef(0);
+  const pending = useRef<typeof w.current>(null);
   const reportAway = (on: boolean) => { if (!standalone) setAway(on); };
   /* the rows to draw, from where the reader is; before anything is laid out, the end (or around the kept row) */
   const range = () => {
@@ -124,10 +143,11 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       const at = tl.follow || !tl.anchor ? n - 1 : Math.max(0, rows.indexOf(tl.anchor.row));
       const a = Math.max(0, tl.follow || !tl.anchor ? n - ALL : at - 4), b = Math.min(n - 1, a + ALL - 1);
       let top = 0, bot = 0; for (let i = 0; i < a; i++) top += tall(rows[i]); for (let i = b + 1; i < n; i++) bot += tall(rows[i]);
-      return { a, b, top, bot };
+      return { a, b, top: a ? top : 0, bot: b < n - 1 ? bot : 0 };
     }
-    let total = 0; for (let i = 0; i < n; i++) total += tall(rows[i]);
-    const view = sc.clientHeight, from = (tl.follow ? total - view - 300 : sc.scrollTop - col.current!.offsetTop) - OVER, to = tl.follow ? Infinity : from + view + 2 * OVER;
+    let total = 0;
+    if (tl.follow) for (let i = 0; i < n; i++) total += tall(rows[i]);
+    const view = sc.clientHeight, from = (tl.follow ? total - view - 300 : sc.scrollTop - col.current!.offsetTop - bias.current) - OVER, to = tl.follow ? Infinity : from + view + 2 * OVER;
     let a = -1, b = n - 1, y = 0, top = 0, bot = 0;
     for (let i = 0; i < n; i++) {
       const h = tall(rows[i]);
@@ -136,7 +156,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       y += h;
     }
     if (b < a) b = a;
-    return { a, b, top, bot };
+    return { a, b, top: a ? top : 0, bot: b < n - 1 ? bot : 0 };
   };
   /* The rows drawn now stay drawn while they still cover what is seen with room to spare: a new set is worked out
      only once the reader nears an edge of them. Working it out on every move made the guessed heights of rows not yet
@@ -145,22 +165,41 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
   const covered = (at: { a: number; b: number }) => {
     const c = col.current, sc = c && (c.parentElement as HTMLElement);
     if (!c || !sc || !sc.clientHeight || at.b >= n || (tl.follow && at.b !== n - 1)) return false;
-    const off = at.a > 0 ? 1 : 0, f = c.children[off] as HTMLElement | undefined, l = c.children[off + at.b - at.a] as HTMLElement | undefined;
+    const off = n > ALL ? 1 : 0, f = c.children[off] as HTMLElement | undefined, l = c.children[off + at.b - at.a] as HTMLElement | undefined;
     if (!f || !l) return false;
     return (at.a === 0 || f.offsetTop <= sc.scrollTop - OVER / 2) && (at.b === n - 1 || l.offsetTop + l.offsetHeight >= sc.scrollTop + sc.clientHeight + OVER / 2);
   };
+  // During a scroll the offscreen sums are already known. Walk from the
+  // previous window instead of scanning the history twice per boundary.
+  const scrollRange = (sc: HTMLElement, was: NonNullable<typeof w.current>) => {
+    const from = sc.scrollTop - col.current!.offsetTop - bias.current - OVER;
+    const to = from + sc.clientHeight + 2 * OVER;
+    let { a, top, bot } = was;
+    while (a > 0 && top > from) top -= tall(rows[--a]);
+    while (a < n - 1 && top + tall(rows[a]) <= from) top += tall(rows[a++]);
+    let b = a, y = top + tall(rows[a]);
+    while (b < n - 1 && y < to) y += tall(rows[++b]);
+    bot += b < was.b ? sum(b + 1, was.b + 1) : -sum(was.b + 1, b + 1);
+    return { a, b, top: a ? top : 0, bot: b < n - 1 ? bot : 0 };
+  };
   const pick = () => {
+    const next = pending.current;
+    pending.current = null;
+    if (next && !tl.follow && next.b < n) return next;
     const was = w.current;
     if (n > ALL && was && covered(was)) return { a: was.a, b: was.b, top: sum(0, was.a), bot: sum(was.b + 1, n) };
     return range();
   };
   const cur = pick(); w.current = cur;
+  if (tl.follow || (!cur.a && Math.abs(bias.current) >= 1) || cur.top + bias.current <= 0) bias.current = 0;
   const drawn = useRef<{ a: number; b: number } | null>(null);
   const first = useRef(true), firstSnap = useRef(true), tries = useRef(0), want = useRef<{ row: Row; left: number; inner?: (el: HTMLElement) => number } | null>(null);
   /* where this list last put the scroll itself (its own moves are not the reader's), and where the reader last was */
   const ours = useRef(-1), last = useRef(0), followRaf = useRef(0), scrollRaf = useRef(0), followTop = useRef(-1), userLeftAt = useRef(0);
-  /* anchor element's last-known offsetTop inside .col, so layout shifts above the viewport are compensated by exact
-     content delta without ever rewinding user scroll when ResizeObserver fires before onScroll */
+  // offsetTop rounds to whole pixels. Markdown line boxes and the virtual
+  // spacer can both be fractional, so anchor against actual rendered geometry.
+  const rowTop = (el: HTMLElement, sc: HTMLElement) =>
+    el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop;
   const anchorRow = useRef<Row | null>(null), anchorTop = useRef<number | null>(null);
   const seenColH = useRef(-1), seenScH = useRef(-1), seenMaxTop = useRef(-1), shrinkAt = useRef(0), seenSnapSeq = useRef(tl.snapSeq || 0);
   const leaveRef = useRef<() => void>(() => {});
@@ -173,7 +212,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
   };
   /* the row at the top of what is seen, and how far down it sits: what is kept still while the chat changes around it */
   const grab = (c: HTMLElement, sc: HTMLElement, at: { a: number; b: number }) => {
-    const kids = c.children, off = at.a > 0 ? 1 : 0, top = sc.scrollTop;
+    const kids = c.children, off = n > ALL ? 1 : 0, top = sc.scrollTop;
     let lo = at.a, hi = at.b, found = -1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
@@ -184,9 +223,10 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     }
     if (found >= 0) {
       const el = kids[off + found - at.a] as HTMLElement;
-      tl.anchor = { row: rows[found], dy: el.offsetTop - top };
+      const y = rowTop(el, sc);
+      tl.anchor = { row: rows[found], dy: y - top };
       anchorRow.current = rows[found];
-      anchorTop.current = el.offsetTop;
+      anchorTop.current = y;
       return;
     }
     tl.anchor = null;
@@ -196,18 +236,18 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
   const fix = () => {
     const c = col.current, sc = c && (c.parentElement as HTMLElement);
     if (!c || !sc || !sc.clientHeight) return;
-    const kids = c.children, off = cur.a > 0 ? 1 : 0;
+    const kids = c.children, off = n > ALL ? 1 : 0;
     /* a chat shown again: back to where the reader was in it */
     const isFirst = first.current;
     if (isFirst) {
       first.current = false;
       const at = tl.follow || !tl.anchor ? -1 : rows.indexOf(tl.anchor.row), el = at >= cur.a && at <= cur.b ? (kids[off + at - cur.a] as HTMLElement) : null;
       if (el) {
-        sc.scrollTop = el.offsetTop - tl.anchor!.dy;
+        sc.scrollTop = rowTop(el, sc) - tl.anchor!.dy;
         ours.current = sc.scrollTop;
         last.current = sc.scrollTop;
         anchorRow.current = tl.anchor!.row;
-        anchorTop.current = el.offsetTop;
+        anchorTop.current = rowTop(el, sc);
       } else {
         tl.follow = true; tl.anchor = null; anchorRow.current = null; anchorTop.current = null;
       }
@@ -230,23 +270,36 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     if (!tl.follow && !want.current && tl.anchor) {
       const el = (tl.anchor.row as any).el as HTMLElement | undefined;
       if (el && el.parentElement === c) {
+        let y = rowTop(el, sc);
         if (anchorRow.current === tl.anchor.row && anchorTop.current !== null) {
-          const shift = el.offsetTop - anchorTop.current;
-          if (Math.abs(shift) >= 1) {
+          const shift = y - anchorTop.current;
+          if (shift && n > ALL) {
+            const spacer = kids[0] as HTMLElement;
+            const prior = spacer.getBoundingClientRect().height;
+            // At the first row or with an exhausted spacer, transfer only
+            // whole pixels to the scroller. Preserve subpixel text alignment.
+            const move = cur.a && prior >= shift ? 0 : Math.ceil(shift - (cur.a ? 0 : prior));
+            const height = prior - shift + move;
+            bias.current = height - cur.top;
+            spacer.style.height = height + "px";
+            if (move) {
+              sc.scrollTop = Math.max(0, sc.scrollTop + move);
+              ours.current = last.current = sc.scrollTop;
+            }
+            y = rowTop(el, sc);
+          } else if (Math.abs(shift) >= 1) {
             sc.scrollTop = Math.max(0, sc.scrollTop + shift);
-            ours.current = sc.scrollTop;
-            last.current = sc.scrollTop;
+            ours.current = last.current = sc.scrollTop;
           }
-          anchorTop.current = el.offsetTop;
-          tl.anchor.dy = el.offsetTop - sc.scrollTop;
-        } else {
-          anchorRow.current = tl.anchor.row;
-          anchorTop.current = el.offsetTop;
-          tl.anchor.dy = el.offsetTop - sc.scrollTop;
         }
+        anchorRow.current = tl.anchor.row;
+        anchorTop.current = y;
+        tl.anchor.dy = y - sc.scrollTop;
       }
     }
-    const now = pick();
+    // A streaming resize changes mounted rows only. Their heights are already
+    // measured above. Offscreen spacers are recomputed on list renders.
+    const now = n <= ALL || covered(cur) ? cur : range();
     if ((now.a !== cur.a || now.b !== cur.b || Math.abs(now.top - cur.top) > 0.5 || Math.abs(now.bot - cur.bot) > 0.5) && tries.current++ < 8) { again(); return; }
     tries.current = 0;
     const snapFirst = isFirst || firstSnap.current;
@@ -260,8 +313,8 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       const pad = Math.max(REVEAL_DY, drawerReach() - sc.getBoundingClientRect().top + 16);
       sc.scrollTop = Math.max(0, wel.offsetTop - pad, wel.offsetTop + inner - Math.max(pad, sc.clientHeight / 3));
       ours.current = sc.scrollTop; last.current = sc.scrollTop;
-      tl.follow = false; tl.anchor = { row: wanted.row, dy: wel.offsetTop - sc.scrollTop };
-      anchorRow.current = wanted.row; anchorTop.current = wel.offsetTop;
+      tl.follow = false; tl.anchor = { row: wanted.row, dy: rowTop(wel, sc) - sc.scrollTop };
+      anchorRow.current = wanted.row; anchorTop.current = rowTop(wel, sc);
       seenColH.current = c.offsetHeight; seenScH.current = sc.clientHeight;
       seenMaxTop.current = Math.max(0, sc.scrollHeight - sc.clientHeight);
       if (--wanted.left <= 0) want.current = null;
@@ -374,11 +427,11 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     reportAway(!tl.follow);
   };
   const fixRef = useRef(fix); fixRef.current = fix;
-  const liveRef = useRef({ rows, n, pick, grab }); liveRef.current = { rows, n, pick, grab };
+  const liveRef = useRef({ rows, n, covered, scrollRange, grab }); liveRef.current = { rows, n, covered, scrollRange, grab };
   useLayoutEffect(() => { fix(); });
   useLayoutEffect(() => {
     const c = col.current!, sc = c.parentElement as HTMLElement;
-    const onChange = () => again();
+    const onChange = () => { pending.current = null; again(); };
     tl.subs.add(onChange);
     /* the reader scrolled: any move up lets go of the end at once (a wheel scrolls smoothly, a little at a time, and
        the chat must not pull it back while it grows); moving down to near the end follows it again */
@@ -403,14 +456,25 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       } else {
         liveRef.current.grab(c, sc, w.current);
       }
-      const was = w.current, now = liveRef.current.pick();
-      if (now.a !== was.a || now.b !== was.b) again();
+      // Scroll alone cannot change spacer heights. Avoid summing the entire
+      // history while the existing window still covers the viewport.
+      const was = w.current, live = liveRef.current;
+      if (live.n <= ALL || live.covered(was)) return;
+      if (!tl.follow) {
+        if (sc.scrollTop <= 0) bias.current = 0;
+        pending.current = live.scrollRange(sc, was);
+      }
+      again();
     };
+    // Streaming can move the bottom between a wheel and its scroll event.
+    let wheelEnd = -1, wheelUntil = 0, priorEnd = -1, priorUntil = 0;
     const onScroll = () => {
       if (!sc.clientHeight) return;
       const top = sc.scrollTop;
       const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
       const gap = Math.max(0, maxTop - top);
+      const reachedEnd = wheelEnd >= 0 && performance.now() < wheelUntil && top >= wheelEnd - 1;
+      wheelEnd = -1;
       const mine = ours.current >= 0 && Math.abs(top - ours.current) < 1;
       /* While tickFollow is actively driving scrollTop downward, stale batched scroll events from earlier rAF steps
          must not cancel follow unless scrollTop actually moved above what tickFollow wrote. Likewise ignore browser
@@ -435,8 +499,9 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
         if (top < last.current - 0.1) {
           stopFollow();
           if (gap >= 2 || !tl.follow) { clearPressed(); tl.follow = false; }
-        } else if (top > last.current + 0.1 && gap < 20 && !recentUp) {
+        } else if (top > last.current + 0.1 && (gap <= 1 || reachedEnd) && !recentUp) {
           tl.follow = true;
+          if (gap > 1) again();
         }
       }
       last.current = top;
@@ -451,13 +516,22 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     };
     /* the reader's own scroll stops a run to the end at once */
     const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey || !e.deltaY) return;
+      want.current = null;
+      wheelEnd = e.deltaY > 0 && !tl.follow ? sc.scrollHeight - sc.clientHeight : -1;
+      // The compositor may already have landed on the previous frame's end
+      // before dispatching the wheel event to the main thread.
+      if (wheelEnd >= 0 && performance.now() < priorUntil && Math.abs(sc.scrollTop - priorEnd) <= 1 && sc.scrollTop > last.current) wheelEnd = priorEnd;
+      wheelUntil = performance.now() + 100;
       if (e.deltaY < 0) {
         if (sc.scrollTop > 0 || sc.scrollHeight > sc.clientHeight + 2) leave();
         if (!standalone) unglide();
       } else if (e.deltaY > 0) {
         userLeftAt.current = 0;
         if (!standalone) unglide();
-        if (!tl.follow && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 20) {
+        // Trackpad momentum can reverse by a few pixels while reading.
+        // Resume only at the actual bottom (allow fractional rounding).
+        if (!tl.follow && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 1) {
           tl.follow = true;
           tl.anchor = null;
           anchorRow.current = null;
@@ -482,10 +556,22 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     sc.addEventListener("pointerdown", onDown);
     const ro = new ResizeObserver(() => {
       if (c.offsetHeight === seenColH.current && sc.clientHeight === seenScH.current) return;
+      if (!tl.follow && seenMaxTop.current >= 0 && sc.scrollHeight - sc.clientHeight > seenMaxTop.current) {
+        priorEnd = seenMaxTop.current;
+        priorUntil = performance.now() + 80;
+      }
       fixRef.current();
     });
     ro.observe(c); ro.observe(sc);
+    let remainder = 0;
     scrollCtls.set(sc, {
+      wheel: (e) => {
+        onWheel(e);
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? sc.clientHeight : 1;
+        const delta = e.deltaY * unit + remainder;
+        remainder = delta - Math.trunc(delta);
+        sc.scrollTop += Math.trunc(delta);
+      },
       pinBottom: () => {
         userLeftAt.current = 0;
         stopFollow();
@@ -530,7 +616,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
         stopFollow(); unglide(); tl.follow = false;
         let y = 0; for (let k = 0; k < i; k++) y += tall(curRows[k]);
         const el = (row as any).el as HTMLElement | undefined;
-        sc.scrollTop = Math.max(0, (el && el.parentElement === c ? el.offsetTop : c.offsetTop + y) - REVEAL_DY); ours.current = sc.scrollTop; last.current = sc.scrollTop;
+        sc.scrollTop = Math.max(0, (el && el.parentElement === c ? el.offsetTop : c.offsetTop + y + bias.current) - REVEAL_DY); ours.current = sc.scrollTop; last.current = sc.scrollTop;
         want.current = { row, left: 3, inner };
         again();
       };
@@ -557,7 +643,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
   for (let i = cur.a; i <= cur.b; i++) if (rows[i]) out.push(<RowView key={rows[i].id} row={rows[i]} />);
   return (
     <div class="col" ref={col}>
-      {cur.a > 0 && <div key="top" aria-hidden="true" style={{ height: cur.top + "px" }} />}
+      {n > ALL && <div key="top" aria-hidden="true" style={{ height: (cur.top + bias.current) + "px" }} />}
       {out}
       {cur.b < n - 1 && <div key="bot" aria-hidden="true" style={{ height: cur.bot + "px" }} />}
     </div>

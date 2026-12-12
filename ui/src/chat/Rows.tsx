@@ -5,9 +5,11 @@ import { Waiting } from "../review/Waiting";
 import { caps, pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
 import { askNight, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
-import { sendApp } from "./compose";
-import { extOf, md } from "./md";
+import { Coffee, errorCopy } from "../ui/Coffee";
+import { sendApp, togglePop } from "./compose";
+import { fileCard, md, voiceCard } from "./md";
 import { patchStreamingProse, resetStreamingProse } from "./streamMd";
+import { wireDiagrams } from "./diagram";
 import { canRewind, forkFrom, resendFrom } from "./convo";
 import { keep } from "./keep";
 import { StartCard } from "./StartCard";
@@ -36,9 +38,35 @@ function queueCall(ev: Event, path: string, agent: string, qid: string, what: st
 
 const en = (x: { born: number; wasStreaming?: boolean }) => (fresh(x.born) && !x.wasStreaming ? " enter" : "");
 export const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
-export const FileTile = ({ label }: { label: string }) => <><span class="ext">{extOf(label)}</span><span class="fname">{label}</span></>;
+export const FileTile = ({ label, href, bytes }: { label: string; href?: string; bytes?: number }) =>
+  <span class="fc-wrap" dangerouslySetInnerHTML={{ __html: fileCard(label, href, bytes) }} />;
 const isProseVisible = (el: HTMLElement) =>
   el.isConnected && (typeof document === "undefined" || !document.hidden) && !["setup", "usage", "routines"].some((c) => document.body.classList.contains(c)) && !el.closest("[hidden]");
+
+// Remember geometry only, never the image bytes. History rows are detached
+// and remounted as the scroll window moves. Size them before the first layout.
+const imageSizes = new Map<string, [number, number]>();
+function preparePreview(img: HTMLImageElement | null) {
+  if (!img) return;
+  const key = img.src.split("?")[0];
+  const remember = () => {
+    img.onload = img.onerror = null;
+    img.style.width = img.style.aspectRatio = "";
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    if (imageSizes.size >= 512) imageSizes.delete(imageSizes.keys().next().value!);
+    imageSizes.set(key, [img.naturalWidth, img.naturalHeight]);
+  };
+  if (img.complete && img.naturalWidth) { remember(); return; }
+  const thumb = img.parentElement?.classList.contains("pics");
+  const shot = img.parentElement?.classList.contains("shot");
+  const size = imageSizes.get(key);
+  const cap = thumb ? 92 : shot ? 196 : 420;
+  const height = size && !thumb ? Math.min(cap, size[1]) : thumb || shot ? cap : 270;
+  const width = size ? height * size[0] / size[1] : thumb ? 120 : shot ? 300 : 480;
+  img.style.width = width + "px";
+  if (!thumb) img.style.aspectRatio = width + " / " + height;
+  img.onload = img.onerror = remember;
+}
 
 function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; streaming: boolean }) {
   const ref = useRef<HTMLDivElement>(null), rafRef = useRef(0), ptRef = useRef<Part | null>(null);
@@ -64,7 +92,8 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
       stopRaf(); resetStreamingProse(b); targetRef.current = full; shownLenRef.current = pt.shownLen = full.length;
       b.innerHTML = pt.html || (pt.html = md(full, 0, pt.pics || null));
       wireChips(b, from);
-      b.querySelectorAll<HTMLButtonElement>(".md-pic").forEach((x) => { x.onclick = () => { const i = x.querySelector("img"); if (i) zoom(i.src, undefined, x); }; });
+      wireDiagrams(b);
+      b.querySelectorAll<HTMLButtonElement>(".md-pic").forEach((x) => { preparePreview(x.querySelector("img")); x.onclick = () => { const i = x.querySelector("img"); if (i) zoom(i.src, undefined, x); }; });
       return;
     }
     targetRef.current = full;
@@ -104,6 +133,9 @@ function AppChip({ l, from }: { l: Link; from: string }) {
   return <a class="chip app-link" href={`fridae://${l.kind}/${l.id}`} {...data} onClick={(ev) => { ev.preventDefault(); openLink(l.kind, l.id, from); }}>{l.title}</a>;
 }
 function AppTool({ pt, from }: { pt: Part; from: string }) {
+  if (pt.status === "failed") return <Coffee icon="action" title="That action didn’t finish" body={pt.label} extra={en(pt)}>
+    {(pt.links || []).map((l: Link) => <AppChip l={l} from={from} />)}
+  </Coffee>;
   if (pt.status === "done" && isPastChats(pt)) return <PastChats pt={pt} from={from} />;
   return <div class={"app-tool " + pt.status + en(pt)}><img class="at-mark" src="/logo.png" alt="" width={12} height={12} /><span class="at-label">{pt.label}</span>{(pt.links || []).map((l: Link) => <AppChip l={l} from={from} />)}</div>;
 }
@@ -126,6 +158,23 @@ function XpLink({ x }: { x: any }) {
     </button>
   );
 }
+function ChatError({ pt, row }: { pt: Part; row: Row }) {
+  const p = row.p;
+  useChatStatusTick(p);
+  const raw = String(pt.text || "");
+  const info = errorCopy(raw, H.aiName(pt.ai || H.chatAi(p)), !!pt.signIn);
+  const retry = canRewind(p) && retryable(row) && row.parts.filter((x: Part) => x.k === "err").at(-1) === pt;
+  return <Coffee {...info} raw={raw} extra={en(pt)}>
+    {pt.signIn ? <SignIn ai={pt.signIn} /> : info.switchable ?
+      <button type="button" onClick={e => { e.stopPropagation(); togglePop("model"); }}>Switch model <span aria-hidden="true">→</span></button>
+      : retry && <button class="coffee-retry" type="button" title="Resend your last message from this point in the chat" onClick={() => {
+        const y = retryable(row);
+        if (y) void resendFrom(p, y.n, y.text, y.text);
+      }}>Try again <span aria-hidden="true">→</span></button>}
+    {info.credits && <a ref={a => { if (a) wireChips(a.parentElement!, p.id); }} class="ext-link" href="https://claude.ai/settings/usage">Manage credits <span aria-hidden="true">↗</span></a>}
+  </Coffee>;
+}
+
 function SignIn({ ai }: { ai: string }) {
   const [off, setOff] = useState(false);
   const press = async () => { setOff(true); try { if (ai === "opencode") await pressOpenCode("login"); else H.say(await pressSignIn(ai, "login", true)); } finally { setOff(false); } };
@@ -210,10 +259,10 @@ function ApprovalCard({ pt, row, p, refused }: { pt: Part; row: Row; p: any; ref
   );
 }
 
-const ALERT = <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M12 8v4M12 16h.01" /></svg>;
 function CompactLine({ c }: { c: any }) {
   const w = compactWords(c);
-  return <div class={"compact-line" + (w.failed ? " failed" : "") + (w.running ? " running" : "") + en(c)} role="separator" aria-label={w.text}><span class="cl-in">{w.failed ? ALERT : SHRINK}<span class="cl-t">{w.text}</span></span></div>;
+  if (w.failed) return <Coffee icon="compact" title="We couldn’t shorten this chat" body="Try compacting again or start a new chat." raw={c.error} extra={en(c)} />;
+  return <div class={"compact-line" + (w.running ? " running" : "") + en(c)} role="separator" aria-label={w.text}><span class="cl-in">{SHRINK}<span class="cl-t">{w.text}</span></span></div>;
 }
 
 const THINK_MS = 320;
@@ -274,13 +323,13 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
     case "tag": return <span class={"tag" + en(pt)}>{pt.text}</span>;
     case "xp": return <XpLink x={pt.x} />;
     case "tex": return <Texture pt={pt} row={row} />;
-    case "shots": return <div class={"shots" + en(pt)}>{pt.urls.filter((u: string) => withToken(u)).map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img loading="lazy" decoding="async" src={withToken(u)} alt="Result image" /></button>)}</div>;
+    case "shots": return <div class={"shots" + en(pt)}>{pt.urls.filter((u: string) => withToken(u)).map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img ref={preparePreview} loading="eager" decoding="async" src={withToken(u)} alt="Result image" /></button>)}</div>;
     case "blocked": return <ApprovalCard pt={pt} row={row} p={p} />;
     case "refused": return <ApprovalCard pt={pt} row={row} p={p} refused />;
     case "err": {
       const t = String(pt.text || "").trim();
       if (/^(stopped|interrupted|cancell?ed|aborted)\.?$/i.test(t) && !pt.signIn) return <div class={"sys-line" + en(pt)} role="note"><span>{t.replace(/\.$/, "").replace(/^./, (c) => c.toUpperCase())}</span></div>;
-      return <div class={"err" + en(pt)}>{pt.text}{pt.signIn && <SignIn ai={pt.signIn} />}</div>;
+      return <ChatError pt={pt} row={row} />;
     }
     case "compact": return <CompactLine c={pt} />;
     case "line": return <div class={"promo-line" + en(pt)}><span>{pt.text}</span><button class="linkish" onClick={pt.press}>{pt.go}</button></div>;
@@ -321,6 +370,16 @@ function Working({ row }: { row: Row }) {
   useTick();
   const p = row.p, last = row.parts[row.parts.length - 1];
   const on = !!p?.busy && p.turn === row && !(last?.k === "prose" && last.streaming && !!String(last.text || "").trim());
+  // A final text event usually precedes done by a fraction of a second.
+  // Avoid inserting a temporary status row under the completed paragraph.
+  const pending = on && last?.k === "prose" && !last.streaming &&
+    (!p.now || p.now === "Writing" || p.now === "Working") ? last : null;
+  const [waitingFor, setWaitingFor] = useState<Part | null>(null);
+  useEffect(() => {
+    if (!pending) { setWaitingFor(null); return; }
+    const timer = setTimeout(() => setWaitingFor(pending), 400);
+    return () => clearTimeout(timer);
+  }, [pending]);
   const stepItem = last?.k === "steps" && last.live && last.list.length ? last.list[last.list.length - 1] : null;
   let text = p?.now && p.now !== "Writing" && p.now !== "Working" ? p.now : "Thinking", tip = text;
   if (stepItem) {
@@ -329,7 +388,7 @@ function Working({ row }: { row: Row }) {
     text = base ? (shownExtra ? `${base} — ${shownExtra}` : base) : (shownExtra || text);
     tip = [base, detail, tail].filter(Boolean).join("\n") || text;
   }
-  return <NowLine on={on} text={text} tip={tip} since={p?.since || 0} />;
+  return <NowLine on={on && (!pending || waitingFor === pending)} text={text} tip={tip} since={p?.since || 0} />;
 }
 
 const retryable = (row: Row): Row | null => { const p = row.p, you = p?.lastYou as Row | null; return p?.lastTurn === row && you?.typed && row.nUser === you.n + 1 ? you : null; };
@@ -340,7 +399,7 @@ function TurnActs({ row }: { row: Row }) {
   const isDir = !!(p.persistent || isDirectorChatId(p.id)), you = retryable(row);
   if (!you && isDir) return null;
   return (
-    <div class={"turn-acts" + (you && row.parts.some((x: Part) => x.k === "err") ? " shown" : "")}>
+    <div class={"turn-acts" + (you && row.parts.some((x: Part) => x.k === "err" && x.text === "Stopped.") ? " shown" : "")}>
       {you && <button class="linkish retry" title="Go back to your last message and send it again. The AI starts a fresh conversation with the chat up to there." onClick={() => { const y = retryable(row); if (y) void resendFrom(p, y.n, y.text, y.text); }}>Retry</button>}
       {!isDir && <button class="linkish" title="Start a new chat with this conversation up to here. This chat stays as it is." onClick={() => void forkFrom(p, row.nUser)}>Fork chat from here</button>}
     </div>
@@ -350,6 +409,22 @@ function YouActs({ row, edit }: { row: Row; edit(): void }) {
   useChatStatusTick(row.p);
   if (!row.typed || typeof row.n !== "number" || !canRewind(row.p)) return null;
   return <div class="you-acts"><button class="linkish" title="Change this message and send it again from here" onClick={edit}>Edit and resend</button></div>;
+}
+
+// A chat or project picked from the composer's "@" list reads as its chip, as in a reply; the rest stays as typed.
+const APP_LINK = /\[([^\]\n]{1,200})\]\(fridae:\/\/(chat|project)\/([\w.~-]{1,120})\)/g;
+function youText(text: string, from: string) {
+  if (!text.includes("](fridae://")) return text;
+  const out: any[] = [];
+  let at = 0, m: RegExpExecArray | null;
+  APP_LINK.lastIndex = 0;
+  while ((m = APP_LINK.exec(text))) {
+    if (m.index > at) out.push(text.slice(at, m.index));
+    out.push(<AppChip key={m.index} l={{ kind: m[2], id: m[3], title: m[1] } as Link} from={from} />);
+    at = m.index + m[0].length;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return out;
 }
 
 function You({ row }: { row: Row }) {
@@ -365,8 +440,12 @@ function You({ row }: { row: Row }) {
   };
   return (
     <div class={"you" + (morphOnMount ? " morph-in" : "") + (edit ? " editing" : "")}>
-      {row.images && <div class="pics">{row.images.filter((src: string) => withToken(src)).map((src: string) => <img loading="lazy" decoding="async" src={withToken(src)} alt="Attached image" onClick={(ev) => zoom((ev.currentTarget as HTMLImageElement).src)} />)}</div>}
-      {row.files && <div class="docs">{row.files.map((label: string) => <span class="d"><FileTile label={label} /></span>)}</div>}
+      {row.images && <div class="pics">{row.images.filter((src: string) => withToken(src)).map((src: string) => <img ref={preparePreview} loading="lazy" decoding="async" src={withToken(src)} alt="Attached image" onClick={(ev) => zoom((ev.currentTarget as HTMLImageElement).src)} />)}</div>}
+      {row.files && <div class="docs">{row.files.map((label: string, i: number) => {
+        const href = withToken(row.downloads?.[i]);
+        return <FileTile key={href || i} label={label} href={href} />;
+      })}</div>}
+      {row.voice && <div class="voice">{row.voice.filter((u: string) => withToken(u)).map((u: string) => <span key={u} class="fc-wrap" dangerouslySetInnerHTML={{ __html: voiceCard(withToken(u)) }} />)}</div>}
       {edit ? (
         <div class="you-edit">
           <textarea ref={box} rows={1} aria-label="Your message, to send again" onInput={fit}
@@ -374,7 +453,7 @@ function You({ row }: { row: Row }) {
           <p class="you-note">The chat goes back to here and starts a fresh conversation with what came before. Files changed after this message stay as they are.</p>
           <div class="act"><button class="pill" disabled={going} onClick={() => setEdit(false)}>Cancel</button><button class="pill main" disabled={going} onClick={() => void go()}>{going ? "Sending..." : "Resend from here"}</button></div>
         </div>
-      ) : <div>{row.text}</div>}
+      ) : <div>{youText(row.text || "", p?.id || "")}</div>}
       {!edit && <YouActs row={row} edit={() => setEdit(true)} />}
     </div>
   );
@@ -427,18 +506,18 @@ function NightAsk({ row }: { row: Row }) {
 
 function DirectorMentionRow({ row }: { row: Row }) {
   const ref = useRef<HTMLDivElement>(null), reply = row.reply || "", from = row.p?.id || "", st = row.status || "working";
-  useLayoutEffect(() => { if (ref.current) { ref.current.innerHTML = reply ? md(reply) : ""; wireChips(ref.current, from); } }, [reply, from, row.v]);
+  useLayoutEffect(() => { if (ref.current) { ref.current.innerHTML = reply ? md(reply) : ""; wireChips(ref.current, from); if (st !== "working") wireDiagrams(ref.current); } }, [reply, from, row.v, st]);
   return (
     <div class={"dir-mention-card" + en(row)} role="region" aria-label="Director response">
       <div class="dm-head">
         <span class={"dm-dot " + (st === "working" ? "busy" : st === "error" ? "is-err" : "ok")} aria-hidden="true" />
         <span class="dm-badge">@director</span>
-        <span class="dm-status">{st === "working" ? (row.phase || "Reading this chat…") : st === "error" ? "Could not reach Director" : "Handled"}</span>
+        <span class="dm-status">{st === "working" ? (row.phase || "Reading this chat…") : st === "error" ? "Paused" : "Handled"}</span>
         <span class="grow" />
         <button type="button" class="linkish dm-open" onClick={() => openRoutines("overview")}>Open Director</button>
       </div>
       {row.request && <div class="dm-req">{row.request}</div>}
-      {st === "error" && row.error && <p class="dm-err">{row.error}</p>}
+      {st === "error" && <Coffee icon="director" title="Director didn’t answer" body="Try asking again in a moment." raw={row.error} />}
       <div class="dm-body md" ref={ref} hidden={!reply} />
     </div>
   );
@@ -449,7 +528,9 @@ export function RowBody({ row }: { row: Row }) {
   switch (row.k) {
     case "turn": return <Turn row={row} />;
     case "you": return <You row={row} />;
-    case "tag": return <span class={(row.cls || "tag") + en(row)}>{row.text}</span>;
+    case "tag": return row.aiFrom
+      ? <div class="provider-notice"><span class="tag ai-tag">{row.text}</span></div>
+      : <span class={(row.cls || "tag") + en(row)}>{row.text}</span>;
     case "dir_mention": return <DirectorMentionRow row={row} />;
     case "hello": return <Hello row={row} />;
     case "xp": return <XpLink x={row.x} />;

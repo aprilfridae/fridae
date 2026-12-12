@@ -69,7 +69,7 @@ const DEP_TOTAL_CHAR_CAP: usize = 12_000;
 /// Maximum length in characters stored for `last_error`.
 const MAX_LAST_ERROR_CHARS: usize = 1_000;
 
-const VALID_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const VALID_EFFORTS: [&str; 7] = crate::agents::ALL_EFFORTS;
 const VALID_WORKTREE_MODES: [&str; 3] = ["per_task", "always", "off"];
 
 static UNTRUSTED_CLOSE_RE: LazyLock<Regex> =
@@ -1824,7 +1824,7 @@ fn build_agent_from_body(
     if let Some(ef) = &ag.effort
         && !VALID_EFFORTS.contains(&ef.as_str())
     {
-        return Err("`effort` must be one of: low, medium, high, xhigh, max.".into());
+        return Err("`effort` must be one of: low, medium, high, xhigh, max, ultra, persistent.".into());
     }
     ag.full_auto = parse_bool_field(body, "full_auto", ag.full_auto)?;
     ag.projects = parse_request_string_list(body, "projects", Some(&ag.projects), MAX_PROJECTS, 1_024)?;
@@ -1961,8 +1961,10 @@ mod tests {
         }));
         assert_eq!(bad_model_space["ok"], false);
 
-        // Invalid effort / worktree_mode / concurrency rejected.
-        assert_eq!(handle_post(&json!({"action": "update", "id": id, "effort": "ultra"}))["ok"], false);
+        // Invalid effort / worktree_mode / concurrency rejected; Codex ultra/persistent accepted.
+        assert_eq!(handle_post(&json!({"action": "update", "id": id, "effort": "ludicrous"}))["ok"], false);
+        assert_eq!(handle_post(&json!({"action": "update", "id": id, "effort": "ultra"}))["ok"], true);
+        assert_eq!(handle_post(&json!({"action": "update", "id": id, "effort": "persistent"}))["ok"], true);
         assert_eq!(handle_post(&json!({"action": "update", "id": id, "worktree_mode": "invalid"}))["ok"], false);
         assert_eq!(handle_post(&json!({"action": "update", "id": id, "concurrency": 0}))["ok"], false);
         assert_eq!(handle_post(&json!({"action": "update", "id": id, "concurrency": 5}))["ok"], false);

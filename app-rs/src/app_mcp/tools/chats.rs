@@ -49,7 +49,7 @@ fn client_request_id_prop() -> Value { prop_str_max(256, "Reuse it to retry the 
 fn model_selection_prop() -> Value {
     json!({"type": "object", "properties": {
         "ai": prop_enum(&paths::AIS, ""), "model": prop_str_max(120, ""),
-        "effort": prop_enum(&agents::EFFORTS, ""), "account": prop_str("\"\" for the user's own account, else one from fridae_capabilities."),
+        "effort": prop_enum(&agents::ALL_EFFORTS, ""), "account": prop_str("\"\" for the user's own account, else one from fridae_capabilities."),
     }, "additionalProperties": false})
 }
 
@@ -513,7 +513,7 @@ fn selection_arg(args: &Map<String, Value>) -> Result<(Option<String>, Option<St
     if let Some(m) = &model && !crate::expert_ai::model_id_ok(m) {
         return Err(fail("invalid_request", "That model id is not one an AI takes. fridae_capabilities lists them."));
     }
-    Ok((ai, model, opt_choice(sel, "effort", &agents::EFFORTS)?, opt_text(sel, "account")?.map(|a| a.trim().to_string())))
+    Ok((ai, model, opt_choice(sel, "effort", &agents::ALL_EFFORTS)?, opt_text(sel, "account")?.map(|a| a.trim().to_string())))
 }
 
 fn started_run(a: &Agent, before: f64, most: Duration) -> Option<String> {

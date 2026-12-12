@@ -24,7 +24,13 @@
 .cd-file { border: 1px solid var(--line); border-radius: var(--r-m); margin: 0 0 8px; overflow: clip; background: var(--card, var(--bg)); }
 .cd-fhw { position: relative; display: flex; align-items: center; background: color-mix(in srgb, var(--raised) 92%, var(--text)); }
 .cd-fh { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: 0; background: none; color: var(--text); font: 400 13px/1 var(--sans); text-align: left; cursor: pointer; }
-.cd-file.open .cd-fhw { border-bottom: 1px solid var(--line); }
+.cd-file.shown .cd-fhw { border-bottom: 1px solid var(--line); }
+/* File fold: the grid-rows accordion .thinking-ephemeral uses (chat.css),
+   260ms to match FOLD_MS in Changes.tsx; content stays mounted while it
+   collapses, then unmounts. */
+.cd-expand { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 260ms cubic-bezier(.22,1,.36,1), opacity 180ms ease; }
+.cd-expand.open { grid-template-rows: 1fr; opacity: 1; }
+.cd-expand-in { min-height: 0; min-width: 0; overflow: hidden; }
 .cd-chev { flex: none; color: var(--dim); transition: transform 160ms ease; }
 .cd-file.open .cd-chev { transform: rotate(90deg); }
 .cd-st { flex: none; display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: calc(var(--r-s) * 0.625); font: 700 10.5px/1 var(--mono); color: #fff; background: var(--dim); }
@@ -42,7 +48,7 @@
 @keyframes pal-spin { to { transform: rotate(360deg); } }
 
 .cd-body { overflow-x: auto; }
-.cd-rows { font: 12.5px/20px var(--mono); min-width: max-content; tab-size: 4; -moz-tab-size: 4; }
+.cd-rows { --mono: var(--code-face); font: 12.5px/20px var(--mono); min-width: max-content; tab-size: 4; -moz-tab-size: 4; }
 .cd-l { display: grid; grid-template-columns: 44px 44px 18px 1fr; }
 .cd-n, .cd-s { -webkit-user-select: none; user-select: none; }
 .cd-n { padding: 0 8px; text-align: right; color: var(--faint, var(--dim)); }
@@ -72,4 +78,8 @@
 .cd-file.reverted .cd-body, .cd-file.reverted .cd-pm { opacity: .5; }
 .cd-hask { flex: none; height: 18px; padding: 0 7px; border: 0; border-radius: calc(var(--r-s) * 0.625); background: none; color: var(--dim); font: 500 11.5px/1 var(--sans); cursor: pointer; opacity: 0; transition: opacity 140ms ease; }
 .cd-hunk:hover .cd-hask, .cd-hask:focus-visible { opacity: 1; }
-@media (prefers-reduced-motion: reduce) { .cd-chev, .cd-acts, .cd-hask { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .cd-chev, .cd-acts, .cd-hask, .cd-expand { transition: none; } }
+
+.cd-l .cd-n, .cd-l .cd-s { white-space: pre; }
+/* Keep scrolling code isolated on its own composited layer above the frosted glass. */
+.cd-scroll { transform: translateZ(0); contain: paint; }

@@ -356,6 +356,7 @@ pub(crate) fn status() -> Value {
             "models": {"claude": pairs_owned(crate::claude_live::models()), "gemini": pairs_owned(gem_models), "chatgpt": pairs_owned(codex::models()), "cursor": pairs_owned(cursor::models()), "opencode": pairs_owned(opencode::models())},
             // a Gemini chat's menu is its own account's: Google offers a used-up account Hydrogen alone
             "models_by_place": {"gemini": antigravity::models_by_place()},
+            "model_efforts": {"chatgpt": codex::model_efforts()},
             "default_models": {"claude": "opus", "gemini": gem_default, "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()},
         },
         "studio": paths::studio_mcp().is_some(), "blender": blender_found(),
@@ -364,6 +365,7 @@ pub(crate) fn status() -> Value {
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
         "autonomous_agents": paths::autonomous_agents_on_of(&cfg, crate::web_ui::ENABLED_ON_THIS_BUILD),
+        "prompt_suggestions": paths::prompt_suggestions_on_in(&cfg),
         "autonomous_agents_chosen": paths::autonomous_agents_chosen_of(&cfg, crate::web_ui::ENABLED_ON_THIS_BUILD),
         "web_mode": web_mode,
         "always_on_capable": crate::web_ui::ENABLED_ON_THIS_BUILD,
@@ -497,6 +499,7 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/agy-swarm" => send_json(crate::agy_helpers::swarm_api(&qp(url, "chat"))),
         "/api/review" => send_json(needs_of(&qp(url, "path"))),
         "/api/rag/status" => send_json(crate::rag::status(rc::query_param(url, "mode"))),
+        "/api/stt" => send_json(crate::stt::status()),
         "/api/ui-sync/manifest" => send_json(crate::ui_sync::manifest_api()),
         "/api/dev-releases/manifest" => send_json(update::dev_releases_manifest()),
         _ => learning_get(path, url).unwrap_or_else(not_found),
@@ -867,10 +870,13 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/alerts" => return send_json(crate::alerts::set(&body)),
         "/api/background-mode" => return send_json(paths::set_background_mode(&body)),
         "/api/autonomous-agents" => return send_json(paths::set_autonomous_agents(&body)),
+        "/api/prompt-suggestions" => return send_json(paths::set_prompt_suggestions(&body)),
         "/api/remote/host" => return send_json(crate::remote_host::api_post(&body)),
         "/api/remote/answer" => return send_json(crate::remote_host::answer_asker(&body)),
         "/api/rag/mode" => return send_json(crate::rag::choose(&body)),
         "/api/rag/setup" => return send_json(crate::rag::setup(&body)),
+        "/api/stt/setup" => return send_json(crate::stt::setup()),
+        "/api/transcribe" => return send_json(crate::stt::transcribe(&body["data"].as_str().unwrap_or(""))),
         "/api/rag/test" => return send_json(crate::rag::test_query(&body)),
         "/api/routines" => return send_json(crate::routines::api_post(&body)),
         "/api/marketplace" => return send_json(crate::skill_marketplace::handle_post(&body)),
@@ -1193,7 +1199,7 @@ fn post(path: &str, body: Value) -> Reply {
                 Err(e) => rc::err_json(e),
             })
         }
-        "/api/attach" => match attach::save_attachment(&text_of("data"), body["filename"].as_str()) {
+        "/api/attach" => match if flag("voice") { attach::save_voice(&text_of("data")) } else { attach::save_attachment(&text_of("data"), body["filename"].as_str()) } {
             Some(mut got) => {
                 got["ok"] = json!(true);
                 got["url"] = json!(format!("/att/{}", got["name"].as_str().unwrap_or("")));
@@ -1201,6 +1207,18 @@ fn post(path: &str, body: Value) -> Reply {
             }
             None => send_json(json!({"ok": false, "url": null})),
         },
+        "/api/attach/start" => match attach::begin_upload(body["filename"].as_str(), body["size"].as_u64()) {
+            Ok(got) => send_json(got),
+            Err(e) => send_json(json!({"ok": false, "error": e})),
+        },
+        "/api/attach/finish" => match attach::finish_upload(&text_of("id"), body["preview"].as_str()) {
+            Ok(got) => send_json(got),
+            Err(e) => send_json(json!({"ok": false, "error": e})),
+        },
+        "/api/attach/abort" => {
+            attach::abort_upload(&text_of("id"));
+            send_json(json!({"ok": true}))
+        }
         "/api/env-keys" => {
             paths::update_config(|cfg| cfg.insert("use_env_keys".into(), json!(flag("on"))));
             send_json(json!({"ok": true, "env_keys": paths::env_keys_on()}))
@@ -1597,6 +1615,30 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
     let remote_dev_opt = (!remote_dev.is_empty()).then_some(remote_dev.as_str());
     let mut resp = if !allowed {
         forbidden()
+    } else if *req.method() == Method::Post && path == "/api/attach/chunk" {
+        let id = qp(&url, "id");
+        let offset = qp(&url, "offset").parse::<u64>();
+        let val = match offset {
+            Ok(off) => match attach::write_upload_chunk(&id, off, req.as_reader()) {
+                Ok(v) => v,
+                Err(e) => json!({"ok": false, "error": e}),
+            },
+            Err(_) => json!({"ok": false, "error": "Invalid chunk offset."}),
+        };
+        send_json(val)
+    } else if *req.method() == Method::Post && path == "/api/attach" && head_str(&req, "Content-Type").to_ascii_lowercase().starts_with("application/octet-stream") {
+        let fname = qp(&url, "filename");
+        let fname_opt = (!fname.is_empty()).then_some(fname.as_str());
+        let val = match attach::save_stream(req.as_reader(), fname_opt, None) {
+            Ok(v) => v,
+            Err(e) => json!({"ok": false, "url": null, "error": e}),
+        };
+        send_json(val)
+    } else if *req.method() == Method::Post && path == "/api/transcribe" && !head_str(&req, "Content-Type").to_ascii_lowercase().starts_with("application/json") {
+        let mut audio = Vec::new();
+        let _ = req.as_reader().take(25_000_000).read_to_end(&mut audio);
+        let ct = head_str(&req, "Content-Type").to_string();
+        send_json(transcribe_audio_clip(&audio, &ct))
     } else if path.starts_with("/api/chat-relay/") {
         match *req.method() {
             Method::Get => send_json(crate::chat_relay::api_get(&path, &url, remote_dev_opt)),
@@ -1622,7 +1664,41 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
 /// texture request, a piece of a project being copied, a chat moved here with its pictures); every other route takes
 /// settings and words, and reading more than that would only hold memory.
 fn body_limit(path: &str) -> u64 {
-    if matches!(path, "/api/attach" | "/api/texture" | "/api/project-copy" | "/api/chat-move") { 64_000_000 } else { 4_000_000 }
+    if matches!(path, "/api/attach" | "/api/texture" | "/api/project-copy" | "/api/chat-move" | "/api/transcribe") { 64_000_000 }
+    else if path == "/api/attach/finish" { 16_000_000 }
+    else { 4_000_000 }
+}
+
+/// Optional server-side audio transcription fallback (uses local `whisper-cli` / `whisper` if installed).
+fn transcribe_audio_clip(audio: &[u8], content_type: &str) -> Value {
+    if audio.is_empty() { return json!({"ok": false, "error": "No audio recorded."}); }
+    let ext = if content_type.contains("ogg") { "ogg" }
+        else if content_type.contains("mp4") || content_type.contains("m4a") { "m4a" }
+        else if content_type.contains("wav") { "wav" }
+        else { "webm" };
+    let tmp = std::env::temp_dir().join(format!("fridae-voice-{}.{}", paths::random_hex(2), ext));
+    if fs::write(&tmp, audio).is_err() {
+        return json!({"ok": false, "error": "Could not buffer voice clip."});
+    }
+    let out_dir = std::env::temp_dir().join(format!("fridae-voice-out-{}", paths::random_hex(2)));
+    let _ = fs::create_dir_all(&out_dir);
+    let mut cmd = std::process::Command::new("whisper");
+    paths::quiet(&mut cmd);
+    cmd.args([tmp.to_str().unwrap_or(""), "--model", "base", "--output_format", "txt", "--output_dir", out_dir.to_str().unwrap_or("")]);
+    let result = match paths::Start::run_output(&mut cmd) {
+        Ok(o) if o.status.success() => {
+            let stem = tmp.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let txt = fs::read_to_string(out_dir.join(format!("{stem}.txt"))).unwrap_or_default().trim().to_string();
+            json!({"ok": true, "text": txt})
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            json!({"ok": false, "error": "No local whisper binary installed; use Chrome, Edge, or Safari for built-in voice control."})
+        }
+        _ => json!({"ok": false, "error": "Local whisper transcription failed."}),
+    };
+    let _ = fs::remove_file(&tmp);
+    let _ = fs::remove_dir_all(&out_dir);
+    result
 }
 
 /// Requests served at once, at most: far more than the page and every paired computer's long waits ever need.

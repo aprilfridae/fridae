@@ -73,7 +73,7 @@ pub const TABLE: [Caps; 5] = [
     Caps { id: "gemini", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: false, live_permissions: false, effort: true, steerable_hooks: true, live_steer: false, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: Some(180), modes: ALL_MODES },
     Caps { id: "chatgpt", experts: true, pickable: true, resume: true, usage: true, limits: true, images: true, sandbox: true, live_permissions: false, effort: true, steerable_hooks: false, live_steer: true, grouped_models: false, live: true, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
     Caps { id: "cursor", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: true, live_permissions: false, effort: false, steerable_hooks: false, live_steer: false, grouped_models: false, live: true, tool_call_limit: Some(60), tool_call_limit_kept: Some(60), modes: ALL_MODES },
-    Caps { id: "opencode", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: false, live_permissions: true, effort: false, steerable_hooks: false, live_steer: false, grouped_models: true, live: false, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
+    Caps { id: "opencode", experts: true, pickable: true, resume: true, usage: true, limits: false, images: true, sandbox: false, live_permissions: true, effort: false, steerable_hooks: true, live_steer: false, grouped_models: true, live: false, tool_call_limit: None, tool_call_limit_kept: None, modes: ALL_MODES },
 ];
 
 /// An AI's entry (Claude's for an unknown id: chats saved before there was a choice were all Claude's).
@@ -160,7 +160,7 @@ mod tests {
         assert_eq!(limits("cursor"), (Some(60), Some(60)));
         assert_eq!(limits("opencode"), (None, None));
         assert!(of("claude").steerable_hooks && of("gemini").steerable_hooks);
-        assert!(!of("chatgpt").steerable_hooks && !of("cursor").steerable_hooks && !of("opencode").steerable_hooks);
+        assert!(!of("chatgpt").steerable_hooks && !of("cursor").steerable_hooks && of("opencode").steerable_hooks);
         assert!(of("claude").live_steer && of("chatgpt").live_steer);
         assert!(!of("gemini").live_steer && !of("cursor").live_steer && !of("opencode").live_steer);
     }

@@ -1,0 +1,26 @@
+/* The highlight that slides from row to row in every list and panel navbar (slide.ts): a quiet neutral glass
+   pill, never accent-tinted. Built from the app's own liquid-glass tokens (--lg-sheen, the --line hairline)
+   so it reads as the same material as the palette and menus: a translucent fill lit softly from the top,
+   a hairline rim and a soft lift shadow. While it moves, a faint glow follows its speed (--spd 0..1,
+   written per frame by slide.ts) and is gone at rest. */
+.slide-hi {
+  position: absolute; z-index: 0; left: 0; top: 0; height: 0; opacity: 0; border-radius: var(--r-s); pointer-events: none;
+  will-change: transform, height;
+  --hl-fill: color-mix(in srgb, var(--text) 9%, transparent);
+  --hl-rim: var(--line);
+  --hl-glow: color-mix(in srgb, var(--text) 10%, transparent);
+  --hl-lift: 0 1px 2px rgb(0 0 0 / 0.28), 0 6px 16px -10px rgb(0 0 0 / 0.7);
+  background: var(--lg-sheen), var(--hl-fill);
+  box-shadow: inset 0 0 0 1px var(--hl-rim), var(--hl-lift);
+}
+.slide-hi::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: 0 0 14px 0 var(--hl-glow);
+  opacity: var(--spd, 0);
+}
+:root[data-appearance="light"] .slide-hi {
+  --hl-fill: color-mix(in srgb, var(--text) 7%, transparent);
+  --hl-glow: color-mix(in srgb, var(--text) 8%, transparent);
+  --hl-lift: 0 1px 2px rgb(0 0 0 / 0.06), 0 4px 12px -8px rgb(0 0 0 / 0.2);
+}
+@media (prefers-reduced-motion: reduce) { .slide-hi::before { display: none; } }

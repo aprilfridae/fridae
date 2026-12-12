@@ -1,4 +1,4 @@
-import { api, reqId, TOKEN } from "../api";
+import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
 import { optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
@@ -11,11 +11,21 @@ import { askBtw } from "./Btw";
 import { dispatchDirectorMention, hasDirectorMention } from "./directorMention";
 import { openRoutines, openSetup } from "../windows";
 import { isAutonomousAgentsEnabled } from "../agents/servers";
+import { onComposerSentOrCleared } from "./voice";
 
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
 const EFFORTS: [string, string][] = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"], ["max", "Max"]];
-export const EFFORT_NAMES: Record<string, string> = { low: "low effort", medium: "medium effort", high: "high effort", xhigh: "extra-high effort", max: "max effort" };
-export type Att = { image: boolean; label: string; preview: string; name: string | null; failed: boolean };
+const ALL_EFFORTS: [string, string][] = [...EFFORTS, ["ultra", "Ultra"], ["persistent", "Persistent"]];
+const ALL_LEVELS = ALL_EFFORTS.map(([id]) => id);
+export const EFFORT_NAMES: Record<string, string> = {
+  low: "low effort", medium: "medium effort", high: "high effort", xhigh: "extra-high effort",
+  max: "max effort", ultra: "ultra effort", persistent: "persistent reasoning",
+};
+export type Att = {
+  file?: File; target?: string; image: boolean; label: string; preview: string;
+  name: string | null; failed: boolean; progress?: number; blobUrl?: boolean;
+  abort?: AbortController; uploadId?: string;
+};
 
 const get = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const keep = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
@@ -53,7 +63,8 @@ export async function editNewestQueued(p: any): Promise<boolean> {
   return true;
 }
 
-export const MAX_ATTACH = 10, MAX_BYTES = 30 * 1024 * 1024;
+export const MAX_ATTACH = 10, MAX_BYTES = 10_000_000_000;
+const CHUNK_FALLBACK_BYTES = 8 * 1024 * 1024, VISION_PREVIEW_THRESHOLD = 4 * 1024 * 1024, VISION_MAX_DIM = 2048;
 const cur = () => H.agents.get(H.current);
 export const note = (text: string) => H.say(text);
 
@@ -76,8 +87,8 @@ export function modelsFor(ai: string, aiStatus?: any): [string, string, string][
 function placeModels(ai: string): [string, string][] | null {
   const rootAi = boxStatus()?.ai || H.status.ai || {}, by = rootAi.models_by_place?.[ai] as Record<string, [string, string][]> | undefined;
   if (!by) return null;
-  const p = cur();
-  let n: number = p && H.chatAi(p) === ai ? (p.accountPick || p.account || 0) : 0;
+  const p = pickerChat(cur());
+  let n: number = p && H.chatAi(p) === ai ? (p.accountPick || p.account || (p.started ? 1 : 0)) : 0;
   if (!n && !p && C.draftAccount?.ai === ai) {
     const accts: any[] = rootAi.accounts?.[ai]?.accounts || [];
     n = C.draftAccount.name ? accts.find((a) => a.name === C.draftAccount!.name)?.n || 0 : 1;
@@ -116,18 +127,53 @@ function openCodeModels(listed: [string, string][], aiStatus?: any): [string, st
     .map((x) => x.r);
 }
 
+// Each chat keeps its own model and effort. The app-wide pick (C.chosenModel) is only the default for chats
+// that have not picked one; a chat that has sent before falls back to the model its last message ran on.
+type ChatPick = { ai: string; model?: string; effort?: string; at: number };
+const chatPicks: Record<string, ChatPick> = json("chatPicks");
+const MAX_CHAT_PICKS = 400;
+function keepChatPicks() {
+  const ids = Object.keys(chatPicks);
+  if (ids.length > MAX_CHAT_PICKS) ids.sort((a, b) => chatPicks[a].at - chatPicks[b].at).slice(0, ids.length - MAX_CHAT_PICKS).forEach((id) => delete chatPicks[id]);
+  keep("chatPicks", JSON.stringify(chatPicks));
+}
+export function chatPickOf(p: any, ai: string): ChatPick | null {
+  const own = p?.id ? chatPicks[p.id] : null;
+  return own && own.ai === ai ? own : null;
+}
+function setChatPick(ai: string, patch: { model?: string; effort?: string }) {
+  const p = cur();
+  if (!p?.id) return;
+  const own = chatPickOf(p, ai);
+  chatPicks[p.id] = { ...(own || {}), ...patch, ai, at: Date.now() };
+  keepChatPicks();
+}
+// A chat keeps what it was sent with (a chat started from a draft, or one that never picked), so a later pick
+// elsewhere does not move it.
+function holdChatPick(p: any, model: string | null, effort: string) {
+  if (!p?.id) return;
+  const ai = H.chatAi(p), own = chatPickOf(p, ai);
+  if (own && own.model === (model || undefined) && own.effort === effort) return;
+  chatPicks[p.id] = { ai, ...(model ? { model } : {}), effort, at: Date.now() };
+  keepChatPicks();
+}
 export function modelOf(p: any): string {
-  const ai = H.chatAi(p), list = modelsFor(ai), pick = ai === "opencode" ? "" : C.chosenModel[ai];
+  const ai = H.chatAi(p), list = modelsFor(ai), has = (id?: string) => !!id && list.some((m) => m[0] === id);
+  const own = chatPickOf(p, ai)?.model, sent = p?.sentModel?.ai === ai ? p.sentModel.model : undefined;
+  if (has(own)) return own!;
+  if (has(sent)) return sent;
+  const pick = ai === "opencode" ? "" : C.chosenModel[ai];
   if (list.some((m) => m[0] === pick)) return pick;
   const dflt = ai === "claude" ? "opus" : H.status.ai?.default_models?.[ai] || "";
   if (ai === "opencode") return list.some((m) => m[0] === dflt) ? dflt : "";
   return list.some((m) => m[0] === dflt) ? dflt : list[0]?.[0] || "";
 }
-export const effortOf = (p: any): string => C.chosenEffort[H.chatAi(p)] || "high";
-export function pickModel(ai: string, id: string) { C.chosenModel[ai] = id; keep("models", JSON.stringify(C.chosenModel)); poke(); }
-export function pickEffort(ai: string, id: string) { C.chosenEffort[ai] = id; keep("efforts", JSON.stringify(C.chosenEffort)); poke(); }
+export const effortOf = (p: any): string => { const ai = H.chatAi(p); return chatPickOf(p, ai)?.effort || C.chosenEffort[ai] || "high"; };
+export function pickModel(ai: string, id: string) { setChatPick(ai, { model: id }); C.chosenModel[ai] = id; keep("models", JSON.stringify(C.chosenModel)); poke(); }
+export function pickEffort(ai: string, id: string) { setChatPick(ai, { effort: id }); C.chosenEffort[ai] = id; keep("efforts", JSON.stringify(C.chosenEffort)); poke(); }
 
 export async function pickOpenCodeModel(id: string) {
+  setChatPick("opencode", { model: id });
   if (H.status.ai?.default_models) H.status.ai.default_models.opencode = id;
   poke();
   const r = await api("/api/opencode", { action: "model", model: id }).catch(() => null);
@@ -146,7 +192,7 @@ export async function moveOpenCodePick() {
   ocPickMoving = false;
   if (sent) H.refresh();
 }
-export function tellPick(p?: any) { p = p || cur(); if (p?.started) api("/api/chat-model", { agent: p.id, model: modelOf(p) || null, effort: effortOf(p) }).catch(() => {}); }
+export function tellPick(p?: any) { p = p || cur(); if (p?.started && !switches.has(p.id)) api("/api/chat-model", { agent: p.id, model: modelOf(p) || null, effort: effortOf(p) }).catch(() => {}); }
 
 const LEVELS = ["low", "medium", "high", "xhigh", "max"];
 const WAY_WORDS = /(?:\s*\(?\b(?:low|medium|high|x-?high|extra(?:[- ]high)?|max|thinking|fast)\b\)?)+$/i;
@@ -165,7 +211,7 @@ function splitWay(id: string): [string, string] {
   return [parts.join("-"), [lv, think ? "thinking" : "", fast ? "fast" : ""].filter(Boolean).join("-")];
 }
 export const wayName = (way: string) =>
-  !way ? "Standard" : way.split("-").map((w) => EFFORTS.find((e) => e[0] === w)?.[1] ?? (w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
+  !way ? "Standard" : way.split("-").map((w) => ALL_EFFORTS.find((e) => e[0] === w)?.[1] ?? (w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
 const wayRank = (way: string) => {
   const lv = way.split("-").find((w) => LEVELS.includes(w));
   return (lv ? LEVELS.indexOf(lv) : 1.5) * 4 + (way.includes("thinking") ? 2 : 0) + (way.includes("fast") ? 1 : 0);
@@ -205,8 +251,39 @@ export function resolveRowPick(r: ModelRow, effort: string, model: string): { id
   const best = Object.keys(r.levels).sort((a, b) => cost(a) - cost(b))[0];
   return { id: r.levels[best], way: best, effort: best.split("-").find((w) => LEVELS.includes(w)) };
 }
+export function effortLevelsFor(ai: string, model: string, aiStatus?: any): [string, string][] {
+  const src = aiStatus !== undefined ? (aiStatus || {}) : (boxStatus()?.ai || H.status.ai || {});
+  const allowed: unknown = src?.model_efforts?.[ai]?.[model];
+  if (Array.isArray(allowed) && allowed.length) {
+    const out: [string, string][] = [];
+    for (const raw of allowed) {
+      if (typeof raw !== "string" || !raw) continue;
+      const found = ALL_EFFORTS.find(([id]) => id === raw);
+      out.push(found || [raw, raw.charAt(0).toUpperCase() + raw.slice(1)]);
+    }
+    if (out.length) return out;
+  }
+  return EFFORTS;
+}
+
+export function clampEffort(effort: string, levels: [string, string][]): string {
+  if (levels.some(([id]) => id === effort)) return effort;
+  const idx = ALL_LEVELS.indexOf(effort);
+  if (idx >= 0) {
+    for (let i = idx - 1; i >= 0; i--) {
+      if (levels.some(([id]) => id === ALL_LEVELS[i])) return ALL_LEVELS[i];
+    }
+  }
+  return levels[levels.length - 1]?.[0] || "high";
+}
+
 export function pickRow(ai: string, r: ModelRow, effort: string, model: string) {
   const picked = resolveRowPick(r, effort, model);
+  if (!r.levels && C.chosenEffort[ai]) {
+    const levels = effortLevelsFor(ai, picked.id);
+    const clamped = clampEffort(C.chosenEffort[ai], levels);
+    if (clamped !== C.chosenEffort[ai]) pickEffort(ai, clamped);
+  }
   return chooseModel(ai, picked.id, picked.way);
 }
 
@@ -224,7 +301,8 @@ export function effortChoiceFor(
   const caps = aiStatus !== undefined ? (aiStatus?.caps?.[ai] || {}) : H.caps(ai);
   if (caps.effort === false || (aiStatus !== undefined && ai !== "claude" && caps.effort !== true)) return null;
   if (ai === "gemini" && /orchestrator/i.test(model)) return null;
-  return { levels: EFFORTS, on: effort, pick: onPickEffort };
+  const levels = effortLevelsFor(ai, model, aiStatus);
+  return { levels, on: clampEffort(effort, levels), pick: onPickEffort };
 }
 export const effortChoice = (ai: string, model: string, effort: string) =>
   effortChoiceFor(ai, model, effort, undefined, (id, way) => chooseModel(ai, id, way), (id) => pickEffort(ai, id));
@@ -235,15 +313,36 @@ export function modelParts(ai: string, name: string, aiStatus?: any): [string, s
   return at < 0 ? ["", name] : [name.slice(0, at), name.slice(at + 3)];
 }
 
+// Preview only in the picker. Keep the chat on its confirmed provider.
+const switches = new Map<string, { target: string }>();
+export function pickerChat(p: any) {
+  const pending = p && switches.get(p.id);
+  return pending ? { ...p, ai: pending.target } : p;
+}
+
 export async function switchAi(id: string, focusModel: () => void) {
   const p = cur();
   if (!p) { H.setDraftAi(id); poke(); H.paintNeeds(); return; }
+  const pending = switches.get(p.id);
+  if (pending) { pending.target = id; poke(); return; }
   if (H.chatAi(p) === id) return;
-  const refuse = (why: string) => { closePops(); focusModel(); note(why); };
+  const refuse = (why: string) => { if (cur() === p) { closePops(); focusModel(); note(why); } };
   if (p.busy) { refuse("Wait until it finishes, or stop it, then switch."); return; }
-  const r = await api("/api/ai", { agent: p.id, choice: id }).catch(() => ({ ok: false, error: "Could not reach the app." }));
-  if (!r.ok) { refuse(r.error || "Could not switch."); return; }
-  p.ai = id; poke(); H.paintNeeds(); tellPick(p);
+  const state = { target: id };
+  switches.set(p.id, state);
+  poke();
+  try {
+    while (state.target !== H.chatAi(p)) {
+      const choice = state.target;
+      const r = await api("/api/ai", { agent: p.id, choice }).catch(() => ({ ok: false, error: "Could not reach the app." }));
+      if (r.ok) p.ai = choice;
+      else if (choice === state.target) { refuse(r.error || "Could not switch."); return; }
+    }
+  } finally {
+    switches.delete(p.id);
+    poke(); H.paintNeeds();
+  }
+  tellPick(p);
 }
 
 export const text = () => C.box?.value || "";
@@ -292,6 +391,15 @@ export function putMention(from: number, path: string) {
   fit(); b.focus(); b.setSelectionRange(from + ins.length, from + ins.length);
 }
 
+/** A chat picked from the "@" list: its link, in the form replies use for chat chips. */
+export function putChatLink(from: number, id: string, name: string) {
+  const b = C.box;
+  if (!b) return;
+  const ins = `[${name.replace(/[\[\]\\]/g, " ").replace(/\s+/g, " ").trim() || "Chat"}](fridae://chat/${id}) `;
+  b.value = b.value.slice(0, from) + ins + b.value.slice(b.selectionStart);
+  fit(); b.focus(); b.setSelectionRange(from + ins.length, from + ins.length);
+}
+
 const kept: Record<string, { at: number; v: any; asking: boolean }> = {};
 function keptAnswer(key: string, url: string, fresh: (v: any) => number) {
   const k = kept[key];
@@ -321,10 +429,11 @@ export function setText(v: string, caretAtEnd?: boolean) {
 }
 export const focusBox = () => C.box?.focus();
 
-export const sendOpts = (p: any, overrides?: Record<string, unknown>) => ({
-  selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto,
-  model: modelOf(p) || null, effort: effortOf(p), ...overrides,
-});
+export const sendOpts = (p: any, overrides?: Record<string, unknown>) => {
+  const model = modelOf(p) || null, effort = effortOf(p);
+  holdChatPick(p, model, effort);
+  return { selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model, effort, ...overrides };
+};
 
 export function kickoffChat(p: any, kind: string) {
   if (!p) return;
@@ -352,7 +461,12 @@ function offline() {
 }
 
 export function send(overrideSteer?: boolean) {
+  if (switches.has(cur()?.id)) { note("Still switching providers. Try sending again in a moment."); return; }
   if (isDraftCopying()) return;
+  if (C.pending.some(a => (a.target || "") !== boxMachine())) {
+    note("These files belong to another computer. Remove them or switch back before sending.");
+    return;
+  }
   const p = cur(), saidPre = text().trim(), autoOn = isAutonomousAgentsEnabled();
   if (autoOn && /^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines(saidPre.toLowerCase() === "/director" ? "overview" : undefined); return; }
   if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }
@@ -375,6 +489,7 @@ export function send(overrideSteer?: boolean) {
   const steer = !p.busy ? undefined : overrideSteer !== undefined ? overrideSteer : C.followUp === "steer" ? true : undefined;
   const first = idleDue(p) && !keeps(p);
   C.box!.value = ""; C.pending = []; fit(); setKeep(p, false);
+  onComposerSentOrCleared();
   plainSend(p, said, ready, first, steer);
 }
 
@@ -409,7 +524,10 @@ function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, s
   api("/api/send", {
     agent: p.id, text: said, ...sendOpts(p), attachments: ready.map((a) => a.name), client_request_id: reqId(),
     ...(compactFirst ? { compact_first: true } : {}), ...(typeof steer === "boolean" ? { steer } : {}),
-  }).then((r) => { if (!r?.ok) revert(); }, revert);
+  }).then((r) => {
+    if (!r?.ok) revert();
+    else ready.forEach((a) => { if (a.blobUrl && a.preview) { try { URL.revokeObjectURL(a.preview); } catch {} a.blobUrl = false; } });
+  }, revert);
 }
 
 function unsent(p: any, said: string, ready: Att[]) {
@@ -422,29 +540,148 @@ function unsent(p: any, said: string, ready: Att[]) {
 
 
 const waitingAsk = () => { const p = cur(); return p?.asks ? Object.keys(p.asks).find((k) => p.asks[k]?.k === "tex") || null : null; };
-const sendTextureBlob = (ask: string, blob: Blob) => { const r = new FileReader(); r.onload = () => api("/api/texture", { id: ask, action: "image", data: r.result }); r.readAsDataURL(blob); };
+const sendTextureBlob = (ask: string, blob: Blob, to = boxMachine()) => { const r = new FileReader(); r.onload = () => api(at(to, "/api/texture"), { id: ask, action: "image", data: r.result }); r.readAsDataURL(blob); };
 
-export function removeAtt(a: Att) { C.pending = C.pending.filter((b) => b !== a); poke(); }
+function releaseAtt(a: Att, abortRemote = true) {
+  a.abort?.abort();
+  if (abortRemote && a.uploadId) {
+    const id = a.uploadId;
+    a.uploadId = undefined;
+    void api(at(a.target || "", "/api/attach/abort"), { id }).catch(() => {});
+  }
+  if (a.blobUrl && a.preview) {
+    try { URL.revokeObjectURL(a.preview); } catch {}
+    a.blobUrl = false;
+  }
+}
+
+export function removeAtt(a: Att) { releaseAtt(a, true); C.pending = C.pending.filter((b) => b !== a); poke(); }
 export function addFile(file: File | null) {
   if (!file) return;
   if (H.view === "chat" && H.isHelper(cur())) { note("An expert's chat is read only. Open the chat that started it to send it a file."); return; }
-  if (/^(video|audio)\//.test(file.type || "")) { note("For videos and music, press + and pick Video clips: they are used where they are, not copied."); return; }
   const image = !!file.type?.startsWith("image/"), ask = image ? waitingAsk() : null;
   if (ask) { sendTextureBlob(ask, file); return; }
   if (C.pending.length >= MAX_ATTACH) { note(`Up to ${MAX_ATTACH} files per message.`); return; }
-  if (file.size > MAX_BYTES) { note(`${file.name || "That file"} is over 30 MB.`); return; }
-  const a: Att = { image, label: file.name || "pasted image", preview: "", name: null, failed: false }, to = boxMachine();
+  if (file.size === 0) { note(`${file.name || "That file"} is empty.`); return; }
+  if (file.size > MAX_BYTES) { note(`${file.name || "That file"} is over 10 GB.`); return; }
+  const preview = image ? URL.createObjectURL(file) : "";
+  const a: Att = { file, target: boxMachine(), image, label: file.name || "pasted image", preview, blobUrl: !!preview, name: null, failed: false, progress: 0 };
   C.pending.push(a); poke();
-  const reader = new FileReader();
-  reader.onload = async () => {
-    if (image) { a.preview = reader.result as string; poke(); }
-    const r = await api(at(to, "/api/attach"), { data: reader.result, filename: file.name || "" }).catch(() => null);
-    if (r?.ok) { a.name = r.name; a.image = r.kind === "image"; }
-    else { a.failed = true; C.pending = C.pending.filter((b) => b !== a); note(`Could not attach ${a.label}.`); }
+  void upload(a, file);
+}
+
+// A draft can move while a chunked upload is still running. Abort the old target
+// and restart on the new destination so stale completions cannot win.
+export function moveAttachments(target: string) {
+  C.pending = C.pending.map((a) => {
+    if (!a.file) return a;
+    a.abort?.abort();
+    if (a.uploadId) { const oldId = a.uploadId; a.uploadId = undefined; void api(at(a.target || "", "/api/attach/abort"), { id: oldId }).catch(() => {}); }
+    const next: Att = { ...a, target, name: null, progress: 0, abort: undefined, uploadId: undefined };
+    void upload(next, a.file);
+    return next;
+  });
+}
+
+async function makeVisionPreview(file: File): Promise<string | undefined> {
+  if (!file.type?.startsWith("image/") || file.size <= VISION_PREVIEW_THRESHOLD) return undefined;
+  try {
+    const bmp = typeof createImageBitmap === "function" ? await createImageBitmap(file) : null;
+    if (!bmp) return undefined;
+    try {
+      const max = Math.max(bmp.width, bmp.height);
+      const scale = max > VISION_MAX_DIM ? VISION_MAX_DIM / max : 1;
+      const w = Math.max(1, Math.round(bmp.width * scale)), h = Math.max(1, Math.round(bmp.height * scale));
+      const cv = document.createElement("canvas");
+      cv.width = w; cv.height = h;
+      const ctx = cv.getContext("2d");
+      if (!ctx) return undefined;
+      ctx.drawImage(bmp, 0, 0, w, h);
+      const jpg = cv.toDataURL("image/jpeg", 0.88);
+      return jpg && jpg.length < 10_000_000 ? jpg : cv.toDataURL("image/jpeg", 0.72);
+    } finally {
+      bmp.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function uploadLegacyJson(a: Att, file: File): Promise<any> {
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => api(at(a.target || "", "/api/attach"), { data: reader.result, filename: file.name || "" }).then(resolve, reject);
+    reader.onerror = () => reject(new Error("read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function upload(a: Att, file: File) {
+  const ac = new AbortController();
+  a.abort = ac;
+  const target = a.target || "";
+  const fail = (msg?: string) => {
+    if (!C.pending.includes(a)) return;
+    releaseAtt(a, true);
+    a.failed = true;
+    C.pending = C.pending.filter((b) => b !== a);
+    note(msg || `Could not attach ${a.label}.`);
     poke();
   };
-  reader.onerror = () => { C.pending = C.pending.filter((b) => b !== a); poke(); note(`Could not read ${a.label}.`); };
-  reader.readAsDataURL(file);
+  try {
+    // Generate a crisp <=2048px vision preview in parallel for huge images (>4 MB)
+    // while streaming the untouched full-resolution file to disk in 8 MB chunks.
+    const previewTask = makeVisionPreview(file);
+    const started = await api(at(target, "/api/attach/start"), { filename: file.name || "", size: file.size }).catch(() => null);
+    if (!C.pending.includes(a) || ac.signal.aborted) return;
+
+    let res: any = null;
+    if (started?.ok && started.id) {
+      const id = String(started.id), chunkBytes = Math.max(256 * 1024, Number(started.chunk_bytes) || CHUNK_FALLBACK_BYTES);
+      a.uploadId = id;
+      let lastPct = -1;
+      for (let offset = 0; offset < file.size; offset += chunkBytes) {
+        if (!C.pending.includes(a) || ac.signal.aborted) { releaseAtt(a, true); return; }
+        const slice = file.slice(offset, Math.min(file.size, offset + chunkBytes));
+        const cr = await apiRaw(
+          at(target, `/api/attach/chunk?id=${encodeURIComponent(id)}&offset=${offset}`),
+          slice,
+          {
+            signal: ac.signal,
+            onProgress: (loaded) => {
+              const pct = Math.min(99, Math.round(((offset + loaded) / file.size) * 100));
+              if (pct !== lastPct) { lastPct = pct; a.progress = pct; poke(); }
+            },
+          },
+        );
+        if (!cr?.ok) { fail(cr?.error || `Could not upload ${a.label}.`); return; }
+      }
+      if (!C.pending.includes(a) || ac.signal.aborted) { releaseAtt(a, true); return; }
+      const preview = await previewTask;
+      res = await api(at(target, "/api/attach/finish"), preview ? { id, preview } : { id });
+      a.uploadId = undefined;
+    } else if (file.size <= 30_000_000) {
+      // Backwards-compatible fallback when talking to an older paired machine.
+      res = await uploadLegacyJson(a, file);
+    } else {
+      fail(started?.error || `Could not upload ${a.label}: target machine needs an update for >30 MB files.`);
+      return;
+    }
+
+    if (!C.pending.includes(a) || ac.signal.aborted) return;
+    if (res?.ok && res.name) {
+      a.name = res.name;
+      a.image = res.kind === "image";
+      a.progress = 100;
+      a.abort = undefined;
+      poke();
+    } else {
+      fail(res?.error || `Could not attach ${a.label}.`);
+    }
+  } catch (err: any) {
+    if (err?.name === "AbortError" || ac.signal.aborted) return;
+    fail(`Could not attach ${a.label}.`);
+  }
 }
 
 export function addClips(paths: string[]) {
@@ -457,7 +694,17 @@ export function addClips(paths: string[]) {
 
 export async function attachedHere(e: any) {
   if (!e.ok) { note(e.error || `Could not attach ${e.label || "that file"}.`); return; }
-  if (boxMachine()) { note(`Files dropped with videos can only go to chats on this ${HERE}. Use + to add them here.`); return; }
+  const target = boxMachine();
+  if (target) {
+    try {
+      const response = await fetch(`/att/${encodeURIComponent(e.name)}?t=${TOKEN}`);
+      if (!response.ok) throw Error();
+      const blob = await response.blob();
+      if (target !== boxMachine()) return note("Computer changed. Drop the file again.");
+      addFile(new File([blob], e.label, { type: blob.type }));
+    } catch { note("Could not transfer that file."); }
+    return;
+  }
   const url = `/att/${encodeURIComponent(e.name)}?t=${TOKEN}`, ask = e.kind === "image" ? waitingAsk() : null;
   if (ask) { sendTextureBlob(ask, await (await fetch(url)).blob()); return; }
   if (C.pending.length >= MAX_ATTACH) { note(`Up to ${MAX_ATTACH} files per message.`); return; }

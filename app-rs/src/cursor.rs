@@ -136,6 +136,13 @@ pub fn chat_saved(session: &str) -> bool {
     chat_saved_in(&config_dir(), session)
 }
 
+pub fn chat_saved_for(session: &str, profile: Option<&Path>) -> bool {
+    match profile {
+        Some(dir) => chat_saved_in(&dir.join("config"), session),
+        None => chat_saved(session),
+    }
+}
+
 fn chat_saved_in(config: &Path, session: &str) -> bool {
     plain_session(session)
         && (fs::read_dir(config.join("chats")).into_iter().flatten().flatten().any(|d| d.path().join(session).is_dir())
@@ -175,6 +182,20 @@ pub fn environment(cmd: &mut Command) {
     if let Some(h) = home_override() {
         cmd.env("HOME", h);
     }
+}
+
+/// Keep sign-in, status and both turn transports on the same isolated Cursor profile.
+/// An ambient API key must never override the selected account.
+pub fn profile_env(cmd: &mut Command, dir: &Path) {
+    set_folders(cmd, &folders_for(Some(dir)));
+}
+
+fn set_folders(cmd: &mut Command, dirs: &Folders) {
+    environment(cmd);
+    if dirs.0 != config_dir() {
+        cmd.env_remove("CURSOR_API_KEY");
+    }
+    cmd.env("CURSOR_CONFIG_DIR", &dirs.0).env("CURSOR_DATA_DIR", &dirs.1);
 }
 
 fn user_servers(home: &Path) -> Vec<String> {
@@ -352,9 +373,9 @@ fn project_slug(path: &Path) -> String {
     out.trim_matches('-').to_string()
 }
 
-fn write_disabled(workspace: &Path, users: &[String], ours: &Value) {
+fn write_disabled(data: &Path, workspace: &Path, users: &[String], ours: &Value) {
     let names: Vec<&String> = users.iter().filter(|n| ours.get(n.as_str()).is_none()).collect();
-    let dir = data_dir().join("projects").join(project_slug(workspace));
+    let dir = data.join("projects").join(project_slug(workspace));
     let _ = fs::create_dir_all(&dir);
     let _ = fs::write(dir.join("mcp-disabled.json"), serde_json::to_string_pretty(&names).unwrap_or_default());
 }
@@ -389,43 +410,56 @@ fn deny_reads(rules: &mut Value, secrets: &[PathBuf]) {
 }
 
 /// Writes the chat's workspace `.cursor/mcp.json`, rebuilt `cli-config.json`, and `mcp-disabled.json`.
-pub fn prepare(workspace: &Path, servers: &Value) {
+pub fn prepare(workspace: &Path, servers: &Value, dirs: &Folders) {
     write_workspace(workspace, servers);
-    let home = cursor_home();
-    write_config(&config_dir(), &rules_now(servers));
-    let _ = fs::create_dir_all(data_dir());
-    write_disabled(workspace, &user_servers(&home), servers);
+    write_config(&dirs.0, &rules_now(servers));
+    write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), servers);
 }
 
-fn build_cmd(exe: &Path, first: &[std::ffi::OsString], cli_args: Vec<String>, workspace: &Path, servers: &Value) -> Command {
-    prepare(workspace, servers);
+fn build_cmd(exe: &Path, first: &[std::ffi::OsString], cli_args: Vec<String>, workspace: &Path, servers: &Value, dirs: &Folders) -> Command {
+    prepare(workspace, servers, dirs);
     let mut cmd = Command::new(exe);
     cmd.args(first).args(cli_args);
-    environment(&mut cmd);
+    set_folders(&mut cmd, dirs);
     cmd.current_dir(workspace);
     cmd
 }
 
 /// Prepares config/workspace and builds the per-message `cursor-agent` command.
 #[allow(clippy::too_many_arguments)]
-pub fn command_with(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, full: bool, project: Option<&str>, kit: &Path) -> Command {
-    build_cmd(exe, first, args(workspace, kit, project, session, model, full), workspace, servers)
+pub fn command_with(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, full: bool, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
+    build_cmd(exe, first, args(workspace, kit, project, session, model, full), workspace, servers, dirs)
 }
 
 /// Builds a tool-free sandboxed `cursor-agent` run with a temporary `CURSOR_CONFIG_DIR` cleaned up on drop.
 pub fn aside_command(exe: &Path, workspace: &Path, model: Option<&str>) -> (Command, Aside) {
+    aside_command_for(exe, workspace, model, None)
+}
+
+pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, profile: Option<&Path>) -> (Command, Aside) {
+    let dirs = folders_for(profile);
     let aside = Aside(store().join("asides").join(paths::random_hex(6)));
     write_workspace(workspace, &json!({}));
-    write_disabled(workspace, &user_servers(&cursor_home()), &json!({}));
-    let cfg = build_config(&config_dir().join("cli-config.json"), &aside_permissions(), false, "enabled");
+    write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), &json!({}));
+    let cfg = build_config(&dirs.0.join("cli-config.json"), &aside_permissions(), false, "enabled");
     let _ = atomic_write_json_pretty(&aside.0.join("cli-config.json"), &cfg, false);
+    let src_auth = dirs.0.join("auth.json");
+    if src_auth.is_file() {
+        let dst_auth = aside.0.join("auth.json");
+        let _ = fs::copy(&src_auth, &dst_auth);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dst_auth, fs::Permissions::from_mode(0o600));
+        }
+    }
     let mut cmd = Command::new(exe);
     cmd.args(["-p", "--output-format", "stream-json", "--trust", "--workspace"]).arg(workspace);
     if let Some(m) = model.filter(|m| !m.is_empty()) {
         cmd.args(["--model", m]);
     }
     cmd.args(["--sandbox", "enabled"]);
-    environment(&mut cmd);
+    set_folders(&mut cmd, &dirs);
     cmd.env("CURSOR_CONFIG_DIR", &aside.0).current_dir(workspace);
     (cmd, aside)
 }
@@ -455,8 +489,8 @@ pub fn kept_args(kit: &Path, project: Option<&str>) -> Vec<String> {
 }
 
 /// Prepares config/workspace and builds the kept-open `cursor-agent acp` command.
-pub fn kept_command(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, servers: &Value, project: Option<&str>, kit: &Path) -> Command {
-    build_cmd(exe, first, kept_args(kit, project), workspace, servers)
+pub fn kept_command(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, servers: &Value, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
+    build_cmd(exe, first, kept_args(kit, project), workspace, servers, dirs)
 }
 
 /// MCP servers map formatted for ACP `session/new` with forwarded app env vars.
@@ -465,8 +499,12 @@ pub fn kept_servers(servers: &Value) -> Value {
 }
 
 /// Cursor's `(config_dir, data_dir, home)` folders for launch-key invalidation.
-pub fn folders() -> (PathBuf, PathBuf, PathBuf) {
-    (config_dir(), data_dir(), cursor_home())
+pub type Folders = (PathBuf, PathBuf, PathBuf);
+pub fn folders_for(profile: Option<&Path>) -> Folders {
+    match profile {
+        Some(dir) => (dir.join("config"), dir.join("data"), cursor_home()),
+        None => (config_dir(), data_dir(), cursor_home()),
+    }
 }
 
 /// Standing instructions tailored for Cursor's workspace and allowlist rules.
@@ -480,7 +518,8 @@ pub fn instructions(project: Option<&str>, allowed: &[String]) -> String {
 }
 
 fn err_text(e: &Value, primary: &str, fallback: &str) -> String {
-    e[primary].as_str().or(e["error"]["message"].as_str()).or(e["error"].as_str()).filter(|s| !s.trim().is_empty()).unwrap_or(fallback).to_string()
+    [e[primary].as_str(), e["error"]["message"].as_str(), e["error"].as_str()]
+        .into_iter().flatten().find(|s| !s.trim().is_empty()).unwrap_or(fallback).to_string()
 }
 
 fn step(e: &Value) -> Option<(&str, &Value)> {
@@ -608,24 +647,45 @@ impl Turn {
             "result" => {
                 flush_thought(&mut self.thought_buf, &mut out);
                 out.push(Out::Usage(crate::usage::Turn::from_cursor(&e["usage"])));
-                if !self.said_something
-                    && let Some(text) = e["result"].as_str().filter(|t| !t.trim().is_empty() && e["is_error"] != true)
+                let failed = e["is_error"] == true || e["subtype"].as_str().is_some_and(|s| s != "success");
+                if !failed && !self.said_something
+                    && let Some(text) = e["result"].as_str().filter(|t| !t.trim().is_empty())
                 {
                     out.push(Out::Text(text.trim_end().to_string()));
                 }
                 if !self.blocked.is_empty() {
                     out.push(Out::Blocked(std::mem::take(&mut self.blocked)));
                 }
-                if e["is_error"] == true || e["subtype"].as_str().is_some_and(|s| s != "success") {
+                if failed {
                     out.push(Out::Failed(err_text(e, "result", "Cursor stopped with an error.")));
                 }
                 out.push(Out::Finished);
             }
-            "error" => out.push(Out::Error(err_text(e, "message", "Cursor reported an error."))),
+            "error" => {
+                let msg = err_text(e, "message", "Cursor reported an error.");
+                out.push(if quota_reached(&msg) { Out::Failed(msg) } else { Out::Error(msg) });
+            }
             _ => {}
         }
         out
     }
+}
+
+/// Only explicit plan exhaustion warrants resending work to a different account.
+/// ACP also uses a generic refusal stop for non-quota refusals.
+pub fn quota_reached(message: &str) -> bool {
+    let low = message.to_ascii_lowercase();
+    if ["or it would not answer", "rate limit", "rate_limit", "disk quota", "storage quota", "spending limit", "spend limit"]
+        .iter().any(|s| low.contains(s))
+    {
+        return false;
+    }
+    ["usage limit", "usage_limit", "quota", "premium requests", "fast requests"].iter().any(|s| low.contains(s))
+        && ["hit", "reached", "exceeded", "exhausted", "used up", "out of", "run out"].iter().any(|s| low.contains(s))
+}
+
+pub fn quota_line(stderr: &str) -> Option<String> {
+    stderr.lines().map(str::trim).find(|line| quota_reached(line)).map(str::to_string)
 }
 
 /// Plain-language explanation for recognized Cursor startup stderr.
@@ -650,6 +710,49 @@ pub fn explain(stderr: &str, got_result: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_added_cursor_account_is_used_for_signin_acp_and_streaming() {
+        let profile = paths::test_dir("cursor-extra");
+        let ws = paths::test_dir("cursor-extra-chat");
+        let exe = Path::new("cursor-agent");
+        let dirs = folders_for(Some(&profile));
+        assert_ne!(dirs, folders_for(None));
+        let mut signin = Command::new(exe);
+        profile_env(&mut signin, &profile);
+        let acp = kept_command(exe, &[], &ws, &json!({}), None, &ws, &dirs);
+        let stream = command_with(exe, &[], &ws, &json!({}), None, Some("auto"), false, None, &ws, &dirs);
+        for cmd in [signin, acp, stream] {
+            let path = |name: &str| cmd.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v).map(PathBuf::from);
+            assert_eq!(path("CURSOR_CONFIG_DIR"), Some(profile.join("config")));
+            assert_eq!(path("CURSOR_DATA_DIR"), Some(profile.join("data")));
+            assert!(cmd.get_envs().any(|(k, v)| k == "CURSOR_API_KEY" && v.is_none()));
+        }
+        assert!(dirs.0.join("cli-config.json").is_file());
+        assert!(dirs.1.join("projects").join(project_slug(&ws)).join("mcp-disabled.json").is_file());
+        let saved = dirs.0.join("acp-sessions/cursor-extra-session");
+        fs::create_dir_all(&saved).unwrap();
+        fs::write(saved.join("store.db"), []).unwrap();
+        assert!(chat_saved_for("cursor-extra-session", Some(&profile)));
+        assert!(!chat_saved_for("cursor-extra-session", None));
+        let (aside_cmd, aside) = aside_command_for(exe, &ws, Some("auto"), Some(&profile));
+        let aside_path = |name: &str| aside_cmd.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v).map(PathBuf::from);
+        assert_eq!(aside_path("CURSOR_CONFIG_DIR"), Some(aside.0.clone()), "aside keeps sandboxed config dir");
+        assert_eq!(aside_path("CURSOR_DATA_DIR"), Some(profile.join("data")), "aside uses added profile data dir");
+        assert!(aside_cmd.get_envs().any(|(k, v)| k == "CURSOR_API_KEY" && v.is_none()), "aside strips ambient api key");
+    }
+
+    #[test]
+    fn cursor_quota_errors_fail_the_turn_but_rate_limits_and_refusals_do_not_roll() {
+        let e = json!({"type":"error","error":{"message":"You’ve reached your monthly usage limit."}});
+        assert!(matches!(&Turn::default().feed(&e)[..], [Out::Failed(m)] if quota_reached(m)));
+        let result = json!({"type":"result","subtype":"error","result":"","error":{"message":"Cursor: quota exceeded"}});
+        assert!(Turn::default().feed(&result).iter().any(|o| matches!(o, Out::Failed(m) if quota_reached(m))));
+        assert_eq!(quota_line("warning\nCursor: quota exceeded\n"), Some("Cursor: quota exceeded".into()));
+        for text in ["429 rate limit", "Cursor refused this message: its usage limit was reached, or it would not answer.", "cannot use this model", "disk quota exceeded"] {
+            assert!(!quota_reached(text), "{text}");
+        }
+    }
 
     #[test]
     fn a_run_without_tools_has_a_settings_folder_of_its_own_and_never_writes_the_apps() {
@@ -802,7 +905,7 @@ mod tests {
     fn the_users_own_servers_are_disabled_for_the_chat() {
         assert_eq!(project_slug(Path::new("/no/such/Fridae Studios/work/cursor/chats/c1")), "no-such-Fridae-Studios-work-cursor-chats-c1");
         let ws = paths::test_dir("cursor-disabled");
-        write_disabled(&ws, &["github".into(), "rbxkit".into()], &json!({"rbxkit": {}}));
+        write_disabled(&data_dir(), &ws, &["github".into(), "rbxkit".into()], &json!({"rbxkit": {}}));
         let file = data_dir().join("projects").join(project_slug(&ws)).join("mcp-disabled.json");
         let names: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
         assert_eq!(names, json!(["github"]), "ours stay on");

@@ -28,6 +28,8 @@ type Stopper = Box<dyn Fn() -> bool + Send + Sync>;
 type Waker = Box<dyn FnOnce() + Send>;
 type State = Arc<dyn std::any::Any + Send + Sync>;
 type Tap = Option<Arc<Mutex<std::fs::File>>>;
+/// Sees every stdout line as it arrives, also between turns (Claude sends `prompt_suggestion` after a turn's result).
+type Aside = Box<dyn Fn(&[u8]) + Send>;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -172,6 +174,7 @@ pub struct Live {
     state: Mutex<Option<State>>,
     stays: AtomicBool,
     tap: Tap,
+    aside: Arc<Mutex<Option<Aside>>>,
 }
 
 impl Live {
@@ -186,13 +189,18 @@ impl Live {
         let ending = Arc::new(Mutex::new(false));
         let (waker, adopting): (Arc<Mutex<Option<Waker>>>, Arc<Mutex<Option<Instant>>>) = Default::default();
         let tap = tap_for(owner, pid);
+        let aside: Arc<Mutex<Option<Aside>>> = Default::default();
         if let Some(out) = child.stdout.take() {
             let (in_turn, strayed, tap, ending) = (in_turn.clone(), strayed.clone(), tap.clone(), ending.clone());
+            let aside = aside.clone();
             let (waker, adopting) = (waker.clone(), adopting.clone());
             thread::spawn(move || {
                 for line in paths::CappedLines::new(BufReader::new(out), paths::LINE_CAP) {
                     if let Some(l) = &line {
                         tapped(&tap, "< ", l);
+                        if let Some(see) = lock(&aside).as_ref() {
+                            see(l);
+                        }
                     }
                     if !in_turn.load(Ordering::SeqCst) && !strayed.load(Ordering::SeqCst) && line.as_deref().is_some_and(stray) {
                         match take_waker(&waker, &adopting) {
@@ -220,7 +228,7 @@ impl Live {
         });
         let stdin = child.stdin.take();
         Ok(Arc::new(Live {
-            pid, owner, ending, err_tail, in_turn, strayed, waker, adopting, tap,
+            pid, owner, ending, err_tail, in_turn, strayed, waker, adopting, tap, aside,
             key: Mutex::new(key), child: Mutex::new(Some(child)), stdin: Mutex::new(stdin),
             lines: Mutex::new(rx), err_reader: Mutex::new(err_reader),
             marks_turns: AtomicBool::new(false), turns: AtomicU32::new(0),
@@ -242,6 +250,8 @@ impl Live {
 
     pub fn next_request(&self) -> u32 { self.requests.fetch_add(1, Ordering::SeqCst) + 1 }
     pub fn set_stopper(&self, stop: Stopper) { *lock(&self.stopper) = Some(stop); }
+    /// `see` is handed every stdout line on the reader thread, in or out of a turn. It must be quick.
+    pub fn set_aside(&self, see: impl Fn(&[u8]) + Send + 'static) { *lock(&self.aside) = Some(Box::new(see)); }
     pub fn ask_stop(&self) -> Option<bool> { lock(&self.stopper).as_ref().map(|stop| stop()) }
     pub fn matches_key(&self, k: &str) -> bool { *lock(&self.key) == k }
     #[cfg_attr(test, allow(dead_code))]

@@ -31,7 +31,9 @@ const WEEK: f64 = 7.0 * 24.0 * HOUR;
 const MONTH: f64 = 30.0 * 24.0 * HOUR;
 
 fn file() -> PathBuf { paths::work("limits.json") }
-fn key(ai: &str, account: &str) -> String { format!("{ai}:{account}") }
+fn store_ai(ai: &str) -> &str { if ai == "chatgpt" { "codex" } else { ai } }
+fn accounts_ai(ai: &str) -> &str { if ai == "codex" { "chatgpt" } else { ai } }
+fn key(ai: &str, account: &str) -> String { format!("{}:{account}", store_ai(ai)) }
 fn is_spent(w: &Value) -> bool { w["used"].as_f64().is_some_and(|u| u >= 0.99) }
 fn active_window(w: &Value, now: f64) -> bool { w["resets"].as_f64().is_none_or(|r| r <= 0.0 || r > now) }
 
@@ -165,10 +167,22 @@ pub fn event_windows(event: &Value, known: &[Value]) -> Vec<Value> {
 
 pub fn codex_windows(result: &Value) -> Vec<Value> {
     let main = &result["rateLimits"];
-    let snap = match main["limitId"].as_str() {
-        Some(id) if id != "codex" => &result["rateLimitsByLimitId"]["codex"],
-        _ => main,
-    };
+    let by_id = &result["rateLimitsByLimitId"];
+    let main_id = main["limitId"].as_str().unwrap_or("codex");
+    let mut out = if main_id == "codex" && main.is_object() { codex_snapshot(main) } else { codex_snapshot(&by_id["codex"]) };
+    // An extra model's snapshot must not exhaust every model on this plan.
+    for (model, snap) in by_id.as_object().into_iter().flatten() {
+        if model == "codex" || model.is_empty() { continue; }
+        for mut w in codex_snapshot(snap) {
+            w["id"] = json!(format!("{}_model_{model}", w["id"].as_str().unwrap_or_default()));
+            w["label"] = json!(format!("{} · {model}", w["label"].as_str().unwrap_or_default()));
+            out.push(w);
+        }
+    }
+    out
+}
+
+fn codex_snapshot(snap: &Value) -> Vec<Value> {
     let monthly = matches!(snap["planType"].as_str(), Some("free" | "go"));
     let mut out = Vec::new();
     for (pos, fallback) in [("primary", if monthly { MONTH } else { SESSION }), ("secondary", WEEK)] {
@@ -278,22 +292,48 @@ fn probe_remaining(max_age: Duration) -> Option<Duration> {
     max_age.checked_sub(elapsed).filter(|d| !d.is_zero())
 }
 
+// These providers share quota within a group of models, not between groups.
+pub(crate) fn quota_pool(ai: &str, model: Option<&str>) -> Option<&'static str> {
+    let model = model.unwrap_or_default();
+    match ai {
+        "gemini" if model.starts_with("claude") || model.starts_with("gpt") => Some("claude_and_gpt"),
+        "gemini" => Some("gemini"),
+        "opencode" if model.starts_with("opencode-go/") => Some("opencode_go"),
+        "opencode" if model.starts_with("opencode/") => Some("opencode_free"),
+        _ => None,
+    }
+}
+
 pub fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
     let id = window["id"].as_str().unwrap_or("");
     if matches!(id, "five_hour" | "seven_day" | "monthly" | "session" | "primary" | "secondary") || !id.contains('_') {
         return true;
     }
     let Some(pm) = pinned_model.map(str::trim).filter(|s| !s.is_empty()) else { return false };
-    let (id_low, label_low) = (id.to_ascii_lowercase(), window["label"].as_str().unwrap_or("").to_ascii_lowercase());
-    pm.to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| t.len() >= 3 && !matches!(*t, "pro" | "max" | "high" | "low" | "mini" | "fast"))
-        .any(|t| id_low.contains(t) || label_low.contains(t))
+    if let Some((_, model)) = id.split_once("_model_") {
+        return model.eq_ignore_ascii_case(pm);
+    }
+    if id.ends_with("_claude_and_gpt") { return quota_pool("gemini", Some(pm)) == Some("claude_and_gpt"); }
+    if id.ends_with("_opencode_go") || id.ends_with("_opencode_free") {
+        return quota_pool("opencode", Some(pm)).is_some_and(|pool| id.ends_with(pool));
+    }
+    // Match family words, excluding the common provider name (Claude Opus ≠ Claude Sonnet).
+    let family = id.strip_prefix("seven_day_").or_else(|| id.strip_prefix("five_hour_")).unwrap_or(id);
+    pm.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| t.len() >= 3 && !matches!(t.to_ascii_lowercase().as_str(), "claude" | "gemini" | "gpt" | "pro" | "max" | "high" | "low" | "mini" | "fast"))
+        .any(|t| family.split('_').any(|word| word.eq_ignore_ascii_case(t)))
+}
+
+fn applies_to(ai: &str, w: &Value, model: Option<&str>) -> bool {
+    if ai == "gemini" && matches!(w["id"].as_str(), Some("five_hour" | "seven_day")) {
+        return quota_pool(ai, model) == Some("gemini");
+    }
+    window_applies(w, model)
 }
 
 pub fn account_spent_in(store: &Map<String, Value>, ai: &str, account: &str, model: Option<&str>, now: f64) -> bool {
     store.get(&key(ai, account)).and_then(|e| e["windows"].as_array()).is_some_and(|ws| {
-        ws.iter().any(|w| window_applies(w, model) && is_spent(w) && active_window(w, now))
+        ws.iter().any(|w| applies_to(ai, w, model) && is_spent(w) && active_window(w, now))
     })
 }
 
@@ -303,7 +343,7 @@ pub fn account_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: 
 
 pub fn max_used_in(store: &Map<String, Value>, ai: &str, account: &str, model: Option<&str>, now: f64) -> Option<f64> {
     store.get(&key(ai, account))?.get("windows")?.as_array()?.iter()
-        .filter(|w| window_applies(w, model) && active_window(w, now))
+        .filter(|w| applies_to(ai, w, model) && active_window(w, now))
         .filter_map(|w| w["used"].as_f64())
         .reduce(f64::max)
 }
@@ -315,20 +355,22 @@ pub fn max_used(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) 
 pub fn mark_exhausted(ai: &str, account: Option<&str>, model: Option<&str>, resets: f64) {
     let now = paths::now_secs();
     let acct = account.unwrap_or(OWN);
-    let cg = ai == "gemini" && model.is_some_and(|m| {
-        let low = m.to_ascii_lowercase();
-        low.contains("claude") || low.contains("gpt")
-    });
     let session = resets > now && (resets - now) <= 6.0 * HOUR;
-    let (id, label, length) = match (cg, session) {
-        (true, true) => ("five_hour_claude_and_gpt", "Session · Claude and GPT", SESSION),
-        (true, false) => ("seven_day_claude_and_gpt", "Weekly · Claude and GPT", WEEK),
-        (false, true) => ("five_hour", "Session", SESSION),
-        (false, false) => ("seven_day", "Weekly", WEEK),
+    let (base, label, length) = if session { ("five_hour", "Session", SESSION) } else { ("seven_day", "Weekly", WEEK) };
+    let pool = quota_pool(ai, model);
+    let name = match pool {
+        Some("claude_and_gpt") => Some("Claude and GPT"),
+        Some("opencode_go") => Some("OpenCode Go"),
+        Some("opencode_free") => Some("OpenCode free"),
+        _ => None,
     };
-    let fresh = window(id, label, 1.0, resets, length);
+    let (id, label) = match (pool, name) {
+        (Some(pool), Some(name)) => (format!("{base}_{pool}"), format!("{label} · {name}")),
+        _ => (base.to_string(), label.to_string()),
+    };
+    let fresh = window(&id, &label, 1.0, resets, length);
     mutate_store(|store| {
-        let entry = store.entry(key(ai, acct)).or_insert_with(|| json!({"ai": ai, "account": acct, "checked": now.round(), "windows": []}));
+        let entry = store.entry(key(ai, acct)).or_insert_with(|| json!({"ai": store_ai(ai), "account": acct, "checked": now.round(), "windows": []}));
         if !entry["windows"].is_array() { entry["windows"] = json!([]); }
         if let Some(ws) = entry["windows"].as_array_mut() {
             match ws.iter_mut().find(|w| w["id"] == id) {
@@ -401,20 +443,21 @@ fn mutate_store<R>(f: impl FnOnce(&mut Map<String, Value>) -> (bool, R)) -> R {
 pub fn note(ai: &str, account: &str, said: Said) {
     let now = paths::now_secs();
     let acct_opt = (account != OWN).then_some(account);
-    let was_used_up = crate::accounts::used_until_of(ai, acct_opt, now).is_some();
+    let acc_ai = accounts_ai(ai);
+    let was_used_up = crate::accounts::used_until_of(acc_ai, acct_opt, now).is_some();
     let (had_exhausted, now_clear, gemini_flipped) = mutate_store(|store| {
         let k = key(ai, account);
         let had = store.get(&k).and_then(|e| e["windows"].as_array()).is_some_and(|ws| ws.iter().any(is_spent));
         let spent_before = gemini_spent_in(store, account, now);
         let check_reset = matches!(said, Said::Probed(_) | Said::Event(_));
-        apply(store, ai, account, said, now);
+        apply(store, store_ai(ai), account, said, now);
         let flipped = ai == "gemini" && spent_before != gemini_spent_in(store, account, now);
         let clear = check_reset && store.get(&k).and_then(|e| e["windows"].as_array())
             .is_some_and(|ws| !ws.is_empty() && ws.iter().all(|w| w["used"].as_f64().is_some_and(|u| u < 0.95)));
         (true, (had, clear, flipped))
     });
     if (was_used_up || had_exhausted) && now_clear {
-        crate::accounts::mark_reset_of(ai, acct_opt, now);
+        crate::accounts::mark_reset_of(acc_ai, acct_opt, now);
     }
     #[cfg(not(test))]
     if gemini_flipped {
@@ -442,9 +485,10 @@ pub fn near_in(store: &Map<String, Value>, ai: &str, account: &str, share: f64, 
 }
 
 fn place(ai: &str, account: &str) -> Option<(String, u8)> {
-    let name = match ai { "claude" => "Claude", "gemini" => "Gemini", "codex" => "ChatGPT", _ => return None };
-    let n = if account == OWN { 1 } else { crate::accounts::position(ai, account)? };
-    let id = if ai == "codex" { "chatgpt".to_string() } else if account == OWN { ai.to_string() } else { crate::accounts::id_of(ai, account) };
+    let name = match ai { "claude" => "Claude", "gemini" => "Gemini", "codex" => "ChatGPT", "cursor" => "Cursor", "opencode" => "OpenCode", _ => return None };
+    let acc_ai = accounts_ai(ai);
+    let n = if account == OWN { 1 } else { crate::accounts::position(acc_ai, account)? };
+    let id = if account == OWN { acc_ai.to_string() } else { crate::accounts::id_of(acc_ai, account) };
     Some((named(name, crate::signin::who(&id).as_deref(), n), n))
 }
 
@@ -463,7 +507,7 @@ pub fn shape(store: &Map<String, Value>, now: f64, place: &dyn Fn(&str, &str) ->
             .collect();
         let mut row = json!({"ai": ai, "account": account, "label": label, "checked": e["checked"].as_f64().unwrap_or(0.0), "windows": windows});
         if let Some(err) = e["error"].as_str().filter(|s| !s.is_empty()) { row["error"] = json!(err); }
-        let order = ["claude", "gemini", "codex"].iter().position(|a| *a == ai).unwrap_or(9) as u8;
+        let order = ["claude", "gemini", "codex", "cursor", "opencode"].iter().position(|a| *a == ai).unwrap_or(9) as u8;
         rows.push((order, n, row));
     }
     rows.sort_by_key(|(a, n, _)| (*a, *n));
@@ -559,8 +603,9 @@ pub fn probe_claude(account: Option<&str>) -> Option<Said> {
     })
 }
 
-pub(crate) fn codex_account_request(method: &str, params: Value, wait: Duration) -> Option<Result<Value, (String, String)>> {
-    let cmd = probe_command(paths::find_codex()?, &["app-server"], "chatgpt");
+pub(crate) fn codex_account_request(account: Option<&str>, method: &str, params: Value, wait: Duration) -> Option<Result<Value, (String, String)>> {
+    let mut cmd = probe_command(paths::find_codex()?, &["app-server"], "chatgpt");
+    if !crate::accounts::env_of(&mut cmd, "chatgpt", account) { return None; }
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "fridae_studios", "title": "Fridae", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": false}}}).to_string(),
         json!({"jsonrpc": "2.0", "method": "initialized"}).to_string(),
@@ -569,8 +614,8 @@ pub(crate) fn codex_account_request(method: &str, params: Value, wait: Duration)
     Some(ask(cmd, &input, &|v| v["id"] == 2, wait, "Codex"))
 }
 
-pub fn probe_codex() -> Option<Said> {
-    Some(match codex_account_request("account/rateLimits/read", Value::Null, PROBE_WAIT)? {
+pub fn probe_codex(account: Option<&str>) -> Option<Said> {
+    Some(match codex_account_request(account, "account/rateLimits/read", Value::Null, PROBE_WAIT)? {
         Ok(v) if v["result"].is_object() => Said::Probed(codex_windows(&v["result"])),
         Ok(v) if v["error"]["message"].as_str().is_some_and(|m| m.to_lowercase().contains("auth")) => Said::None,
         Ok(_) => Said::Failed("Codex could not read the usage limits.".into()),
@@ -622,10 +667,11 @@ pub fn probe_all() -> bool {
     };
     let mut probe_multi = |ai: &str, probe: fn(Option<&str>) -> Option<Said>| -> bool {
         if crate::agents::shutting() { return false; }
+        let acc_ai = accounts_ai(ai);
         keep(ai, OWN, probe(None));
-        for name in crate::accounts::list(ai) {
+        for name in crate::accounts::list(acc_ai) {
             if crate::agents::shutting() { return false; }
-            if crate::accounts::signed_out_of(ai, &name) {
+            if crate::accounts::signed_out_of(acc_ai, &name) {
                 note(ai, &name, Said::None);
             } else {
                 keep(ai, &name, probe(Some(&name)));
@@ -633,8 +679,7 @@ pub fn probe_all() -> bool {
         }
         true
     };
-    if !probe_multi("claude", probe_claude) || !probe_multi("gemini", probe_gemini) { return false; }
-    if !crate::agents::shutting() { keep("codex", OWN, probe_codex()); }
+    if !probe_multi("claude", probe_claude) || !probe_multi("gemini", probe_gemini) || !probe_multi("codex", probe_codex) { return false; }
     *LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     ok
 }
@@ -655,7 +700,7 @@ fn any_exhausted() -> bool {
         }
     }
     read().iter().filter(|(k, _)| active.contains(*k))
-        .any(|(_, e)| e["windows"].as_array().is_some_and(|ws| ws.iter().any(is_spent)))
+        .any(|(_, e)| e["windows"].as_array().is_some_and(|ws| ws.iter().any(|w| is_spent(w) && active_window(w, now))))
 }
 
 pub fn watch() {
@@ -991,5 +1036,64 @@ mod tests {
         mark_exhausted("gemini", Some("gemini-2-ex"), None, now_real + 3600.0);
         assert!(account_spent("gemini", Some("gemini-2-ex"), None, now_real));
         forget("gemini", "gemini-2-ex");
+    }
+
+    #[test]
+    fn separate_quota_pools_do_not_block_each_other() {
+        let now = paths::now_secs();
+        for (ai, full, related, available) in [
+            ("gemini", "claude-opus-5-high", "gpt-oss-120b-medium", "gemini-4-neon-high"),
+            ("gemini", "gemini-4-neon-high", "gemini-3-flash", "claude-sonnet-4"),
+            ("opencode", "opencode-go/glm-5.3", "opencode-go/deepseek-v4.1-flash", "opencode/free"),
+            ("opencode", "opencode/free", "opencode/other", "opencode-go/glm-5.3"),
+        ] {
+            let acct = "test-pools";
+            mark_exhausted(ai, Some(acct), Some(full), now + HOUR);
+            assert!(account_spent(ai, Some(acct), Some(related), now), "{full} → {related}");
+            assert!(!account_spent(ai, Some(acct), Some(available), now), "{full} → {available}");
+            assert!(!account_spent(ai, Some(acct), Some(full), now + HOUR + 1.0));
+            forget(ai, acct);
+
+            crate::accounts::stand_in(false, false);
+            crate::accounts::mark_used_for(ai, None, Some(full), now + HOUR);
+            assert!(!crate::accounts::slots_for(ai, &[], Some(related), now)[0]);
+            assert!(crate::accounts::slots_for(ai, &[], Some(available), now)[0]);
+            crate::accounts::mark_reset_of(ai, None, now);
+            assert!(crate::accounts::slots_for(ai, &[], Some(full), now)[0]);
+        }
+    }
+
+    #[test]
+    fn model_names_do_not_match_on_provider_or_version_alone() {
+        let w = window("seven_day_claude_opus", "Weekly · Claude Opus", 1.0, WEEK, WEEK);
+        assert!(window_applies(&w, Some("opus")));
+        assert!(!window_applies(&w, Some("claude-sonnet-4")));
+        let r = json!({"rateLimitsByLimitId": {
+            "codex": {"primary": {"usedPercent": 12.0}},
+            "gpt-5.3-codex-spark": {"primary": {"usedPercent": 100.0}}
+        }});
+        let mut store = Map::new();
+        apply(&mut store, "codex", OWN, Said::Probed(codex_windows(&r)), 1.0);
+        assert!(account_spent_in(&store, "chatgpt", OWN, Some("gpt-5.3-codex-spark"), 1.0));
+        assert_eq!(max_used_in(&store, "chatgpt", OWN, Some("gpt-5.3-codex"), 1.0), Some(0.12));
+        assert_eq!(max_used_in(&store, "chatgpt", OWN, None, 1.0), Some(0.12));
+    }
+
+    #[test]
+    fn chatgpt_and_codex_share_limit_keys_for_multi_account() {
+        let _g = crate::accounts::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::accounts::stand_in_tagged("cg2");
+        let acct = "chatgpt-2-cg2";
+        assert_eq!(key("chatgpt", OWN), "codex:own");
+        assert_eq!(key("chatgpt", acct), format!("codex:{acct}"));
+        let now = 2_000_000.0;
+        let mut store = Map::new();
+        apply(&mut store, "codex", acct, Said::Probed(vec![window("five_hour", "Session", 1.0, now + SESSION, SESSION)]), now);
+        assert!(account_spent_in(&store, "chatgpt", acct, None, now));
+        assert_eq!(max_used_in(&store, "chatgpt", acct, None, now), Some(1.0));
+        let (label, n) = place("codex", acct).expect("second ChatGPT account resolves in Usage");
+        assert_eq!(n, 2);
+        assert!(label.starts_with("ChatGPT · "), "{label}");
+        crate::accounts::stand_in(false, false);
     }
 }

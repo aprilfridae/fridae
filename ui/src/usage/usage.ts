@@ -86,8 +86,9 @@ export function summarizeWindow(records: any[], windowDays: WindowDays, knownPro
 }
 
 function buildUsage(r: any, aisList: string[], anyBusy: boolean) {
+  if (r?.ok === false || !Array.isArray(r?.records)) throw new Error("Usage records unavailable");
   const today = todaySec(), starts = dayStarts(MAX_DAYS);
-  const recs = (r?.records || []).filter((x: any) => x.t >= starts[0]), now = recs.filter((x: any) => x.t >= today);
+  const recs = r.records.filter((x: any) => x.t >= starts[0]), now = recs.filter((x: any) => x.t >= today);
   const ran = [...new Set(aisList.concat(now.map((x: any) => x.ai).filter(Boolean)))];
   const rows = ran.map((id) => [id, sumRecs(now.filter((x: any) => x.ai === id))] as [string, Sum]).filter(([, s]) => s.turns)
     .map(([id, s]) => [id, s, s.quiet === s.turns ? "–" : fmtTokens(newTokens(s)), said(id, s)] as [string, Sum, string, string]);
@@ -96,8 +97,13 @@ function buildUsage(r: any, aisList: string[], anyBusy: boolean) {
 }
 
 export const remoteUsageCache = cell<Record<string, { status: any; usage: ReturnType<typeof buildUsage>; at: number }>>({});
+export const usageUnavailable = cell(false);
 export async function loadUsage() {
-  try { const r = await api("/api/usage", { since: dayStarts(MAX_DAYS)[0] }); store.set({ usage: buildUsage(r, store.get().ais.map((a) => a[0]), !!host.anyBusy()) }); } catch {}
+  try {
+    const r = await api("/api/usage", { since: dayStarts(MAX_DAYS)[0] });
+    store.set({ usage: buildUsage(r, store.get().ais.map((a) => a[0]), !!host.anyBusy()) });
+    usageUnavailable.set(false);
+  } catch { usageUnavailable.set(true); }
 }
 async function loadUsageFor(prefix: string) {
   try {

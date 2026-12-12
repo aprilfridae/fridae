@@ -1323,7 +1323,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
     }
     set_opt_str(body, "effort", &mut r.effort);
     if let Some(ef) = &r.effort
-        && !agents::EFFORTS.contains(&ef.as_str())
+        && !agents::ALL_EFFORTS.contains(&ef.as_str())
     {
         return Err(format!("Unsupported reasoning effort `{ef}`."));
     }

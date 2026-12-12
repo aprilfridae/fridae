@@ -129,7 +129,7 @@ pub fn export(ai: &str, session: &str, account: Option<&str>) -> Option<Native> 
     }
     let files = match ai {
         "claude" => claude_export(&claude_config(account, false)?, session),
-        "chatgpt" => codex_export(&codex_home(), session),
+        "chatgpt" => codex_export(&codex_config(account, false)?, session),
         "cursor" => cursor_export(&crate::cursor::config_dir(), session),
         "opencode" => opencode_export(session),
         _ => None,
@@ -144,7 +144,7 @@ pub fn install(n: &Native, account: Option<&str>, folder: &Path) -> Result<Strin
     let at = folder.display().to_string();
     match n.ai.as_str() {
         "claude" => claude_install(&claude_config(account, true).ok_or("That Claude account isn't set up here.")?, n, folder),
-        "chatgpt" => codex_install(&codex_home(), n, &at),
+        "chatgpt" => codex_install(&codex_config(account, true).ok_or("That ChatGPT account isn't set up here.")?, n, &at),
         // Cursor finds its chats by the MD5 of the folder's real path (as `project_slug` names it), links followed
         "cursor" => cursor_install(&crate::cursor::config_dir(), n, &paths::real_as_far_as_exists(folder).display().to_string()),
         "opencode" => opencode_install(n, folder),
@@ -377,8 +377,17 @@ fn codex_home() -> PathBuf {
     std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
 }
 
-pub(crate) fn codex_rollout(session: &str) -> Option<PathBuf> {
-    let home = codex_home();
+/// The Codex home folder of an account: an added one's (made ready when `prepare`), or the user's own.
+fn codex_config(account: Option<&str>, prepare: bool) -> Option<PathBuf> {
+    match account {
+        Some(name) if prepare => crate::accounts::prepare_of("chatgpt", name),
+        Some(name) => crate::accounts::folder_of("chatgpt", name),
+        None => Some(codex_home()),
+    }
+}
+
+pub(crate) fn codex_rollout(session: &str, codex_dir: Option<&Path>) -> Option<PathBuf> {
+    let home = codex_dir.map(Path::to_path_buf).unwrap_or_else(codex_home);
     let sessions = home.join("sessions");
     newest(rollouts(&home, session).into_iter().filter(|p| p.starts_with(&sessions)))
 }

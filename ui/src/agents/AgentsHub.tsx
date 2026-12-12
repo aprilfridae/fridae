@@ -5,6 +5,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { aiName } from "../ai";
 import { api } from "../api";
+import { effortLevelsFor, wayName } from "../chat/compose";
 import { at, bare } from "../remote/route";
 import { useStore } from "../store";
 import { Group } from "../ui/Group";
@@ -147,9 +148,6 @@ const RUN_MINUTE_OPTIONS: [number, string][] = [
 const CB_OPTIONS: [number, string][] = [
   [0, "Off"], [2, "Trip after 2 failures"], [3, "Trip after 3 failures"],
   [5, "Trip after 5 failures"], [10, "Trip after 10 failures"],
-];
-const EFFORT_OPTIONS: [string, string][] = [
-  ["", "Default effort"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["max", "Max"],
 ];
 const VERIFY_LABELS: Record<VerifyMode, string> = {
   none: "None", command: "Command", critic: "Critic", command_then_critic: "Command + Critic",
@@ -499,6 +497,8 @@ export function AgentsTab({
     const editDefaultModel = defaultModelFor(aiCatalog, editEffectiveAi);
     const hasCustomModel = !!draft.model && !editModels.some(([id]) => id === draft.model);
     const rawAi = aiCatalog?.rawAi || {};
+    const editEfforts: [string, string][] = [["", "Default effort"], ...effortLevelsFor(editEffectiveAi, draft.model || editDefaultModel.id || "", rawAi)];
+    const hasCustomEffort = !!draft.effort && !editEfforts.some(([v]) => v === draft.effort);
     const signIn = rawAi.sign_in || {};
     const readyAccts = (((rawAi.accounts || {})[editEffectiveAi] || {}).accounts || []).filter((a: any) => a.ready);
     const showAcct = readyAccts.length > 0 || (draft.account !== "" && draft.account !== "__own__");
@@ -592,7 +592,8 @@ export function AgentsTab({
               </select>
               <select class="r-sel ag-select-xs" aria-label="Reasoning effort"
                 value={draft.effort} onChange={(e) => patchDraft({ effort: valOf(e) })}>
-                {EFFORT_OPTIONS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                {editEfforts.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                {hasCustomEffort && <option value={draft.effort}>{wayName(draft.effort)}</option>}
               </select>
               {showAcct && (
                 <select class="r-sel ag-select-sm" aria-label="Account"

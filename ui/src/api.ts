@@ -40,6 +40,47 @@ export async function api(path: string, body?: unknown): Promise<any> {
   return back(to.m, to.rest, j);
 }
 
+export async function apiRaw(
+  path: string,
+  blob: Blob,
+  opts: { contentType?: string; onProgress?: (loaded: number, total: number) => void; signal?: AbortSignal } = {},
+): Promise<any> {
+  const to = route(path);
+  const headers = baseHeaders({ "Content-Type": opts.contentType || "application/octet-stream" });
+  const finish = (status: number, text: string) => {
+    let j: any = null;
+    try { j = JSON.parse(text); } catch { j = { ok: false, error: `HTTP ${status}` }; }
+    if (!to.m) { authReload(status, j); return j; }
+    if (!authReload(status, j)) markReply(to.m, status, j);
+    return back(to.m, to.rest, j);
+  };
+  if (opts.onProgress && typeof XMLHttpRequest !== "undefined") {
+    return await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", to.url, true);
+      for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+      const onAbort = () => xhr.abort();
+      if (opts.signal) {
+        if (opts.signal.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
+        opts.signal.addEventListener("abort", onAbort, { once: true });
+      }
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) opts.onProgress!(ev.loaded, ev.total);
+        else opts.onProgress!(ev.loaded, blob.size);
+      };
+      xhr.onload = () => {
+        opts.signal?.removeEventListener("abort", onAbort);
+        resolve(finish(xhr.status, xhr.responseText));
+      };
+      xhr.onerror = () => { opts.signal?.removeEventListener("abort", onAbort); reject(new Error("Upload failed")); };
+      xhr.onabort = () => { opts.signal?.removeEventListener("abort", onAbort); reject(new DOMException("Aborted", "AbortError")); };
+      xhr.send(blob);
+    });
+  }
+  const r = await fetch(to.url, { method: "POST", headers, body: blob, signal: opts.signal });
+  return finish(r.status, await r.text());
+}
+
 export async function streamSse(url: string, onData: (data: any) => void, signal?: AbortSignal): Promise<"ok" | "unsupported"> {
   const r = await fetch(url, { method: "GET", headers: baseHeaders({ Accept: "text/event-stream" }), cache: "no-store", signal });
   if (r.status === 401) {

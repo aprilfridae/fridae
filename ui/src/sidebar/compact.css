@@ -1,0 +1,32 @@
+#nav-toggle { display: none; }
+html.compact-nav {
+  --side-col: 0px;
+  --nav-width: min(288px, 100% - 56px);
+  .side-grip { display: none; }
+  .modal > .st-main { isolation: isolate; }
+  /* The dock sits in #side below the modal layer. Keep that strip clear too. */
+  body.nav-open .modal > .st-main {
+    clip-path: inset(0 0 0 var(--nav-width)); opacity: .42;
+    pointer-events: none !important;
+  }
+
+  #nav-toggle {
+    position: fixed; display: grid; top: 6px; left: 8px; z-index: 32;
+    width: 36px; height: 36px; color: var(--text); -webkit-app-region: no-drag;
+    transition: left var(--t-slow) var(--ease);
+  }
+  body.nav-open #nav-toggle { left: calc(var(--nav-width) + 8px); background: var(--raised); }
+  .nav-shade { position: fixed; inset: 0; z-index: 28; background: rgb(0 0 0 / 44%); }
+  .app > .stage { grid-column: 2; }
+  #side, .modal > .st-nav {
+    position: fixed; inset: 0 auto 0 0; width: var(--nav-width);
+    translate: -100% 0; visibility: hidden;
+    transition: translate var(--t-slow) var(--ease), visibility 0s var(--t-slow);
+  }
+  #side { z-index: 29; background: var(--bg); }
+  .modal > .st-nav { z-index: 1; background: var(--bg); border-right: 1px solid var(--fold-line); }
+  body.nav-open :is(#side, .modal > .st-nav) { translate: none; visibility: inherit; transition-delay: 0s; }
+  body.nav-open .brand span { display: inline; }
+  .stage > #top, .modal .st-main > :is(.st-head, .top) { padding-left: 52px; }
+  .main > .dock { padding-inline: 12px; }
+}

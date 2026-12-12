@@ -89,8 +89,22 @@ fn handler(_call: &Call, args: &Map<String, Value>) -> Outcome {
     let ais: Vec<Value> = paths::AIS
         .iter()
         .map(|ai| {
-            let (models, omitted) = short_list(&catalog(ai), search.as_deref());
-            let efforts: &[&str] = if crate::caps::of(ai).effort { &crate::agents::EFFORTS } else { &[] };
+            let (mut models, omitted) = short_list(&catalog(ai), search.as_deref());
+            let efforts: Vec<String> = if *ai == "chatgpt" {
+                let per_model = crate::codex::model_efforts();
+                for m in &mut models {
+                    if let Some(id) = m["id"].as_str()
+                        && let Some(ef) = per_model.get(id)
+                    {
+                        m["efforts"] = json!(ef);
+                    }
+                }
+                crate::codex::all_efforts()
+            } else if crate::caps::of(ai).effort {
+                crate::agents::EFFORTS.iter().map(|e| (*e).to_string()).collect()
+            } else {
+                Vec::new()
+            };
             let mut entry = json!({"ai": ai, "displayName": ai_name(ai), "installed": paths::find_ai(ai).is_some(), "models": models,
                 "efforts": efforts, "accounts": accounts_of(ai), "runtimeModes": ["approval-required", "full-access"], "constraints": constraints(ai)});
             if omitted > 0 {

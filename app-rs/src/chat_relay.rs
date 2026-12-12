@@ -650,7 +650,7 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             let full = want_mode == "full-access";
             let ai = payload["ai"].as_str().filter(|a| paths::AIS.contains(a));
             let model = payload["model"].as_str().map(str::trim).filter(|m| !m.is_empty());
-            let effort = payload["effort"].as_str().filter(|e| agents::EFFORTS.contains(e));
+            let effort = payload["effort"].as_str().filter(|e| agents::ALL_EFFORTS.contains(e));
             let message = payload["message"].as_str().filter(|m| !m.trim().is_empty());
             if let Some(m) = message {
                 check_msg_len(m)?;

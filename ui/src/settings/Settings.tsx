@@ -23,7 +23,7 @@ import { Chats } from "./Chats";
 import { About, Guide, appVersion } from "./About";
 import { MemoryPanel } from "../routines/MemoryPanel";
 import { useHeadlessServers } from "../agents/servers";
-import { Brand } from "../ui/Brand";
+import { SideHead } from "../sidebar/SideHead";
 import { Grip } from "../sidebar/Grip";
 
 const Adv = ({ id, title, children }: { id?: string; title: string; children: any }) => {
@@ -45,7 +45,7 @@ function MemoryPage() {
   const { primary } = useHeadlessServers(), machine = primary ? primary.id : "";
   return (
     <>
-      <section class="st-sec"><div class="st-sec-head"><h2>Unified memory</h2></div><MemoryPanel machine={machine} serverName={primary?.name || ""} /></section>
+      <section class="st-sec"><div class="st-sec-head"><h2>Memories</h2></div><MemoryPanel machine={machine} serverName={primary?.name || ""} /></section>
       <AboutYou machine={machine} />
       <Adv id="st-adv-memory" title="Advanced (learning, saved chats, cleanup & indexing)"><Learning /><SkillsCleanup /><History /><Rag /><Chats /></Adv>
     </>
@@ -74,7 +74,7 @@ export function Settings() {
   return (
     <>
       <nav class="st-nav" aria-label="Settings sections">
-        <div class="side-head" data-drag><Brand /></div>
+        <div class="side-head" data-drag><SideHead /></div>
         <div class="st-nav-in">
           <div class="st-groups" id="su-nav" ref={nav} onKeyDown={navKey}>
             <span class="slide-hi" ref={navPill} aria-hidden="true" />
