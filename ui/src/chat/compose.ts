@@ -499,7 +499,7 @@ async function sendFromDraft() {
   if ((!raw && !C.pending.some((a) => a.name)) || C.pending.some((a) => !a.name && !a.failed)) return;
   if (raw === "/compact") { note("Start a conversation before compacting this chat."); return; }
   if (/^\/btw(\s|$)/i.test(raw)) { note("Start a conversation first: a side question is about what a chat is doing."); return; }
-  if (/^\/learn$/i.test(raw)) { note("Start a conversation first: /learn reviews what a chat taught Fridae."); return; }
+  if (/^\/learn$/i.test(raw)) { note("Start a conversation first: /learn reviews what a chat taught fridae."); return; }
   const acct = C.draftAccount; C.draftAccount = null;
   const id = await H.ensureChat(H.curProj, false, acct?.name);
   if (!id) return;
@@ -512,7 +512,7 @@ function learnNow(p: any, source: string) {
   const said = text(); C.box!.value = ""; fit();
   const back = (why: string) => { if (!text().trim() && C.box) { C.box.value = said; fit(); } note(why); };
   api("/api/learning/run", { chat: p.id, source, ...(source ? { studio: false, ...sendOpts(p), attachments: [] } : {}) }).then(
-    (r) => { if (!r?.ok) back(r?.error || "Fridae could not start the review."); else if (!source && !r.now) note(r.running ? "Fridae is reviewing this chat already." : "Fridae will review this chat when this turn ends."); },
+    (r) => { if (!r?.ok) back(r?.error || "fridae could not start the review."); else if (!source && !r.now) note(r.running ? "fridae is reviewing this chat already." : "fridae will review this chat when this turn ends."); },
     () => back("Could not reach the app."),
   );
 }

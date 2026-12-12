@@ -5,6 +5,7 @@ import { host } from "../host";
 import { post, quiet } from "../util";
 import { choose, forget, loadMachines, repaired } from "./remote";
 import { openSetup } from "../windows";
+import { useExits } from "../ui/useExits";
 import { Group } from "../ui/Group";
 import { at, nameOf, TROUBLE_LINE, troubleOf } from "./route";
 
@@ -156,7 +157,7 @@ export function PairGroup() {
           <div class="act"><button class="pill" id="pair-back" onClick={back}>Back</button><button class="pill main" id="pair-go" disabled={s.busy || s.code.replace(/-/g, "").length !== 10} onClick={send}>{s.busy ? "Pairing…" : "Pair"}</button></div>
         </>}
       </div>
-      {!s.to && <p class="st-note">Open Fridae on the other computer and turn on <strong>Let my other computers connect</strong>. Select <strong>Pair</strong> here, then <strong>Allow</strong> there.</p>}
+      {!s.to && <p class="st-note">Open fridae on the other computer and turn on <strong>Let my other computers connect</strong>. Select <strong>Pair</strong> here, then <strong>Allow</strong> there.</p>}
       {!s.to && <details class="moreinfo"><summary>Pairing a headless server</summary><p>Headless servers already accept pairing requests. Select Pair here, then approve on the server or a computer paired with it.</p></details>}
     </Group>
   );
@@ -176,7 +177,13 @@ export function Asks() {
   }, [key]);
   const ids = new Set(key ? key.split(",") : []);
   const list: Asking[] = [...(Array.isArray(mine) ? mine : []).map((a: any) => ({ m: "", ...a })), ...Object.entries(theirs).filter(([m]) => ids.has(m)).flatMap(([m, l]) => l.map((a: any) => ({ m, ...a })))].filter((a) => a.req && gone[a.req] !== "x");
-  if (!list.length) return null;
+  // Each computer's first poll restores any requests already on screen.
+  const polls = useStore((st) => st.polls > 0);
+  const loaded = useRef(new Set<string>());
+  const shown = useExits(list, (a) => a.req, (a) => loaded.current.has(a.m));
+  if (polls) loaded.current.add("");
+  for (const m of Object.keys(theirs)) loaded.current.add(m);
+  if (!shown.length) return null;
 
   const reply = async (a: Asking, allow: boolean) => {
     setGone((g) => ({ ...g, [a.req]: "…" }));
@@ -186,11 +193,13 @@ export function Asks() {
   };
   return (
     <div class="asks" role="region" aria-label="Computers asking to connect">
-      {list.map((a) => (
-        <div class="ask-card" role="alertdialog" aria-label={a.name + " wants to connect"}>
-          <span class="ask-t"><b>{a.name + " wants to connect" + (a.m ? " to " + nameOf(a.m) : "")}</b><small>{`${a.addr} · on your home network. Allowed, it can use ${a.m ? nameOf(a.m) : "this computer"}'s Fridae as you do.`}</small></span>
-          {gone[a.req] && gone[a.req] !== "…" && <small class="ask-err" role="alert">{gone[a.req]}</small>}
-          <span class="ask-acts"><button class="pill sm main" disabled={gone[a.req] === "…"} onClick={() => reply(a, true)}>{"Allow " + a.name}</button><button class="pill sm" disabled={gone[a.req] === "…"} onClick={() => reply(a, false)}>Don't allow</button></span>
+      {shown.map(({ item: a, enter, onExit }) => (
+        <div key={a.req} class={"ask-slot" + (onExit ? " leaving" : enter ? " arriving" : "")} inert={!!onExit} onAnimationEnd={onExit}>
+          <div><div class="ask-card" role="alertdialog" aria-label={a.name + " wants to connect"}>
+            <span class="ask-t"><b>{a.name + " wants to connect" + (a.m ? " to " + nameOf(a.m) : "")}</b><small>{`${a.addr} · on your home network. Allowed, it can use ${a.m ? nameOf(a.m) : "this computer"}'s fridae as you do.`}</small></span>
+            {!onExit && gone[a.req] && gone[a.req] !== "…" && <small class="ask-err" role="alert">{gone[a.req]}</small>}
+            <span class="ask-acts"><button class="pill sm main" disabled={gone[a.req] === "…"} onClick={() => reply(a, true)}>{"Allow " + a.name}</button><button class="pill sm" disabled={gone[a.req] === "…"} onClick={() => reply(a, false)}>Don't allow</button></span>
+          </div></div>
         </div>
       ))}
     </div>

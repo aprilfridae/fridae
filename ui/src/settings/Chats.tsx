@@ -61,7 +61,7 @@ export async function unarchive(id: string, open: boolean) {
   if (unarchiving) return; unarchiving = true;
   try {
     let r; try { r = await api("/api/chat-archive", { id, action: "put_back" }); } catch { r = null; }
-    if (!r?.ok) { host.say("Could not take the chat out of the archive. It may be gone."); return; }
+    if (!r?.ok) { host.sayTop("Could not take the chat out of the archive. It may be gone."); return; }
     await host.reloadSaved();
     if (open) { closeSetup(); host.openChatById(id); }
   } finally { unarchiving = false; }
@@ -105,7 +105,7 @@ export function Chats() {
           after={archived.length ? <div id="archived-list">{archived.map((c) => <ListRow name={c.name} line={chatMeta(c)}>
             <span style={{ display: "flex", gap: "8px", gridRow: "1 / span 2", gridColumn: 2 }}>
               <button class="pill sm" aria-label={"Open " + c.name} title="Open it again. It comes back to the sidebar." onClick={() => unarchive(c.id, true)}>Open</button>
-              <button class="pill sm" aria-label={"Put back " + c.name} title="Put it back among your saved chats, under Earlier in the chat list." onClick={() => unarchive(c.id, false)}>Put back</button>
+              <button class="pill sm" aria-label={"Put back " + c.name} title="Put it back among your saved chats, under Settled in the chat list." onClick={() => unarchive(c.id, false)}>Put back</button>
             </span></ListRow>)}</div> : undefined} />
       </Group>
     </>

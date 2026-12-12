@@ -992,7 +992,7 @@ mod tests {
         assert_eq!(program_in(&old), Some(old.join(old_exe)), "a release from before the rename");
         assert_eq!(program_in(&both), Some(both.join(exe)), "the new name first");
         assert_eq!(program_in(&none), None);
-        assert_eq!((paths::APP, paths::DATA_DIR), ("Fridae", "Fridae Studios"));
+        assert_eq!((paths::APP, paths::DATA_DIR), ("fridae", "Fridae Studios"));
         assert_eq!(paths::EXE_NAME, if cfg!(windows) { "Fridae.exe" } else { "Fridae" });
     }
 

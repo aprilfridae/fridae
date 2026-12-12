@@ -60,7 +60,7 @@ export function what(c: Change) {
 }
 export function who(c: Change) {
   const chat = c.chat_name ? `“${c.chat_name}”` : "";
-  if (c.by === "reviewer") return chat ? "Fridae's reviewer, from " + chat : "Fridae's reviewer";
+  if (c.by === "reviewer") return chat ? "fridae's reviewer, from " + chat : "fridae's reviewer";
   if (c.by === "user") return "You";
   if (c.by === "cleanup") return "Skills cleanup";
   if (c.by.startsWith("ai:") || c.by === "ai") return chat ? `${c.chat_ai || "An AI"} in ${chat}` : "An AI in a chat";
@@ -74,7 +74,7 @@ export function History() {
   const undone = new Set(changes.map((c) => c.undoes).filter(Boolean) as string[]);
   return (
     <Group id="set-history" find="history undo changes ledger" title="Change history" act={<span class="hi-sub">Every change to your notes, rules and skills</span>}>
-      {loaded && !changes.length && <div class="sr"><p class="sub hi-none">Nothing has changed yet. When Fridae or an AI saves a note, rule or skill, it shows here with a way to undo it.</p></div>}
+      {loaded && !changes.length && <div class="sr"><p class="sub hi-none">Nothing has changed yet. When fridae or an AI saves a note, rule or skill, it shows here with a way to undo it.</p></div>}
       {changes.length > 0 && <div class="sg-list hi-list">
         {changes.map((c) => {
           const f = (Array.isArray(c.flag) ? c.flag : []).filter((k) => FOUND[k]), gone = undone.has(c.id);
@@ -83,7 +83,7 @@ export function History() {
             <div class={"sk-row hi-row" + (gone ? " undone" : "")} data-id={c.id} key={c.id}>
               <b><span>{title(c)}</span></b>
               <div class="hi-acts">{canOpen && <button class="pill sm" title="Open it" onClick={() => open(c)}>Open</button>}{canUndo && <button class="pill sm" disabled={busy === c.id} title="Put back what was there before" onClick={() => undo(c)}>Undo</button>}</div>
-              <small>{f.length > 0 && <span class="hi-flag">Fridae flagged this</span>}{[what(c), who(c), ...f.map((k) => FOUND[k]), gone ? "undone" : "", ago(c.at)].filter(Boolean).join(" · ")}</small>
+              <small>{f.length > 0 && <span class="hi-flag">fridae flagged this</span>}{[what(c), who(c), ...f.map((k) => FOUND[k]), gone ? "undone" : "", ago(c.at)].filter(Boolean).join(" · ")}</small>
               {note[c.id] && <p class="hi-note" role="status">{note[c.id]}</p>}
             </div>
           );

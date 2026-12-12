@@ -29,7 +29,7 @@ export function signInLine(id: string): Line {
   if (login.state === "waiting" && login.link) return { text: linkLine(id, login), buttons: (login.url ? [["Open the sign-in page", "open"]] as [string, string][] : []).concat([["Cancel", "cancel"]]) };
   if (login.state === "waiting") return { text: "Sign in on the page that opened in your browser. If none opened, cancel and try again.", buttons: [["Cancel", "cancel"]] };
   if (signInConfirm(id)) return { text: signInConfirm(id), buttons: [["Sign in anyway", "sure"]] };
-  if (s.verify) return { text: "Google wants this account verified before Gemini will work on it. Sign in to it at accounts.google.com and finish Google's check. Fridae looks again every few minutes.", buttons: [] };
+  if (s.verify) return { text: "Google wants this account verified before Gemini will work on it. Sign in to it at accounts.google.com and finish Google's check. fridae looks again every few minutes.", buttons: [] };
   if (s.state === "in") return { text: "", buttons: [] };
   const why = login.message ? `: ${login.message}${endDot(login.message)}` : ".";
   const text = sgError[id]
@@ -63,7 +63,7 @@ export function linkLine(id: string, login: any, codeBeside?: boolean): string {
   if (login.paste) return id.startsWith("gemini")
     ? "Sign in with Google on the sign-in page. Then copy the code it shows, or the address of the page you end on, and paste it here."
     : "Sign in on the sign-in page, then copy the code it shows and paste it here.";
-  return "Sign in on the sign-in page. Fridae carries on by itself once you have.";
+  return "Sign in on the sign-in page. fridae carries on by itself once you have.";
 }
 
 export async function openLink(url: string) {

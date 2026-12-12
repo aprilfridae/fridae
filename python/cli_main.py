@@ -12,6 +12,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def main():
+    # before anything goes online: this build's own OpenSSL may know no trusted certificates on this computer
+    import rbxpaths
+    rbxpaths.trust_certificates()
     if "--mcp" in sys.argv[1:2]:
         import rbxkit_mcp
         rbxkit_mcp.main()

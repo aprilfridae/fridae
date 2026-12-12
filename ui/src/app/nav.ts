@@ -9,6 +9,7 @@ import { nameKey } from "../sidebar/model";
 import { setProjectScope } from "../sidebar/scope";
 import { boxStatus as remoteBoxStatus, clearDraftTarget, draftTargetFor, prepareDraftProject, readStatus } from "../remote/remote";
 import { bare } from "../remote/route";
+import { wantsTree } from "../chat/treePref";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const closePops = () => fridaeApp().chat.closePops();
@@ -34,7 +35,7 @@ export function sideToStore() {
       id: p.id, name: p.name || "", project: projKey(p), own: !!p.project, want: !!app.wantProj[p.id],
       parent: p.parent || "", helper: isHelper(p), started: !!p.started, busy: !!p.busy, now: p.now || "",
       last: p.last || "", ai: p.ai || "", runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay,
-      persistent: !!p.persistent, agentOwner: p.agentOwner || "", asking: !!p.asking, when: app.xpWhen.get(p.id) || 0,
+      persistent: !!p.persistent, agentOwner: p.agentOwner || "", asking: !!p.asking, when: app.xpWhen.get(p.id) || 0, branch: p.tree?.tree?.branch || "",
       xps: Object.values(p.xps || {}).map((x: any) => ({ id: x.id, name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at })),
     };
     const text = JSON.stringify(c), had = sideKept.get(p.id), use = had && had[0] === text ? had[1] : c;
@@ -155,10 +156,12 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
     const m = machineOf(targetKey), there = isHome(targetKey) ? "" : targetKey;
     app.draftAi = null;
     const reuse = fresh ? null : [...app.agents.values()].find((x) => isChat(x) && !x.started && !x.busy && !x.project && !x.seed && machineOf(x.id) === m);
+    // a new chat in its own worktree, when that was chosen for this project (chats on this computer only)
+    const tree = !m && !!there && wantsTree(targetKey);
     let id = reuse?.id, createdProject: any = null, createdAccount: any = null;
     if (!id) {
-      const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: wantAi, project: there ? bare(there) : undefined, account: account || undefined });
-      if (!r?.ok || !r.agent) { say((r && r.error) || "Could not start a new chat. Try again."); return null; }
+      const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: wantAi, project: there ? bare(there) : undefined, account: account || undefined, tree: tree || undefined });
+      if (!r?.ok || !r.agent) { sayTop((r && r.error) || "Could not start a new chat. Try again."); return null; }
       id = r.agent; createdProject = r.project || null; createdAccount = r.account || null;
     }
     if (there) app.wantProj[id] = targetKey;
@@ -183,8 +186,9 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
       }, () => { projErr = "Could not open that project."; }));
       if (account) ops.push(api("/api/chat-account", { agent: id, account }).catch(() => {}));
       if (ops.length) await Promise.all(ops);
+      if (tree && !projErr) await api("/api/chat-tree", { agent: id, action: "want" }).catch(() => null);
     }
-    if (projErr) { say(projErr); return null; }
+    if (projErr) { sayTop(projErr); return null; }
     if (app.curProj === targetKey) select(id);
     return id;
   } finally { app.ensuring = false; }
@@ -291,11 +295,19 @@ export function say(text: string, more?: HTMLElement) {
   sayTimer = setTimeout(() => sayTip.classList.remove("on"), more ? 8000 : 6000);
 }
 
+/* The same message for what concerns the chat as a whole, its project or the app: it drops out of the chat's top bar
+   (Head.tsx). With another view in front, or one of the bar's own drawers open, the message box says it instead. */
+export function sayTop(text: string, more?: HTMLElement) {
+  if (!fridaeApp()?.chat.sayTop(text, more)) { say(text, more); return; }
+  clearTimeout(sayTimer);
+  sayTip.classList.remove("on");
+}
+
 export function openChatById(id: string) { if (app.agents.has(id)) { select(id); setView("chat"); } else openSaved(id, "chat"); }
 export async function openSaved(id: string, tab?: string) {
   const mine = ++app.openSeq;
   const r = await api("/api/open-chat", { id }).catch(() => ({ ok: false }));
-  if (!r.ok) { say("That chat could not be opened."); return; }
+  if (!r.ok) { sayTop("That chat could not be opened."); return; }
   if (r.snapshot) host.hydrateSnapshot(r.agent, r.snapshot);
   loadHistory();
   if (mine !== app.openSeq) return;
@@ -376,21 +388,21 @@ function paintSettingsNote() {
   let card = docEl("settings-note");
   if (!n?.changes?.length) { card?.remove(); return; }
   if (card) return;
-  card = el("div", "ask settings-note enter", '<h4>Fridae put some settings back</h4><p></p><ul></ul><div class="act"><button class="pill main">Keep these</button><button class="pill">Use the file\'s settings instead</button></div>');
+  card = el("div", "ask settings-note enter", '<h4>fridae put some settings back</h4><p></p><ul></ul><div class="act"><button class="pill main">Keep these</button><button class="pill">Use the file\'s settings instead</button></div>');
   card.id = "settings-note"; card.setAttribute("role", "alert");
   card.querySelector("p").textContent = n.unreadable
-    ? "The settings file could not be read (it is kept beside the new one as config.json.bad-<time>), so Fridae used the copy it keeps of these settings:"
-    : "These settings were changed in the settings file while Fridae was not running, not through Fridae itself, so it used the copy it keeps of them instead:";
+    ? "The settings file could not be read (it is kept beside the new one as config.json.bad-<time>), so fridae used the copy it keeps of these settings:"
+    : "These settings were changed in the settings file while fridae was not running, not through fridae itself, so it used the copy it keeps of them instead:";
   const ul = card.querySelector("ul");
   n.changes.forEach((c: string) => { const li = el("li"); li.textContent = c; ul.appendChild(li); });
   const [keep, file] = card.querySelectorAll("button");
   const close = async (take: boolean) => {
     const r = await api("/api/settings-start", { take_file: take });
     card.remove(); app.status.settings_put_back = null;
-    if (take && r?.ok) { say("Fridae now uses the settings file's settings."); refresh(); }
+    if (take && r?.ok) { sayTop("fridae now uses the settings file's settings."); refresh(); }
   };
   keep.onclick = () => close(false); file.onclick = () => close(true);
-  file.title = "Only if you changed the file yourself (by hand, or by restoring a backup). Settings changed in Fridae since it started are kept.";
+  file.title = "Only if you changed the file yourself (by hand, or by restoring a backup). Settings changed in fridae since it started are kept.";
   if (n.unreadable) file.remove();
   document.body.appendChild(card);
 }

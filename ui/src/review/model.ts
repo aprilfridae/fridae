@@ -41,11 +41,23 @@ export function things(path: string, r: ReviewReply | undefined, done: Done): Th
   return items.filter((i) => i.blocking).map(item).concat(needCards(r).filter((c) => shown(done, c.id)).map(need), items.filter((i) => !i.blocking).map(item));
 }
 
-export type Kept = { entered: boolean; open: boolean; note: string; err: string; busy: boolean };
+export type Kept = { born: number; open: boolean; note: string; err: string; busy: boolean };
 const kept = new Map<string, Kept>();
+// The first review snapshot for a project is history. Stamp later additions
+// when received, not when the virtual timeline first mounts them.
+const loaded = new Set<string>();
+export function markReview(path: string, list: Thing[], whole: boolean) {
+  const born = loaded.has(path) ? performance.now() : 0;
+  loaded.add(path);
+  for (const { key } of list) {
+    // The box rises as one on first appearance. Only later additions rise separately.
+    if (!kept.has(key)) kept.set(key, { born: whole ? 0 : born, open: false, note: "", err: "", busy: false });
+  }
+  return born;
+}
 export function useKept(key: string): [Kept, (patch: Partial<Kept>) => void] {
   const [, again] = useReducer((n: number) => n + 1, 0);
-  if (!kept.has(key)) kept.set(key, { entered: false, open: false, note: "", err: "", busy: false });
+  if (!kept.has(key)) kept.set(key, { born: 0, open: false, note: "", err: "", busy: false });
   const set = (patch: Partial<Kept>) => { const now = kept.get(key); if (now) { kept.set(key, { ...now, ...patch }); again(0); } };
   return [kept.get(key)!, set];
 }

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { ago } from "../util";
+import { ago, cssZoom } from "../util";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { closePops } from "./compose";
@@ -22,9 +22,37 @@ import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
+import { pal } from "../palette/state";
+import { FeedbackText, feedbackClass, type Feedback } from "./Feedback";
 
 const chatActOpen = cell(false);
 export const head = { closeConv: () => {}, closeRun: (_refocus?: boolean) => {} };
+
+/* An app message about the chat as a whole or about the app (sayTop in app/nav.ts). It drops out of the chat's bar as
+   the "···" menu does, looks as the message box's own messages do, and goes back up after 6 seconds (8 with an action
+   after the words), on Escape or on a click anywhere else. A new one takes its place. The bar has to be in view with
+   none of its own drawers open (the menu, Changes, Find, the palette); otherwise this says no and the message box says it. */
+type Note = Feedback & { w: number };
+const topNote = cell<Note | null>(null);
+let noteT = 0;
+export function closeTopNote() { clearTimeout(noteT); if (topNote.get()) topNote.set(null); }
+const barTaken = () => !!(chatActOpen.get() && H.agents.get(H.current)) || changesShown(sheet.get()) || !!(finder.get().open && H.current) || pal.get().open;
+export function showTopNote(text: string, more?: HTMLElement): boolean {
+  const bar = document.querySelector<HTMLElement>('.headfold[data-keep="headout"]'), b = document.body.classList;
+  if (H.view !== "chat" || !bar?.offsetParent || b.contains("setup") || b.contains("usage") || b.contains("routines") || barTaken()) return false;
+  /* the drawer hugs the words as the message box's message does: one line up to about 52ch, then they wrap */
+  const probe = document.createElement("div"), msg = probe.appendChild(document.createElement("div"));
+  probe.className = "top-note"; msg.className = feedbackClass(text); msg.textContent = text;
+  if (more) msg.appendChild(document.createElement("span")).appendChild(more.cloneNode(true));
+  probe.style.cssText = "position:absolute;left:0;top:0;width:max-content;visibility:hidden;pointer-events:none";
+  bar.appendChild(probe);
+  const note = { text, more, w: Math.ceil(probe.getBoundingClientRect().width / cssZoom()) };
+  probe.remove();
+  topNote.set(note);
+  clearTimeout(noteT); noteT = window.setTimeout(() => { if (topNote.get() === note) topNote.set(null); }, more ? 8000 : 6000);
+  return true;
+}
+const TopNote = ({ note }: { note: Note }) => <div class="top-note"><FeedbackText text={note.text} more={note.more} /></div>;
 
 const isDirectorPane = (p: any, ids: string[]) => !!p && (!!p.persistent || isDirectorChatId(p.id) || ids.includes(p.id));
 const directorSrvId = (p: any, primaryId?: string) => directorForChat(p.id) ?? (machineOf(p.id) || primaryId || "");
@@ -40,7 +68,7 @@ export function TopBar() {
   const dirSrvName = (srvId && servers.find((s) => s.id === srvId)?.name) || primary?.name || (srvId ? "Server" : "This server");
   const pr = projectsList.find((x: any) => x.path === curProj) || (H.projects.projects || []).find((x: any) => x.path === curProj);
   const name = view === "newproj" ? "New project" : view === "all" ? "3D Map" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "Chat";
-  const crumb = view === "all" ? ["3D Map", mode === "knowledge" ? "Knowledge" : mode === "about" ? "What Fridae knows" : "Chats"] : view === "promos" ? [name, "Promos", promoTitle()] : null;
+  const crumb = view === "all" ? ["3D Map", mode === "knowledge" ? "Knowledge" : mode === "about" ? "What fridae knows" : "Chats"] : view === "promos" ? [name, "Promos", promoTitle()] : null;
 
   return <>
     {crumb ? (
@@ -132,7 +160,7 @@ function ChatActionsMenu({ p, isDir, clearing, sureClear, onRename, onClear, onC
 
 export function ChatHead() {
   useTick();
-  const actOpen = chatActOpen.use(), p = H.agents.get(H.current);
+  const actOpen = chatActOpen.use(), p = H.agents.get(H.current), note = topNote.use(), palOpen = pal.use().open;
   const directorChatIds = useStore((s) => s.directorChatIds), { primary } = useHeadlessServers();
   const isDir = isDirectorPane(p, directorChatIds);
   const [renaming, setRenaming] = useState(false), [clearing, setClearing] = useState(false), [sureClear, askClear] = useSure(4000);
@@ -161,13 +189,17 @@ export function ChatHead() {
   const handleClearDirector = async () => {
     if (!p || clearing || !askClear(p.id)) return;
     setClearing(true); const res = await clearDirectorChat(directorSrvId(p, primary?.id)); setClearing(false); close();
-    H.say(res.ok ? "Director conversation cleared." : res.error || "Could not clear Director conversation.");
+    H.sayTop(res.ok ? "Director conversation cleared." : res.error || "Could not clear Director conversation.");
   };
+  /* one of the bar's own drawers, or another view, sends the message back up for good */
+  const taken = !!(actOpen && p) || cs || !!(fo && H.current) || palOpen || H.view !== "chat";
+  useEffect(() => { if (taken) closeTopNote(); }, [taken]);
 
   const drawer = actOpen && p
     ? { w: 248, h: "fit" as const, lockWidth: true, stay: "#chat-actions", dismiss: close, body: <ChatActionsMenu p={p} isDir={isDir} clearing={clearing} sureClear={sureClear} onRename={rename} onClear={() => void handleClearDirector()} onClose={close} /> }
     : cs ? { w: 1240, h: "fit" as const, lockWidth: true, dismiss: changesClose, stay: "#chat-changes", body: <ChangesSheet /> }
     : fo && H.current ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> }
+    : note ? { w: note.w, h: "fit" as const, least: 0, lockWidth: true, clip: true, noFoot: true, dismiss: closeTopNote, body: <TopNote note={note} /> }
     : pk ? { w: 150, h: 30, body: <SeeChanges /> }
     : latest && H.current ? { w: p?.busy ? 148 : 164, h: 30, body: <Latest busy={!!p?.busy} /> } : null;
 

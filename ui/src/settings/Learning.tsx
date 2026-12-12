@@ -71,7 +71,7 @@ export function Learning() {
       <SettingsRow id="ln-on" title="Learn from my chats"
         desc="Now and then a smaller model reads what you said in a chat and keeps the corrections worth remembering as notes, rules or skill fixes. You can undo each one under the reply it came from."
         ctl={<Switch id="ln-switch" label="Learn from my chats" on={on} onChange={(v) => save({ learning: v ? "on" : "off" })} />}
-        more={<><p>Fridae looks back after every 10 of your messages or 25 steps, right before a chat compacts, after verified autonomous task runs (distilling reusable skills from complex trajectories), or when you type <code>/learn</code>.</p>
+        more={<><p>fridae looks back after every 10 of your messages or 25 steps, right before a chat compacts, after verified autonomous task runs (distilling reusable skills from complex trajectories), or when you type <code>/learn</code>.</p>
           <p>Every item is scanned for secrets, prompt injection, and unsafe commands before saving, tracks skill success/failure outcomes for self-refinement, and can be undone anytime.</p></>} />
       <SettingsRow id="ln-save" hidden={!on} title="When something is learned" desc="Save it straight away with an Undo, or wait for your OK under the reply and here."
         ctl={<Segmented label="When something is learned" options={[{ value: "now", label: "Save right away" }, { value: "ask", label: "Ask me first" }]} value={st.set ? (ask ? "ask" : "now") : null} onPick={(v) => save({ learning_save: v })} />} />

@@ -2,15 +2,17 @@ import { useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { H } from "./host";
 import { fresh, useChatStatusTick, type Part, type Row } from "./chatStore";
+import type { ComponentChildren } from "preact";
+import { CardFold, CardWaits } from "./CardFold";
 import "./cards.css";
 
 type Opt = { label: string; description?: string };
 
-export function Question({ pt, p }: { pt: Part; row: Row; p: any }) {
+export function Question({ pt, p, waiting }: { waiting: boolean; pt: Part; row: Row; p: any }) {
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [again, setAgain] = useState(false), [text, setText] = useState("");
   const box = useRef<HTMLInputElement>(null);
   useChatStatusTick(p);
-  const en = fresh(pt.born) ? " enter" : "", open = pt.state === "open" || (again && pt.state === "skipped");
+  const open = pt.state === "open" || (again && pt.state === "skipped");
 
   const send = async (body: Record<string, unknown>) => {
     if (busy) return;
@@ -21,27 +23,31 @@ export function Question({ pt, p }: { pt: Part; row: Row; p: any }) {
     setAgain(false); setText("");
   };
 
+  const face = waiting ? "wait" : open ? "open" : "done";
+  const fold = (content: ComponentChildren) => <CardFold face={face} arrive={fresh(pt.born)}>{content}</CardFold>;
+  if (waiting) return fold(<CardWaits title={pt.question} />);
+
   if (!open) {
     if (pt.state === "skipped") {
       const idle = !p.busy;
-      return (
-        <div class={"q-done" + en} role="note">
+      return fold(
+        <div class="q-done" role="note">
           <span>Skipped · <b>{pt.question}</b></span>
           <button class="linkish" disabled={!idle} title={idle ? "Answer it now. Your answer goes as a new message." : "You can answer once this chat has finished its turn."}
             onClick={() => { setAgain(true); setErr(""); }}>Answer now</button>
         </div>
       );
     }
-    return (
-      <div class={"q-done" + en} role="note" title={pt.question}>
+    return fold(
+      <div class="q-done" role="note" title={pt.question}>
         <span>{pt.inChat ? <>Answered in the chat · <b>{pt.question}</b></> : <>You answered: <b>{pt.answer}</b></>}</span>
       </div>
     );
   }
 
   const opts: Opt[] = pt.options || [], hid = "q-h-" + pt.id;
-  return (
-    <div class={"ask q-card" + en} role="group" aria-labelledby={hid}>
+  return fold(
+    <div class="ask q-card" role="group" aria-labelledby={hid}>
       <h4 id={hid}>{pt.question}</h4>
       {pt.why && <p class="why">{pt.why}</p>}
       <div class="q-body">
@@ -70,8 +76,4 @@ export function Question({ pt, p }: { pt: Part; row: Row; p: any }) {
       </div>
     </div>
   );
-}
-
-export function CardWaits({ title }: { title: string }) {
-  return <div class="q-wait" role="note"><span>Waiting its turn · <b>{title}</b></span></div>;
 }

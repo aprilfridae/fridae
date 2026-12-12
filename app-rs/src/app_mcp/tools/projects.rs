@@ -15,7 +15,7 @@ pub fn defs() -> Vec<ToolDef> {
     vec![
         tool_def("project_list", "List projects", "List projects. Pages can shift.", schema_list, Hints::READ, reads, labels_list, list),
         tool_def("project_read", "Read a project", "Read one project: its folder, kind and chats.", schema_read, Hints::READ, reads, labels_read, read),
-        tool_def("project_create", "Add a project", "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a new folder from `title` in your projects folder, with git when `git` is true. Its result confirms it.", schema_create, Hints::WRITE, writes_environment, labels_create, create),
+        tool_def("project_create", "Add a project", "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a new folder from `title` in your projects folder. A new folder gets a git repository with an empty first commit unless `git` is false; an existing folder in no repository gets one too. Its result confirms it.", schema_create, Hints::WRITE, writes_environment, labels_create, create),
         tool_def("project_update", "Update a project", "Update one project's settings. Omitted fields are unchanged. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, labels_update, update),
         tool_def("project_delete", "Remove a project", "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.", schema_delete, Hints::WRITE, writes_environment, labels_delete, delete),
     ]
@@ -29,7 +29,7 @@ fn schema_create() -> Value {
         ("title", prop_str_max(80, "The project's name.")),
         ("workspaceRoot", prop_str("The project's folder (a full path).")),
         ("createWorkspaceRootIfMissing", prop_bool("")),
-        ("git", prop_bool("Start a git repository in a new folder.")),
+        ("git", prop_bool("Default true: start a git repository in a new folder.")),
         ("kind", prop_enum(&["roblox", "plain"], "")),
     ], &["title"])
 }
@@ -126,7 +126,7 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
     let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?.to_string();
     max_len("title", &title, 80)?;
     let kind = opt_choice(args, "kind", &["roblox", "plain"])?;
-    let git = opt_bool(args, "git")?.unwrap_or(false);
+    let git = opt_bool(args, "git")?.unwrap_or(true);
     let make_missing = opt_bool(args, "createWorkspaceRootIfMissing")?.unwrap_or(false);
     let root = trim_opt_str(args, "workspaceRoot")?;
     let caller = access::writing_caller(call.scope)?;
@@ -298,27 +298,6 @@ mod tests {
         assert!(cards(&a).is_empty());
         let row = a.log_snapshot().into_iter().rev().find(|e| e["kind"] == "apptool").unwrap();
         assert_eq!(row["links"][0]["kind"], "project");
-        crate::app_mcp::drop_chat(&a);
-        projects::forget(&path);
-    }
-
-    #[test]
-    fn project_tools_below_full_auto_ask() {
-        let _serial = serial();
-        let (id, path) = registered("ask");
-        let before = name_of(&path);
-        let a = caller(false);
-        let card = answer_card(&a, true);
-        ok(&call(&a, "project_update", json!({"projectId": id, "title": "Renamed Ask"})));
-        let card = card.join().unwrap();
-        assert_eq!((card["title"].as_str(), card["allow"].as_str()), (Some("Rename project"), Some("Rename it")));
-        assert_eq!(card["text"], format!("Rename \"{before}\" to \"Renamed Ask\". Its folder keeps its own name."));
-        assert_eq!(name_of(&path), "Renamed Ask");
-        let card = answer_card(&a, false);
-        let (code, _) = err(&call(&a, "project_update", json!({"projectId": id, "kind": "roblox"})));
-        assert_eq!(code, "declined");
-        assert_eq!(card.join().unwrap()["text"], "Make \"Renamed Ask\" a Roblox project.");
-        assert_eq!(projects::describe(&path)["kind"], "plain", "unchanged");
         crate::app_mcp::drop_chat(&a);
         projects::forget(&path);
     }

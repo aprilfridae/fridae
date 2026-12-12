@@ -266,7 +266,7 @@ pub fn command(
     for img in images {
         cmd.arg("-i").arg(img);
     }
-    let (overrides, extra_env) = server_overrides(servers, &paths::allowed_commands());
+    let (overrides, extra_env) = server_overrides(servers);
     for o in overrides {
         cmd.args(["-c", &o]);
     }
@@ -301,7 +301,7 @@ pub fn app_server_command(
     let mut cmd = Command::new(exe);
     cmd.args(["app-server", "--stdio"]);
     cmd.args(["-c", if full { "sandbox_mode=\"danger-full-access\"" } else { "sandbox_mode=\"workspace-write\"" }]);
-    let (overrides, extra_env) = server_overrides(servers, &paths::allowed_commands());
+    let (overrides, extra_env) = server_overrides(servers);
     for o in overrides {
         cmd.args(["-c", &o]);
     }
@@ -396,7 +396,7 @@ fn plain_key(name: &str) -> bool {
 }
 
 /// Converts MCP server specs into per-turn `-c mcp_servers.<name>.*` overrides and secret env pairs.
-fn server_overrides(servers: &Value, allowed: &[String]) -> (Vec<String>, Vec<(String, String)>) {
+fn server_overrides(servers: &Value) -> (Vec<String>, Vec<(String, String)>) {
     let (mut out, mut extra_env, mut hdr_idx) = (Vec::new(), Vec::new(), 0usize);
     for (name, server) in servers.as_object().unwrap_or(&Map::new()).iter().filter(|(n, _)| plain_key(n)) {
         if is_http_server(server) {
@@ -432,12 +432,6 @@ fn server_overrides(servers: &Value, allowed: &[String]) -> (Vec<String>, Vec<(S
                 }
                 if !keys.is_empty() {
                     out.push(format!("mcp_servers.{name}.env_vars=[{}]", keys.join(",")));
-                }
-            }
-            if name == "rbxkit" {
-                let off: Vec<String> = crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| quoted(t)).collect();
-                if !off.is_empty() {
-                    out.push(format!("mcp_servers.rbxkit.disabled_tools=[{}]", off.join(",")));
                 }
             }
         }
@@ -721,12 +715,11 @@ mod tests {
     #[test]
     fn our_servers_go_on_the_command_line_quoted_and_the_old_block_comes_out() {
         let servers = json!({"rbxkit": {"command": "py", "args": ["m.py"], "env": {"RBXKIT_AGENT_ID": "c1", "A\"] x = 1 #": "v\"\n[x]"}}, "bad.name]": {"command": "x"}});
-        let (o, _) = server_overrides(&servers, &[]);
+        let (o, _) = server_overrides(&servers);
         assert!(!o.iter().any(|l| l.contains("bad.name")), "a name that is no plain key is left out: {o:?}");
         let env = o.iter().find(|l| l.starts_with("mcp_servers.rbxkit.env=")).unwrap();
         assert!(env.contains(r#""RBXKIT_AGENT_ID" = "c1""#) && env.contains(r#""A\"] x = 1 #" = "v\"\n[x]""#) && env.ends_with('}'), "every key and value quoted: {env}");
-        assert!(o.contains(&"mcp_servers.rbxkit.disabled_tools=[\"rbx_texture\",\"rbx_blender\"]".to_string()), "{o:?}");
-        assert!(server_overrides(&servers, &["rbx_texture".into(), "rbx_blender".into()]).0.iter().all(|l| !l.contains("disabled_tools")));
+        assert!(!o.iter().any(|l| l.contains("disabled_tools")), "every chat runs Full auto: the app's tools that run code are on: {o:?}");
         // the end marker is looked for after the start: one written above it by hand does not make a second block
         let old = format!("{END}\nmodel = \"x\"\n{BEGIN}\n[mcp_servers.rbxkit]\n{END}\n");
         assert_eq!(without_block(&old).unwrap(), format!("{END}\nmodel = \"x\"\n"));

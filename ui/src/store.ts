@@ -16,6 +16,7 @@ export type Chat = {
   id: string; name: string; project: string; own: boolean; want: boolean; parent: string; helper: boolean;
   started: boolean; busy: boolean; now: string; last: string; ai: string; runsOn: string; expert: string;
   replay: boolean; persistent?: boolean; agentOwner?: string; asking?: boolean; when: number; xps: XpLink[];
+  /** the chat's own worktree branch, when it works in one */ branch?: string;
 };
 export type Steps = { n: number; recent: { label: string; t: number }[] };
 export type Member = { id: string; name?: string; role?: string; status?: string; ai?: string; model?: string; studio_turn?: boolean };

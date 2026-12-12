@@ -76,7 +76,7 @@ export function About() {
   return (
     <>
       <Group id="set-about" title="Updates">
-        <SettingsRow id="set-version" find="update upgrade release" title={<>Fridae <span class="ab-ver" id="ab-ver">{ver}</span></>} desc={known ? texts[u.status] || texts.idle : ""} descId="upd-state"
+        <SettingsRow id="set-version" find="update upgrade release" title={<>fridae <span class="ab-ver" id="ab-ver">{ver}</span></>} desc={known ? texts[u.status] || texts.idle : ""} descId="upd-state"
           ctl={<>
             {u.status === "ready" && <button class="pill main" id="upd-install" onClick={() => api("/api/update", { action: "install" })}>Restart to update</button>}
             {u.status === "available" && !u.can_install && u.page && <button class="pill" id="upd-page" onClick={() => api("/api/update", { action: "page" })}>Open releases page</button>}

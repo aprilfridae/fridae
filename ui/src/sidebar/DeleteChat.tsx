@@ -71,7 +71,7 @@ export function DeleteChat() {
     }
     asking.set({ ...a, on: false });
     await host.reloadSaved();
-    host.say(`“${a.name}” is deleted. To put it back, open the chat list over a conversation and look under Deleted.`);
+    host.sayTop(`“${a.name}” is deleted. To put it back, open the chat list over a conversation and look under Deleted.`);
   };
   const kids = a.on ? store.get().chats.filter((x) => x.parent === a.id).length : 0;
   const what = a.expert ? "expert" : "chat";

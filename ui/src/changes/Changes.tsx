@@ -38,6 +38,12 @@ type Range = { chat: string; before: string; after: string; whole: boolean };
 export const sheet = cell({ open: false, chat: "", pick: 0, n: 0 });
 const listOf = (id: string): TurnChanges[] => (id && H.agents?.get(id)?.changes) || [];
 export const chatHasChanges = (id: string) => listOf(id).length > 0;
+/** Why a chat with no recorded changes may still have changed files: a turn its project folder was too slow to read. */
+const missedNote = (id: string) => {
+  const why = H.agents?.get(id)?.changesMissed;
+  return why === "slow" ? "This chat's changes weren't recorded: its project folder took too long to read."
+    : why ? "This chat's changes couldn't be recorded." : "";
+};
 
 const parseCache = new WeakMap<FileDiff, Line[]>();
 function parsedOf(f: FileDiff): Line[] {
@@ -138,7 +144,7 @@ export function changesToggle() {
   const s = sheet.get(), id = H.current;
   if (s.open && s.chat === id) { changesClose(); return; }
   if (!id) return;
-  if (!chatHasChanges(id)) { H.say?.("This chat hasn't changed any files yet."); return; }
+  if (!chatHasChanges(id)) { H.sayTop?.(missedNote(id) || "This chat hasn't changed any files yet."); return; }
   changesOpen(id);
 }
 
@@ -214,8 +220,8 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
     if (busy.current) return;
     busy.current = true; setRv(start);
     api(url, body)
-      .then((x) => { if (x?.ok) setRv(onOk(x)); else { setRv(fail); H.say?.(x?.error || errMsg); } })
-      .catch(() => { setRv(fail); H.say?.(netMsg); })
+      .then((x) => { if (x?.ok) setRv(onOk(x)); else { setRv(fail); H.sayTop?.(x?.error || errMsg); } })
+      .catch(() => { setRv(fail); H.sayTop?.(netMsg); })
       .finally(() => { busy.current = false; });
   };
   const go = () => call("/api/changes/revert", { chat: r.chat, before: r.before, after: r.after, path: f.path, old: f.status === "R" ? f.old || "" : "" },
@@ -263,7 +269,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
     at => askAbout(quoteOf(f.path, f.status, lines, at))) : null, [lines, all, foldShown, f.path, f.status]);
   const name = f.path.split("/").pop() || f.path, dir = f.path.slice(0, f.path.length - name.length);
   const held = rv.k !== "idle", reverted = rv.k === "done" || rv.k === "undoing";
-  const reveal = () => api("/api/reveal", { path: `${where}/${f.path}` }).then((x) => { if (!x?.ok) H.say?.("That file isn't there any more, or can't be shown here."); }, () => { H.say?.("Could not reach the app."); });
+  const reveal = () => api("/api/reveal", { path: `${where}/${f.path}` }).then((x) => { if (!x?.ok) H.sayTop?.("That file isn't there any more, or can't be shown here."); }, () => { H.sayTop?.("Could not reach the app."); });
   return (
     <section class={"cd-file" + (open ? " open" : "") + (foldShown ? " shown" : "") + (reverted ? " reverted" : "")} id={id}>
       <div class={"cd-fhw" + (held ? " held" : "")}>

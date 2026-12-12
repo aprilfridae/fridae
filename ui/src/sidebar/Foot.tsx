@@ -80,7 +80,7 @@ export function Foot() {
         <nav class="seg foot-seg" ref={seg} aria-label="Where you are">
           <NavBtn id="b-chat" label="Chat" title="Chat" active={here === "chat"} onClick={() => toPage("chat")}>{ChatIcon}</NavBtn>
           <NavBtn id="b-routines" label="Agents" title="Agents: autonomous agents, their chats, jobs, plans & memory" active={here === "routines"} show={autonomous} onClick={() => { if (autonomous) here === "routines" ? closeRoutines() : openRoutines(); }}>{AgentIcon}</NavBtn>
-          <NavBtn id="b-ov" label="Knowledge" title="Knowledge: 3D map of projects, knowledge graph & what Fridae knows" active={here === "all"} onClick={() => host.showAll()}>{KnowledgeIcon}</NavBtn>
+          <NavBtn id="b-ov" label="Knowledge" title="Knowledge: 3D map of projects, knowledge graph & what fridae knows" active={here === "all"} onClick={() => host.showAll()}>{KnowledgeIcon}</NavBtn>
           <NavBtn id="b-use" label="Usage" title="Usage" active={here === "usage"} onClick={() => (here === "usage" ? closeUsage() : openUsage())}>{UsageIcon}</NavBtn>
           <NavBtn id="b-setup" label="Settings" title="Settings" active={here === "setup"} onClick={() => (here === "setup" ? closeSetup() : openSetup())}>{SetupIcon}</NavBtn>
           <NavBtn id="b-promos" label="Promos" title="Promos: promo videos made from your gameplay clips" active={here === "promos"} show={game} onClick={() => toPage("promos")}>{PromosIcon}</NavBtn>

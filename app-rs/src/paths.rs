@@ -20,8 +20,9 @@ use serde_json::{Map, Value, json};
 /// The system's file and folder dialogs (rfd, or zenity/kdialog on Linux).
 pub mod dialog;
 
-/// The app's name, as the user sees it (window title, notices, the program's file name).
-pub const APP: &str = "Fridae";
+/// The app's name as the user sees it (window title, the Mac's menus): always lowercase, like the wordmark. Folders and
+/// the program's file keep their capital (`DATA_DIR`, `EXE_NAME`).
+pub const APP: &str = "fridae";
 /// App data folder name (`Documents/Fridae Studios`, `%APPDATA%/Fridae Studios`, etc.), kept for compatibility.
 pub const DATA_DIR: &str = "Fridae Studios";
 pub const VERSION: &str = env!("FRIDAE_VERSION");

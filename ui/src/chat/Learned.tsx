@@ -234,13 +234,13 @@ export function LearnedChip({ row }: { row: Row }) {
   return (
     <div class="learn" ref={wrap}>
       {/* Keep the label on one element so glyphs never swap layers at rest. */}
-      <button class="learn-chip" ref={chip} inert={showCard} aria-expanded={showCard} onClick={open} title={wait ? "See what Fridae wants to remember from this chat" : "See what Fridae learned from this chat"}>
+      <button class="learn-chip" ref={chip} inert={showCard} aria-expanded={showCard} onClick={open} title={wait ? "See what fridae wants to remember from this chat" : "See what fridae learned from this chat"}>
           {words.warn ? <span class="wait" aria-hidden="true" /> : SPARK}{words.text}{CHEV}
       </button>
       {showCard && (
         <div class={"learn-card" + (closing ? " closing" : "")} ref={card} tabIndex={closing ? undefined : -1} inert={closing} role="region" aria-label="Learned from this chat" onKeyDown={(e) => { if (e.key === "Escape" && !closing) { e.stopPropagation(); close(); } }}>
           <div class="lc-in">
-            <div class="lc-head"><h4>{SPARK}{wait ? "Fridae wants to remember" : "Learned from this chat"}</h4><button class="lc-x" aria-label="Close" title="Close" onClick={close}>{CLOSE}</button></div>
+            <div class="lc-head"><h4>{SPARK}{wait ? "fridae wants to remember" : "Learned from this chat"}</h4><button class="lc-x" aria-label="Close" title="Close" onClick={close}>{CLOSE}</button></div>
             <ul class="lc-items">
               {l.items.map((it) => (
                 <li class={"lc-item" + (it.status === "undone" || it.status === "rejected" ? " undone" : "")} key={it.id}>

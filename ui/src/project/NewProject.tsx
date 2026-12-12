@@ -50,8 +50,9 @@ export function NewProject() {
     setBusy(false);
     if (!r?.ok) { setNote(r?.error || (m ? `${nameOf(m)} did not answer. Check that it is on and try again.` : "Could not make the folder.")); return; }
     name().value = "";
-    if (r.project.note) host.say(r.project.note);
-    opened(r.project);
+    /* said once the project's chat is in front, so it drops out of that chat's bar */
+    await opened(r.project);
+    if (r.project.note) host.sayTop(r.project.note);
   };
   const add = async () => {
     if (webMode) { setWebPick(webPick === "add" ? "" : "add"); setWebPath(""); setNote(""); return; }

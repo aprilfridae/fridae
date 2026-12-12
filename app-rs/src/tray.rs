@@ -129,18 +129,18 @@ mod imp {
                 if let Some(img) = make_icon() {
                     let _: () = msg_send![&*btn, setImage: &*img];
                 } else {
-                    let fallback = NSString::from_str("Fridae");
+                    let fallback = NSString::from_str("fridae");
                     let _: () = msg_send![&*btn, setTitle: &*fallback];
                 }
-                let tip = NSString::from_str("Fridae");
+                let tip = NSString::from_str("fridae");
                 let _: () = msg_send![&*btn, setToolTip: &*tip];
             }
 
             let target = TrayTarget::new(mtm, proxy);
             let menu = NSMenu::new(mtm);
-            let open_item = menu_item(mtm, &target, "Open Fridae", sel!(openWindow:));
+            let open_item = menu_item(mtm, &target, "Open fridae", sel!(openWindow:));
             let sep = NSMenuItem::separatorItem(mtm);
-            let quit_item = menu_item(mtm, &target, "Quit Fridae", sel!(quitApp:));
+            let quit_item = menu_item(mtm, &target, "Quit fridae", sel!(quitApp:));
             menu.addItem(&open_item);
             menu.addItem(&sep);
             menu.addItem(&quit_item);
@@ -329,7 +329,7 @@ mod imp {
         nid.u_flags = NIF_MESSAGE | NIF_TIP | if icon != 0 { NIF_ICON } else { 0 };
         nid.u_callback_message = WM_TRAY;
         nid.h_icon = icon;
-        for (dst, src) in nid.sz_tip.iter_mut().zip("Fridae".encode_utf16()) {
+        for (dst, src) in nid.sz_tip.iter_mut().zip("fridae".encode_utf16()) {
             *dst = src;
         }
         nid
@@ -386,8 +386,8 @@ mod imp {
             if menu == 0 {
                 return;
             }
-            let open_w = wide("Open Fridae");
-            let quit_w = wide("Quit Fridae");
+            let open_w = wide("Open fridae");
+            let quit_w = wide("Quit fridae");
             let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, open_w.as_ptr());
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
             let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, quit_w.as_ptr());
@@ -767,8 +767,8 @@ mod imp {
             // Sink the floating reference so Handle owns a balanced strong ref whether or not
             // AppIndicator also refs `menu`.
             (gtk.object_ref_sink)(menu);
-            let open_lbl = c"Open Fridae";
-            let quit_lbl = c"Quit Fridae";
+            let open_lbl = c"Open fridae";
+            let quit_lbl = c"Quit fridae";
             let open_item = (gtk.menu_item_new)(open_lbl.as_ptr());
             let sep = (gtk.sep_new)();
             let quit_item = (gtk.menu_item_new)(quit_lbl.as_ptr());
@@ -786,8 +786,8 @@ mod imp {
                 let ind = (ind_api.new)(c"fridae".as_ptr(), c"fridae-tray".as_ptr(), 0);
                 if !ind.is_null() {
                     (ind_api.set_icon_theme_path)(ind, dir_c.as_ptr());
-                    (ind_api.set_icon_full)(ind, c"fridae-tray".as_ptr(), c"Fridae".as_ptr());
-                    (ind_api.set_title)(ind, c"Fridae".as_ptr());
+                    (ind_api.set_icon_full)(ind, c"fridae-tray".as_ptr(), c"fridae".as_ptr());
+                    (ind_api.set_title)(ind, c"fridae".as_ptr());
                     (ind_api.set_menu)(ind, menu);
                     (ind_api.set_status)(ind, 1); // ACTIVE
                     return Some(Handle {
@@ -808,8 +808,8 @@ mod imp {
             if std::env::var_os("DISPLAY").filter(|v| !v.is_empty()).is_some() {
                 let icon = (gtk.status_new_file)(file_c.as_ptr());
                 if !icon.is_null() {
-                    (gtk.status_set_title)(icon, c"Fridae".as_ptr());
-                    (gtk.status_set_tooltip)(icon, c"Fridae".as_ptr());
+                    (gtk.status_set_title)(icon, c"fridae".as_ptr());
+                    (gtk.status_set_tooltip)(icon, c"fridae".as_ptr());
                     let activate_sig = (gtk.signal_connect)(icon, c"activate".as_ptr(), on_open as *const c_void, cb as *mut c_void, null(), 0);
                     let popup_sig = (gtk.signal_connect)(icon, c"popup-menu".as_ptr(), on_popup as *const c_void, cb as *mut c_void, null(), 0);
                     (gtk.status_set_visible)(icon, 1);

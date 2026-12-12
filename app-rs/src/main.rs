@@ -24,6 +24,8 @@ mod carry;
 mod categories;
 mod chat_index;
 mod chat_relay;
+mod chat_tree;
+mod claude_helpers;
 mod claude_live;
 mod codemap;
 mod codex;

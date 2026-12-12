@@ -9,7 +9,7 @@ import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
 import { foldAppTools } from "./appTools";
 import { store } from "../store";
-import { forget, things } from "../review/model";
+import { forget, markReview, things } from "../review/model";
 import { learnedEvent, learnedItem } from "./Learned";
 
 const START_LABELS: Record<string, (ai: string) => string> = {
@@ -285,19 +285,36 @@ function waitingChat(path: string): any {
   return chats.length ? chats[chats.length - 1] : null;
 }
 export function placeWaiting() {
-  const s = store.get(), want = new Map<any, string>(), keep = new Set<string>();
+  const s = store.get(), want = new Map<any, { path: string; born: number }>(), keep = new Set<string>();
   for (const path of Object.keys(s.review)) {
     const list = things(path, s.review[path], s.reviewDone);
+    const p = list.length ? waitingChat(path) : null;
+    const born = markReview(path, list, !p?.waitRow);
     if (!list.length) continue;
     for (const t of list) keep.add(t.key);
-    const p = waitingChat(path);
-    if (p && !want.has(p)) want.set(p, path);
+    if (p && !want.has(p)) want.set(p, { path, born });
   }
   forget(keep);
   for (const p of H.agents.values()) {
-    const path = want.get(p);
-    if (!path) { if (p.waitRow) { drop(tlOf(p), p.waitRow); p.waitRow = null; } continue; }
-    if (!p.waitRow) p.waitRow = mk("wait", { p, path });
+    const target = want.get(p);
+    if (!target) {
+      const row = p.waitRow;
+      if (!row || row.exit) continue;
+      const remove = () => { drop(tlOf(p), row); p.waitRow = null; };
+      const el: HTMLElement = row.el;
+      if (!el?.isConnected || !el.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) remove();
+      else {
+        row.exit = el.animate([
+          { height: el.offsetHeight + "px", opacity: 1, transform: "none" },
+          { height: "0px", opacity: 0, transform: "translateY(-6px)" },
+        ], { duration: 180, easing: "ease-in", fill: "forwards" });
+        row.exit.onfinish = remove;
+      }
+      continue;
+    }
+    const { path, born } = target;
+    if (p.waitRow?.exit) { p.waitRow.exit.onfinish = null; p.waitRow.exit.cancel(); p.waitRow.exit = null; }
+    if (!p.waitRow) p.waitRow = mk("wait", { p, path, born });
     else if (p.waitRow.path !== path) { p.waitRow.path = path; touch(p.waitRow); }
     toEnd(tlOf(p), p.waitRow);
   }
@@ -526,11 +543,15 @@ export function event(p: any, e: any): string | void {
     case "studio_waiting": studioWaitLine(p, !!e.value); break;
     case "suggest": p.suggest = typeof e.text === "string" ? e.text : ""; break;
     case "changes": {
+      // a turn whose files could not be read in time: the Changes view says so instead of "nothing changed"
+      if (e.missed) { p.changesMissed = e.missed; break; }
       const t = { turn: e.turn, before: e.before, after: e.after, files: Array.isArray(e.files) ? e.files : [], more: e.more || 0, ask: p.lastAsk || "" };
       if (t.files.length && /^[0-9a-f]{40}$/.test(t.before || "") && /^[0-9a-f]{40}$/.test(t.after || "")) { (p.changes ||= []).push(t); if (live && !p.replay) changesPeek(p.id); }
       break;
     }
     case "renamed": p.name = e.name; break;
+    case "tree": p.tree = { wanted: !!e.wanted, tree: e.tree || null, borrowed: !!e.borrowed }; if (e.agent === H.current) poke(); break;
+    case "tree_note": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null; break;
     case "account":
       p.account = e.account; p.accountPick = 0;
       if (e.picked) {
@@ -659,12 +680,9 @@ export function event(p: any, e: any): string | void {
     }
     case "text": handleText(p, e); break;
     case "images": closeStreaming(p, "prose"); add(p, part("shots", { urls: e.urls || [] })); break;
-    case "blocked": case "refused": {
-      const commands = e.commands || [], names = commands.map((c: any) => c.name);
-      const pt = add(p, part(e.kind, { commands, said: "", shut: false })); pt.row = p.turn;
-      if (e.kind === "blocked" && names.every((n: string) => H.allowed().includes(n))) pt.said = "Allowed: " + names.join(", ");
-      approval(p, pt); p.last = "Needs you"; break;
-    }
+    // fridae has no ask-me mode: every chat runs Full auto, so a refused command never asks the user (an older
+    // chat's "Allow X and carry on" card is not shown again)
+    case "blocked": case "refused": break;
     case "error":
       closeStreaming(p, "prose");
       add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in && live ? e.sign_in : "" }));

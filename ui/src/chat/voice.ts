@@ -347,7 +347,7 @@ async function startRecorderEngine() {
 export async function startVoice() {
   if (voice.get().on) return;
   if (!window.isSecureContext && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
-    note("Voice control requires HTTPS on LAN (open Fridae's https://:47530 link) or localhost.");
+    note("Voice control requires HTTPS on LAN (open fridae's https://:47530 link) or localhost.");
     return;
   }
   if (typeof window !== "undefined" && "speechSynthesis" in window) {

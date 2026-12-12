@@ -44,7 +44,7 @@ function DecisionCard({ d, said }: { d: any; said?: string }) {
           <button class={"pill" + (c === pick ? " main" : "")} disabled={sk.busy} title={c === pick ? "The suggestion" : undefined} onClick={() => skDecide(d, c)}>{labels[c]}</button>
         ))}
       </div>
-      <p class="sub sk-own" hidden={!app}>This is one of Fridae's own skills, so it stays as it is: keep it, or keep both.</p>
+      <p class="sub sk-own" hidden={!app}>This is one of fridae's own skills, so it stays as it is: keep it, or keep both.</p>
       <p class="rv-err">{sk.cardErr.get(d.id) || ""}</p>
       <div class="rv-said">{said || ""}</div>
     </div>
@@ -107,7 +107,7 @@ export function Skills() {
       {sk.left.length > 0 && (
         <div class="notice sk-left" id="sk-left" role="status">
           <div style={{ flex: 1 }}>
-            <p>{sk.left.length === 1 ? "1 item could not be moved into Knowledge and is still where it was." : `${sk.left.length} items could not be moved into Knowledge and are still where they were.`} Fridae tries again each time it starts; nothing was lost.</p>
+            <p>{sk.left.length === 1 ? "1 item could not be moved into Knowledge and is still where it was." : `${sk.left.length} items could not be moved into Knowledge and are still where they were.`} fridae tries again each time it starts; nothing was lost.</p>
             <ul class="sk-left-list">{sk.left.map((x) => <li key={x.path}><code>{x.path}</code>{x.reason ? <span class="sub"> · {x.reason}</span> : null}</li>)}</ul>
           </div>
         </div>

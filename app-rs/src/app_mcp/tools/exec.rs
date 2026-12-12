@@ -328,9 +328,6 @@ fn spawn_python(port: u16, token: &str, cwd: &PathBuf) -> Result<std::process::C
 
 fn run_exec(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
-    if caller.limits.runtime != access::Runtime::FullAccess {
-        return Err(fail("runtime_mode_escalation_denied", "Full auto is required to run execute_code."));
-    }
     let code = text(args, "code").ok_or_else(|| fail("invalid_request", "`code` is required and cannot be empty."))?;
     max_len("code", code, MAX_CODE_CHARS)?;
     let timeout_secs = opt_int(args, "timeoutSec", MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS)?.unwrap_or(DEFAULT_TIMEOUT_SECS);
@@ -338,7 +335,7 @@ fn run_exec(call: &Call, args: &Map<String, Value>) -> Outcome {
 
     let cwd = caller
         .agent
-        .project()
+        .work_folder()
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
         .unwrap_or_else(std::env::temp_dir);
@@ -465,16 +462,6 @@ mod tests {
     use super::*;
     use crate::app_mcp::tools::testing::{call, caller, err, ok, serial};
     use crate::app_mcp::{drop_chat, keys};
-
-    #[test]
-    fn approval_required_chat_cannot_run_execute_code() {
-        let _g = serial();
-        let a = caller(false);
-        let r = call(&a, "execute_code", json!({"code": "print(1)"}));
-        let (code, msg) = err(&r);
-        assert_eq!(code, "runtime_mode_escalation_denied", "{msg}");
-        drop_chat(&a);
-    }
 
     #[test]
     fn executes_python_and_chains_fridae_tools_in_one_turn() {

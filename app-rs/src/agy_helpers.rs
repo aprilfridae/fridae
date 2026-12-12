@@ -428,6 +428,18 @@ pub(crate) fn watch_with(
                         m.working = false;
                     }
                 }
+                // working until it is really done: its last step (settle ago) was its reply with no call left to make,
+                // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it
+                // thinks or waits on a long call is still work.
+                let gone = !busy && m.moved.elapsed() >= gone_after;
+                let working = !(h.stopped || (m.ended && m.moved.elapsed() >= settle) || gone);
+                // at work (again): its turn opens before its new steps show, so they land in it and its row says what it
+                // is doing, not the label a turn opens with
+                if working && !m.working && let Some(c) = &m.chat {
+                    m.working = true;
+                    changed = true;
+                    c.mirror_working(true);
+                }
                 if let Some(c) = &m.chat {
                     for step in &steps {
                         for s in shown(step) {
@@ -440,16 +452,11 @@ pub(crate) fn watch_with(
                         }
                     }
                 }
-                // working until it is really done: its last step (settle ago) was its reply with no call left to make,
-                // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it
-                // thinks or waits on a long call is still work.
-                let gone = !busy && m.moved.elapsed() >= gone_after;
-                let working = !(h.stopped || (m.ended && m.moved.elapsed() >= settle) || gone);
                 if let Some(c) = m.chat.clone() {
-                    if working != m.working {
-                        m.working = working;
+                    if !working && m.working {
+                        m.working = false;
                         changed = true;
-                        c.mirror_working(working);
+                        c.mirror_working(false);
                     }
                     // done: purge permanently instead of saving to disk forever
                     if !working {

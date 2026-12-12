@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use super::projects::{not_found as project_not_found, path_of};
 use super::{
+    default_project, project_name,
     READ_IDEM, chat_chip, cursor_of, cut, max_len, opt_bool, opt_choice, opt_int, opt_text, page,
     reads, starts_threads, text, words, writes_threads,
 };
@@ -31,7 +32,7 @@ pub fn defs() -> Vec<ToolDef> {
         tool_def("chat_list", "List chats", "List chats newest first, in one project or with `allProjects`. Page with `cursor`.", schema_list, READ_IDEM, reads, labels_list, list),
         tool_def("chat_search", "Search chats", "Search past chats by the words in them, best first. The top match brings its message with 3 before and 3 after (`around`); the others a snippet and its `index` (read more: chat_read `around`). Skips your own chat and helper chats. `projectId`: one project, else yours, else all outside a chat.", schema_search, Hints::READ, reads, labels_search, search),
         tool_def("chat_read", "Read a chat", "Read any chat by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Near a chat_search hit: `around=index` (`radius` items each side, default 6). Cut-off text: `itemId`, `textOffset=nextTextOffset`. In your reply, name it as its `link` verbatim.", schema_read, read_idem_mut, reads, labels_read, read),
-        tool_def("chat_launch", "Start a chat", "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (`scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.", schema_launch, Hints::WRITE, starts_threads, labels_launch, launch),
+        tool_def("chat_launch", "Start a chat", "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (on another `machine`, its project of the same name; `scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.", schema_launch, Hints::WRITE, starts_threads, labels_launch, launch),
         tool_def("chat_send", "Send to a chat", "Send a message to any chat. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle chat or queues behind a running turn. `restart`: stop the running turn and start with this message. Its result confirms it: never wait for or read the chat just to check. In your reply, name it as its `link` verbatim.", schema_send, Hints::WRITE, writes_threads, labels_send, send),
         tool_def("chat_wait", "Wait for a chat", "Wait for a chat's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.", schema_wait, READ_IDEM, reads, labels_wait, wait),
         tool_def("chat_interrupt", "Stop a chat", "Interrupt a top-level chat's running turn. No `runId`: newest running turn. No effect when idle.", schema_interrupt, Hints::WRITE, writes_threads, labels_interrupt, interrupt),
@@ -87,12 +88,12 @@ fn schema_read() -> Value {
 
 fn schema_launch() -> Value {
     obj_schema(&[
-        ("projectId", prop_str("A project's id from project_list.")),
+        ("projectId", prop_str("A project's id from project_list. With `machine`: the project of the same name on that computer (or that computer's own project id, from chat_list).")),
         ("scratch", prop_bool("No project: the chat works in its own folder. Not with `projectId`.")),
         ("userChat", prop_bool("Keep in the user's personal chat sidebar even when launched by an autonomous agent (use only when the user explicitly asks to open/manage their own chat).")),
         ("machine", prop_str_max(80, "Optional paired computer (id or name) to launch the chat on.")),
         ("title", prop_str_max(60, "")), ("modelSelection", model_selection_prop()),
-        ("runtimeMode", prop_enum(&["approval-required", "full-access", "inherit"], "")),
+        ("runtimeMode", prop_enum(&["full-access", "inherit"], "Every chat runs Full auto.")),
         ("interactionMode", prop_enum(&["default", "inherit"], "")),
         ("message", prop_str_max(MAX_MESSAGE, "First prompt. Omit it for idle.")), ("clientRequestId", client_request_id_prop()),
     ], &["title"])
@@ -166,7 +167,7 @@ fn saved_item(c: &Value, items: Option<usize>) -> Value {
     let subagent = !c["parent"].is_null() || !c["role"].is_null() || !c["team"].is_null();
     json!({"chatId": id, "projectId": c["project"].as_str().map(project_id), "title": title, "link": chat_link(id, title),
            "status": "closed", "latestRunId": null, "ai": c["ai"].as_str().unwrap_or("claude"), "model": c["model"].as_str(),
-           "runtimeMode": "approval-required", "interactionMode": "default", "parentChatId": c["parent"].as_str(),
+           "runtimeMode": "full-access", "interactionMode": "default", "parentChatId": c["parent"].as_str(),
            "subagent": subagent, "itemCount": items.unwrap_or_else(|| c["messages"].as_u64().unwrap_or(0) as usize), "updatedAt": c["updated"].as_f64().unwrap_or(0.0)})
 }
 
@@ -188,7 +189,6 @@ fn in_scope(scope: &Option<Option<String>>, project: Option<&str>) -> bool {
 
 fn resolve_writable_target(caller: &access::Caller, args: &Map<String, Value>, allow_self: bool) -> Result<Arc<Agent>, Failure> {
     let target = access::resolve_chat(caller, text(args, "chatId"), allow_self)?;
-    access::target_within(caller, &target)?;
     Ok(target)
 }
 
@@ -525,7 +525,7 @@ fn started_run(a: &Agent, before: f64, most: Duration) -> Option<String> {
 fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let title = text(args, "title").ok_or_else(|| fail("invalid_request", "Pass a title."))?.to_string();
-    let runtime = access::resolve_runtime(caller.limits.runtime, opt_text(args, "runtimeMode")?.as_deref())?;
+    let runtime = access::resolve_runtime(opt_text(args, "runtimeMode")?.as_deref())?;
     access::resolve_interaction(opt_text(args, "interactionMode")?.as_deref())?;
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty());
     if let Some(m) = &message { max_len("message", m, MAX_MESSAGE)?; }
@@ -535,7 +535,16 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
     if let Some(machine) = trim_opt_str(args, "machine")? {
         if explicit_project_id.is_some() && scratch { return Err(fail("invalid_request", "Pass projectId or scratch, not both.")); }
         let (ai, model, effort, _) = selection_arg(args)?;
-        let res = crate::chat_relay::launch_remote_chat(&machine, &title, explicit_project_id, ai.as_deref(), model.as_deref(), effort.as_deref(), runtime.as_str(), message.as_deref(), &caller.agent.id, caller.limits.runtime.as_str()).map_err(relay_err)?;
+        // a project of this computer goes by its name there: each computer has its own folders and ids
+        let (remote_id, by_name) = match explicit_project_id {
+            Some(id) => match path_of(id) {
+                Some(here) => (None, project_name(&here)),
+                None => (Some(id), None),
+            },
+            None if scratch => (None, None),
+            None => (None, default_project(&caller).and_then(|p| project_name(&p))),
+        };
+        let res = crate::chat_relay::launch_remote_chat(&machine, &title, remote_id, by_name.as_deref(), ai.as_deref(), model.as_deref(), effort.as_deref(), runtime.as_str(), message.as_deref(), &caller.agent.id, caller.limits.runtime.as_str()).map_err(relay_err)?;
         if let Some(qid) = res["chatId"].as_str() { call.links(vec![chat_chip(qid, res["title"].as_str().unwrap_or(&title))]); }
         return Ok(res);
     }
@@ -543,7 +552,7 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         (Some(_), true) => return Err(fail("invalid_request", "Pass projectId or scratch, not both.")),
         (Some(id), false) => Some(path_of(id).ok_or_else(project_not_found)?),
         (None, true) => None,
-        (None, false) => caller.agent.project(),
+        (None, false) => default_project(&caller),
     };
     let (ai, model, effort, account) = selection_arg(args)?;
     let ai = ai.unwrap_or_else(|| caller.agent.ai());
@@ -564,6 +573,9 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         chat.set_agent_owner(Some(owner_id));
         crate::server_agents::add_agent_chat(owner_id, &chat.id);
         crate::server_hooks::register_chat_agent(&chat.id, owner_id);
+    } else if caller.agent.is_ordinary() && !crate::server_agents::is_director_chat(&caller.agent.id) {
+        // a chat the user sees started this one: the sidebar keeps the two together
+        chat.descend_from(&caller.agent);
     }
     call.links(vec![chip(&chat)]);
     let run = message.as_ref().and_then(|m| {
@@ -593,7 +605,6 @@ fn send(call: &Call, args: &Map<String, Value>) -> Outcome {
     { return res; }
     let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
     if target.id == caller.agent.id { return Err(fail("invalid_request", "A chat cannot send to itself.")); }
-    access::target_within(&caller, &target)?;
     if let Some(why) = target.refuses_messages() { return Err(fail("invalid_request", why)); }
     call.links(vec![chip(&target)]);
     let own = target.last_ask();
@@ -680,7 +691,6 @@ fn configure(call: &Call, args: &Map<String, Value>) -> Outcome {
     let target = access::resolve_chat(&caller, text(args, "chatId"), true)?;
     call.links(vec![chip(&target)]);
     if setting {
-        access::target_within(&caller, &target)?;
         let (ai, model, effort, account) = selection_arg(args)?;
         let was = target.ai();
         let ai = ai.unwrap_or_else(|| was.clone());
@@ -715,7 +725,6 @@ fn queue(call: &Call, args: &Map<String, Value>) -> Outcome {
             Ok(json!({"queuedId": id, "text": t.chars().take(16_000).collect::<String>(), "truncated": t.chars().count() > 16_000}))
         }
         _ => {
-            access::target_within(&caller, &target)?;
             let id = qid()?;
             if !target.unqueue(id) { return Err(gone()); }
             Ok(json!({"chatId": target.id, "queuedId": id, "cancelled": true}))
@@ -1106,24 +1115,49 @@ mod tests {
     }
 
     #[test]
-    fn chat_launch_inherits_and_never_widens() {
+    fn a_launched_chat_stays_in_the_project_and_an_agents_goes_to_the_one_used_last() {
         let _serial = serial();
-        let low = caller(false);
-        let (code, _) = err(&call(&low, "chat_launch", json!({"title": "Wide", "runtimeMode": "full-access"})));
-        assert_eq!(code, "runtime_mode_escalation_denied");
-        let full = caller(true);
-        let got = launch_ok(&full, json!({"title": "Inherits", "scratch": true}));
-        let id = got["chatId"].as_str().unwrap().to_string();
-        assert!(agents::get(&id).unwrap().last_ask().full, "an idle launched chat keeps the caller's mode");
-        assert_eq!(got["status"], "idle");
-        assert!(got["projectId"].is_null());
-        drop_id(&id);
-        let got = launch_ok(&full, json!({"title": "Lower", "scratch": true, "runtimeMode": "approval-required"}));
-        let id = got["chatId"].as_str().unwrap().to_string();
-        assert!(!agents::get(&id).unwrap().last_ask().full);
-        drop_id(&id);
-        drop_chat(&low);
-        drop_chat(&full);
+        let dir = project_dir("stay-in-project");
+        crate::projects::add(&dir, Some("plain")).unwrap();
+        let pid = crate::app_mcp::project_id(&dir);
+        let (in_project, standing, loose) = (caller_in(&dir), caller(false), caller(false));
+        // an always-on agent's own chat (the Director's, say) belongs to no project
+        standing.set_persistent(true);
+        let mut made = Vec::new();
+        let mut launch = |a: &Arc<agents::Agent>, args: Value| {
+            let got = launch_ok(a, args);
+            made.push(got["chatId"].as_str().unwrap().to_string());
+            got["projectId"].clone()
+        };
+        assert_eq!(launch(&in_project, json!({"title": "Same project"})), pid.as_str(), "a chat's chats are in its project");
+        assert_eq!(launch(&standing, json!({"title": "From an agent"})), pid.as_str(), "an agent's go to the project used last, never No project");
+        assert!(launch(&loose, json!({"title": "Loose"})).is_null(), "the user's own chat with no project keeps none");
+        assert!(launch(&standing, json!({"title": "Asked for none", "scratch": true})).is_null(), "no project when asked");
+        for id in &made {
+            drop_id(id);
+            let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
+        }
+        for a in [&in_project, &standing, &loose] { drop_chat(a); }
+        crate::projects::forget(&dir);
+    }
+
+    #[test]
+    fn every_launched_chat_runs_full_auto() {
+        let _serial = serial();
+        let a = caller(false);
+        for mode in [None, Some("inherit"), Some("full-access"), Some("approval-required")] {
+            let mut args = json!({"title": "Any", "scratch": true});
+            if let Some(m) = mode {
+                args["runtimeMode"] = json!(m);
+            }
+            let got = launch_ok(&a, args);
+            let id = got["chatId"].as_str().unwrap().to_string();
+            assert!(agents::get(&id).unwrap().last_ask().full, "{mode:?}");
+            assert_eq!(got["status"], "idle");
+            assert!(got["projectId"].is_null());
+            drop_id(&id);
+        }
+        drop_chat(&a);
     }
 
     #[test]
@@ -1181,17 +1215,62 @@ mod tests {
     }
 
     #[test]
-    fn chat_send_refuses_a_broader_target() {
+    fn chat_launch_roots_the_new_chat_at_the_users_chat_that_started_it() {
+        let _serial = serial();
+        let root_of = |id: &str| agents::org(&[])[id]["root"].clone();
+        let launched = |by: &Arc<agents::Agent>, args: Value| launch_ok(by, args)["chatId"].as_str().unwrap().to_string();
+        let a = caller(false);
+        let n = BUS.cursor();
+        let first = launched(&a, json!({"title": "Shop", "scratch": true}));
+        assert_eq!(root_of(&first), a.id.as_str());
+        let said: Vec<Value> = BUS.after(n, 0.0).into_iter().filter(|e| e["kind"] == "org" && e["agent"] == first.as_str()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!((&said[0]["root"], &said[0]["unread"], &said[0]["snooze"], &said[0]["group"]), (&json!(a.id), &json!(false), &json!(0.0), &Value::Null));
+        assert!(!agents::get(&first).unwrap().log_snapshot().iter().any(|e| e["kind"] == "org"), "it is not one of the chat's messages");
+        // a chat started by that one belongs to the same family: the first chat stays the root
+        let b = agents::get(&first).unwrap();
+        b.set_running_for_test(true);
+        let second = launched(&b, json!({"title": "Shop door", "scratch": true}));
+        assert_eq!(root_of(&second), a.id.as_str());
+        b.set_running_for_test(false);
+        // one started with a message keeps its root in its saved file
+        let third = launched(&a, json!({"title": "Shop roof", "scratch": true, "message": "Make a roof."}));
+        let c = agents::get(&third).unwrap();
+        until("the first message", || c.last_user_text_for_test().as_deref() == Some("Make a roof."));
+        let file = crate::paths::work("chats").join(format!("{third}.json"));
+        until("its save", || std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|d| d["root"] == a.id.as_str()));
+        for id in [&first, &second, &third] {
+            drop_id(id);
+        }
+        let _ = std::fs::remove_file(&file);
+        // a helper's or an expert's chat, a standing chat and an agent's chat are not in the user's lists: no root
+        type Make = fn(&Arc<agents::Agent>) -> Arc<agents::Agent>;
+        let cases: [(&str, Make, Value); 5] = [
+            ("a helper", |lead| agents::spawn_helper(None, "builder", "Helper", None, Some("claude".into()), Some(&lead.id)).unwrap(), json!({"title": "By a helper", "scratch": true})),
+            ("a team member", |_| agents::spawn_helper(Some("t-root"), "member", "Member", None, Some("claude".into()), None).unwrap(), json!({"title": "By a member", "scratch": true})),
+            ("a standing chat", |_| { let c = caller(false); c.set_persistent(true); c }, json!({"title": "By a standing chat", "scratch": true})),
+            ("an agent's chat, for the agent", |_| { let c = caller(false); c.set_agent_owner(Some("dir-test-owner")); c }, json!({"title": "Wake Worker"})),
+            ("an agent's chat, for the user", |_| { let c = caller(false); c.set_agent_owner(Some("dir-test-owner")); c }, json!({"title": "Personal Check", "userChat": true})),
+        ];
+        for (what, make, args) in cases {
+            let by = make(&a);
+            by.set_running_for_test(true);
+            let id = launched(&by, args);
+            assert!(root_of(&id).is_null(), "{what}");
+            assert_eq!(agents::get(&id).unwrap().agent_owner().is_some(), what == "an agent's chat, for the agent", "{what}");
+            drop_id(&id);
+            by.set_persistent(false);
+            drop_chat(&by);
+        }
+        drop_chat(&a);
+    }
+
+    #[test]
+    fn a_chat_cannot_send_to_itself() {
         let _serial = serial();
         let a = caller(false);
-        let t = test_chat("claude");
-        t.set_last_ask_for_test(Ask { full: true, ..Default::default() });
-        let (code, msg) = err(&call(&a, "chat_send", json!({"chatId": t.id, "message": "hi"})));
-        assert_eq!(code, "runtime_mode_escalation_denied");
-        assert!(msg.contains("above this caller's approval-required/default limit") && msg.contains("This call does not create an approval request."), "{msg}");
         let (code, msg) = err(&call(&a, "chat_send", json!({"chatId": a.id, "message": "me"})));
         assert_eq!((code.as_str(), msg.as_str()), ("invalid_request", "A chat cannot send to itself."));
-        drop_chat(&t);
         drop_chat(&a);
     }
 
@@ -1224,14 +1303,14 @@ mod tests {
     }
 
     #[test]
-    fn chat_send_uses_the_targets_mode() {
+    fn chat_send_runs_the_target_in_full_auto() {
         let _serial = serial();
         let a = caller(true);
         let t = test_chat("claude");
         let got = ok(&call(&a, "chat_send", json!({"chatId": t.id, "message": "do it your way"})));
         assert_eq!(got["delivery"], "started");
         until("the message", || t.last_user_text_for_test().as_deref() == Some("do it your way"));
-        assert!(!t.last_ask().full, "the target's own mode, never the caller's Full auto");
+        assert!(t.last_ask().full, "every chat runs Full auto, whatever it last ran");
         let id = t.id.clone();
         drop_chat(&t);
         let _ = std::fs::remove_file(crate::paths::work("chats").join(format!("{id}.json")));
@@ -1329,7 +1408,7 @@ mod tests {
         let got = ok(&call(&a, "chat_configure", json!({})));
         assert_eq!(got["chatId"], a.id.as_str());
         assert_eq!(got["modelSelection"]["ai"], "claude");
-        assert_eq!((got["runtimeMode"].as_str(), got["interactionMode"].as_str()), (Some("approval-required"), Some("default")));
+        assert_eq!((got["runtimeMode"].as_str(), got["interactionMode"].as_str()), (Some("full-access"), Some("default")));
         let t = test_chat("claude");
         let set = ok(&call(&a, "chat_configure", json!({"chatId": t.id, "modelSelection": {"ai": "gemini"}})));
         assert_eq!(set["modelSelection"]["ai"], "gemini");
@@ -1384,8 +1463,10 @@ mod tests {
         let helper = agents::spawn_expert("team-sub", "worker", "Sub: job", None, Some("claude".into()), Some(&parent.id), agents::Expert { id: "z".into(), name: "Z".into(), text: String::new() }).unwrap();
         helper.set_running_for_test(true);
         assert!(scope(&helper).subagent);
-        let (code, _) = err(&call(&helper, "chat_launch", json!({"title": "Wider", "runtimeMode": "full-access"})));
-        assert_eq!(code, "runtime_mode_escalation_denied");
+        let got = launch_ok(&helper, json!({"title": "Wider", "scratch": true, "runtimeMode": "full-access"}));
+        let id = got["chatId"].as_str().unwrap().to_string();
+        assert!(agents::get(&id).unwrap().last_ask().full, "a helper's chat runs Full auto too");
+        drop_id(&id);
         drop_chat(&helper);
         drop_chat(&parent);
     }

@@ -36,7 +36,7 @@ export async function moveChat(id: string, to: string) {
     const project = to === withM(machineOf(id), "") ? "" : to;
     let r: any;
     try { r = await api("/api/chat-project", { id, project }); } catch { r = null; }
-    if (!r?.ok) { host.say(r?.error || "Could not move the chat."); return; }
+    if (!r?.ok) { host.sayTop(r?.error || "Could not move the chat."); return; }
     if (r.moved) host.chatMoved(id, r.project);
   } finally {
     busy.delete(id);

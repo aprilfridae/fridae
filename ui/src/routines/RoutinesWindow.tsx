@@ -1292,7 +1292,7 @@ export function RoutinesWindow() {
                   {!webMode && (
                     <p class="dir-pair-foot">
                       {discoverChecked && discoveredHosts.length === 0
-                        ? "Run Fridae headless on any Linux machine or Docker host, then pair over LAN or Tailscale."
+                        ? "Run fridae headless on any Linux machine or Docker host, then pair over LAN or Tailscale."
                         : "Connects directly over LAN or Tailscale with one-time code or approval."}
                     </p>
                   )}

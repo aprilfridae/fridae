@@ -59,12 +59,13 @@ export function cannotCompact(p: any): string {
   return p.busy || p.compacting ? "Wait for the reply to finish, then compact." : "";
 }
 
-export async function compactNow(p: any): Promise<boolean> {
-  const why = cannotCompact(p);
-  if (why) { H.say(why); return false; }
+/* `top`: started from the chat's bar (its Compact button), so the bar answers; /compact typed in the box gets its answer there */
+export async function compactNow(p: any, top = false): Promise<boolean> {
+  const tell = top ? H.sayTop : H.say, why = cannotCompact(p);
+  if (why) { tell(why); return false; }
   let r: any;
   try { r = await api("/api/compact", { agent: p.id }); } catch { r = { error: "Could not reach the app." }; }
-  if (!r || r.error || r.ok === false) { H.say(r?.error || "Could not compact this chat."); return false; }
+  if (!r || r.error || r.ok === false) { tell(r?.error || "Could not compact this chat."); return false; }
   return true;
 }
 

@@ -43,6 +43,36 @@ fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
 
 fn run_git(dir: &Path, args: &[&str]) -> (bool, String) { run_git_bounded(dir, args, GIT_READ_CAP) }
 
+/// Git as the app runs it (safe flags, no prompts, bounded output and time), for other parts of the app.
+pub(crate) fn git_in(dir: &Path, args: &[&str]) -> (bool, String) { run_git(dir, args) }
+
+/// The files Fridae writes into the folder an AI works in (Gemini's list of tool servers and its hook: this
+/// computer's paths, and on a second Google account an API key), as pathspecs anywhere in the repository.
+fn own_files(magic: &str) -> Vec<String> {
+    crate::antigravity::OWN_FILES.iter().map(|f| format!(":({magic})**/.agents/{f}")).collect()
+}
+
+fn git_with(dir: &Path, start: &[&str], specs: &[String]) -> (bool, String) {
+    let mut args: Vec<&str> = start.to_vec();
+    args.extend(specs.iter().map(String::as_str));
+    run_git(dir, &args)
+}
+
+/// Stage everything in the repository for a commit Fridae makes (a checkpoint, a project's first commit, a chat's
+/// worktree), except Fridae's own files: those stay out even when something staged them before.
+pub(crate) fn stage_all(dir: &Path) -> (bool, String) {
+    let added = git_with(dir, &["add", "-A", "--", ":/"], &own_files("top,exclude,glob"));
+    if added.0 {
+        let _ = git_with(dir, &["reset", "-q", "--"], &own_files("top,glob"));
+    }
+    added
+}
+
+/// How many files have changes not committed yet, Fridae's own files left out.
+pub(crate) fn changed_count(dir: &Path) -> usize {
+    git_with(dir, &["status", "--porcelain", "--", ":/"], &own_files("top,exclude,glob")).1.lines().filter(|l| !l.trim().is_empty()).count()
+}
+
 fn run_git_retry_lock(dir: &Path, args: &[&str]) -> (bool, String) {
     for attempt in 0..=4u32 {
         let res = run_git_bounded(dir, args, GIT_READ_CAP);
@@ -569,12 +599,7 @@ pub fn create(name: &str, parent: Option<&str>, git: bool, kind: Option<&str>) -
     }
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let path = dir.display().to_string();
-    let note = if git {
-        let (ok, text) = run_git(&dir, &["init"]);
-        if ok { String::new() } else { format!("The folder was made, but git could not start a repository: {text}") }
-    } else {
-        String::new()
-    };
+    let note = if git { start_repo(&dir, true) } else { String::new() };
     remember(name, &path, asked);
     let mut p = describe(&path);
     p["note"] = json!(note);
@@ -585,10 +610,60 @@ pub fn add(path: &str, kind: Option<&str>) -> Result<Value, String> {
     let dir = PathBuf::from(path.trim());
     if !dir.is_dir() { return Err("That folder does not exist.".into()); }
     adopt_bible(&dir);
+    let note = start_repo(&dir, false);
     let path = dir.display().to_string();
     let name = describe(&path)["name"].as_str().map(str::to_string).unwrap_or_else(|| paths::base_name(&path));
     remember(&name, &path, kind);
-    Ok(describe(&path))
+    let mut p = describe(&path);
+    if !note.is_empty() { p["note"] = json!(note); }
+    Ok(p)
+}
+
+/// Start a git repository in a project's folder when it is in none yet: every project is one by default (2026-12-12,
+/// the user: "every project should be a git repository by default"), so its chats can each work on a branch of their
+/// own and offer a pull request. A new, empty folder (`first_commit`) also gets an empty first commit, so a branch can
+/// start from it at once. An existing folder's files are never committed here: they are the user's to look over first.
+/// Gives a line for the user when git failed; nothing when it worked or was not tried (no git, already in a
+/// repository, or a folder too wide for one, see `too_wide_for_git`).
+fn start_repo(dir: &Path, first_commit: bool) -> String {
+    if dir.join(".git").exists() || !git_installed() || run_git(dir, &["rev-parse", "--show-toplevel"]).0 || too_wide_for_git(dir) {
+        return String::new();
+    }
+    let (ok, text) = run_git(dir, &["init", "-q"]);
+    if !ok { return format!("Git could not start a repository in the project's folder: {}", text.trim()); }
+    invalidate_git_state(dir);
+    if first_commit && commit_all(dir, "Start the project (Fridae)").is_none() {
+        return "Git started a repository in the project's folder but could not make its first commit.".into();
+    }
+    String::new()
+}
+
+/// Folders right in the home folder that hold a person's files of every kind, never one project.
+const USUAL_FOLDERS: [&str; 13] = ["Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies", "Videos", "Public", "Library", "AppData", "OneDrive", "Dropbox", "Applications"];
+
+/// A folder Fridae never makes a repository by itself, because one there would take in far more than one project: one
+/// near the top of the disk; the home folder, one of Fridae's own folders, or a folder above one; a usual folder right
+/// in the home folder (Documents, Desktop…); inside Fridae's own folders but outside its projects folders; or a folder
+/// holding another of the user's projects.
+fn too_wide_for_git(dir: &Path) -> bool {
+    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let me = canon(dir);
+    let internal = [canon(&PATHS.home), canon(&PATHS.kit), canon(&PATHS.work), canon(&PATHS.install), canon(&paths::private_dir())];
+    let allowed = [canon(&default_parent()), canon(&default_parent_plain())];
+    let others: Vec<PathBuf> = saved().iter().filter_map(|p| p["path"].as_str()).map(|p| canon(Path::new(p))).filter(|p| *p != me).collect();
+    let home = paths::home_dir();
+    too_wide_for_git_with(&me, &if home.as_os_str().is_empty() { home } else { canon(&home) }, &internal, &allowed, &others)
+}
+
+fn too_wide_for_git_with(dir: &Path, home: &Path, internal: &[PathBuf], allowed: &[PathBuf], others: &[PathBuf]) -> bool {
+    if dir.parent().is_none() || dir.components().count() < 3 { return true; }
+    let usual = dir.parent() == Some(home) && dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| USUAL_FOLDERS.iter().any(|u| u.eq_ignore_ascii_case(n)));
+    let a_project = allowed.iter().any(|a| dir != a && dir.starts_with(a));
+    (!home.as_os_str().is_empty() && home.starts_with(dir))
+        || usual
+        || internal.iter().chain(allowed).any(|p| p.starts_with(dir))
+        || (internal.iter().any(|p| dir.starts_with(p)) && !a_project)
+        || others.iter().any(|p| p != dir && p.starts_with(dir))
 }
 
 pub fn pick_folder() -> Option<String> {
@@ -923,7 +998,7 @@ fn commit_all(dir: &Path, message: &str) -> Option<String> {
     if !run_git(dir, &["config", "user.name"]).0 {
         commit.extend(["-c", "user.name=Fridae", "-c", "user.email=fridae-studios@localhost"]);
     }
-    if !run_git(dir, &["add", "-A"]).0 { return None; }
+    if !stage_all(dir).0 { return None; }
     commit.extend(["commit", "--allow-empty", "--no-verify", "-q", "-m", message]);
     if !run_git_retry_lock(dir, &commit).0 { return None; }
     invalidate_git_state(dir);
@@ -1182,6 +1257,69 @@ mod tests {
         for dir in ["/", "/Users", "/Users/me", "/Users/me/Documents", "/Users/me/Documents/Fridae Studios/games"] {
             assert!(trash_refusal(Path::new(dir), &protected, &[]).is_some(), "{dir} should stay");
         }
+    }
+
+    #[test]
+    fn folders_that_hold_far_more_than_one_project_get_no_repository() {
+        let home = PathBuf::from("/Users/me");
+        let fridae = home.join("Documents/Fridae Studios");
+        let internal = [fridae.clone(), home.join("Library/Application Support/Fridae Studios")];
+        let allowed = [fridae.join("games"), fridae.join("projects")];
+        let others = [home.join("code/Shop")];
+        let wide = |d: &str| too_wide_for_git_with(Path::new(d), &home, &internal, &allowed, &others);
+        for d in ["/", "/Users", "/srv", "/Users/me", "/Users/me/Documents", "/Users/me/Desktop", "/Users/me/downloads", "/Users/me/Documents/Fridae Studios",
+                  "/Users/me/Documents/Fridae Studios/projects", "/Users/me/Documents/Fridae Studios/games", "/Users/me/Documents/Fridae Studios/Knowledge",
+                  "/Users/me/Library/Application Support/Fridae Studios/kit", "/Users/me/code"] {
+            assert!(wide(d), "{d} holds far more than one project");
+        }
+        for d in ["/Users/me/Documents/Fridae Studios/projects/Lake", "/Users/me/Documents/Fridae Studios/games/Obby", "/Users/me/Desktop/My Game",
+                  "/Users/me/code/Shop", "/Users/me/Documents/Essays", "/srv/site"] {
+            assert!(!wide(d), "{d} is one project's folder");
+        }
+    }
+
+    #[test]
+    fn a_new_project_is_a_repository_a_chats_branch_can_start_from() {
+        let parent = paths::test_dir("git-by-default-new");
+        let _ = fs::remove_dir_all(&parent);
+        fs::create_dir_all(&parent).unwrap();
+        let made = create("Lake Day", Some(&parent.display().to_string()), true, Some("plain")).unwrap();
+        let path = made["path"].as_str().unwrap().to_string();
+        let dir = PathBuf::from(&path);
+        assert_eq!((made["git"].as_bool(), made["note"].as_str()), (Some(true), Some("")), "{made}");
+        assert!(run_git(&dir, &["rev-parse", "--verify", "-q", "HEAD"]).0, "an empty first commit");
+        assert!(run_git(&dir, &["status", "--porcelain"]).1.trim().is_empty(), "and nothing else");
+        let tree = parent.join("tree").display().to_string();
+        assert!(run_git(&dir, &["worktree", "add", "-q", "-b", "fridae/first-chat", &tree]).0, "a chat's worktree branches from it at once");
+        let off = create("No Git", Some(&parent.display().to_string()), false, Some("plain")).unwrap();
+        assert_eq!(off["git"], false, "the switch turned off is kept");
+        for p in [path, off["path"].as_str().unwrap().to_string()] { forget(&p); }
+        let _ = fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn an_added_folder_becomes_a_repository_and_its_files_wait_for_the_user() {
+        let dir = paths::test_dir("git-by-default-added");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("notes.txt"), "mine\n").unwrap();
+        let path = dir.display().to_string();
+        assert_eq!(add(&path, Some("plain")).unwrap()["git"], true);
+        assert!(!run_git(&dir, &["rev-parse", "--verify", "-q", "HEAD"]).0, "nothing is committed for the user");
+        assert!(run_git(&dir, &["status", "--porcelain"]).1.contains("?? notes.txt"));
+        let made = fs::metadata(dir.join(".git/HEAD")).unwrap().modified().unwrap();
+        add(&path, Some("plain")).unwrap();
+        assert_eq!(fs::metadata(dir.join(".git/HEAD")).unwrap().modified().unwrap(), made, "using it again changes nothing");
+        forget(&path);
+        // a folder inside another repository is part of that one
+        let outer = repo("git-by-default-inside");
+        let inner = outer.join("Level");
+        fs::create_dir_all(&inner).unwrap();
+        let inner_path = inner.display().to_string();
+        assert_eq!(add(&inner_path, Some("plain")).unwrap()["git"], false);
+        assert!(!inner.join(".git").exists(), "no repository inside a repository");
+        forget(&inner_path);
+        for d in [dir, outer] { let _ = fs::remove_dir_all(d); }
     }
 
     #[test]

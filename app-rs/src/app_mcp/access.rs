@@ -1,32 +1,23 @@
 //! Who may do what (port of T3 Code's McpToolAccess.ts, threadAccess.ts and delegatedTaskModes.ts).
 //!
-//! Fridae's modes on T3's ranks: a chat whose last message ran in Full auto or Studio is `full-access` (3), any other
-//! `approval-required` (0); Autopilot and Overnight add no rank. Fridae has no plan mode, so interaction is always
-//! `default`. Modes are read live from the chat on every call, never from the key.
+//! Every chat runs Full auto (`agents::full_auto`: fridae has no ask-me mode), so every chat is T3's `full-access` and
+//! any chat may act on any other; `approval-required` is still understood from callers that send it, and runs Full auto
+//! all the same. Fridae has no plan mode, so interaction is always `default`.
 
 use std::sync::Arc;
 
 use super::{Call, Failure, card, fail, keys};
 use crate::agents;
 
-/// A chat's runtime mode on T3's scale.
+/// A chat's runtime mode on T3's scale: always `full-access`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Runtime {
-    ApprovalRequired,
     FullAccess,
 }
 
 impl Runtime {
-    pub fn rank(self) -> u8 {
-        match self {
-            Runtime::ApprovalRequired => 0,
-            Runtime::FullAccess => 3,
-        }
-    }
-
     pub fn as_str(self) -> &'static str {
         match self {
-            Runtime::ApprovalRequired => "approval-required",
             Runtime::FullAccess => "full-access",
         }
     }
@@ -44,31 +35,15 @@ pub struct Caller {
     pub limits: Limits,
 }
 
-/// A chat's modes as it runs: from its last message's switches; a helper (an expert, a worker, the researcher) always
-/// runs in Full auto (`agents::helper_ask`), so as a chat a call changes it counts as Full auto whatever it last ran.
-pub fn limits_of(agent: &agents::Agent) -> Limits {
-    let ask = agent.last_ask();
-    let full = ask.full || agent.is_subagent();
-    Limits { runtime: if full { Runtime::FullAccess } else { Runtime::ApprovalRequired } }
+/// A chat's modes as it runs. Every chat runs Full auto (`agents::full_auto`: fridae has no ask-me mode), so every chat is `full-access`, whatever
+/// its last message asked for or whether it has run since the app started.
+pub fn limits_of(_agent: &agents::Agent) -> Limits {
+    Limits { runtime: Runtime::FullAccess }
 }
 
-/// A chat's modes as a caller. A helper acts under the chat that started it (T3: a subagent acts with its parent
-/// thread's credential and mode, threadAccess.ts): its rank is that chat's, followed up to the chat the user talks to;
-/// a helper whose starting chat is gone ranks approval-required. So an Ask-me chat gains nothing through an expert.
+/// A chat's modes as a caller: the same as every chat's, helpers included.
 pub fn caller_limits(agent: &agents::Agent) -> Limits {
-    const ASK: Limits = Limits { runtime: Runtime::ApprovalRequired };
-    let mut at: Option<Arc<agents::Agent>> = None;
-    for _ in 0..16 {
-        let a: &agents::Agent = at.as_deref().unwrap_or(agent);
-        if !a.is_subagent() {
-            return limits_of(a);
-        }
-        match a.parent_id().and_then(|p| agents::get(&p)) {
-            Some(parent) => at = Some(parent),
-            None => return ASK,
-        }
-    }
-    ASK
+    limits_of(agent)
 }
 
 /// The calling chat, for a call that only reads.
@@ -89,36 +64,13 @@ pub fn writing_caller(scope: &keys::Scope) -> Result<Caller, Failure> {
     Ok(caller)
 }
 
-/// A chat this call changes must not run with broader modes than the caller's.
-pub fn target_within(caller: &Caller, target: &agents::Agent) -> Result<(), Failure> {
-    let t = limits_of(target);
-    let c = caller.limits;
-    if t.runtime.rank() > c.runtime.rank() {
-        return Err(fail(
-            "runtime_mode_escalation_denied",
-            format!(
-                "Chat \"{}\" runs in {}/default, above this caller's {}/default limit. This call does not create an approval request. Have the user act directly in the target chat.",
-                target.id,
-                t.runtime.as_str(),
-                c.runtime.as_str()
-            ),
-        ));
+/// The runtime mode of a chat the caller starts: Full auto, as every chat. "approval-required" is still understood
+/// (older callers send it) and runs Full auto all the same.
+pub fn resolve_runtime(requested: Option<&str>) -> Result<Runtime, Failure> {
+    match requested.map(str::trim) {
+        None | Some("inherit") | Some("approval-required") | Some("full-access") => Ok(Runtime::FullAccess),
+        Some(v) => Err(fail("invalid_request", format!("Unknown runtime mode \"{v}\". Use full-access or inherit."))),
     }
-    Ok(())
-}
-
-/// The runtime mode of a chat the caller starts: the caller's when omitted or "inherit", lower when asked, never higher.
-pub fn resolve_runtime(parent: Runtime, requested: Option<&str>) -> Result<Runtime, Failure> {
-    let resolved = match requested.map(str::trim) {
-        None | Some("inherit") => parent,
-        Some("approval-required") => Runtime::ApprovalRequired,
-        Some("full-access") => Runtime::FullAccess,
-        Some(v) => return Err(fail("invalid_request", format!("Unknown runtime mode \"{v}\". Use approval-required, full-access or inherit."))),
-    };
-    if resolved.rank() > parent.rank() {
-        return Err(fail("runtime_mode_escalation_denied", format!("Child runtime mode {} is broader than parent mode {}.", resolved.as_str(), parent.as_str())));
-    }
-    Ok(resolved)
 }
 
 /// The interaction mode of a chat the caller starts (always `default` in Fridae).
@@ -130,10 +82,10 @@ pub fn resolve_interaction(requested: Option<&str>) -> Result<(), Failure> {
 }
 
 /// A change to projects, settings or the look (T3's writesEnvironment, with Fridae's card where T3 refuses): in Full
-/// auto it just happens; below it, and always when `always` (deletes, guarded settings, adding an existing folder,
-/// anything that publishes or spends), the user is asked with a card in the calling chat and the call waits.
+/// auto (every chat) it just happens; only when `always` (deletes, guarded settings, adding an existing folder,
+/// anything that publishes or spends) is the user asked with a card in the calling chat, and the call waits.
 pub fn environment_gate(call: &Call, caller: &Caller, card: card::CardSpec, always: bool) -> Result<(), Failure> {
-    if !always && caller.limits.runtime == Runtime::FullAccess {
+    if !always {
         return Ok(());
     }
     match card::failure_of(&card::ask(&caller.agent, &caller.scope.ai, card, call.cancelled)) {
@@ -192,57 +144,32 @@ mod tests {
     }
 
     #[test]
-    fn ranks_match_t3() {
-        assert_eq!((Runtime::FullAccess.rank(), Runtime::ApprovalRequired.rank()), (3, 0));
-        assert_eq!((Runtime::FullAccess.as_str(), Runtime::ApprovalRequired.as_str()), ("full-access", "approval-required"));
+    fn the_one_mode_has_t3s_name() {
+        assert_eq!(Runtime::FullAccess.as_str(), "full-access");
     }
 
     #[test]
-    fn limits_come_from_the_last_message() {
+    fn every_chat_runs_full_auto() {
         let a = test_chat("claude");
-        assert_eq!(limits_of(&a).runtime, Runtime::ApprovalRequired);
+        assert_eq!(limits_of(&a).runtime, Runtime::FullAccess, "a chat that has not run yet");
+        a.set_last_ask_for_test(Ask { autopilot: true, overnight: true, ..Default::default() });
+        assert_eq!(limits_of(&a).runtime, Runtime::FullAccess, "a chat whose last message asked for less");
         a.set_last_ask_for_test(full());
         assert_eq!(limits_of(&a).runtime, Runtime::FullAccess);
-        a.set_last_ask_for_test(Ask { autopilot: true, overnight: true, ..Default::default() });
-        assert_eq!(limits_of(&a).runtime, Runtime::ApprovalRequired, "autopilot and overnight add no rank");
         drop_chat(&a);
     }
 
     #[test]
-    fn resolve_runtime_inherits_and_never_widens() {
-        assert_eq!(resolve_runtime(Runtime::FullAccess, None), Ok(Runtime::FullAccess));
-        assert_eq!(resolve_runtime(Runtime::FullAccess, Some("inherit")), Ok(Runtime::FullAccess));
-        assert_eq!(resolve_runtime(Runtime::FullAccess, Some("approval-required")), Ok(Runtime::ApprovalRequired));
-        assert_eq!(resolve_runtime(Runtime::ApprovalRequired, None), Ok(Runtime::ApprovalRequired));
-        let e = resolve_runtime(Runtime::ApprovalRequired, Some("full-access")).unwrap_err();
-        assert_eq!(e.code, "runtime_mode_escalation_denied");
-        assert_eq!(e.message, "Child runtime mode full-access is broader than parent mode approval-required.");
-        let e = resolve_runtime(Runtime::FullAccess, Some("auto")).unwrap_err();
-        assert_eq!((e.code, e.message.as_str()), ("invalid_request", "Unknown runtime mode \"auto\". Use approval-required, full-access or inherit."));
+    fn every_launch_runs_full_auto() {
+        for asked in [None, Some("inherit"), Some("full-access"), Some(" approval-required ")] {
+            assert_eq!(resolve_runtime(asked), Ok(Runtime::FullAccess), "{asked:?}");
+        }
+        let e = resolve_runtime(Some("auto")).unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("invalid_request", "Unknown runtime mode \"auto\". Use full-access or inherit."));
         assert_eq!(resolve_interaction(None), Ok(()));
         assert_eq!(resolve_interaction(Some("inherit")), Ok(()));
         assert_eq!(resolve_interaction(Some("default")), Ok(()));
         assert_eq!(resolve_interaction(Some("plan")).unwrap_err().code, "invalid_request");
-    }
-
-    #[test]
-    fn a_target_above_the_caller_is_refused_with_t3s_words() {
-        let me = test_chat("claude");
-        let other = test_chat("claude");
-        other.set_last_ask_for_test(full());
-        let caller = read_caller(&scope_of(&me, "claude")).unwrap();
-        let e = target_within(&caller, &other).unwrap_err();
-        assert_eq!(e.code, "runtime_mode_escalation_denied");
-        assert_eq!(
-            e.message,
-            format!("Chat \"{}\" runs in full-access/default, above this caller's approval-required/default limit. This call does not create an approval request. Have the user act directly in the target chat.", other.id)
-        );
-        // the same or lower is fine
-        me.set_last_ask_for_test(full());
-        let caller = read_caller(&scope_of(&me, "claude")).unwrap();
-        assert!(target_within(&caller, &other).is_ok());
-        drop_chat(&me);
-        drop_chat(&other);
     }
 
     #[test]
@@ -265,7 +192,7 @@ mod tests {
         let me = test_chat("claude");
         let caller = read_caller(&scope_of(&me, "claude")).unwrap();
         assert_eq!(caller.agent.id, me.id);
-        assert_eq!(caller.limits.runtime, Runtime::ApprovalRequired);
+        assert_eq!(caller.limits.runtime, Runtime::FullAccess);
         drop_chat(&me);
     }
 
@@ -323,102 +250,32 @@ mod tests {
     }
 
     #[test]
-    fn environment_gate_below_full_auto_asks() {
+    fn environment_gate_needs_no_card_whatever_the_last_message_asked() {
         let me = test_chat("claude");
         me.set_running_for_test(true);
-        let h = gating(&me, false);
-        let id = card::tests::wait_event(&me, "appcard", None)["card"].as_str().unwrap().to_string();
-        assert!(card::answer(&me.id, &id, true));
-        assert_eq!(h.join().unwrap(), Ok(()));
-        let h = gating(&me, false);
-        let first = id;
-        let id = loop {
-            let e = card::tests::wait_event(&me, "appcard", None);
-            if e["card"] != first.as_str() {
-                break e["card"].as_str().unwrap().to_string();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
-        assert!(card::answer(&me.id, &id, false));
-        assert_eq!(h.join().unwrap().unwrap_err().code, "declined");
+        assert_eq!(gating(&me, false).join().unwrap(), Ok(()));
+        assert!(!me.log_snapshot().iter().any(|e| e["kind"] == "appcard"));
         drop_chat(&me);
     }
 
-    /// A helper (an expert) `lead` started: it runs in Full auto, as every helper does.
-    fn helper_of(lead: &agents::Agent) -> Arc<agents::Agent> {
-        let h = test_chat("claude");
-        h.set_parent_for_test(Some(&lead.id));
-        h.set_last_ask_for_test(full());
-        h
-    }
-
     #[test]
-    fn a_helper_ranks_no_higher_than_the_chat_that_started_it() {
-        let lead = test_chat("claude"); // Ask me
-        let helper = helper_of(&lead);
-        let caller = read_caller(&scope_of(&helper, "claude")).unwrap();
-        assert_eq!(caller.limits.runtime, Runtime::ApprovalRequired, "capped at its Ask-me lead");
-        assert_eq!(resolve_runtime(caller.limits.runtime, Some("full-access")).unwrap_err().code, "runtime_mode_escalation_denied");
-        let other = test_chat("claude");
-        other.set_last_ask_for_test(full());
-        assert_eq!(target_within(&caller, &other).unwrap_err().code, "runtime_mode_escalation_denied", "cannot act on a Full-auto chat");
-        // a helper of a helper of the Ask-me lead: the same cap, up the chain
-        let deeper = helper_of(&helper);
-        assert_eq!(read_caller(&scope_of(&deeper, "claude")).unwrap().limits.runtime, Runtime::ApprovalRequired);
-        // a helper whose lead is gone falls to approval-required
-        let orphan = test_chat("claude");
-        orphan.set_parent_for_test(Some("c-gone-lead"));
-        orphan.set_last_ask_for_test(full());
-        assert_eq!(read_caller(&scope_of(&orphan, "claude")).unwrap().limits.runtime, Runtime::ApprovalRequired);
-        // a helper of a Full-auto lead keeps Full auto
-        lead.set_last_ask_for_test(full());
-        assert_eq!(read_caller(&scope_of(&helper, "claude")).unwrap().limits.runtime, Runtime::FullAccess);
-        for a in [&lead, &helper, &other, &deeper, &orphan] {
-            drop_chat(a);
-        }
-    }
-
-    #[test]
-    fn a_helper_of_an_ask_me_chat_cannot_launch_a_full_auto_chat() {
+    fn helpers_and_their_leads_all_run_full_auto() {
         use crate::app_mcp::tools::testing;
         let _turn = testing::serial();
         let lead = test_chat("claude");
-        let helper = helper_of(&lead);
-        helper.set_running_for_test(true);
-        let r = testing::call(&helper, "chat_launch", serde_json::json!({"title": "Wide open", "runtimeMode": "full-access"}));
-        assert_eq!(testing::err(&r).0, "runtime_mode_escalation_denied");
-        helper.set_running_for_test(false);
-        drop_chat(&helper);
-        drop_chat(&lead);
-    }
-
-    #[test]
-    fn a_helper_as_a_target_counts_as_full_auto() {
-        let lead = test_chat("claude"); // Ask me
         let helper = test_chat("claude");
-        helper.set_parent_for_test(Some(&lead.id)); // not yet run: helpers always run in Full auto
-        let caller = read_caller(&scope_of(&lead, "claude")).unwrap();
-        assert_eq!(target_within(&caller, &helper).unwrap_err().code, "runtime_mode_escalation_denied");
-        assert_eq!(limits_of(&helper).runtime, Runtime::FullAccess);
-        drop_chat(&helper);
-        drop_chat(&lead);
-    }
-
-    #[test]
-    fn a_helper_of_an_ask_me_chat_gets_a_card() {
-        let lead = test_chat("claude");
-        let helper = helper_of(&lead);
+        helper.set_parent_for_test(Some(&lead.id));
+        let orphan = test_chat("claude");
+        orphan.set_parent_for_test(Some("c-gone-lead"));
+        for a in [&lead, &helper, &orphan] {
+            assert_eq!(read_caller(&scope_of(a, "claude")).unwrap().limits.runtime, Runtime::FullAccess, "{}", a.id);
+        }
         helper.set_running_for_test(true);
-        let h = gating(&helper, false);
-        let id = card::tests::wait_event(&helper, "appcard", None)["card"].as_str().unwrap().to_string();
-        assert!(card::answer(&helper.id, &id, false));
-        assert_eq!(h.join().unwrap().unwrap_err().code, "declined");
-        // under a Full-auto lead it just happens
-        lead.set_last_ask_for_test(full());
-        assert_eq!(gating(&helper, false).join().unwrap(), Ok(()));
+        assert_eq!(gating(&helper, false).join().unwrap(), Ok(()), "no card for a helper either");
         helper.set_running_for_test(false);
-        drop_chat(&helper);
-        drop_chat(&lead);
+        for a in [&lead, &helper, &orphan] {
+            drop_chat(a);
+        }
     }
 
     #[test]
@@ -430,6 +287,17 @@ mod tests {
         let id = card::tests::wait_event(&me, "appcard", None)["card"].as_str().unwrap().to_string();
         assert!(card::answer(&me.id, &id, true));
         assert_eq!(h.join().unwrap(), Ok(()));
+        let h = gating(&me, true);
+        let first = id;
+        let id = loop {
+            let e = card::tests::wait_event(&me, "appcard", None);
+            if e["card"] != first.as_str() {
+                break e["card"].as_str().unwrap().to_string();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(card::answer(&me.id, &id, false));
+        assert_eq!(h.join().unwrap().unwrap_err().code, "declined");
         drop_chat(&me);
     }
 

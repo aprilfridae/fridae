@@ -9,7 +9,6 @@ body.side-drag, body.side-drag * { cursor: col-resize !important; -webkit-user-s
 .mark { flex: none; height: 48px; }
 .brand { display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 16px; font-weight: 600; font-size: 14px; white-space: nowrap; color: var(--side-ink); }
 .brand img { width: 20px; height: 20px; display: block; }
-body.mac-frame .brand { display: none; }
 @media (max-width: 760px) { .brand span, .side-grip { display: none; } }
 
 .side-body-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -237,6 +236,8 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
 .t3-host { font-size: 12px; line-height: 16px; color: var(--faint); }
 .t3-host span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .t3-host-ico { flex: none; opacity: 0.78; }
+.t3-branch { flex: none; display: inline-flex; color: var(--faint); }
+.t3-card:hover .t3-branch, .t3-card.on .t3-branch { color: var(--side-dim); }
 .t3-bot-r { flex: none; display: inline-flex; align-items: center; gap: 6px; }
 .t3-xp-btn { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 5px; border-radius: 5px; font-size: 11px; color: var(--dim); background: var(--hover); transition: background-color 140ms ease, color 140ms ease; }
 .t3-xp-btn:hover { background: var(--press); color: var(--side-ink); }
@@ -282,7 +283,20 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
 .sh-btn { flex: none; width: 28px; height: 28px; color: var(--side-dim); -webkit-app-region: no-drag; }
 .sh-btn:hover { color: var(--side-ink); }
 .sh-btn:disabled { opacity: 0.36; pointer-events: none; }
-body.mac-frame .side-top { padding-left: 78px; }
+/* On the Mac the system's close, minimise and full screen buttons sit at the left of this bar, their middle on its
+   middle line (the window places them 16 px in, 20 px apart). The logo and name stay in the bar's middle and back and
+   forward follow the name; a narrow bar moves them right rather than under the window's buttons. In full screen the
+   system hides its buttons, so no room is kept for them. */
+.side-top.mac { display: grid; grid-template-columns: minmax(var(--lights-w), 1fr) auto minmax(max-content, 1fr); gap: 0; padding: 0; --lights-w: 78px; container: macbar / inline-size; }
+.side-head > .side-top.mac { padding-right: 1px; }
+.side-top.mac > .brand { padding: 0 8px; }
+.side-top.mac > .sh-nav { display: flex; align-items: center; gap: 2px; justify-self: start; padding-right: 10px; }
+body.win-full .side-top.mac { --lights-w: 10px; }
+/* too narrow to keep the name in the middle with the window buttons on one side and the arrows on the other: the logo
+   stands for it (never "fr…" or a name pushed off centre). 247px = the name (91, "fridae") between two 78px sides; in full
+   screen there are no buttons, so 227px = the name between the arrows' 68px and its match */
+@container macbar (width < 247px) { body:not(.win-full) .side-top.mac > .brand > span { display: none; } }
+@container macbar (width < 227px) { body.win-full .side-top.mac > .brand > span { display: none; } }
 /* The search capsule's top outline sits on the same pixel row as the main header's bottom line: the list area starts
    1px higher (it clips, so the capsule itself must not be moved above it). */
 .side > .side-body-wrap { margin-top: -1px; }
@@ -290,3 +304,76 @@ body.mac-frame .side-top { padding-left: 78px; }
    so at any zoom it lands on the same pixel row as the search capsule's outline next to it. */
 .stage > .top { border-bottom-color: transparent; }
 body:is(.promos, .newproj) .stage > .top::after, .stage:not(:has(.headfold)) > .top::after { content: ""; position: absolute; left: 0; right: 0; top: 47px; border-top: 1px solid var(--fold-line); pointer-events: none; }
+
+/* Chat organisation: sections (Pinned, Active, Working, Snoozed, Settled), groups, unread, snooze and settle */
+.s-fold { min-width: 0; }
+.s-fold > .s-in { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.s-fold.easing { overflow: hidden; }
+.s-fold.easing > .s-in { will-change: opacity; }
+.s-sec-h { min-height: 24px; padding: 2px 8px; margin-top: 4px; }
+.s-sec-h.first, .s-sec-h.grp { margin-top: 0; }
+.s-sec-h.grp { color: var(--side-dim); }
+.s-sec-l { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s-sec-n { flex: none; font-variant-numeric: tabular-nums; color: color-mix(in srgb, var(--faint) 72%, transparent); }
+.s-sec-h:hover .s-sec-n { color: var(--faint); }
+.s-few { min-height: 24px; padding: 2px 8px 2px 25px; }
+.s-grp > .s-in { margin-left: -6px; padding-left: 5px; border-left: 1px solid var(--line-strong); }
+
+.t3-card.quiet .t3-title { color: var(--side-dim); }
+.t3-card.quiet .t3-proj-name, .t3-card.quiet .t3-host { color: var(--faint); }
+.t3-card.quiet:hover .t3-title, .t3-card.quiet.on .t3-title { color: var(--side-ink); }
+.t3-card.is-unread .t3-title { font-weight: 600; color: var(--side-ink); }
+.t3-needs { font-size: 11.5px; line-height: 15px; font-weight: 500; color: var(--side-ink); white-space: nowrap; }
+.t3-wake { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; line-height: 15px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.t3-wake svg { width: 12px; height: 12px; }
+
+/* Snooze and Settle take the place of the time while the row is hovered or holds the focus. They sit over the row's
+   top-right corner (where the time was, centred on the title's first line) and take no room from the title, so
+   hovering never re-wraps a title or changes a card's height; the end of the title's first line fades out under them. */
+.s-chat > .s-row.t3-card.can-act { position: relative; }
+.t3-acts { position: absolute; top: 7px; right: 6px; display: inline-flex; gap: 2px; opacity: 0; visibility: hidden; }
+.t3-act { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; color: var(--side-dim); cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+.t3-act:hover, .t3-act:focus-visible { background: var(--press); color: var(--side-ink); outline: 0; }
+.t3-meta { transition: opacity 120ms ease; }
+@media (hover: hover) {
+  .t3-card.can-act:is(:hover, :focus-visible, :focus-within) .t3-acts { opacity: 1; visibility: visible; transition: opacity 120ms ease; }
+  .t3-card.can-act:is(:hover, :focus-visible, :focus-within) .t3-meta { opacity: 0; transition: none; }
+  /* the buttons cover the last 41px of the title's line: clear 44px, then a 14px fade; lines below stay whole */
+  .t3-card.can-act:is(:hover, :focus-visible, :focus-within) .t3-top {
+    -webkit-mask: linear-gradient(to left, transparent 44px, #000 58px) 0 0 / 100% 18px no-repeat, linear-gradient(#000 0 0) 0 18px / 100% 100% no-repeat;
+    mask: linear-gradient(to left, transparent 44px, #000 58px) 0 0 / 100% 18px no-repeat, linear-gradient(#000 0 0) 0 18px / 100% 100% no-repeat;
+  }
+}
+@media (prefers-reduced-motion: reduce) { .t3-meta, .t3-card.can-act .t3-acts { transition: none !important; } }
+body.settle-drag, body.settle-drag * { cursor: ns-resize !important; -webkit-user-select: none !important; user-select: none !important; }
+.s-chat > .s-row.t3-card.settle-mark { background: var(--side-hover); border-color: var(--line-strong); }
+.t3-card.settle-mark .t3-title { color: var(--side-ink); }
+
+/* the chat menu's panels */
+.menu.ctx.end { transform-origin: top right; }
+.menu.ctx button.menu-go, .menu.ctx button.menu-when { justify-content: space-between; gap: 8px; }
+.menu.ctx button.menu-go svg { flex: none; color: var(--faint); }
+.menu.ctx button.menu-when small { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.menu.ctx button[aria-checked="true"] { font-weight: 500; }
+.menu.ctx button[aria-checked="true"]::after { content: ""; margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--text); }
+.menu.ctx .menu-note { padding: 4px 8px 5px; font-size: 11.5px; color: var(--faint); }
+.menu.ctx .menu-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 0 0 2px; }
+.menu.ctx label.menu-sub { display: block; }
+.menu.ctx .menu-in { box-sizing: border-box; min-width: 0; width: calc(100% - 8px); height: var(--h-m); margin: 2px 4px; padding: 0 8px; border-radius: var(--r-s); border: 1px solid var(--outline); background: transparent; color: var(--text); font: inherit; font-size: 13px; outline: 0; color-scheme: light dark; }
+.menu.ctx .menu-in:focus { border-color: var(--focus); }
+.menu.ctx .menu-in::placeholder { color: var(--faint); }
+.menu.ctx .menu-in[type="datetime-local"] { padding: 0 6px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.menu.ctx button.menu-ok { box-sizing: border-box; justify-content: center; width: calc(100% - 8px); margin: 2px 4px; background: var(--text); color: var(--ink); font-weight: 500; }
+.menu.ctx button.menu-ok:hover, .menu.ctx button.menu-ok:focus-visible { background: var(--text); opacity: 0.9; }
+
+/* "Settled 2 chats · Undo" */
+.side-undo { position: absolute; z-index: 8; left: 10px; right: 10px; bottom: 8px; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 12px; border-radius: var(--r-m); border: 1px solid var(--outline); background: var(--lg-sheen), color-mix(in srgb, var(--raised) 92%, transparent); -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); box-shadow: 0 10px 28px -12px rgb(0 0 0 / 0.5); font-size: 12.5px; color: var(--side-ink); opacity: 0; transform: translateY(6px); pointer-events: none; transition: opacity 120ms ease, transform 160ms var(--ease); }
+.side-undo.on { opacity: 1; transform: none; pointer-events: auto; transition: opacity 160ms ease, transform 220ms var(--ease); }
+.side-undo-t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a line with no Undo can take two lines, with room around it */
+.side-undo.note { padding: 9px 14px; }
+.side-undo.note .side-undo-t { white-space: normal; line-height: 1.4; }
+.side-undo-b { flex: none; height: 26px; padding: 0 8px; border-radius: var(--r-s); font-size: 12.5px; color: var(--side-ink); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 3px; transition: background-color 120ms ease; }
+.side-undo-b:hover, .side-undo-b:focus-visible { background: var(--press); }
+body:is(.setup, .usage, .routines, .promos-side) .side-undo { display: none; }
+@media (prefers-reduced-motion: reduce) { .side-undo, .side-undo.on { transition: opacity 120ms ease; transform: none; } }

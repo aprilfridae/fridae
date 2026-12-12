@@ -19,7 +19,7 @@ export const sk = {
 };
 let skLoading: Promise<void> | null = null, skAgain = false, skAt = 0, skPollT = 0, skPollUntil = 0;
 
-export const SK_OWNER: Record<string, string> = { app: "Fridae's own", shipped: "Shipped with Fridae", community: "Community", user: "Yours" };
+export const SK_OWNER: Record<string, string> = { app: "fridae's own", shipped: "Shipped with fridae", community: "Community", user: "Yours" };
 export const SK_APPLIES: Record<string, string> = { game: "Roblox games", plain: "Projects", both: "Any project" };
 const SK_DONE: Record<string, string> = { keep: "Kept", replace: "Using the new one", merge: "Merged", keep_both: "Kept both" };
 const SK_DONE_NOTE: Record<string, string> = { keep: "Kept the first", replace: "Kept the second", merge: "Merged", keep_both: "Kept both" };
@@ -46,7 +46,7 @@ const skNow = (d: any, choice: string) => (choice === "replace" ? d.b : d.a);
 export function skLabels(d: any, a: any): Record<string, string> {
   if (d.kind === "note") return { keep: "Keep the first", replace: "Keep the second", merge: "Merge them", keep_both: "Keep both" };
   const o = a?.owner;
-  return { keep: o === "app" || o === "shipped" ? "Keep Fridae's" : o === "community" ? "Keep the one in use" : "Keep yours", replace: "Use the new one", merge: "Merge them", keep_both: "Keep both" };
+  return { keep: o === "app" || o === "shipped" ? "Keep fridae's" : o === "community" ? "Keep the one in use" : "Keep yours", replace: "Use the new one", merge: "Merge them", keep_both: "Keep both" };
 }
 export function skHeadline(d: any) {
   if (d.kind === "note") return d.relation === "conflict" ? "Two notes disagree" : "Two notes say much the same";

@@ -262,7 +262,7 @@ fn newest(list: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 
 /// The Claude Code config folder of an account: an added one's (made ready for a command when `prepare`, as a turn
 /// does), or the user's own.
-fn claude_config(account: Option<&str>, prepare: bool) -> Option<PathBuf> {
+pub(crate) fn claude_config(account: Option<&str>, prepare: bool) -> Option<PathBuf> {
     match account {
         Some(name) if prepare => crate::accounts::prepare_of("claude", name),
         Some(name) => crate::accounts::folder_of("claude", name),

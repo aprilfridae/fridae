@@ -43,10 +43,10 @@ function editOver(k: string, was: string, title: string, save: (name: string) =>
 export function renameProject(path: string) {
   const pr = store.get().projects.find((x) => x.path === path);
   if (!pr || !projRow(path)) return;
-  editOver("p:" + path, pr.name, "Fridae's name for it. The folder keeps its own: " + path, async (name) => {
+  editOver("p:" + path, pr.name, "fridae's name for it. The folder keeps its own: " + path, async (name) => {
     let r: any;
     try { r = await api("/api/project", { action: "rename", path, name }); } catch { r = null; }
-    if (!r?.ok) host.say(r?.error || "Could not rename the project.");
+    if (!r?.ok) host.sayTop(r?.error || "Could not rename the project.");
     else await host.projectRenamed(path, name);
   });
 }
@@ -57,7 +57,7 @@ export function renameChat(id: string) {
   editOver("c:" + id, c.name, "The chat's name", async (name) => {
     let r: any;
     try { r = await api("/api/rename", { agent: id, name }); } catch { r = null; }
-    if (!r?.ok) host.say("Could not rename the chat.");
+    if (!r?.ok) host.sayTop("Could not rename the chat.");
   });
 }
 

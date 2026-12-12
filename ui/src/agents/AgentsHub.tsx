@@ -611,9 +611,6 @@ export function AgentsTab({
               )}
             </>
           } />
-          <SettingsRow labelFor="ag-full-auto" title="Full auto"
-            desc="Allow this agent to execute tools and commands unattended while working queued tasks."
-            ctl={<Switch id="ag-full-auto" on={draft.full_auto} onChange={(full_auto) => patchDraft({ full_auto })} />} />
           <SettingsRow title="Worktree isolation"
             desc="Isolate task edits in git worktrees so the agent never mutates your primary checkout."
             ctl={

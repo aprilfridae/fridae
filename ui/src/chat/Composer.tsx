@@ -1,4 +1,3 @@
-import { errorCopy } from "../ui/Coffee";
 import { AiLogo } from "../ui/AiLogo";
 import { CopyBtn } from "../ui/controls";
 import { Fragment } from "preact";
@@ -22,11 +21,13 @@ import { FileTile } from "./Rows";
 import { relayout, scrollFromBar } from "./Timeline";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import { MachineChip, MachineMenu } from "../remote/Machines";
+import { TreeChip, TreeMenu } from "./Tree";
 import { AccountSection, accountChoice, TICK } from "./AccountChip";
 import { boxMachine, boxStatus, draftCopyLine, isDraftCopying, readStatus } from "../remote/remote";
 import { HERE } from "../remote/route";
 import { CompactWake, compactSend } from "./Context";
 import { Sprout } from "./Sprout";
+import { FeedbackText, type Feedback } from "./Feedback";
 import { BtwCard, closeBtw, openBtw } from "./Btw";
 import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
 import { shortAgo } from "../sidebar/badge";
@@ -60,7 +61,7 @@ const COMMANDS: [string, string, string?][] = [
   ["/director", "Open the Director hub (autonomous bots, jobs, plans, connections & skills)"],
   ["/agents", "Open always-on server agents, task queue & integrations"],
   ["/skills", "Browse & install Hermes-compatible SKILL.md skills"],
-  ["/learn", "Save what this chat taught Fridae"],
+  ["/learn", "Save what this chat taught fridae"],
   ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
   ["/compact", "Summarize the conversation and reduce context usage"],
   ["/btw", "Ask a side question without interrupting the current turn"],
@@ -387,6 +388,7 @@ export function Dock() {
       </div>
     );
     if (which === "machine") return <MachineMenu p={p} />;
+    if (which === "tree") return <TreeMenu p={p} />;
     if (which === "model") return <Picker p={p} />;
     if (which === "mode") return (
       <div class="menu" id="mode-menu" role="menu" aria-label="Turn options">
@@ -406,6 +408,7 @@ export function Dock() {
           <span class="c-picks">
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title="Add images, documents or video clips. You can also paste them or drop them on the window." onClick={pop("add")}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg></button></span>
             <MachineChip p={p} />
+            <TreeChip p={p} />
             <span class="pick">
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model" ? "true" : "false"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={[H.aiName(ai), cur?.name || "", eff?.on ? EFFORT_NAMES[eff.on] || wayName(eff.on) : ""].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort, from your next message."}>
@@ -521,8 +524,6 @@ export function Dock() {
   );
 }
 
-type Feedback = { text: string; more?: HTMLElement };
-
 // Keep a single Sprout mounted so a rejected switch retargets the picker in place.
 function ComposerPopup({ blocked, kind, children }: { blocked: boolean; kind: string; children: any }) {
   const target = useRef<HTMLSpanElement>(null);
@@ -544,10 +545,7 @@ function ComposerPopup({ blocked, kind, children }: { blocked: boolean; kind: st
   return <>
     <span hidden data-composer-feedback ref={target} />
     <Sprout open={!!kind || feedback} id="pop-wrap" cls={feedback ? "pop feedback" : "pop"} kind={kind || "feedback"}>
-      {kind ? children : message && <div role="status" data-error-icon={errorCopy(message.text).icon} class={"composer-feedback" + (/can’t|cannot|couldn.t|could not|failed|error|unable|went wrong|didn.t|not available|too (large|big)|try again|offline|not connected/i.test(message.text) ? " coffee-inline" : "")}>
-        {message.text}
-        {message.more && <span ref={el => { if (el) el.replaceChildren(message.more!); }} />}
-      </div>}
+      {kind ? children : message && <FeedbackText text={message.text} more={message.more} />}
     </Sprout>
   </>;
 }

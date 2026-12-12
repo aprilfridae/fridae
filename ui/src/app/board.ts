@@ -212,7 +212,7 @@ const bdTime = (t: number, long?: boolean) => {
   const d = new Date(t > 1e12 ? t : t * 1000);
   return long ? d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit", second: "2-digit" }) : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 };
-const bdWho = (name: string) => { const n = bdName(name); return bdIsMe(n) ? "You" : n === "lead" ? "Lead" : n === "all" ? "everyone" : !n || n === "system" || n === "app" ? "Fridae" : n; };
+const bdWho = (name: string) => { const n = bdName(name); return bdIsMe(n) ? "You" : n === "lead" ? "Lead" : n === "all" ? "everyone" : !n || n === "system" || n === "app" ? "fridae" : n; };
 function bdTo(l: any) {
   const to = [...new Set((l.to || []).map(bdName).filter(Boolean))];
   return !to.length ? "" : to.includes("all") ? "to everyone" : "to " + to.map((t) => (bdIsMe(t) ? "you" : t === "lead" ? "the Lead" : "@" + t)).join(", ");

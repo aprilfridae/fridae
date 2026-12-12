@@ -64,7 +64,7 @@ export function ContextTop({ p }: { p: any }) {
   return (
     <span class="ctx-wrap ctx-top">
       <Meter p={p} />
-      <button class="ctx-btn" type="button" aria-label="Compact" disabled={!!why} title={why || "Compact chat to free up context"} onClick={() => compactNow(p)}>
+      <button class="ctx-btn" type="button" aria-label="Compact" disabled={!!why} title={why || "Compact chat to free up context"} onClick={() => compactNow(p, true)}>
         {SHRINK}
       </button>
     </span>

@@ -177,11 +177,11 @@ export function Welcome({ newFolder, pick, skip, msg, preview, onClose }: {
   const aiLine = signed.length ? `Signed in to ${names(signed.slice(0, 2))}. New chats start on ${aiName(ai.default || signed[0])}.`
     : aiDone ? `${names(installed.slice(0, 2))} is ready.`
     : installed.length ? `${names(installed.slice(0, 2))} ${installed.length > 1 ? "are" : "is"} on this computer. Sign in to one so it can work for you.`
-    : "Fridae works through an AI on your computer: Claude, Gemini, Cursor or OpenCode. Settings shows how to install one and sign in.";
+    : "fridae works through an AI on your computer: Claude, Gemini, Cursor or OpenCode. Settings shows how to install one and sign in.";
   const serverLine = serverChosen
     ? (serverOn ? (primary ? `Enabled — connected to ${primary.name}. Agents, Director, jobs & plans are active.` : "Enabled for a 24/7 VPS or homelab. Pair your Linux server in Settings › Computers & Tools.")
       : "Using this computer only. Server agent features stay out of your version (can be turned on anytime in Settings › Computers & Tools).")
-    : "Have a 24/7 Linux VPS or homelab? You can include always-on autonomous agents, Director, and background jobs — or leave them out to keep Fridae focused on this computer.";
+    : "Have a 24/7 Linux VPS or homelab? You can include always-on autonomous agents, Director, and background jobs — or leave them out to keep fridae focused on this computer.";
   const toolsLine = tools ? "Roblox Studio and Blender are both ready."
     : noRoblox ? "Passed over. You can check them any time in Settings, Tools."
     : "Only for Roblox games. Studio lets agents build in your place, and Blender makes 3D models. " + (status.studio ? "Studio is ready; Blender was not found." : status.blender ? "Blender is ready; Studio's MCP server is not on yet." : "Neither is set up yet.");
@@ -193,7 +193,7 @@ export function Welcome({ newFolder, pick, skip, msg, preview, onClose }: {
 
   return (
     <div class="ask start ob" role="group" aria-labelledby="ob-title">
-      <h4 id="ob-title">Welcome to Fridae</h4>
+      <h4 id="ob-title">Welcome to fridae</h4>
       <p>{isHeadlessHost ? "Three quick steps and you are ready to build. Skip any of them." : "Four quick steps and you are ready to build. Skip any of them."}</p>
       <ol class="ob-steps">
         <Step n={1} title="Pick an AI and sign in" done={aiDone} open={now === "ai"} line={aiLine} onPick={() => setManualStep("ai")}>

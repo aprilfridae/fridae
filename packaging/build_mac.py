@@ -81,6 +81,7 @@ def main():
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Fridae finds and connects to your other computers on this network, for remote control (Settings, Other computers).</string>
+<key>NSMicrophoneUsageDescription</key><string>Fridae listens while you record a voice message in a chat, and turns your words into text on this computer.</string>
 </dict></plist>
 """.format(n=APP_NAME, v=VERSION))
     run("codesign", "--force", "--deep", "--sign", "-", app)

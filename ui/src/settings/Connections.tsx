@@ -124,7 +124,7 @@ function OpenCode({ on }: { on: On }) {
   const s = here ? openCodeSignIn() : null, steps = here ? stepsHere("opencode") : stepsAt(on.m, "opencode", a, on.act);
   const unsure = oc.known === false && !!oc.checked, settled = oc.known !== false || unsure;
   const baseLine = waiting ? <><Dots />Signing in...</> : signed.length ? signed.join(", ") : oc.pending ? "Signed in"
-    : unsure ? "Couldn't check the sign-in just now. Fridae tries again every minute." : oc.known === false ? "Checking the sign-in..." : "Free models only";
+    : unsure ? "Couldn't check the sign-in just now. fridae tries again every minute." : oc.known === false ? "Checking the sign-in..." : "Free models only";
   const line = typeof baseLine === "string" && others.length ? `${baseLine} + ${others.length} more` : baseLine;
   const signIn = waiting || oc.pending ? null
     : here ? (signed.length ? (!s!.buttons.length && <SignIn ai="opencode" label="Sign in again" action="login" busy={on.busy} />) : settled && !steps && <SignIn ai="opencode" label="Sign in" action="login" main />)
@@ -135,7 +135,7 @@ function OpenCode({ on }: { on: On }) {
     !acc.offered && acc.why_not ? acc.why_not : ""].filter(Boolean);
   return (
     <div class="wg-ai" data-ai="opencode">
-      <Row id="opencode" mark={<Mark ai="opencode" />} name="OpenCode" line={line} title="Fridae's own OpenCode sign-in. Your own OpenCode is never changed."
+      <Row id="opencode" mark={<Mark ai="opencode" />} name="OpenCode" line={line} title="fridae's own OpenCode sign-in. Your own OpenCode is never changed."
         act={(signIn || add) && <>{signIn}{add}</>}
         steps={steps || notes.length ? <>{steps}{notes.map((t) => <div class="wg-steps"><span>{t}</span></div>)}</> : null} />
       {list.length > 0 && <div class="wg-subs">{list.map((x) => <Added key={x.id} ai="opencode" x={x} on={on} />)}</div>}
@@ -146,14 +146,14 @@ function OpenCode({ on }: { on: On }) {
 function Added({ ai, x, on }: { ai: string; x: any; on: On }) {
   const here = !on.m, id = x.id, s = (on.a.sign_in || {})[id] || {}, waiting = waitingIn(s);
   const line = here ? signInLine(id) : { text: "", buttons: [] as [string, string][] };
-  const text = x.changed ? "Fridae has stopped using this account: its keychain settings were changed from outside Fridae. Check that your own Gemini sign-in still works, then remove this account and add it again."
-    : x.broken ? "Fridae does not use this account: its folder was changed from outside, or its keychain could not be opened. Remove it and add it again."
+  const text = x.changed ? "fridae has stopped using this account: its keychain settings were changed from outside fridae. Check that your own Gemini sign-in still works, then remove this account and add it again."
+    : x.broken ? "fridae does not use this account: its folder was changed from outside, or its keychain could not be opened. Remove it and add it again."
     : here && line.text ? line.text : waiting ? "Signing in..."
     : s.state === "in" && s.same ? `Signed in as ${s.who}, the same account as one above it, so it adds no usage. Remove it, sign out of that account in your browser, and add another.`
     : s.state === "in" && s.by_key ? `A key or token on ${here ? "this computer" : "that computer"} signs it in, not an account of its own, so chats do not move to it.`
     : s.state === "in" ? `Signed in${s.who ? " as " + s.who : ""}.${x.used ? " Out of usage for now." : ""}`
     : s.state === "out" ? "Not signed in."
-    : s.checked ? "Could not check this account just now. Fridae tries again every few minutes." : "Checking the sign-in...";
+    : s.checked ? "Could not check this account just now. fridae tries again every few minutes." : "Checking the sign-in...";
   const signIn = x.broken || x.changed ? null
     : here ? line.buttons.map(([label, action]) => <SignIn ai={id} label={label} action={action} busy={on.busy} />)
     : (s.state === "out" || (s.state !== "in" && s.checked)) && s.offered && !waiting && <Press onPress={() => on.act(id, "login")}>Sign in</Press>;
@@ -184,7 +184,7 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
       await api(here ? "/api/signin" : at(on.m, "/api/signin"), { ai: id, action: "check" });
       setOutSaid({ k: key, t: "" });
       if (here) await host.refresh(); else on.again();
-    } catch { setOutSaid({ k: key, t: "Couldn't reach Fridae. Try again." }); }
+    } catch { setOutSaid({ k: key, t: "Couldn't reach fridae. Try again." }); }
   }}>Check again</Press>;
   const signIn = (s?.state === "out" || unchecked) && s.offered && !waiting
     && (here ? !steps && <SignIn ai={id} label="Sign in" action="login" main /> : !(elsewhereSaid.get()[on.m + "|" + id] || {}).confirm && <Press cls="pill sm main" onPress={() => on.act(id, "login")}>Sign in</Press>);
@@ -257,7 +257,7 @@ function Ais() {
   const cur = comps.some((c) => c.id === sel) ? sel : "", m = machines.find((x) => x.id === cur), a = cur ? theirs[cur] : mine;
   const on: On = { m: cur, a, act: cur ? signInOn(cur) : (id, action) => pressSignIn(id, action), go: !cur || m?.online ? installOn(cur) : undefined, busy, again: () => setAgain((n) => n + 1) };
   const trouble = cur ? troubleOf(cur) : "";
-  const body = cur && (!m || !m.online || trouble) ? <p class="wg-off">{nameOf(cur) + (trouble === "unpaired" ? " needs pairing again. Pair it in Settings, Other computers, to see its AIs." : trouble === "changed" ? "'s identity changed, so Fridae doesn't talk to it. Pair it again in Settings, Other computers." : " is offline. Its AIs show here when it's back.")}</p>
+  const body = cur && (!m || !m.online || trouble) ? <p class="wg-off">{nameOf(cur) + (trouble === "unpaired" ? " needs pairing again. Pair it in Settings, Other computers, to see its AIs." : trouble === "changed" ? "'s identity changed, so fridae doesn't talk to it. Pair it again in Settings, Other computers." : " is offline. Its AIs show here when it's back.")}</p>
     : !a ? <p class="wg-off"><Dots />{"Checking " + nameOf(cur) + "..."}</p>
     : aisOf(a, ais).map((x) => <AiRow key={x[0]} ai={x} on={on} />);
   return (

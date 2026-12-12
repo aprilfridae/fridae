@@ -37,7 +37,7 @@ async function open(it: Item) {
 }
 
 function line(it: Item) {
-  const by = (it.made_by === "reviewer" ? "made by Fridae's reviewer" : "made by an AI") + (it.chat_name ? ` in “${it.chat_name}”` : "");
+  const by = (it.made_by === "reviewer" ? "made by fridae's reviewer" : "made by an AI") + (it.chat_name ? ` in “${it.chat_name}”` : "");
   if (it.state === "archived") {
     const at = it.archived_at ? new Date(it.archived_at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
     return `${at ? "Put away " + at : "Put away"} · ${by}`;
@@ -53,13 +53,13 @@ export function SkillsCleanup() {
   const n = (k: string) => (data ? Number(data[k]) || 0 : 0), total = n("active") + n("stale") + n("archived");
   return (
     <Group id="set-cleanup" find="cleanup stale archive skills tidy unused" title="Skills cleanup">
-      <SettingsRow id="cl-on" title="Tidy skills Fridae made"
+      <SettingsRow id="cl-on" title="Tidy skills fridae made"
         desc="Once a week, while you're away, skills an AI made that haven't been used for 14 days are marked unused, and after 30 days they're put away. Your own skills and the vault's are never touched. Nothing is deleted."
-        ctl={<Switch id="cl-switch" label="Tidy skills Fridae made" on={!data || data.on !== false} onChange={setOn} />} />
-      <div class="sr cl-counts-row" hidden={!data}><p class="cl-cap">Made by Fridae</p>
+        ctl={<Switch id="cl-switch" label="Tidy skills fridae made" on={!data || data.on !== false} onChange={setOn} />} />
+      <div class="sr cl-counts-row" hidden={!data}><p class="cl-cap">Made by fridae</p>
         <div class="cl-counts" role="list">{([["active", "in use"], ["stale", "unused"], ["archived", "put away"]] as const).map(([k, lbl]) => <div class="cl-count" role="listitem"><b>{n(k)}</b><span>{lbl}</span></div>)}</div>
       </div>
-      {data && !items.length && <div class="sr"><p class="sub cl-none">{total ? "Every skill Fridae made is in use." : "No skills made by an AI yet. When one saves a skill, it's counted here."}</p></div>}
+      {data && !items.length && <div class="sr"><p class="sub cl-none">{total ? "Every skill fridae made is in use." : "No skills made by an AI yet. When one saves a skill, it's counted here."}</p></div>}
       {items.length > 0 && <div class="sg-list cl-list">
         {items.map((it) => <div class={"sk-row cl-row " + it.state} data-key={it.key} key={it.key}>
           <b><span>{it.name}</span></b>

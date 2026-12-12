@@ -17,7 +17,7 @@ strip = true
 # the app's window (tao + wry: WebView2, WKWebView, WebKitGTK) and the clipboard. Without it the app is only ever
 # headless, for a server (headless.rs): `cargo build --release --no-default-features` links no GTK or WebKit
 default = ["window"]
-window = ["dep:tao", "dep:wry", "dep:arboard", "dep:objc2-web-kit"]
+window = ["dep:tao", "dep:wry", "dep:arboard", "dep:objc2-web-kit", "dep:webkit2gtk"]
 
 [dependencies]
 arboard = { version = "3.7.0", optional = true }
@@ -41,6 +41,11 @@ zip = { version = "9.6.1", default-features = false, features = ["deflate"] }
 # file and folder dialogs on Windows and macOS. Not on Linux: there rfd needs its `xdg-portal` feature (the `pollster`
 # crate) or `gtk3` (gtk-sys 0.19, not wry's 0.18), so Linux uses zenity/kdialog instead (paths/dialog.rs)
 rfd = { version = "0.18.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# the window's WebKitGTK (the one wry draws with): its microphone is off until the app turns it on, for voice messages
+# (window.rs, allow_page_microphone)
+webkit2gtk = { version = "2.0.2", optional = true, features = ["v2_8"] }
 
 [target.'cfg(windows)'.dependencies]
 # remote control: the host's certificate with its private key kept by Windows, and TLS (remote_host.rs); DPAPI keeps

@@ -14,7 +14,7 @@ import { canRewind, forkFrom, resendFrom } from "./convo";
 import { keep } from "./keep";
 import { StartCard } from "./StartCard";
 import { AppCard } from "./AppCard";
-import { CardWaits, Question } from "./Question";
+import { Question } from "./Question";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { SHRINK } from "./Context";
@@ -203,62 +203,6 @@ function Texture({ pt, row }: { pt: Part; row: Row }) {
   );
 }
 
-const RUNS_ANY = new Set(["git", "env", "xargs", "find", "sh", "bash", "zsh", "fish", "dash", "python", "python3", "node", "ruby", "perl", "php", "lua", "make", "npm", "npx", "pnpm", "yarn", "bun", "deno", "cargo", "ssh", "sudo", "nice", "time", "nohup", "timeout", "watch", "awk", "osascript", "open", "pwsh", "powershell", "cmd", "command", "exec", "stdbuf", "caffeinate", "doas", "parallel"]);
-
-function ApprovalCard({ pt, row, p, refused }: { pt: Part; row: Row; p: any; refused?: boolean }) {
-  const commands: any[] = pt.commands, done = !!pt.said || pt.shut;
-  const finish = (said: string) => { pt.said = said; partChanged(row, pt); };
-  const runGuarded = async (busyMsg: string, fn: () => Promise<void>) => {
-    if (p.busy) { H.say(busyMsg); return; }
-    if (pt.answering) return;
-    pt.answering = true;
-    try { await fn(); } finally { pt.answering = false; }
-  };
-  const runnable = refused ? commands.filter((c) => c.once) : [], names: string[] = commands.map((c: any) => c.name);
-  const one = names.length === 1, any = names.filter((n) => RUNS_ANY.has(n));
-  const yes = refused
-    ? () => runGuarded("Wait for the agent to finish, then answer.", async () => {
-        try {
-          let ok = true;
-          for (const c of runnable) { const r = await api("/api/run-once", { agent: p.id, command: c.command }); ok = ok && !!r?.ok; }
-          if (!ok) { H.say("That command can no longer be run from here."); return; }
-          finish("Allowed once");
-          sendApp(p, "You may run this exactly as written, one time: " + runnable.map((c) => c.command).join("\n") + "\nRun it now, then carry on.");
-        } catch { H.say("Could not reach the app."); }
-      })
-    : () => runGuarded("Wait for the agent to finish, then allow it.", async () => {
-        if (!(await H.allowCommands(names, true))) return;
-        finish("Allowed: " + names.join(", "));
-        sendApp(p, `You may now run ${names.join(", ")}. Run what was refused and carry on.`);
-      });
-
-  return (
-    <div class={"ask" + en(pt) + (done ? " done" : "")} data-approval={pt.approval ? "1" : undefined}>
-      <h4>{pt.said || (refused ? (commands.length === 1 ? "A command was not run" : "Some commands were not run") : "The agent was not allowed to run " + names.join(", "))}</h4>
-      {refused ? (
-        <div class="why">
-          {commands.map((c) => <><pre class="whole">{c.shown || c.command}</pre><p>{"Not run because " + c.reason}</p>{c.no_once && <p>{`There is no button to run it from here, because ${c.no_once}.`}</p>}</>)}
-        </div>
-      ) : <>
-        <p>{`Agents only run programs you have allowed. Allowing ${one ? "it" : "them"} lets every Claude, Cursor and OpenCode chat run ${one ? "this program" : "these programs"} from now on without asking (you can take that back in Settings). Gemini chats run commands only in Full auto.${any.length ? ` Note: ${any.join(", ")}${any.length === 1 ? " can" : " can each"} run any other program, so allowing ${any.length === 1 ? "it" : "them"} is close to allowing everything.` : ""}`}</p>
-        <pre>{commands.map((c: any) => c.command).join("\n")}</pre>
-      </>}
-      {!done && (
-        <div class="act">
-          {(!refused || runnable.length > 0) && (
-            <button class="pill main" title={refused ? "Only this exact command, only in this chat, only one time." : undefined} onClick={yes}>
-              {refused ? (runnable.length === 1 ? "Run it once" : "Run these once") : `Allow ${names.join(", ")} and carry on`}
-            </button>
-          )}
-          <button class="pill" onClick={() => finish(refused ? (runnable.length ? "Not run" : "Not run: " + commands.map((c) => c.shown || c.command).join(", ")) : "Not allowed: " + names.join(", "))}>
-            {refused && !runnable.length ? "OK" : "Not now"}
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
-
 function CompactLine({ c }: { c: any }) {
   const w = compactWords(c);
   if (w.failed) return <Coffee icon="compact" title="We couldn’t shorten this chat" body="Try compacting again or start a new chat." raw={c.error} extra={en(c)} />;
@@ -316,16 +260,14 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
     case "thinking": return <ThinkingBlock pt={pt} />;
     case "steps": return null;
     case "prose": return String(pt.text || "").trim() ? <Prose pt={pt} from={p.id || ""} v={pt.v} streaming={!!pt.streaming} /> : null;
-    case "appcard": return !pt.said && !pt.shut && frontCard(p) !== pt ? <CardWaits title={pt.title} /> : <AppCard pt={pt} row={row} p={p} />;
-    case "question": return pt.state === "open" && frontCard(p) !== pt ? <CardWaits title={pt.question} /> : <Question pt={pt} row={row} p={p} />;
+    case "appcard": return <AppCard pt={pt} row={row} p={p} waiting={!pt.said && !pt.shut && frontCard(p) !== pt} />;
+    case "question": return <Question pt={pt} row={row} p={p} waiting={pt.state === "open" && frontCard(p) !== pt} />;
     case "apptool": return <AppTool pt={pt} from={p.id || ""} />;
     case "appgroup": return <AppGroup pt={pt} row={row} from={p.id || ""} />;
     case "tag": return <span class={"tag" + en(pt)}>{pt.text}</span>;
     case "xp": return <XpLink x={pt.x} />;
     case "tex": return <Texture pt={pt} row={row} />;
     case "shots": return <div class={"shots" + en(pt)}>{pt.urls.filter((u: string) => withToken(u)).map((u: string) => <button class="shot" onClick={(ev) => zoom((ev.currentTarget.firstChild as HTMLImageElement).src)}><img ref={preparePreview} loading="eager" decoding="async" src={withToken(u)} alt="Result image" /></button>)}</div>;
-    case "blocked": return <ApprovalCard pt={pt} row={row} p={p} />;
-    case "refused": return <ApprovalCard pt={pt} row={row} p={p} refused />;
     case "err": {
       const t = String(pt.text || "").trim();
       if (/^(stopped|interrupted|cancell?ed|aborted)\.?$/i.test(t) && !pt.signIn) return <div class={"sys-line" + en(pt)} role="note"><span>{t.replace(/\.$/, "").replace(/^./, (c) => c.toUpperCase())}</span></div>;
@@ -538,7 +480,7 @@ export function RowBody({ row }: { row: Row }) {
     case "nightask": return <NightAsk row={row} />;
     case "compact": return <CompactLine c={row} />;
     case "card": return <div class={"ask app-note" + en(row)}><h4>{row.title}</h4><p style="white-space: pre-line">{row.text}</p></div>;
-    case "wait": return <div class={"wait-row" + en(row)}><Waiting path={row.path} /></div>;
+    case "wait": return <div class={"wait-row" + en(row)}><div><Waiting key={row.path} path={row.path} /></div></div>;
     case "queue": return <QueueBox row={row} />;
   }
   return null;

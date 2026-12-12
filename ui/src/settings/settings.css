@@ -248,19 +248,22 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .mem-form-row { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 8px; }
 .mem-form .rt-textarea { min-height: 108px; resize: vertical; padding: 10px 12px !important; line-height: 1.5; height: auto !important; }
 .mem-empty { margin: 0; padding: 18px 14px; border-radius: var(--r-s); border: 1px dashed var(--line-strong); font-size: 13px; color: var(--dim); text-align: center; }
-.mem-list { list-style: none; margin: 0; padding: 0; }
+/* one list: past the first cards the rest open inside it, so it grows in place (the .mem-pane glide) up to a few
+   cards' height and then scrolls as one, with no box or scrollbar of its own (the .pm-list way); an edge it
+   carries on past fades softly */
+.mem-list { position: relative; list-style: none; margin: 0; padding: 0; transition: height var(--t-slow) cubic-bezier(.2, .8, .2, 1); }
+.mem-list.open { max-height: max(min(440px, 62vh), var(--mem-folded, 0px)); overflow-y: auto; scrollbar-width: none; }
+.mem-list.open::-webkit-scrollbar { display: none; }
+.mem-list.is-morphing { overflow: hidden; }
+.mem-list.open[data-down] { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 32px), transparent); }
+.mem-list.open[data-up] { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 32px); mask-image: linear-gradient(to bottom, transparent, #000 32px); }
+.mem-list.open[data-up][data-down] { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 32px, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(to bottom, transparent, #000 32px, #000 calc(100% - 32px), transparent); }
 /* the results under the tabs: keeps the panel's 12px rhythm, glides its height when the list changes (the
    .wg-pane motion, clipped only while it moves) and dims while the next list is on its way */
 .mem-pane { display: flex; flex-direction: column; gap: 12px; min-width: 0; transition: height var(--t-slow) cubic-bezier(.2, .8, .2, 1), opacity 140ms ease; }
 .mem-pane.is-morphing { overflow: hidden; }
 .mem-pane.is-wait { opacity: .5; }
 .mem-item { padding: 10px 12px; border-radius: var(--r-s); border: 1px solid var(--line); background: var(--card); gap: 6px; animation: scr-row 300ms cubic-bezier(.22, 1, .36, 1) backwards; animation-delay: calc(var(--i, 0) * 36ms); }
-/* past the first entries the rest fold into a box of their own height that scrolls, so the page never fills with them */
-.mem-more { transition: grid-template-rows var(--t-slow) cubic-bezier(.2, .8, .2, 1), margin-bottom var(--t-slow) cubic-bezier(.2, .8, .2, 1); }
-.mem-more:not(.open) { margin-bottom: -12px; }
-.mem-more-list { max-height: 400px; overflow-y: auto; overscroll-behavior: contain; padding: 1px 1px 2px; margin: -1px; scrollbar-gutter: stable; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 14px, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(to bottom, transparent, #000 14px, #000 calc(100% - 14px), transparent); }
-.mem-more-list > .mem-item:first-child { margin-top: 10px; }
-.mem-more-list > .mem-item:last-child { margin-bottom: 10px; }
 .mem-more-btn { align-self: flex-start; padding: 0 4px; font-size: 12px; color: var(--dim); text-decoration: none; }
 .mem-more-btn:hover { color: var(--text); }
 .mem-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -342,4 +345,4 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 @container hi-list (max-width: 420px) { .hi-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } .hi-row b span { white-space: normal; overflow-wrap: anywhere; } .hi-acts { grid-row: auto; grid-column: 1; order: 3; justify-content: flex-start; margin-top: 4px; } .sg-list .hi-row small { grid-column: 1; } }
 @media (max-width: 760px) { .st-page { padding: 72px 20px 48px; } }
 @media (max-width: 420px) { .hi-sub { display: none; } }
-@media (prefers-reduced-motion: reduce) { .st-nav-in .slide-hi, .wg-list > .wg-fresh, .mem-item { animation: none; } .wg-tab-hi, .wg-pane, .mem-pane, .wg-grow, .gauge .bar i { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .st-nav-in .slide-hi, .wg-list > .wg-fresh, .mem-item { animation: none; } .wg-tab-hi, .wg-pane, .mem-pane, .mem-list, .wg-grow, .gauge .bar i { transition: none; } }

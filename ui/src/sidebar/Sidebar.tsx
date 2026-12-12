@@ -15,6 +15,7 @@ import { PromoNav } from "../promos/PromoNav";
 import { OvNav } from "../overview/OvNav";
 import { useHeadlessServers } from "../agents/servers";
 import { WizardPreviewModal } from "../chat/StartCard";
+import { SettleNotice } from "./SettleNotice";
 
 export function Sidebar() {
   useHeadlessServers();
@@ -29,6 +30,7 @@ export function Sidebar() {
       <div class="side-body-wrap">
         <ProjectBar />
         <List />
+        <SettleNotice />
       </div>
       {sideAlt && <div class="pr-side">{promos ? <PromoNav /> : <OvNav />}</div>}
       <Foot />

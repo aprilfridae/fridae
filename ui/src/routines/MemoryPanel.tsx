@@ -4,7 +4,7 @@ import { api } from "../api";
 import { at } from "../remote/route";
 import { useStore } from "../store";
 import { SlideTabs } from "../ui/SlideTabs";
-import { Grow, morphHeight } from "../ui/MorphPane";
+import { foldHeight, morphHeight } from "../ui/MorphPane";
 
 export type MemoryKind = "about" | "rule" | "note" | "reflection";
 
@@ -63,7 +63,7 @@ function bodyText(item: MemoryItem): string {
   return t.trim();
 }
 
-/* one memory card; --i staggers its entrance (capped so a long box does not wait on its last rows). Cards are
+/* one memory card; --i staggers its entrance (capped so a long list does not wait on its last rows). Cards are
    keyed by memory id, so a card that is in both the old and the new list stays put and only new ones rise in. */
 function Entry({ item, i, busy, onEdit, onDelete }: { item: MemoryItem; i: number; busy: boolean; onEdit(item: MemoryItem): void; onDelete(item: MemoryItem): void }) {
   return (
@@ -108,7 +108,11 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
   const [err, setErr] = useState("");
   const [form, setForm] = useState<MemoryFormState>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
+  /* Past the first SHOWN cards the rest open inside the same list: it grows in place up to a few cards' height
+     and then scrolls as one. `folding` keeps the extra cards on it while it glides shut, then they go. */
   const [more, setMore] = useState(false);
+  const [folding, setFolding] = useState(false);
+  const list = useRef<HTMLUListElement>(null), listFrom = useRef(0);
   const reqSeq = useRef(0);
 
   const load = useCallback(async (qText = query, k = kind) => {
@@ -130,7 +134,7 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
       if (!r || r.ok === false) { setErr((r && r.error) || "Could not load memory."); return; }
       const key = qText.trim() ? "q:" + qText.trim() : "k:" + k;
       // a new list starts folded; the height glide starts from what is on screen right now
-      if (shownKey.current !== key) setMore(false);
+      if (shownKey.current !== key) { setMore(false); setFolding(false); }
       shownKey.current = key;
       if (pane.current) fromH.current = pane.current.offsetHeight;
       setShown({ key, entries: Array.isArray(r.hits) ? r.hits : Array.isArray(r.entries) ? r.entries : [] });
@@ -190,6 +194,52 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
     if (b && from) morphHeight(b, from);
   }, [shown, viewKey]);
   const pickKind = (k: string) => { if (pane.current) fromH.current = pane.current.offsetHeight; setKind(k); };
+  /* the open list scrolls with no scrollbar of its own, so an edge it carries on past fades out softly instead
+     of slicing a card in half (data-up / data-down; Preact leaves those attributes alone) */
+  const edges = useCallback(() => {
+    const l = list.current;
+    if (!l) return;
+    const open = l.classList.contains("open");
+    const flag = (name: "up" | "down", on: boolean) => { if (on) l.dataset[name] = ""; else delete l.dataset[name]; };
+    flag("up", open && l.scrollTop > 1);
+    flag("down", open && l.scrollTop + l.clientHeight < l.scrollHeight - 1);
+  }, []);
+  // a window resized, zoomed or narrowed changes what the list carries on past
+  const sized = useRef<ResizeObserver | null>(null);
+  const listRef = useCallback((el: HTMLUListElement | null) => {
+    list.current = el;
+    sized.current?.disconnect();
+    sized.current = el && typeof ResizeObserver === "function" ? new ResizeObserver(edges) : null;
+    if (el) sized.current?.observe(el);
+  }, [edges]);
+  useLayoutEffect(() => {
+    const l = list.current, from = listFrom.current;
+    listFrom.current = 0;
+    if (!l) return;
+    if (from) morphHeight(l, from);
+    else if (!more && !folding) { l.style.height = ""; l.classList.remove("is-morphing"); }
+    edges();
+  }, [more, folding, shown]);
+  const openMore = () => {
+    const l = list.current;
+    if (l) {
+      listFrom.current = l.offsetHeight;
+      // opened, it never stands shorter than its first cards did (two long notes can be taller than the cap)
+      if (!more && !folding) l.style.setProperty("--mem-folded", l.offsetHeight + "px");
+    }
+    setFolding(false); setMore(true);
+  };
+  const foldMore = () => {
+    const l = list.current, last = l?.children[SHOWN - 1] as HTMLElement | undefined;
+    setMore(false);
+    if (!l || !last) return;
+    // back to the first cards: the list goes to its top at once (a smooth scroll from deep down outlasts the glide and
+    // ends in a jump), then its height glides down to where they end
+    setFolding(true);
+    l.scrollTop = 0;
+    foldHeight(l, last.offsetTop + last.offsetHeight, () => setFolding(false));
+  };
+  const listed = more || folding;
   const edit = (item: MemoryItem) => {
     setErr("");
     setForm({ open: true, editId: item.id, kind: item.kind || "note", title: item.title || "", content: item.content ?? item.snippet ?? "", proj: item.project || "" });
@@ -251,7 +301,7 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
               value={form.proj} onInput={(e) => setForm((f) => ({ ...f, proj: (e.target as HTMLInputElement).value }))} />
           )}
           <textarea class="field rt-textarea" aria-label="Memory content"
-            placeholder="What should Fridae remember across every session and machine?" value={form.content}
+            placeholder="What should fridae remember across every session and machine?" value={form.content}
             onInput={(e) => setForm((f) => ({ ...f, content: (e.target as HTMLTextAreaElement).value }))} />
           <div class="mem-form-actions">
             <span class="grow"></span>
@@ -268,20 +318,17 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
           <p class="mem-empty">Loading unified memory…</p>
         ) : filtered.length === 0 ? (
           <p class="mem-empty">
-            {query.trim() ? "No matching memories found." : "Nothing saved yet. Tell Fridae what you prefer or add a note above."}
+            {query.trim() ? "No matching memories found." : "Nothing saved yet. Tell fridae what you prefer or add a note above."}
           </p>
         ) : (
           <>
-            <ul class="mem-list">{filtered.slice(0, SHOWN).map((item, i) => <Entry key={item.id} item={item} i={i} busy={busy} onEdit={edit} onDelete={remove} />)}</ul>
+            <ul class={"mem-list" + (listed ? " open" : "")} ref={listRef} onScroll={edges} onTransitionEnd={edges}>
+              {(listed ? filtered : filtered.slice(0, SHOWN)).map((item, i) => <Entry key={item.id} item={item} i={i < SHOWN ? i : i - SHOWN} busy={busy} onEdit={edit} onDelete={remove} />)}
+            </ul>
             {filtered.length > SHOWN && (
-              <>
-                <Grow key={viewKey} open={more} cls="mem-more">
-                  <ul class="mem-list mem-more-list" aria-label="More memories">{more && filtered.slice(SHOWN).map((item, i) => <Entry key={item.id} item={item} i={i} busy={busy} onEdit={edit} onDelete={remove} />)}</ul>
-                </Grow>
-                <button type="button" class="linkish mem-more-btn" aria-expanded={more ? "true" : "false"} onClick={() => setMore((m) => !m)}>
-                  {more ? "Show fewer" : `Show ${filtered.length - SHOWN} more`}
-                </button>
-              </>
+              <button type="button" class="linkish mem-more-btn" aria-expanded={more ? "true" : "false"} onClick={more ? foldMore : openMore}>
+                {more ? "Show fewer" : `Show ${filtered.length - SHOWN} more`}
+              </button>
             )}
           </>
         )}

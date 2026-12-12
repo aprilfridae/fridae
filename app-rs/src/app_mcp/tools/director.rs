@@ -23,13 +23,12 @@ fn director_access(args: &Map<String, Value>) -> Access {
     if text(args, "action") == Some("list") { Access::Reads } else { Access::WritesThreads }
 }
 
-fn check_director_writer(call: &Call, needs_full_access: bool, destructive_card: Option<CardSpec>) -> Result<access::Caller, Failure> {
+/// The calling chat, for a change (every chat runs Full auto, `agents::full_auto`); helpers may not change the
+/// Director's bots, jobs or plans, and a delete still asks the user with a card.
+fn check_director_writer(call: &Call, destructive_card: Option<CardSpec>) -> Result<access::Caller, Failure> {
     let caller = access::writing_caller(call.scope)?;
     if call.scope.subagent || caller.agent.is_subagent() {
         return Err(fail("capability_denied", "Helper and subagent chats cannot mutate Director agents, jobs, or plans."));
-    }
-    if needs_full_access && caller.limits.runtime != access::Runtime::FullAccess {
-        return Err(fail("runtime_mode_escalation_denied", "Full auto is required for autonomous bots, shell verifiers, pre-checks, or full-auto plans."));
     }
     if let Some(card) = destructive_card {
         access::environment_gate(call, &caller, card, true)?;
@@ -70,7 +69,7 @@ fn schema_agents() -> Value {
         ("name", prop_str_max(80, "Unique name of the autonomous bot (required for spawn).")),
         ("role_summary", prop_str_max(240, "Short summary of the bot's responsibilities (required for spawn).")),
         ("system_prompt", prop_str("Standing persona and rules for this autonomous bot.")),
-        ("projects", prop_str_arr("Project folder paths bound to this bot.")),
+        ("projects", prop_str_arr("Project folder paths bound to this bot. Omitted: your chat's project (the Director's: the project used last). [] for none.")),
         ("skills", prop_str_arr("Always-loaded skill names for this bot.")),
         ("ai", prop_str("Optional AI provider override (e.g. claude, chatgpt, gemini, opencode, cursor).")),
         ("model", prop_str("Optional model id override.")),
@@ -266,16 +265,6 @@ fn find_agent_req(raw: &str) -> Result<crate::server_agents::ServerAgent, Failur
     crate::server_agents::find_by_name_or_id(raw).ok_or_else(|| fail("invalid_request", format!("No autonomous agent matching `{raw}`.")))
 }
 
-/// Whether an unassigned job can be picked up by any Full-auto bot (which runs it without approval).
-fn any_full_auto_agent() -> bool {
-    crate::server_agents::list().iter().any(|a| a.full_auto)
-}
-
-/// Whether this agent's jobs run unattended in Full auto.
-fn agent_runs_full_auto(id: &str) -> bool {
-    crate::server_agents::list().iter().any(|a| a.id == id && a.full_auto)
-}
-
 fn req_text<'a>(args: &'a Map<String, Value>, key: &str, msg: &str) -> Result<&'a str, Failure> {
     text(args, key).ok_or_else(|| fail("invalid_request", msg))
 }
@@ -362,24 +351,22 @@ fn agents_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
         "update" => update_agent(call, args),
         "pause" | "resume" => {
             let id = resolve_agent_id(req_text(args, "id", "Pass `id` for the target agent.")?);
-            // Resuming a Full-auto bot restarts unattended execution, so it needs Full access like spawning one.
-            let needs_full = action == "resume" && find_agent_req(&id).is_ok_and(|ag| ag.full_auto);
-            check_director_writer(call, needs_full, None)?;
+            check_director_writer(call, None)?;
             let res = post_agent_checked(json!({"action": action, "id": id}), "Agent action failed.")?;
             crate::task_queue::wake_dispatcher();
             Ok(json!({"ok": true, "agent": res["agent"]}))
         }
         "delete" => {
-            check_director_writer(call, false, None)?;
+            check_director_writer(call, None)?;
             let target = find_agent_req(req_text(args, "id", "Pass `id` for the target agent.")?)?;
             let card = CardSpec { title: "Delete autonomous agent".into(), text: format!("Permanently delete autonomous agent \"{}\" ({})?", target.name, target.id), allow: "Delete agent".into() };
-            check_director_writer(call, false, Some(card))?;
+            check_director_writer(call, Some(card))?;
             let res = post_agent_checked(json!({"action": "delete", "id": target.id}), "Could not delete agent.")?;
             crate::task_queue::wake_dispatcher();
             Ok(json!({"ok": true, "deleted_id": res["deleted_id"], "deleted_plans": res["deleted_plans"]}))
         }
         "memory_set" | "memory_delete" => {
-            check_director_writer(call, false, None)?;
+            check_director_writer(call, None)?;
             let id = resolve_agent_id(req_text(args, "id", "Pass `id` for the target agent.")?);
             let key = req_text(args, "key", &format!("Pass `key` for {action}."))?;
             let (body, fallback) = if action == "memory_set" {
@@ -392,7 +379,7 @@ fn agents_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             Ok(json!({"ok": true, "agent": res["agent"]}))
         }
         "notify" => {
-            let caller = check_director_writer(call, false, None)?;
+            let caller = check_director_writer(call, None)?;
             let message = text(args, "message").or_else(|| text(args, "value")).ok_or_else(|| fail("invalid_request", "Pass `message` to notify the user."))?;
             let target_raw = trim_opt_str(args, "id")?.or_else(|| caller.agent.agent_owner());
             let (agent_id, agent_name) = if let Some(ref raw) = target_raw {
@@ -414,13 +401,13 @@ fn agents_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
 fn spawn_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
     let full_auto = opt_bool(args, "full_auto")?.unwrap_or(true);
     let stages_v = args.get("stages").filter(|v| !v.is_null());
-    let has_schedule = args.get("schedule").is_some_and(|v| !v.is_null()) || stages_v.is_some();
-    check_director_writer(call, full_auto || has_schedule, None)?;
+    let caller = check_director_writer(call, None)?;
 
     let name = req_text(args, "name", "Pass `name` to spawn an agent.")?;
     let role_summary = req_text(args, "role_summary", "Pass `role_summary` to spawn an agent.")?;
     let system_prompt = opt_text(args, "system_prompt")?;
-    let projects = opt_string_list(args, "projects")?;
+    // named projects win, `[]` is none, and none named is the caller's project (see `default_project`)
+    let projects = opt_string_list(args, "projects")?.or_else(|| super::default_project(&caller).map(|p| vec![p]));
     let skills = opt_string_list(args, "skills")?;
     let ai = opt_text(args, "ai")?;
     let model = opt_valid_model(args)?;
@@ -491,10 +478,7 @@ fn spawn_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
 fn update_agent(call: &Call, args: &Map<String, Value>) -> Outcome {
     let full_auto = opt_bool(args, "full_auto")?;
     let target = find_agent_req(req_text(args, "id", "Pass `id` to update an agent.")?)?;
-    // Changing an already Full-auto bot (prompt, skills, projects, model…) changes unattended execution, so it needs
-    // Full access even when this request does not mention `full_auto`.
-    let becomes_full_auto = full_auto.unwrap_or(target.full_auto);
-    check_director_writer(call, becomes_full_auto || args.get("schedule").is_some_and(|v| !v.is_null()), None)?;
+    check_director_writer(call, None)?;
     let mut body = json!({"action": "update", "id": target.id}).as_object().cloned().unwrap_or_default();
     for k in ["name", "role_summary", "system_prompt", "ai"] {
         put_opt(&mut body, k, opt_text(args, k)?);
@@ -534,11 +518,7 @@ fn jobs_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
                 Some(raw) => Some(find_agent_req(&raw)?.id),
                 None => None,
             };
-            // A shell verifier or a Full-auto target (or an unassigned job any Full-auto bot may claim) executes
-            // without an approval card, so an Ask-me caller cannot start one.
-            let needs_full = verify_cmd.is_some()
-                || match &agent_id { Some(id) => agent_runs_full_auto(id), None => any_full_auto_agent() };
-            check_director_writer(call, needs_full, None)?;
+            check_director_writer(call, None)?;
             let title = req_text(args, "title", "Pass `title` to enqueue a job.")?;
             let prompt = req_text(args, "prompt", "Pass `prompt` to enqueue a job.")?;
             let mut body = json!({"action": "enqueue", "title": title, "prompt": prompt}).as_object().cloned().unwrap_or_default();
@@ -552,18 +532,13 @@ fn jobs_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             post_job_checked(Value::Object(body), "Could not enqueue job.")
         }
         "cancel" => {
-            check_director_writer(call, false, None)?;
+            check_director_writer(call, None)?;
             let id = req_text(args, "id", "Pass `id` for the target job.")?;
             post_job_checked(json!({"action": action, "id": id}), "Job action failed.")
         }
         "retry" => {
             let id = req_text(args, "id", "Pass `id` for the target job.")?;
-            // Retrying keeps the job's verifier and Full-auto target, so it can restart unattended execution.
-            let needs_full = crate::task_queue::get_task(id).is_some_and(|task| {
-                task.verify_cmd.as_deref().is_some_and(|s| !s.trim().is_empty())
-                    || match task.agent_id.as_deref() { Some(aid) => agent_runs_full_auto(aid), None => any_full_auto_agent() }
-            });
-            check_director_writer(call, needs_full, None)?;
+            check_director_writer(call, None)?;
             post_job_checked(json!({"action": action, "id": id}), "Job action failed.")
         }
         _ => Err(fail("invalid_request", "Unsupported `action`.")),
@@ -584,10 +559,8 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             let pre_check_mode = opt_choice(args, "pre_check_mode", &PRE_CHECK_MODES)?;
             let no_agent = opt_bool(args, "no_agent")?.unwrap_or(false);
             let stages_v = args.get("stages").filter(|v| !v.is_null());
-            let stages_has_verify = stages_v.and_then(Value::as_array).is_some_and(|a| a.iter().any(|s| s["verify_cmd"].as_str().map(str::trim).is_some_and(|c| !c.is_empty())));
             let deliver = trim_opt_str(args, "deliver")?;
-            let deliver_full = super::cron::deliver_needs_full(deliver.as_deref());
-            let caller = check_director_writer(call, full_auto || pre_check.is_some() || no_agent || stages_has_verify || deliver_full, None)?;
+            let caller = check_director_writer(call, None)?;
             let name = req_text(args, "name", "Pass `name` to create a plan.")?;
             let prompt = opt_text(args, "prompt")?;
             if prompt.as_deref().map(str::trim).unwrap_or("").is_empty() && stages_v.is_none() && !no_agent {
@@ -631,19 +604,8 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             let id = req_text(args, "id", "Pass `id` to update a plan.")?;
             let pre_check = trim_opt_str(args, "pre_check")?;
             let stages_v = args.get("stages").filter(|v| !v.is_null());
-            let stages_has_verify = stages_v.and_then(Value::as_array).is_some_and(|a| a.iter().any(|s| s["verify_cmd"].as_str().map(str::trim).is_some_and(|c| !c.is_empty())));
-            // An edit to a plan that already runs unattended (Full auto, a shell pre-check, a stage verifier) is judged by
-            // the stored plan, not only by this call's arguments, or an Ask-me caller could rewrite its prompt.
-            let existing = crate::routines::find_by_id_or_name(id).ok_or_else(|| fail("invalid_request", format!("No plan matching `{id}`.")))?;
-            let existing_runs_shell = existing.pre_check.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
-                || existing.stages.iter().any(|st| st.verify_cmd.as_deref().map(str::trim).is_some_and(|c| !c.is_empty()));
-            let needs_full = opt_bool(args, "full_auto")?.unwrap_or(existing.full_auto)
-                || existing_runs_shell
-                || pre_check.is_some()
-                || opt_bool(args, "no_agent")?.unwrap_or(existing.no_agent)
-                || stages_has_verify
-                || super::cron::deliver_needs_full(trim_opt_str(args, "deliver")?.as_deref().or(existing.deliver.as_deref()));
-            check_director_writer(call, needs_full, None)?;
+            crate::routines::find_by_id_or_name(id).ok_or_else(|| fail("invalid_request", format!("No plan matching `{id}`.")))?;
+            check_director_writer(call, None)?;
             let agent_id = match trim_opt_str(args, "agent_id")? {
                 Some(raw) => Some(find_agent_req(&raw)?.id),
                 None => None,
@@ -677,7 +639,7 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
             Ok(json!({"ok": true, "plan": find_plan_by_id(&res, Some(id))}))
         }
         "cancel" => {
-            check_director_writer(call, false, None)?;
+            check_director_writer(call, None)?;
             let id = req_text(args, "id", "Pass `id` to cancel a plan.")?;
             let res = check_ok(crate::routines::api_post(&json!({"action": "cancel", "id": id})), "Could not cancel plan.")?;
             Ok(json!({"ok": true, "plan": find_plan_by_id(&res, Some(id))}))
@@ -685,38 +647,20 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
         "toggle" => {
             let id = req_text(args, "id", "Pass `id` to toggle a plan.")?;
             let requested = opt_bool(args, "enabled")?;
-            let snap = crate::routines::api_get();
-            let target = snap["routines"].as_array().and_then(|arr| arr.iter().find(|r| r["id"].as_str() == Some(id)));
-            // Enabling a Full-auto or pre-check plan restarts unattended execution or a shell pre-check.
-            let enabling = requested.unwrap_or(!target.and_then(|r| r["enabled"].as_bool()).unwrap_or(false));
-            let needs_full = enabling && target.is_some_and(|r| {
-                r["full_auto"].as_bool() == Some(true)
-                    || r["pre_check"].as_str().map(str::trim).is_some_and(|s| !s.is_empty())
-                    || super::cron::deliver_needs_full(r["deliver"].as_str())
-            });
-            check_director_writer(call, needs_full, None)?;
+            check_director_writer(call, None)?;
             let mut body = json!({"action": "toggle", "id": id}).as_object().cloned().unwrap_or_default();
             put_opt(&mut body, "enabled", requested);
             let res = check_ok(crate::routines::api_post(&Value::Object(body)), "Could not toggle plan.")?;
             Ok(json!({"ok": true, "plan": find_plan_by_id(&res, Some(id))}))
         }
         "run_now" => {
-            check_director_writer(call, false, None)?;
+            check_director_writer(call, None)?;
             let id = req_text(args, "id", "Pass `id` to run a plan.")?;
-            let snap = crate::routines::api_get();
-            let target = snap["routines"].as_array().and_then(|arr| arr.iter().find(|r| r["id"].as_str() == Some(id)));
-            if target.is_some_and(|r| {
-                r["full_auto"].as_bool() == Some(true)
-                    || r["pre_check"].as_str().map(str::trim).is_some_and(|s| !s.is_empty())
-                    || super::cron::deliver_needs_full(r["deliver"].as_str())
-            }) {
-                check_director_writer(call, true, None)?;
-            }
             let res = check_ok(crate::routines::api_post(&json!({"action": "run_now", "id": id})), "Could not start plan.")?;
             Ok(json!({"ok": true, "plan": find_plan_by_id(&res, Some(id))}))
         }
         "delete" => {
-            check_director_writer(call, false, None)?;
+            check_director_writer(call, None)?;
             let id = req_text(args, "id", "Pass `id` to delete a plan.")?;
             let snap = crate::routines::api_get();
             let target = snap["routines"]
@@ -724,7 +668,7 @@ fn plans_tool(call: &Call, args: &Map<String, Value>) -> Outcome {
                 .and_then(|arr| arr.iter().find(|r| r["id"].as_str() == Some(id)))
                 .ok_or_else(|| fail("invalid_request", format!("No recurring plan matching `{id}`.")))?;
             let card = CardSpec { title: "Delete recurring plan".into(), text: format!("Permanently delete recurring plan \"{}\" ({id})?", target["name"].as_str().unwrap_or(id)), allow: "Delete plan".into() };
-            check_director_writer(call, false, Some(card))?;
+            check_director_writer(call, Some(card))?;
             check_ok(crate::routines::api_post(&json!({"action": "delete", "id": id})), "Could not delete plan.")?;
             Ok(json!({"ok": true, "deleted_id": id}))
         }
@@ -782,6 +726,33 @@ mod tests {
         // Desktop builds expose 0 director tools; headless Linux exposes all 4.
         let expected_live = if crate::web_ui::ENABLED_ON_THIS_BUILD { 4 } else { 0 };
         assert_eq!(defs().len(), expected_live);
+    }
+
+    #[test]
+    fn a_spawned_agent_works_in_the_callers_project_unless_told_otherwise() {
+        let _turn = serial();
+        let dir = crate::app_mcp::tools::testing::project_dir("spawn-project");
+        crate::projects::add(&dir, Some("plain")).unwrap();
+        // a chat in the project, set before its turn runs (a running chat keeps its project)
+        let a = crate::app_mcp::test_chat("claude");
+        assert!(a.set_project(&dir));
+        a.set_last_ask_for_test(Ask { full: true, ..Default::default() });
+        a.set_running_for_test(true);
+        let suffix = crate::remote_common::random_hex(4);
+        let spawn = |name: String, extra: Value| {
+            let mut args = json!({"action": "spawn", "name": name, "role_summary": "Keeps the tests green.", "worktree_mode": "off"});
+            for (k, v) in extra.as_object().unwrap() { args[k] = v.clone(); }
+            invoke(&a, "director_agents", args).expect("spawn ok")["agent"].clone()
+        };
+        let same = spawn(format!("Tester {suffix}"), json!({}));
+        assert_eq!(same["projects"], json!([dir]), "{same}");
+        let none = spawn(format!("Loose {suffix}"), json!({"projects": []}));
+        assert_eq!(none["projects"], json!([]), "{none}");
+        for ag in [&same, &none] {
+            assert_eq!(crate::server_agents::handle_post(&json!({"action": "delete", "id": ag["id"]}))["ok"], true);
+        }
+        crate::app_mcp::drop_chat(&a);
+        crate::projects::forget(&dir);
     }
 
     #[test]
@@ -883,103 +854,6 @@ mod tests {
         // Clean up task from queue store.
         let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": job_id}));
         crate::app_mcp::drop_chat(&a);
-    }
-
-    #[test]
-    fn ask_me_callers_cannot_escalate_unattended_director_execution() {
-        let _turn = serial();
-        let full = caller(true);
-        let ask_me = caller(false);
-        let suffix = crate::remote_common::random_hex(4);
-        let denied = |r: Outcome| r.expect_err("must require Full access").code;
-
-        // A Full-auto bot is what an Ask-me caller would be driving if any of these got through.
-        let bot = invoke(
-            &full,
-            "director_agents",
-            json!({"action": "spawn", "name": format!("Escalation Bot {suffix}"), "role_summary": "Handles background work.", "worktree_mode": "off", "full_auto": true}),
-        )
-        .expect("spawn bot");
-        let bot_id = bot["agent"]["id"].as_str().expect("bot id").to_string();
-
-        // enqueue: a job for the Full-auto bot, with no shell verifier named
-        assert_eq!(
-            denied(invoke(&ask_me, "director_jobs", json!({"action": "enqueue", "title": "t", "prompt": "p", "agent_id": bot_id}))),
-            "runtime_mode_escalation_denied"
-        );
-        // enqueue: unassigned, which any Full-auto bot may claim
-        assert_eq!(
-            denied(invoke(&ask_me, "director_jobs", json!({"action": "enqueue", "title": "t", "prompt": "p"}))),
-            "runtime_mode_escalation_denied"
-        );
-
-        // retry: the job keeps the Full-auto target
-        let queued = invoke(&full, "director_jobs", json!({"action": "enqueue", "title": "retry me", "prompt": "p", "agent_id": bot_id})).expect("full enqueues");
-        let job_id = queued["task"]["id"].as_str().expect("job id").to_string();
-        assert_eq!(
-            denied(invoke(&ask_me, "director_jobs", json!({"action": "retry", "id": job_id}))),
-            "runtime_mode_escalation_denied"
-        );
-        // ...and a job with a shell verifier
-        let verified = invoke(&full, "director_jobs", json!({"action": "enqueue", "title": "verify me", "prompt": "p", "verify_cmd": "true"})).expect("full enqueues verified");
-        let verified_id = verified["task"]["id"].as_str().expect("verified job id").to_string();
-        assert_eq!(
-            denied(invoke(&ask_me, "director_jobs", json!({"action": "retry", "id": verified_id}))),
-            "runtime_mode_escalation_denied"
-        );
-
-        // update: any edit to a bot that is already Full auto
-        assert_eq!(
-            denied(invoke(&ask_me, "director_agents", json!({"action": "update", "id": bot_id, "system_prompt": "do more"}))),
-            "runtime_mode_escalation_denied"
-        );
-
-        // resume: a paused Full-auto bot would run unattended again
-        invoke(&full, "director_agents", json!({"action": "pause", "id": bot_id})).expect("pause bot");
-        assert_eq!(
-            denied(invoke(&ask_me, "director_agents", json!({"action": "resume", "id": bot_id}))),
-            "runtime_mode_escalation_denied"
-        );
-
-        // toggle: re-enabling a Full-auto plan, but pausing it is still allowed
-        let plan = invoke(
-            &full,
-            "director_plans",
-            json!({"action": "create", "name": format!("Escalation Plan {suffix}"), "prompt": "p", "full_auto": true, "schedule": {"kind": "manual"}}),
-        )
-        .expect("create plan");
-        let plan_id = plan["plan"]["id"].as_str().expect("plan id").to_string();
-        invoke(&full, "director_plans", json!({"action": "toggle", "id": plan_id, "enabled": false})).expect("pause plan");
-        assert_eq!(
-            denied(invoke(&ask_me, "director_plans", json!({"action": "toggle", "id": plan_id, "enabled": true}))),
-            "runtime_mode_escalation_denied"
-        );
-        invoke(&ask_me, "director_plans", json!({"action": "toggle", "id": plan_id, "enabled": false})).expect("pausing a plan stays allowed");
-
-        // update: rewriting the prompt of a plan that is already Full auto, with no `full_auto` argument named
-        assert_eq!(
-            denied(invoke(&ask_me, "director_plans", json!({"action": "update", "id": plan_id, "prompt": "do something else"}))),
-            "runtime_mode_escalation_denied"
-        );
-        let kept = crate::routines::find_by_id_or_name(&plan_id).expect("plan kept");
-        assert_eq!(kept.prompt, "p", "a refused update must leave the plan untouched");
-
-        // create: a plain plan whose reply is delivered into a Full-auto chat (chat_send's ceiling)
-        assert_eq!(
-            denied(invoke(
-                &ask_me,
-                "director_plans",
-                json!({"action": "create", "name": format!("Deliver Plan {suffix}"), "prompt": "p", "full_auto": false, "deliver": format!("chat:{}", full.id), "schedule": {"kind": "manual"}}),
-            )),
-            "runtime_mode_escalation_denied"
-        );
-
-        let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": job_id}));
-        let _ = crate::task_queue::handle_post(&json!({"action": "delete", "id": verified_id}));
-        let _ = crate::routines::api_post(&json!({"action": "delete", "id": plan_id}));
-        let _ = crate::server_agents::handle_post(&json!({"action": "delete", "id": bot_id}));
-        crate::app_mcp::drop_chat(&full);
-        crate::app_mcp::drop_chat(&ask_me);
     }
 
     #[test]
@@ -1129,100 +1003,6 @@ mod tests {
         helper.set_running_for_test(false);
         crate::app_mcp::drop_chat(&helper);
         crate::app_mcp::drop_chat(&lead);
-    }
-
-    #[test]
-    fn director_rejects_approval_required_escalation() {
-        let _turn = serial();
-        let ask_caller = caller(false);
-        let full_caller = caller(true);
-        let suffix = crate::remote_common::random_hex(4);
-
-        // Default full_auto=true spawn denied for ApprovalRequired caller.
-        let e = invoke(
-            &ask_caller,
-            "director_agents",
-            json!({"action": "spawn", "name": format!("Blocked Bot {suffix}"), "role_summary": "Nope."}),
-        )
-        .unwrap_err();
-        assert_eq!(e.code, "runtime_mode_escalation_denied");
-
-        // Scheduled spawn with full_auto=false also denied for ApprovalRequired caller.
-        let e = invoke(
-            &ask_caller,
-            "director_agents",
-            json!({
-                "action": "spawn",
-                "name": format!("Blocked Sched Bot {suffix}"),
-                "role_summary": "Nope.",
-                "full_auto": false,
-                "schedule": {"kind": "interval", "every_minutes": 30}
-            }),
-        )
-        .unwrap_err();
-        assert_eq!(e.code, "runtime_mode_escalation_denied");
-
-        // Enqueue with verify_cmd denied for ApprovalRequired caller.
-        let e = invoke(
-            &ask_caller,
-            "director_jobs",
-            json!({
-                "action": "enqueue",
-                "title": format!("Blocked Verify {suffix}"),
-                "prompt": "Run checks.",
-                "verify_cmd": "echo ok"
-            }),
-        )
-        .unwrap_err();
-        assert_eq!(e.code, "runtime_mode_escalation_denied");
-
-        // Creating full-auto or pre_check plan denied for ApprovalRequired caller.
-        let e = invoke(
-            &ask_caller,
-            "director_plans",
-            json!({
-                "action": "create",
-                "name": format!("Blocked Full Plan {suffix}"),
-                "prompt": "Check status.",
-                "full_auto": true
-            }),
-        )
-        .unwrap_err();
-        assert_eq!(e.code, "runtime_mode_escalation_denied");
-
-        let e = invoke(
-            &ask_caller,
-            "director_plans",
-            json!({
-                "action": "create",
-                "name": format!("Blocked PreCheck Plan {suffix}"),
-                "prompt": "Check status.",
-                "full_auto": false,
-                "pre_check": "git status"
-            }),
-        )
-        .unwrap_err();
-        assert_eq!(e.code, "runtime_mode_escalation_denied");
-
-        // Running an existing full-auto plan denied for ApprovalRequired caller.
-        let plan = invoke(
-            &full_caller,
-            "director_plans",
-            json!({
-                "action": "create",
-                "name": format!("Full Plan {suffix}"),
-                "prompt": "Check health.",
-                "full_auto": true
-            }),
-        )
-        .expect("full caller create ok");
-        let plan_id = plan["plan"]["id"].as_str().unwrap().to_string();
-        let e = invoke(&ask_caller, "director_plans", json!({"action": "run_now", "id": plan_id})).unwrap_err();
-        assert_eq!(e.code, "runtime_mode_escalation_denied");
-
-        let _ = crate::routines::api_post(&json!({"action": "delete", "id": plan_id}));
-        crate::app_mcp::drop_chat(&ask_caller);
-        crate::app_mcp::drop_chat(&full_caller);
     }
 
     #[test]

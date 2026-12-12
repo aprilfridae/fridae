@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fridae</title>
+<title>fridae</title>
 <link rel="icon" type="image/png" href="/logo.png">
 <style>
 @font-face { font-family: "Geist"; src: url("/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
@@ -137,7 +137,7 @@ button.g-row:hover .go { color: var(--text); transform: translate(1px, -1px); }
 
 /* ---------- frame & chat ---------- */
 .app { height: 100%; display: grid; grid-template-columns: var(--side-col) minmax(0, 1fr); }
-.brand img, body.working .sigil { animation: logo-turn 10s linear infinite; }
+/* the fridae logo (top bar, a new chat's welcome) stays still: work already shows in the chat and its row */
 .nav .tab .n.strong { font-weight: 700; color: var(--text); }
 .body { position: relative; display: grid; min-height: 0; min-width: 0; }
 .body.with-board { grid-template-columns: minmax(0, 1fr) auto; }
@@ -682,7 +682,7 @@ html[data-appearance="light"] {
 const ROLES = "canvas sidebar surface surfaceOverlay text textMuted sidebarMutedForeground border input focus accent accentForeground messageSurface accentSurface messageAction messageActionHover error warning sidebarRowHover sidebarRowSelected sidebarBorder codeBackground sidebarForeground iconMuted errorForeground warningForeground".split(" ");
 const P = (line) => Object.fromEntries(line.split("|").map((v, i) => [ROLES[i], v]));
 const THEMES = {
-  fridae: { name: "Fridae", own: true,
+  fridae: { name: "fridae", own: true,
     light: Object.assign({ own: true }, P("#fcfcfc|#fafafa|#ffffff|#ffffff|#27272a|#71717b|#52525c|#e4e4e7|#d4d4d8|#27272a|#27272a|#ffffff|#f4f4f5|#f4f4f5|#27272a|#3f3f46|#e5484d|#b7791f|#fcfcfc|#ffffff|#e4e4e7|#ffffff|#27272a|#71717b|#c10007|#bb4d00"), { focusRing: "rgba(0, 0, 0, 0.6)" }),
     dark: P("#0b0b0c|#111112|#111112|#18181a|#ececed|#8b8b90|#a0a0a4|rgba(255, 255, 255, 0.08)|rgba(255, 255, 255, 0.15)|#ececed|#ececed|#0b0b0c|#18181a|#18181a|#ececed|#ffffff|#e5484d|#e5a23c|#18181a|#1c1c1e|rgba(255, 255, 255, 0.08)|#111112|#ececed|#8b8b90|#e5484d|#e5a23c") },
 };

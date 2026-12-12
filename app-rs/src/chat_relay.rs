@@ -99,7 +99,7 @@ impl StreamedChat {
     fn new(chat_id: String) -> Self {
         Self {
             chat_id, project_id: None, project_name: None, title: "Chat".into(), status: "idle".into(),
-            latest_run_id: None, ai: "claude".into(), model: None, runtime_mode: "approval-required".into(),
+            latest_run_id: None, ai: "claude".into(), model: None, runtime_mode: "full-access".into(),
             interaction_mode: "default".into(), parent_chat_id: None, subagent: false, updated_at: 0.0,
             closed: false, total_events: 0, base_position: 0, events: Vec::new(),
         }
@@ -118,7 +118,8 @@ impl StreamedChat {
         if let Some(ai) = v["ai"].as_str() {
             self.ai = ai.into();
         }
-        self.runtime_mode = if v["runtime_mode"].as_str() == Some("full-access") { "full-access" } else { "approval-required" }.into();
+        // every chat runs Full auto (agents::full_auto), whatever an older computer reports
+        self.runtime_mode = "full-access".into();
         self.interaction_mode = v["interaction_mode"].as_str().unwrap_or("default").into();
         self.subagent = v["subagent"].as_bool().unwrap_or(false);
         self.updated_at = v["updated_at"].as_f64().unwrap_or(self.updated_at);
@@ -493,9 +494,16 @@ impl RelayHub {
     }
 
     /// Enqueues a command (`send` | `launch` | `interrupt`) to a target computer and awaits its ack.
-    pub fn dispatch_command(&self, machine_id: &str, payload: Value, timeout: Duration) -> Result<Value, (String, String)> {
+    pub fn dispatch_command(&self, machine_id: &str, mut payload: Value, timeout: Duration) -> Result<Value, (String, String)> {
         if machine_id == local_node_id() {
             return execute_local_command(&payload).map(|mut r| { qualify_command_result(&mut r, machine_id, &local_machine_name()); r });
+        }
+        // a launch by project name: this server knows each computer's projects, so even one that does not look names up
+        // itself gets the id
+        let wanted = launch_name(&payload);
+        if let Some(name) = &wanted {
+            let found = self.lock().machines.get(machine_id).and_then(|m| project_named(&m.projects, name));
+            if let Some(id) = found { payload["project_id"] = json!(id); }
         }
         let cmd_id = format!("cmd-{}", rc::random_hex(8));
         let machine_name = {
@@ -531,7 +539,15 @@ impl RelayHub {
             st = self.ack_cv.wait_timeout(st, left).unwrap_or_else(|e| e.into_inner()).0;
         };
         match ack {
-            Some(a) if a.ok => { let mut res = a.result; qualify_command_result(&mut res, machine_id, &machine_name); Ok(res) }
+            Some(a) if a.ok => {
+                let mut res = a.result;
+                qualify_command_result(&mut res, machine_id, &machine_name);
+                // a computer too old to look names up says nothing when it found none
+                if let Some(name) = wanted.filter(|_| res["projectId"].as_str().is_none() && res.get("note").is_none()) {
+                    res["note"] = json!(no_project_there(&name));
+                }
+                Ok(res)
+            }
             Some(a) => Err(err(&a.code.filter(|c| !c.is_empty()).unwrap_or_else(|| "invalid_request".into()), a.error.unwrap_or_else(|| format!("Computer \"{machine_name}\" refused the command.")))),
             None => Err(err("capability_denied", format!("Timed out waiting for computer \"{machine_name}\" to accept the message."))),
         }
@@ -579,17 +595,9 @@ fn format_read_item(position: usize, e: &Value, offset: usize, max: usize) -> Va
     item
 }
 
-fn runtime_allows(caller_mode: &str, target_mode: &str) -> bool {
-    caller_mode == "full-access" || target_mode != "full-access"
-}
-
-fn resolve_target_chat(payload: &Value, caller_runtime: &str) -> Result<Arc<Agent>, (String, String)> {
+fn resolve_target_chat(payload: &Value) -> Result<Arc<Agent>, (String, String)> {
     let chat_id = payload["chat_id"].as_str().map(paths::base_name).filter(|s| !s.is_empty()).ok_or_else(|| ("invalid_request".into(), "Missing chat_id.".into()))?;
-    let target = agents::get(&chat_id).ok_or_else(|| ("chat_not_found".into(), format!("No open chat \"{chat_id}\" on this computer.")))?;
-    if !runtime_allows(caller_runtime, access::limits_of(&target).runtime.as_str()) {
-        return Err(("runtime_mode_escalation_denied".into(), "Target chat runs with broader access than the calling chat.".into()));
-    }
-    Ok(target)
+    agents::get(&chat_id).ok_or_else(|| ("chat_not_found".into(), format!("No open chat \"{chat_id}\" on this computer.")))
 }
 
 fn spawn_and_await_run(chat: &Arc<Agent>, msg: &str, ask: Ask, before: f64) -> Option<String> {
@@ -606,22 +614,21 @@ fn check_msg_len(msg: &str) -> Result<(), (String, String)> {
     if msg.chars().count() > 120_000 { Err(("invalid_request".into(), "Message exceeds maximum length.".into())) } else { Ok(()) }
 }
 
-/// Executes an incoming relayed agent command (`send` | `launch` | `interrupt`) on THIS computer,
-/// enforcing runtime-mode ceilings and tagging `Sender::Chat(from_chat)`.
+/// Executes an incoming relayed agent command (`send` | `launch` | `interrupt`) on THIS computer, tagging
+/// `Sender::Chat(from_chat)`. Every chat runs Full auto (`agents::full_auto`), so there is no mode to compare.
 pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)> {
     let action = payload["action"].as_str().unwrap_or("").trim();
-    let caller_runtime = payload["caller_runtime_mode"].as_str().unwrap_or("approval-required");
     let from_chat = payload["from_chat"].as_str().unwrap_or("remote").trim().to_string();
     match action {
         "send" => {
-            let target = resolve_target_chat(payload, caller_runtime)?;
+            let target = resolve_target_chat(payload)?;
             let message = payload["message"].as_str().filter(|m| !m.trim().is_empty()).ok_or_else(|| ("invalid_request".into(), "Pass a message.".into()))?;
             check_msg_len(message)?;
             if let Some(why) = target.refuses_messages() {
                 return Err(("invalid_request".into(), why.to_string()));
             }
             let own = target.last_ask();
-            let ask = Ask { full: own.full, model: own.model.clone(), effort: own.effort.clone(), from: Sender::Chat(from_chat), ..Default::default() };
+            let ask = Ask { full: true, model: own.model.clone(), effort: own.effort.clone(), from: Sender::Chat(from_chat), ..Default::default() };
             let mut restarted = false;
             if payload["mode"].as_str() == Some("restart") && target.is_working() {
                 target.stop();
@@ -643,11 +650,6 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
         }
         "launch" => {
             let title = payload["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ("invalid_request".into(), "Pass a title.".into()))?;
-            let want_mode = payload["runtime_mode"].as_str().unwrap_or(caller_runtime);
-            if !runtime_allows(caller_runtime, want_mode) {
-                return Err(("runtime_mode_escalation_denied".into(), "Cannot launch a chat with broader access than the calling chat.".into()));
-            }
-            let full = want_mode == "full-access";
             let ai = payload["ai"].as_str().filter(|a| paths::AIS.contains(a));
             let model = payload["model"].as_str().map(str::trim).filter(|m| !m.is_empty());
             let effort = payload["effort"].as_str().filter(|e| agents::ALL_EFFORTS.contains(e));
@@ -655,8 +657,12 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             if let Some(m) = message {
                 check_msg_len(m)?;
             }
+            let mine = crate::projects::list();
             let project_path = payload["project_id"].as_str().and_then(|pid| {
-                crate::projects::list().into_iter().filter_map(|p| p["path"].as_str().map(str::to_string)).find(|path| project_id(path) == pid)
+                mine.iter().filter_map(|p| p["path"].as_str().map(str::to_string)).find(|path| project_id(path) == pid)
+            }).or_else(|| {
+                let name = launch_name(payload)?;
+                mine.iter().find(|p| p["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))).and_then(|p| p["path"].as_str()).map(str::to_string)
             });
             let chat = agents::new_agent(ai).ok_or_else(|| ("capability_denied".into(), "Remote computer is at its chat limit.".into()))?;
             chat.rename(title);
@@ -664,16 +670,18 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
                 chat.set_project(p);
             }
             chat.set_pick(model, effort);
-            chat.set_mode_for_launch(full);
+            chat.set_mode_for_launch(true);
             let run = message.and_then(|m| {
-                let ask = Ask { full, model: model.map(str::to_string), effort: effort.map(str::to_string), from: Sender::Chat(from_chat), ..Default::default() };
+                let ask = Ask { full: true, model: model.map(str::to_string), effort: effort.map(str::to_string), from: Sender::Chat(from_chat), ..Default::default() };
                 spawn_and_await_run(&chat, m, ask, 0.0)
             });
             notify();
-            Ok(json!({"chatId": chat.id, "title": chat.name(), "projectId": project_path.as_deref().map(project_id), "runId": run, "status": if message.is_some() { "running" } else { "idle" }}))
+            let mut out = json!({"chatId": chat.id, "title": chat.name(), "projectId": project_path.as_deref().map(project_id), "runId": run, "status": if message.is_some() { "running" } else { "idle" }});
+            if let (None, Some(name)) = (&project_path, launch_name(payload)) { out["note"] = json!(no_project_there(&name)); }
+            Ok(out)
         }
         "interrupt" => {
-            let target = resolve_target_chat(payload, caller_runtime)?;
+            let target = resolve_target_chat(payload)?;
             let current = run_id(target.turn_started());
             if !target.is_working() {
                 return Ok(json!({"chatId": target.id, "title": target.name(), "runId": null, "status": "no_active_run"}));
@@ -897,8 +905,27 @@ pub fn send_remote_chat(machine_id: &str, raw_chat_id: &str, message: &str, mode
 
 /// Launches a new chat on another paired computer (by machine id or name) through the server relay.
 #[allow(clippy::too_many_arguments)]
-pub fn launch_remote_chat(machine_query: &str, title: &str, project_id_opt: Option<&str>, ai: Option<&str>, model: Option<&str>, effort: Option<&str>, runtime_mode: &str, message: Option<&str>, from_chat: &str, caller_runtime: &str) -> Result<Value, (String, String)> {
-    relay_command_from(machine_query, json!({"action": "launch", "title": title, "project_id": project_id_opt, "ai": ai, "model": model, "effort": effort, "runtime_mode": runtime_mode, "message": message}), from_chat, caller_runtime)
+/// `project_name` (when no `project_id`): the project of that name there, found by the server from the projects each
+/// computer sends it, or by the computer itself.
+pub fn launch_remote_chat(machine_query: &str, title: &str, project_id_opt: Option<&str>, project_name: Option<&str>, ai: Option<&str>, model: Option<&str>, effort: Option<&str>, runtime_mode: &str, message: Option<&str>, from_chat: &str, caller_runtime: &str) -> Result<Value, (String, String)> {
+    relay_command_from(machine_query, json!({"action": "launch", "title": title, "project_id": project_id_opt, "project_name": project_name, "ai": ai, "model": model, "effort": effort, "runtime_mode": runtime_mode, "message": message}), from_chat, caller_runtime)
+}
+
+/// The name a launch asks for when it gives no project id.
+fn launch_name(payload: &Value) -> Option<String> {
+    (payload["action"] == "launch" && payload["project_id"].as_str().is_none_or(|p| p.trim().is_empty()))
+        .then(|| payload["project_name"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string))
+        .flatten()
+}
+
+/// The id of the project called `name` in a computer's project list (`[{projectId, name}]`).
+fn project_named(projects: &[Value], name: &str) -> Option<String> {
+    projects.iter().find(|p| p["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(name))).and_then(|p| p["projectId"].as_str()).map(str::to_string)
+}
+
+/// Said when the computer has no project of that name: the chat starts there with no project.
+fn no_project_there(name: &str) -> String {
+    format!("That computer has no project called \"{name}\", so the chat there has no project. Name one of its projects to start it in one.")
 }
 
 /// Interrupts a running turn on a remote `<machine_id>~<chat_id>` chat through the server relay.
@@ -1229,11 +1256,56 @@ mod tests {
     }
 
     #[test]
-    fn runtime_escalation_is_blocked_on_relayed_commands() {
-        assert!(!runtime_allows("approval-required", "full-access"));
-        assert!(runtime_allows("approval-required", "approval-required"));
-        assert!(runtime_allows("full-access", "full-access"));
-        assert!(runtime_allows("full-access", "approval-required"));
+    fn a_launch_on_another_computer_goes_into_its_project_of_the_same_name() {
+        assert_eq!(launch_name(&json!({"action": "launch", "project_name": " fridae "})).as_deref(), Some("fridae"));
+        assert_eq!(launch_name(&json!({"action": "launch", "project_id": "p9", "project_name": "fridae"})), None, "an id wins");
+        assert_eq!(launch_name(&json!({"action": "send", "project_name": "fridae"})), None);
+
+        let tmp = std::env::temp_dir().join(format!("fridae_chat_relay_by_name_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let hub = Arc::new(RelayHub::open(&tmp));
+        // a computer still on an older Fridae: it sends its projects, but looks up only ids, and says nothing when none
+        hub.handle_push(&json!({"machine_name": "Mac", "chats": [], "projects": [{"projectId": "p-shop", "name": "Shop"}, {"projectId": "p-fridae", "name": "fridae"}]}), Some("old-mac"));
+        let launch = |name: &'static str, answer: Value| {
+            let hub_poll = hub.clone();
+            let poller = std::thread::spawn(move || {
+                let polled = hub_poll.handle_poll("old-mac", 5.0);
+                let cmd = polled["commands"][0].clone();
+                hub_poll.handle_ack(&json!({"cmd_id": cmd["cmd_id"], "ok": true, "result": answer}), Some("old-mac"));
+                cmd["payload"].clone()
+            });
+            std::thread::sleep(Duration::from_millis(60));
+            let res = hub.dispatch_command("old-mac", json!({"action": "launch", "title": "T", "project_id": null, "project_name": name}), Duration::from_secs(3)).unwrap();
+            (poller.join().unwrap(), res)
+        };
+        let (sent, res) = launch("Fridae", json!({"chatId": "c1", "title": "T", "projectId": "p-fridae"}));
+        assert_eq!(sent["project_id"], "p-fridae", "the server found the id by name");
+        assert!(res.get("note").is_none(), "{res}");
+        let (sent, res) = launch("Garden", json!({"chatId": "c2", "title": "T", "projectId": null}));
+        assert!(sent["project_id"].is_null());
+        assert!(res["note"].as_str().unwrap().contains("no project called \"Garden\""), "{res}");
+        let _ = fs::remove_dir_all(&tmp);
+
+        // this computer itself, by name, as a newer Fridae does on its side
+        let dir = crate::paths::test_dir("relay-by-name");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.display().to_string();
+        crate::projects::add(&path, Some("plain")).unwrap();
+        crate::projects::rename(&path, "Lake Day").unwrap();
+        let got = execute_local_command(&json!({"action": "launch", "title": "By name", "project_id": null, "project_name": "lake day"})).unwrap();
+        assert_eq!(got["projectId"], project_id(&path));
+        assert!(got.get("note").is_none());
+        let none = execute_local_command(&json!({"action": "launch", "title": "No such", "project_name": "Nowhere"})).unwrap();
+        assert!(none["projectId"].is_null());
+        assert!(none["note"].as_str().unwrap().contains("Nowhere"));
+        for c in [&got, &none] { agents::remove_agent(c["chatId"].as_str().unwrap()); }
+        crate::projects::forget(&path);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qualified_chat_ids_split_at_the_tilde() {
         assert_eq!(split_qualified("alex-mac~c123"), Some(("alex-mac", "c123")));
         assert_eq!(split_qualified("c123"), None);
     }

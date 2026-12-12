@@ -1,6 +1,9 @@
 /* The top bar of the sidebar and of every panel that takes its place (Settings, Usage, Agents): the Fridae logo and
-   name centred between back and forward, over a small night sky in the theme's accent colour that slowly twinkles. */
+   name centred between back and forward, over a small night sky in the theme's accent colour that slowly twinkles.
+   On the Mac the system's close, minimise and full screen buttons sit at the bar's left, so there the logo and name
+   stay in the middle and back and forward follow the name, all on one line with the window's buttons. */
 import { Brand } from "../ui/Brand";
+import { macFrame } from "../ui/WindowBar";
 import { back, forward, useHistory } from "./history";
 
 // Fixed star field (seeded, so it never jumps between reloads): three layers that twinkle out of step.
@@ -28,12 +31,24 @@ const Arrow = (d: string) => <svg width="15" height="15" viewBox="0 0 16 16" fil
 
 export function SideHead() {
   const { canBack, canForward } = useHistory();
+  const toBack = <button type="button" class="icon sh-btn" aria-label="Back" title="Back" disabled={!canBack} onClick={back}>{Arrow("M13 8H3.5M7.5 4 3.5 8l4 4")}</button>;
+  const toForward = <button type="button" class="icon sh-btn" aria-label="Forward" title="Forward" disabled={!canForward} onClick={forward}>{Arrow("M3 8h9.5M8.5 4l4 4-4 4")}</button>;
+  if (macFrame()) {
+    return (
+      <div class="side-top mac">
+        <Sky />
+        <span class="sh-lights" aria-hidden="true" />
+        <Brand />
+        <span class="sh-nav">{toBack}{toForward}</span>
+      </div>
+    );
+  }
   return (
     <div class="side-top">
       <Sky />
-      <button type="button" class="icon sh-btn" aria-label="Back" title="Back" disabled={!canBack} onClick={back}>{Arrow("M13 8H3.5M7.5 4 3.5 8l4 4")}</button>
+      {toBack}
       <Brand />
-      <button type="button" class="icon sh-btn" aria-label="Forward" title="Forward" disabled={!canForward} onClick={forward}>{Arrow("M3 8h9.5M8.5 4l4 4-4 4")}</button>
+      {toForward}
     </div>
   );
 }

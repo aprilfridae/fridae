@@ -83,8 +83,16 @@ A clean-room Rust + Preact fork of [T3 Code](https://github.com/pingdotgg/t3code
 - **Pictures in replies.** When an AI shows a picture on your computer in its reply (`![what](/path/to/it.png)`),
   the chat shows the picture itself, not a link to it; press it to see it large.
 - **Fold any project.** Its arrow, or pressing the project you are in, folds its chats away and opens them again.
-- **Right-click anything in the sidebar.** Projects, chats and experts each have a menu: rename, close, delete,
-  pin a chat to the top of its project, or archive a finished one out of the list (Settings, Chats, **Archived
+- **Chats sort themselves.** The sidebar lists them under **Pinned**, **Active**, **Working**, **Snoozed** and
+  **Settled**; each heading folds, and empty ones are not drawn. A busy chat steps aside into Working and comes back
+  to Active when it finishes or needs you. A chat that finished while you were elsewhere has a dot and a heavier
+  title until you open it. Chats a chat starts, and its forks, sit together under the first chat's name; **Add to
+  group…** makes a group of your own.
+- **Settle and snooze.** Hover a chat for **Snooze** and **Settle**. Settle closes it (it stays saved, under
+  Settled, and **Undo** takes it back for five seconds); press Settle and drag over the rows below to settle a run
+  of them. Snooze hides a chat until a time you pick: it keeps working, and wakes early if it needs you.
+- **Right-click anything in the sidebar.** Projects, chats and experts each have a menu: rename, pin, mark unread,
+  settle, snooze, group, move, delete, or archive a finished chat out of the list (Settings, Chats, **Archived
   chats**, or find it with <kbd>⌘</kbd> <kbd>K</kbd>). A deleted chat can be put back.
 - **Move a chat to another project.** Drag its row onto another project (or **No project**), or use **Move to** in
   its right-click menu. A chat already started carries on in the new project's folder with everything said so far.
@@ -118,7 +126,7 @@ in Cursor, Codex, Gemini CLI and other agents.
 
 ## Download
 
-The latest version is **3.0.13**. Pick the download for your computer from the [latest release](../../releases/latest):
+The latest version is **3.0.15**. Pick the download for your computer from the [latest release](../../releases/latest):
 
 | Your computer | Download | Status |
 |---|---|---|
@@ -245,8 +253,9 @@ Fridae's own folder and brought up to date after every turn, and every chat asks
   Markdown** to your Downloads. Experts a
   Lead starts are chats of their own, listed under the Lead's chat in the sidebar; press one to read that
   expert's work, or stop it. Stop on an ordinary chat stops the helpers it started too (a Studio Lead's experts
-  finish their work). Gemini's own helpers show there too, each as a chat under the one that started it
-  (to read only: they take no messages, and don't count toward the chats open at once). Finished helpers fold away;
+  finish their work). The helpers Claude and Gemini start on their own show there too, each as a chat under the
+  one that started it (to read only: they take no messages, and don't count toward the chats open at once).
+  Finished helpers fold away;
   the arrow beside the chat brings them back, and if you are reading one when it finishes you go back to the chat
   that started it. When the AI ends by saying what it is waiting for or needs from you, that shows as a quiet line
   under its reply.
@@ -305,7 +314,7 @@ out).
 When an AI needs something from you, it asks one question at a time, as a small card in the chat: a few choices with
 its pick first, **Or say it your way…**, and **Not right now** (it then carries on with its best guess and says what it
 assumed). Your answer goes as your own message and the card folds to one line; a skipped one has **Answer now**. Only
-one card shows in a chat at a time, and a chat with a question waiting has a dot in the sidebar. The buttons on what
+one card shows in a chat at a time, and a chat with a question waiting says **Needs you** in the sidebar. The buttons on what
 waits for you (**Approve**, **Ask for changes**, **Done**, **Not right now**, **Do later**) also tell the AI, so an idle
 chat carries on by itself.
 
@@ -351,7 +360,7 @@ Knowledge folder, quotes your own words, and can be undone.
 - **One question at a time.** When an AI needs you, it asks one question as a compact card: a few choices with its
   pick first, **Or say it your way…**, and **Not right now** (it carries on with its best guess and says what it
   assumed). Your answer goes as your own message and the card folds to one line. Only one card shows in a chat at a
-  time, and a chat with a question waiting has a dot in the sidebar.
+  time, and a chat with a question waiting says **Needs you** in the sidebar.
 
 Your notes stay on this computer, and nothing is erased: an undone or tidied file goes to a `.trash` or `.archive`
 folder, and the history of every change sits in `Knowledge/.fridae-learning/`.

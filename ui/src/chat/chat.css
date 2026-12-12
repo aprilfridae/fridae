@@ -332,12 +332,22 @@ button.pname.with-ico > span:last-child { min-width: 0; overflow: hidden; text-o
 @keyframes pk-arrive { from { opacity: .6; transform: translateY(3px); } }
 
 .composer .sprout.feedback { z-index:25; }
+/* Every message the box (or the chat's bar) grows out keeps clear of its edges: the same room above and below the
+   words, more at the sides (user, 2026-12-12: "GIVE ALL MESSAGES MORE MARGIN THAT COME FROM COMPOSER"). */
 .composer-feedback {
   max-width:min(52ch,var(--sp-room,calc(100cqw - 72px))); max-height:30vh;
-  overflow:auto; overflow-wrap:anywhere; padding:9px 6px 7px;
+  overflow:auto; overflow-wrap:anywhere; padding:13px 20px;
   font-size:13px; line-height:1.45; text-align:center;
+  /* a long message never leaves one word alone on its last line (the box still hugs the words) */
+  text-wrap:pretty;
 }
+/* With its icon (coffee.css): the icon sits inside that room, centred on the first line, as far from the side as the
+   words are from the other one; the words then read from the icon. Scoped to where it shows, to outrank coffee.css. */
+body :is(.sprout, .top-note) .composer-feedback.coffee-inline:not(:empty) { padding-inline-start:52px; min-height:0; text-align:start; }
+body :is(.sprout, .top-note) .composer-feedback.coffee-inline:not(:empty)::before { inset-inline-start:16px; top:calc(13px + (1.45em - 26px) / 2); }
 .composer-feedback .linkish { margin-left:8px; }
+/* The same message dropped out of the chat's bar (Head.tsx), with the same room */
+.top-note { display:flex; justify-content:center; padding:0 12px; }
 
 /* Retained menu contents are paint-only during the exit spring. */
 .hf-drawer[inert], .hf-drawer[inert] *, .sprout .sp-body[inert], .sprout .sp-body[inert] * { pointer-events: none !important; }

@@ -342,7 +342,7 @@ export function choose(m: string, opts?: { loose?: boolean; sourcePath?: string 
     return;
   }
   if (m && troubleOf(m)) {
-    const msg = `${nameOf(m)} isn't reachable. Make sure Fridae is open there and both computers are on the same network.`;
+    const msg = `${nameOf(m)} isn't reachable. Make sure fridae is open there and both computers are on the same network.`;
     sayChip(msg);
     if (explicit !== undefined) host.say(msg);
     return;

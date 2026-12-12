@@ -113,6 +113,23 @@ pub fn now_block(projects: &[Value], chats: &[Value], current: &str) -> String {
 
 // ------------------------------------------------------------------------------------------------ shared pieces
 
+/// The project a chat or an agent an AI makes goes in when it names none: the calling chat's own; for an always-on
+/// agent's chat (the Director and the other agents, which belong to no project), the project used most recently. Never
+/// "no project" unless asked for (2026-12-12, the user: "when you create agents they should generally be under the same
+/// project not (no project) but i should also be able to tell you to create chats under another project").
+pub(crate) fn default_project(caller: &super::access::Caller) -> Option<String> {
+    caller.agent.project().or_else(|| {
+        crate::agents::is_protected_standing_chat(&caller.agent.id)
+            .then(|| crate::projects::list().into_iter().find_map(|p| p["path"].as_str().map(str::to_string)))
+            .flatten()
+    })
+}
+
+/// A project's name as the user sees it, to find the same project on another computer.
+pub(crate) fn project_name(path: &str) -> Option<String> {
+    crate::projects::describe(path)["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)
+}
+
 pub(crate) fn reads(_: &Map<String, Value>) -> Access {
     Access::Reads
 }
@@ -355,7 +372,7 @@ mod tests {
         assert_eq!(desc("chat_search"), "Search past chats by the words in them, best first. The top match brings its message with 3 before and 3 after (`around`); the others a snippet and its `index` (read more: chat_read `around`). Skips your own chat and helper chats. `projectId`: one project, else yours, else all outside a chat.");
         assert!(desc("chat_read").contains("Near a chat_search hit: `around=index` (`radius` items each side, default 6)."), "{}", desc("chat_read"));
         // a deliberate departure from T3's "Follow it with chat_read or chat_wait": waiting is for when it is needed
-        assert_eq!(desc("chat_launch"), "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (`scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.");
+        assert_eq!(desc("chat_launch"), "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (on another `machine`, its project of the same name; `scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.");
         assert!(defs().iter().all(|d| !d.description.contains("Follow it with")));
         // the result is the confirmation: nothing to read back after an action
         for n in ["chat_launch", "chat_send", "project_create", "project_update", "project_delete", "settings_update", "theme_set"] {

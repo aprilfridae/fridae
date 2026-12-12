@@ -5,13 +5,14 @@ import { sendOpts } from "./compose";
 export const canRewind = (p: any) => !!p?.id && !p.busy && !H.isHelper(p) && !H.leadsRun(p) && !p.studio;
 
 const busy = new Set<string>();
-async function callOp(key: string, endpoint: string, body: unknown): Promise<any | null> {
+/* `top`: what went wrong concerns the chat as a whole (a fork, an export), so the chat's bar says it, not the message box */
+async function callOp(key: string, endpoint: string, body: unknown, top = false): Promise<any | null> {
   if (busy.has(key)) return null;
   busy.add(key);
   try {
     let r: any = null;
     try { r = await api(endpoint, body); } catch { r = null; }
-    if (!r?.ok) { H.say(r?.error || "Could not reach the app."); return null; }
+    if (!r?.ok) { (top ? H.sayTop : H.say)(r?.error || "Could not reach the app."); return null; }
     return r;
   } finally {
     busy.delete(key);
@@ -28,17 +29,17 @@ export async function resendFrom(p: any, n: number, was: string, text: string): 
 export async function forkFrom(p: any, upto: number) {
   if (!p?.id) return;
   const from = H.current;
-  const r = await callOp("fk:" + p.id, "/api/fork", { agent: p.id, upto, client_request_id: reqId() });
+  const r = await callOp("fk:" + p.id, "/api/fork", { agent: p.id, upto, client_request_id: reqId() }, true);
   if (!r) return;
   for (let i = 0; i < 40 && !H.agents.has(r.agent); i++) await new Promise((ok) => setTimeout(ok, 50));
   if (H.current === from) H.openChatById(r.agent);
-  H.say("Forked into a new chat. It starts a fresh conversation that knows the chat up to there.");
+  H.sayTop("Forked into a new chat. It starts a fresh conversation that knows the chat up to there.");
 }
 
 export async function exportChat(p: any) {
-  if (!p?.id) { H.say("Open a chat to export it."); return; }
-  const r = await callOp("ex:" + p.id, "/api/export-chat", { agent: p.id });
+  if (!p?.id) { H.sayTop("Open a chat to export it."); return; }
+  const r = await callOp("ex:" + p.id, "/api/export-chat", { agent: p.id }, true);
   if (!r) return;
   const parts = String(r.path || "").split(/[\\/]/), name = parts.pop(), dir = parts.pop();
-  H.say(`Saved ${name}${dir ? " in " + dir : ""}. It is shown in ${/Mac/.test(navigator.userAgent) ? "Finder" : "your file browser"}.`);
+  H.sayTop(`Saved ${name}${dir ? " in " + dir : ""}. It is shown in ${/Mac/.test(navigator.userAgent) ? "Finder" : "your file browser"}.`);
 }

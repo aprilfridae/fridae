@@ -1,7 +1,7 @@
 """Paths, atomic file I/O, write-confinement, and lock-file helpers for rbxkit."""
 import contextlib, json, os, re, secrets, shutil, sys, time
 
-VERSION = "3.0.13"
+VERSION = "3.0.15"
 UPDATE_REPO = "aprilfridae/fridae"
 FORMER_REPO = "aprilfridae/fridae-studios"
 
@@ -46,6 +46,57 @@ def cli(args):
 
 def mcp_command():
     return [_cli_exe(), "--mcp"] if FROZEN else [sys.executable, os.path.join(SRC, "rbxkit_mcp.py")]
+
+# The system's own bundle of trusted certificates, the first that exists winning: macOS, Arch, Alpine and Fedora;
+# Debian, Ubuntu and Gentoo; Fedora and RHEL; RHEL and CentOS; openSUSE.
+CA_BUNDLES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt",
+              "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/ca-bundle.pem")
+_HASHED_CERT = re.compile(r"[0-9a-f]{8}\.\d+")
+
+def _certifi_bundle():
+    try:
+        import certifi
+        return certifi.where()
+    except Exception:  # not in this build, or its file is gone
+        return None
+
+def _has_certificates(paths):
+    """Whether OpenSSL's own places hold a certificate: a file with something in it, or a folder of hashed names
+    (9d04f354.0) the way OpenSSL looks them up."""
+    try:
+        if paths.cafile and os.path.getsize(paths.cafile) > 0:
+            return True
+        return bool(paths.capath) and any(_HASHED_CERT.fullmatch(n) for n in os.listdir(paths.capath))
+    except OSError:
+        return False
+
+def trust_certificates(bundles=CA_BUNDLES):
+    """Give this program's HTTPS a list of trusted certificates when its own OpenSSL has none; returns the file chosen
+    (None when nothing was needed or nothing was found).
+
+    The app's Python carries the OpenSSL it was built with, and that looks for certificates only where the build
+    machine kept them: the build Python's own folder on a Mac (python.org's is filled only by "Install Certificates"),
+    Debian's /usr/lib/ssl in the Linux build. On any other Mac, and on Arch or CachyOS, every download failed with
+    CERTIFICATE_VERIFY_FAILED (2026-12-12: the speech model, on a Mac). The system's own bundle comes first, kept
+    current by its updates; certifi, inside the app, after it. SSL_CERT_FILE goes in the environment because OpenSSL
+    reads it each time an HTTPS check starts, in this process and in the programs it starts. A SSL_CERT_FILE or
+    SSL_CERT_DIR already set is the user's choice, and Windows is left alone: Python reads its certificate store."""
+    if sys.platform == "win32" or os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return None
+    try:
+        import ssl  # every tool starts here: a Python without it must still start
+    except ImportError:
+        return None
+    if _has_certificates(ssl.get_default_verify_paths()):
+        return None
+    for f in (*bundles, _certifi_bundle()):
+        try:
+            if f and os.path.isfile(f) and os.path.getsize(f) > 0:
+                os.environ["SSL_CERT_FILE"] = f
+                return f
+        except OSError:
+            continue
+    return None
 
 def studio_content_dir(platform=None, env=None):
     import glob

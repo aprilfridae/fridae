@@ -215,17 +215,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_update_below_full_auto_asks_for_an_ordinary_one() {
-        let _serial = serial();
-        let a = caller(false);
-        let card = answer_card(&a, false);
-        assert_eq!(err(&call(&a, "settings_update", json!({"newChatAi": "gemini"}))).0, "declined");
-        let card = card.join().unwrap();
-        assert_eq!((card["text"].as_str(), card["allow"].as_str()), (Some("Start new chats on Gemini."), Some("Change it")));
-        crate::app_mcp::drop_chat(&a);
-    }
-
-    #[test]
     fn settings_read_never_shows_secrets() {
         let _serial = serial();
         let was = config("gemini_key");

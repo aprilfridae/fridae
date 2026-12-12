@@ -93,7 +93,7 @@ pub fn turn_ended(chat: &str, name: &str, outcome: &Outcome) {
     if FOCUSED.load(Ordering::Relaxed) || !on() || cfg!(test) {
         return;
     }
-    let title = if name.trim().is_empty() { "Fridae" } else { name.trim() };
+    let title = if name.trim().is_empty() { "fridae" } else { name.trim() };
     notify(title, &body, chat);
     // on Windows the flash is the alert; elsewhere the bounce is for a chat that waits on the user
     if matches!(outcome, Outcome::Needs(_) | Outcome::Failed) || cfg!(windows) {
@@ -103,7 +103,7 @@ pub fn turn_ended(chat: &str, name: &str, outcome: &Outcome) {
 
 /// POST /api/alert-test: one alert now, whether or not the window is in front, so the user sees what they look like.
 pub fn test(chat: &str) -> Value {
-    notify("Fridae", "This is what an alert looks like", chat);
+    notify("fridae", "This is what an alert looks like", chat);
     ask_window(WindowAsk::Attention);
     json!({"ok": true})
 }
@@ -129,7 +129,7 @@ fn notify(title: &str, body: &str, _chat: &str) {
     let Some(exe) = paths::which("notify-send") else { return };
     let mut cmd = std::process::Command::new(exe);
     // (`--`: a title that starts with "-" is the title, never an option)
-    cmd.args(["-a", "Fridae", "--", title, body]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.args(["-a", "fridae", "--", title, body]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     if let Ok(mut child) = cmd.start() {
         std::thread::spawn(move || {
             let _ = child.wait();

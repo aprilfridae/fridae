@@ -21,6 +21,7 @@ export type Host = {
   ink(): string;
   projectDeleted(path: string): Promise<void>;
   say(text: string): void;
+  sayTop(text: string, more?: HTMLElement): void;
   anyBusy(): boolean;
   example(text: string): void;
   allowCommands(names: string[], allow: boolean): Promise<boolean>;

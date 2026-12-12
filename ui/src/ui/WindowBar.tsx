@@ -4,6 +4,8 @@ import { useEffect, useState } from "preact/hooks";
 const w = window as any;
 export const framed = () => !!(w.__fridaeFrame && w.ipc?.postMessage);
 const mac = () => w.__fridaeFrame === "mac";
+/** The Mac app: the system's own window buttons sit in the page's top bar, at its left. */
+export const macFrame = () => framed() && mac();
 const send = (what: string) => { if (framed()) w.ipc.postMessage("win:" + what); };
 const ACTIVE = "button, input, textarea, select, a, label, summary, [role=button], [role=tab], [contenteditable], .chip, .menu, .grip, .side-grip";
 

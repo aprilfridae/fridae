@@ -43,18 +43,18 @@ export function General() {
       {!webMode ? (
         <Group id="set-alerts" title="Alerts">
           <SettingsRow id="set-alert" find="notifications notify finished needs you badge" title="Tell me when a chat finishes or needs me"
-            desc="While Fridae is in the background, your computer shows an alert. Press it to go to that chat."
-            more="Only for a chat's last turn: a run that carries on by itself doesn't alert after every step. The first time, your Mac asks whether Fridae may send alerts; if you said no, turn them on for Fridae in System Settings, Notifications. When a chat needs you, Fridae's icon also bounces in the Dock (the taskbar button flashes on Windows)."
-            ctl={<><button class="pill" id="alert-try" title="Sends one alert now, even with Fridae in front" onClick={() => api("/api/alert-test", {})}>Show an example alert</button>
+            desc="While fridae is in the background, your computer shows an alert. Press it to go to that chat."
+            more="Only for a chat's last turn: a run that carries on by itself doesn't alert after every step. The first time, your Mac asks whether fridae may send alerts; if you said no, turn them on for fridae in System Settings, Notifications. When a chat needs you, fridae's icon also bounces in the Dock (the taskbar button flashes on Windows)."
+            ctl={<><button class="pill" id="alert-try" title="Sends one alert now, even with fridae in front" onClick={() => api("/api/alert-test", {})}>Show an example alert</button>
               <Switch id="alerts-on" on={st.alerts !== false} onChange={toggle("/api/alerts")} /></>} />
           <SettingsRow id="set-background" find="tray menu bar hide close background quit" title="Keep running in the tray when closed"
-            desc="Closing the window hides Fridae to your tray or menu bar instead of quitting active chats or Studio connections."
+            desc="Closing the window hides fridae to your tray or menu bar instead of quitting active chats or Studio connections."
             ctl={<Switch id="background-on" on={!!st.background_mode} onChange={toggle("/api/background-mode")} />} />
         </Group>
       ) : (
         <Group id="set-web" title="Local web UI">
           <SettingsRow id="set-web-signout" find="web session sign out lock token headless server" title="Browser session"
-            desc="You are connected to Fridae's headless Linux web server using an HttpOnly session cookie. Sign out to lock this browser until the access token is entered again."
+            desc="You are connected to fridae's headless Linux web server using an HttpOnly session cookie. Sign out to lock this browser until the access token is entered again."
             ctl={<button type="button" class="pill" id="b-web-signout" onClick={async () => { try { await api("/api/web-signout", {}); } catch {} location.replace("/"); }}>Sign out</button>} />
         </Group>
       )}

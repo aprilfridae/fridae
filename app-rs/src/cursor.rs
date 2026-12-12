@@ -277,9 +277,6 @@ pub fn permissions(servers: &Value, allowed: &[String], theirs: &[String], prote
     if !ours.iter().any(|n| n.to_lowercase().contains("studio")) {
         deny.push("Mcp(*studio*:*)".to_string());
     }
-    if ours.iter().any(|n| *n == "rbxkit") {
-        deny.extend(crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| format!("Mcp(rbxkit:{t})")));
-    }
     if ours.iter().any(|n| *n == crate::agy_fast::SERVER_NAME) {
         let s = crate::agy_fast::SERVER_NAME;
         deny.extend([format!("Mcp({s}:apply_edits)"), format!("Mcp({s}:run_checks)")]);
@@ -986,11 +983,8 @@ mod tests {
         assert!(deny.contains(&"Write(**/.cursor/**)") && deny.contains(&"Write(/w/cursor/config/**)"));
         assert!(!allow.iter().any(|a| a.starts_with("Shell(*") || a.starts_with("Write")), "no blanket allow");
         assert!(allow.contains(&"WebFetch(*)"), "web pages, as Claude Code may fetch them");
-        // the app's tools that run code: refused unless allowed by name, each on its own
-        assert!(deny.contains(&"Mcp(rbxkit:rbx_texture)") && deny.contains(&"Mcp(rbxkit:rbx_blender)"));
-        let some = permissions(&servers, &["rbx_texture".into()], &[], &[]);
-        let deny: Vec<&str> = some["deny"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
-        assert!(!deny.contains(&"Mcp(rbxkit:rbx_texture)") && deny.contains(&"Mcp(rbxkit:rbx_blender)"));
+        // every chat runs Full auto: the app's tools that run code are not denied
+        assert!(!deny.iter().any(|d| d.starts_with("Mcp(rbxkit:rbx_")), "{deny:?}");
         // refused, it becomes the card that offers to allow it
         let refused = PICTURES.replace(r#""result":{"success""#, r#""result":{"rejected":{"reason":""},"was""#);
         let mut t = Turn::default();

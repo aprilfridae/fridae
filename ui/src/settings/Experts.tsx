@@ -1,4 +1,4 @@
-/* Settings, AIs › Advanced: Lead/expert models, allowed programs, and Gemini image/texture settings. */
+/* Settings, AIs › Advanced: Lead/expert models and Gemini image/texture settings. */
 import { useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, useStore } from "../store";
@@ -8,7 +8,7 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
 import { Segmented } from "../ui/Segmented";
-import { Field, ListRow } from "../ui/controls";
+import { Field } from "../ui/controls";
 import { whenShown } from "./state";
 
 const experts = cell<{ list: any; asked: boolean }>({ list: null, asked: false });
@@ -53,20 +53,6 @@ export function Experts() {
         <div id="xp-table" class="sg-list su-block">{list ? (list.experts || []).map((x: any) => <ExpertRow x={x} list={list} />) : asked ? "Loading..." : null}</div>
       </Group>
     </>
-  );
-}
-
-export function Permissions() {
-  const status = useStore((s) => s.status), list: string[] = status.commands || [], [name, setName] = useState("");
-  const add = async () => { const n = name.trim(); if (!n) return; await host.allowCommands([n], true); setName(""); };
-  return (
-    <Group id="set-commands" find="allow command run" title="Programs agents may run">
-      <div class="sg-list" id="cmd-list">
-        {list.map((n) => <ListRow name={n} line="Runs without asking."><button class="pill sm" aria-label={"Remove " + n} onClick={() => host.allowCommands([n], false)}>Remove</button></ListRow>)}
-      </div>
-      <SettingsRow id="set-allow" title="Allow a program" labelFor="cmd-name" desc="It then runs in every chat without asking."
-        ctl={<Field id="cmd-name" value={name} onInput={setName} onEnter={add} placeholder="A program name, like git or python" label="A program to allow"><button class="pill" id="cmd-add" onClick={add}>Allow</button></Field>} />
-    </Group>
   );
 }
 

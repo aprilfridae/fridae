@@ -14,8 +14,8 @@
   .rv-items.two .rv-col + .rv-col { border-left: 0; border-top: 1px solid var(--line); }
 }
 .rv-card { padding: 0 0 20px; }
-.rv-card + .rv-card { padding-top: 20px; border-top: 1px solid var(--line); }
-.rv-card:last-child, .rv-item.rv-card:last-child { padding-bottom: 0; }
+:where(.card-fold) + .card-fold .rv-card { padding-top: 20px; border-top: 1px solid var(--line); }
+:where(.card-fold):last-child .rv-item.rv-card { padding-bottom: 0; }
 .rv-card h4 { margin: 0 0 12px; font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
 .rv-items .rv-media { display: grid; grid-template-columns: repeat(auto-fill, 168px); gap: 12px; overflow: visible; margin: 0 0 16px; }
 .rv-items .rv-media > * { width: 168px; height: 105px; max-width: none; border-radius: var(--r-s); }
@@ -38,17 +38,20 @@
 @keyframes b-wiggle { 0%, 100% { transform: rotate(0); } 30% { transform: rotate(-14deg); } 65% { transform: rotate(9deg); } }
 .waiting .pill:active:not(:disabled) { transform: translateY(1px) scale(0.97); transition-duration: 80ms; }
 .waiting .pill:disabled { opacity: 0.5; }
-.waiting .rv-item.done .rv-said { position: relative; display: flex; align-items: center; gap: 8px; color: var(--text); animation: b-said 220ms ease-out both; }
+.waiting .rv-item.done .rv-said { position: relative; display: flex; align-items: center; gap: 8px; color: var(--text); }
 .waiting .rv-item.done .rv-said::before { content: ""; flex: none; width: 16px; height: 16px; border-radius: 50%; background: var(--main); }
 .waiting .rv-item.done .rv-said::after { content: ""; position: absolute; left: 0; top: 50%; width: 16px; height: 16px; transform: translateY(-50%); pointer-events: none; background: var(--main-ink); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7.4 6 9.8 10.5 4.6'/%3E%3C/svg%3E") center / 11px no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 7.4 6 9.8 10.5 4.6'/%3E%3C/svg%3E") center / 11px no-repeat; }
-@keyframes b-said { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .waiting .pill { transition: none; }
   .waiting .pill:hover, .waiting .pill:active { transform: none !important; }
   .waiting .b-ico, .waiting .b-ico path, .waiting .rv-said { animation: none !important; }
 }
 .rv-item.rv-card.done { padding: 0 0 16px; }
-.rv-item.rv-card.done + .rv-card { padding-top: 16px; }
+
+:where(.card-fold):has(.rv-item.rv-card.done) + :where(.card-fold) .rv-card { padding-top: 16px; }
+/* The divider and inset belong to the next item. Close them with the first. */
+.card-fold:first-child.leaving + .card-fold .rv-card { animation: rv-close-gap 180ms ease-in both; }
+@keyframes rv-close-gap { to { padding-top: 0; border-top-width: 0; } }
 .rv-card.flash { border-radius: min(2px, var(--r-s)); }
 
 /* a picture, large, over the page (explicit 100% grid tracks so max-height resolves against the viewport, not an auto row that shoves tall images off the bottom in WebKit/Blink) */

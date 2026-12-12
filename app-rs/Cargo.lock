@@ -770,6 +770,7 @@ dependencies = [
  "tao",
  "tiny_http",
  "ureq",
+ "webkit2gtk",
  "windows-sys 0.61.2",
  "wry",
  "zip",

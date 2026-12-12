@@ -202,7 +202,7 @@ const APPS: AppSpec[] = [
       fields: [
         { key: "email", label: "Gmail Address", placeholder: "you@gmail.com" },
         { key: "appPassword", label: "Google App Password", placeholder: "xxxx xxxx xxxx xxxx", secret: true },
-        { key: "creds", label: "OAuth JSON path (optional)", placeholder: "/home/river/.gmail-mcp/credentials.json" },
+        { key: "creds", label: "OAuth JSON path (optional)", placeholder: "~/.gmail-mcp/credentials.json" },
       ],
     }),
   mcpApp("instagram", "Instagram", "productivity", "Posts, insights, comments & publishing per bot.",

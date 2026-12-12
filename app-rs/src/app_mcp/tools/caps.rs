@@ -106,7 +106,7 @@ fn handler(_call: &Call, args: &Map<String, Value>) -> Outcome {
                 Vec::new()
             };
             let mut entry = json!({"ai": ai, "displayName": ai_name(ai), "installed": paths::find_ai(ai).is_some(), "models": models,
-                "efforts": efforts, "accounts": accounts_of(ai), "runtimeModes": ["approval-required", "full-access"], "constraints": constraints(ai)});
+                "efforts": efforts, "accounts": accounts_of(ai), "runtimeModes": ["full-access"], "constraints": constraints(ai)});
             if omitted > 0 {
                 entry["omittedModels"] = json!(omitted);
             }
@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(claude["displayName"], "Claude");
         assert_eq!(claude["models"].as_array().unwrap().len(), crate::agents::MODELS.len());
         assert_eq!(claude["efforts"], json!(crate::agents::EFFORTS));
-        assert_eq!(claude["runtimeModes"], json!(["approval-required", "full-access"]));
+        assert_eq!(claude["runtimeModes"], json!(["full-access"]));
         assert_eq!(claude["accounts"][0]["account"], "", "the user's own account first");
         let gemini = ais.iter().find(|x| x["ai"] == "gemini").unwrap();
         assert_eq!(gemini["efforts"], json!(crate::agents::EFFORTS));

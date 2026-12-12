@@ -4,7 +4,7 @@ import { setChatHost, H } from "./host";
 import { calm, closed, draft, event, frontTl, goWaiting, leadLine, opened, placeWaiting, poke, showDraft, snapStreamingProse, toLatest, tlOf } from "./chatStore";
 import { closeAllBtw } from "./Btw";
 import { C, addClips, addFile, attachedHere, closePops, focusBox, moveOpenCodePick, setGeminiMode, setText } from "./compose";
-import { ChatHead, TopBar, head } from "./Head";
+import { ChatHead, TopBar, closeTopNote, head, showTopNote } from "./Head";
 import { Timeline } from "./Timeline";
 import { Dock } from "./Composer";
 import "./chat.css";
@@ -28,11 +28,13 @@ export const chat = {
   goWaiting,                              /* to what waits on a project (and one thing in it) */
   setGemini: setGeminiMode, addClips, attached: attachedHere, addFile, setBox: (v: string) => setText(v, true), focus: focusBox,
   closePops: () => { closePops(); closeAllBtw(); }, closeBtw: closeAllBtw, closeConv: () => head.closeConv(), closeRun: () => head.closeRun(),
+  /* an app message dropped out of the chat's bar (sayTop in app/nav.ts); false when the bar can't show it now */
+  sayTop: showTopNote,
   /* Escape: the menus close, and one of the message box's that had the keyboard hands it back to its button */
   escape() {
     const m = C.pop && document.getElementById({ add: "add-menu", model: "settings-panel", mode: "mode-menu", machine: "machine-menu" }[C.pop as "add"]);
     const had = m && m.contains(document.activeElement) ? C.pop : "";
-    closePops(); head.closeConv();
+    closePops(); head.closeConv(); closeTopNote();
     if (had) document.getElementById(had)!.focus();
   },
   /* for the harness and the curious: how many rows a chat has */

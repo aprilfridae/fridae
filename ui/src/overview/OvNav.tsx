@@ -18,7 +18,7 @@ export function OvNav() {
   const items: [Mode, any, string, string][] = [
     ["chats", NODES, "Chats", "Every project, its chats and experts in 3D"],
     ["knowledge", BOOK, "Knowledge", "3D map of your vault, guides, skills, and shared memories"],
-    ["about", BRAIN, "What Fridae knows", autonomous ? "Everything Fridae and your autonomous agents know about you" : "Everything Fridae knows about you"],
+    ["about", BRAIN, "What fridae knows", autonomous ? "Everything fridae and your autonomous agents know about you" : "Everything fridae knows about you"],
   ];
   return (
     <nav class="st-nav-in pr-nav" ref={nav} aria-label="3D Map">

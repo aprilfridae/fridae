@@ -102,7 +102,7 @@ export function Appearance() {
                   onClick={(ev) => { ev.stopPropagation(); host.setTheme({ id, mode }); }}>
                   <span class={"th-sw " + (mode === "light" ? "sw-l" : "sw-d")} aria-hidden="true"><i style={swatchStyle(t.colors(id, mode), mode)} /></span>{picked && <Ring />}{picked && <span class="th-badge">{mode === "light" ? SUN : MOON}</span>}</button>;
               })}</span>
-              <span class="th-name"><button type="button" aria-pressed={on ? "true" : "false"} aria-label={`Use the ${name} theme${on ? ", in use now" : ""}`} onClick={(ev) => { ev.stopPropagation(); host.setTheme({ id, mode: theme.mode }); }}>{name}</button>{id === "fridae" && <small>Fridae's own</small>}</span></div>;
+              <span class="th-name"><button type="button" aria-pressed={on ? "true" : "false"} aria-label={`Use the ${name} theme${on ? ", in use now" : ""}`} onClick={(ev) => { ev.stopPropagation(); host.setTheme({ id, mode: theme.mode }); }}>{name}</button>{id === "fridae" && <small>fridae's own</small>}</span></div>;
           })}
         </div>
         <div class="sg"><SettingsRow id="set-mode" find="light dark system appearance mode follow computer" title="Match the computer" desc="Light or dark as your computer is set. Off: the circle you picked."
@@ -138,9 +138,9 @@ export function Appearance() {
             {said?.where === "css" && <p class="sub ut-said" role="status">{said.text}</p>}
           </div>} />
         {restartToggle("set-transparent", "ut-transparent", "transparent blur glass hyprland niri compositor acrylic mica wallpaper", "Window transparency",
-          "Allow compositor blur or wallpaper to show through translucent --bg colors in theme.css. Takes effect after restart.", "transparent", "transparent_env", "FRIDAE_TRANSPARENT", "transparent", "Restart Fridae to apply window transparency.")}
+          "Allow compositor blur or wallpaper to show through translucent --bg colors in theme.css. Takes effect after restart.", "transparent", "transparent_env", "FRIDAE_TRANSPARENT", "transparent", "Restart fridae to apply window transparency.")}
         {ut && (ut.is_linux || ut.tiling_wm || ut.frameless_linux) && restartToggle("set-frameless-linux", "ut-frameless", "frameless titlebar csd decorations hyprland niri sway i3 tiling", "Hide Linux titlebar",
-          "Turn off GTK window decorations for Hyprland, niri, Sway, and other tiling WMs. Takes effect after restart.", "frameless_linux", "frameless_linux_env", "FRIDAE_NO_CSD", "frameless", "Restart Fridae to apply window decorations.")}
+          "Turn off GTK window decorations for Hyprland, niri, Sway, and other tiling WMs. Takes effect after restart.", "frameless_linux", "frameless_linux_env", "FRIDAE_NO_CSD", "frameless", "Restart fridae to apply window decorations.")}
       </Group>
     </>
   );

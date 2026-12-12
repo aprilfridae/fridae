@@ -80,7 +80,7 @@ function Key({ mode }: { mode: string }) {
   return (
     <details class="o-key" id="o-key" ref={ref}><summary aria-label={what} title={what}>?</summary>
       {mode === "knowledge"
-        ? <p id="o-key-text">Each point is a note: a guide, one of your notes or a game's. A line joins two notes that link to each other.<br />The colour is the note's group; the more links a note has, the bigger it is.<br />A small ring: a note or skill Fridae made. Half bright: a skill nobody has used lately.<br />Point at a note to see its name and its neighbours. Click it to read it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>
+        ? <p id="o-key-text">Each point is a note: a guide, one of your notes or a game's. A line joins two notes that link to each other.<br />The colour is the note's group; the more links a note has, the bigger it is.<br />A small ring: a note or skill fridae made. Half bright: a skill nobody has used lately.<br />Point at a note to see its name and its neighbours. Click it to read it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>
         : <p id="o-key-text">Big dot: a project. Dot: a chat, in its project's colour. Small pale dot: an expert, tied to its Lead.<br />Bright and pulsing: working. Dim: saved.<br />A faint expert is parked; a ring means its work is being checked.<br />Click a project or a chat to open it.<br />Drag to turn, scroll to zoom, double-click to fit.</p>}
     </details>
   );
@@ -106,7 +106,7 @@ export function Overview() {
   const mode = ovMode.use(), { primary } = useHeadlessServers();
   if (mode === "about") return (
     <div class="ov"><div class="ov-about-wrap" id="ov-about-view"><div class="ov-about-inner">
-      <header class="ov-about-head"><div><h1>What Fridae knows</h1><p class="sub">Personal context shared across your chats and agents.</p></div></header>
+      <header class="ov-about-head"><div><h1>What fridae knows</h1><p class="sub">Personal context shared across your chats and agents.</p></div></header>
       <div class="ov-about-col"><AboutYou machine={primary ? primary.id : ""} /></div>
     </div></div></div>
   );

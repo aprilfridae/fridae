@@ -19,8 +19,8 @@ type Host = { on: boolean; port: number | null; name: string; system_name?: stri
 
 const host = cell<Host | null>(null);
 const FIREWALL = /Mac/.test(navigator.userAgent)
-  ? "If your other computers can't find this one, your Mac may be blocking Fridae. Allow Fridae when your Mac asks about incoming connections or devices on your local network. To check later: System Settings › Network › Firewall, and Privacy & Security › Local Network."
-  : "If your other computers can't find this one, Windows may be blocking Fridae. In Windows Settings › Network, set this network to Private, and allow Fridae when Windows asks.";
+  ? "If your other computers can't find this one, your Mac may be blocking fridae. Allow fridae when your Mac asks about incoming connections or devices on your local network. To check later: System Settings › Network › Firewall, and Privacy & Security › Local Network."
+  : "If your other computers can't find this one, Windows may be blocking fridae. In Windows Settings › Network, set this network to Private, and allow fridae when Windows asks.";
 const load = async (body?: unknown) => { try { host.set(await api("/api/remote/host", body)); } catch {} };
 const day = (ts: number) => new Date(ts * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 const left = (expires: number) => { const s = Math.max(0, Math.round(expires - Date.now() / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
@@ -75,7 +75,7 @@ export function Remote() {
       {!headlessHost && (
         <Group id="set-autonomous" find="autonomous agents server vps homelab director 24/7 always-on" title="Autonomous agent server">
           <SettingsRow id="set-autonomous-on" title="Always-on autonomous agents (VPS / homelab)" labelFor="autonomous-on"
-            desc="Include the Agents panel, Director, scheduled plans, and background jobs for a 24/7 Linux server or homelab. Keep this off if you only use Fridae on this computer."
+            desc="Include the Agents panel, Director, scheduled plans, and background jobs for a 24/7 Linux server or homelab. Keep this off if you only use fridae on this computer."
             ctl={<Switch id="autonomous-on" on={autonomous} onChange={async (v) => { await api("/api/autonomous-agents", { on: v }); await appHost.refresh(); if (!v) closeRoutines(); }} />} />
         </Group>
       )}

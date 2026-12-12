@@ -8,6 +8,7 @@ import { noteWhen, pageStart, shrink, xpOld, xpOpen, xpTab, xpWhen } from "./fol
 import { projectBadge, shortAgo, type ProjectBadge } from "./badge";
 import { ALL_PROJECTS } from "./scope";
 import { groupProjects, projectBadgeFor, resolveActiveScope } from "./ProjectBar";
+import { SECTIONS, SETTLED_FIRST, orgOf, orgReady, secOpen, settledAll, settling, snoozedNow, wakeLabel, type SecId } from "./org";
 
 export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
 export const boxOfProject = (x: { box?: string; kind?: string; type?: string }) =>
@@ -78,7 +79,8 @@ const XP_LAST: Record<string, string> = {
   "Needs you": "waiting for an answer",
 };
 export function xpState(h: Chat): [string, string] {
-  const words = h.busy ? "working · " + (h.now || "starting") : XP_LAST[h.last] || (h.started ? "finished" : "starting");
+  const step = h.now === "Working" ? "" : h.now || "starting";
+  const words = h.busy ? (step ? "working · " + step : "working") : XP_LAST[h.last] || (h.started ? "finished" : "starting");
   return [words, h.busy ? " live" : h.started && h.last !== "Stopped" && h.last !== "Needs attention" ? " ok" : ""];
 }
 
@@ -90,8 +92,18 @@ export type ThreadCardRow = {
   projectPath: string; projectName: string; badge: ProjectBadge; hostName: string; age: string;
   on: boolean; live: boolean; saved: boolean; count: number; open: boolean; active: boolean;
   tip: string; ai: string; pinned: boolean; asking: boolean; updated: number;
+  /** finished while you were elsewhere */ unread: boolean;
+  /** when a snoozed chat comes back, as words; else "" */ wake: string;
+  sec: SecId;
+  /** Snooze and Settle are offered: an open chat on this computer */ act: boolean;
+  /** this computer's Fridae can snooze (an older one can only settle) */ snooze: boolean;
+  /** the chat's own worktree branch, when it works in one; else "" */ branch: string;
 };
-export type Row = ThreadCardRow | ExpertRow | MoreRow | BoxRow;
+/** A section's or a group's heading: folds what is under it. */
+export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string };
+/** "N earlier" at the end of Settled. */
+export type FewRow = { t: "few"; key: string; n: number };
+export type Row = ThreadCardRow | ExpertRow | MoreRow | BoxRow | SecRow | FewRow;
 
 const AI_FALLBACK: Record<string, string> = { chatgpt: "ChatGPT", opencode: "OpenCode", gemini: "Gemini", cursor: "Cursor" };
 
@@ -155,7 +167,7 @@ export function rowsOf(s: Slice): Row[] {
 
   type CardItem = {
     id: string; name: string; projPath: string; groupKey: string; projName: string; badge: ProjectBadge;
-    hostName: string; ts: number; saved: boolean; pane?: Chat; ai: string;
+    hostName: string; ts: number; saved: boolean; pane?: Chat; ai: string; branch: string;
   };
   const byBare = new Map<string, CardItem>();
   const rank = (x: CardItem) => [+(x.id === front), +(!!x.pane?.busy), +(movingTo(x.id) === null), x.ts];
@@ -174,6 +186,7 @@ export function rowsOf(s: Slice): Row[] {
       id: p.id, name: p.name || "New chat", projPath: p.project || "",
       groupKey: meta.key, projName: meta.name, badge: meta.badge, hostName: hostFor(p.id),
       ts: Math.max(savedMeta?.updated || 0, bornAt(rawId) / 1000), saved: false, pane: p, ai: chatAi(p),
+      branch: p.branch || savedMeta?.branch || "",
     };
     const prev = byBare.get(rawId);
     if (!prev || beatsOpen(cand, prev)) byBare.set(rawId, cand);
@@ -185,7 +198,7 @@ export function rowsOf(s: Slice): Row[] {
     const cand: CardItem = {
       id: c.id, name: c.name || "Untitled", projPath: c.project || "",
       groupKey: meta.key, projName: meta.name, badge: meta.badge, hostName: hostFor(c.id),
-      ts: c.updated || bornAt(rawId) / 1000, saved: true, ai: c.ai || s.defaultAi,
+      ts: c.updated || bornAt(rawId) / 1000, saved: true, ai: c.ai || s.defaultAi, branch: typeof c.branch === "string" ? c.branch : "",
     };
     const prev = byBare.get(rawId);
     if (!prev || (prev.saved && cand.ts > prev.ts)) byBare.set(rawId, cand);
@@ -196,26 +209,29 @@ export function rowsOf(s: Slice): Row[] {
     if (activeScope !== ALL_PROJECTS && item.groupKey !== activeScope) return false;
     return !q || `${item.name}\0${item.projName}\0${item.hostName}`.toLowerCase().includes(q);
   });
-  visible.sort((a, b) => (+pins.has(b.id) - +pins.has(a.id)) || (b.ts - a.ts));
-
-  for (const item of visible) {
-    const p = item.pane, xs = p ? expertsOf(s, p) : [];
+  const hidden = new Set(settling.get().ids), now = Date.now() / 1000;
+  const cardRows = (item: CardItem, sec: SecId): Row[] => {
+    const out: Row[] = [];
+    const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id);
     const active = xs.some((x) => xpRecent(x, front)), open = xs.length > 0 && !!p && xpOpen(p.id, active);
     const at = xs.filter((x) => x.pane?.busy).length, on = item.id === front;
     const live = !!p && (p.busy || at > 0), asking = !!p?.asking && !on;
-    const state = p ? (p.busy ? p.now || "Working" : p.last) : "Saved";
+    const unread = !!o.unread && !on && sec !== "settled", wake = (sec === "snoozed" || sec === "pinned") && snoozedNow(o, now) ? wakeLabel(o.snooze!) : "";
+    const state = p ? (p.busy ? p.now || "Working" : p.last) : "Settled";
     const tip = [
-      item.projName, item.name, asking ? "a question waits for your answer" : "",
-      pins.has(item.id) ? "pinned to the top" : "", aiName(item.ai), state,
+      item.projName, item.name, asking ? "needs you: a question waits for your answer" : "",
+      unread ? "finished while you were elsewhere" : "", wake ? "snoozed until " + wake : "",
+      pins.has(item.id) ? "pinned" : "", item.branch ? "on its own branch, " + item.branch : "", aiName(item.ai), state,
       xs.length ? `${xs.length} ${xs.length === 1 ? "expert" : "experts"}${at ? `, ${at} working` : ""}` : "",
       item.hostName,
     ].filter(Boolean).join(" · ");
 
-    rows.push({
+    out.push({
       t: "card", key: "c:" + item.id, id: item.id, name: item.name,
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
       hostName: item.hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
+      unread, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, snooze: orgReady(s.saved), branch: item.branch,
     });
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {
@@ -234,8 +250,74 @@ export function rowsOf(s: Slice): Row[] {
           inside.push({ t: "box", key: olds, id: p.id, domId: "old-" + p.id, cls: "s-kids", label: "Earlier experts of " + p.name, inert: !showOld, rows: old.map((x) => expert(x, p, tab)) });
         }
       }
-      rows.push({ t: "box", key: "k:" + p.id, id: p.id, domId: "kids-" + p.id, cls: "s-kids tree", label: "Experts of " + p.name, inert: !open, rows: inside });
+      out.push({ t: "box", key: "k:" + p.id, id: p.id, domId: "kids-" + p.id, cls: "s-kids tree", label: "Experts of " + p.name, inert: !open, rows: inside });
     }
+    return out;
+  };
+
+  /* Which section each chat sits in. A closed chat is settled (its pin is kept for when it is opened again); an open
+     one is pinned, snoozed, working or active. A chat that asks the user is no longer snoozed (the server wakes it),
+     so one snoozed after it asked stays snoozed; "Needs you" beats working. */
+  const byTime = (a: CardItem, b: CardItem) => b.ts - a.ts;
+  const asks = (x: CardItem) => !!x.pane?.asking && x.id !== front;
+  const lists: Record<SecId, CardItem[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [] };
+  type Group = { key: string; label: string; items: CardItem[]; hand: boolean };
+  const gmap = new Map<string, Group>(), loose: CardItem[] = [], grouped: CardItem[] = [];
+  for (const item of visible) {
+    if (hidden.has(item.id)) continue;
+    const o = orgOf(s.saved, item.id);
+    if (!item.pane) lists.settled.push(item);
+    else if (pins.has(item.id)) lists.pinned.push(item);
+    else if (snoozedNow(o, now)) lists.snoozed.push(item);
+    else grouped.push(item);
+  }
+  /* Groups: a hand-made one by its name; else a chat, the chats it started and its forks, under the first chat's name. */
+  const rootsUsed = new Set<string>();
+  for (const item of grouped) { const o = orgOf(s.saved, item.id); if (o.group == null && o.root) rootsUsed.add(o.root); }
+  const nameOf = (id: string) => byBare.get(bare(id))?.name || savedById.get(id)?.name || "Group";
+  for (const item of grouped) {
+    const o = orgOf(s.saved, item.id);
+    const key = o.group ? "n:" + o.group : o.group === "" ? "" : o.root ? "r:" + o.root : rootsUsed.has(item.id) ? "r:" + item.id : "";
+    if (!key) { loose.push(item); continue; }
+    const g = gmap.get(key) || { key, label: o.group || nameOf(key.slice(2)), items: [], hand: !!o.group };
+    g.items.push(item); gmap.set(key, g);
+  }
+  const shownGroups: Group[] = [];
+  for (const g of gmap.values()) {
+    if (g.hand || g.items.length > 1) shownGroups.push(g); else loose.push(...g.items);
+  }
+  for (const item of loose) (item.pane?.busy && !asks(item) ? lists.working : lists.active).push(item);
+  lists.pinned.sort(byTime); lists.working.sort(byTime); lists.settled.sort(byTime);
+  lists.active.sort((a, b) => (+asks(b) - +asks(a)) || byTime(a, b));
+  lists.snoozed.sort((a, b) => (orgOf(s.saved, a.id).snooze || 0) - (orgOf(s.saved, b.id).snooze || 0));
+  for (const g of shownGroups) g.items.sort(byTime);
+  shownGroups.sort((a, b) => byTime(a.items[0], b.items[0]));
+
+  let first = true;
+  for (const [id, label] of SECTIONS) {
+    const items = lists[id], inGroups = id === "active" ? shownGroups.reduce((n, g) => n + g.items.length, 0) : 0;
+    const n = items.length + inGroups;
+    if (!n) continue;
+    const key = "s:" + id, open = !!q || secOpen(id);
+    rows.push({ t: "sec", key: "h:" + id, id, label, n, open, grp: false, first, tip: `${n} ${n === 1 ? "chat" : "chats"}. Press to ${open ? "fold" : "show"}.` });
+    first = false;
+    if (!open && !shrink.has(key)) continue;
+    const inside: Row[] = [];
+    const few = id === "settled" && !q && !settledAll.on && items.length > SETTLED_FIRST;
+    for (const item of few ? items.slice(0, SETTLED_FIRST) : items) inside.push(...cardRows(item, id));
+    if (few) inside.push({ t: "few", key: "few", n: items.length - SETTLED_FIRST });
+    if (id === "active") {
+      for (const g of shownGroups) {
+        const gk = "g:" + g.key, gOpen = !!q || secOpen(gk);
+        inside.push({ t: "sec", key: "h:" + gk, id: gk, label: g.label, n: g.items.length, open: gOpen, grp: true, first: false, tip: `A group of ${g.items.length}. Press to ${gOpen ? "fold" : "show"}.` });
+        if (gOpen || shrink.has(gk)) {
+          const kids: Row[] = [];
+          for (const item of g.items) kids.push(...cardRows(item, item.pane?.busy && !asks(item) ? "working" : "active"));
+          inside.push({ t: "box", key: gk, id: g.key, domId: "grp-" + g.key, cls: "s-fold s-grp", label: g.label, inert: !gOpen, rows: kids });
+        }
+      }
+    }
+    rows.push({ t: "box", key, id, domId: "sec-" + id, cls: "s-fold s-sec", label, inert: !open, rows: inside });
   }
   return rows;
 }

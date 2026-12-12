@@ -8,7 +8,7 @@ use tao::{
     event_loop::{ControlFlow, EventLoopBuilder},
     window::{Icon, ResizeDirection, Theme, Window, WindowBuilder},
 };
-use wry::{WebContext, WebViewBuilder};
+use wry::{PageLoadEvent, WebContext, WebViewBuilder};
 
 /* What reaches the event loop from elsewhere: the end (a developer's timer), or a press on the window's own bar,
    which the page draws on Windows in place of the system's title bar (`window.ipc.postMessage("win:...")`). */
@@ -21,6 +21,8 @@ pub(crate) enum Ui {
     ResizeTop,
     /// the Mac's green button, which the page draws: full screen, or back
     Full,
+    /// a page load finished (the first, or a reload): tell the page whether the window is full screen or maximised
+    Loaded,
     /// the text-size setting (1.0 is 100%): the web view's own zoom, so the page lays out for the narrower window it
     /// now has (its width rules apply) and lines stay sharp, where scaling the page itself did neither
     Zoom(f64),
@@ -231,6 +233,45 @@ fn set_linux_app_id() {
     }
 }
 
+/// Voice messages (ui/src/chat/voiceNote.ts) record from the microphone. WebKitGTK refuses every microphone request the
+/// app does not answer (2.54: the page gets NotAllowedError), and older versions also leave `navigator.mediaDevices`
+/// out until `enable-media-stream` is on. So it is turned on here before the page is opened (WebKit settles once per
+/// page whether the page has it), and the app's own page, at the address the window opens, gets the microphone for
+/// sound only; any other page, and the camera, are refused. Checked against WebKitGTK 2.54 in the build image
+/// (2026-12-12): unanswered, NotAllowedError; answered this way, a live audio track.
+#[cfg(target_os = "linux")]
+fn allow_page_microphone(view: &wry::WebView, page: &str) {
+    use webkit2gtk::glib::prelude::Cast;
+    use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt};
+    use wry::WebViewExtUnix;
+
+    let wv = view.webview();
+    if let Some(settings) = WebViewExt::settings(&wv) {
+        settings.set_enable_media_stream(true);
+    }
+    let ours = page_origin(page).to_owned();
+    wv.connect_permission_request(move |wv, request| {
+        let Some(media) = request.downcast_ref::<UserMediaPermissionRequest>() else {
+            return false; // not the microphone or camera: WebKit's own answer
+        };
+        let from_page = WebViewExt::uri(wv).is_some_and(|u| page_origin(&u) == ours);
+        if from_page && media.is_for_audio_device() && !media.is_for_video_device() {
+            request.allow();
+        } else {
+            request.deny();
+        }
+        true
+    });
+}
+
+/// `scheme://host[:port]` of an address (its origin, as written), so a page from anywhere else never passes for ours.
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+pub(crate) fn page_origin(url: &str) -> &str {
+    let start = url.find("://").map_or(0, |i| i + 3);
+    let end = url[start..].find(['/', '?', '#']).map_or(url.len(), |i| start + i);
+    &url[..end]
+}
+
 /// Match the title bar / backdrop to the page (Windows 10/11).
 /// When `transparent` is false, applies dark immersive mode and the opaque dark caption color (`DWMWA_CAPTION_COLOR`).
 /// When `transparent` is true, skips the opaque caption color, extends the DWM glass frame into the client area
@@ -327,9 +368,11 @@ pub fn run(url: String) {
     let data = if paths::packaged() { PATHS.home.join("webview") } else { paths::work("webview") };
     let mut context = WebContext::new(Some(data));
     let bg = if transparent { (0, 0, 0, 0) } else { (12, 12, 13, 255) };
-    let mut builder = WebViewBuilder::new_with_web_context(&mut context)
-        .with_transparent(transparent)
-        .with_url(&url);
+    let mut builder = WebViewBuilder::new_with_web_context(&mut context).with_transparent(transparent);
+    // Linux opens the page only once its microphone is switched on (allow_page_microphone, below the build)
+    if !cfg!(target_os = "linux") {
+        builder = builder.with_url(&url);
+    }
     if should_set_wry_bg_color(cfg!(target_os = "macos"), transparent) {
         builder = builder.with_background_color(bg);
     }
@@ -351,6 +394,7 @@ pub fn run(url: String) {
     // own title bar (GTK draws it), so no __fridaeFrame there and the page draws no bar of its own.
     let builder = {
         let proxy = event_loop.create_proxy();
+        let load_proxy = proxy.clone();
         // __fridaeZoom: this window zooms the page for the text-size setting (ui/index.html, setScale)
         let frame = if cfg!(windows) {
             format!("window.__fridaeFrame = true; window.__fridaeZoom = true; window.__fridaeMax = {init_max}; window.__fridaeTransparent = {transparent};")
@@ -361,6 +405,11 @@ pub fn run(url: String) {
         };
         builder
             .with_initialization_script(&frame)
+            .with_on_page_load_handler(move |event, _| {
+                if matches!(event, PageLoadEvent::Finished) {
+                    let _ = load_proxy.send_event(Ui::Loaded);
+                }
+            })
             .with_ipc_handler(move |req: wry::http::Request<String>| {
                 let ui = match req.body().as_str() {
                     "win:drag" => Ui::Drag,
@@ -424,6 +473,13 @@ pub fn run(url: String) {
             return;
         }
     };
+    #[cfg(target_os = "linux")]
+    {
+        allow_page_microphone(&_webview, &url);
+        if let Err(e) = _webview.load_url(&url) {
+            eprintln!("[fridae] could not open the page in the window: {e}");
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         if !enable_mac_high_refresh(&_webview) {
@@ -577,6 +633,15 @@ pub fn run(url: String) {
                     was_full = full;
                     let _ = _webview.evaluate_script(&format!("window.fridaeFull && window.fridaeFull({full})"));
                 }
+            }
+            // a reload (such as when a paired server restarts) starts a fresh page with no resize to re-send these
+            Event::UserEvent(Ui::Loaded) => {
+                was_max = window.is_maximized();
+                was_full = window.fullscreen().is_some();
+                let _ = _webview.evaluate_script(&format!(
+                    "window.__fridaeMax = {was_max}; window.fridaeMax && window.fridaeMax({was_max}); \
+                     window.fridaeFull ? window.fridaeFull({was_full}) : document.body && document.body.classList.toggle('win-full', {was_full})"
+                ));
             }
             _ => {}
         }
@@ -892,6 +957,24 @@ fn enable_mac_high_refresh(webview: &wry::WebView) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_apps_own_page_counts_as_its_origin() {
+        let ours = page_origin("http://127.0.0.1:5123/?t=abc");
+        assert_eq!(ours, "http://127.0.0.1:5123");
+        assert_eq!(page_origin("http://127.0.0.1:5123/"), ours, "the page after its token leaves the address");
+        assert_eq!(page_origin("http://127.0.0.1:5123#x"), ours);
+        for other in [
+            "http://127.0.0.1:51234/",
+            "http://127.0.0.1:5123.evil.example/",
+            "http://127.0.0.1:5123@evil.example/",
+            "https://evil.example/http://127.0.0.1:5123/",
+            "https://127.0.0.1:5123/",
+            "about:blank",
+        ] {
+            assert_ne!(page_origin(other), ours, "{other}");
+        }
+    }
 
     #[test]
     fn a_kept_place_is_read_back_only_when_it_makes_sense() {

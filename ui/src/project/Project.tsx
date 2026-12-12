@@ -889,7 +889,7 @@ export function ProjectPanel() {
     set({ del: false });
     closeProject();
     await host.projectDeleted(path);
-    host.say((name || "The project") + (trash ? " is in the Trash." : " is no longer in Fridae. Its folder is untouched."));
+    host.sayTop((name || "The project") + (trash ? " is in the Trash." : " is no longer in fridae. Its folder is untouched."));
   };
 
   const copyPath = async () => {
@@ -1017,9 +1017,9 @@ export function ProjectPanel() {
 
         <section class="pd-danger-open" id="pd-del-ask" hidden={!p.del}>
           <div class="pd-danger-title">{IcoTrash}<span>Delete project</span></div>
-          <p class="pd-danger-copy">Remove it from Fridae and keep its files, or move its folder to the Trash. Existing chats stay in your history.</p>
+          <p class="pd-danger-copy">Remove it from fridae and keep its files, or move its folder to the Trash. Existing chats stay in your history.</p>
           <div class="pd-danger-acts">
-            <button type="button" class="pd-btn sm" id="pd-del-list" disabled={p.delBusy} onClick={() => void remove(false)}>Remove from Fridae</button>
+            <button type="button" class="pd-btn sm" id="pd-del-list" disabled={p.delBusy} onClick={() => void remove(false)}>Remove from fridae</button>
             <button type="button" class="pd-btn sm danger-fill" id="pd-del-trash" disabled={p.delBusy} onClick={() => void remove(true)}>Move to Trash</button>
             <button type="button" class="pd-btn sm quiet" id="pd-del-no" ref={no} onClick={() => ask(false)}>Cancel</button>
           </div>

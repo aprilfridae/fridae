@@ -1,5 +1,8 @@
 /* Review cards: approve/request-changes decisions, user to-do cards, media items, and two-column ItemsBox. */
 import { useRef } from "preact/hooks";
+import { useExits } from "../ui/useExits";
+import { CardFold } from "../chat/CardFold";
+import { fresh } from "../chat/chatStore";
 import { api } from "../api";
 import { store } from "../store";
 import { zoom } from "./Lightbox";
@@ -52,42 +55,46 @@ function Decide({ thing, kept, keep, onAnswered }: { thing: Thing; kept: Kept; k
   );
 }
 
-function ReviewItem({ thing, flash, onAnswered }: { thing: Thing; flash: boolean; onAnswered: Answer }) {
+function ReviewItem({ thing, flash, onAnswered, onExit }: { onExit?: (e: AnimationEvent) => void; thing: Thing; flash: boolean; onAnswered: Answer }) {
   const [kept, keep] = useKept(thing.key), it = thing.item, c = thing.need, r = thing.media.length ? store.get().review[thing.path] : null;
-  const cls = "rv-item rv-card" + (kept.entered ? "" : " enter") + (thing.said !== null ? " done" : "") + (flash ? " flash" : "");
+  const cls = "rv-item rv-card" + (thing.said !== null ? " done" : "") + (flash ? " flash" : "");
   return (
-    <div class={cls} data-id={thing.id} onAnimationEnd={kept.entered ? undefined : () => keep({ entered: true })}>
-      {thing.media.length > 0 && it && (
-        <div class={"rv-media" + (thing.media.length > 1 ? " many" : "")}>
-          {thing.media.map((f) => {
-            const src = mediaUrl(r, it.id, f);
-            return isClip(f) ? <video key={f} controls playsInline preload="none" src={src} />
-              : <button key={f} aria-label={"See " + f + " large"} onClick={(e) => zoom(src, thing.pics, e.currentTarget as HTMLElement)}><img alt="" loading="lazy" decoding="async" src={src} /></button>;
-          })}
-        </div>
-      )}
-      {it ? <Decide thing={thing} kept={kept} keep={keep} onAnswered={onAnswered} /> : c && (
-        <>
-          <h4 title={c.note || ""}>{c.title || ""}</h4>
-          <div class="act">
-            <button class="pill main rv-yes" disabled={kept.busy} onClick={() => submit(keep, "/api/board", { path: thing.path, action: "move", id: c.id, column: "done" }, c.id, "Done: " + (c.title || ""), onAnswered, "Could not move the card.", () => { if (thing.path && c.title) api("/api/review", { path: thing.path, action: "needs_done", title: c.title }).catch(() => {}); })}>{Tick}<span>Done</span></button>
-            <button class="pill quiet rv-later" disabled={kept.busy} title="It stays on the board as a to-do, and the AI carries on with other work" onClick={() => submit(keep, "/api/review", { path: thing.path, action: "later", title: c.title || "" }, c.id, "Do later: " + (c.title || ""), onAnswered)}>Do later</button>
-          </div>
-        </>
-      )}
-      <p class="rv-err">{kept.err || null}</p>
-      <div class="rv-said">{thing.said}</div>
-    </div>
+    <CardFold onExit={onExit} face={thing.said === null ? "open" : "done"} arrive={fresh(kept.born)}>
+      <div class={cls} data-id={thing.id}>
+        {thing.said !== null ? <div class="rv-said">{thing.said}</div> : <>
+          {thing.media.length > 0 && it && r && (
+            <div class={"rv-media" + (thing.media.length > 1 ? " many" : "")}>
+              {thing.media.map((f) => {
+                const src = mediaUrl(r, it.id, f);
+                return isClip(f) ? <video key={f} controls playsInline preload="none" src={src} />
+                  : <button key={f} aria-label={"See " + f + " large"} onClick={(e) => zoom(src, thing.pics, e.currentTarget as HTMLElement)}><img alt="" loading="lazy" decoding="async" src={src} /></button>;
+              })}
+            </div>
+          )}
+          {it ? <Decide thing={thing} kept={kept} keep={keep} onAnswered={onAnswered} /> : c && (
+            <>
+              <h4 title={c.note || ""}>{c.title || ""}</h4>
+              <div class="act">
+                <button class="pill main rv-yes" disabled={kept.busy} onClick={() => submit(keep, "/api/board", { path: thing.path, action: "move", id: c.id, column: "done" }, c.id, "Done: " + (c.title || ""), onAnswered, "Could not move the card.", () => { if (thing.path && c.title) api("/api/review", { path: thing.path, action: "needs_done", title: c.title }).catch(() => {}); })}>{Tick}<span>Done</span></button>
+                <button class="pill quiet rv-later" disabled={kept.busy} title="It stays on the board as a to-do, and the AI carries on with other work" onClick={() => submit(keep, "/api/review", { path: thing.path, action: "later", title: c.title || "" }, c.id, "Do later: " + (c.title || ""), onAnswered)}>Do later</button>
+              </div>
+            </>
+          )}
+          <p class="rv-err">{kept.err || null}</p>
+        </>}
+      </div>
+    </CardFold>
   );
 }
 
 export function ItemsBox({ things, flash, onAnswered }: { things: Thing[]; flash: string; onAnswered: Answer }) {
-  const pics = things.filter((t) => t.media.length), plain = things.filter((t) => !t.media.length);
+  const shown = useExits(things, (t) => t.key);
+  const pics = shown.filter((t) => t.item.media.length), plain = shown.filter((t) => !t.item.media.length);
   return (
     <div class={"rv-items" + (pics.length && plain.length ? " two" : "")} hidden={!things.length}>
       {[pics, plain].map((col, idx) => (
         <div class="rv-col" key={idx} hidden={!col.length}>
-          {col.map((t) => <ReviewItem key={t.key} thing={t} flash={flash === t.key} onAnswered={onAnswered} />)}
+          {col.map(({ item: t, onExit }) => <ReviewItem key={t.key} onExit={onExit} thing={t} flash={flash === t.key} onAnswered={onAnswered} />)}
         </div>
       ))}
     </div>

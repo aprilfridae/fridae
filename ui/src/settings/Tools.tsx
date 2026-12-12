@@ -19,12 +19,12 @@ function GitHub() {
     <div class="sg-list" id="gh-row">
       <DotRow dot={gh.connected ? "ok" : p ? "live" : ""} name="GitHub">
         {gh.connected ? <small>{gh.avatar_url && /^https:\/\//.test(gh.avatar_url) && <img class="gh-avatar" alt="" src={gh.avatar_url} />}{"Connected as " + (gh.login || "your GitHub account") + ". Fridae only uses it when you press Put on GitHub or Push now in a project."}</small>
-          : <small>{p ? "Enter this code on GitHub's page, then press Authorize. Fridae carries on by itself once you have."
-            : gh.configured === false ? "GitHub sign-in isn't set up in this copy of Fridae yet."
-            : "Not connected. Connect to put your projects on GitHub and send your work there when you press a button. Fridae asks GitHub to let it make and update your repositories (private ones too) and to see your username."}</small>}
+          : <small>{p ? "Enter this code on GitHub's page, then press Authorize. fridae carries on by itself once you have."
+            : gh.configured === false ? "GitHub sign-in isn't set up in this copy of fridae yet."
+            : "Not connected. Connect to put your projects on GitHub and send your work there when you press a button. fridae asks GitHub to let it make and update your repositories (private ones too) and to see your username."}</small>}
         <div class="gh-code" hidden={gh.connected || !p}>{!gh.connected && p ? p.user_code : ""}</div>
-        <small class="gh-note">{gh.configured !== false ? "In Full auto, an AI runs commands as you and could read this sign-in." : ""}</small>
-        <div class={gh.error ? "notice coffee-inline" : "notice"}>{note || gh.error ? note || gh.error : gh.forgot ? <><span>Fridae forgot your sign-in. To fully remove access, revoke Fridae Studios on GitHub.</span>{act("Open GitHub settings", () => api("/api/github/open", { what: "settings" }))}</> : null}</div>
+        <small class="gh-note">{gh.configured !== false ? "An AI runs commands as you and could read this sign-in." : ""}</small>
+        <div class={gh.error ? "notice coffee-inline" : "notice"}>{note || gh.error ? note || gh.error : gh.forgot ? <><span>fridae forgot your sign-in. To fully remove access, revoke Fridae Studios on GitHub.</span>{act("Open GitHub settings", () => api("/api/github/open", { what: "settings" }))}</> : null}</div>
         <div class="act">
           {gh.connected ? act("Disconnect", () => ghAct("disconnect"))
             : p ? <><CopyBtn text={p.user_code} disabled={busy} />{act("Open GitHub", () => api("/api/github/open", { what: "device" }))}{act("Cancel", () => ghAct("cancel"))}</>
@@ -38,7 +38,7 @@ function GitHub() {
 const plugNote = cell<{ text: string; at: number }>({ text: "", at: -1 });
 function pluginLine(pl: any, note: string) {
   if (note) return note;
-  if (!pl.listening) return "Another copy of Fridae is already linked to Studio, so this window is not.";
+  if (!pl.listening) return "Another copy of fridae is already linked to Studio, so this window is not.";
   if (pl.connected) return "Connected" + (pl.place?.name ? " to " + pl.place.name : "") + "." + (pl.running_version && pl.running_version !== pl.wanted_version ? " Studio runs an older copy: press Update plugin, then restart Studio." : "");
   if (pl.installed) return "Installed" + (pl.current ? "" : " (an older copy: press Update plugin)") + ", not connected. " + (pl.studio_running ? "Restart Studio so it loads the plugin, and allow it to talk to this app." : "It connects when Studio is open.");
   return "Not installed. It tells the agent what you have selected, and lets you undo a turn.";
@@ -118,8 +118,8 @@ function AgyFast() {
   return (
     <Group id="set-agy-fast" find="agy-fast accelerator mcp batch search speed tokens" title="Accelerator (agy-fast)">
       <div class="sg-list"><DotRow dot={ready && st.enabled ? "ok" : ready ? "live" : ""} name="agy-fast MCP"><small>{summary}</small></DotRow></div>
-      <SettingsRow id="set-agy-fast-on" labelFor="agy-fast-toggle" title="Use agy-fast in Fridae chats"
-        desc="Batches multi-query code search, symbol outlines, and slices via Fridae's secret/workspace guard (Full auto also unlocks multi-file edits and concurrent checks)."
+      <SettingsRow id="set-agy-fast-on" labelFor="agy-fast-toggle" title="Use agy-fast in fridae chats"
+        desc="Batches multi-query code search, symbol outlines, and slices via fridae's secret/workspace guard, and runs multi-file edits and concurrent checks."
         ctl={<Switch id="agy-fast-toggle" on={!!st?.enabled} onChange={(on) => act("toggle", { enabled: on })} />} />
       <SettingsRow id="set-agy-fast-cli" title="Health check & Antigravity CLI"
         desc="Verify the local MCP handshake or install the official agy-fast plugin into Antigravity CLI (~/.gemini/config/plugins/agy-fast)."

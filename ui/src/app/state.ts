@@ -11,7 +11,7 @@ export const ALL_AIS: [string, string, string, string][] = [
   ["gemini", "Gemini", "Google's Antigravity tool", "Install Antigravity's command-line tool (agy) from antigravity.google, then run agy once in a terminal to sign in."],
   ["chatgpt", "ChatGPT", "OpenAI's Codex tool", "Install Codex from chatgpt.com/codex, then sign in to it here."],
   ["cursor", "Cursor", "the Cursor Agent tool", "Install the Cursor Agent command-line tool from cursor.com/cli, then run cursor-agent login once in a terminal to sign in."],
-  ["opencode", "OpenCode", "OpenCode's command-line tool", "Install OpenCode from opencode.ai. Fridae signs in to it on its own, below."],
+  ["opencode", "OpenCode", "OpenCode's command-line tool", "Install OpenCode from opencode.ai. fridae signs in to it on its own, below."],
 ];
 
 export const VIEWS = ["chat", "promos", "newproj", "all"];

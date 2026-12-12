@@ -17,7 +17,7 @@ export function morphHeight(b: HTMLElement, from: number) {
   // transition switch-off (which would also cut short any other fade running on the block).
   b.style.height = "";
   const to = b.offsetHeight;
-  if (reduced() || !from || Math.abs(from - to) < 0.5) return;
+  if (reduced() || !from || Math.abs(from - to) < 0.5) { b.classList.remove("is-morphing"); return; }
   b.style.height = from + "px"; b.classList.add("is-morphing"); void b.offsetHeight;
   b.style.height = to + "px";
   let t = 0;
@@ -29,6 +29,26 @@ export function morphHeight(b: HTMLElement, from: number) {
   b.addEventListener("transitionend", done);
   t = setTimeout(done, 420) as unknown as number;
   morphs.set(b, () => { b.removeEventListener("transitionend", done); clearTimeout(t); morphs.delete(b); });
+}
+
+/* The way back: glide a block from the height it shows now down to `to` px while its content stays (clipped by
+   .is-morphing), then call `then` so the caller drops what no longer shows and clears the pinned height in its
+   layout effect. A newer morphHeight or foldHeight on the block takes over (and `then` never runs). */
+export function foldHeight(b: HTMLElement, to: number, then: () => void) {
+  const from = b.offsetHeight;
+  morphs.get(b)?.();
+  if (reduced() || Math.abs(from - to) < 0.5) { then(); return; }
+  b.style.height = from + "px"; b.classList.add("is-morphing"); void b.offsetHeight;
+  b.style.height = to + "px";
+  let t = 0;
+  const stop = () => { b.removeEventListener("transitionend", done); clearTimeout(t); morphs.delete(b); };
+  const done = (e?: TransitionEvent) => {
+    if (e && (e.target !== b || e.propertyName !== "height")) return;
+    stop(); then();
+  };
+  b.addEventListener("transitionend", done);
+  t = setTimeout(done, 420) as unknown as number;
+  morphs.set(b, stop);
 }
 
 export function Grow({ open, cls, children }: { open?: boolean; cls?: string; children?: any }) {

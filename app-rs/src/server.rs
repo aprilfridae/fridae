@@ -473,12 +473,12 @@ fn get(path: &str, url: &str) -> Reply {
         }
         "/api/history" => {
             let (chats, archived) = agents::listed_and_archived();
-            send_json(json!({"pinned": agents::pinned(&chats), "chats": chats, "deleted": agents::deleted(), "archived": archived}))
+            send_json(json!({"pinned": agents::pinned(&chats), "org": agents::org(&chats), "chats": chats, "deleted": agents::deleted(), "archived": archived}))
         }
         "/api/search" => send_json(crate::search::search(&qplus(url, "q"))),
         "/api/changes" => {
             let chat = qp(url, "chat");
-            let project = agents::get(&chat).and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
+            let project = agents::get(&chat).and_then(|a| a.work_folder()).or_else(|| crate::turns::saved_project(&chat));
             send_json(crate::turns::api(project.as_deref(), rc::query_param(url, "before").unwrap_or(""), rc::query_param(url, "after").unwrap_or("")))
         }
         "/api/projects" => send_json(json!({"projects": projects::list(), "default_parent": projects::default_parent().display().to_string(), "default_parent_plain": projects::default_parent_plain().display().to_string(), "git": projects::git_installed()})),
@@ -923,9 +923,9 @@ fn post(path: &str, body: Value) -> Reply {
             if live.as_ref().is_some_and(|a| a.busy()) {
                 return json_err("Wait until this chat has finished its turn.");
             }
-            let project = live.and_then(|a| a.project()).or_else(|| crate::turns::saved_project(&chat));
+            let project = live.and_then(|a| a.work_folder()).or_else(|| crate::turns::saved_project(&chat));
             if let Some(p) = project.as_deref() {
-                let active: Vec<PathBuf> = agents::agents().into_iter().filter(|a| a.busy()).filter_map(|a| a.project().map(PathBuf::from)).collect();
+                let active: Vec<PathBuf> = agents::agents().into_iter().filter(|a| a.busy()).filter_map(|a| a.work_folder().map(PathBuf::from)).collect();
                 if !crate::turns::is_restore_isolated(Path::new(p), &active) {
                     return json_err("Wait until every chat on this project has finished.");
                 }
@@ -939,6 +939,15 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/undo-night" => match target {
             Some(a) => send_json(a.undo_night(flag("files_only"))),
             None => send_json(json!({"ok": false, "text": "That chat is gone."})),
+        },
+        "/api/chat-tree" => match (target, body["project"].as_str().filter(|p| !p.is_empty())) {
+            (Some(a), _) => send_json(a.tree_api(body["action"].as_str().unwrap_or(""))),
+            // before a chat is made: whether its project can give it a worktree, and if not, why not
+            (None, Some(p)) if projects::known(p) => {
+                let why = crate::chat_tree::refusal(Path::new(p));
+                send_json(json!({"ok": true, "can": why.is_none(), "why": why}))
+            }
+            _ => send_json(json!({"ok": false, "error": "That chat is gone."})),
         },
         "/api/usage" => {
             if crate::limits::stale(Duration::from_secs(60)) {
@@ -958,7 +967,7 @@ fn post(path: &str, body: Value) -> Reply {
         }
         "/api/new" => {
             let agent = agents::new_agent(body["ai"].as_str());
-            let (mut proj_json, mut account_num) = (None, None);
+            let (mut proj_json, mut account_num, mut tree) = (None, None, None);
             if let Some(a) = &agent {
                 if let Some(proj) = body["project"].as_str().map(str::trim).filter(|p| !p.is_empty())
                     && let Ok(p) = projects::add(proj, body["kind"].as_str())
@@ -967,6 +976,12 @@ fn post(path: &str, body: Value) -> Reply {
                         a.set_project(pp);
                     }
                     proj_json = Some(p);
+                    if body["tree"] == true {
+                        tree = Some(match a.want_tree(true) {
+                            Ok(()) => json!({"ok": true}),
+                            Err(e) => json!({"ok": false, "error": e}),
+                        });
+                    }
                 }
                 if let Some(acct) = body["account"].as_str().map(str::trim).filter(|s| !s.is_empty())
                     && let Ok(n) = a.pick_account(acct)
@@ -974,7 +989,7 @@ fn post(path: &str, body: Value) -> Reply {
                     account_num = Some(n);
                 }
             }
-            send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "project": proj_json, "account": account_num}))
+            send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "project": proj_json, "account": account_num, "tree": tree}))
         }
         "/api/project" => {
             let path = text_of("path");
@@ -1170,6 +1185,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/delete-chat" => json_bool(text_of("confirm").trim().eq_ignore_ascii_case("delete") && agents::delete_chat(&text_of("id"))),
         "/api/restore-chat" => json_bool(agents::restore_chat(&text_of("id"))),
         "/api/chat-pin" => json_bool(agents::set_pinned(&text_of("id"), body["on"].as_bool().unwrap_or(true))),
+        "/api/chat-unread" | "/api/chat-snooze" | "/api/chat-group" => json_bool(agents::org_post(path, &body)),
         "/api/chat-project" => {
             let proj = text_of("project");
             send_json(match agents::move_chat_project(&text_of("id"), &proj) {
@@ -1794,6 +1810,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/rag/rebuild"
             | "/api/learning/synthesize"
             | "/api/pick-files"
+            | "/api/chat-tree"
     ) || path.starts_with("/m/")
         || path.starts_with("/api/github/")
 }

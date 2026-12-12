@@ -90,7 +90,7 @@ const RATE_OPEN = 20, RATE_CLOSE = 24, RATE_OP = 26;
 async function moveProjectBox(path: string, box: string, label: string) {
   let r: any;
   try { r = await api("/api/project", { action: "box", path, box }); } catch { r = null; }
-  if (!r?.ok) { host.say(r?.error || "Could not move the project to " + label + "."); return; }
+  if (!r?.ok) { host.sayTop(r?.error || "Could not move the project to " + label + "."); return; }
   await host.loadProjects();
 }
 
@@ -344,7 +344,7 @@ export function ProjectBar() {
     if (!clean || clean === prev) return;
     let r: any;
     try { r = await api("/api/project", { action: "rename", path, name: clean }); } catch { r = null; }
-    if (!r?.ok) host.say(r?.error || "Could not rename the project.");
+    if (!r?.ok) host.sayTop(r?.error || "Could not rename the project.");
     else await host.projectRenamed(path, clean);
   };
 

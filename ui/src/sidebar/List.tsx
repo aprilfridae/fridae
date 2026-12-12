@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import { useStore } from "../store";
+import { store, useStore } from "../store";
 import { host } from "../host";
 import { isHome } from "../remote/route";
 import { useNavSlide } from "../ui/slide";
@@ -10,13 +10,18 @@ import { groupProjects, resolveActiveScope } from "./ProjectBar";
 import { ALL_PROJECTS, projectScope, setProjectScope, sidebarSearch } from "./scope";
 import { closeMenu, openRowMenu } from "./ProjectMenu";
 import { ProjectBadgeMark } from "../ui/projectIcon";
-import { ExpertRowView, MoreRowView, ThreadCardRowView } from "./rows";
+import { ExpertRowView, FewRowView, MoreRowView, SecRowView, ThreadCardRowView } from "./rows";
+import { markRead, settling } from "./org";
+
+const navNow = () => store.get().nav;
 
 function draw(r: Row): any {
   switch (r.t) {
     case "card": return <ThreadCardRowView key={r.key} {...r} />;
     case "expert": return <ExpertRowView key={r.key} {...r} />;
     case "more": return <MoreRowView key={r.key} {...r} />;
+    case "sec": return <SecRowView key={r.key} {...r} />;
+    case "few": return <FewRowView key={r.key} {...r} />;
     case "box": return <div key={r.key} class={r.cls} id={r.domId || undefined} role="group" aria-label={r.label} inert={r.inert}><div class="s-in">{r.rows.map(draw)}</div></div>;
   }
 }
@@ -30,7 +35,16 @@ export function List() {
   const inModal = useStore((s) => s.settings.open || s.usageOpen || s.routinesOpen);
   const scope = projectScope.use(), query = sidebarSearch.use();
   const list = useRef<HTMLElement>(null), pill = useRef<HTMLDivElement>(null), front = useRef<string | null>(null);
-  redraw.use();
+  redraw.use(); settling.use();
+
+  /* the chat in front is read; and a snoozed chat comes back when its time passes, with nothing else to redraw it */
+  useEffect(() => { if (nav.view === "chat") markRead(nav.chat); }, [nav.chat, nav.view, saved]);
+  useEffect(() => {
+    const seen = () => { const n = navNow(); if (n.view === "chat") markRead(n.chat); };
+    document.addEventListener("visibilitychange", seen);
+    const tick = window.setInterval(() => redraw.poke(), 30000);
+    return () => { document.removeEventListener("visibilitychange", seen); clearInterval(tick); };
+  }, []);
 
   useEffect(() => {
     const p = chats.find((x) => x.id === nav.chat);

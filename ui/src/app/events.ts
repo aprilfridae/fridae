@@ -5,6 +5,7 @@ import {
   projectChats, runActive, setScale, slideMark, splitExpert, stageName, startStep, thingOf, xpState,
 } from "./state";
 import { streamSse } from "../api";
+import { withOrgEvent } from "../sidebar/org";
 import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
 import { extractSnapshotEvents } from "../agents/servers";
@@ -13,7 +14,7 @@ import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
   loadHistory, loadProjects, loadReview, loadUsage, openChatById, openProject, openSaved, openSetup,
   openWaiting, paintNeeds, paintProject, paintSideSoon, projectDeleted, projectRenamed, refresh,
-  reloadReview, reloadSaved, runState, rvAnswered, savePlace, say, select, setView, showAll,
+  reloadReview, reloadSaved, runState, rvAnswered, savePlace, say, sayTop, select, setView, showAll,
   showDraft, showNewProject, showProject, sideToStore, statusToStore,
 } from "./nav";
 
@@ -78,7 +79,7 @@ function scheduleLiveUiReload(hash: string) {
     if (uiReloadBound) { uiReloadBound(); uiReloadBound = null; }
     try { sessionStorage.setItem("fridae_ui_hash", key); } catch {}
     stashLiveDraft(false);
-    say("Updated Fridae UI — reloading…");
+    sayTop("Updated fridae UI — reloading…");
     setTimeout(() => location.reload(), 220);
   };
   const b = document.getElementById("box") as HTMLTextAreaElement | null;
@@ -114,13 +115,13 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean) => void> = {
   user_css: (e, live) => { if (live) applyUserCss(e); },
   ui_updated: (e, live) => {
     if (!live) return;
-    if (e.css_only && hotSwapAppCss(String(e.hash || ""))) { say("Updated Fridae styles."); return; }
+    if (e.css_only && hotSwapAppCss(String(e.hash || ""))) { sayTop("Updated fridae styles."); return; }
     scheduleLiveUiReload(String(e.hash || ""));
   },
   update_restarting: (e, live) => {
     if (!live) return;
     stashLiveDraft(true);
-    say(`Installing Fridae ${e.version || "update"} — reopening…`);
+    sayTop(`Installing fridae ${e.version || "update"} — reopening…`);
   },
   theme_set: (e, live) => {
     if (!live) return;
@@ -130,7 +131,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean) => void> = {
   },
 };
 
-const SIDE_KINDS = new Set(["busy", "done", "agent_new", "project", "error", "handed_back"]);
+const SIDE_KINDS = new Set(["busy", "done", "agent_new", "project", "error", "handed_back", "tree"]);
 
 function onEvent(e: any) {
   const live = e.id > app.bootMark, globalHandler = GLOBAL_EVENTS[e.kind];
@@ -149,6 +150,13 @@ function onEvent(e: any) {
     }
     sideToStore(); loadHistory(); refresh(); return;
   }
+  if (e.kind === "org") {
+    /* another computer's chats are not sorted here: its saved-chats reply carries no such values to hold them */
+    if (machineOf(e.agent)) return;
+    const next = withOrgEvent(app.saved, e);
+    if (next) { app.saved = next; fridaeApp().store.set({ saved: app.saved }); }
+    return;
+  }
   const p = pane(e.agent), wasBusy = p.busy;
   if (fridaeApp().chat.event(p, e) === "auto") { sideToStore(); return; }
   if (e.kind === "agent_new") {
@@ -156,6 +164,7 @@ function onEvent(e: any) {
     loadHistory();
   } else if (e.kind === "agent_cleared" || e.kind === "agent_persistent" || e.kind === "agent_owner") { sideToStore(); loadHistory(); }
   else if (e.kind === "helper_started") paintSideSoon();
+  else if (e.kind === "tree") sideToStore();
   else if (e.kind === "project") {
     if (p.id === app.current && app.bootMark !== Infinity && app.curProj !== projKey(p)) { app.curProj = projKey(p); savePlace(); }
     paintProject(); sideToStore();
@@ -253,7 +262,7 @@ export function bootApp() {
     setDraftAi: (id: string) => { app.draftAi = id; }, tied: (p: any) => { delete app.wantProj[p.id]; },
     select, showDraft, showProject, ensureChat, setView, openProject, openChatById, openSaved,
     loadHistory, loadReview, loadProjects, refresh, openWaiting, reviewAnswered: rvAnswered,
-    paintProject, paintNeeds, helloNeeds, say, slideMark, isHelper, isPage, isGameProj,
+    paintProject, paintNeeds, helloNeeds, say, sayTop, slideMark, isHelper, isPage, isGameProj,
     projectChats, thingOf, prName, aiName, chatAi, caps, modeKept, leadsRun, runState,
     runActive, stageName, xpState, splitExpert, memberOf, bdName, chatKnown,
     frontProj: () => (isPage(app.view) || !app.curProj ? null : (app.projects.projects || []).find((x: any) => x.path === app.curProj) || { path: app.curProj, name: prName(app.curProj) }),
@@ -261,7 +270,7 @@ export function bootApp() {
   });
 
   f.setHost({
-    refresh, panelOpened, panelClosed, closePops, closeProject, loadProjects, say, allowCommands,
+    refresh, panelOpened, panelClosed, closePops, closeProject, loadProjects, say, sayTop, allowCommands,
     reloadSaved, setScale, showAll, showNewProject, setView, showProject, openChatById, openSaved,
     hydrateSnapshot, openWaiting, projectRenamed, projectDeleted, remoteEvents,
     openChat: (id: string) => { select(id); setView("chat"); },

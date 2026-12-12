@@ -62,7 +62,7 @@ export function MachineMenu({ p }: { p: any }) {
     const x = machines.find((y) => y.id === id);
     if (x && (x.trouble === "unpaired" || x.trouble === "changed")) { closePops(); openPair(x); return; }
     dropChipNote();
-    if (x && troubleOf(id) === "offline") { sayChip(`${nameOf(id)} isn't reachable. Make sure Fridae is open there and both computers are on the same network.`); return; }
+    if (x && troubleOf(id) === "offline") { sayChip(`${nameOf(id)} isn't reachable. Make sure fridae is open there and both computers are on the same network.`); return; }
     if (started) moveChat(p.id, id);
     else choose(id);
   };

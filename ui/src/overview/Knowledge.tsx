@@ -46,9 +46,9 @@ function LearnedChip({ map }: { map: KnowledgeMap }) {
   useEffect(() => { map.showLearned(on); }, [on, map]);
   if (!n) return null;
   return (
-    <button class={"kn-chip" + (on ? " on" : "")} id="kn-learned" aria-pressed={on} title={on ? "Show every note" : `Show only the ${n} ${n === 1 ? "note or skill" : "notes and skills"} Fridae made`} onClick={() => learnedOnly.set(!on)}>
+    <button class={"kn-chip" + (on ? " on" : "")} id="kn-learned" aria-pressed={on} title={on ? "Show every note" : `Show only the ${n} ${n === 1 ? "note or skill" : "notes and skills"} fridae made`} onClick={() => learnedOnly.set(!on)}>
       <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><circle cx="6" cy="6" r="1.8" fill="currentColor" stroke="none" /><circle cx="6" cy="6" r="4.4" /></svg>
-      <span class="kn-chip-t">Learned by Fridae</span><span class="kn-chip-n">{n}</span>
+      <span class="kn-chip-t">Learned by fridae</span><span class="kn-chip-n">{n}</span>
     </button>
   );
 }
@@ -142,12 +142,12 @@ function Panel({ map, i, go, close, reload, machine = "" }: { map: KnowledgeMap;
             {where && <div><dt>Section</dt><dd>{where}</dd></div>}
             {skill && <div><dt>Kind</dt><dd>Skill</dd></div>}
             {isMem && <div><dt>Source</dt><dd>Unified memory</dd></div>}
-            {learned(note) && <div><dt>Made by</dt><dd>{note.madeBy === "reviewer" ? "Fridae's reviewer" : "An AI in a chat"}{note.state === "stale" ? " · unused" : ""}</dd></div>}
+            {learned(note) && <div><dt>Made by</dt><dd>{note.madeBy === "reviewer" ? "fridae's reviewer" : "An AI in a chat"}{note.state === "stale" ? " · unused" : ""}</dd></div>}
           </dl></div>
         <button class="icon kn-x" aria-label="Close the note" title="Close the note" onClick={close}>{X}</button>
       </header>
       {!editing && <div class="kn-acts">
-        {isAbout ? <button class="pill sm" onClick={() => setMode("about")}>Edit in What Fridae knows</button>
+        {isAbout ? <button class="pill sm" onClick={() => setMode("about")}>Edit in What fridae knows</button>
           : isMem ? <>
             <button class="pill sm" onClick={startEdit} disabled={busy || text === null}>Edit</button>
             {confirmDel ? <span class="kn-confirm"><span>Delete?</span><button class="pill sm danger" onClick={doDelete} disabled={busy}>{busy ? "Deleting…" : "Yes"}</button><button class="pill sm" onClick={() => setConfirmDel(false)} disabled={busy}>No</button></span>

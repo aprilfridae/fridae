@@ -22,6 +22,19 @@ export const clock = (s: number) => Math.floor(s / 60) + ":" + String(Math.floor
 
 export function voiceSupported() { return !!navigator.mediaDevices?.getUserMedia && !!(window.AudioContext || (window as any).webkitAudioContext); }
 
+/** Inside the app's own window (window.rs), not a browser. */
+const inApp = () => !!(window.__fridaeZoom && window.ipc?.postMessage);
+
+/** Why this page has no microphone. Browsers only offer it on https or on the computer's own address. Inside the app,
+ *  the Mac's web view leaves `navigator.mediaDevices` out unless the app's Info.plist names the microphone
+ *  (NSMicrophoneUsageDescription, packaging/build_mac.py; missing before 2026-12-12), so an older copy needs updating.
+ *  Anything else is a browser without it. */
+function noMicrophone() {
+  if (!window.isSecureContext) return "This address can’t use the microphone. Open Fridae on this computer, or over https.";
+  if (inApp()) return "This copy of Fridae can’t use the microphone yet. Update it on this computer.";
+  return "This browser cannot record. Try Chrome, Edge or Safari.";
+}
+
 function release() {
   clearInterval(tick); tick = 0;
   if (node) { try { node.disconnect(); } catch {} node.onaudioprocess = null; node = null; }
@@ -32,14 +45,17 @@ function release() {
 /** Start listening. The composer shows the recording bar while `V.on`. */
 export async function startVoice() {
   if (V.get().on) return;
-  if (!voiceSupported()) { note("This browser cannot record. Try Chrome, Edge or Safari."); return; }
+  if (!voiceSupported()) { note(noMicrophone()); return; }
   chunks = []; frames = 0; acc = 0; accN = 0; lastBar = 0;
   patch({ on: true, phase: "rec", secs: 0, levels: [], fraction: 0, note: "" });
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   } catch (err: any) {
     patch({ on: false, phase: "idle" });
-    note(err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError" ? "Microphone access was refused. Allow it for this site, then try again." : "No microphone could be opened.");
+    const refused = err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError";
+    note(!refused ? "No microphone could be opened."
+      : inApp() ? "Fridae isn’t allowed to use the microphone. Allow it in your system’s privacy settings, then try again."
+      : "Microphone access was refused. Allow it for this site, then try again.");
     return;
   }
   if (!V.get().on) { release(); return; }

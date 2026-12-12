@@ -96,15 +96,4 @@ mod tests {
         crate::app_mcp::drop_chat(&a);
     }
 
-    #[test]
-    fn theme_set_below_full_auto_asks() {
-        let _serial = serial();
-        let a = caller(false);
-        let card = answer_card(&a, true);
-        let got = ok(&call(&a, "theme_set", json!({"themeId": "tide", "appearance": "dark"})));
-        assert_eq!(got, json!({"themeId": "tide", "appearance": "dark"}));
-        let card = card.join().unwrap();
-        assert_eq!((card["title"].as_str(), card["text"].as_str(), card["allow"].as_str()), (Some("Change the look"), Some("Switch Fridae to Tide in dark mode."), Some("Change it")));
-        crate::app_mcp::drop_chat(&a);
-    }
 }

@@ -72,6 +72,22 @@ pub fn normalize_effort(ai: &str, model: Option<&str>, effort: Option<&str>) -> 
 static SYSTEM_PROMPT: LazyLock<String> = LazyLock::new(|| include_str!("text/system.txt").to_string());
 static ROBLOX_PROMPT: LazyLock<String> = LazyLock::new(|| include_str!("text/roblox.txt").replace("{routing}", include_str!("../../python/routing.txt")));
 
+/// What a chat working in its own worktree is told about it, after the project's part.
+/// A worktree chat's pull request title: the chat's name, or the branch's when it has none.
+fn pr_title(name: &str, branch: &str) -> String {
+    let title: String = name.chars().filter(|c| !c.is_control()).take(120).collect();
+    if title.trim().is_empty() { format!("Changes from {branch}") } else { title.trim().to_string() }
+}
+
+fn tree_prompt(tree: &crate::chat_tree::ChatTree, project: &str) -> String {
+    format!(
+        "\n\nTHIS CHAT HAS ITS OWN GIT WORKTREE: a copy of the project's repository on a branch of its own, so other chats can change the project at the same time. Work only in {} (branch `{}`, made from `{}`); the project's own folder, {project}, belongs to other chats: leave it as it is. The user turns this chat's work into a pull request from the chat's branch menu, which commits what is not committed yet, so commit only when the user asks.",
+        tree.folder().display(),
+        tree.branch,
+        tree.base
+    )
+}
+
 fn project_prompt(prompt: String, path: &str, roblox: bool) -> String {
     if roblox {
         prompt + &ROBLOX_PROMPT + &PROJECT_PROMPT.replace("{path}", path)
@@ -597,7 +613,10 @@ fn drop_wakes(queue: &mut Vec<(String, String, Ask)>) -> bool {
 }
 
 
-fn helper_ask(ask: &Ask, helper: bool) -> Ask { Ask { full: ask.full || helper, ..ask.clone() } }
+/// Every turn runs Full auto (never asks, keeps going until done): fridae has no ask-me mode. The user, 2026-12-12:
+/// "The program should not have an ask me mode its just Full … auto … thats it." So a message from the app, from another
+/// chat, from an agent or from an older window that still sends `full: false` runs Full auto too (helpers always did).
+fn full_auto(ask: &Ask) -> Ask { Ask { full: true, ..ask.clone() } }
 
 #[derive(Debug, PartialEq)]
 struct ModelLine {
@@ -996,6 +1015,13 @@ struct State {
     archived: bool,
     persistent: bool,
     agent_owner: Option<String>,
+    org: Org,
+    /// The chat's own git worktree (`chat_tree`) when it works in one. `tree_borrowed`: it is the lead's, which a
+    /// helper works in and never removes.
+    tree: Option<crate::chat_tree::ChatTree>,
+    tree_borrowed: bool,
+    /// A worktree was asked for before the first message, which makes it.
+    tree_wanted: bool,
     keychain_warned: Option<String>,
     roll_hold: bool,
     /// This turn's hold on the Gemini account gate (`accounts::GEMINI_GATE`), released when the turn's AI process ends.
@@ -1080,6 +1106,81 @@ struct CompactRow {
 }
 
 fn is_helper(st: &State) -> bool { st.parent.is_some() || st.team.is_some() }
+
+/// A chat the user started and sees in the sidebar's own lists: not a helper or expert, not a standing
+/// (persistent) chat, not one an agent owns.
+fn ordinary(st: &State) -> bool { !is_helper(st) && !st.persistent && st.agent_owner.is_none() }
+
+/// How the sidebar sorts a chat besides its pin: whether it has a reply the user has not seen, until when it is
+/// snoozed (unix seconds, 0 = not), its group (`None` = grouped with the chat it came from, `""` = in no group,
+/// else a hand-made group's name) and its root (the chat it was forked from or started by). Saved with the chat
+/// as `unread`, `snooze_until`, `group` and `root`; never part of its messages.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Org {
+    unread: bool,
+    snooze_until: f64,
+    group: Option<String>,
+    root: Option<String>,
+}
+
+const GROUP_NAME_MAX: usize = 60;
+
+impl Org {
+    fn read(d: &Value) -> Org {
+        Org {
+            unread: d["unread"] == true,
+            snooze_until: d["snooze_until"].as_f64().filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0),
+            group: d["group"].as_str().map(group_name),
+            root: d["root"].as_str().filter(|r| !r.is_empty()).map(str::to_string),
+        }
+    }
+
+    /// A snooze whose time has passed is no snooze.
+    fn snooze(&self, now: f64) -> f64 { if self.snooze_until > now { self.snooze_until } else { 0.0 } }
+
+    /// Only what is not the default, as the saved-chats reply carries it; `None` when all of it is.
+    fn brief(&self, now: f64) -> Option<Value> {
+        let mut m = Map::new();
+        if self.unread {
+            m.insert("unread".into(), json!(true));
+        }
+        if self.snooze(now) > 0.0 {
+            m.insert("snooze".into(), json!(self.snooze_until));
+        }
+        if let Some(g) = &self.group {
+            m.insert("group".into(), json!(g));
+        }
+        if let Some(r) = &self.root {
+            m.insert("root".into(), json!(r));
+        }
+        (!m.is_empty()).then_some(Value::Object(m))
+    }
+
+    /// The `org` event: all four values as they are now.
+    fn event(&self, chat_id: &str, now: f64) -> Value {
+        json!({"agent": chat_id, "unread": self.unread, "snooze": self.snooze(now), "group": self.group, "root": self.root})
+    }
+}
+
+fn group_name(raw: &str) -> String { clamp_chars(raw.trim(), GROUP_NAME_MAX).trim_end().to_string() }
+
+/// Change an open chat's `Org` under its lock. When anything changed the page is told at once (`org`, on the
+/// bus only: it is state, so it is not written among the chat's messages) and this is true. The caller saves.
+fn org_edit(id: &str, st: &mut State, change: impl FnOnce(&mut State)) -> bool {
+    // a closed chat's turn may still be ending: it is settled, and the page no longer has it to tell about
+    if st.closed {
+        return false;
+    }
+    let now = paths::now_secs();
+    st.org.snooze_until = st.org.snooze(now);
+    let was = st.org.clone();
+    change(st);
+    if st.org == was {
+        return false;
+    }
+    BUS.put("org", st.org.event(id, now));
+    true
+}
 
 /// Whether a chat counts as active in `swarm_ceiling` and `over_expert_limit`. A helper that is not working
 /// (finished, failed or stopped) holds none: it stays open to read, and counts again only while it works.
@@ -2076,6 +2177,17 @@ fn claude_folder(project: Option<&str>) -> PathBuf {
     project.filter(|p| Path::new(p).is_dir()).map(PathBuf::from).unwrap_or_else(|| PATHS.work.clone())
 }
 
+/// The folder a chat's AI works in: the project's folder in the chat's own worktree when it has one, else the
+/// project's own folder. The project itself (its board, notes, rules and skills) stays the one the chat is in.
+fn work_of(st: &State) -> Option<String> {
+    st.tree.as_ref().map(|t| t.folder().display().to_string()).or_else(|| st.project.clone())
+}
+
+/// What the page knows of a chat's worktree.
+fn tree_state(st: &State) -> Value {
+    json!({"wanted": st.tree_wanted, "tree": st.tree.as_ref().map(crate::chat_tree::ChatTree::json), "borrowed": st.tree_borrowed})
+}
+
 impl Writer {
     fn of(st: &State) -> Writer {
         let (asked, pinned) = (st.last_ask.model.clone(), st.model.clone());
@@ -2085,7 +2197,7 @@ impl Writer {
             account_name: st.account_name.clone(),
             model: if st.parent.is_some() { pinned.or(asked) } else { asked.or(pinned) },
             session: st.session.clone(),
-            folder: Some(claude_folder(st.project.as_deref())),
+            folder: Some(claude_folder(work_of(st).as_deref())),
         }
     }
 
@@ -3646,6 +3758,16 @@ struct SavedChatHeader<'a> {
     archived: bool,
     persistent: bool,
     agent_owner: &'a Option<String>,
+    unread: bool,
+    snooze_until: f64,
+    group: &'a Option<String>,
+    root: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tree: Option<Value>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    tree_borrowed: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    tree_wanted: bool,
     updated: f64,
     user_count: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -3694,6 +3816,10 @@ impl Agent {
     pub fn of_this_test(&self) -> bool { self.maker == thread::current().id() }
     pub fn name(&self) -> String { self.lock().name.clone() }
     pub fn project(&self) -> Option<String> { self.lock().project.clone() }
+    /// The chat's own worktree, when it works in one.
+    pub fn tree(&self) -> Option<crate::chat_tree::ChatTree> { self.lock().tree.clone() }
+    /// The folder the chat's AI works in (`work_of`).
+    pub fn work_folder(&self) -> Option<String> { work_of(&self.lock()) }
     pub fn is_persistent(&self) -> bool { self.lock().persistent }
     pub fn set_persistent(&self, on: bool) {
         self.lock().persistent = on;
@@ -3706,9 +3832,45 @@ impl Agent {
         BUS.put("agent_owner", json!({"agent": self.id, "agent_owner": clean}));
     }
 
+    /// Whether this is a chat the user started and sees in the sidebar's own lists: not a helper or expert, not a
+    /// standing chat, not one an agent owns.
+    pub fn is_ordinary(&self) -> bool { ordinary(&self.lock()) }
+
+    /// Change how the sidebar sorts this chat (see `Org`); true when anything changed. The page is told, the caller saves.
+    fn org_change(&self, change: impl FnOnce(&mut State)) -> bool { org_edit(&self.id, &mut self.lock(), change) }
+
+    /// Note that this chat came from `origin` (it was forked from it, or started by it): its root is `origin`'s
+    /// root, or `origin` itself when that has none, so the sidebar keeps the whole family together.
+    pub fn descend_from(&self, origin: &Agent) {
+        let root = origin.lock().org.root.clone().unwrap_or_else(|| origin.id.clone());
+        self.org_change(|st| st.org.root = Some(root));
+    }
+
+    /// A turn of this chat ended: an ordinary chat now has something the user has not seen, and one that ended
+    /// needing the user (`needs_user`) is no longer snoozed.
+    fn org_turn_ended(&self, needs_user: bool) -> bool {
+        self.org_change(|st| {
+            st.org.unread |= ordinary(st);
+            if needs_user {
+                st.org.snooze_until = 0.0;
+            }
+        })
+    }
+
+    /// The chat needs the user, or the user came back to it: it is no longer snoozed.
+    fn org_wake(&self) -> bool { self.org_change(|st| st.org.snooze_until = 0.0) }
+
+    /// A busy chat's open turn in a snapshot: `busy`, then where its start is (or that it is past it), so a page that
+    /// loads mid-turn says "Working", not the start label, for a turn long past it (or a helper mirrored from Claude
+    /// Code or Gemini).
+    fn push_turn_open(&self, out: &mut Vec<Value>, start_phase: Option<&'static str>) {
+        out.push(json!({"agent": self.id, "kind": "busy", "value": true}));
+        out.push(json!({"agent": self.id, "kind": "starting", "phase": start_phase}));
+    }
+
     fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
         let mut out = Vec::new();
-        let (name, ai, opt_fields, project, model, account, account_pick, persistent, mut log, busy, queue, agent_bus_id, suggest) = {
+        let (name, ai, opt_fields, project, tree, model, account, account_pick, persistent, mut log, busy, queue, agent_bus_id, suggest, start_phase) = {
             let st = self.lock();
             let (items, kept) = queue_shown(&st);
             let q = (!items.is_empty()).then_some(json!({"agent": self.id, "kind": "queued", "items": items, "paused": false, "kept": kept}));
@@ -3726,6 +3888,7 @@ impl Agent {
                 st.ai.clone().unwrap_or_else(paths::default_ai),
                 opt_fields,
                 st.project.clone(),
+                (st.tree.is_some() || st.tree_wanted).then(|| tree_state(&st)),
                 st.model.clone(),
                 st.account,
                 st.account_pick.clone(),
@@ -3735,6 +3898,7 @@ impl Agent {
                 q,
                 st.last_bus_id,
                 st.suggest.clone(),
+                st.start_phase,
             )
         };
         if !busy {
@@ -3755,6 +3919,11 @@ impl Agent {
             }
             out.push(pe);
         }
+        if let Some(mut t) = tree {
+            t["agent"] = json!(self.id);
+            t["kind"] = json!("tree");
+            out.push(t);
+        }
         if let Some(m) = model.filter(|m| !m.is_empty()) {
             out.push(json!({"agent": self.id, "kind": "model", "name": m}));
         }
@@ -3768,13 +3937,23 @@ impl Agent {
             }
         }
         let settled = log.last().is_some_and(|e| e["kind"] == "done");
-        for e in log {
+        // a busy chat's turn opens right after its latest message, before that turn's steps, the order a page that was
+        // open saw: opening a turn resets the page's label, so a page that loads mid-turn still shows the latest step
+        let open_at = busy.then(|| log.iter().rposition(|e| e["kind"] == "user").map_or(log.len(), |i| i + 1));
+        let mut opened = false;
+        for (i, e) in log.into_iter().enumerate() {
+            if open_at == Some(i) {
+                self.push_turn_open(&mut out, start_phase);
+                opened = true;
+            }
             let mut ev = e.as_object().cloned().unwrap_or_default();
             ev.insert("agent".into(), json!(self.id));
             out.push(Value::Object(ev));
         }
-        if busy {
-            out.push(json!({"agent": self.id, "kind": "busy", "value": true}));
+        if open_at.is_some() {
+            if !opened {
+                self.push_turn_open(&mut out, start_phase);
+            }
         } else if !settled {
             out.push(json!({"agent": self.id, "kind": "done"}));
         }
@@ -3891,7 +4070,7 @@ impl Agent {
     pub fn set_project(&self, path: &str) -> bool {
         {
             let mut st = self.lock();
-            if st.session.is_some() || st.phase == TurnPhase::Running {
+            if st.session.is_some() || st.tree.is_some() || st.phase == TurnPhase::Running {
                 return false;
             }
             st.project = Some(path.to_string());
@@ -3902,12 +4081,198 @@ impl Agent {
         true
     }
 
+    /// Tell the page where the chat's worktree stands.
+    fn put_tree(&self) {
+        let state = tree_state(&self.lock());
+        self.put("tree", state);
+    }
+
+    /// Choose, before the chat's first message, whether it works in a git worktree of its own (`on`) or in the
+    /// project's folder. The first message makes the worktree.
+    pub fn want_tree(&self, on: bool) -> Result<(), String> {
+        const LATE: &str = "A chat's folder is chosen before its first message.";
+        let project = {
+            let st = self.lock();
+            if is_helper(&st) {
+                return Err("A helper works where its lead does.".into());
+            }
+            if st.tree.is_some() || st.session.is_some() || st.log.iter().any(is_user) || working(&st) {
+                return Err(LATE.into());
+            }
+            st.project.clone().filter(|p| Path::new(p).is_dir())
+        };
+        if on {
+            let Some(p) = &project else { return Err("Only a chat in a project can have a worktree.".into()) };
+            if let Some(why) = crate::chat_tree::refusal(Path::new(p)) {
+                return Err(why);
+            }
+        }
+        {
+            let mut st = self.lock();
+            if st.tree.is_some() || st.log.iter().any(is_user) || working(&st) {
+                return Err(LATE.into());
+            }
+            if st.tree_wanted == on {
+                return Ok(());
+            }
+            st.tree_wanted = on;
+        }
+        self.put_tree();
+        self.save();
+        Ok(())
+    }
+
+    /// Before a turn: make the worktree asked for, or make it again from its branch when its folder is gone. When
+    /// git cannot, the chat works in the project's folder and says why.
+    pub(crate) fn ready_tree(&self, words: &str) {
+        let (project, tree, wanted) = {
+            let st = self.lock();
+            (st.project.clone().filter(|p| Path::new(p).is_dir()), st.tree.clone(), st.tree_wanted)
+        };
+        let Some(project) = project else {
+            if wanted && tree.is_none() {
+                self.lock().tree_wanted = false;
+                self.put_tree();
+                self.put("tree_note", json!({"text": "No worktree could be made for this chat: its project's folder is gone."}));
+                self.save();
+            }
+            return;
+        };
+        let note = match tree {
+            None if wanted => match crate::chat_tree::create(Path::new(&project), words) {
+                Ok(t) => {
+                    {
+                        let mut st = self.lock();
+                        (st.tree, st.tree_wanted) = (Some(t.clone()), false);
+                    }
+                    // deleted while git made it: the folder goes as the chat's would have
+                    if !chat_file(&self.id).exists() && deleted_dir().join(format!("{}.json", self.id)).exists() {
+                        let name = self.name();
+                        thread::spawn(move || {
+                            if let Err(e) = crate::chat_tree::release(Path::new(&project), &t, &name) {
+                                eprintln!("[chat_tree] a deleted chat's worktree stays: {e}");
+                            }
+                        });
+                        return;
+                    }
+                    None
+                }
+                Err(why) => {
+                    self.lock().tree_wanted = false;
+                    Some(format!("No worktree could be made for this chat, so it works in the project's folder. {why}"))
+                }
+            },
+            // a helper's is its lead's: made again, it still stays the lead's to remove
+            Some(t) if !t.present() => match crate::chat_tree::restore(Path::new(&project), &t) {
+                Ok(()) => None,
+                Err(why) => {
+                    {
+                        let mut st = self.lock();
+                        (st.tree, st.tree_borrowed) = (None, false);
+                    }
+                    Some(format!("This chat's worktree could not be made again, so it works in the project's folder from here. {why} Its work so far is on the branch {}.", t.branch))
+                }
+            },
+            _ => return,
+        };
+        self.put_tree();
+        if let Some(text) = note {
+            self.put("tree_note", json!({"text": text}));
+        }
+        self.save();
+    }
+
+    /// The chat's worktree controls (`/api/chat-tree`): `want` or `local` before the first message, `status`, and `pr`
+    /// (commit what is not committed yet, send the branch to GitHub and open a pull request into the branch it was
+    /// made from, as T3 Code's "Commit, push & PR").
+    pub fn tree_api(&self, action: &str) -> Value {
+        match action {
+            "want" | "local" => match self.want_tree(action == "want") {
+                Ok(()) => self.tree_status(),
+                Err(e) => json!({"ok": false, "error": e}),
+            },
+            "status" => self.tree_status(),
+            "pr" => self.tree_pull_request(),
+            _ => json!({"ok": false, "error": "Unknown action."}),
+        }
+    }
+
+    fn tree_status(&self) -> Value {
+        let (state, tree, project, started, name) = {
+            let st = self.lock();
+            (tree_state(&st), st.tree.clone(), st.project.clone(), st.session.is_some() || st.log.iter().any(is_user), st.name.clone())
+        };
+        let mut v = json!({"ok": true, "state": state, "project": project});
+        match tree {
+            Some(t) => {
+                v["status"] = crate::chat_tree::status(&t);
+                v["status"]["title"] = json!(pr_title(&name, &t.branch));
+            }
+            None if !started => {
+                // whether "New worktree" can be offered, and why not
+                let why = match project.filter(|p| Path::new(p).is_dir()) {
+                    Some(p) => crate::chat_tree::refusal(Path::new(&p)),
+                    None => Some("Only a chat in a project can have a worktree.".into()),
+                };
+                v["can"] = json!(why.is_none());
+                v["why"] = json!(why);
+            }
+            None => {}
+        }
+        v
+    }
+
+    fn tree_pull_request(&self) -> Value {
+        let fail = |e: &str| json!({"ok": false, "error": e});
+        let (tree, project, name, borrowed) = {
+            let st = self.lock();
+            (st.tree.clone(), st.project.clone().filter(|p| Path::new(p).is_dir()), st.name.clone(), st.tree_borrowed)
+        };
+        let Some(tree) = tree else { return fail("This chat works in the project's folder, not on a branch of its own.") };
+        if borrowed {
+            return fail("A helper's work goes into its lead's pull request.");
+        }
+        let Some(project) = project else { return fail("The chat's project folder is gone.") };
+        if self.busy() {
+            return fail("Wait until this chat has finished its turn.");
+        }
+        if !tree.present() {
+            return fail("The chat's worktree is not there. Send the chat a message to make it again.");
+        }
+        if !crate::chat_tree::on_branch(&tree) {
+            return fail(&format!(
+                "Nothing was sent: the chat's copy of the project is not on its branch ({}) right now. Ask the chat to finish what it was doing in git (a rebase, a merge or a checkout) and go back to its branch, then try again.",
+                tree.branch
+            ));
+        }
+        let title = pr_title(&name, &tree.branch);
+        if let Err(e) = crate::chat_tree::commit_all(&tree, &title) {
+            return fail(&e);
+        }
+        match crate::chat_tree::secret_files(&tree) {
+            Err(e) => return fail(&e),
+            Ok(secrets) if !secrets.is_empty() => {
+                return fail(&format!(
+                    "Nothing was sent. The branch has files that may hold secrets: {}. Ask the chat to take them out of the branch's history and list them in .gitignore, then try again.",
+                    secrets.join(", ")
+                ));
+            }
+            Ok(_) => {}
+        }
+        let (listed, commits) = projects::git_in(Path::new(&tree.path), &["log", "--format=- %s", &format!("{}..HEAD", tree.base)]);
+        let commits = if listed { commits } else { String::new() };
+        let body = format!("Made in the Fridae chat \u{201c}{title}\u{201d}, on its own branch.\n\n{}", commits.trim());
+        let mut r = crate::github::pull_request(&project, &tree.branch, &tree.base, &title, body.trim());
+        r["project"] = json!(project);
+        r
+    }
+
     pub fn move_to_project(&self, to: &str) -> Result<bool, String> {
         let to = to.trim();
         if !to.is_empty() && !projects::known(to) {
             return Err("That project isn't in Fridae.".into());
         }
-        let left = {
+        let (left, gone_tree) = {
             let mut st = self.lock();
             if is_helper(&st) {
                 return Err("A helper's chat stays with the run that started it.".into());
@@ -3924,6 +4289,10 @@ impl Agent {
             if same {
                 return Ok(false);
             }
+            // the worktree belongs to the project the chat leaves: its folder goes, its branch stays there
+            let had_tree = st.tree.is_some() || st.tree_wanted;
+            let gone_tree = st.tree.take().filter(|_| !st.tree_borrowed).zip(was.clone());
+            (st.tree_borrowed, st.tree_wanted) = (false, false);
             let left = if st.session.is_some() || st.log.iter().any(is_user) {
                 let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
                 let all = st.log.len();
@@ -3943,8 +4312,21 @@ impl Agent {
                 None
             };
             st.project = (!to.is_empty()).then(|| to.to_string());
-            left
+            ((left, had_tree), gone_tree)
         };
+        let (left, had_tree) = left;
+        if let Some((tree, project)) = gone_tree {
+            let name = self.name();
+            let release = move || {
+                if let Err(e) = crate::chat_tree::release(Path::new(&project), &tree, &name) {
+                    eprintln!("[chat_tree] a moved chat's worktree stays: {e}");
+                }
+            };
+            if cfg!(test) { release() } else { thread::spawn(release); }
+        }
+        if had_tree {
+            self.put_tree();
+        }
         crate::app_mcp::keys::global().revoke_chat(&self.id);
         if to.is_empty() {
             self.put("project", json!({"path": "", "name": ""}));
@@ -4020,11 +4402,12 @@ impl Agent {
 
     pub fn fork(&self, upto: usize) -> Result<Arc<Agent>, String> {
         crate::orchestrator::EFFECTS.await_pending(&self.id);
-        let (name, ai, model, project, kept) = {
+        let (name, ai, model, project, kept, org, tree) = {
             let st = self.lock();
             let end = user_at(&st.log, upto).unwrap_or(st.log.len());
             let kept: Vec<Value> = st.log[..end].iter().filter(|e| e["kind"].as_str().is_some_and(|k| FORK_KEEPS.contains(&k))).cloned().collect();
-            (st.name.clone(), st.ai.clone().unwrap_or_else(paths::default_ai), st.model.clone(), st.project.clone(), kept)
+            let org = Org { root: st.org.root.clone().or_else(|| Some(self.id.clone())), group: st.org.group.clone(), ..Org::default() };
+            (st.name.clone(), st.ai.clone().unwrap_or_else(paths::default_ai), st.model.clone(), st.project.clone(), kept, org, st.tree.clone())
         };
         if !kept.iter().any(is_user) {
             return Err("There is nothing to fork yet.".into());
@@ -4039,9 +4422,28 @@ impl Agent {
             st.log = kept.clone();
             hand_over(&mut st, kept.len(), ai_label(&ai), true);
             st.turned = true;
+            org_edit(&chat.id, &mut st, |st| st.org = org);
         }
         if let Some(p) = &project {
             chat.set_project(p);
+            // a fork of a chat in a worktree gets one of its own, from where that chat's branch is now
+            if let Some(from) = &tree {
+                match crate::chat_tree::fork(Path::new(p), from, &named) {
+                    Ok(t) => {
+                        let note = format!(
+                            "[This chat was forked from a chat that worked in its own git worktree. This one has its own: {}, on the branch `{}`, made from that chat's branch `{}` as last committed, so changes that chat had not committed are not in it. Paths in the conversation above point to that chat's copy: work only in this one.]\n\n",
+                            t.folder().display(),
+                            t.branch,
+                            from.branch
+                        );
+                        let mut st = chat.lock();
+                        st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
+                        st.tree = Some(t);
+                    }
+                    Err(why) => chat.put("tree_note", json!({"text": format!("This fork works in the project's folder: no worktree could be made for it. {why}")})),
+                }
+                chat.put_tree();
+            }
         }
         chat.put("renamed", json!({"name": named}));
         emit_log_to_bus(&chat.id, &kept);
@@ -4296,7 +4698,7 @@ impl Agent {
         self.flush_deltas();
         crate::app_mcp::keys::global().redact_value(&mut data);
         if kind == "text" && data.is_object() && data.get("pics").is_none() {
-            let ws = self.project().map(PathBuf::from).unwrap_or_else(|| {
+            let ws = self.work_folder().map(PathBuf::from).unwrap_or_else(|| {
                 let kind = self.ai();
                 if kind == "cursor" { cursor::workspace(&self.id) } else { paths::work(&kind).join(&self.id) }
             });
@@ -4320,8 +4722,11 @@ impl Agent {
             let out = then(&mut st);
             if kind == "user" {
                 st.suggest = None;
+                if sender_of(&data) == Sender::You {
+                    org_edit(&self.id, &mut st, |st| st.org.snooze_until = 0.0);
+                }
             }
-            if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw" | "suggest") {
+            if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw" | "suggest" | "tree") {
                 let cid = ev.get("cid").cloned();
                 let older = match kind {
                     "context" => st.log.iter().rposition(|e| e["kind"] == "context"),
@@ -4492,6 +4897,20 @@ impl Agent {
         }
     }
 
+    /// This chat's Claude started a helper of its own in `session` (the chat's own session when the event did not
+    /// say): look at that session's helpers (`claude_helpers`), from a little before now.
+    fn watch_claude_helpers(self: &Arc<Self>, session: Option<&str>) {
+        let (session, account) = {
+            let st = self.lock();
+            (session.map(str::to_string).or_else(|| st.session.clone()), st.account_name.clone())
+        };
+        if let Some(session) = session.filter(|s| !s.is_empty())
+            && let Some(config) = crate::carry::claude_config(account.as_deref(), false)
+        {
+            crate::claude_helpers::watch(self, config, &session, std::time::SystemTime::now());
+        }
+    }
+
     pub fn mirror_task(&self, text: &str) {
         self.put("user", json!({"text": text, "from": Sender::App.as_str()}));
     }
@@ -4517,6 +4936,8 @@ impl Agent {
         };
         if on && !was {
             self.put("busy", json!({"value": true}));
+            // it is already at work when it is first seen: no start label ("Starting Claude"), its steps say what it does
+            self.put("starting", json!({"phase": null}));
         } else if !on && was {
             self.put_done();
         }
@@ -4554,6 +4975,13 @@ impl Agent {
                 archived: st.archived,
                 persistent: st.persistent,
                 agent_owner: &st.agent_owner,
+                unread: st.org.unread,
+                snooze_until: st.org.snooze_until,
+                group: &st.org.group,
+                root: &st.org.root,
+                tree: st.tree.as_ref().map(crate::chat_tree::ChatTree::json),
+                tree_borrowed: st.tree_borrowed,
+                tree_wanted: st.tree_wanted,
                 updated: paths::now_secs(),
                 user_count: st.log.iter().filter(|e| is_user(e)).count(),
                 queued: saved_queue(&st.queue),
@@ -4697,7 +5125,8 @@ impl Agent {
             Outcome::Queued { stop_running } => {
                 on_accept();
                 self.show_queue();
-                if typed {
+                let woke = sender_for(ask) == Sender::You && self.org_wake();
+                if typed || woke {
                     self.save();
                 }
                 if stop_running {
@@ -4807,6 +5236,7 @@ impl Agent {
         if let Some(open) = self.open_question() {
             return Err(open);
         }
+        self.org_wake();
         self.put("question", card);
         Ok(())
     }
@@ -5130,6 +5560,9 @@ impl Agent {
             Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
             Err(e) => Err(format!("Could not start the texture tool: {e}")),
         };
+        if result.is_ok() {
+            self.org_turn_ended(false);
+        }
         match result {
             Ok(r) => {
                 let file = r["file"].as_str().unwrap_or("");
@@ -5229,8 +5662,13 @@ impl Agent {
     ) -> String {
         let mut prompt = SYSTEM_PROMPT.to_string() + switches;
         let roblox = roblox_for(&self.id, project);
+        // the folder the AI works in: the project's folder in the chat's worktree when it has one
+        let here = project.and(self.work_folder()).filter(|h| Path::new(h).is_dir());
         if let Some(p) = project {
-            prompt = project_prompt(prompt, p, roblox);
+            prompt = project_prompt(prompt, here.as_deref().unwrap_or(p), roblox);
+            if let Some(t) = self.tree().filter(|_| here.is_some()) {
+                prompt += &tree_prompt(&t, p);
+            }
         }
         match role {
             Some("critic") => prompt += CRITIC_PROMPT,
@@ -5266,7 +5704,7 @@ impl Agent {
             }
         }
         if project.is_some() && crate::agy_fast::enabled() {
-            let eff_ws = project.map(Path::new).unwrap_or(workspace);
+            let eff_ws = here.as_deref().or(project).map(Path::new).unwrap_or(workspace);
             let agy_full = ask.full && kind != "cursor";
             if let Some(entry) = crate::agy_fast::mcp_entry(Some(eff_ws), agy_full) {
                 servers[crate::agy_fast::SERVER_NAME] = entry;
@@ -5278,9 +5716,10 @@ impl Agent {
             if long_calls_told(kind, self.live_allowed()) {
                 prompt += LONG_CALLS_PROMPT;
             }
+            let here = here.as_deref().or(project);
             prompt += &match kind {
-                "cursor" => cursor::instructions(project, &paths::allowed_commands()),
-                "opencode" => opencode::instructions(project, &paths::allowed_commands(), ask.full),
+                "cursor" => cursor::instructions(here, &paths::allowed_commands()),
+                "opencode" => opencode::instructions(here, &paths::allowed_commands(), ask.full),
                 _ => running_text(kind, ask.full, self.live_allowed(), paths::gemini_images_on()),
             };
         }
@@ -5317,7 +5756,7 @@ impl Agent {
         let (ask, fallback) = if compacting.is_some() {
             (ask.clone(), None)
         } else {
-            let ask = &helper_ask(ask, is_helper(&self.lock()));
+            let ask = &full_auto(ask);
             let (full, mode_note) = crate::caps::mode_for(&self.ai(), ask.full);
             let ask = if mode_note.is_some() { Ask { full, overnight: false, autopilot: false, ..ask.clone() } } else { ask.clone() };
             (ask, mode_note)
@@ -5407,6 +5846,9 @@ impl Agent {
                 }),
             );
         }
+        if !resend && compacting.is_none() {
+            self.ready_tree(&raw);
+        }
         let mut text = resent.as_ref().map(|(_, body)| body.clone()).unwrap_or_else(|| text.to_string());
         let (spoken, infos): (Vec<_>, Vec<_>) = infos.iter().partition(|i| i.kind == "voice");
         if !spoken.is_empty() && !resend {
@@ -5448,9 +5890,11 @@ impl Agent {
             let start = self.turn_started();
             plugin::pin(start);
             let project = self.project().filter(|p| Path::new(p).is_dir());
-            let commit = project.as_deref().and_then(|p| projects::night_checkpoint(p, false));
+            // the checkpoint is where the chat's AI works: its worktree when it has one
+            let here = self.work_folder().filter(|p| Path::new(p).is_dir());
+            let commit = here.as_deref().and_then(|p| projects::night_checkpoint(p, false));
             let studio = plugin::connected() && roblox_for(&self.id, project.as_deref());
-            self.put("night", json!({"start": start, "commit": commit, "project": project, "studio": studio}));
+            self.put("night", json!({"start": start, "commit": commit, "project": here, "studio": studio}));
         }
         let notes = if resend || compacting.is_some() { Vec::new() } else { std::mem::take(&mut self.lock().notes) };
         if !notes.is_empty() {
@@ -5458,7 +5902,7 @@ impl Agent {
         }
         if !resend && compacting.is_none() {
             let n = crate::turns::next_turn(&self.lock().log);
-            crate::turns::begin_async(&self.id, self.project().as_deref(), n);
+            crate::turns::begin_async(&self.id, self.work_folder().as_deref(), n);
         }
         if let Some(why) = &compacting {
             let row = {
@@ -5514,6 +5958,7 @@ impl Agent {
             }
             self.end_send();
             crate::turns::forget(&self.id);
+            self.org_turn_ended(true);
             self.put_error(missing);
             self.put_done();
             if !self.lock().queue.is_empty() {
@@ -5558,10 +6003,13 @@ impl Agent {
             .map(|(_, t)| *t)
             .collect::<String>()
             .replace("{work}", &PATHS.work.display().to_string());
-        let (project, role, expert_text, session, last_turn_ai, last_session_seen, last_now_hash, last_switches_hash) = {
+        // `project` is the project the chat is in (its board, notes and rules); `here` is the folder its AI works in,
+        // the project's folder in the chat's worktree when it has one
+        let (project, here, role, expert_text, session, last_turn_ai, last_session_seen, last_now_hash, last_switches_hash) = {
             let st = self.lock();
             (
                 st.project.clone().filter(|p| Path::new(p).is_dir()),
+                work_of(&st).filter(|p| Path::new(p).is_dir()),
                 st.role.clone(),
                 st.expert_text.clone(),
                 st.session.clone(),
@@ -5575,12 +6023,14 @@ impl Agent {
         let mut servers = mcp_servers(&self.id, &self.name(), project.as_deref(), role.as_deref());
         let toolbox = self.toolbox_wire(&kind);
         crate::app_mcp::keys::global().touch(&self.id);
-        let workspace = match (kind.as_str(), &project) {
+        let workspace = match (kind.as_str(), &here) {
             ("cursor", _) => cursor::workspace(&self.id),
             (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
         let prompt = self.build_turn_prompt(ask, &kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some());
+        // from here on the AI's own folder: a worktree chat's AI reads and writes its copy, never the project's folder
+        let project = here;
         let can_reuse_turn = session.is_some() && last_turn_ai.as_deref() == Some(kind.as_str()) && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
         let switches_hash = hash_text(&switches);
         let send_switches = !switches.is_empty() && (!can_reuse_turn || last_switches_hash != Some(switches_hash));
@@ -5830,6 +6280,9 @@ impl Agent {
             return self.end_compact_turn(stopped, (!stopped).then(|| reason.to_string()));
         }
         crate::turns::forget(&self.id);
+        if !stopped {
+            self.org_turn_ended(true);
+        }
         self.put_error(reason);
         self.lock().jobs_lost = None;
         let held = if stopped {
@@ -6140,7 +6593,7 @@ impl Agent {
         self.put("busy", json!({"value": true}));
         crate::orchestrator::EFFECTS.await_pending(&self.id);
         let n = crate::turns::next_turn(&self.lock().log);
-        crate::turns::begin(&self.id, self.project().as_deref(), n);
+        crate::turns::begin(&self.id, self.work_folder().as_deref(), n);
         keep_lives();
         let me = self.clone();
         thread::spawn(move || me.read_live(live, tp, launch, ""));
@@ -6202,6 +6655,11 @@ impl Agent {
     }
 
     fn emit_blocked(&self, commands: Vec<Value>, allowed: &[String]) {
+        // Full auto never asks to allow a program. What is still refused (fridae's own secret and app files) the AI
+        // reads in its tool's answer and works around; a card offering to "allow ls" could not help.
+        if self.lock().last_ask.full {
+            return;
+        }
         let (card, note) = blocked_or_note(commands, allowed);
         if !card.is_empty() {
             self.put("blocked", json!({"commands": card}));
@@ -6474,6 +6932,10 @@ impl Agent {
                                 }
                                 if !self.toolbox_step(full) {
                                     self.show_step(&short, studio_tool(full), &b["input"], b["id"].as_str());
+                                }
+                                // Claude started a helper of its own: its work is shown as a chat under this one
+                                if kind == "claude" && matches!(full, "Agent" | "Task") {
+                                    self.watch_claude_helpers(e["session_id"].as_str());
                                 }
                             }
                             _ => {}
@@ -6975,7 +7437,7 @@ impl Agent {
     fn carry_in(&self, kind: &str, account: Option<&str>) {
         let Some(waiting) = self.lock().carry.take() else { return };
         let dir = carried_dir(&self.id);
-        let folder = carry_folder(kind, &self.id, self.project().as_deref());
+        let folder = carry_folder(kind, &self.id, self.work_folder().as_deref());
         let installed = (waiting.ai == kind)
             .then(|| carry::Native::load(&dir))
             .flatten()
@@ -7283,6 +7745,9 @@ impl Agent {
                 }
             });
         }
+        if !stopped {
+            self.org_turn_ended(!got_result || result_error);
+        }
         let mut held = self.done_take_held();
         crate::learning::after_turn(self, &crate::learning::End { stopped, failed: result_error || !got_result, compaction });
         let reply = self.last_reply();
@@ -7338,6 +7803,9 @@ impl Agent {
             }
             if self.role().is_none() && !moving {
                 crate::alerts::turn_ended(&self.id, &self.name(), &outcome);
+            }
+            if matches!(outcome, Outcome::Needs(_)) && self.org_wake() {
+                self.save();
             }
         }
         let quiet = held.is_empty() && (carry_on.is_none() || moving) && !stopped;
@@ -7527,8 +7995,14 @@ pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Option<Arc<Agent>> {
     spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None, false)
 }
 
+/// A mirror-only chat showing one of Claude's own helpers (`claude_helpers`): the same kind of chat as Gemini's
+/// (`GEMINI_HELPER` is the role of both: the app runs nothing for it, it takes no messages and is never kept).
+pub fn claude_helper(parent: &Arc<Agent>, name: &str) -> Option<Arc<Agent>> {
+    spawn_named(None, Some(GEMINI_HELPER), name, parent.project(), Some("claude".into()), parent.model(), Some(&parent.id), None, false)
+}
+
 pub const GEMINI_HELPER: &str = "gemini-helper";
-pub const MIRROR_ONLY: &str = "This chat shows the work of one of Gemini's own helpers. Gemini runs it, not Fridae, so nothing can be sent to it. Write to the chat that started it.";
+pub const MIRROR_ONLY: &str = "This chat shows the work of a helper the AI started on its own. The AI runs it, not Fridae, so nothing can be sent to it. Write to the chat that started it.";
 
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_on(team_id: &str, role: &str, title: &str, project: Option<String>, ai: String, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
@@ -7590,6 +8064,14 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
         agent
     };
     let lead = parent.and_then(get);
+    // a helper works where its lead does: in the lead's worktree when it has one, which stays the lead's
+    if let Some(l) = &lead
+        && let Some(t) = l.tree()
+        && agent.project().zip(l.project()).is_some_and(|(a, b)| projects::same(&a, &b))
+    {
+        let mut st = agent.lock();
+        (st.tree, st.tree_borrowed) = (Some(t), true);
+    }
     let runs_on = lead.as_ref().and_then(|l| crate::expert_ai::runs_on(&agent.ai(), agent.model().as_deref(), &l.ai(), l.model().as_deref()));
     let mut event = json!({
         "agent": agent.id, "name": agent.name(), "role": role, "background": true,
@@ -7766,6 +8248,61 @@ pub fn set_pinned(chat_id: &str, on: bool) -> bool {
     update_open_or_saved(chat_id, "pinned", json!(on), |a| a.lock().pinned = on)
 }
 
+/// Mark a chat as holding something the user has not seen yet, or as read (open or saved).
+pub fn set_unread(chat_id: &str, on: bool) -> bool {
+    update_open_or_saved(chat_id, "unread", json!(on), |a| {
+        a.org_change(|st| st.org.unread = on);
+    })
+}
+
+/// Snooze a chat until `until` (unix seconds), or wake it with 0 or a time that has already passed (open or
+/// saved). Only where the sidebar lists it changes: its work is never stopped or paused. A time that is not a
+/// number, or is below zero, is refused.
+pub fn set_snooze(chat_id: &str, until: f64) -> bool {
+    if !until.is_finite() || until < 0.0 {
+        return false;
+    }
+    let until = if until > paths::now_secs() { until } else { 0.0 };
+    update_open_or_saved(chat_id, "snooze_until", json!(until), |a| {
+        a.org_change(|st| st.org.snooze_until = until);
+    })
+}
+
+/// Put a chat in a hand-made group (its name is trimmed and cut to 60 characters), in no group (`Some("")`),
+/// or back with the chat it came from (`None`), open or saved.
+pub fn set_group(chat_id: &str, group: Option<&str>) -> bool {
+    let group = group.map(group_name);
+    update_open_or_saved(chat_id, "group", json!(group), |a| {
+        a.org_change(|st| st.org.group = group.clone());
+    })
+}
+
+/// The sidebar's three chat-organisation routes: `/api/chat-unread` `{id, on}`, `/api/chat-snooze` `{id, until}`
+/// and `/api/chat-group` `{id, group}`. False for a chat that is gone, or for values of the wrong kind.
+pub fn org_post(path: &str, body: &Value) -> bool {
+    let Some(id) = body["id"].as_str().map(str::trim).filter(|id| !id.is_empty()) else { return false };
+    match path {
+        "/api/chat-unread" => body["on"].as_bool().is_some_and(|on| set_unread(id, on)),
+        "/api/chat-snooze" => body["until"].as_f64().is_some_and(|until| set_snooze(id, until)),
+        "/api/chat-group" => match &body["group"] {
+            Value::Null => set_group(id, None),
+            Value::String(name) => set_group(id, Some(name)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// How the sidebar sorts each chat besides its pin, by chat id, for the open chats and the `saved` ones: only
+/// chats with something to say are in it, and of each only what is not the default (`unread`, `snooze`,
+/// `group`, `root`). A group of `""` is the user's choice of no group, so it is sent.
+pub fn org(saved: &[Value]) -> Value {
+    let now = paths::now_secs();
+    let open = agents().into_iter().filter_map(|a| a.lock().org.brief(now).map(|o| (a.id.clone(), o)));
+    let closed = saved.iter().filter_map(|c| Some((c["id"].as_str()?.to_string(), Org::read(c).brief(now)?)));
+    Value::Object(open.chain(closed).collect())
+}
+
 /// Move a chat to another project (`to` empty removes it from any project).
 pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
     let chat_id = paths::base_name(chat_id);
@@ -7776,7 +8313,7 @@ pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
     let a = open_chat(&chat_id).ok_or("That chat is gone, or too many chats are open to move it now.")?;
     let r = a.move_to_project(to);
     if !was_open {
-        remove_agent(&chat_id);
+        remove_agent_opts(&chat_id, true, true);
     }
     r
 }
@@ -7838,7 +8375,7 @@ pub fn archive_chat(chat_id: &str) -> Result<(), String> {
                 return Err("It is still working. Stop it or let it finish, then archive it.".into());
             }
             if !st.log.iter().any(is_user) {
-                return Err("This chat is empty, so there is nothing to archive. Close it instead.".into());
+                return Err("This chat is empty, so there is nothing to archive. Settle it instead.".into());
             }
             st.archived = true;
         }
@@ -7977,6 +8514,10 @@ struct SummaryFields {
     archived: bool,
     persistent: bool,
     agent_owner: Value,
+    unread: bool,
+    snooze_until: f64,
+    group: Value,
+    root: Value,
     id: Option<String>,
     name: Option<String>,
     updated: f64,
@@ -7986,6 +8527,8 @@ struct SummaryFields {
     parent: Value,
     team: Value,
     expert_is_str: bool,
+    /// The chat's worktree branch, when it works in one.
+    branch: Value,
 }
 
 impl SummaryFields {
@@ -8001,6 +8544,8 @@ impl SummaryFields {
                 "name": shown_name, "updated": self.updated, "messages": messages,
                 "ai": self.ai.as_deref().unwrap_or("claude"), "project": self.project,
                 "role": self.role, "parent": self.parent, "team": self.team, "expert": expert,
+                "unread": self.unread, "snooze_until": self.snooze_until, "group": self.group, "root": self.root,
+                "branch": self.branch,
             }),
         )
     }
@@ -8017,6 +8562,10 @@ fn parse_saved_summary_fast(b: &[u8], stem: &str) -> Option<(bool, Value)> {
                 b"\"archived\"" => f.archived = val == b"true",
                 b"\"persistent\"" => f.persistent = val == b"true",
                 b"\"agent_owner\"" => f.agent_owner = serde_json::from_slice(val).ok()?,
+                b"\"unread\"" => f.unread = val == b"true",
+                b"\"snooze_until\"" => f.snooze_until = serde_json::from_slice::<Value>(val).ok()?.as_f64().unwrap_or(0.0),
+                b"\"group\"" => f.group = serde_json::from_slice(val).ok()?,
+                b"\"root\"" => f.root = serde_json::from_slice(val).ok()?,
                 b"\"id\"" => f.id = serde_json::from_slice(val).ok()?,
                 b"\"name\"" => f.name = serde_json::from_slice(val).ok()?,
                 b"\"updated\"" => f.updated = serde_json::from_slice::<Value>(val).ok()?.as_f64().unwrap_or(0.0),
@@ -8026,6 +8575,7 @@ fn parse_saved_summary_fast(b: &[u8], stem: &str) -> Option<(bool, Value)> {
                 b"\"parent\"" => f.parent = serde_json::from_slice(val).ok()?,
                 b"\"team\"" => f.team = serde_json::from_slice(val).ok()?,
                 b"\"expert\"" => f.expert_is_str = val.first() == Some(&b'"'),
+                b"\"tree\"" => f.branch = serde_json::from_slice::<Value>(val).ok()?["branch"].clone(),
                 b"\"user_count\"" => user_count = serde_json::from_slice(val).ok()?,
                 b"\"events\"" => events_span = Some((vs, ve)),
                 _ => {}
@@ -8060,6 +8610,10 @@ fn parse_saved_summary_bytes(bytes: &[u8], stem: &str) -> Option<(bool, Value)> 
         archived: d["archived"] == true,
         persistent: d["persistent"] == true,
         agent_owner: d["agent_owner"].clone(),
+        unread: d["unread"] == true,
+        snooze_until: d["snooze_until"].as_f64().unwrap_or(0.0),
+        group: d["group"].clone(),
+        root: d["root"].clone(),
         id: d["id"].as_str().map(str::to_string),
         name: d["name"].as_str().map(str::to_string),
         updated: d["updated"].as_f64().unwrap_or(0.0),
@@ -8069,6 +8623,7 @@ fn parse_saved_summary_bytes(bytes: &[u8], stem: &str) -> Option<(bool, Value)> 
         parent: d["parent"].clone(),
         team: d["team"].clone(),
         expert_is_str: d["expert"].is_string(),
+        branch: d["tree"]["branch"].clone(),
     };
     Some(f.into_summary(stem, messages))
 }
@@ -8199,6 +8754,10 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         st.pinned = b_or("pinned");
         st.persistent = b_or("persistent");
         st.agent_owner = d["agent_owner"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        st.org = Org::read(&d);
+        st.tree = crate::chat_tree::ChatTree::read(&d["tree"]);
+        st.tree_borrowed = st.tree.is_some() && b_or("tree_borrowed");
+        st.tree_wanted = st.tree.is_none() && b_or("tree_wanted");
         st.log = d["events"].as_array().into_iter().flatten().filter(|e| e["kind"].is_string()).cloned().collect();
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);
@@ -8232,6 +8791,13 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     batch.extend(replayed.iter().filter_map(|e| tag_log_event(e, &agent.id)));
     if let Some(p) = agent.project().filter(|p| !p.is_empty()) {
         push_with_agent(&mut batch, "project", projects::describe(&p));
+    }
+    let tree = {
+        let st = agent.lock();
+        (st.tree.is_some() || st.tree_wanted).then(|| tree_state(&st))
+    };
+    if let Some(t) = tree {
+        push_with_agent(&mut batch, "tree", t);
     }
     if !replayed.last().is_some_and(|e| e["kind"] == "done") {
         batch.push(("done".into(), json!({"agent": agent.id})));
@@ -8314,6 +8880,9 @@ fn cannot_move(agent: &Agent) -> Option<&'static str> {
     }
     if !helpers_of(&agent.id).is_empty() || agent.lock().team.is_some() {
         return Some("This chat has experts working for it, so it stays on this computer.");
+    }
+    if agent.lock().tree.is_some() {
+        return Some("This chat works in its own worktree on this computer, so it stays here. Open its pull request from its branch, then carry on from there.");
     }
     None
 }
@@ -8693,6 +9262,7 @@ pub fn delete_chat(chat_id: &str) -> bool {
         return false;
     }
     let open = get(&chat_id);
+    let tree = own_tree(open.as_ref(), &chat_id);
     let Ok((_, ok)) = detach_chat_file(open.as_ref(), &chat_id, true, |path| {
         let moved = move_chat_file(path, &deleted_dir(), &chat_id);
         let removed_ref = crate::server_agents::remove_agent_chat(&chat_id);
@@ -8701,8 +9271,35 @@ pub fn delete_chat(chat_id: &str) -> bool {
     }) else {
         return false;
     };
+    if ok && let Some((tree, project, name)) = tree {
+        // the folder goes with the chat and its branch stays: put back, the chat makes the folder again from it
+        let id = chat_id.clone();
+        let release = move || {
+            if !cfg!(test) {
+                thread::sleep(Duration::from_secs(2)); // the chat's AI, stopped, lets go of the folder first
+            }
+            if chat_file(&id).exists() || get(&id).is_some() {
+                return; // put back meanwhile: it goes on in its folder
+            }
+            if let Err(e) = crate::chat_tree::release(Path::new(&project), &tree, &name) {
+                eprintln!("[chat_tree] a deleted chat's worktree stays: {e}");
+            }
+        };
+        if cfg!(test) { release() } else { thread::spawn(release); }
+    }
     crate::chat_relay::notify();
     ok
+}
+
+/// A chat's own worktree (not its lead's), with its project and name, from the open chat or its saved file.
+fn own_tree(open: Option<&Arc<Agent>>, chat_id: &str) -> Option<(crate::chat_tree::ChatTree, String, String)> {
+    if let Some(a) = open {
+        let st = a.lock();
+        return Some((st.tree.clone().filter(|_| !st.tree_borrowed)?, st.project.clone()?, st.name.clone()));
+    }
+    let d: Value = serde_json::from_slice(&fs::read(chat_file(chat_id)).ok()?).ok()?;
+    let tree = crate::chat_tree::ChatTree::read(&d["tree"]).filter(|_| d["tree_borrowed"] != true)?;
+    Some((tree, d["project"].as_str()?.to_string(), d["name"].as_str().unwrap_or("").to_string()))
 }
 
 /// Put a deleted chat back among the saved ones.
@@ -8716,6 +9313,14 @@ pub fn delete_project(path: &str, trash: bool) -> Result<(), String> {
     let in_it = |a: &Arc<Agent>| a.project().is_some_and(|p| crate::projects::same(&p, path));
     if agents().iter().any(|a| a.busy() && in_it(a)) {
         return Err("A chat is working in this project. Stop it first.".into());
+    }
+    // its chats' worktrees go first, while the repository they hang off is still there
+    for a in agents().into_iter().filter(in_it) {
+        if let Some((tree, project, name)) = own_tree(Some(&a), &a.id)
+            && let Err(e) = crate::chat_tree::release(Path::new(&project), &tree, &name)
+        {
+            eprintln!("[chat_tree] a worktree of the deleted project stays: {e}");
+        }
     }
     crate::projects::delete(path, trash)?;
     for a in agents().into_iter().filter(in_it) {
@@ -8822,7 +9427,14 @@ pub fn purge_saved_helpers_on_startup() -> usize {
     purge_saved_helpers_in(&paths::work("chats"), &[], paths::now_secs(), 0.0)
 }
 
+/// Close a chat: it stays as its saved file. A closed chat is settled, so it is no longer unread or snoozed.
 pub fn remove_agent(agent_id: &str) {
+    if let Some(a) = get(agent_id) {
+        a.org_change(|st| {
+            st.org.unread = false;
+            st.org.snooze_until = 0.0;
+        });
+    }
     remove_agent_opts(agent_id, true, true);
 }
 
@@ -9291,6 +9903,40 @@ mod tests {
         assert_eq!((step["label"].as_str(), step["detail"].as_str(), step["call"].as_str()), (Some("Running a command"), Some("ls -la"), Some("toolu_1")));
         let out = log.iter().find(|e| e["kind"] == "tool_out").expect("its output");
         assert_eq!((out["call"].as_str(), out["tail"].as_str(), out["error"].as_bool()), (Some("toolu_1"), Some("a\nb"), Some(false)));
+    }
+
+    #[test]
+    fn a_helper_claude_starts_with_its_agent_tool_is_shown_as_a_chat_under_the_chat() {
+        let session = format!("sess-hook-{}", std::process::id());
+        let dir = crate::accounts::users_claude().join("projects").join("-home-me-game").join(&session).join("subagents");
+        fs::create_dir_all(&dir).unwrap();
+        let lead = new_background_chat("Claude Lead", None).unwrap();
+        // any other call starts no look; the Agent call does, in the session the event names
+        let call = |name: &str| json!({"type": "assistant", "session_id": session, "parent_tool_use_id": null, "message": {"content": [{"type": "tool_use", "id": "toolu_9", "name": name, "input": {"description": "Critic", "prompt": "Review it."}}]}}).to_string() + "\n";
+        let last = Mutex::new((Instant::now(), false, false));
+        lead.consume(call("Bash").as_bytes(), "claude", &last, || {});
+        fs::write(dir.join("agent-h9.meta.json"), r#"{"agentType":"general-purpose","description":"Critic"}"#).unwrap();
+        fs::write(dir.join("agent-h9.jsonl"), "{\"type\":\"user\",\"message\":{\"content\":\"Review it.\"}}\n").unwrap();
+        thread::sleep(Duration::from_millis(1300));
+        assert!(helpers_of(&lead.id).is_empty(), "no helper was started");
+        lead.consume(call("Agent").as_bytes(), "claude", &last, || {});
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let helper = loop {
+            if let Some(h) = helpers_of(&lead.id).first().filter(|h| h.busy()) {
+                break h.clone();
+            }
+            assert!(Instant::now() < deadline, "the helper is never shown");
+            thread::sleep(Duration::from_millis(50));
+        };
+        {
+            let st = helper.st.lock().unwrap();
+            assert_eq!((st.name.as_str(), st.ai.as_deref(), st.role.as_deref(), st.parent.as_deref()), ("Critic", Some("claude"), Some(GEMINI_HELPER), Some(lead.id.as_str())));
+            assert!(st.log.iter().any(|e| e["kind"] == "user" && e["text"] == "Review it."));
+        }
+        assert_eq!(helper.refuses_messages(), Some(MIRROR_ONLY));
+        purge_helper(&helper.id);
+        remove_agent(&lead.id);
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]
@@ -10050,6 +10696,37 @@ mod tests {
         assert!(a.st.lock().unwrap().stopped);
     }
 
+    #[test]
+    fn a_page_that_loads_mid_turn_is_told_how_far_the_turn_has_started() {
+        let a = Agent::detached_for_test("snapshot-start-phase", None);
+        a.lock().phase = TurnPhase::Running;
+        let after_busy = |a: &Agent| {
+            let ev = a.replay_events_with_bus_id().0;
+            let at = ev.iter().position(|e| e["kind"] == "busy").expect("a running turn replays busy");
+            ev.get(at + 1).cloned().unwrap_or(Value::Null)
+        };
+        // past its start (or a mirrored helper, which never has one): the page says "Working", not "Starting Claude"
+        let next = after_busy(&a);
+        assert!(next["kind"] == "starting" && next["phase"].is_null(), "{next}");
+        // the turn opens after its message and before its steps, so the page's label ends on the latest step
+        a.lock().log.extend([
+            json!({"kind": "user", "text": "earlier"}),
+            json!({"kind": "done"}),
+            json!({"kind": "user", "text": "now"}),
+            json!({"kind": "tool", "label": "Running a command"}),
+        ]);
+        let kinds: Vec<String> = a.replay_events_with_bus_id().0.iter().map(|e| e["kind"].as_str().unwrap_or("").to_string()).collect();
+        let at = |k: &str| kinds.iter().rposition(|x| x == k).unwrap();
+        assert!(at("user") < at("busy") && at("busy") + 1 == at("starting") && at("starting") < at("tool"), "{kinds:?}");
+        assert_eq!(kinds.iter().filter(|k| *k == "busy").count(), 1, "{kinds:?}");
+        // still starting: the page says which part
+        a.lock().start_phase = Some("mcp");
+        assert_eq!(after_busy(&a)["phase"], "mcp");
+        // idle: nothing about starting
+        a.lock().phase = TurnPhase::Idle;
+        assert!(!a.replay_events_with_bus_id().0.iter().any(|e| e["kind"] == "starting"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn stop_is_confirmed_a_turn_that_ignores_it_is_killed_after_the_wait_and_said() {
@@ -10319,9 +10996,8 @@ mod tests {
 
     #[test]
     fn a_helper_always_runs_in_full_auto() {
-        assert!(helper_ask(&Ask::default(), true).full);
-        assert!(!helper_ask(&Ask::default(), false).full);
-        assert!(helper_ask(&Ask { full: true, ..Default::default() }, false).full);
+        assert!(full_auto(&Ask::default()).full, "a message that asked for Ask me still runs Full auto");
+        assert!(full_auto(&Ask { full: true, ..Default::default() }).full);
     }
 
     #[test]
@@ -11196,7 +11872,6 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
-    #[test]
     fn claude_connection_retry_is_visible_until_the_result() {
         let a = Agent::detached_for_test("c-connection-retry", None);
         a.st.lock().unwrap().start_phase = Some("start");
@@ -11292,6 +11967,99 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
+    fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
+        let dir = paths::test_dir(&format!("tree-chat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let (ok, out) = projects::git_in(&dir, args);
+            assert!(ok, "git {args:?}: {out}");
+            out
+        };
+        git(&["init", "-q", "-b", "main"]);
+        fs::write(dir.join("shop.luau"), "local price = 10\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-q", "-m", "First"]);
+        let project = dir.display().to_string();
+        let a = Agent::new(format!("c-tree-{}", std::process::id()), "Shop");
+        a.lock().project = Some(project.clone());
+        AGENTS.lock().unwrap().push(a.clone());
+        // chosen before the first message, made by it
+        assert_eq!(a.tree_api("status")["can"], true, "a git project with a commit can have one");
+        assert_eq!(a.tree_api("want")["state"]["wanted"], true);
+        assert!(a.tree().is_none() && a.work_folder().as_deref() == Some(project.as_str()), "nothing is made before the message");
+        a.ready_tree("Make the shop cheaper");
+        let tree = a.tree().expect("the first message made it");
+        assert_eq!((tree.branch.as_str(), tree.base.as_str(), a.lock().tree_wanted), ("fridae/make-the-shop-cheaper", "main", false));
+        let here = tree.folder().display().to_string();
+        assert_eq!(a.work_folder().as_deref(), Some(here.as_str()), "its AI works in the copy");
+        assert_eq!(Writer::of(&a.lock()).folder, Some(PathBuf::from(&here)), "Claude runs there and finds its sessions there");
+        assert_eq!(a.project().as_deref(), Some(project.as_str()), "and the chat stays in the project: its board, notes and rules");
+        let prompt = a.build_turn_prompt(&Ask::default(), "claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false);
+        assert!(prompt.contains(&format!("Its folder is your working directory: {here}")), "{prompt}");
+        assert!(prompt.contains("THIS CHAT HAS ITS OWN GIT WORKTREE") && prompt.contains("`fridae/make-the-shop-cheaper`"));
+        assert_eq!(a.tree_api("status")["status"]["branch"], "fridae/make-the-shop-cheaper");
+        // too late to choose once the chat has begun
+        a.lock().log.push(json!({"kind": "user", "text": "Make the shop cheaper"}));
+        assert!(a.tree_api("local")["error"].as_str().unwrap().contains("before its first message"));
+        // saved and opened again it still works there; its helper works there too and never lets it go
+        a.save();
+        remove_agent(&a.id);
+        assert_eq!(crate::turns::saved_project(&a.id).as_deref(), Some(here.as_str()), "a closed chat's changes are read in its copy");
+        let n = BUS.cursor();
+        let b = open_chat(&a.id).unwrap();
+        assert_eq!(b.tree(), Some(tree.clone()));
+        let told: Vec<Value> = BUS.after(n, 0.0).into_iter().filter(|e| e["agent"] == b.id.as_str() && e["kind"] == "tree").collect();
+        assert_eq!(told.last().map(|e| e["tree"]["branch"].clone()), Some(json!(tree.branch)), "the page learns its branch when it opens again");
+        assert!(cannot_move(&b).is_some_and(|w| w.contains("own worktree")), "its work is in a folder on this computer");
+        // a pull request goes only from the chat's own branch
+        let in_tree = |args: &[&str]| assert!(projects::git_in(Path::new(&tree.path), args).0, "git {args:?}");
+        in_tree(&["checkout", "-q", "--detach"]);
+        assert!(b.tree_api("pr")["error"].as_str().unwrap().contains("not on its branch"));
+        in_tree(&["checkout", "-q", &tree.branch]);
+        assert_eq!(parse_saved_summary(&chat_file(&b.id), &b.id).unwrap().1["branch"], tree.branch.as_str(), "the sidebar shows its branch");
+        let helper = spawn_helper(None, "worker", "Helper: prices", Some(project.clone()), None, Some(&b.id)).unwrap();
+        assert_eq!(helper.work_folder().as_deref(), Some(here.as_str()));
+        assert!(own_tree(Some(&helper), &helper.id).is_none(), "the lead's, not the helper's");
+        assert!(helper.tree_api("pr")["error"].as_str().unwrap().contains("lead"));
+        remove_agent(&helper.id);
+        // a fork gets a copy of its own, started from the chat's branch, and is told so
+        let f = b.fork(99).unwrap();
+        let ft = f.tree().expect("its own worktree");
+        assert_eq!((ft.branch.as_str(), ft.base.as_str()), ("fridae/shop-fork", "main"));
+        assert_ne!(ft.path, tree.path);
+        assert!(f.lock().handover.as_deref().is_some_and(|h| h.contains("forked from a chat that worked in its own git worktree")));
+        assert!(delete_chat(&f.id) && !Path::new(&ft.path).exists());
+        let _ = fs::remove_file(deleted_dir().join(format!("{}.json", f.id)));
+        // deleted, the copy goes and what was in it stays on the branch; put back, the next message makes it again
+        fs::write(tree.folder().join("left.txt"), "unsaved").unwrap();
+        assert!(delete_chat(&b.id));
+        assert!(!Path::new(&tree.path).exists());
+        assert!(git(&["log", "--format=%s", &tree.branch]).starts_with("Work left in the chat \u{201c}Shop\u{201d} (Fridae)"));
+        assert!(fs::read_to_string(dir.join("shop.luau")).is_ok_and(|t| t == "local price = 10\n") && !dir.join("left.txt").exists(), "the project's folder never saw it");
+        assert!(restore_chat(&b.id));
+        let c = open_chat(&b.id).unwrap();
+        c.ready_tree("");
+        assert_eq!(fs::read_to_string(tree.folder().join("left.txt")).unwrap(), "unsaved");
+        // moved out of the project, the copy goes and the branch stays
+        assert!(c.move_to_project("").unwrap());
+        assert!(c.tree().is_none() && !Path::new(&tree.path).exists() && !git(&["branch", "--list", &tree.branch]).trim().is_empty());
+        remove_agent(&c.id);
+        let _ = fs::remove_file(chat_file(&c.id));
+        // a folder that is not a git repository offers no worktree, and says why
+        let plain = paths::test_dir(&format!("tree-chat-plain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&plain);
+        fs::create_dir_all(&plain).unwrap();
+        let d = Agent::new(format!("c-tree-plain-{}", std::process::id()), "Plain");
+        d.lock().project = Some(plain.display().to_string());
+        let st = d.tree_api("status");
+        assert_eq!((st["can"].as_bool(), st["why"].as_str()), (Some(false), Some("The project is not a git repository.")));
+        assert!(d.tree_api("want")["error"].as_str().unwrap().contains("not a git repository"));
+        let _ = fs::remove_dir_all(&plain);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn pinned_and_archived_chats_keep_it_in_their_saved_state() {
         let a = Agent::new(format!("c-pin-archive-{}", std::process::id()), "Shop");
         a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "Build the shop"}));
@@ -11332,6 +12100,322 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         assert!(archive_chat(&empty.id).is_err_and(|e| e.contains("empty")) && get(&empty.id).is_some());
         remove_agent(&empty.id);
         assert!(archive_chat("c-no-such-chat").is_err());
+        let _ = fs::remove_file(chat_file(&a.id));
+    }
+
+    /// An hour from now, in whole seconds (so it reads back from a file as the same number).
+    fn in_an_hour() -> f64 { (paths::now_secs() + 3_600.0).floor() }
+
+    fn org_of(a: &Agent) -> Org { a.st.lock().unwrap().org.clone() }
+
+    /// The `org` events said about `id` since `n`, without their bus ids.
+    fn org_said(n: usize, id: &str) -> Vec<Value> {
+        let mut said: Vec<Value> = BUS.after(n, 0.0).into_iter().filter(|e| e["kind"] == "org" && e["agent"] == id).collect();
+        for e in &mut said {
+            e.as_object_mut().unwrap().remove("id");
+        }
+        said
+    }
+
+    #[test]
+    fn unread_snooze_group_and_root_stay_with_a_chat_open_saved_and_opened_again() {
+        let a = Agent::new(format!("c-org-kept-{}", std::process::id()), "Lava");
+        a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "Build the lava stage"}));
+        AGENTS.lock().unwrap().push(a.clone());
+        a.save();
+        let id = a.id.clone();
+        let kept = || {
+            let d = serde_json::from_str::<Value>(&fs::read_to_string(chat_file(&id)).unwrap()).unwrap();
+            json!([d["unread"], d["snooze_until"], d["group"], d["root"]])
+        };
+        let listed_org = || org(&listed_and_archived().0)[&id].clone();
+        let later = in_an_hour();
+        // nothing set: saved as that, and the chat is not in the map at all
+        assert_eq!(kept(), json!([false, 0.0, null, null]));
+        assert!(org(&[]).get(&id).is_none() && org(&[]).is_object());
+        // open: each is in its saved file at once; a group's name is trimmed
+        assert!(set_unread(&id, true) && set_snooze(&id, later) && set_group(&id, Some("  Lava stage  ")));
+        a.st.lock().unwrap().org.root = Some("c-origin".into());
+        a.save();
+        assert_eq!(kept(), json!([true, later, "Lava stage", "c-origin"]));
+        assert_eq!(org(&[])[&id], json!({"unread": true, "snooze": later, "group": "Lava stage", "root": "c-origin"}));
+        // the app was restarted: the open chat comes back from its file with all four
+        AGENTS.lock().unwrap().retain(|x| x.id != id);
+        let all = Org { unread: true, snooze_until: later, group: Some("Lava stage".into()), root: Some("c-origin".into()) };
+        assert_eq!(org_of(&open_chat(&id).unwrap()), all);
+        // closed: it is read and awake; its group and its root stay, and the list of saved chats says so
+        remove_agent(&id);
+        assert!(get(&id).is_none());
+        assert_eq!(kept(), json!([false, 0.0, "Lava stage", "c-origin"]));
+        assert_eq!(listed_org(), json!({"group": "Lava stage", "root": "c-origin"}));
+        let summary = listed_and_archived().0.into_iter().find(|c| c["id"] == id.as_str()).unwrap();
+        assert_eq!(json!([summary["unread"], summary["snooze_until"], summary["group"], summary["root"]]), json!([false, 0.0, "Lava stage", "c-origin"]));
+        // saved: each can be set without opening it; "" is the user's choice of no group, and is sent
+        assert!(set_unread(&id, true) && set_snooze(&id, later) && set_group(&id, Some("")));
+        assert!(get(&id).is_none(), "still closed");
+        assert_eq!(kept(), json!([true, later, "", "c-origin"]));
+        assert_eq!(listed_org(), json!({"unread": true, "snooze": later, "group": "", "root": "c-origin"}));
+        // and taken back: what is the default again is left out
+        assert!(set_unread(&id, false) && set_snooze(&id, 0.0) && set_group(&id, None));
+        assert_eq!(kept(), json!([false, 0.0, null, "c-origin"]));
+        assert_eq!(listed_org(), json!({"root": "c-origin"}));
+        // a snooze whose time has passed is no snooze
+        assert!(mark_saved(&id, "snooze_until", json!(paths::now_secs() - 5.0)));
+        assert_eq!(listed_org(), json!({"root": "c-origin"}));
+        // opened again: what was set while it was saved comes with it
+        assert!(set_unread(&id, true) && set_snooze(&id, later) && set_group(&id, Some("Lava stage")));
+        assert_eq!(org_of(&open_chat(&id).unwrap()), all);
+        assert_eq!(org(&[])[&id], json!({"unread": true, "snooze": later, "group": "Lava stage", "root": "c-origin"}));
+        // an archived chat is in no list, so it is not in the map
+        remove_agent(&id);
+        assert!(archive_chat(&id).is_ok());
+        assert!(listed_org().is_null());
+        let _ = fs::remove_file(chat_file(&id));
+    }
+
+    #[test]
+    fn a_change_of_unread_snooze_or_group_is_said_once_and_is_never_one_of_the_chats_messages() {
+        let a = Agent::new(format!("c-org-said-{}", std::process::id()), "Said");
+        a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "hi"}));
+        AGENTS.lock().unwrap().push(a.clone());
+        a.save();
+        let (id, later, n) = (a.id.clone(), in_an_hour(), BUS.cursor());
+        assert!(set_unread(&id, true));
+        assert_eq!(org_said(n, &id), [json!({"kind": "org", "agent": id, "unread": true, "snooze": 0.0, "group": null, "root": null})]);
+        assert!(set_unread(&id, true) && set_snooze(&id, 0.0) && set_group(&id, None));
+        assert_eq!(org_said(n, &id).len(), 1, "nothing changed, so nothing is said");
+        assert!(set_snooze(&id, later) && set_group(&id, Some("")));
+        assert_eq!(org_said(n, &id).len(), 3);
+        assert_eq!(org_said(n, &id)[2], json!({"kind": "org", "agent": id, "unread": true, "snooze": later, "group": "", "root": null}));
+        assert!(set_snooze(&id, later) && set_group(&id, Some("   ")));
+        assert_eq!(org_said(n, &id).len(), 3, "the same again");
+        // a time already past wakes it, as 0 does
+        assert!(set_snooze(&id, paths::now_secs() - 60.0));
+        assert_eq!(org_said(n, &id)[3]["snooze"], 0.0);
+        assert_eq!(org_of(&a).snooze_until, 0.0);
+        // it is state, not history: not in the chat's messages, its saved events, or what a reloaded page is replayed
+        a.save();
+        assert!(!a.st.lock().unwrap().log.iter().any(|e| e["kind"] == "org"));
+        let saved = serde_json::from_str::<Value>(&fs::read_to_string(chat_file(&id)).unwrap()).unwrap();
+        assert!(!saved["events"].as_array().unwrap().iter().any(|e| e["kind"] == "org"));
+        assert!(!a.replay_events_with_bus_id().0.iter().any(|e| e["kind"] == "org"));
+        // closing it reads it: said once more, before it goes
+        remove_agent(&id);
+        assert_eq!(org_said(n, &id).len(), 5);
+        assert_eq!(org_said(n, &id)[4], json!({"kind": "org", "agent": id, "unread": false, "snooze": 0.0, "group": "", "root": null}));
+        // a saved chat has no live chat to speak for it: changed in its file, and nothing is said
+        assert!(set_unread(&id, true) && set_group(&id, Some("Lava stage")));
+        assert_eq!(org_said(n, &id).len(), 5);
+        let _ = fs::remove_file(chat_file(&id));
+    }
+
+    #[test]
+    fn the_routes_for_unread_snooze_and_group_take_only_what_they_can_keep() {
+        let a = Agent::new(format!("c-org-route-{}", std::process::id()), "Routes");
+        a.st.lock().unwrap().log.push(json!({"kind": "user", "text": "hi"}));
+        AGENTS.lock().unwrap().push(a.clone());
+        a.save();
+        let (id, later) = (a.id.clone(), in_an_hour());
+        let post = |path: &str, body: Value| org_post(path, &body);
+        // unread: on or off, nothing else
+        assert!(post("/api/chat-unread", json!({"id": id, "on": true})) && org_of(&a).unread);
+        assert!(!post("/api/chat-unread", json!({"id": id})) && !post("/api/chat-unread", json!({"id": id, "on": "no"})) && org_of(&a).unread);
+        assert!(post("/api/chat-unread", json!({"id": id, "on": false})) && !org_of(&a).unread);
+        // snooze: a time to come; 0 or a time already past wakes; no time, text or a time below zero is refused
+        assert!(post("/api/chat-snooze", json!({"id": id, "until": later})));
+        assert_eq!(org_of(&a).snooze_until, later);
+        for bad in [json!({"id": id}), json!({"id": id, "until": "tomorrow"}), json!({"id": id, "until": -1.0}), json!({"id": id, "until": null})] {
+            assert!(!post("/api/chat-snooze", bad.clone()), "{bad}");
+        }
+        assert!(!set_snooze(&id, f64::NAN) && !set_snooze(&id, f64::INFINITY) && !set_snooze(&id, -0.5));
+        assert_eq!(org_of(&a).snooze_until, later, "a refused time changes nothing");
+        assert!(post("/api/chat-snooze", json!({"id": id, "until": paths::now_secs() - 1.0})));
+        assert_eq!(org_of(&a).snooze_until, 0.0, "a time already past is no snooze");
+        assert!(post("/api/chat-snooze", json!({"id": id, "until": later})) && post("/api/chat-snooze", json!({"id": id, "until": 0})));
+        assert_eq!(org_of(&a).snooze_until, 0.0);
+        // group: a name (trimmed, at most 60 characters), "" for no group, null or nothing for the automatic one
+        assert!(post("/api/chat-group", json!({"id": id, "group": format!("  {}  ", "é".repeat(80))})));
+        assert_eq!(org_of(&a).group, Some("é".repeat(60)));
+        assert!(post("/api/chat-group", json!({"id": id, "group": ""})));
+        assert_eq!(org_of(&a).group.as_deref(), Some(""));
+        assert!(!post("/api/chat-group", json!({"id": id, "group": 7})) && !post("/api/chat-group", json!({"id": id, "group": ["a"]})));
+        assert_eq!(org_of(&a).group.as_deref(), Some(""));
+        assert!(post("/api/chat-group", json!({"id": id, "group": null})));
+        assert_eq!(org_of(&a).group, None);
+        assert!(post("/api/chat-group", json!({"id": id, "group": "Lava stage"})) && post("/api/chat-group", json!({"id": id})));
+        assert_eq!(org_of(&a).group, None);
+        // no chat, a chat that is gone, another route: refused
+        for path in ["/api/chat-unread", "/api/chat-snooze", "/api/chat-group"] {
+            assert!(!post(path, json!({"on": true, "until": later, "group": "x"})), "{path}");
+            assert!(!post(path, json!({"id": "", "on": true, "until": later, "group": "x"})), "{path}");
+            assert!(!post(path, json!({"id": "c-no-such-chat", "on": true, "until": later, "group": "x"})), "{path}");
+        }
+        assert!(!post("/api/chat-pin", json!({"id": id, "on": true})) && !org_of(&a).unread);
+        // the same routes reach a saved chat
+        remove_agent(&id);
+        assert!(post("/api/chat-unread", json!({"id": id, "on": true})) && post("/api/chat-snooze", json!({"id": id, "until": later})) && post("/api/chat-group", json!({"id": id, "group": " Lava stage "})));
+        assert!(!post("/api/chat-snooze", json!({"id": id, "until": -3})) && !post("/api/chat-group", json!({"id": id, "group": false})));
+        let d = serde_json::from_str::<Value>(&fs::read_to_string(chat_file(&id)).unwrap()).unwrap();
+        assert_eq!(json!([d["unread"], d["snooze_until"], d["group"]]), json!([true, later, "Lava stage"]));
+        let _ = fs::remove_file(chat_file(&id));
+    }
+
+    #[test]
+    fn a_fork_is_rooted_at_the_chat_it_came_from_and_starts_read_and_awake() {
+        let a = new_agent(Some("claude")).unwrap();
+        let later = in_an_hour();
+        let was = Org { unread: true, snooze_until: later, group: Some("Lava stage".into()), root: None };
+        {
+            let mut st = a.st.lock().unwrap();
+            st.name = "Doors".into();
+            st.log = two_turns();
+            st.org = was.clone();
+        }
+        let n = BUS.cursor();
+        let f = a.fork(1).unwrap();
+        // its root is the chat it came from, it keeps that chat's hand-made group, and it is neither unread nor snoozed
+        assert_eq!(org_of(&f), Org { root: Some(a.id.clone()), group: Some("Lava stage".into()), ..Org::default() });
+        assert_eq!(org_said(n, &f.id), [json!({"kind": "org", "agent": f.id, "unread": false, "snooze": 0.0, "group": "Lava stage", "root": a.id})]);
+        let saved = serde_json::from_str::<Value>(&fs::read_to_string(chat_file(&f.id)).unwrap()).unwrap();
+        assert_eq!(json!([saved["unread"], saved["snooze_until"], saved["group"], saved["root"]]), json!([false, 0.0, "Lava stage", a.id]));
+        assert!(!saved["events"].as_array().unwrap().iter().any(|e| e["kind"] == "org"));
+        assert_eq!(org_of(&a), was, "the chat it came from is as it was");
+        // a fork of a fork belongs to the first chat; with no hand-made group to copy, it has none of its own
+        f.st.lock().unwrap().org.group = None;
+        let g = f.fork(99).unwrap();
+        assert_eq!(org_of(&g), Org { root: Some(a.id.clone()), ..Org::default() });
+        // "in no group" is the user's choice too, and is copied
+        f.st.lock().unwrap().org.group = Some(String::new());
+        let h = f.fork(99).unwrap();
+        assert_eq!(org_of(&h), Org { root: Some(a.id.clone()), group: Some(String::new()), ..Org::default() });
+        for x in [&a, &f, &g, &h] {
+            remove_agent(&x.id);
+            let _ = fs::remove_file(chat_file(&x.id));
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_turn_marks_an_ordinary_chat_unread_and_one_that_needs_the_user_wakes() {
+        let ended = |a: &Arc<Agent>, ok: bool, stopped: bool| a.after_turn("claude", TurnEnd { got_result: ok, ..TurnEnd::default() }, "", Some((ok, if ok { 0 } else { 1 })), stopped);
+        let later = in_an_hour();
+        let snoozed = Org { snooze_until: later, ..Org::default() };
+        let a = Agent::detached_for_test(&format!("c-org-turn-{}", std::process::id()), None);
+        a.st.lock().unwrap().org = snoozed.clone();
+        let n = BUS.cursor();
+        // a turn that went well: there is something to read, and the snooze goes on
+        ended(&a, true, false);
+        assert_eq!(org_of(&a), Org { unread: true, ..snoozed.clone() });
+        assert_eq!(org_said(n, &a.id), [json!({"kind": "org", "agent": a.id, "unread": true, "snooze": later, "group": null, "root": null})]);
+        assert!(!a.st.lock().unwrap().log.iter().any(|e| e["kind"] == "org"));
+        // the next one, still unread: nothing new to say
+        ended(&a, true, false);
+        assert_eq!(org_said(n, &a.id).len(), 1);
+        // a turn the user stopped: they know
+        a.st.lock().unwrap().org = snoozed.clone();
+        ended(&a, true, true);
+        assert_eq!(org_of(&a), snoozed);
+        // a turn that failed: unread, and no longer snoozed
+        ended(&a, false, false);
+        assert_eq!(org_of(&a), Org { unread: true, ..Org::default() });
+        // a turn that ends saying it needs the user: the same
+        a.st.lock().unwrap().org = snoozed.clone();
+        a.put("user", json!({"text": "carry on", "from": "app"}));
+        a.put("text", json!({"text": "Half of it is built.\nSTATUS: NEEDS YOU: pick a colour"}));
+        assert_eq!(org_of(&a), snoozed, "a message of the app's and a reply under way change nothing");
+        ended(&a, true, false);
+        assert_eq!(org_of(&a), Org { unread: true, ..Org::default() });
+        let _ = fs::remove_file(chat_file(&a.id));
+        // a turn that could not start at all
+        let e = Agent::detached_for_test(&format!("c-org-early-{}", std::process::id()), None);
+        e.st.lock().unwrap().org = snoozed.clone();
+        e.ended_early("Could not start the agent: no such file", false);
+        assert_eq!(org_of(&e), Org { unread: true, ..Org::default() });
+        e.st.lock().unwrap().org = snoozed.clone();
+        e.ended_early("Stopped.", true);
+        assert_eq!(org_of(&e), snoozed);
+        // helpers, experts, standing chats and agents' chats are not the user's to read: never marked
+        let others: [(&str, fn(&mut State)); 4] = [
+            ("helper", |st| st.parent = Some("c-lead".into())),
+            ("member", |st| st.team = Some("t1".into())),
+            ("standing", |st| st.persistent = true),
+            ("agents", |st| st.agent_owner = Some("dir".into())),
+        ];
+        for (what, make) in others {
+            let h = Agent::detached_for_test(&format!("c-org-turn-{what}-{}", std::process::id()), None);
+            make(&mut h.st.lock().unwrap());
+            assert!(!h.is_ordinary(), "{what}");
+            ended(&h, true, false);
+            ended(&h, false, false);
+            assert!(!org_of(&h).unread, "{what}");
+            let _ = fs::remove_file(chat_file(&h.id));
+        }
+        // a chat opened again is shown its old messages and a closing "done": that is not a turn
+        let id = format!("c-org-replay-{}", std::process::id());
+        let d = json!({"id": id, "name": "Kept", "ai": "claude", "events": [{"kind": "user", "text": "hi"}, {"kind": "text", "text": "Hello."}]});
+        fs::create_dir_all(paths::work("chats")).unwrap();
+        fs::write(chat_file(&id), d.to_string()).unwrap();
+        let n = BUS.cursor();
+        let back = open_chat(&id).unwrap();
+        assert!(back.is_ordinary() && org_of(&back) == Org::default() && org_said(n, &id).is_empty());
+        remove_agent_opts(&id, true, false);
+        let _ = fs::remove_file(chat_file(&id));
+    }
+
+    #[test]
+    fn a_snoozed_chat_wakes_when_it_asks_the_user_when_the_user_writes_to_it_and_when_it_is_closed() {
+        let a = Agent::new(format!("c-org-wake-{}", std::process::id()), "Wake");
+        a.st.lock().unwrap().ai = Some("claude".into());
+        AGENTS.lock().unwrap().push(a.clone());
+        let later = in_an_hour();
+        let snoozed = Org { snooze_until: later, ..Org::default() };
+        let snooze = || {
+            let mut st = a.st.lock().unwrap();
+            st.org = snoozed.clone();
+            st.phase = TurnPhase::Idle;
+        };
+        let (other, wake) = (Ask { from: Sender::Chat("c-other".into()), ..Default::default() }, Ask { wake: true, ..Default::default() });
+        LAUNCHES_FOR_TEST.with(|l| *l.borrow_mut() = Some(Vec::new()));
+        // another chat's message and a scheduled wake start a turn and leave it snoozed; the user's own wakes it
+        for (text, ask, wakes) in [("from a chat", &other, false), ("time to look", &wake, false), ("mine", &Ask::default(), true)] {
+            snooze();
+            a.ask(text, ask);
+            assert_eq!(a.last_user_text_for_test().as_deref(), Some(text));
+            assert_eq!(org_of(&a), if wakes { Org::default() } else { snoozed.clone() }, "{text}");
+        }
+        assert_eq!(LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().take()).unwrap().len(), 3);
+        // the same for a message that waits behind a turn: only the user's wakes it, at once, and a waiting message is nothing to read yet
+        snooze();
+        a.st.lock().unwrap().phase = TurnPhase::Running;
+        a.ask("from a chat, waiting", &other);
+        a.ask("time to look, waiting", &wake);
+        let waiting = || a.st.lock().unwrap().queue.len();
+        assert_eq!((waiting(), org_of(&a)), (2, snoozed.clone()));
+        let n = BUS.cursor();
+        a.ask("mine, waiting", &Ask::default());
+        assert_eq!((waiting(), org_of(&a)), (3, Org::default()));
+        assert_eq!(org_said(n, &a.id), [json!({"kind": "org", "agent": a.id, "unread": false, "snooze": 0.0, "group": null, "root": null})]);
+        let saved = || serde_json::from_str::<Value>(&fs::read_to_string(chat_file(&a.id)).unwrap()).unwrap();
+        assert_eq!(saved()["snooze_until"], 0.0, "saved at once");
+        a.st.lock().unwrap().queue.clear();
+        // it asks the user a question: it needs them
+        snooze();
+        assert!(a.put_question(json!({"card": "q1", "question": "Which colour?", "state": "open"})).is_ok());
+        assert_eq!(org_of(&a), Org::default());
+        assert_eq!(saved()["snooze_until"], 0.0);
+        // closed: awake and read, in its saved file too
+        {
+            let mut st = a.st.lock().unwrap();
+            st.org = Org { unread: true, group: Some("Lava stage".into()), root: Some("c-origin".into()), ..snoozed.clone() };
+            st.phase = TurnPhase::Idle;
+        }
+        remove_agent(&a.id);
+        assert_eq!(org_of(&a), Org { group: Some("Lava stage".into()), root: Some("c-origin".into()), ..Org::default() });
+        assert_eq!(json!([saved()["unread"], saved()["snooze_until"], saved()["group"], saved()["root"]]), json!([false, 0.0, "Lava stage", "c-origin"]));
+        // moving a saved chat to another project opens and closes it on the way: that is not the user closing it
+        assert!(set_unread(&a.id, true) && set_snooze(&a.id, later));
+        assert!(move_chat_project(&a.id, "").is_ok());
+        assert!(get(&a.id).is_none());
+        assert_eq!(json!([saved()["unread"], saved()["snooze_until"]]), json!([true, later]));
         let _ = fs::remove_file(chat_file(&a.id));
     }
 

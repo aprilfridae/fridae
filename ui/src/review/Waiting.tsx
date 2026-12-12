@@ -11,7 +11,10 @@ export function Waiting({ path }: { path: string }) {
   const r = useStore((s) => s.review[path]), done = useStore((s) => s.reviewDone), jump = useStore((s) => s.reviewJump);
   const box = useRef<HTMLElement>(null);
   const [flash, setFlash] = useState(""), [all, setAll] = useState(false);
-  const list = things(path, r, done);
+  // placeWaiting keeps the row mounted until its exit finishes.
+  const current = things(path, r, done), previous = useRef(current);
+  if (current.length) previous.current = current;
+  const list = previous.current;
 
   useEffect(() => {
     if (!jump || jump.path !== path) return;
@@ -27,7 +30,7 @@ export function Waiting({ path }: { path: string }) {
   if (!list.length) return null;
   const left = list.filter((t) => t.said === null).length, shown = all ? list : list.slice(0, FEW), more = list.length - shown.length;
   return (
-    <section class="waiting" ref={box} aria-label="Waiting for you">
+    <section class="waiting" inert={!current.length} ref={box} aria-label="Waiting for you">
       <h3>{left ? "Waiting for you" + (left > 1 ? " · " + left : "") : "Answered"}</h3>
       <ItemsBox things={shown} flash={flash} onAnswered={(id, said) => H.reviewAnswered(id, said)} />
       {more > 0 && <button class="linkish waiting-more" onClick={() => setAll(true)}>Show {more} more</button>}

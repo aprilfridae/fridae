@@ -12,7 +12,7 @@ import { Appearance } from "./Appearance";
 import { Remote } from "./Remote";
 import { Connections } from "./Connections";
 import { Tools } from "./Tools";
-import { Experts, Images, Permissions } from "./Experts";
+import { Experts, Images } from "./Experts";
 import { Skills } from "./Skills";
 import { AboutYou } from "./AboutYou";
 import { Learning } from "./Learning";
@@ -36,7 +36,7 @@ const Adv = ({ id, title, children }: { id?: string; title: string; children: an
   );
 };
 
-const AIsPage = () => <><Connections /><Adv title="Advanced (experts, permissions & image generation)"><Experts /><Permissions /><Images /></Adv></>;
+const AIsPage = () => <><Connections /><Adv title="Advanced (experts & image generation)"><Experts /><Images /></Adv></>;
 const ComputersToolsPage = () => <><Remote /><Tools /></>;
 const AboutPage = () => <><About /><Adv title="Quick guide & prompt examples"><Guide /></Adv></>;
 

@@ -28,12 +28,21 @@ const UNDOS_MAX_BYTES: usize = 128 * 1024 * 1024;
 const MAX_NESTED_REPOS: usize = 8;
 const MAX_LINKED_WORKTREES: usize = 4;
 const WORKTREE_PREFIX: &str = "worktree/";
+/// New files bigger than this stay out of the pictures: reading them makes every turn's picture slow, and they are
+/// build output, media or archives far more often than something a chat edited.
+const BIG_FILE: u64 = 8 * 1024 * 1024;
+/// How long a first read of a big folder may go on in the background once a turn has stopped waiting for it.
+const SETTLE: Duration = Duration::from_secs(600);
 
 struct Pending { repo: PathBuf, project: PathBuf, n: u64, before_tree: String }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static IN_FLIGHT: LazyLock<Mutex<HashMap<String, Arc<(Mutex<bool>, Condvar)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static RESTING: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Background reads going on per snapshot repo (see `run`): its pictures wait until they are done.
+static READING: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Chats whose turn could not be pictured, with the turn and why: its end says so instead of "nothing changed".
+static MISSED: LazyLock<Mutex<HashMap<String, (u64, String)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 static INDEXES: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static UNDOS: LazyLock<Mutex<Vec<(String, Undo)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
@@ -92,6 +101,10 @@ fn too_wide(project: &Path) -> bool {
 pub fn is_sha(s: &str) -> bool { s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
 
 fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], limit: Option<Duration>) -> Result<Vec<u8>, String> {
+    run(git_cmd(repo, work, index, args), limit, None)
+}
+
+fn git_cmd(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     cmd.args(crate::projects::GIT_SAFE)
         .args(["-c", "safe.directory=*", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "-c", "core.quotepath=false"])
@@ -112,6 +125,13 @@ fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], li
     ] { cmd.env(k, v); }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::quiet(&mut cmd);
+    cmd
+}
+
+/// Run git, giving up after `limit` with "slow". With `read_on` (the snapshot repo), a run that outlives the wait is
+/// not ended: it reads on in the background (up to `SETTLE`) and the repo's pictures wait for it (`READING`), so the
+/// work of a big folder's first read is kept and the next picture only reads what changed since.
+fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Result<Vec<u8>, String> {
     let mut child = cmd.start().map_err(|e| format!("Could not run git: {e}"))?;
     let read = |r: Option<Box<dyn Read + Send>>| thread::spawn(move || r.map(|r| read_most(r, MOST_READ)).unwrap_or_default());
     let out = read(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
@@ -124,11 +144,90 @@ fn git(repo: &Path, work: Option<&Path>, index: Option<&Path>, args: &[&str], li
                 let step_ms = if polls < 5 { polls += 1; 2 } else { 5 };
                 thread::sleep(Duration::from_millis(step_ms));
             }
-            _ => { let _ = child.kill(); let _ = child.wait(); return Err("slow".into()); }
+            waited => {
+                match (waited, read_on) {
+                    (Ok(None), Some(repo)) => {
+                        let repo = repo.to_path_buf();
+                        *READING.lock().unwrap_or_else(|e| e.into_inner()).entry(repo.clone()).or_default() += 1;
+                        thread::spawn(move || {
+                            let end = Instant::now() + SETTLE;
+                            let ok = loop {
+                                match child.try_wait() {
+                                    Ok(Some(s)) => break Some(s.success()),
+                                    Ok(None) if Instant::now() < end => thread::sleep(Duration::from_millis(100)),
+                                    _ => { let _ = child.kill(); let _ = child.wait(); break None; }
+                                }
+                            };
+                            let _ = out.join();
+                            let why = String::from_utf8_lossy(&err.join().unwrap_or_default()).trim().to_string();
+                            read_done(&repo, ok.is_none() || (ok == Some(false) && fatal(&why)));
+                        });
+                    }
+                    _ => { let _ = child.kill(); let _ = child.wait(); }
+                }
+                return Err("slow".into());
+            }
         }
     };
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     if ok { Ok(out) } else { Err(String::from_utf8_lossy(&err).trim().into()) }
+}
+
+/// Whether git's error output says it stopped (rather than warned about a file it could not read).
+fn fatal(why: &str) -> bool { why.lines().any(|l| l.starts_with("fatal:")) }
+
+/// A background read of `repo`'s folder is over; one that failed or ran past `SETTLE` leaves the folder resting.
+fn read_done(repo: &Path, failed: bool) {
+    {
+        let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = reading.get_mut(repo) {
+            *n = n.saturating_sub(1);
+            if *n == 0 { reading.remove(repo); }
+        }
+    }
+    if failed { RESTING.lock().unwrap_or_else(|e| e.into_inner()).insert(repo.to_path_buf(), Instant::now()); }
+}
+
+fn still_reading(repo: &Path) -> bool { READING.lock().unwrap_or_else(|e| e.into_inner()).get(repo).is_some_and(|n| *n > 0) }
+
+/// `git add -A` of `dir` into `index`, leaving out new files bigger than `BIG_FILE`. A slow one reads on in the
+/// background (see `run`) and the turn gets "slow".
+fn add_all(repo: &Path, dir: &Path, index: &Path, limit: Duration) -> Result<Vec<u8>, String> {
+    let started = Instant::now();
+    let skip = big_new_files(repo, dir, index, limit);
+    let rule = skip.map(|f| format!("core.excludesFile={}", f.display()));
+    let mut args = Vec::new();
+    if let Some(rule) = &rule { args.extend(["-c", rule.as_str()]); }
+    args.extend(["add", "-A", "--ignore-errors"]);
+    let left = limit.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
+    run(git_cmd(repo, Some(dir), Some(index), &args), Some(left), Some(repo))
+}
+
+/// Ignore rules for the new files in `dir` bigger than `BIG_FILE`, kept beside its index; `None` when there are none
+/// or the folder could not be listed in time.
+fn big_new_files(repo: &Path, dir: &Path, index: &Path, limit: Duration) -> Option<PathBuf> {
+    let file = repo.join(format!("skip-{}", index.file_name()?.to_string_lossy()));
+    let Ok(raw) = git(repo, Some(dir), Some(index), &["ls-files", "-z", "--others", "--exclude-standard"], Some(limit)) else {
+        return fs::read_to_string(&file).is_ok().then_some(file);
+    };
+    let mut rules = String::new();
+    for rel in fields(&raw) {
+        if rel.contains(['\n', '\r']) || !fs::symlink_metadata(dir.join(&rel)).is_ok_and(|m| m.is_file() && m.len() > BIG_FILE) {
+            continue;
+        }
+        rules.push('/');
+        for c in rel.chars() {
+            if matches!(c, '\\' | '*' | '?' | '[' | ' ') { rules.push('\\'); }
+            rules.push(c);
+        }
+        rules.push('\n');
+    }
+    if rules.is_empty() {
+        let _ = fs::remove_file(&file);
+        return None;
+    }
+    if fs::read_to_string(&file).ok().as_deref() != Some(rules.as_str()) { fs::write(&file, &rules).ok()?; }
+    Some(file)
 }
 
 fn read_most(mut r: impl Read, cap: u64) -> Vec<u8> {
@@ -258,12 +357,31 @@ fn project_linked_worktrees(project: &Path, embedded: &[String]) -> Vec<(String,
         .collect()
 }
 
+/// The newest chat index in `repo` whose name (after `index-`) passes `keep`: a chat's first reading of a folder
+/// starts from it, so only what changed since that reading is read again.
+fn newest_index(repo: &Path, keep: impl Fn(&str) -> bool) -> Option<PathBuf> {
+    fs::read_dir(repo).into_iter().flatten().flatten()
+        .filter(|e| e.file_name().to_str().and_then(|n| n.strip_prefix("index-")).is_some_and(&keep))
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
+/// Start a chat's first index of a nested repo or worktree (`index-<chat>-sub-<key>`, `-wt-<key>`) from the newest
+/// one another chat made of the same folder.
+fn seed_part(repo: &Path, sub_index: &Path) {
+    let name = sub_index.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let part = name.find("-sub-").or_else(|| name.find("-wt-")).map(|i| &name[i..]);
+    if let Some(from) = part.and_then(|part| newest_index(repo, |n| n.ends_with(part))) { let _ = fs::copy(from, sub_index); }
+}
+
 fn index_worktree_to_tree(repo: &Path, dir: &Path, sub_index: &Path, limit: Duration) -> Result<String, String> {
     let lock = PathBuf::from(format!("{}.lock", sub_index.display()));
     let _ = fs::remove_file(&lock);
-    match git(repo, Some(dir), Some(sub_index), &["add", "-A", "--ignore-errors"], Some(limit)) {
-        Err(why) if why == "slow" => { let _ = fs::remove_file(&lock); return Err(why); }
-        Err(why) if why.lines().any(|l| l.starts_with("fatal:")) => {
+    if !sub_index.exists() { seed_part(repo, sub_index); }
+    match add_all(repo, dir, sub_index, limit) {
+        // still reading in the background, holding its lock: leave it be
+        Err(why) if why == "slow" => return Err(why),
+        Err(why) if fatal(&why) => {
             let _ = fs::remove_file(&lock);
             let _ = fs::remove_file(sub_index);
             return Err(why);
@@ -288,17 +406,18 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
     let (index, lock) = (repo.join(format!("index-{chat}")), repo.join(format!("index-{chat}.lock")));
     let one_at_a_time = index_lock(&index);
     let _turn = one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
+    // checked under the chat's lock: a read that went on in the background still holds its index's lock file
+    if still_reading(&repo) { return Err("resting".into()); }
     let _ = fs::remove_file(&lock);
     if !index.exists() {
-        let newest = fs::read_dir(&repo).into_iter().flatten().flatten()
-            .filter(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.starts_with("index-") && !n.contains("-sub-") && !n.contains("-wt-") && !n.ends_with(".lock") && !n.ends_with("-merged") })
-            .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok());
-        if let Some(from) = newest { let _ = fs::copy(from.path(), &index); }
+        let newest = newest_index(&repo, |n| !n.contains("-sub-") && !n.contains("-wt-") && !n.ends_with(".lock") && !n.ends_with("-merged"));
+        if let Some(from) = newest { let _ = fs::copy(from, &index); }
     }
     let started = Instant::now();
-    match git(&repo, Some(project), Some(&index), &["add", "-A", "--ignore-errors"], Some(LIMIT)) {
-        Err(why) if why == "slow" => { let _ = fs::remove_file(&lock); RESTING.lock().unwrap().insert(repo, Instant::now()); return Err(why); }
-        Err(why) if why.lines().any(|l| l.starts_with("fatal:")) => { let _ = fs::remove_file(&lock); let _ = fs::remove_file(&index); return Err(why); }
+    match add_all(&repo, project, &index, LIMIT) {
+        // still reading in the background, holding the index's lock; the folder rests until it is done
+        Err(why) if why == "slow" => return Err(why),
+        Err(why) if fatal(&why) => { let _ = fs::remove_file(&lock); let _ = fs::remove_file(&index); return Err(why); }
         _ => {}
     }
     let rem = || LIMIT.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
@@ -323,7 +442,12 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
                 continue;
             }
             let sub_idx = repo.join(format!("index-{chat}-sub-{}", short_key(sub_rel)));
-            let Ok(sub_tree) = index_worktree_to_tree(&repo, &sub_dir, &sub_idx, rem()) else { continue };
+            // a part still being read fails the whole picture: one without it would show its files gone
+            let sub_tree = match index_worktree_to_tree(&repo, &sub_dir, &sub_idx, rem()) {
+                Ok(t) => t,
+                Err(why) if why == "slow" => return Err(why),
+                Err(_) => continue,
+            };
             if !is_sha(&sub_tree) { continue; }
             let _ = git(&repo, Some(project), Some(&merged), &["update-index", "--force-remove", "--", sub_rel], Some(rem()));
             let prefix = format!("--prefix={sub_rel}/");
@@ -331,7 +455,11 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
         }
         for (wt_name, wt_dir) in &worktrees {
             let wt_idx = repo.join(format!("index-{chat}-wt-{}", short_key(&wt_dir.to_string_lossy())));
-            let Ok(wt_tree) = index_worktree_to_tree(&repo, wt_dir, &wt_idx, rem()) else { continue };
+            let wt_tree = match index_worktree_to_tree(&repo, wt_dir, &wt_idx, rem()) {
+                Ok(t) => t,
+                Err(why) if why == "slow" => return Err(why),
+                Err(_) => continue,
+            };
             if !is_sha(&wt_tree) { continue; }
             let prefix = format!("--prefix={WORKTREE_PREFIX}{wt_name}/");
             let _ = git(&repo, Some(project), Some(&merged), &["read-tree", &prefix, &wt_tree], Some(rem()));
@@ -429,10 +557,18 @@ pub fn begin(chat: &str, project: Option<&str>, n: u64) {
 
 fn begin_in(root: &Path, chat: &str, project: Option<&str>, n: u64) {
     PENDING.lock().unwrap().remove(chat);
+    MISSED.lock().unwrap().remove(chat);
     let Some(project) = usable(project) else { return };
-    if let Ok((repo, before_tree)) = capture_tree(root, &project, chat) {
-        PENDING.lock().unwrap().insert(chat.into(), Pending { repo, project, n, before_tree });
+    match capture_tree(root, &project, chat) {
+        Ok((repo, before_tree)) => { PENDING.lock().unwrap().insert(chat.into(), Pending { repo, project, n, before_tree }); }
+        Err(why) => { MISSED.lock().unwrap().insert(chat.into(), (n, why)); }
     }
+}
+
+/// The record of a turn whose files could not be pictured: no files, and why, so the Changes view can say so
+/// rather than "nothing changed". (Older windows skip it: it has no files.)
+fn missed(n: u64, why: &str) -> Value {
+    json!({"turn": n, "files": [], "missed": if why == "slow" || why == "resting" { "slow" } else { "failed" }})
 }
 
 /// Run `EFFECTS.await_pending` + `begin` asynchronously so AI launch never blocks on git indexing.
@@ -455,7 +591,7 @@ pub fn begin_async(chat: &str, project: Option<&str>, n: u64) {
 
 /// Whether a chat currently has an in-flight turn snapshot waiting for `end()`.
 pub fn has_pending(chat: &str) -> bool {
-    PENDING.lock().unwrap().contains_key(chat) || IN_FLIGHT.lock().unwrap().contains_key(chat)
+    PENDING.lock().unwrap().contains_key(chat) || IN_FLIGHT.lock().unwrap().contains_key(chat) || MISSED.lock().unwrap().contains_key(chat)
 }
 
 fn norm_dir(p: &Path) -> PathBuf {
@@ -477,12 +613,17 @@ pub fn is_restore_isolated(project: &Path, active_dirs: &[PathBuf]) -> bool {
 /// Finish a turn's snapshot; commits before/after only if the tree changed.
 pub fn end(chat: &str) -> Option<Value> {
     await_in_flight(chat);
-    let Pending { repo, project, n, before_tree } = PENDING.lock().unwrap().remove(chat)?;
+    let Some(Pending { repo, project, n, before_tree }) = PENDING.lock().unwrap().remove(chat) else {
+        return MISSED.lock().unwrap().remove(chat).map(|(n, why)| missed(n, &why));
+    };
     end_in(&root(), repo, &project, chat, n, before_tree)
 }
 
 fn end_in(root: &Path, repo: PathBuf, project: &Path, chat: &str, n: u64, before_tree: String) -> Option<Value> {
-    let (after_repo, after_tree) = capture_tree(root, project, chat).ok()?;
+    let (after_repo, after_tree) = match capture_tree(root, project, chat) {
+        Ok(got) => got,
+        Err(why) => return Some(missed(n, &why)),
+    };
     if before_tree == after_tree { return None; }
     let before_commit = commit_tree(&repo, chat, n, &before_tree, "before", None).ok()?;
     let after_commit = commit_tree(&after_repo, chat, n, &after_tree, "after", Some(&before_commit)).ok()?;
@@ -491,7 +632,7 @@ fn end_in(root: &Path, repo: PathBuf, project: &Path, chat: &str, n: u64, before
 }
 
 /// Drop a pending snapshot when a turn ends before running.
-pub fn forget(chat: &str) { await_in_flight(chat); PENDING.lock().unwrap().remove(chat); }
+pub fn forget(chat: &str) { await_in_flight(chat); PENDING.lock().unwrap().remove(chat); MISSED.lock().unwrap().remove(chat); }
 
 /// Next turn number for a chat's log.
 pub fn next_turn(log: &[Value]) -> u64 {
@@ -547,10 +688,14 @@ pub fn diff_files(repo: &Path, before: &str, after: &str) -> Value {
     json!({"ok": true, "files": out})
 }
 
-/// Project path of a saved chat from its disk file.
+/// The folder a saved chat works in, from its disk file: its project's, or the copy in its own worktree.
 pub fn saved_project(chat: &str) -> Option<String> {
     let file = paths::work("chats").join(format!("{}.json", paths::base_name(chat)));
-    serde_json::from_str::<Value>(&fs::read_to_string(file).ok()?).ok()?["project"].as_str().map(str::to_string)
+    let d = serde_json::from_str::<Value>(&fs::read_to_string(file).ok()?).ok()?;
+    if let Some(t) = crate::chat_tree::ChatTree::read(&d["tree"]) {
+        return Some(t.folder().display().to_string());
+    }
+    d["project"].as_str().map(str::to_string)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1188,5 +1333,116 @@ mod tests {
         assert_eq!(fs::read_to_string(wt.join("main.rs")).unwrap(), "fn main() { println!(\"v1\"); }\n");
         assert_eq!(put_back(proj.to_str(), rv_wt["undo"].as_str().unwrap())["ok"], true);
         assert_eq!(fs::read_to_string(wt.join("main.rs")).unwrap(), "fn main() { println!(\"wt-v2\"); }\n");
+    }
+
+    #[test]
+    fn new_files_bigger_than_the_cap_stay_out_of_the_pictures() {
+        if !crate::projects::git_installed() {
+            return;
+        }
+        let base = fresh("big-files");
+        let (root, proj) = (base.join("turns"), base.join("proj"));
+        fs::create_dir_all(proj.join("art")).unwrap();
+        fs::write(proj.join("small.txt"), "hi\n").unwrap();
+        let big = vec![7u8; (BIG_FILE + 1) as usize];
+        fs::write(proj.join("art").join("big [1] *x?.bin"), &big).unwrap();
+        fs::write(proj.join("art").join("big two .wav"), &big).unwrap();
+        fs::write(proj.join("art").join("small [1] *x?.bin"), b"tiny").unwrap();
+        let snap = snapshot(&root, &proj, "c", 1, None).unwrap();
+        let repo = repo_for(&root, &proj);
+        let names = text(git(&repo, None, None, &["ls-tree", "-r", "--name-only", &snap.tree], None).unwrap());
+        assert!(names.contains("small.txt") && names.contains("art/small [1] *x?.bin"), "{names}");
+        assert!(!names.contains("big"), "big new files are left out: {names}");
+        fs::write(proj.join("small.txt"), "changed\n").unwrap();
+        let after = snapshot(&root, &proj, "c", 1, Some(&snap.commit)).unwrap();
+        let files = changes(&repo, &snap.commit, &after.commit).unwrap();
+        assert_eq!(files.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["small.txt"], "only the edit shows");
+    }
+
+    #[test]
+    fn a_slow_first_read_goes_on_in_the_background_and_is_kept() {
+        if !crate::projects::git_installed() {
+            return;
+        }
+        let base = fresh("slow-read");
+        let (root, proj) = (base.join("turns"), base.join("proj"));
+        fs::create_dir_all(&proj).unwrap();
+        for i in 0..200 {
+            fs::write(proj.join(format!("f{i}.txt")), format!("{i}\n")).unwrap();
+        }
+        let repo = repo_for(&root, &proj);
+        ensure(&repo).unwrap();
+        let index = repo.join("index-c");
+        let got = run(git_cmd(&repo, Some(&proj), Some(&index), &["add", "-A", "--ignore-errors"]), Some(Duration::ZERO), Some(&repo));
+        assert_eq!(got.unwrap_err(), "slow", "no time to wait: the read goes on in the background");
+        let until = Instant::now() + Duration::from_secs(60);
+        while still_reading(&repo) {
+            assert!(Instant::now() < until, "the background read never finished");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!RESTING.lock().unwrap().contains_key(&repo), "a finished read leaves the folder free");
+        let listed = text(git(&repo, None, Some(&index), &["ls-files"], None).unwrap());
+        assert_eq!(listed.lines().count(), 200, "the background read was kept: {listed}");
+
+        *READING.lock().unwrap().entry(repo.clone()).or_default() += 1;
+        assert_eq!(capture_tree(&root, &proj, "c").unwrap_err(), "resting", "pictures wait while a read goes on");
+        read_done(&repo, false);
+        assert!(capture_tree(&root, &proj, "c").is_ok());
+        *READING.lock().unwrap().entry(repo.clone()).or_default() += 1;
+        read_done(&repo, true);
+        assert_eq!(capture_tree(&root, &proj, "c").unwrap_err(), "resting", "a failed read leaves the folder resting");
+        RESTING.lock().unwrap().remove(&repo);
+    }
+
+    #[test]
+    fn a_turn_whose_folder_could_not_be_read_says_so() {
+        if !crate::projects::git_installed() {
+            return;
+        }
+        let base = fresh("missed");
+        let (root, proj) = (base.join("turns"), base.join("proj"));
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(proj.join("a.txt"), "a\n").unwrap();
+        let (repo, p) = (repo_for(&root, &proj), proj.to_str().unwrap());
+
+        RESTING.lock().unwrap().insert(repo.clone(), Instant::now());
+        begin_in(&root, "m1", Some(p), 3);
+        assert!(has_pending("m1"), "the turn's end still runs, to say it was missed");
+        let ev = end("m1").expect("a missed turn is reported");
+        assert_eq!((ev["turn"].as_u64(), ev["missed"].as_str(), ev["files"].as_array().map(Vec::len)), (Some(3), Some("slow"), Some(0)), "{ev}");
+        assert!(!has_pending("m1"));
+        RESTING.lock().unwrap().remove(&repo);
+
+        begin_in(&root, "m1", Some(p), 4);
+        let pending = PENDING.lock().unwrap().remove("m1").expect("pending captured");
+        RESTING.lock().unwrap().insert(repo.clone(), Instant::now());
+        let ev = end_in(&root, pending.repo, &pending.project, "m1", pending.n, pending.before_tree).expect("reported");
+        assert_eq!(ev["missed"], "slow", "{ev}");
+        RESTING.lock().unwrap().remove(&repo);
+
+        begin_in(&root, "m1", Some(p), 5);
+        forget("m1");
+        assert!(!has_pending("m1"), "a stopped turn reports nothing");
+    }
+
+    #[test]
+    fn a_chats_first_reading_starts_from_the_newest_one_of_the_same_folder() {
+        let repo = fresh("seed-parts");
+        let put = |name: &str, body: &str| { fs::write(repo.join(name), body).unwrap(); thread::sleep(Duration::from_millis(20)); };
+        put("index-a-sub-k1", "old sub");
+        put("index-b-sub-k1", "new sub");
+        put("index-b-wt-k1", "a worktree");
+        put("index-b-sub-k2", "another sub");
+        put("index-b-sub-k1.lock", "busy");
+        put("index-c-merged", "merged");
+        put("index-b", "main");
+        seed_part(&repo, &repo.join("index-z-sub-k1"));
+        assert_eq!(fs::read_to_string(repo.join("index-z-sub-k1")).unwrap(), "new sub");
+        seed_part(&repo, &repo.join("index-z-wt-k1"));
+        assert_eq!(fs::read_to_string(repo.join("index-z-wt-k1")).unwrap(), "a worktree");
+        seed_part(&repo, &repo.join("index-z-wt-k9"));
+        assert!(!repo.join("index-z-wt-k9").exists(), "no reading of that folder yet: it starts empty");
+        let main = newest_index(&repo, |n| !n.contains("-sub-") && !n.contains("-wt-") && !n.ends_with(".lock") && !n.ends_with("-merged"));
+        assert_eq!(main, Some(repo.join("index-b")));
     }
 }

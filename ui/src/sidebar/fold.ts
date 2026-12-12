@@ -34,7 +34,8 @@ export const grow = new Set<string>();
 export const shrink = new Set<string>();
 export const xpOld = new Set<string>();
 export const xpTab = new Map<string, string>();
-export const boxOf = (key: string) => document.getElementById((key[0] === "k" ? "kids-" : "old-") + key.slice(2));
+const BOX: Record<string, string> = { k: "kids-", o: "old-", s: "sec-", g: "grp-" };
+export const boxOf = (key: string) => document.getElementById((BOX[key[0]] || "old-") + key.slice(2));
 
 export const xpWhen = new Map<string, number>();
 export const pageStart = Date.now();

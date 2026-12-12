@@ -76,7 +76,7 @@ export type MarketplaceTabProps = {
 };
 
 const HARD_BLOCK_BANNER_TEXT =
-  "Blocked by Fridae security scan (secret or exfiltration pattern detected). Cannot be overridden.";
+  "Blocked by fridae security scan (secret or exfiltration pattern detected). Cannot be overridden.";
 
 function formatCategoryLabel(cat: unknown): string {
   if (typeof cat !== "string") {
@@ -582,7 +582,7 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
 
               <section class="mp-scan-box" aria-label="Security scan result">
                 <div class="mp-scan-head">
-                  <span class="mp-scan-lbl">Fridae Security Scan</span>
+                  <span class="mp-scan-lbl">fridae Security Scan</span>
                   {previewLoading ? (
                     <span class="ag-badge">Scanning SKILL.md…</span>
                   ) : previewBlocked ? (
@@ -604,7 +604,7 @@ export function MarketplaceTab({ machine, agents, onSkillsChanged }: Marketplace
                     <FindingsList findings={previewFindings} />
                   </>
                 ) : previewSafe === true ? (
-                  <p class="ag-hint">No suspicious instructions, obfuscated payloads, or unsafe shell directives were found by Fridae&apos;s static scanner.</p>
+                  <p class="ag-hint">No suspicious instructions, obfuscated payloads, or unsafe shell directives were found by fridae&apos;s static scanner.</p>
                 ) : previewSafe === false ? (
                   <>
                     <p class="mp-scan-warn-txt">Review each flagged pattern carefully before installing this skill onto your server.</p>

@@ -30,9 +30,11 @@ function withFoot(w: number, h: number, at: { dx: number; dy?: number; k: number
   return { ...p, line: p.line.replace(/H(-?[\d.]+)/, (_m, rx) => `H${fx}` + t.line.replace(/^M[^C]*/, "") + `H${rx}`), fill: p.fill + t.fill };
 }
 
+/* `most` and `least` bound a "fit" drawer's height (by default it is never under 60px). `clip` keeps a centred drawer's
+   contents between its walls while it morphs, as the message box's sprouts do, for words that run its whole width. */
 export type Drawer = {
-  w: number; h: number | "fit"; body: any; most?: number; lockWidth?: boolean; fill?: boolean; dim?: boolean;
-  align?: "center" | "left" | "right"; noFoot?: boolean; dismiss?(): void; stay?: string;
+  w: number; h: number | "fit"; body: any; most?: number; least?: number; lockWidth?: boolean; fill?: boolean; dim?: boolean;
+  align?: "center" | "left" | "right"; noFoot?: boolean; clip?: boolean; dismiss?(): void; stay?: string;
 } | null;
 
 const reaches = new Map<HTMLElement, number>();
@@ -132,7 +134,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
         fitH.current = (d.fill ? fitOf(kid) : kid.offsetHeight) + 1;
         fitDirty.current = false;
       }
-      h = Math.min(room(), d.most || Infinity, Math.max(60, kid ? fitH.current : 200));
+      h = Math.min(room(), d.most || Infinity, Math.max(d.least ?? 60, kid ? fitH.current : 200));
     }
     return { w: tw, h, p: 1 };
   };
@@ -176,18 +178,19 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     }
     const activeD = (live.current && !closing ? live.current : shownRef.current) || null;
     const justify = activeD?.lockWidth ? (mode === "right" ? "flex-end" : mode === "left" ? "flex-start" : "center") : "";
-    const br = `${Math.max(0, r - 0.5).toFixed(2)}px ${Math.max(0, (r - 0.5) * outP).toFixed(2)}px`;
+    const br = `${Math.max(0, r - 0.5).toFixed(2)}px ${Math.max(0, (r - 0.5) * outP).toFixed(2)}px`, rr = r.toFixed(2) + "px";
+    const walls = (d: Drawer) => (d?.clip && mode === "center" ? `inset(0 ${rr} round 0 0 ${rr} ${rr})` : "");
     const boxStyle = { left: (mode === "right" ? x + r : x) + "px", width: (flushLeft ? Math.max(0, dw - r - 1) : mode === "right" ? Math.max(0, dw - 2 * r) : dw) + "px", height: oh + "px", justifyContent: justify, borderBottomLeftRadius: flushLeft ? "" : br, borderBottomRightRadius: br };
     if (box.current) {
       const boxW = live.current && !closing ? t.w : lockedW.current;
       const fadeIn = activeD?.lockWidth ? (boxW > 0 && boxW <= 360 ? (k - 0.30) / 0.45 : (k - 0.62) / 0.38) : (k - 0.55) / 0.45;
       const op = (there ? 1 : Math.max(0, Math.min(fadeIn, live.current && !closing ? 1 - Math.max(0, dh - t.h) / 40 : 1))) * (closing ? outP : 1);
-      Object.assign(box.current.style, boxStyle, { opacity: String(op) }); opNow.current = op;
+      Object.assign(box.current.style, boxStyle, { opacity: String(op), clipPath: walls(activeD) }); opNow.current = op;
       const kid = box.current.firstElementChild as HTMLElement | null;
       if (kid && activeD) applyKid(kid, activeD, live.current && !closing ? t.w : lockedW.current);
     }
     const lv = leavingRef.current, gone = lv ? Math.max(0, 1 - (performance.now() - lv.at) / SWAP_FADE) : 0;
-    if (lv && leaveBox.current) Object.assign(leaveBox.current.style, boxStyle, { opacity: String(lv.op * gone) });
+    if (lv && leaveBox.current) Object.assign(leaveBox.current.style, boxStyle, { opacity: String(lv.op * gone), clipPath: walls(lv.d) });
     if (lv && !gone) { leavingRef.current = null; redraw((n) => n + 1); }
     if (tab.current) {
       const hideTab = mode !== "center";
