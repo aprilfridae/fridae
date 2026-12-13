@@ -584,7 +584,15 @@ mod tests {
             d.update(Sha256::digest([]));
             d.finalize().to_vec()
         });
-        assert!(!Path::new(&a.path).join(".git/fridae-transfer.patch").exists());
+        for tree in [&a, &b] {
+            let dest = Path::new(&tree.path);
+            let git_dir = PathBuf::from(git(dest, &["rev-parse", "--absolute-git-dir"]));
+            assert!(git_dir.is_dir());
+            assert!(!git_dir.join("fridae-transfer.patch").exists());
+            // A clean layer succeeds even when the patch file cannot be created.
+            let unavailable = git_dir.join("absent").join("test.patch");
+            assert_eq!(layer(&dir, dest, &unavailable, &head, true, true).unwrap(), Sha256::digest([]).to_vec());
+        }
         discard_copy(&dir, &a, &head);
         discard_copy(&dir, &b, &head);
     }
