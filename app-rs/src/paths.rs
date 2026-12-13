@@ -350,7 +350,7 @@ pub fn stall_message() -> String {
 /// App tools that wait long on purpose (`rbx_team`, texture generation): no stall timer then.
 pub fn waits_long(tool: &str) -> bool {
     let t = tool.rsplit("__").next().unwrap_or(tool);
-    ["rbx_team", "rbx_texture", "rbx_generate_texture"].iter().any(|w| t == *w || t.ends_with(&format!("_{w}")))
+    ["rbx_team", "worktree_swarm", "rbx_texture", "rbx_generate_texture"].iter().any(|w| t == *w || t.ends_with(&format!("_{w}")))
 }
 
 /// Stall timeout while a tool call is open (e.g. long builds or test runs).
@@ -4138,7 +4138,7 @@ mod tests {
         assert!(!stalled(STALL * 4, true, false), "a Lead waiting on experts or a texture is not stalled");
         assert!(!stalled(STALL * 2, false, true), "a tool call that is open gets STALL_WORKING");
         assert!(stalled(STALL_WORKING, false, true));
-        assert!(waits_long("mcp__rbxkit__rbx_team") && waits_long("rbx_texture") && !waits_long("rbx_teamwork") && !waits_long("Bash"));
+        assert!(waits_long("mcp__fridae__worktree_swarm") && waits_long("mcp__rbxkit__rbx_team") && waits_long("rbx_texture") && !waits_long("rbx_teamwork") && !waits_long("Bash"));
     }
 
     #[test]

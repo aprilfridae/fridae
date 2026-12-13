@@ -47,7 +47,7 @@ pub fn defs() -> Vec<ToolDef> {
 
 fn chat_id_prop() -> Value { prop_str("A chat's id (chatId), not its link.") }
 fn client_request_id_prop() -> Value { prop_str_max(256, "Reuse it to retry the same call. A new call gets a new key.") }
-fn model_selection_prop() -> Value {
+pub(super) fn model_selection_prop() -> Value {
     json!({"type": "object", "properties": {
         "ai": prop_enum(&paths::AIS, ""), "model": prop_str_max(120, ""),
         "effort": prop_enum(&agents::ALL_EFFORTS, ""), "account": prop_str("\"\" for the user's own account, else one from fridae_capabilities."),
@@ -498,7 +498,7 @@ fn account_of(a: &Agent) -> String {
 }
 
 #[allow(clippy::type_complexity)]
-fn selection_arg(args: &Map<String, Value>) -> Result<(Option<String>, Option<String>, Option<String>, Option<String>), Failure> {
+pub(super) fn selection_arg(args: &Map<String, Value>) -> Result<(Option<String>, Option<String>, Option<String>, Option<String>), Failure> {
     let Some(v) = args.get("modelSelection") else { return Ok((None, None, None, None)); };
     let Some(sel) = v.as_object() else { return Err(fail("invalid_request", "`modelSelection` must be an object.")); };
     if let Some(k) = sel.keys().find(|k| !matches!(k.as_str(), "ai" | "model" | "effort" | "account")) {

@@ -57,6 +57,15 @@ function ActionIcon({ mode }: { mode: keyof typeof shapes }) {
   );
 }
 
+export function DraftMic() {
+  return (
+    <button type="button" class="icon c-dictate" title="Dictate more" aria-label="Dictate more"
+      onClick={() => void startVoice()}>
+      <ActionIcon mode="mic" />
+    </button>
+  );
+}
+
 type Actions = {
   v: VoiceState; mic: boolean; stop: boolean; steer: boolean;
   label: string; title: string; disabled: boolean; onSend: () => void;

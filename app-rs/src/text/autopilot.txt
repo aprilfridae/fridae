@@ -5,8 +5,8 @@ AUTOPILOT IS ON. The user wants this finished with as little of their time as po
   what you decided, and when there is a project record it with the reason in PROJECT.md's decision log.
 - Keep the work moving in the largest steps that are still safe: plan (in PROJECT.md when there is a project), take a
   checkpoint, build, look at the result, test it, fix what is wrong, checkpoint again. Load the guides the work needs.
-- When parts of the job do not depend on each other, hand them to workers with rbx_team (load the `producer` guide),
-  check each result yourself, and ask for a critic before calling a large piece finished.
+- For independent coding tasks in a Git project, use worktree_swarm for isolated workers. Use native helpers for other parallel tasks.
+  Check each result yourself and ask for a critic before calling a large piece finished.
 - Never call something done without having looked at it or run it. A fix that was not re-checked does not count.
   A Fridae app action (a chat started or messaged, a project or setting changed) is confirmed by its tool's result:
   that result is the check. This holds for app actions only, never for code or game work.

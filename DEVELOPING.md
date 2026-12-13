@@ -263,6 +263,47 @@ spawn", "make a ground-slam effect", "render icons for everything in
 ReplicatedStorage.Items", "playtest the shop and tell me what breaks". The
 agent reads the built-in guides and uses the tools itself.
 
+### Parallel coding with separate worktrees
+
+In a Git project with at least one commit, say “Swarm this on separate worktrees” or use
+`/swarm` with the task. A lead outside a project can name a registered project. The lead
+splits the work, reviews each checkout, brings selected edits back and runs the checks.
+
+The Fridae MCP tool `worktree_swarm` accepts a batch of one to eight tasks. For example,
+
+```json
+{
+  "action": "start",
+  "clientRequestId": "settings-pass-1",
+  "tasks": [
+    {"title": "Validation", "message": "Check the settings parser and fix invalid inputs."},
+    {"title": "Tests", "message": "Add tests for missing and malformed settings."}
+  ]
+}
+```
+
+- Reuse the request ID only to retry the same start. Omit `projectId` to copy the lead's
+  current checkout, including when the lead already has a worktree. Outside a project,
+  pass a `projectId` from `project_list`. A task may include the same `modelSelection` as `chat_launch`.
+- Start returns `swarmId`, `sourceFolder`, `sourceCommit` and worker details. Pass `swarmId`
+  to `status`, `wait` or `stop`. Repeat `wait` until `done` is true. Check each worker's
+  status, report, folder and branch before integrating. A stopped or failed worker can leave partial changes.
+- Each checkout starts with its own copy of eligible staged, unstaged and untracked edits.
+  Ignored untracked files and edits to recognized secret paths are skipped. Committed files
+  remain part of Git history. The original checkout and its staging area stay in place.
+  Compare against the starting edits before integrating. A plain diff against HEAD may include the lead's work.
+- The app prepares the entire batch before starting a worker. If preparation fails it
+  abandons the batch. Worktrees isolate working files and indexes, while Git refs, external
+  services and operating system permissions remain shared. Stop keeps the checkouts for review.
+  The tool neither commits nor merges worker changes. Collect reports while the lead is active,
+  since helper chats can expire.
+
+Run the Rust regression tests with `cargo test --manifest-path app-rs/Cargo.toml --no-default-features worktree_swarm`.
+On Linux, run `python3 tests/worktree_swarm.py /path/to/fridae-headless` to exercise the real
+server, direct and deferred MCP calls, overlapping writes, retries, rollback, cancellation,
+project selection, nested worktrees and source edits made during preparation.
+It uses temporary Git repositories and local CLI stand-ins, with no AI account required.
+
 ## What the agent gets
 
 | Tool | Does |

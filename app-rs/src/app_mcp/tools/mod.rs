@@ -10,6 +10,7 @@ pub mod exec;
 pub mod projects;
 pub mod settings;
 pub mod theme;
+mod swarm;
 
 use serde_json::{Map, Value, json};
 
@@ -19,6 +20,7 @@ use super::{Access, Failure, Hints, Labels, Summary, ToolDef, fail};
 pub fn defs() -> Vec<ToolDef> {
     let mut all = caps::defs();
     all.extend(chats::defs());
+    all.push(swarm::definition());
     all.extend(ask::defs());
     all.extend(projects::defs());
     all.extend(settings::defs());
@@ -354,10 +356,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defs_are_the_22_in_order_with_pinned_descriptions() {
+    fn defs_are_in_order_with_pinned_descriptions() {
         let names: Vec<&str> = defs().iter().map(|d| d.name).collect();
         let mut expected = vec![
-            "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "ask_user", "project_list",
+            "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "worktree_swarm", "ask_user", "project_list",
             "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob",
         ];
         if crate::web_ui::ENABLED_ON_THIS_BUILD {
@@ -391,3 +393,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod swarm_tests;

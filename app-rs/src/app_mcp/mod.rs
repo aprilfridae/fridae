@@ -246,7 +246,7 @@ thread_local! {
 }
 
 /// Tools whose `clientRequestId` replays the first answer instead of acting twice.
-pub const IDEMPOTENT: [&str; 4] = ["chat_launch", "chat_send", "chat_interrupt", "chat_update"];
+pub const IDEMPOTENT: [&str; 5] = ["worktree_swarm", "chat_launch", "chat_send", "chat_interrupt", "chat_update"];
 const REPLAY_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
 const REPLAY_MAX: usize = 1024;
 
@@ -310,7 +310,10 @@ pub fn call_tool(scope: &keys::Scope, name: &str, args: Value, cancelled: &Atomi
         _ => return Err((-32602, "arguments must be a JSON object.".to_string())),
     };
     let args = check_args(&def, &args).map_err(|m| (-32602, m))?;
-    let replay = args.get("clientRequestId").and_then(Value::as_str).filter(|_| is_idempotent(name)).map(|id| (scope.namespace.clone(), name.to_string(), id.to_string()));
+    // A swarm poll must always reflect current state, even if the client repeats the start key.
+    let can_replay = is_idempotent(name) && (name != "worktree_swarm" || tools::text(&args, "action") == Some("start"));
+    let replay = args.get("clientRequestId").and_then(Value::as_str).filter(|_| can_replay)
+        .map(|id| (scope.namespace.clone(), name.to_string(), id.to_string()));
     if let Some(v) = replay.as_ref().and_then(|k| replay_begin(k, cancelled)) { return Ok(v); }
     let mut guard = ReplayGuard(replay);
     let (result, keep) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_tool(&def, scope, &args, cancelled, exposure))).unwrap_or_else(|_| (crash_result(), false));

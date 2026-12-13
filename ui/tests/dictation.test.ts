@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Dictation } from "../src/chat/dictation.ts";
+import { Dictation, dictationPrefix } from "../src/chat/dictation.ts";
 
 const speech = new Float32Array(100).fill(.06), silence = new Float32Array(100);
 const feed = (d: Dictation, n: number, sample = speech) => {
@@ -71,4 +71,12 @@ test("a blank final decode doesn't erase the visible words", async () => {
   const d = new Dictation(1000, async () => calls++ ? "" : "Last words", () => {});
   feed(d, 9); await tick(); feed(d, 3);
   assert.equal(await d.finish(), "Last words");
+});
+
+test("another take appends without changing the existing draft or adding duplicate spaces", () => {
+  assert.equal(dictationPrefix(""), "");
+  assert.equal(dictationPrefix("First take.") + "Second.", "First take. Second.");
+  assert.equal(dictationPrefix("Typed ") + "words", "Typed words");
+  assert.equal(dictationPrefix("Line one\n") + "Line two", "Line one\nLine two");
+  assert.equal(dictationPrefix("  keep  my spacing"), "  keep  my spacing ");
 });

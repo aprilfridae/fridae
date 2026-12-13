@@ -4,12 +4,12 @@
 //! of having every chat have its own worktree inside a project, as that is something were lacking").
 //!
 //! As in T3 Code (`~/work/t3ref/t3code`, `GitVcsDriverCore.createWorktree`):
-//! - the choice ("This folder" or "New worktree") is made before the chat's first message and holds after it;
+//! - the choice ("This folder" or "New worktree") is made before the chat's first message or an idle existing chat can move into a copy;
 //! - the worktree is made on the first message, from the project's current branch, on a new branch named from the
 //!   message's first words (`fridae/fix-the-shop-menu`, made unique with a number);
 //! - it lives outside the project, in Fridae's work folder (`work/trees/<repository>-<id>/<leaf>`), so the project's
 //!   own status, searches and file watchers never see a second copy of its files;
-//! - changes not committed in the project's folder stay there (a worktree starts from a commit);
+//! - new chats start clean. Moving an existing chat copies project edits without changing the source;
 //! - a worktree whose folder is gone is made again from its branch when the chat goes on;
 //! - deleting the chat removes the folder and keeps the branch. T3 Code drops uncommitted changes there; Fridae
 //!   commits them on the branch first, so nothing a chat did is lost.
@@ -84,7 +84,7 @@ fn under_root(path: &Path) -> bool {
 }
 
 fn branch_ok(branch: &str) -> bool {
-    !branch.is_empty() && !branch.starts_with('-') && !branch.contains("..") && branch.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+    !branch.is_empty() && !branch.starts_with('-') && !branch.contains("..") && branch.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '+'))
 }
 
 /// A branch name's words from a chat's first message: lowercase letters and digits joined by dashes, at most six
@@ -153,7 +153,163 @@ pub fn create(project: &Path, words: &str) -> Result<ChatTree, String> {
     } else {
         projects::git_in(project, &["rev-parse", "HEAD"]).1.trim().to_string()
     };
+    if !branch_ok(&base) { return Err("Fridae cannot save a worktree for this branch name. Rename the branch first.".into()); }
     make(project, words, &base, &base)
+}
+
+/// Only for an existing chat. Leave the source checkout and its index alone. Apply the two
+/// layers separately so even a file edited again after staging keeps both versions.
+pub fn copy_for_chat(project: &Path, name: &str) -> Result<(ChatTree, String), String> {
+    copy_for_worker(project, name).map(|(tree, head, _)| (tree, head))
+}
+
+/// Fingerprint the copied edits so the lead cannot change between workers unnoticed.
+pub(crate) fn copy_for_worker(project: &Path, name: &str) -> Result<(ChatTree, String, [u8; 32]), String> {
+    let top = top_of(project).ok_or("The project is not a Git repository.")?;
+    let head = checked(&top, &["rev-parse", "--verify", "HEAD"])?;
+    if !checked(project, &["ls-files", "--unmerged", "-z", "--", "."])?.is_empty() {
+        return Err("Resolve the project's Git conflicts before moving this chat.".into());
+    }
+    let tree = create(project, name)?;
+    match copy_changes(project, &top, &tree, &head) {
+        Ok(digest) => Ok((tree, head, digest)),
+        Err(e) => {
+            discard_copy(project, &tree, &head);
+            Err(e)
+        }
+    }
+}
+
+fn checked(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let (ok, out) = projects::git_in(dir, args);
+    if ok { Ok(out) } else { Err(format!("Git could not copy the project changes. {out}")) }
+}
+
+// Only called on a newly allocated worktree before it is exposed to a chat.
+pub fn discard_copy(project: &Path, tree: &ChatTree, head: &str) {
+    if tree.present() && under_root(Path::new(&tree.path)) && on_branch(tree)
+        && projects::git_in(project, &["worktree", "remove", "--force", &tree.path]).0 {
+        let _ = projects::git_in(project, &["update-ref", "-d", &format!("refs/heads/{}", tree.branch), head]);
+    }
+}
+
+// The Git runner returns capped text. Never treat an incomplete list as all files.
+fn names(project: &Path, args: &[&str]) -> Result<String, String> {
+    let files = checked(project, args)?;
+    if (!files.is_empty() && !files.ends_with('\0')) || files.contains('\u{fffd}') || files.len() >= 4 * 1024 * 1024 {
+        return Err("Git could not list every changed file safely. Check the project before retrying.".into());
+    }
+    Ok(files)
+}
+
+// Stream the binary patch to the worktree's private Git directory, outside the checkout.
+// Hash it so we can detect edits made in the original checkout while the transfer ran.
+fn layer(project: &Path, dest: &Path, patch: &Path, head: &str, staged: bool, apply: bool) -> Result<Vec<u8>, String> {
+    let file = patch.to_str().ok_or("Cannot read the worktree path.")?;
+    let output = format!("--output={file}");
+    let mut diff = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-relative"];
+    if staged { diff.extend(["--cached", head]); }
+    let mut listing = diff.clone();
+    listing.extend(["--name-only", "-z", "--", "."]);
+    let changed = names(project, &listing)?;
+    let exclusions: Vec<_> = changed.split_terminator('\0')
+        .filter(|name| looks_secret(&name.to_ascii_lowercase()))
+        .map(|name| format!(":(top,exclude,literal){name}")).collect();
+    diff.extend(["--binary", "--src-prefix=a/", "--dst-prefix=b/", &output, "--", "."]);
+    diff.extend(exclusions.iter().map(String::as_str));
+    checked(project, &diff)?;
+    let mut digest = Sha256::new();
+    let size = {
+        let mut input = fs::File::open(patch).map_err(|e| e.to_string())?;
+        let mut buffer = [0u8; 16384];
+        loop {
+            let n = std::io::Read::read(&mut input, &mut buffer).map_err(|e| e.to_string())?;
+            if n == 0 { break; }
+            digest.update(&buffer[..n]);
+        }
+        input.metadata().map_err(|e| e.to_string())?.len()
+    };
+    if apply && size > 0 {
+        let mut args = vec!["apply", "--whitespace=nowarn"];
+        if staged { args.push("--index"); }
+        args.push(file);
+        checked(dest, &args)?;
+    }
+    fs::remove_file(patch).map_err(|e| e.to_string())?;
+    Ok(digest.finalize().to_vec())
+}
+
+fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Result<[u8; 32], String> {
+    let dest = Path::new(&tree.path);
+    let changed = "The project changed during the copy. Try again when edits have stopped.";
+    if checked(dest, &["rev-parse", "HEAD"])? != head { return Err(changed.into()); }
+    let git_dir = PathBuf::from(checked(dest, &["rev-parse", "--absolute-git-dir"])?);
+    let patch = git_dir.join("fridae-transfer.patch");
+    let staged = layer(project, dest, &patch, head, true, true)?;
+    let unstaged = layer(project, dest, &patch, head, false, true)?;
+    let untracked = ["ls-files", "--others", "--exclude-standard", "-z", "--", "."];
+    let files = names(project, &untracked)?;
+    let mut digest = Sha256::new();
+    digest.update(&staged);
+    digest.update(&unstaged);
+    let mut copied_files = Vec::new();
+    let folder = tree.folder();
+    let source = canon(project);
+    let target = canon(&folder);
+    if !target.starts_with(canon(dest)) { return Err(changed.into()); }
+    for name in files.split_terminator('\0') {
+        if looks_secret(&name.to_ascii_lowercase()) { continue; }
+        let path = Path::new(name);
+        if !path.components().all(|c| matches!(c, Component::Normal(_))) || name.split('/').any(|s| s.eq_ignore_ascii_case(".git")) {
+            return Err("Git returned an unsafe project path.".into());
+        }
+        let src = project.join(path);
+        let dst = folder.join(path);
+        let meta = fs::symlink_metadata(&src).map_err(|e| e.to_string())?;
+        if !meta.is_file() || !canon(&src).starts_with(&source) {
+            return Err(format!("Cannot safely copy {name}. Check for untracked links or nested repositories."));
+        }
+        let parent = dst.parent().unwrap();
+        let mut existing = parent;
+        while !existing.exists() {
+            if fs::symlink_metadata(existing).is_ok() { return Err(changed.into()); }
+            existing = existing.parent().ok_or(changed)?;
+        }
+        if !canon(existing).starts_with(&target) || fs::symlink_metadata(&dst).is_ok() {
+            return Err(format!("Cannot safely copy {name} into the new worktree."));
+        }
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let mut input = fs::File::open(&src).map_err(|e| e.to_string())?;
+        let mut out = fs::File::create_new(&dst).map_err(|e| e.to_string())?;
+        digest.update(name.as_bytes());
+        digest.update([0]);
+        digest.update(meta.len().to_le_bytes());
+        #[cfg(unix)]
+        digest.update(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()).to_le_bytes());
+        let mut buffer = [0u8; 16384];
+        let mut copied = 0u64;
+        loop {
+            let n = std::io::Read::read(&mut input, &mut buffer).map_err(|e| e.to_string())?;
+            if n == 0 { break; }
+            std::io::Write::write_all(&mut out, &buffer[..n]).map_err(|e| format!("Could not copy {name}: {e}"))?;
+            digest.update(&buffer[..n]);
+            copied += n as u64;
+        }
+        if copied != meta.len() { return Err(changed.into()); }
+        out.set_permissions(meta.permissions()).map_err(|e| e.to_string())?;
+        copied_files.push((src, copied, meta.modified().ok()));
+    }
+    if checked(top, &["rev-parse", "HEAD"])? != head
+        || staged != layer(project, dest, &patch, head, true, false)?
+        || unstaged != layer(project, dest, &patch, head, false, false)?
+        || files != names(project, &untracked)? {
+        return Err(changed.into());
+    }
+    for (src, len, modified) in copied_files {
+        let meta = fs::symlink_metadata(src).map_err(|_| changed)?;
+        if !meta.is_file() || meta.len() != len || meta.modified().ok() != modified { return Err(changed.into()); }
+    }
+    Ok(digest.finalize().into())
 }
 
 /// The worktree of a chat forked from a chat that has one: a branch of its own, started where `from`'s branch is now
@@ -253,6 +409,13 @@ pub fn release(project: &Path, tree: &ChatTree, chat_name: &str) -> Result<(), S
 
 /// The worktree has the chat's own branch checked out (not a detached HEAD a stopped rebase or a checkout left, nor
 /// another branch): what is committed there is what its pull request sends.
+pub(crate) fn valid_worker(tree: &ChatTree) -> bool {
+    let root = Path::new(&tree.path);
+    let folder = tree.folder();
+    tree.present() && under_root(root) && folder.is_dir() && canon(&folder).starts_with(canon(root))
+        && top_of(&folder).is_some_and(|top| canon(&top) == canon(root)) && on_branch(tree)
+}
+
 pub fn on_branch(tree: &ChatTree) -> bool {
     let (ok, head) = projects::git_in(Path::new(&tree.path), &["symbolic-ref", "-q", "HEAD"]);
     ok && head.trim() == format!("refs/heads/{}", tree.branch)
@@ -366,6 +529,44 @@ mod tests {
         git(&dir, &["add", "-A"]);
         git(&dir, &["-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-q", "-m", "First"]);
         dir
+    }
+
+    #[test]
+    fn moving_a_subproject_copies_only_its_own_edits_and_skips_private_files() {
+        let dir = repo("move-subproject");
+        let game = dir.join("game");
+        git(&dir, &["checkout", "-qb", "feature+mix"]);
+        fs::write(game.join(".env.example"), "PUBLIC=1").unwrap();
+        fs::write(dir.join("outside"), "unrelated").unwrap();
+        fs::write(game.join("shop.luau"), "changed").unwrap();
+        fs::write(game.join("another song"), "draft").unwrap();
+        fs::create_dir_all(game.join(".agents")).unwrap();
+        fs::write(game.join(".agents/mcp_config.json"), "private").unwrap();
+        fs::write(game.join(".env"), "private").unwrap();
+        git(&dir, &["add", "-A"]);
+        fs::write(game.join("untracked"), "extra").unwrap();
+        let (tree, head) = copy_for_chat(&game, "another chat").unwrap();
+        assert_eq!(fs::read_to_string(tree.folder().join("shop.luau")).unwrap(), "changed");
+        assert_eq!(fs::read_to_string(tree.folder().join("another song")).unwrap(), "draft");
+        assert_eq!(fs::read_to_string(tree.folder().join("untracked")).unwrap(), "extra");
+        assert_eq!(ChatTree::read(&tree.json()), Some(tree.clone()));
+        assert_eq!(fs::read_to_string(tree.folder().join(".env.example")).unwrap(), "PUBLIC=1");
+        assert!(!tree.folder().join(".agents/mcp_config.json").exists());
+        assert!(!tree.folder().join(".env").exists());
+        assert!(!Path::new(&tree.path).join("outside").exists());
+        discard_copy(&game, &tree, &head);
+        assert!(!tree.present() && !branch_exists(&dir, &tree.branch));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_move_leaves_the_project_and_no_extra_branch() {
+        let dir = repo("move-bad-link");
+        std::os::unix::fs::symlink("../outside", dir.join("link")).unwrap();
+        let before = git(&dir, &["status", "--porcelain"]);
+        assert!(copy_for_chat(&dir, "failed move").is_err());
+        assert!(!branch_exists(&dir, "fridae/failed-move"));
+        assert_eq!(git(&dir, &["status", "--porcelain"]), before);
     }
 
     #[test]

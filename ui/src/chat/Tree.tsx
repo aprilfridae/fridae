@@ -1,6 +1,5 @@
-/* Where a chat works, as T3 Code's "Current checkout" / "New worktree" (2026-12-12): before the first message, the
-   project's own folder or a worktree (a copy of the project on a branch of its own, made by the first message); after
-   it, the chat's branch with "Commit, push & PR". Only for chats on this computer, in a git project with a commit. */
+/* Before the first message, choose where the chat starts. An existing project chat can
+   move into a private copy. Once there, the branch menu handles its pull request. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { store } from "../store";
@@ -8,7 +7,6 @@ import { C, closePops, togglePop } from "./compose";
 import { H } from "./host";
 import { poke } from "./chatStore";
 import { TICK } from "./AccountChip";
-import { boxMachine } from "../remote/remote";
 import { isHome } from "../remote/route";
 import { setTreePref, wantsTree } from "./treePref";
 
@@ -47,9 +45,9 @@ const leaf = (branch: string) => branch.replace(/^fridae\//, "");
 /* What the chip shows, or null when there is nothing to choose or show. `making`: sent, the worktree on its way. */
 function treeOf(p: any) {
   const proj = projOf(p), started = !!p?.started, made = p?.tree?.tree || null;
-  if (boxMachine() || !proj || (p && H.isHelper(p))) return null;
+  if (!proj || (p && H.isHelper(p))) return null;
   if (made) return { proj, made, on: true, making: false };
-  if (started) return p?.tree?.wanted ? { proj, made: null, on: true, making: true } : null;
+  if (started) return { proj, made: null, on: !!p.tree?.wanted, making: !!p.tree?.wanted };
   if (!canOf(proj).can) return null;
   return { proj, made: null, on: p ? !!p.tree?.wanted : wantsTree(proj), making: false };
 }
@@ -77,7 +75,58 @@ export function TreeMenu({ p }: { p: any }) {
   const t = treeOf(p);
   if (!t) return null;
   if (t.making) return <div class="menu" id="tree-menu" role="menu" aria-label="Where this chat works"><p class="mc-q">Making this chat's worktree…</p></div>;
+  if (p?.started && !t.made) return <MoveMenu key={p.id} p={p} />;
   return t.made ? <BranchMenu p={p} proj={t.proj} made={t.made} /> : <ChooseMenu p={p} proj={t.proj} on={t.on} />;
+}
+
+// Keep the in-flight state if the user closes and reopens this menu during a copy.
+const moving = new Set<string>();
+
+function MoveMenu({ p }: { p: any }) {
+  const [why, setWhy] = useState("Checking the project…");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let current = true;
+    api("/api/chat-tree", { agent: p.id, action: "status" }).then(r => {
+      if (!current) return;
+      if (!r?.ok) setWhy(r?.error || "Could not check this project.");
+      else if (!r.can_move) setWhy("Update Fridae on the computer running this chat to move it.");
+      else setWhy(r.can ? "" : r.why || "This project needs a Git commit first.");
+    }, () => { if (current) setWhy("Could not reach the computer running this chat."); });
+    return () => { current = false; };
+  }, [p.id, p.project?.path]);
+  const pending = moving.has(p.id);
+  const reason = pending ? "Copying project changes…" : p.busy ? "Available when this reply finishes." : why;
+  const move = async () => {
+    if (reason || moving.has(p.id)) return;
+    moving.add(p.id);
+    setError("");
+    poke();
+    const result = await api("/api/chat-tree", { agent: p.id, action: "move" }).catch(() => null);
+    moving.delete(p.id);
+    if (result?.ok && result.state?.tree) {
+      p.tree = result.state;
+      if (H.current === p.id && C.pop === "tree") {
+        closePops();
+        document.getElementById("tree")?.focus();
+      }
+    } else {
+      setError(result?.error || "Could not confirm the move. Check the folder before trying again.");
+    }
+    poke();
+  };
+  return (
+    <div class="menu" id="tree-menu" role="menu" aria-label="Where this chat works">
+      <p class="mc-q">Keep this conversation and leave the original folder untouched.</p>
+      {error && <div class="mc-note" role="alert"><p>{error}</p></div>}
+      <button class="opt" role="menuitem" disabled={!!reason} onClick={move}>
+        <span class="tick" />
+        <span class="mc-t"><b>Move to new worktree</b>
+          <small role="status">{reason || "Copies local edits from all chats, except ignored files and changes to known secret files."}</small>
+        </span>
+      </button>
+    </div>
+  );
 }
 
 function ChooseMenu({ p, proj, on }: { p: any; proj: string; on: boolean }) {
@@ -87,8 +136,7 @@ function ChooseMenu({ p, proj, on }: { p: any; proj: string; on: boolean }) {
       const r = await api("/api/chat-tree", { agent: p.id, action: want ? "want" : "local" }).catch(() => null);
       if (!r?.ok) { setSaid(r?.error || "Could not reach the app. Try again."); return; }
       p.tree = r.state;
-    }
-    setTreePref(proj, want);
+    } else setTreePref(proj, want);
     closePops();
     document.getElementById("tree")?.focus();
   };

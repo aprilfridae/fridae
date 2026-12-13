@@ -32,7 +32,7 @@ import { BtwCard, closeBtw, openBtw } from "./Btw";
 import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
 import { shortAgo } from "../sidebar/badge";
 import { VoiceBar, VoiceDraft } from "./VoiceBar";
-import { ComposerActions } from "./ComposerActions";
+import { ComposerActions, DraftMic } from "./ComposerActions";
 import { V, cancelVoice } from "./voiceNote";
 import { openRoutines, openSetup } from "../windows";
 import { isAutonomousAgentsEnabled } from "../agents/servers";
@@ -349,15 +349,25 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
         }
       }
     } catch {}
+    // Rewrap the draft when the mic, other actions or viewport change the available width.
+    let lastWidth = 0, fitFrame = 0;
     const d = dock.current!, ro = new ResizeObserver(() => {
+      const width = field.clientWidth;
+      if (width !== lastWidth) {
+        lastWidth = width;
+        cancelAnimationFrame(fitFrame);
+        if (width && field.value) fitFrame = requestAnimationFrame(() => {
+          if (C.box === field && field.clientWidth) fit();
+        });
+      }
       d.parentElement?.style.setProperty("--dock-h", d.offsetHeight + "px");
       (relayoutRef?.current || relayout)();
     });
-    ro.observe(d); fit();
+    ro.observe(d); ro.observe(field); fit();
     const out = (ev: MouseEvent) => { if (!ev.composedPath().some((n: any) => n.classList?.contains("pick") || n.id === "pop-wrap")) closePops(); };
     document.addEventListener("click", out);
     return () => {
-      ro.disconnect(); document.removeEventListener("click", out);
+      cancelAnimationFrame(fitFrame); ro.disconnect(); document.removeEventListener("click", out);
       if (C.box === field) { closePops(); C.agent = null; }
       release();
     };
@@ -367,7 +377,9 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
 
   const { ai, chosen, eff } = choiceFor(p, agent), cur = rowOf(ai, chosen);
   const something = !!text().trim() || C.pending.some((a) => a.name), stop = busy && !something, vn = V.use();
-  const mic = !v.on && v.phase !== "transcribing" && !something && !C.pending.length;
+  const canDictate = !v.on && v.phase !== "transcribing";
+  const mic = canDictate && !something && !C.pending.length;
+  const draftMic = canDictate && !mic && !vn.on;
   // Measure only after the hidden textarea is back in layout.
   const wasDictating = useRef(false);
   useLayoutEffect(() => {
@@ -521,6 +533,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
           {busy && something && !/^\/(compact$|btw\b)/i.test(text().trim()) && (
             <button class="c-alt-send" type="button" title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${modKey})`} onClick={() => send(followUp !== "steer")}>{followUp === "steer" ? "Queue" : "Steer"}</button>
           )}
+          {draftMic && <DraftMic />}
           <ComposerActions v={vn} mic={mic} stop={stop} steer={busy && followUp === "steer"}
             label={busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : cs ? cs.label : "Send"}
             title={busy ? (followUp === "steer" ? `Steer right now (Enter). ${modKey} queues instead.` : `Queue until it finishes (Enter). ${modKey} steers now.`) : cs ? cs.tip : ""}

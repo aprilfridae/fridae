@@ -4,10 +4,10 @@ import { api } from "../api";
 import { cell } from "../store";
 import { C, composerId, note, setText } from "./compose";
 import { H } from "./host";
-import { Dictation } from "./dictation";
+import { Dictation, dictationPrefix } from "./dictation";
 
-export type VoiceState = { on: boolean; phase: "idle" | "starting" | "listening" | "finishing"; text: string; status: string };
-const idle: VoiceState = { on: false, phase: "idle", text: "", status: "" };
+export type VoiceState = { on: boolean; prefix: string; phase: "idle" | "starting" | "listening" | "finishing"; text: string; status: string };
+const idle: VoiceState = { on: false, prefix: "", phase: "idle", text: "", status: "" };
 export const V = cell(idle);
 const patch = (p: Partial<VoiceState>) => V.set({ ...V.get(), ...p });
 
@@ -98,11 +98,11 @@ async function decode(s: Session, rate: number, parts: Float32Array[]) {
 }
 
 export async function startVoice() {
-  if (current || !C.box || C.box.value.trim()) return;
+  if (current || !C.box) return;
   if (!voiceSupported()) { note(noMicrophone()); return; }
   const s: Session = { chat: composerId(), project: H.curProj, view: H.view, box: C.box, original: C.box.value };
   current = s;
-  patch({ on: true, phase: "starting", status: "Preparing dictation…" });
+  patch({ on: true, prefix: dictationPrefix(s.original), phase: "starting", status: "Preparing dictation…" });
   try {
     // Create the audio context in the user's click, but do not open the mic
     // until the local model is ready.
@@ -155,6 +155,6 @@ export async function finishVoice() {
   const words = s.dictation.text;
   cancelVoice();
   if (!sameDraft(s)) return;
-  if (words) setText(words, true);
+  if (words) setText(dictationPrefix(s.original) + words, true);
   if (error || !words) note(error || "No speech detected. Try again.");
 }

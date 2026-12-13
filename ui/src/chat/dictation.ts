@@ -1,3 +1,8 @@
+// Use the same separator for the live preview and the finished draft.
+export function dictationPrefix(draft: string) {
+  return draft && !/\s$/.test(draft) ? draft + " " : draft;
+}
+
 /** Parakeet decodes complete utterances. Refresh just the current phrase while
  * speaking, then freeze it at a pause. Only one decode can run at a time. */
 type Phrase = { parts: Float32Array[]; samples: number; quiet: number; submitted: number };

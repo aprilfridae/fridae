@@ -9,7 +9,7 @@ import { nameKey } from "../sidebar/model";
 import { setProjectScope } from "../sidebar/scope";
 import { boxStatus as remoteBoxStatus, clearDraftTarget, draftTargetFor, prepareDraftProject, readStatus } from "../remote/remote";
 import { bare } from "../remote/route";
-import { wantsTree } from "../chat/treePref";
+import { startTreeDraft, wantsTree } from "../chat/treePref";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const closePops = () => fridaeApp().chat.closePops();
@@ -91,6 +91,7 @@ export function select(id: string) {
 
 export function showDraft(key: string) {
   clearDraftTarget();
+  startTreeDraft();
   fridaeApp().chat.closeBtw();
   app.openSeq++; app.current = null; app.draftOn = true;
   fridaeApp().chat.draft(key, projList().find((x: any) => x.path === key));
@@ -143,6 +144,8 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
   app.ensuring = true;
   try {
     const dt = draftTargetFor(key);
+    // Snapshot the choice before a project transfer can change the draft's path.
+    const wantTree = wantsTree(key);
     const preM = dt ? dt.to : machineOf(key);
     if (preM && !remoteBoxStatus()) await readStatus(preM);
     const wantAi = app.draftAi || defaultAi();
@@ -156,8 +159,8 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
     const m = machineOf(targetKey), there = isHome(targetKey) ? "" : targetKey;
     app.draftAi = null;
     const reuse = fresh ? null : [...app.agents.values()].find((x) => isChat(x) && !x.started && !x.busy && !x.project && !x.seed && machineOf(x.id) === m);
-    // a new chat in its own worktree, when that was chosen for this project (chats on this computer only)
-    const tree = !m && !!there && wantsTree(targetKey);
+    // The receiving host validates Git and the first commit before accepting a worktree.
+    const tree = !!there && wantTree;
     let id = reuse?.id, createdProject: any = null, createdAccount: any = null;
     if (!id) {
       const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: wantAi, project: there ? bare(there) : undefined, account: account || undefined, tree: tree || undefined });

@@ -417,6 +417,7 @@ body :is(.sprout, .top-note) .composer-feedback.coffee-inline:not(:empty)::befor
 }
 /* Dictation shares Send's control and the composer's existing Sprout outline. */
 /* Reserve space for Stop without jumping the moving icon across the composer. */
+.c-write .c-dictate { flex: none; border-radius: 50%; }
 .c-actions { position: relative; flex: none; width: var(--h-m); height: var(--h-m); transition: width 220ms var(--ease); }
 .c-actions.with-stop { width: calc(2 * var(--h-m) + 4px); }
 .c-actions.with-stop .stop { position: absolute; right: 0; top: 0; animation: fade 140ms ease; }
@@ -424,7 +425,8 @@ body :is(.sprout, .top-note) .composer-feedback.coffee-inline:not(:empty)::befor
 .vn-draft { flex: 1; min-width: 0; min-height: 40px; max-height: 168px; padding: 6px 8px 10px 16px;
   line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto;
   color: color-mix(in srgb, var(--text) 65%, var(--panel)); }
-.vn-draft > span { display: inline-block; max-width: 100%; animation: vn-word 235ms var(--ease) backwards; }
+.vn-draft > .vn-prefix { color: var(--text); }
+.vn-draft > span:not(.vn-prefix) { display: inline-block; max-width: 100%; animation: vn-word 235ms var(--ease) backwards; }
 @keyframes vn-word { from { opacity: 0; transform: translateY(4px); filter: blur(2px); } }
 .vn-draft i { display: inline-block; height: 1em; vertical-align: -.13em; margin-left: 3px; width: 1.5px; border-radius: 1px; background: var(--accent); }
 .vn-meter { display: flex; align-items: center; gap: 12px; padding: 0 12px; height: 45px; width: min(290px, var(--sp-room, 290px)); }

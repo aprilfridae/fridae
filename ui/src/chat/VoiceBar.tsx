@@ -26,6 +26,7 @@ export function VoiceDraft({ v }: { v: VoiceState }) {
   const caret = v.phase === "listening" && <i aria-hidden="true" />;
   return (
     <div ref={ref} class="vn-draft" role="status" aria-label="Dictation">
+      {v.prefix && <span class="vn-prefix">{v.prefix}</span>}
       {words.length ? words.map((word, i) =>
         <span key={i + ":" + word} style={{ animationDelay: Math.min(100, i * 16) + "ms" }}>
           {i ? " " : ""}{word}{i === words.length - 1 && caret}

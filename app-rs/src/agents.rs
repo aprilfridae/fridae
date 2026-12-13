@@ -130,7 +130,7 @@ const OVERNIGHT_PROMPT: &str = include_str!("text/overnight.txt");
 /// Standing guidance appended to top-level chats so users can call any Fridae feature in plain English or via /command.
 const FEATURES_PROMPT: &str = "\n\n## Fridae Features (Plain English & /commands)\n\
 Keep regular project chats simple, natural, and back-and-forth. Whenever the user asks for any Fridae capability in plain English OR with a `/command`, act on it immediately:\n\
-- **Swarm (`/swarm` or \"swarm this\", \"do these in parallel\"):** Use your own built-in subagents or swarm (Antigravity: `/swarm`; Claude Code: the Agent tool) to run independent parts in parallel, then check and combine their results.\n\
+- **Swarm (`/swarm` or \"swarm this\", \"do these in parallel\"):** For parallel coding in a Git project, use Fridae MCP `worktree_swarm` action `start` with one title and message per task, then `wait` with the returned swarmId until done. Review the worker reports and files, integrate the intended edits into your checkout and test. If isolated worktrees were requested and unavailable, explain why without starting shared workers. For other parallel work use native subagents.\n\
 - **Permanent Memory (`/remember` or \"remember this\", \"note that...\", dropping random tidbits/facts/decisions):** Immediately save and organize it into Fridae's Knowledge Vault with `rbx_vault` (`action: \"note\"`) in the right category/project note (never store raw secrets/passwords).\n\
 - **Memory & History Recall (`/recall` or \"what did we decide\", \"check past chats/notes\"):** Search `rbx_vault` (`action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`).\n\
 - **Goal Verification (`/goal` or \"keep going until tests pass\"):** Work end-to-end and verify with real build/test commands (and critic/visual checks where relevant) before concluding.\n\
@@ -139,7 +139,7 @@ Keep regular project chats simple, natural, and back-and-forth. Whenever the use
 /// Expands Fridae feature slash commands (`/swarm`, `/goal`, `/remember`, `/recall`, `/plan`, `/review`)
 /// into explicit tool/workflow directives before sending to the AI, while preserving the user's original
 /// clean `/command` text in the chat transcript. Native CLI commands (`/compact`, `/learn`, etc.) pass through unchanged.
-pub(crate) fn expand_feature_command(raw: &str, ai: &str) -> String {
+pub(crate) fn expand_feature_command(raw: &str, _ai: &str) -> String {
     let trimmed = raw.trim();
     let Some(rest_after_slash) = trimmed.strip_prefix('/') else {
         return raw.to_string();
@@ -149,11 +149,8 @@ pub(crate) fn expand_feature_command(raw: &str, ai: &str) -> String {
         None => (rest_after_slash, ""),
     };
     match cmd.to_ascii_lowercase().as_str() {
-        // Antigravity has a swarm of its own (`/swarm <task>`: a coordinator, workers in their own conversations, a
-        // shared board), shown in the app by `agy_helpers`: it gets the command as typed.
-        "swarm" if ai == "gemini" => raw.to_string(),
         "swarm" => {
-            let how = "Execute this as a swarm with your own built-in subagents (Claude Code: the Agent/Task tool; Codex and others: their own sub-agent feature): split the work into independent parts, run them in parallel, then check and combine their results.";
+            let how = "Split independent coding tasks in a Git project with Fridae MCP worktree_swarm (action start), one task per isolated worker. Wait with the swarmId, inspect each folder, integrate only the intended edits and test. If isolation fails, report it and never switch to shared workers. For other parallel tasks use built-in subagents.";
             if arg.is_empty() { how.into() } else { format!("{how}\n\nRequest: {arg}") }
         }
         "goal" => {
@@ -4144,7 +4141,55 @@ impl Agent {
         self.save();
     }
 
-    /// The chat's worktree controls (`/api/chat-tree`): `want` or `local` before the first message, `status`, and `pr`
+    /// Move only an idle existing chat. Recheck after Git finishes so a concurrent send,
+    /// chat close or project change cannot silently move a running conversation.
+    fn move_to_tree(&self) -> Result<(), String> {
+        let eligible = |st: &State| -> Result<(), String> {
+            if is_helper(st) { return Err("A helper stays with its lead.".into()); }
+            if st.closed || st.purged || st.tree.is_some() || st.tree_wanted {
+                return Err("This chat is no longer in the project folder.".into());
+            }
+            if not_free(st) || !st.queue.is_empty() || (st.moving && paths::now_secs() < st.move_until) {
+                return Err("Wait until the chat finishes before moving it.".into());
+            }
+            if !st.log.iter().any(is_user) { return Err("Choose New worktree before sending the first message.".into()); }
+            Ok(())
+        };
+        let (project, name, len) = {
+            let st = self.lock();
+            eligible(&st)?;
+            (st.project.clone().ok_or("This chat has no project.")?, st.name.clone(), st.log.len())
+        };
+        if !working_helpers_of(&self.id).is_empty() { return Err("Wait for this chat's helpers to finish.".into()); }
+        let path = Path::new(&project);
+        let (tree, head) = crate::chat_tree::copy_for_chat(path, &name)?;
+        let left = {
+            let mut st = self.lock();
+            if eligible(&st).is_err() || st.project.as_ref() != Some(&project) || st.log.len() != len {
+                drop(st);
+                crate::chat_tree::discard_copy(path, &tree, &head);
+                return Err("The chat changed during the copy. Wait for it to finish and try again.".into());
+            }
+            cancel_ahead_in(&mut st, true);
+            let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
+            hand_over(&mut st, len, ai_label(&ai), true);
+            let note = format!("[This chat moved into its own worktree at {}. Use this new folder for all work. Earlier absolute paths may refer to the original project.]\n\n", tree.folder().display());
+            st.handover = Some(note + &st.handover.take().unwrap_or_default());
+            st.session = None;
+            st.carry = None;
+            st.carry_fallback = None;
+            st.tree = Some(tree);
+            st.tree_borrowed = false;
+            take_live(&mut st)
+        };
+        crate::app_mcp::keys::global().revoke_chat(&self.id);
+        self.put_tree();
+        self.save();
+        spawn_close(left);
+        Ok(())
+    }
+
+    /// The chat's worktree controls (`/api/chat-tree`): `want` or `local` before the first message, `move` afterwards, `status`, and `pr`
     /// (commit what is not committed yet, send the branch to GitHub and open a pull request into the branch it was
     /// made from, as T3 Code's "Commit, push & PR").
     pub fn tree_api(&self, action: &str) -> Value {
@@ -4152,6 +4197,10 @@ impl Agent {
             "want" | "local" => match self.want_tree(action == "want") {
                 Ok(()) => self.tree_status(),
                 Err(e) => json!({"ok": false, "error": e}),
+            },
+            "move" => match self.move_to_tree() {
+                Ok(()) => self.tree_status(),
+                Err(e) => json!({"ok":false,"error":e}),
             },
             "status" => self.tree_status(),
             "pr" => self.tree_pull_request(),
@@ -4170,7 +4219,8 @@ impl Agent {
                 v["status"] = crate::chat_tree::status(&t);
                 v["status"]["title"] = json!(pr_title(&name, &t.branch));
             }
-            None if !started => {
+            None => {
+                v["can_move"] = json!(started);
                 // whether "New worktree" can be offered, and why not
                 let why = match project.filter(|p| Path::new(p).is_dir()) {
                     Some(p) => crate::chat_tree::refusal(Path::new(&p)),
@@ -4179,7 +4229,6 @@ impl Agent {
                 v["can"] = json!(why.is_none());
                 v["why"] = json!(why);
             }
-            None => {}
         }
         v
     }
@@ -5821,7 +5870,18 @@ impl Agent {
                 }),
             );
         }
-        if !resend && compacting.is_none() {
+        if self.role().as_deref() == Some(SWARM_ROLE) {
+            // Never follow the ordinary chat fallback into the shared checkout on a retry.
+            if !has_project || !self.tree().is_some_and(|t| crate::chat_tree::valid_worker(&t)) {
+                let why = "The worker's isolated checkout or branch is unavailable. No work ran in the project folder.";
+                if compacting.is_some() { return self.end_compact_turn(false, Some(why.into())); }
+                self.end_send();
+                self.org_turn_ended(true);
+                self.put_error(why);
+                self.put_done();
+                return;
+            }
+        } else if !resend && compacting.is_none() {
             self.ready_tree(&raw);
         }
         let mut text = resent.as_ref().map(|(_, body)| body.clone()).unwrap_or_else(|| text.to_string());
@@ -5995,7 +6055,14 @@ impl Agent {
             )
         };
         let _ = fs::create_dir_all(&PATHS.work);
-        let mut servers = mcp_servers(&self.id, &self.name(), project.as_deref(), role.as_deref());
+        if role.as_deref() == Some(SWARM_ROLE)
+            && !self.tree().is_some_and(|t| here.as_deref().map(Path::new) == Some(t.folder().as_path()) && crate::chat_tree::valid_worker(&t))
+        {
+            return self.ended_early("The worker checkout changed while the AI was starting.", false);
+        }
+        // Project-writing tools must see the same checkout as the worker's shell.
+        let tool_folder = if role.as_deref() == Some(SWARM_ROLE) { here.as_deref() } else { project.as_deref() };
+        let mut servers = mcp_servers(&self.id, &self.name(), tool_folder, role.as_deref());
         let toolbox = self.toolbox_wire(&kind);
         crate::app_mcp::keys::global().touch(&self.id);
         let workspace = match (kind.as_str(), &here) {
@@ -7406,6 +7473,14 @@ impl Agent {
             st.gate.take()
         };
         drop(old);
+        // A quota rollover must not wait on a different Gemini account held by our own lead.
+        if self.role().as_deref() == Some(SWARM_ROLE)
+            && let Some(lead) = self.parent().as_deref().and_then(get)
+            && lead.lock().gate.as_ref().is_some_and(|held| held.account != key)
+        {
+            self.put_error("This worker needs a different Gemini account and cannot wait on its lead.");
+            return false;
+        }
         let id = self.id.clone();
         let alive = |chat: &str| chat == id || turn_alive(chat);
         let stop = || self.stop_requested();
@@ -7873,6 +7948,10 @@ impl Agent {
     pub fn is_subagent(&self) -> bool { is_helper(&self.lock()) }
     pub fn is_closed(&self) -> bool { self.lock().closed }
     pub fn is_working(&self) -> bool { working(&self.lock()) }
+    pub(crate) fn worker_pending(&self) -> bool {
+        let st = self.lock();
+        not_free(&st) || !st.queue.is_empty()
+    }
     /// Whether this chat carries on by itself (overnight mode): a wait on it may end long before it does.
     pub fn loops_on_its_own(&self) -> bool { self.lock().overnight_until > paths::now_secs() }
     fn in_a_run(&self) -> bool {
@@ -8017,6 +8096,17 @@ pub fn new_persistent_routine_chat(name: &str, project: Option<String>, ai: Opti
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, persistent: bool) -> Option<Arc<Agent>> {
+    spawn_in(team_id, role, name, project, ai, model, parent, expert, persistent, None)
+}
+
+pub(crate) const SWARM_ROLE: &str = "worktree-worker";
+
+pub(crate) fn spawn_worktree_worker(parent: &Agent, team: &str, title: &str, project: &str, ai: &str, model: Option<String>, tree: crate::chat_tree::ChatTree) -> Option<Arc<Agent>> {
+    spawn_in(Some(team), Some(SWARM_ROLE), title, Some(project.into()), Some(ai.into()), model, Some(&parent.id), None, false, Some(tree))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, persistent: bool, owned: Option<crate::chat_tree::ChatTree>) -> Option<Arc<Agent>> {
     let back = paths::check_settings();
     if !back.is_empty()
         && let Some(p) = parent.and_then(get)
@@ -8032,6 +8122,8 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
             st.named = true;
             st.role = role.map(str::to_string);
             st.team = team_id.map(str::to_string);
+            // Install the worker's own checkout before publishing the agent, even to other threads.
+            st.tree = owned;
             if let Some(x) = &expert {
                 st.expert = Some(x.id.clone());
                 st.expert_text = Some(x.text.clone());
@@ -8046,8 +8138,9 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
         agent
     };
     let lead = parent.and_then(get);
-    // a helper works where its lead does: in the lead's worktree when it has one, which stays the lead's
-    if let Some(l) = &lead
+    // Ordinary helpers borrow their lead's worktree. A swarm worker owns its checkout.
+    if agent.tree().is_none()
+        && let Some(l) = &lead
         && let Some(t) = l.tree()
         && agent.project().zip(l.project()).is_some_and(|(a, b)| projects::same(&a, &b))
     {
@@ -8070,6 +8163,7 @@ fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: O
     if let Some(p) = agent.project() {
         agent.put("project", projects::describe(&p));
     }
+    if role == Some(SWARM_ROLE) { agent.put_tree(); }
     if role.is_none() {
         crate::skills::warm(agent.project().as_deref());
     }
@@ -9229,7 +9323,18 @@ pub fn purge_helper(chat_id: &str) -> bool {
 /// Purge open helper chats that have finished (after `done_settle`) or remained unused past `idle_ttl`.
 pub(crate) fn purge_stale_helpers(chats: Vec<Arc<Agent>>, now: f64, done_settle: f64, idle_ttl: f64) -> usize {
     let mut purged = 0;
+    let pending: HashSet<_> = chats.iter().filter_map(|a| {
+        let st = a.lock();
+        (st.role.as_deref() == Some(SWARM_ROLE) && (not_free(&st) || !st.queue.is_empty())).then(|| st.team.clone()).flatten()
+    }).collect();
     for a in chats {
+        // Keep a fast worker's report until its siblings and the reviewing lead finish.
+        if let Some((team, role)) = a.team()
+            && role == SWARM_ROLE
+            && (pending.contains(&team) || a.parent().as_deref().and_then(get).is_some_and(|lead| lead.is_working()))
+        {
+            continue;
+        }
         let should_purge = {
             let st = a.lock();
             if !is_helper(&st) || st.persistent || working(&st) || st.phase != TurnPhase::Idle {
@@ -11806,6 +11911,67 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     }
 
     #[test]
+    fn existing_chat_moves_with_edits_and_history_only_when_idle() {
+        let dir = paths::test_dir("existing-chat-move");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let (ok, out) = projects::git_in(&dir, args);
+            assert!(ok, "{args:?}: {out}");
+            out
+        };
+        git(&["init", "-q", "-b", "main"]);
+        fs::write(dir.join("old"), "gone").unwrap();
+        fs::write(dir.join("song"), "original").unwrap();
+        fs::write(dir.join(".gitignore"), "*.tmp").unwrap();
+        git(&["add", "-A"]);
+        git(&["-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "Start"]);
+        fs::write(dir.join("song"), "staged").unwrap();
+        git(&["add", "song"]);
+        fs::write(dir.join("song"), "edited").unwrap();
+        fs::remove_file(dir.join("old")).unwrap();
+        fs::create_dir_all(dir.join("mix")).unwrap();
+        fs::write(dir.join("mix/new sound"), [0, 255, 23]).unwrap();
+        fs::write(dir.join(".env"), "TEST=1").unwrap();
+        fs::write(dir.join("private.tmp"), "ignore").unwrap();
+        let before = git(&["status", "--porcelain"]);
+        let a = Agent::new(format!("c-move-tree-{}", std::process::id()), "Mix bass");
+        {
+            let mut st = a.lock();
+            st.project = Some(dir.display().to_string());
+            st.log.push(json!({"kind":"user","text":"Raise the bass"}));
+            st.session = Some("old-session".into());
+            st.phase = TurnPhase::Running;
+        }
+        AGENTS.lock().unwrap().push(a.clone());
+        assert_eq!(a.tree_api("move")["ok"], false);
+        assert!(a.tree().is_none());
+        a.lock().phase = TurnPhase::Idle;
+        let r = a.tree_api("move");
+        assert_eq!(r["ok"], true, "{r}");
+        let t = a.tree().unwrap();
+        assert_eq!(fs::read(t.folder().join("mix/new sound")).unwrap(), [0, 255, 23]);
+        assert_eq!(fs::read_to_string(t.folder().join("song")).unwrap(), "edited");
+        assert_eq!(projects::git_in(&t.folder(), &["show", ":song"]).1, "staged");
+        for path in ["old", ".env", "private.tmp"] { assert!(!t.folder().join(path).exists()); }
+        assert_eq!(git(&["status", "--porcelain"]), before);
+        assert_eq!(git(&["show", ":song"]), "staged");
+        assert_eq!(git(&["branch", "--show-current"]), "main");
+        assert_eq!(a.lock().log[0]["text"], "Raise the bass");
+        assert!(a.lock().session.is_none());
+        assert!(a.lock().handover.as_deref().unwrap().contains("Raise the bass"));
+        assert_eq!(a.tree_api("move")["ok"], false);
+        assert_eq!(a.tree(), Some(t.clone()));
+        remove_agent(&a.id);
+        let b = open_chat(&a.id).unwrap();
+        assert_eq!(b.tree(), Some(t.clone()));
+        assert_eq!(b.lock().log[0]["text"], "Raise the bass");
+        remove_agent(&a.id);
+        git(&["worktree", "remove", "--force", &t.path]);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
         let dir = paths::test_dir(&format!("tree-chat-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -12802,7 +12968,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
     fn feature_slash_commands_expand_cleanly_while_native_commands_pass_through() {
         assert!(expand_feature_command("/swarm build auth and tests", "claude").contains("built-in subagents"));
         assert!(expand_feature_command("/swarm build auth and tests", "claude").contains("build auth and tests"));
-        assert_eq!(expand_feature_command("/swarm build auth and tests", "gemini"), "/swarm build auth and tests", "agy's own swarm");
+        assert!(expand_feature_command("/swarm build auth and tests", "gemini").contains("worktree_swarm"));
         assert!(expand_feature_command("/remember dockert1 is 10.0.1.8", "claude").contains("rbx_vault"));
         assert!(expand_feature_command("/recall server architecture", "claude").contains("summarize: true"));
         assert!(expand_feature_command("/goal make cargo test pass", "claude").contains("verification"));
