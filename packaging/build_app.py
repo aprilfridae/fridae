@@ -98,14 +98,14 @@ def check_page():
             "window.fetch = function () { return new Promise(function () {}); };</script>")
     # app.js loads its chunks before it sets window.fridae, so the verdict waits for the page to be ready (or to
     # throw) instead of reading it once at a fixed moment, which a slow runner can reach before the chunks arrive.
-    # With no draft, the composer mounts the microphone. Typing must reveal Send.
-    verdict = ("<script>(function () { var tries = 0, typed = false; function judge() {"
+    # With no draft, the composer mounts the microphone. Typing must turn that same button into Send so its icon can morph.
+    verdict = ("<script>(function () { var tries = 0, action = null; function judge() {"
                " var box = document.getElementById('box');"
                " var mounted = document.getElementById('light') && box && document.getElementById('proj-list');"
                " if (window.__errors.length) { document.title = 'PAGE-BROKEN ' + window.__errors.join(' | '); return; }"
-               " if (window.fridae && mounted && !typed && document.querySelector('.c-write .c-mic')) {"
-               "   typed = true; box.value = 'test'; box.dispatchEvent(new Event('input', { bubbles: true }));"
-               " } else if (mounted && typed && document.querySelector('#send:enabled') && !document.querySelector('.c-write .c-mic')) {"
+               " if (window.fridae && mounted && !action && document.querySelector('.c-write .c-mic')) {"
+               "   action = document.querySelector('.c-write .c-mic'); box.value = 'test'; box.dispatchEvent(new Event('input', { bubbles: true }));"
+               " } else if (mounted && action && action === document.querySelector('#send:enabled') && !document.querySelector('.c-write .c-mic')) {"
                "   document.title = 'PAGE-OK'; return; }"
                " if (++tries < 90) { setTimeout(judge, 100); return; }"
                " document.title = !window.fridae ? 'PAGE-BROKEN window.fridae is missing' : 'PAGE-BROKEN app.js did not mount the window or switch the microphone to Send'; }"

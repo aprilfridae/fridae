@@ -43,14 +43,14 @@ function LongChats() {
     if (await save({ after: n })) setText(n ? commas(n) : "");
   };
   return (
-    <Group id="set-compact" find="compact compaction context tokens summary idle cache long" title="Long chats">
-      <SettingsRow id="set-compact-idle" title="Compact idle chats" labelFor="compact-idle" desc="When to compact an idle chat over 200,000 tokens: after you return, just before its cache expires, or never."
+    <Group id="set-compact" find="compact compaction context tokens summary idle cache long" title="Compaction">
+      <SettingsRow id="set-compact-idle" title="Compact idle chats" labelFor="compact-idle" desc="Applies to idle chats over 200,000 tokens."
         ctl={<select class="r-sel" id="compact-idle" disabled={!known || busy} value={idle} onChange={(e) => save({ idle: (e.target as HTMLSelectElement).value })}>{IDLE.map(([id, name]) => <option value={id}>{name}</option>)}</select>} />
       <SettingsRow id="set-compact-after" title="Compact after" labelFor="compact-after" desc="Compact sooner to use fewer tokens on long chats. The AI keeps a summary of what came before, so it may forget small details."
-        ctl={<input class="field ca-in" id="compact-after" type="text" inputMode="numeric" autocomplete="off" spellcheck={false} placeholder="AI's default" disabled={!known} title="400,000 unless you change it. Empty: the AI's default. Or 100,000 to 1,000,000 tokens." value={text}
+        ctl={<input class="field ca-in" id="compact-after" type="text" inputMode="numeric" autocomplete="off" spellcheck={false} placeholder="AI's default" disabled={!known} title="Use 100,000 to 1,000,000 tokens. Leave blank for the AI’s default." value={text}
           onInput={(e) => { setText((e.target as HTMLInputElement).value); if (note) setNote(""); }}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); saveAfter(); } }} onBlur={saveAfter} />}>
-        <p class={note ? "sr-status coffee-inline" : "sr-status"} id="compact-after-note" role="status">{note || "400,000 unless you change it. Empty: the AI's default. Or 100,000 to 1,000,000 tokens."}</p>
+        <p class={note ? "sr-status coffee-inline" : "sr-status"} id="compact-after-note" role="status">{note || "Use 100,000 to 1,000,000 tokens. Leave blank for the AI’s default."}</p>
       </SettingsRow>
     </Group>
   );
@@ -81,12 +81,12 @@ export function Chats() {
   return (
     <>
       <LongChats />
-      <Group id="set-saved" find="delete history restore" title="Saved chats">
+      <Group id="set-saved" find="delete history restore" title="Chat storage">
         <SettingsRow id="set-saved-manage" title="Saved chats" descId="saved-state"
           desc={`${all.length} ${all.length === 1 ? "saved chat" : "saved chats"}${gone.length ? ` · ${gone.length} deleted` : ""}. Open chats are not counted.`}
-          ctl={<button class="pill" id="saved-manage" onClick={() => { setWord(""); if (!open) host.reloadSaved(); setOpen(!open); }}>Delete a chat</button>}
+          ctl={<button class="pill" id="saved-manage" aria-expanded={open} aria-controls="saved-panel" onClick={() => { setWord(""); if (!open) host.reloadSaved(); setOpen(!open); }}>{open ? "Close" : "Manage"}</button>}
           after={<div id="saved-panel" hidden={!open}>
-            <p class="sub">Type delete to unlock one deletion. A deleted chat can be put back below.</p>
+            <p class="sub">Type delete to unlock one deletion. You can restore deleted chats below.</p>
             <Field id="saved-word" value={word} onInput={setWord} placeholder="Type delete" label="Type delete to unlock one deletion" />
             <div id="saved-list">
               {all.map((c) => row(c, "Delete", async () => {
@@ -99,7 +99,7 @@ export function Chats() {
             <div id="saved-gone">{gone.map((c) => row(c, "Put back", async () => { await api("/api/restore-chat", { id: c.id }); await host.reloadSaved(); }))}</div>
           </div>} />
       </Group>
-      <Group id="set-archived" find="archive archived pin hidden restore put back" title="Archived chats">
+      <Group id="set-archived" find="archive archived pin hidden restore put back" title="Hidden from the sidebar">
         <SettingsRow id="set-archived-list" title="Archived chats" descId="archived-state"
           desc={archived.length ? `${archived.length} ${archived.length === 1 ? "archived chat. It is" : "archived chats. They are"} kept, out of the sidebar and the chat list.` : "None yet. To archive a finished chat, right-click it in the sidebar and choose Archive."}
           after={archived.length ? <div id="archived-list">{archived.map((c) => <ListRow name={c.name} line={chatMeta(c)}>

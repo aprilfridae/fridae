@@ -41,6 +41,7 @@ export function CompactNav() {
     const key = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.querySelector(".menu.on, .sb-morph.open")) return;
+      if (event.target instanceof Element && event.target.closest(".sf-nav")?.querySelector<HTMLInputElement>(".sb-search input")?.value) return;
       event.preventDefault();
       event.stopPropagation();
       close();

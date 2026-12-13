@@ -1,0 +1,81 @@
+/* Settings shares the app grid, dock and compact drawer with Usage and Agents. */
+.sf-panel { container: settings / inline-size; --row-inset: 16px; }
+.sf-nav .sf-search { flex: none; margin: -1px 11px 4px 10px; }
+.sf-announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#su-nav .sf-results button { padding-block: 7px; }
+#su-nav .sf-results small { display: block; font-size: 12px; font-weight: 400; color: var(--dim); margin-top: 2px; }
+#su-nav .sf-results svg { margin-left: auto; }
+.sf-nav .st-groups { gap: 12px; }
+.sf-main { overscroll-behavior: contain; scroll-padding: 60px 0 12px; }
+.sf-main .st-page { padding-top: 66px; gap: 20px; }
+#sd .sr { padding: 0 var(--row-inset); }
+#sd .sr-in { min-height: 50px; padding: 9px 0; align-items: center; flex-direction: row; flex-wrap: wrap; gap: 8px 14px; }
+#sd .sr-text { flex: 1 1 150px; overflow-wrap: anywhere; }
+#sd .sr-ctl { width: auto; min-width: 0; max-width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+#sd .sr-ctl .keyrow { max-width: 100%; flex-wrap: wrap; }
+#sd .sr-ctl .keyrow input { flex: 1 1 135px; }
+#sd .sf-fold-in > .sg-list .g-row { padding-inline: 12px; }
+#sd .sf-fold-in > .sg-list .moreinfo { margin-inline: 12px; }
+#sd .sf-main :is(.pill:not(.main), .field, .wg-tabs, .r-sel, .keyrow input, .ay textarea) { border: 1px solid var(--outline); }
+#sd .sf-main :is(.field, .r-sel, .keyrow input, .ay textarea):focus-visible { box-shadow: inset 0 0 0 1px var(--focus); }
+#sd #ai-default { min-width: 118px; }
+#sd .sf-fold { min-width: 0; }
+.sf-main .sf-jump, .sf-fold > summary, .sf-back {
+  display: flex; width: 100%; min-width: 0; align-items: center; gap: 10px; text-align: left; color: var(--text);
+  font-size: 14px; line-height: 20px; font-weight: 500; min-height: 50px; padding: 8px var(--row-inset);
+  list-style: none; cursor: pointer; transition: background-color var(--t-fast) ease;
+}
+.sf-fold > summary::-webkit-details-marker { display: none; }
+.sf-main .sf-jump > span, .sf-fold > summary > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sf-fold > summary > small, .sf-main .sf-jump small { color: var(--dim); max-width: 48%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; font: 400 13px/19px var(--sans); }
+.sf-main .sf-jump > svg:last-child, .sf-fold > summary > svg, .sf-back svg { flex: none; width: 14px; height: 14px; color: var(--dim); transition: transform var(--t-mid) var(--ease); }
+.sf-fold[open] > summary > svg { transform: rotate(90deg); }
+.sf-back svg { transform: rotate(180deg); }
+.sf-back { min-height: 38px; color: var(--dim); font-size: 13px; gap: 6px; border-bottom: 1px solid var(--line); }
+.sf-main .sf-jump:hover, .sf-fold > summary:hover, .sf-back:hover { background: var(--hover); color: var(--text); }
+.sf-fold > summary:focus-visible, .sf-main :is(.sf-back, .sf-jump):focus-visible { outline-offset: -2px; }
+.sf-fold:first-child > summary { border-start-start-radius: var(--r-m); border-start-end-radius: var(--r-m); }
+.sf-fold:last-child:not([open]) > summary { border-end-start-radius: var(--r-m); border-end-end-radius: var(--r-m); }
+.sf-fold-in { display: flex; flex-direction: column; min-width: 0; gap: 12px; padding: 0 var(--row-inset) 12px; }
+.sf-fold[open] > .sf-fold-in { animation: arrive var(--t-mid) var(--ease) backwards; }
+#sd .sf-fold-in .sg { border: 0; background: none; box-shadow: none; }
+#sd .sf-fold-in :is(.sr, .st-sec-head) { padding-inline: 0; }
+#sd .sf-fold-in > .sf-fold { margin-inline: calc(-1 * var(--row-inset)); border-top: 1px solid var(--line); }
+#sd .sf-fold-in > .sf-fold > summary { padding-left: calc(var(--row-inset) + 12px); }
+#sd .sf-fold-in:has(> .sf-fold) { gap: 0; padding-bottom: 0; }
+#sd .sf-fold-in > .st-sec:only-child > .st-sec-head:has(h2:only-child) { display: none; }
+#sd .sf-fold-in .st-sec + .st-sec { margin-top: 7px; }
+#sd .sf-main [tabindex="-1"]:focus { outline: none; }
+
+/* The row opens account details. The installer is a separate button in the same row. */
+.sf-ai-row { display: flex; align-items: center; position: relative; padding-right: calc(var(--row-inset) + 24px); }
+.sf-ai-row + .sf-ai-row, .sf-skill + .sf-skill { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.sf-ai-row .sf-jump { flex: 1; padding-right: 0; }
+.sf-ai-row .sf-jump::after { content: ""; position: absolute; inset: 0; }
+.sf-ai-row .sf-jump > svg:last-child { position: absolute; right: var(--row-inset); }
+.sf-ai-row .sf-jump:hover { background: transparent; }
+.sf-ai-row:has(.sf-jump:hover) { background: var(--hover); }
+.sf-ai-row .ai-logo { color: var(--dim); flex: none; }
+.sf-ai-row .sf-install { position: relative; flex: none; margin-left: 10px; }
+.sf-skill p { margin: 0; color: var(--dim); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.sf-skill summary small { max-width: 44%; }
+
+@container settings (max-width: 520px) {
+  .sf-panel .sf-main { --row-inset: 12px; scrollbar-gutter: auto; }
+  .sf-panel .st-page { padding: 66px 16px 36px; }
+  #sd .sr-text { flex-basis: 120px; }
+  #sd .scale-row { gap: 5px; }
+  #sd .scale-row .pill { padding-inline: 7px; }
+  #sd .sf-skill summary small { font-size: 12px; white-space: normal; text-align: right; }
+}
+@container settings (max-width: 420px) {
+  #sd .sr-ctl:has(.keyrow), #sd .sr-ctl .keyrow { width: 100%; }
+  #sd .sr-ctl .keyrow input:has(~ .pill ~ .pill:not([hidden])) { flex-basis: 100%; }
+}
+@container settings (max-width: 370px) {
+  #sd .st-crumb li:not([aria-current]) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #sd .sf-main > section.on > .st-page, .sf-fold[open] > .sf-fold-in { animation: none; }
+  .sf-fold > summary > svg { transition: none; }
+}

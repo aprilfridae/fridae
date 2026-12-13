@@ -33,11 +33,7 @@ pub const ASK_ME_COMMAND_REASON: &str = "in Ask me Gemini runs no commands: Frid
 pub const ASK_ME_COMMAND_WAY: &str = "on Gemini only Full auto runs commands. To let it, switch this chat to Full auto with the mode button under the message box, or use Claude, Cursor or OpenCode, which ask you about each command";
 pub const LIST_PUT_BACK: &str = "Gemini changed this folder's list of tool servers (.agents/mcp_config.json) during its turn. Fridae put the list back as it was: what is on that list is started as a program, so only you change it.";
 pub const LIST_IS_A_LINK: &str = "This folder's list of tool servers for Gemini (.agents/mcp_config.json) is a link to another file. Fridae does not write through a link it did not make, so it could not put its building tools on that list, and Gemini may not have them in this chat. Replace the link with a plain file (or remove it) and send your message again.";
-pub const SIGNED_OUT: &str = if cfg!(windows) {
-    "Gemini is not signed in. Open a terminal, run `agy`, sign in with your Google account, close it, then send your message again."
-} else {
-    "Gemini is not signed in. Sign in, then send your message again."
-};
+pub const SIGNED_OUT: &str = "Gemini is not signed in. Sign in, then send your message again.";
 
 fn keep_in(lists: &mut Lists, account: Option<&str>, list: Vec<(String, String)>) {
     if !list.is_empty() {

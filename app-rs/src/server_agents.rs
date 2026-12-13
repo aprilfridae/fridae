@@ -22,6 +22,11 @@ use crate::{
 };
 
 const FILE_NAME: &str = "server-agents.json";
+const PORTRAITS: [&str; 6] = ["headphones", "glasses", "curls", "beanie", "bun", "waves"];
+
+fn valid_agent_color(color: &str) -> bool {
+    color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
 
 /// Maximum length in characters of an agent name.
 pub const MAX_NAME_CHARS: usize = 80;
@@ -86,6 +91,8 @@ fn default_max_consecutive_failures() -> u32 { DEFAULT_MAX_CONSECUTIVE_FAILURES 
 pub struct ServerAgent {
     pub id: String,
     pub name: String,
+    pub portrait: Option<String>,
+    pub color: Option<String>,
     pub role_summary: String,
     pub system_prompt: String,
     pub ai: Option<String>,
@@ -158,6 +165,8 @@ impl ServerAgent {
         let name = ag.name.trim().to_string();
         if ag.id.is_empty() || name.is_empty() { return None; }
         ag.name = clamp_chars(&name, MAX_NAME_CHARS);
+        ag.portrait = ag.portrait.filter(|p| PORTRAITS.contains(&p.as_str()));
+        ag.color = ag.color.filter(|c| valid_agent_color(c));
         ag.role_summary = clamp_chars(ag.role_summary.trim(), MAX_ROLE_SUMMARY_CHARS);
         ag.system_prompt = clamp_chars(&ag.system_prompt, MAX_SYSTEM_PROMPT_CHARS);
         ag.ai = ag.ai.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(normalize_ai);
@@ -1779,6 +1788,14 @@ fn build_agent_from_body(
         },
     };
     ag.name = name;
+    ag.portrait = parse_optional_string_field(body, "portrait", ag.portrait.as_ref())?;
+    if ag.portrait.as_deref().is_some_and(|p| !PORTRAITS.contains(&p)) {
+        return Err("Unknown agent portrait.".into());
+    }
+    ag.color = parse_optional_string_field(body, "color", ag.color.as_ref())?;
+    if ag.color.as_deref().is_some_and(|c| !valid_agent_color(c)) {
+        return Err("Agent color must be a six-digit hex color.".into());
+    }
     ag.role_summary = parse_text_field(body, "role_summary", Some(&ag.role_summary), MAX_ROLE_SUMMARY_CHARS, true)?;
     ag.system_prompt = parse_text_field(body, "system_prompt", Some(&ag.system_prompt), MAX_SYSTEM_PROMPT_CHARS, false)?;
     ag.ai = parse_optional_string_field(body, "ai", ag.ai.as_ref())?.map(|raw| normalize_ai(&raw));
@@ -1885,6 +1902,32 @@ mod tests {
             }
             let _ = fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn agent_appearance_round_trips_and_stays_separate_from_instructions() {
+        let env = TestEnv::new("appearance");
+        let created = handle_post(&json!({
+            "action": "create", "name": "Mira", "portrait": "headphones", "color": "#3B82F6",
+            "system_prompt": "Check the mix."
+        }));
+        assert_eq!(created["ok"], true, "{created}");
+        assert_eq!(created["agent"]["portrait"], "headphones");
+        assert_eq!(created["agent"]["color"], "#3B82F6");
+        let id = &created["agent"]["id"];
+        for patch in [json!({"portrait": "remote.svg"}), json!({"color": "red;"}), json!({"color": "#abcdefg"})] {
+            let mut request = json!({"action": "update", "id": id});
+            request.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            assert_eq!(handle_post(&request)["ok"], false, "{request}");
+        }
+        let updated = handle_post(&json!({"action": "update", "id": id, "portrait": "waves"}));
+        assert_eq!(updated["ok"], true, "{updated}");
+        let saved = load_from(&env.path).unwrap()[0].to_json();
+        assert_eq!(saved["color"], "#3B82F6");
+        assert_eq!(saved["portrait"], "waves");
+        assert_eq!(saved["system_prompt"], "Check the mix.");
+        let legacy = ServerAgent::from_json(&json!({"id":"ag_old", "name":"Old"})).unwrap().to_json();
+        assert!(legacy["portrait"].is_null() && legacy["color"].is_null());
     }
 
     #[test]
@@ -2236,6 +2279,8 @@ mod tests {
         let agent = ServerAgent {
             id: "ag_deadbeef1234".into(),
             name: "QA Sentinel".into(),
+            portrait: None,
+            color: None,
             role_summary: "Verifies release readiness.".into(),
             system_prompt: "Check edge cases and never skip failing assertions.".into(),
             ai: Some("claude".into()),

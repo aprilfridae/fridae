@@ -272,6 +272,10 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
 @supports (color: oklch(from red l c calc(h + 1))) {
   /* Lightness follows how colourful the accent is, so a grey theme gets a quiet charcoal sky, not a milky band. */
   .side-top > .sky { --sky-a: oklch(from var(--accent) calc(0.3 + c * 0.9) calc(c * 0.9) calc(h - 12)); --sky-b: oklch(from var(--accent) calc(0.28 + c * 0.8) calc(c * 0.9) calc(h + 38)); }
+  :root[data-theme="graphite"][data-appearance="dark"] .side-top > .sky {
+    --sky-a: oklch(from var(--accent) calc(0.3 + c * 0.9) calc(c * 0.9) calc(h - 14));
+    --sky-b: oklch(from var(--accent) calc(0.3 + c * 0.8) calc(c * 0.93) calc(h + 6));
+  }
   :root[data-appearance="light"] .side-top > .sky { --sky-a: oklch(from var(--accent) 0.87 calc(c * 0.55) calc(h - 12)); --sky-b: oklch(from var(--accent) 0.85 calc(c * 0.55) calc(h + 38)); }
 }
 .sky-s { position: absolute; top: 0; left: 0; width: 1px; height: 1px; border-radius: 50%; background: transparent; }
@@ -283,20 +287,16 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
 .sh-btn { flex: none; width: 28px; height: 28px; color: var(--side-dim); -webkit-app-region: no-drag; }
 .sh-btn:hover { color: var(--side-ink); }
 .sh-btn:disabled { opacity: 0.36; pointer-events: none; }
-/* On the Mac the system's close, minimise and full screen buttons sit at the left of this bar, their middle on its
-   middle line (the window places them 16 px in, 20 px apart). The logo and name stay in the bar's middle and back and
-   forward follow the name; a narrow bar moves them right rather than under the window's buttons. In full screen the
-   system hides its buttons, so no room is kept for them. */
-.side-top.mac { display: grid; grid-template-columns: minmax(var(--lights-w), 1fr) auto minmax(max-content, 1fr); gap: 0; padding: 0; --lights-w: 78px; container: macbar / inline-size; }
-.side-head > .side-top.mac { padding-right: 1px; }
-.side-top.mac > .brand { padding: 0 8px; }
-.side-top.mac > .sh-nav { display: flex; align-items: center; gap: 2px; justify-self: start; padding-right: 10px; }
-body.win-full .side-top.mac { --lights-w: 10px; }
-/* too narrow to keep the name in the middle with the window buttons on one side and the arrows on the other: the logo
-   stands for it (never "fr…" or a name pushed off centre). 247px = the name (91, "fridae") between two 78px sides; in full
-   screen there are no buttons, so 227px = the name between the arrows' 68px and its match */
-@container macbar (width < 247px) { body:not(.win-full) .side-top.mac > .brand > span { display: none; } }
-@container macbar (width < 227px) { body.win-full .side-top.mac > .brand > span { display: none; } }
+/* Only windowed Macs need space for the traffic lights. Fullscreen uses the
+   normal flex layout, with both arrows participating as direct flex items. */
+body:not(.win-full) .side-top.mac { display: grid; grid-template-columns: minmax(78px, 1fr) auto minmax(max-content, 1fr); gap: 0; padding: 0; container: macbar / inline-size; }
+body:not(.win-full) .side-head > .side-top.mac { padding-right: 1px; }
+body:not(.win-full) .side-top.mac > .brand { padding: 0 8px; }
+body:not(.win-full) .side-top.mac > .sh-nav { display: flex; align-items: center; gap: 2px; justify-self: start; padding-right: 10px; }
+@container macbar (width < 247px) { .side-top.mac > .brand > span { display: none; } }
+body.win-full .sh-lights { display: none; }
+body.win-full .sh-nav { display: contents; }
+body.win-full .sh-nav > :first-child { order: -1; }
 /* The search capsule's top outline sits on the same pixel row as the main header's bottom line: the list area starts
    1px higher (it clips, so the capsule itself must not be moved above it). */
 .side > .side-body-wrap { margin-top: -1px; }

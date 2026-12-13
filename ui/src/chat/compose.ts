@@ -1,6 +1,7 @@
 import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
+import { ComposerDrafts } from "./composerDrafts";
 import { optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
 import { HERE, at, nameOf, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Pair";
@@ -31,13 +32,25 @@ const get = (k: string) => { try { return localStorage.getItem(k); } catch { ret
 const keep = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
 const json = (k: string) => { try { return JSON.parse(localStorage.getItem(k) || "{}"); } catch { return {}; } };
 
+export type AgentPick = { ai?: string; model?: string | null; effort?: string | null; account?: string | null };
+export type AgentComposer = {
+  chatId: string; machine: string; name: string; serverName: string;
+  ai: string; model: string; effort: string; account?: string | null; saving: boolean;
+  onMachine?: () => void; onNewChat: () => void; onFork?: (id: string) => void;
+  onPick: (choice: AgentPick) => void;
+};
+
+export const drafts = new ComposerDrafts<Att>();
 export const C = {
   runMode: "full", autoPilot: false, overNight: false, fullAuto: true,
   selfTest: get("selftest") === "1", geminiMode: get("gemini") === "1",
   chosenModel: json("models") as Record<string, string>, chosenEffort: json("efforts") as Record<string, string>,
-  pending: [] as Att[], pop: "", draftAccount: null as { ai: string; name: string } | null,
+  agent: null as AgentComposer | null,
+  get pending() { return drafts.current.pending; },
+  set pending(list: Att[]) { drafts.current.pending = list; },
+  pop: "", draftAccount: null as { ai: string; name: string } | null,
   followUp: (get("followup") === "steer" ? "steer" : "queue") as FollowUp,
-  box: null as HTMLTextAreaElement | null,
+  get box() { return drafts.box; },
 };
 export function setSelfTest(v: boolean) { C.selfTest = v; keep("selftest", v ? "1" : "0"); poke(); }
 export function setGeminiMode(v: boolean) { C.geminiMode = !!v; keep("gemini", C.geminiMode ? "1" : "0"); poke(); }
@@ -58,6 +71,7 @@ export async function editNewestQueued(p: any): Promise<boolean> {
   const last = p.q.items[p.q.items.length - 1];
   const r = await api("/api/unqueue", { agent: p.id, qid: last.qid }).catch(() => null);
   if (!r?.ok) return false;
+  if (cur() !== p || !C.box) { note("Removed a queued message from " + p.name + ": " + last.text); return false; }
   const curText = text().trim();
   setText(curText ? `${last.text}\n\n${curText}` : last.text, true);
   return true;
@@ -65,7 +79,9 @@ export async function editNewestQueued(p: any): Promise<boolean> {
 
 export const MAX_ATTACH = 10, MAX_BYTES = 10_000_000_000;
 const CHUNK_FALLBACK_BYTES = 8 * 1024 * 1024, VISION_PREVIEW_THRESHOLD = 4 * 1024 * 1024, VISION_MAX_DIM = 2048;
-const cur = () => H.agents.get(H.current);
+// The main Chat selection stays put while the Agents panel owns the dock.
+export const composerId = () => C.agent?.chatId ?? H.current;
+const cur = () => H.agents.get(composerId());
 export const note = (text: string) => H.say(text);
 
 export function closePops(but?: string) { if (C.pop && C.pop !== but) { C.pop = ""; dropChipNote(); poke(); } }
@@ -430,8 +446,9 @@ export function setText(v: string, caretAtEnd?: boolean) {
 export const focusBox = () => C.box?.focus();
 
 export const sendOpts = (p: any, overrides?: Record<string, unknown>) => {
-  const model = modelOf(p) || null, effort = effortOf(p);
-  holdChatPick(p, model, effort);
+  const agent = C.agent && p?.id === C.agent.chatId ? C.agent : null;
+  const model = (agent ? agent.model : modelOf(p)) || null, effort = agent ? agent.effort : effortOf(p);
+  if (!agent) holdChatPick(p, model, effort);
   return { selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model, effort, ...overrides };
 };
 
@@ -447,6 +464,7 @@ export function sendApp(p: any, said: string) {
 function offline() {
   const m = boxMachine(), t = troubleOf(m);
   if (t) {
+    if (C.agent) { note(troubleSaid(m)); return true; }
     const x = store.get().machines.find((y) => y.id === m);
     if (x && (t === "unpaired" || t === "changed")) sayChip(troubleSaid(m), { label: "Pair again", run: () => openPair(x) });
     else sayChip(troubleSaid(m));
@@ -462,7 +480,9 @@ function offline() {
 
 export function send(overrideSteer?: boolean) {
   if (switches.has(cur()?.id)) { note("Still switching providers. Try sending again in a moment."); return; }
-  if (isDraftCopying()) return;
+  if (!C.box || (C.agent && !cur())) return;
+  if (C.agent?.saving) { note("Wait for the agent settings to finish saving."); return; }
+  if (!C.agent && isDraftCopying()) return;
   if (C.pending.some(a => (a.target || "") !== boxMachine())) {
     note("These files belong to another computer. Remove them or switch back before sending.");
     return;
@@ -470,10 +490,10 @@ export function send(overrideSteer?: boolean) {
   const p = cur(), saidPre = text().trim(), autoOn = isAutonomousAgentsEnabled();
   if (autoOn && /^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines(saidPre.toLowerCase() === "/director" ? "overview" : undefined); return; }
   if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }
-  if (autoOn && hasDirectorMention(saidPre) && !C.pending.some((a) => a.name)) {
+  if (!C.agent && autoOn && hasDirectorMention(saidPre) && !C.pending.some((a) => a.name)) {
     const draftProj = !p && typeof H.curProj === "string" ? H.curProj : "";
     C.box!.value = ""; fit();
-    void dispatchDirectorMention(p || null, saidPre, draftProj).then((ok) => { if (!ok && !text().trim() && C.box) { C.box.value = saidPre; fit(); } });
+    void dispatchDirectorMention(p || null, saidPre, draftProj).then((ok) => { if (!ok && cur() === p && !text().trim() && C.box) { C.box.value = saidPre; fit(); } });
     return;
   }
   if (offline()) return;
@@ -485,7 +505,7 @@ export function send(overrideSteer?: boolean) {
   if (p.busy && !said && !C.pending.some((a) => a.name)) { api("/api/stop", { agent: p.id }); return; }
   const ready = C.pending.filter((a) => a.name);
   if ((!said && !ready.length) || C.pending.some((a) => !a.name && !a.failed)) return;
-  if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
+  if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && cur() === p && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
   const steer = !p.busy ? undefined : overrideSteer !== undefined ? overrideSteer : C.followUp === "steer" ? true : undefined;
   const first = idleDue(p) && !keeps(p);
   C.box!.value = ""; C.pending = []; fit(); setKeep(p, false);
@@ -505,12 +525,12 @@ async function sendFromDraft() {
   if (!id) return;
   const pane = H.agents.get(id);
   if (acct && pane && acct.ai === H.chatAi(pane) && !pane.account) void api("/api/chat-account", { agent: id, account: acct.name }).catch(() => {});
-  if (H.current === id && pane) send();
+  if (!C.agent && H.current === id && pane) send();
 }
 
 function learnNow(p: any, source: string) {
   const said = text(); C.box!.value = ""; fit();
-  const back = (why: string) => { if (!text().trim() && C.box) { C.box.value = said; fit(); } note(why); };
+  const back = (why: string) => { if (cur() === p && !text().trim() && C.box) { C.box.value = said; fit(); } note(why); };
   api("/api/learning/run", { chat: p.id, source, ...(source ? { studio: false, ...sendOpts(p), attachments: [] } : {}) }).then(
     (r) => { if (!r?.ok) back(r?.error || "fridae could not start the review."); else if (!source && !r.now) note(r.running ? "fridae is reviewing this chat already." : "fridae will review this chat when this turn ends."); },
     () => back("Could not reach the app."),
@@ -557,7 +577,7 @@ function releaseAtt(a: Att, abortRemote = true) {
 
 export function removeAtt(a: Att) { releaseAtt(a, true); C.pending = C.pending.filter((b) => b !== a); poke(); }
 export function addFile(file: File | null) {
-  if (!file) return;
+  if (!file || !C.box) return;
   if (H.view === "chat" && H.isHelper(cur())) { note("An expert's chat is read only. Open the chat that started it to send it a file."); return; }
   const image = !!file.type?.startsWith("image/"), ask = image ? waitingAsk() : null;
   if (ask) { sendTextureBlob(ask, file); return; }
@@ -617,14 +637,16 @@ async function uploadLegacyJson(a: Att, file: File): Promise<any> {
 }
 
 async function upload(a: Att, file: File) {
+  // An upload remains owned by its original draft while another dock is in front.
+  const owner = drafts.current;
   const ac = new AbortController();
   a.abort = ac;
   const target = a.target || "";
   const fail = (msg?: string) => {
-    if (!C.pending.includes(a)) return;
+    if (!owner.pending.includes(a)) return;
     releaseAtt(a, true);
     a.failed = true;
-    C.pending = C.pending.filter((b) => b !== a);
+    owner.pending = owner.pending.filter((b) => b !== a);
     note(msg || `Could not attach ${a.label}.`);
     poke();
   };
@@ -633,7 +655,7 @@ async function upload(a: Att, file: File) {
     // while streaming the untouched full-resolution file to disk in 8 MB chunks.
     const previewTask = makeVisionPreview(file);
     const started = await api(at(target, "/api/attach/start"), { filename: file.name || "", size: file.size }).catch(() => null);
-    if (!C.pending.includes(a) || ac.signal.aborted) return;
+    if (!owner.pending.includes(a) || ac.signal.aborted) return;
 
     let res: any = null;
     if (started?.ok && started.id) {
@@ -641,7 +663,7 @@ async function upload(a: Att, file: File) {
       a.uploadId = id;
       let lastPct = -1;
       for (let offset = 0; offset < file.size; offset += chunkBytes) {
-        if (!C.pending.includes(a) || ac.signal.aborted) { releaseAtt(a, true); return; }
+        if (!owner.pending.includes(a) || ac.signal.aborted) { releaseAtt(a, true); return; }
         const slice = file.slice(offset, Math.min(file.size, offset + chunkBytes));
         const cr = await apiRaw(
           at(target, `/api/attach/chunk?id=${encodeURIComponent(id)}&offset=${offset}`),
@@ -656,7 +678,7 @@ async function upload(a: Att, file: File) {
         );
         if (!cr?.ok) { fail(cr?.error || `Could not upload ${a.label}.`); return; }
       }
-      if (!C.pending.includes(a) || ac.signal.aborted) { releaseAtt(a, true); return; }
+      if (!owner.pending.includes(a) || ac.signal.aborted) { releaseAtt(a, true); return; }
       const preview = await previewTask;
       res = await api(at(target, "/api/attach/finish"), preview ? { id, preview } : { id });
       a.uploadId = undefined;
@@ -668,7 +690,7 @@ async function upload(a: Att, file: File) {
       return;
     }
 
-    if (!C.pending.includes(a) || ac.signal.aborted) return;
+    if (!owner.pending.includes(a) || ac.signal.aborted) return;
     if (res?.ok && res.name) {
       a.name = res.name;
       a.image = res.kind === "image";
@@ -694,13 +716,14 @@ export function addClips(paths: string[]) {
 
 export async function attachedHere(e: any) {
   if (!e.ok) { note(e.error || `Could not attach ${e.label || "that file"}.`); return; }
-  const target = boxMachine();
+  const target = boxMachine(), box = C.box;
+  if (!box) return;
   if (target) {
     try {
       const response = await fetch(`/att/${encodeURIComponent(e.name)}?t=${TOKEN}`);
       if (!response.ok) throw Error();
       const blob = await response.blob();
-      if (target !== boxMachine()) return note("Computer changed. Drop the file again.");
+      if (target !== boxMachine() || box !== C.box) return note("Chat changed. Drop the file again.");
       addFile(new File([blob], e.label, { type: blob.type }));
     } catch { note("Could not transfer that file."); }
     return;

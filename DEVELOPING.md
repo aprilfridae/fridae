@@ -1320,8 +1320,7 @@ Cursor is `app-rs/src/cursor.rs`, checked against cursor-agent 2026.11.22; its h
     permissions are not loaded (the game is not the project's top), but this was not tested.
   - The rules on publishing, spending and deleting are the app's prompts, the same text Claude gets; nothing in Cursor
     enforces them, as nothing in Claude Code does.
-- **Not on Windows yet**: `find_cursor` finds nothing and `paths::AIS` leaves Cursor out there, so it is neither
-  offered nor counted as installed (the page filters its AI list by `status.ai.offered`). Why: nothing was run there.
+- **Windows setup** detects the Cursor CLI and allows sign-in. Local Cursor chat stays outside `paths::AIS`.
   To turn it on, test on Windows: the permission patterns with `\` paths (do `Write(C:\...)` deny rules and the
   workspace-folder check hold?), ending the worker-server after a turn (`taskkill /T` cannot reach a child whose
   parent has exited, so it likely needs a Job Object), passing the message to `cursor-agent.cmd` (escaping), and
@@ -1380,9 +1379,9 @@ comments and tests only). (OpenCode is different: Fridae's own copy, see the nex
   Gemini's signed-out lines are the app's own, with the button.
 - **The button starts one kind of sign-in**: the tool's default (a Claude account, a Cursor account, a Google
   account). People on an API key, a company gateway or an Enterprise plan sign in in the tool itself; the Guide says so.
-- **Windows**: not offered for the AIs' own sign-ins (`signin::offered`; nothing was measured there). The lines say
-  what they said before. Added accounts' sign-ins are offered there, Claude's and Gemini's (see "A second account
-  for Claude" and, for Gemini, "On Windows: a token file").
+- **Windows** offers sign-in for installed CLIs. Cursor can be installed and authenticated, but is excluded
+  from local chat runners until its Windows workspace handling is verified. Installation and account state
+  are separate. The first account check runs after discovery, and a pending login supersedes older probes.
 - **Measured** (23 November 2026; Claude Code 2.1.319, cursor-agent 2026.11.22, agy 1.5.15): the three status
   commands signed in (for real) and signed out (a scratch home; for Claude Code a scratch `CLAUDE_CONFIG_DIR` alone
   also reads as signed out, so its sign-in is kept per config folder); the start of each sign-in in a scratch home,
@@ -1782,8 +1781,9 @@ each, one account removed).
 computer and on any paired one (through `/m/<machine>/api/ais/install`, which a paired device may use), so a server
 with no screen gets its AIs from the desktop. `ai_install.rs` runs that AI's maker's own installer (`UNIX`: Claude's
 `claude.ai/install.sh`, Antigravity's `antigravity.google/cli/install.sh`, Codex's `chatgpt.com/codex/install.sh`,
-Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`; on Windows only Claude's `install.ps1`, the others
-say where to get them), one at a time in the background, with no input and at most 10 minutes, into the user's own
+Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`; on Windows the vendor PowerShell installers for
+Claude, Antigravity, Codex and Cursor plus the architecture-specific OpenCode CLI from npm, verified against
+the registry SHA-512 digest before extracting the executable), one at a time in the background, with no input and at most 10 minutes, into the user's own
 folders: no administrator, no password. Whether it worked is whether `paths::find_ai` finds the program afterwards,
 not the installer's exit code; one that didn't says the installer's last line and where to get it by hand, with Try
 again. There is deliberately no "install all": only the AIs the user presses, so nobody gets programs for plans they

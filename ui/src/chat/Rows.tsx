@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { createContext, type ComponentChildren } from "preact";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, withToken } from "../api";
 import { zoom } from "../review/Lightbox";
 import { Waiting } from "../review/Waiting";
@@ -42,7 +43,8 @@ export const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stro
 export const FileTile = ({ label, href, bytes }: { label: string; href?: string; bytes?: number }) =>
   <span class="fc-wrap" dangerouslySetInnerHTML={{ __html: fileCard(label, href, bytes) }} />;
 const isProseVisible = (el: HTMLElement) =>
-  el.isConnected && (typeof document === "undefined" || !document.hidden) && !["setup", "usage", "routines"].some((c) => document.body.classList.contains(c)) && !el.closest("[hidden]");
+  el.isConnected && (typeof document === "undefined" || !document.hidden) && !["setup", "usage"].some((c) => document.body.classList.contains(c))
+    && (!document.body.classList.contains("routines") || !!el.closest(".dir-chat-pane")) && !el.closest("[hidden]");
 
 // Remember geometry only, never the image bytes. History rows are detached
 // and remounted as the scroll window moves. Size them before the first layout.
@@ -280,11 +282,22 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   return null;
 }, (a, b) => a.pt === b.pt && a.v === b.v);
 
+export const AgentSpeaker = createContext<{ name: string; avatar?: ComponentChildren } | null>(null);
+
+function TurnLabel({ row }: { row: Row }) {
+  const speaker = useContext(AgentSpeaker);
+  const account = row.acct && <span class="acct">{" · " + row.acct}</span>;
+  if (!speaker) return <div class="label">{row.label}{account}</div>;
+  return <div class="label agent-speaker" title={row.label}>
+    {speaker.avatar}<span>{speaker.name}{account}</span>
+  </div>;
+}
+
 function EmptyTurn({ row }: { row: Row }) {
   useChatStatusTick(row.p);
   const p = row.p;
   if (!p?.busy || p.turn !== row) return <div class="turn-empty" style="height:0;margin:0;padding:0;overflow:hidden" aria-hidden="true" />;
-  return <div class={"turn" + en(row)}><div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div><Working row={row} /></div>;
+  return <div class={"turn" + en(row)}><TurnLabel row={row} /><Working row={row} /></div>;
 }
 
 function Turn({ row }: { row: Row }) {
@@ -299,7 +312,7 @@ function Turn({ row }: { row: Row }) {
   };
   return (
     <div class={"turn" + en(row)}>
-      <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>
+      <TurnLabel row={row} />
       {row.parts.map((pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />)}
       {p && (p.turn === row || p.lastTurn === row) && <Working row={row} />}
       {u && <button class={"undo-turn" + (u.said ? " said" : "")} title="Undoes the changes agents made in Studio since this turn began, and puts scripts back as they were. It stops if your own edit is the newest step." onClick={undo}>{u.text}</button>}

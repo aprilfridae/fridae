@@ -1,7 +1,7 @@
 /* Live Voice Control ("Yap & Yell"): Web Speech API streaming + MediaRecorder /api/transcribe fallback + audio meter + optional TTS. */
 import { api, apiRaw } from "../api";
 import { cell } from "../store";
-import { C, fit, note, send, setText, text } from "./compose";
+import { C, composerId, fit, note, send, setText, text } from "./compose";
 import { H } from "./host";
 import { poke } from "./chatStore";
 
@@ -49,7 +49,7 @@ function speechCtor(): SpeechRecCtor | null {
 
 let rec: any = null;
 let mediaRec: MediaRecorder | null = null;
-let mediaChunks: Blob[] = [];
+let voiceSession = 0;
 let stream: MediaStream | null = null;
 let audioCtx: AudioContext | null = null;
 let meterRaf = 0;
@@ -114,7 +114,7 @@ function scheduleHandsfreeSend() {
 function handleVoiceCommand(finalChunk: string): boolean {
   const clean = finalChunk.trim().toLowerCase().replace(/[.!?,;]+$/g, "").trim();
   if (!clean) return false;
-  const p = H.agents.get(H.current);
+  const p = H.agents.get(composerId());
 
   // Stop AI generation immediately ("stop", "stop generating", "shut up")
   if (p?.busy && /^(stop|stop generating|stop it|shut up|cancel)$/.test(clean)) {
@@ -142,7 +142,7 @@ function handleVoiceCommand(finalChunk: string): boolean {
     baseDraft = "";
     committed = "";
     patch({ interim: "" });
-    H.newChat?.();
+    if (C.agent) C.agent.onNewChat(); else H.newChat?.();
     flashStatus("New chat");
     return true;
   }
@@ -176,11 +176,12 @@ function stopMeter() {
 }
 
 async function startMeter(existingStream?: MediaStream): Promise<MediaStream | null> {
+  const session = voiceSession;
   try {
     const s = existingStream || await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-    if (!voice.get().on) {
+    if (!voice.get().on || session !== voiceSession) {
       if (!existingStream) s.getTracks().forEach((t) => t.stop());
       return null;
     }
@@ -239,7 +240,7 @@ function startSpeechEngine() {
     patch({ engine: "speech", phase: "listening", error: "" });
 
     r.onresult = (ev: any) => {
-      if (!voice.get().on || pausedForTts) return;
+      if (!voice.get().on || pausedForTts || rec !== r) return;
       let interim = "";
       let gotFinal = false;
       for (let i = ev.resultIndex; i < ev.results.length; i++) {
@@ -261,6 +262,7 @@ function startSpeechEngine() {
     };
 
     r.onerror = (ev: any) => {
+      if (rec !== r) return;
       const code = String(ev?.error || "");
       if (code === "no-speech" || code === "aborted") return;
       if (code === "not-allowed" || code === "audio-capture") {
@@ -311,19 +313,18 @@ async function startRecorderEngine() {
   const s = stream || await startMeter();
   if (!s || !voice.get().on) return;
   const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"].find((m) => MediaRecorder.isTypeSupported(m)) || "";
-  mediaChunks = [];
+  const chunks: Blob[] = [], session = voiceSession;
   const mr = mime ? new MediaRecorder(s, { mimeType: mime }) : new MediaRecorder(s);
   mediaRec = mr;
   patch({ engine: "recorder", phase: "listening", error: "", status: "Recording — press Stop to transcribe" });
-  mr.ondataavailable = (ev) => { if (ev.data.size > 0) mediaChunks.push(ev.data); };
+  mr.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data); };
   mr.onstop = async () => {
-    const chunks = mediaChunks;
-    mediaChunks = [];
-    if (!chunks.length) return;
+    if (session !== voiceSession || !chunks.length) return;
     const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
     patch({ phase: "transcribing", status: "Transcribing…" });
     try {
       const r = await apiRaw("/api/transcribe", blob, { contentType: blob.type || "audio/webm" });
+      if (session !== voiceSession) return;
       if (r?.ok && r.text) {
         const spoken = String(r.text).trim();
         if (spoken && !handleVoiceCommand(spoken)) {
@@ -335,10 +336,9 @@ async function startRecorderEngine() {
         note(r.error);
       }
     } catch {
-      note("Could not transcribe voice recording.");
+      if (session === voiceSession) note("Could not transcribe voice recording.");
     } finally {
-      if (!voice.get().on) patch({ phase: "idle", status: "" });
-      else patch({ phase: "listening", status: "" });
+      if (session === voiceSession) patch({ phase: voice.get().on ? "listening" : "idle", status: "" });
     }
   };
   mr.start(250);
@@ -354,6 +354,7 @@ export async function startVoice() {
     try { window.speechSynthesis.cancel(); } catch {}
   }
   pausedForTts = false;
+  voiceSession++;
   baseDraft = text();
   committed = "";
   patch({ on: true, phase: "listening", interim: "", error: "", status: "", bars: IDLE_BARS });
@@ -365,7 +366,8 @@ export async function startVoice() {
   else await startRecorderEngine();
 }
 
-export function stopVoice() {
+export function stopVoice(discard = false) {
+  if (discard) voiceSession++;
   clearSilenceTimer();
   clearTimeout(restartTimer);
   clearTimeout(statusTimer);
@@ -385,7 +387,7 @@ export function stopVoice() {
   // Commit any interim text already visible in the box
   baseDraft = "";
   committed = "";
-  patch({ on: false, phase: wasRecorder && mr ? "transcribing" : "idle", interim: "", status: "", engine: "none" });
+  patch({ on: false, phase: !discard && wasRecorder && mr ? "transcribing" : "idle", interim: "", status: "", engine: "none" });
 }
 
 export function toggleVoice() {
@@ -444,7 +446,7 @@ function speakableText(md: string): string {
 /** Speak a finished assistant reply when Voice Replies are enabled. */
 export function speakReplyIfWanted(chatId: string, replyKey: string, rawText: string) {
   const v = voice.get();
-  if (!v.speak || !rawText || chatId !== H.current) return;
+  if (!v.speak || !rawText || chatId !== composerId()) return;
   const fullKey = `${chatId}:${replyKey}`;
   if (fullKey === lastSpokenKey) return;
   lastSpokenKey = fullKey;

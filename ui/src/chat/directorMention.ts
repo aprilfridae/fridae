@@ -72,7 +72,7 @@ async function pollDirectorReply(serverId: string, rawChatId: string, baseLen: n
 
 export async function dispatchDirectorMention(p: any, rawText: string, draftProjectPath?: string): Promise<boolean> {
   const srv = getPrimaryHeadlessServer();
-  if (!srv) { sayWithLink("Pair an always-on Linux server first to use @director.", "Pair server", () => openSetup("computers")); return false; }
+  if (!srv) { sayWithLink("Pair an always-on Linux server first to use @director.", "Pair server", () => openSetup("remote")); return false; }
   const pr = p?.project, projPath = pr?.path || draftProjectPath || "";
   const projName = pr?.name || (projPath ? H.prName(projPath) : "");
   const transcript = p ? collectChatTranscript(p) : "";

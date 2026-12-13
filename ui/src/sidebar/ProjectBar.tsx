@@ -1,3 +1,4 @@
+import { SearchBar } from "./SearchBar";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { useStore } from "../store";
@@ -72,7 +73,6 @@ export function resolveActiveScope(scope: string, groups: ProjectGroup[], navPro
   return groups[0]?.key || ALL_PROJECTS;
 }
 
-const SearchIcon = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.6" /><path d="M10.5 10.5 14 14" /></svg>;
 const FOLDER_PATH = "M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z";
 const FolderIcon = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={FOLDER_PATH} /></svg>;
 const ComposeIcon = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 2.5H3.8A1.5 1.5 0 0 0 2.3 4v8.2a1.5 1.5 0 0 0 1.5 1.5H12a1.5 1.5 0 0 0 1.5-1.5V8.5" /><path d="M11.6 2.1a1.2 1.2 0 0 1 1.7 1.7L7.8 9.3 5.7 9.8l.5-2.1z" /></svg>;
@@ -540,58 +540,28 @@ export function ProjectBar() {
       <div class={"sb-dim" + (open ? " on" : "")} aria-hidden="true" onMouseDown={() => closeSidebarTray()} />
       <div class="sb-overlay-host" ref={hostRef}>
         <div id="sb-morph" class={"sb-morph" + (open ? " open" : "")}>
-          <div class="sb-bar">
-            <label class="sb-search" aria-label={searchIsProj ? "Filter projects" : "Search chats"}>
-              <span class="sb-search-ico">{SearchIcon}</span>
-              <input
-                ref={searchInpRef}
-                id="t3-search"
-                type="text"
-                value={currentQuery}
-                placeholder={searchIsProj ? "Filter projects…" : "Search"}
-                autocomplete="off"
-                spellcheck={false}
-                aria-label={searchIsProj ? "Filter projects" : "Search chats"}
-                onInput={(e) => {
-                  const val = (e.target as HTMLInputElement).value;
-                  if (searchIsProj) {
-                    if (tray === "actions") openSidebarTray("projects");
-                    setProjFilter(val);
-                  } else {
-                    sidebarSearch.set(val);
-                  }
-                }}
-                onKeyDown={(e) => {
-                  if (e.key !== "Escape") return;
-                  e.stopPropagation();
-                  if (currentQuery) {
-                    if (searchIsProj) setProjFilter("");
-                    else sidebarSearch.set("");
-                  } else if (tray === "actions") {
-                    openSidebarTray("projects");
-                  } else if (open) {
-                    closeSidebarTray();
-                  } else {
-                    (e.currentTarget as HTMLInputElement).blur();
-                  }
-                }}
-              />
-              {currentQuery && (
-                <button
-                  type="button"
-                  class="sb-search-clear"
-                  title={searchIsProj ? "Clear project filter" : "Clear search"}
-                  aria-label={searchIsProj ? "Clear project filter" : "Clear search"}
-                  onClick={() => {
-                    if (searchIsProj) setProjFilter("");
-                    else sidebarSearch.set("");
-                    searchInpRef.current?.focus();
-                  }}
-                >
-                  ×
-                </button>
-              )}
-            </label>
+          <SearchBar
+            inputRef={searchInpRef} id="t3-search" value={currentQuery}
+            label={searchIsProj ? "Filter projects" : "Search chats"}
+            placeholder={searchIsProj ? "Filter projects…" : "Search"}
+            clearLabel={searchIsProj ? "Clear project filter" : "Clear search"}
+            onValue={val => {
+              if (searchIsProj) {
+                if (val && tray === "actions") openSidebarTray("projects");
+                setProjFilter(val);
+              } else sidebarSearch.set(val);
+            }}
+            onKeyDown={e => {
+              if (e.key !== "Escape" || e.isComposing) return;
+              e.stopPropagation();
+              if (currentQuery) {
+                if (searchIsProj) setProjFilter("");
+                else sidebarSearch.set("");
+              } else if (tray === "actions") openSidebarTray("projects");
+              else if (open) closeSidebarTray();
+              else searchInpRef.current?.blur();
+            }}
+          >
             <div class="sb-acts">
               <div
                 class={"sb-act-hi" + (projOn || newOn ? " on" : "")}
@@ -623,7 +593,7 @@ export function ProjectBar() {
                 {ComposeIcon}
               </button>
             </div>
-          </div>
+          </SearchBar>
           <div class="sb-tray-wrap" ref={trayWrapRef}>
             <div class="sb-tray-inner" ref={trayInnerRef}>
               {trayBody}

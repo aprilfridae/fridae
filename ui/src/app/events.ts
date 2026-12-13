@@ -54,7 +54,7 @@ function stashLiveDraft(persist: boolean) {
   const b = document.getElementById("box") as HTMLTextAreaElement | null;
   if (!b || !b.value) return;
   const payload = JSON.stringify({ v: b.value, s: b.selectionStart ?? b.value.length, e: b.selectionEnd ?? b.value.length, at: Date.now() });
-  try { (persist ? localStorage : sessionStorage).setItem(LIVE_DRAFT_KEY, payload); } catch {}
+  try { (persist ? localStorage : sessionStorage).setItem(b.dataset.draftKey || LIVE_DRAFT_KEY, payload); } catch {}
 }
 
 function hotSwapAppCss(hash: string) {

@@ -53,8 +53,8 @@ export function SkillsCleanup() {
   const n = (k: string) => (data ? Number(data[k]) || 0 : 0), total = n("active") + n("stale") + n("archived");
   return (
     <Group id="set-cleanup" find="cleanup stale archive skills tidy unused" title="Skills cleanup">
-      <SettingsRow id="cl-on" title="Tidy skills fridae made"
-        desc="Once a week, while you're away, skills an AI made that haven't been used for 14 days are marked unused, and after 30 days they're put away. Your own skills and the vault's are never touched. Nothing is deleted."
+      <SettingsRow id="cl-on" labelFor="cl-switch" title="Tidy skills fridae made"
+        desc="A weekly check marks AI-created skills unused after 14 days and archives them after 30. Your own and vault skills stay in place."
         ctl={<Switch id="cl-switch" label="Tidy skills fridae made" on={!data || data.on !== false} onChange={setOn} />} />
       <div class="sr cl-counts-row" hidden={!data}><p class="cl-cap">Made by fridae</p>
         <div class="cl-counts" role="list">{([["active", "in use"], ["stale", "unused"], ["archived", "put away"]] as const).map(([k, lbl]) => <div class="cl-count" role="listitem"><b>{n(k)}</b><span>{lbl}</span></div>)}</div>
@@ -63,7 +63,7 @@ export function SkillsCleanup() {
       {items.length > 0 && <div class="sg-list cl-list">
         {items.map((it) => <div class={"sk-row cl-row " + it.state} data-key={it.key} key={it.key}>
           <b><span>{it.name}</span></b>
-          <div class="cl-acts"><button class="pill sm" title="Show it in Finder" onClick={() => open(it)}>Open</button>
+          <div class="cl-acts"><button class="pill sm" title="Show in folder" onClick={() => open(it)}>Open</button>
             {it.state === "stale" ? <button class="pill sm" disabled={busy === it.key} title="Never tidy this skill" onClick={() => act("keep", it)}>Keep</button>
               : <button class="pill sm" disabled={busy === it.key} title="Put it back in the library" onClick={() => act("restore", it)}>Restore</button>}
           </div>

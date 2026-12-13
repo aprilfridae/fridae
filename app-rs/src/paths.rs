@@ -1576,7 +1576,6 @@ enum ExeKind {
     Agent,
     Antigravity,
     Codex,
-    #[cfg(not(windows))]
     Cursor,
     Opencode,
     #[cfg(any(windows, target_os = "macos"))]
@@ -1642,7 +1641,7 @@ pub fn clear_which_cache() {
 
 fn find_on_path(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
     #[cfg(windows)]
-    const EXTS: &[&str] = &["", ".exe", ".cmd", ".bat"];
+    const EXTS: &[&str] = &[".exe", ".cmd", ".bat", ""];
     #[cfg(not(windows))]
     const EXTS: &[&str] = &[""];
     env::split_paths(path).find_map(|dir| {
@@ -1821,8 +1820,8 @@ fn agy_fallbacks(home: &Path, local: Option<&Path>, windows: bool) -> Vec<PathBu
 }
 
 pub fn find_codex() -> Option<PathBuf> {
-    exe_cached(ExeKind::Codex, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_CODEX"), false, None), || {
-        env_or_which("FRIDAE_CODEX", "codex").or_else(|| Some(codex_standalone(&home_dir(), cfg!(windows))).filter(|p| p.is_file()))
+    exe_cached(ExeKind::Codex, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_CODEX"), cfg!(windows), None), || {
+        env_or_which("FRIDAE_CODEX", "codex").or_else(|| windows_cli("codex")).or_else(|| Some(codex_standalone(&home_dir(), cfg!(windows))).filter(|p| p.is_file()))
     })
 }
 
@@ -1830,17 +1829,29 @@ fn codex_standalone(home: &Path, windows: bool) -> PathBuf {
     home.join(".codex").join("packages").join("standalone").join("current").join("bin").join(if windows { "codex.exe" } else { "codex" })
 }
 
+// Installers update PATH for future shells. Probe their per-user locations in this process too.
+fn windows_cli(tool: &str) -> Option<PathBuf> {
+    if !cfg!(windows) { return None; }
+    let local = PathBuf::from(env::var_os("LOCALAPPDATA")?);
+    if !local.is_absolute() { return None; }
+    windows_candidates(&local, tool).into_iter().find(|p| p.is_file())
+}
+
+fn windows_candidates(local: &Path, tool: &str) -> Vec<PathBuf> {
+    match tool {
+        "codex" => vec![local.join("Programs/OpenAI/Codex/bin/codex.exe")],
+        "cursor" => vec![local.join("cursor-agent/cursor-agent.exe"), local.join("cursor-agent/cursor-agent.cmd")],
+        _ => vec![],
+    }
+}
+
 pub fn find_cursor() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        None
-    }
-    #[cfg(not(windows))]
-    {
-        exe_cached(ExeKind::Cursor, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_CURSOR"), false, None), || {
-            env_or_which("FRIDAE_CURSOR", "cursor-agent").or_else(|| Some(home_dir().join(".local").join("bin").join("cursor-agent")).filter(|p| p.is_file()))
+    exe_cached(ExeKind::Cursor, EXE_CACHE_TTL, exe_env_key(Some("FRIDAE_CURSOR"), cfg!(windows), None), || {
+        env_or_which("FRIDAE_CURSOR", "cursor-agent").or_else(|| {
+            if cfg!(windows) { windows_cli("cursor") }
+            else { Some(home_dir().join(".local").join("bin").join("cursor-agent")).filter(|p| p.is_file()) }
         })
-    }
+    })
 }
 
 pub fn find_opencode() -> Option<PathBuf> {
@@ -1872,7 +1883,6 @@ pub(crate) fn installed_ais() -> InstalledAis {
     let local = if cfg!(windows) { env::var_os("LOCALAPPDATA") } else { None };
     let ov_agy = env::var_os("FRIDAE_AGY");
     let ov_codex = env::var_os("FRIDAE_CODEX");
-    #[cfg(not(windows))]
     let ov_cursor = env::var_os("FRIDAE_CURSOR");
     let ov_opencode = env::var_os("FRIDAE_OPENCODE");
 
@@ -1892,14 +1902,11 @@ pub(crate) fn installed_ais() -> InstalledAis {
                 None
             }
         };
-        #[cfg(windows)]
-        let cursor = Some(false);
-        #[cfg(not(windows))]
-        let cursor = check(ExeKind::Cursor, false, &ov_cursor);
+        let cursor = check(ExeKind::Cursor, cfg!(windows), &ov_cursor);
         (
             check(ExeKind::Agent, false, &None),
             check(ExeKind::Antigravity, cfg!(windows), &ov_agy),
-            check(ExeKind::Codex, false, &ov_codex),
+            check(ExeKind::Codex, cfg!(windows), &ov_codex),
             cursor,
             check(ExeKind::Opencode, cfg!(windows), &ov_opencode),
         )
@@ -3376,7 +3383,9 @@ mod tests {
         // Cursor is not offered on Windows yet: a saved choice of it reads as Claude there
         assert_eq!(super::ai_choice(Some("cursor")), if cfg!(windows) { "claude" } else { "cursor" });
         assert_eq!(super::AIS.contains(&"cursor"), !cfg!(windows));
-        assert_eq!(super::find_cursor().is_none() || !cfg!(windows), true);
+        let root = std::path::Path::new("Local");
+        assert!(super::windows_candidates(root, "cursor").contains(&root.join("cursor-agent/cursor-agent.exe")));
+        assert!(super::windows_candidates(root, "codex").contains(&root.join("Programs/OpenAI/Codex/bin/codex.exe")));
         // OpenCode is offered everywhere (on Windows since 2.4.1 was measured there, DEVELOPING.md)
         assert_eq!(super::ai_choice(Some("opencode")), "opencode");
         assert!(super::AIS.contains(&"opencode"));

@@ -1,4 +1,4 @@
-//! The first run: whether the page shows its three-step welcome card (ui/src/chat/StartCard.tsx) in place of the plain
+//! The first run: whether the page shows its three-step wizard (ui/src/setup/SetupWizard.tsx) in place of the plain
 //! empty start. It is decided once, the first time the app can tell: a brand-new install (no AI signed in, no project
 //! and no chat) gets the card, and any other install never does. The answer is kept in the settings file
 //! (`first_run`: "open" while the card shows, "done" once it is finished or skipped), so the card goes away for good.
@@ -11,10 +11,10 @@ use crate::{agents, opencode, paths, projects};
 const KEY: &str = "first_run";
 static DONE: AtomicBool = AtomicBool::new(false);
 
-/// How many real chats already exist on this install: persisted chat logs plus any live chat that has messages.
+/// How many real chats already exist on this install: persisted chats except empty standing agent slots, plus any live chat that has messages.
 /// The empty bootstrap slot created at startup does not count as an existing chat.
 fn existing_chats() -> usize {
-    let saved = crate::chat_db::ChatDb::shared().count_active();
+    let saved = crate::chat_db::ChatDb::shared().count_for_first_run();
     saved + agents::agents().iter().filter(|a| a.has_messages()).count()
 }
 
@@ -68,7 +68,7 @@ struct Seen {
 }
 
 /// A brand-new install: no project, no chat, no added account and no AI signed in. None while a sign-in of an
-/// installed AI has not been read yet. Where no sign-in is offered (Windows), the projects and chats decide.
+/// installed AI has not been read yet. Where no sign-in is offered, the projects and chats decide.
 fn brand_new(s: &Seen) -> Option<bool> {
     if s.projects > 0 || s.chats > 0 || s.opencode_in {
         return Some(false);
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(brand_new(&Seen { projects: 1, ..seen(out.clone(), &["claude"]) }), Some(false));
         assert_eq!(brand_new(&Seen { chats: 2, ..seen(out.clone(), &["claude"]) }), Some(false));
         assert_eq!(brand_new(&Seen { opencode_in: true, ..seen(out, &["claude"]) }), Some(false));
-        // Windows offers no sign-in: no project and no chat is enough
+        // An older host offers no sign-in: no project and no chat is enough
         assert_eq!(brand_new(&seen(json!({"claude": {"offered": false, "state": "unknown"}}), &["claude"])), Some(true));
     }
 

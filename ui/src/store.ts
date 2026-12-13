@@ -34,7 +34,7 @@ export type State = {
   review: Record<string, ReviewReply>; reviewDone: Record<string, Answered>;
   reviewJump: { path: string; id?: string; n: number } | null;
   light: Light | null; status: any; polls: number; ais: Ai[]; curProj: string;
-  settings: { open: boolean; page: string; n: number };
+  settings: { open: boolean; page: string; n: number; target?: string };
   usageOpen: boolean; usage: UsageToday | null;
   routinesOpen: boolean; routinesTab?: string | null; routines: RoutinesSnapshot | null;
   gh: any; ghNote: string; ghBusy: boolean; engine: EngineRow | null;

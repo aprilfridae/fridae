@@ -1,3 +1,4 @@
+import { Fold } from "./Fold";
 /* Settings, About: version, auto-updates, setup wizard, diagnostic report, and quick guide. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
@@ -6,6 +7,7 @@ import { host } from "../host";
 import { closeSetup } from "../windows";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
+import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { More, Press } from "../ui/controls";
 import { Arrow } from "../ui/icons";
@@ -45,7 +47,7 @@ function Diagnostic() {
   };
   return (
     <SettingsRow id="set-diagnostic" find="diagnostic report bug problem support logs errors" title="Diagnostic report"
-      desc={said || "For a bug report: the app's version, your system, each AI's version, the Studio plugin and recent errors. Keys, emails and folder names are taken out."}
+      desc={said || "Includes system details, app versions and recent errors. Keys, emails and folder names are removed."}
       ctl={<>
         {text && <button class="pill" aria-expanded={shown ? "true" : "false"} aria-controls="diag-text" onClick={() => setShown(!shown)}>{shown ? "Hide the report" : "Show the report"}</button>}
         <Press cls="pill" id="diag-copy" onPress={copy}>Copy diagnostic report</Press>
@@ -72,39 +74,41 @@ export function About() {
     : sync.status === "error" ? `Could not sync UI: ${sync.error || "server unreachable"}`
     : sync.active && sync.hash ? `Live-synced UI ${ver ? `v${ver} ` : ""}(${String(sync.hash).slice(0, 8)})${sync.source ? ` from ${sync.source}` : ""}. Style & UI changes apply automatically without reopening.`
     : sync.source ? `UI matches ${sync.source}. Updates live automatically.`
-    : "Automatically pulls and live-reloads newer UI builds over LAN from your paired server.";
+    : "Apply interface updates from your paired server automatically.";
   return (
     <>
       <Group id="set-about" title="Updates">
-        <SettingsRow id="set-version" find="update upgrade release" title={<>fridae <span class="ab-ver" id="ab-ver">{ver}</span></>} desc={known ? texts[u.status] || texts.idle : ""} descId="upd-state"
+        <SettingsRow id="set-version" find="update upgrade release" title={<>fridae <span class="ab-ver" id="ab-ver">{ver}</span></>} desc={known && u.status && u.status !== "idle" ? texts[u.status] : undefined} descId="upd-state"
           ctl={<>
             {u.status === "ready" && <button class="pill main" id="upd-install" onClick={() => api("/api/update", { action: "install" })}>Restart to update</button>}
             {u.status === "available" && !u.can_install && u.page && <button class="pill" id="upd-page" onClick={() => api("/api/update", { action: "page" })}>Open releases page</button>}
             <button class="pill" id="upd-check" onClick={async () => { await api("/api/update", { action: "check" }); setTimeout(() => host.refresh(), 600); }}>Check now</button>
           </>} />
-        <SettingsRow id="set-auto-update" title="Update automatically" desc="New versions are downloaded when they come out. One installs the next time the app starts."
+        <SettingsRow id="set-auto-update" labelFor="upd-auto" title="Update automatically"
           ctl={<Switch id="upd-auto" label="Update automatically" on={u.auto !== false} onChange={async (on) => { await api("/api/update", { action: "auto", value: on }); await host.refresh(); }} />} />
-        <SettingsRow id="set-update-channel" find="channel dev stable nightly sync" title="Update channel"
-          desc={ch === "dev" ? "Dev: pulls LAN and rolling dev builds across Windows, macOS, and Linux, auto-restarting when idle." : "Stable: only installs tagged releases."}
-          ctl={<div class="seg" role="radiogroup" aria-label="Update channel">
-            {(["stable", "dev"] as const).map((v) => (
-              <button key={v} type="button" role="radio" class={ch === v ? "on" : ""} aria-checked={ch === v ? "true" : "false"}
-                onClick={async () => { if (ch === v) return; await api("/api/update", { action: "channel", value: v }); setTimeout(() => host.refresh(), 500); }}>
-                {v === "stable" ? "Stable" : "Dev"}
-              </button>
-            ))}
-          </div>} />
-        <SettingsRow id="set-ui-sync" find="ui sync lan server hot update refresh" title="Instant LAN UI sync" desc={syncDesc}
-          ctl={<>
-            {sync.enabled !== false && <button type="button" class="pill" id="ui-sync-now" onClick={async () => { await api("/api/ui-sync", { action: "sync" }); setTimeout(() => host.refresh(), 600); }}>Sync UI now</button>}
-            <Switch id="ui-sync-on" label="Instant LAN UI sync" on={sync.enabled !== false} onChange={async (on) => { await api("/api/ui-sync", { action: "toggle", value: on }); setTimeout(() => host.refresh(), 400); }} />
-          </>} />
+        <Fold title="Update channel and LAN sync">
+          <div class="sg">
+            <SettingsRow id="set-update-channel" find="channel dev stable nightly sync" title="Update channel"
+              desc={ch === "dev" ? "Development builds install over LAN or from rolling releases. The app restarts when idle." : "Only tagged releases are installed."}
+              ctl={<Segmented label="Update channel" value={ch} options={[{ value: "stable", label: "Stable" }, { value: "dev", label: "Dev" }]}
+                onPick={async v => {
+                  if (ch === v) return;
+                  await api("/api/update", { action: "channel", value: v });
+                  setTimeout(() => host.refresh(), 500);
+                }} />} />
+            <SettingsRow id="set-ui-sync" labelFor="ui-sync-on" find="ui sync lan server hot update refresh" title="Instant LAN UI sync" desc={syncDesc}
+              ctl={<>
+                {sync.enabled !== false && <button type="button" class="pill" id="ui-sync-now" onClick={async () => { await api("/api/ui-sync", { action: "sync" }); setTimeout(() => host.refresh(), 600); }}>Sync UI now</button>}
+                <Switch id="ui-sync-on" label="Instant LAN UI sync" on={sync.enabled !== false} onChange={async (on) => { await api("/api/ui-sync", { action: "toggle", value: on }); setTimeout(() => host.refresh(), 400); }} />
+              </>} />
+          </div>
+        </Fold>
       </Group>
-      <Group id="set-help" title="Something wrong?">
-        <SettingsRow id="set-setup-wizard" find="setup wizard welcome onboarding first run vps homelab" title="First-time setup wizard"
-          desc="Preview or revisit the initial setup steps: AI sign-in, optional autonomous agent server, and tools."
-          ctl={<button type="button" class="pill" id="b-show-wizard" onClick={() => { closeSetup(); store.set({ wizardPreview: true }); }}>Show setup wizard</button>} />
-        <Diagnostic />
+      <Group id="set-help" title="Help">
+        <SettingsRow id="set-setup-wizard" find="setup wizard welcome onboarding first run vps homelab" title="First setup wizard"
+          ctl={<button type="button" class="pill" id="b-show-wizard" onClick={() => { closeSetup(); store.set({ wizardPreview: true }); }}>Open</button>} />
+        <Fold id="set-guide" title="Quick guide and examples"><Guide /></Fold>
+        <Fold title="Troubleshooting"><Diagnostic /></Fold>
       </Group>
     </>
   );
@@ -114,18 +118,17 @@ function GuideRow({ row: [name, what, example, more] }: { row: Row }) {
   const Tag = (example ? "button" : "div") as any;
   return <div class="g-item"><Tag class="g-row" onClick={example ? () => host.example(example) : undefined}><b>{name}</b>{example ? Arrow : null}<small>{what}</small></Tag>{more && <More>{more}</More>}</div>;
 }
-export function Guide() {
-  const [data, setData] = useState<{ GUIDE: [string, Row[]][]; CONTROLS: Row[] } | null>(null);
+function Guide() {
+  const [data, setData] = useState<typeof import("./guide-data") | null>(null);
   useEffect(() => { import("./guide-data").then(setData); }, []);
-  if (!data) return null;
-  return (
-    <>
-      <Group id="set-guide" title="What it can do" bare>
-        <div class="sg"><div class="sg-list" id="gd-list"><div>{data.GUIDE.map(([title, rows]) => [<div class="g-group">{title}</div>, ...rows.map((r) => <GuideRow row={r} />)])}</div></div></div>
-      </Group>
-      <Group id="set-guide-app" title="How the app works">
-        <div class="sg-list" id="gd-controls">{data.CONTROLS.map((r) => <GuideRow row={r} />)}</div>
-      </Group>
-    </>
-  );
+  if (!data) return <p class="sub" role="status">Loading guide…</p>;
+  return <>
+    {[...data.CONTROLS, ...data.GUIDE].map(([title, rows]) => (
+      <Fold key={title} title={title}>
+        <div class="sg-list">
+          {rows.map(row => <GuideRow key={row[0]} row={row} />)}
+        </div>
+      </Fold>
+    ))}
+  </>;
 }

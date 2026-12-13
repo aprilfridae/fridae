@@ -1,3 +1,4 @@
+import { setupBusy } from "./providerSetup";
 /* AI providers and sign-in flows shared by Settings › Connections and the composer model picker (window.fridae.ai). */
 import { cell, store } from "./store";
 import { host } from "./host";
@@ -34,8 +35,8 @@ export function signInLine(id: string): Line {
   const why = login.message ? `: ${login.message}${endDot(login.message)}` : ".";
   const text = sgError[id]
     ? sgError[id]
-    : s.state !== "out" ? ""
     : login.state === "failed" ? `The sign-in did not finish${why} Try again.`
+    : s.state !== "out" ? ""
     : s.kept_key ? 'Not signed in. If you use an API key, turn on "Use API keys from my environment" in Settings, Connections.'
     : "Not signed in.";
   return { text, buttons: text ? [["Sign in", "login"]] : [] };
@@ -119,9 +120,10 @@ export function openCodeSignIn() {
 }
 
 export async function pressOpenCode(action: string) {
+  if (action === "open") return openLink(ai().opencode?.login?.url);
   const r = await quiet("/api/opencode", { action });
   ocError = action !== "login" ? "" : !r ? "Could not reach the app. Try again." : r.ok === false ? (r.error || "The sign-in could not start.") + " Try again." : "";
-  if (action === "login" && r?.state === "waiting" && r.url) await quiet("/api/opencode", { action: "open" });
+  if (action === "login" && r?.state === "waiting" && r.url) await openLink(r.url);
   await host.refresh();
   watchSignIns();
 }
@@ -148,6 +150,5 @@ export async function pressAccount(id: string, action: string, name: string) {
 let poll = 0;
 export function watchSignIns() {
   clearTimeout(poll);
-  const waiting = ai().opencode?.login?.state === "waiting" || Object.values(ai().sign_in || {}).some((x: any) => x?.login?.state === "waiting");
-  if (waiting) poll = setTimeout(async () => { await host.refresh(); watchSignIns(); }, 2000) as unknown as number;
+  if (setupBusy(ai())) poll = window.setTimeout(async () => { await host.refresh(); watchSignIns(); }, 1500);
 }

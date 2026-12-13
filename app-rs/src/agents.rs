@@ -12498,9 +12498,9 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         // Cursor's and Gemini's signed-out lines are the app's own (said by `acp` and by `explain`): the same line,
         // with the AI named for the button
         a.put_failure("cursor", cursor::SIGNED_OUT);
-        assert_eq!((last(&a)["text"].as_str(), last(&a)["sign_in"].as_str()), (Some(cursor::SIGNED_OUT), (!cfg!(windows)).then_some("cursor")));
+        assert_eq!((last(&a)["text"].as_str(), last(&a)["sign_in"].as_str()), (Some(cursor::SIGNED_OUT), Some("cursor")));
         a.put_failure("gemini", antigravity::SIGNED_OUT);
-        assert_eq!(last(&a)["sign_in"].as_str(), (!cfg!(windows)).then_some("gemini"));
+        assert_eq!(last(&a)["sign_in"].as_str(), Some("gemini"));
         // any other failure is said as it is, with no button
         a.put_failure("cursor", "Cursor could not run this message.");
         assert_eq!((last(&a)["text"].as_str(), last(&a).get("sign_in")), (Some("Cursor could not run this message."), None));

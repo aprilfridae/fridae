@@ -1,8 +1,13 @@
-/* Plans & Watches list inside Director's fold-away side drawer (view-only; ask Director to create or change plans). */
+/* Scheduled work for a single agent. Run/stop controls operate on one
+   execution, while the switch only controls future automatic runs. */
 import { useEffect, useState } from "preact/hooks";
 import { aiName } from "../ai";
-import { MetaItems, usePending } from "../agents/shared";
+import { qualifyId } from "../agents/agents";
+import { Banners, MetaItems, shortPathName, svgIcon, useMachineProjects, usePending } from "../agents/shared";
+import { Group } from "../ui/Group";
 import { Switch } from "../ui/Switch";
+import { Chevron } from "../ui/icons";
+import { AgentWorkRow } from "./AgentWorkRow";
 import {
   clearRoutineRuns,
   deleteRoutine,
@@ -16,172 +21,138 @@ import {
   type Routine,
 } from "./routines";
 
-type ProjectRef = { path: string; name: string; machine?: string };
+const calendar = svgIcon(<>
+  <rect x="1.5" y="3" width="13" height="11.5" rx="2" />
+  <path d="M5 1v4M11 1v4M2 7h12" />
+</>);
 
 const STATUS_LABELS: Record<string, string> = {
-  running: "Running",
-  ok: "Done",
-  skipped: "Skipped",
-  missed: "Missed",
-  quota_hold: "Paused on limit",
-  circuit_open: "Circuit open",
-  stopped: "Stopped",
-  error: "Failed",
+  running: "Running", ok: "Done", skipped: "Skipped", missed: "Missed",
+  quota_hold: "Paused on limit", circuit_open: "Circuit open", stopped: "Stopped", error: "Failed",
 };
+const statusLabel = (s?: string | null) => s ? STATUS_LABELS[s] || s : "Ready";
 
-const statusLabel = (s?: string | null) => (s && STATUS_LABELS[s]) || "Ready";
-
-const statusClass = (r: Routine) =>
-  r.running_chat_id || r.last_status === "running" ? "running"
-  : r.circuit_open || r.last_status === "circuit_open" ? "is-err"
-  : !r.enabled ? "paused"
-  : r.last_status === "quota_hold" ? "hold"
-  : r.last_status === "skipped" || r.last_status === "missed" ? "skipped"
-  : r.last_status === "error" ? "is-err"
-  : r.last_status === "ok" ? "ok"
-  : "idle";
-
-export function PlansPanel({
-  machine, routines, projects, agentName, onOpenChat,
-}: {
+type Props = {
   machine: string;
   routines: Routine[];
-  projects: ProjectRef[];
-  agentName?: string | null;
-  onOpenChat: (chatId?: string | null) => void;
-}) {
-  const { pending, run: runPending } = usePending();
-  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [actionErr, setActionErr] = useState("");
-  const [nowSecs, setNowSecs] = useState(() => Date.now() / 1000);
+  agentName: string;
+  onOpenChat(chatId: string): void;
+  onEdit(plan: Routine): void;
+};
 
+export function PlansPanel({ machine, routines, agentName, onOpenChat, onEdit }: Props) {
+  const projects = useMachineProjects(machine);
+  const { pending, run: runPending } = usePending();
+  const [expanded, setExpanded] = useState("");
+  const [history, setHistory] = useState(false);
+  const [confirm, setConfirm] = useState<"delete" | "clear" | null>(null);
+  const [actionErr, setActionErr] = useState("");
+  const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
-    const id = setInterval(() => setNowSecs(Date.now() / 1000), 30000);
+    const id = setInterval(() => setNow(Date.now() / 1000), 30000);
     return () => clearInterval(id);
   }, []);
-
-  const projName = (path?: string | null) => {
-    if (!path) return "All workspace";
-    const found = projects.find((p) => p.path === path);
-    return found ? found.name : path.split(/[\\/]/).pop() || path;
-  };
 
   const runAction = (id: string, fn: () => Promise<{ ok?: boolean; error?: string } | null>) =>
     runPending(id, async () => {
       setActionErr("");
+      setConfirm(null);
       try {
         const r = await fn();
-        if (r && r.ok === false) setActionErr(r.error || "Action failed.");
-        else if (confirmDeleteId === id) setConfirmDeleteId(null);
+        if (!r?.ok) setActionErr(r?.error || "Could not update the plan.");
       } catch {
         setActionErr("Could not reach the server.");
       }
     });
 
-  return (
-    <div class="dir-plans">
-      {actionErr && <div class="rt-err-banner" role="alert">{actionErr}</div>}
+  if (!routines.length) return <p class="aw-empty">No plans for {agentName} yet.</p>;
 
-      {routines.length === 0 ? (
-        <p class="dir-side-empty">{agentName ? `No plans for ${agentName}.` : "No plans. Ask Director."}</p>
-      ) : (
-        <div class="rt-list">
-          {routines.map((r) => {
-            const running = !!(r.running_chat_id || r.last_status === "running");
-            const st = statusClass(r);
-            const runs = r.runs || [];
-            const runsOpen = !!expandedRuns[r.id];
-            const busy = !!pending[r.id];
-            const confirming = confirmDeleteId === r.id;
-            const nextTxt = r.circuit_open ? "Circuit tripped"
-              : !r.enabled ? "Paused"
-              : r.next_run_at ? `${formatRelativeFuture(r.next_run_at, nowSecs)} · ${formatClockStamp(r.next_run_at)}`
-              : "Manual only";
+  return <>
+    <Banners err={actionErr} />
+    <Group title="Schedules">
+      {routines.map(r => {
+        const runs = r.runs || [];
+        const running = !!r.running_chat_id || r.last_status === "running";
+        const busy = !!pending[r.id];
+        const open = expanded === r.id;
+        const schedule = r.schedule_label || r.schedule.kind;
+        const status = running ? "Running" : r.circuit_open ? "Needs reset" : !r.enabled ? "Disabled" : schedule;
+        const next = r.circuit_open ? "Automatic runs paused after repeated failures"
+          : !r.enabled ? "Schedule disabled"
+          : r.next_run_at ? "Next · " + formatClockStamp(r.next_run_at) + " · " + formatRelativeFuture(r.next_run_at, now)
+          : r.schedule.kind === "manual" ? "Manual only" : "No upcoming run";
+        const active = running ? runs.find(x => x.status === "running") : null;
+        const stages = r.stages?.length || 0;
+        const stage = active?.stage_index
+          ? "Stage " + active.stage_index + "/" + stages + (active.stage_name ? " · " + active.stage_name : "")
+          : stages + " stages";
 
-            const activeRun = running ? runs.find((x) => x.status === "running") : null;
-            const stageCount = r.stages?.length || 0;
-            const stageChip = stageCount > 0
-              ? (activeRun?.stage_index
-                ? `Stage ${activeRun.stage_index}/${stageCount}${activeRun.stage_name ? ` · ${activeRun.stage_name}` : ""}`
-                : `${stageCount} stages`)
-              : null;
-
-            return (
-              <article class={"rt-card compact" + (r.enabled ? "" : " off")} key={r.id}>
-                <div class="rt-card-top">
-                  <div class="rt-card-title">
-                    <span class={"rt-dot " + st} aria-hidden="true"></span>
-                    <h3>{r.name}</h3>
-                    <span class={"rt-badge " + st}>{statusLabel(running ? "running" : r.circuit_open ? "circuit_open" : r.last_status)}</span>
-                    {stageChip && <span class="rt-chip-meta">{stageChip}</span>}
-                    {r.no_agent && <span class="rt-chip-meta">Script</span>}
-                    {r.worktree && <span class="rt-chip-meta">Worktree</span>}
-                  </div>
-                  <div class="rt-card-controls">
-                    {r.circuit_open && !running && (
-                      <button type="button" class="pill sm main" disabled={busy} onClick={() => void runAction(r.id, () => resetRoutineCircuit(r.id, machine))}>Reset</button>
-                    )}
-                    <button type="button" class="pill sm" disabled={busy}
-                      onClick={() => void runAction(r.id, () => (running ? stopRoutine : runRoutineNow)(r.id, machine))}>
-                      {running ? "Stop" : "Run"}
-                    </button>
-                    {confirming ? (
-                      <>
-                        <button type="button" class="pill danger sm" disabled={busy} onClick={() => void runAction(r.id, () => deleteRoutine(r.id, machine))}>Confirm</button>
-                        <button type="button" class="pill sm" disabled={busy} onClick={() => setConfirmDeleteId(null)}>Keep</button>
-                      </>
-                    ) : (
-                      <button type="button" class="pill sm" disabled={busy} onClick={() => setConfirmDeleteId(r.id)}>Delete</button>
-                    )}
-                    <Switch on={r.enabled} disabled={busy} label={`Enable ${r.name}`} onChange={(on) => runAction(r.id, () => toggleRoutine(r.id, on, machine))} />
-                  </div>
+        return (
+          <AgentWorkRow key={r.id} title={r.name} icon={calendar} hint={status} open={open}
+            toggle={() => { setExpanded(open ? "" : r.id); setConfirm(null); setHistory(false); }}
+            control={<label class="aw-switch">
+              <Switch on={r.enabled} disabled={busy} onChange={on => runAction(r.id, () => toggleRoutine(r.id, on, machine))} />
+              <span>Enable {r.name}</span>
+            </label>}>
+            <p>{r.prompt}</p>
+            <p>{next}</p>
+            <div class="aw-meta">
+              <MetaItems items={[
+                status !== schedule && <span>{schedule}</span>,
+                r.project && <span title={r.project}>{shortPathName(r.project, projects)}</span>,
+                r.ai && <span>{aiName(r.ai)}</span>,
+                r.last_status && <span>{statusLabel(r.last_status)}</span>,
+                r.repeat ? <span>{r.repeat_completed || 0}/{r.repeat} runs</span> : null,
+                stages > 0 && <span>{stage}</span>,
+                r.no_agent && <span>Script</span>,
+                r.worktree && <span>Worktree</span>,
+              ]} />
+            </div>
+            {r.last_error && <p class="rt-card-err">{r.last_error}</p>}
+            <div class="aw-actions">
+              {r.circuit_open && !running && <button type="button" class="pill sm" disabled={busy}
+                onClick={() => runAction(r.id, () => resetRoutineCircuit(r.id, machine))}>Reset</button>}
+              <button type="button" class="pill sm" disabled={busy}
+                onClick={() => runAction(r.id, () => (running ? stopRoutine : runRoutineNow)(r.id, machine))}>
+                {running ? "Stop run" : "Run now"}
+              </button>
+              <button type="button" class="aw-history-btn" aria-expanded={history}
+                onClick={() => { setHistory(!history); setConfirm(null); }}>History {Chevron}</button>
+              {r.running_chat_id && <button type="button" class="pill sm" onClick={() => onOpenChat(qualifyId(machine, r.running_chat_id))}>Open chat</button>}
+              <span class="grow" />
+              <button type="button" class="pill sm" disabled={busy} onClick={() => onEdit(r)}>Edit</button>
+              <button type="button" class="pill sm danger" disabled={busy} onClick={() => setConfirm("delete")}>Delete</button>
+            </div>
+            {confirm === "delete" && <div class="aw-actions">
+              <span>{running ? "Stop this run and delete the plan?" : "Delete this plan and its history?"}</span>
+              <button type="button" class="pill sm danger" disabled={busy} onClick={() => runAction(r.id, () => deleteRoutine(r.id, machine))}>Delete plan</button>
+              <button type="button" class="pill sm" onClick={() => setConfirm(null)}>Keep</button>
+            </div>}
+            {history && <div class="aw-history">
+              {!runs.length ? <p>No runs yet.</p> : <>
+                <div class="aw-actions">
+                  <strong>Recent runs</strong><span class="grow" />
+                  {confirm === "clear" ? <>
+                    <button type="button" class="pill sm danger" disabled={busy} onClick={() => runAction(r.id, () => clearRoutineRuns(r.id, machine))}>Confirm clear</button>
+                    <button type="button" class="pill sm" onClick={() => setConfirm(null)}>Keep</button>
+                  </> : <button type="button" class="pill sm" disabled={busy || running} onClick={() => setConfirm("clear")}>Clear history</button>}
                 </div>
-                <p class="rt-card-prompt">{r.prompt}</p>
-                <div class="rt-card-meta">
-                  <MetaItems
-                    items={[
-                      <span>{r.schedule_label || r.schedule.kind}</span>,
-                      <span>{nextTxt}</span>,
-                      <span>{projName(r.project)}</span>,
-                      r.repeat ? <span>{`${r.repeat_completed || 0}/${r.repeat} runs`}</span> : null,
-                      r.ai && <span>{aiName(r.ai)}</span>,
-                      runs.length > 0 && (
-                        <button type="button" class="rt-link-btn" onClick={() => setExpandedRuns((p) => ({ ...p, [r.id]: !p[r.id] }))}>
-                          {runsOpen ? "Hide runs" : `${runs.length} run${runs.length === 1 ? "" : "s"}`}
-                        </button>
-                      ),
-                    ]}
-                  />
-                </div>
-                {r.last_error && <p class="rt-card-err">{r.last_error}</p>}
-                {runsOpen && runs.length > 0 && (
-                  <div class="rt-card-runs">
-                    <div class="rt-card-runs-head">
-                      <span>Recent runs</span>
-                      <button type="button" class="rt-link-btn" onClick={() => void runAction(r.id, () => clearRoutineRuns(r.id, machine))}>Clear</button>
+                {runs.map(run => {
+                  const duration = formatDuration(run.started_at, run.finished_at);
+                  return <div class="aw-run" key={run.id + ":" + run.started_at}>
+                    <div>
+                      <span>{formatClockStamp(run.started_at)} · {statusLabel(run.status)}{duration && " · " + duration}</span>
+                      {(run.error || run.summary) && <p>{run.error || run.summary}</p>}
+                      {run.stage_results?.map((s, i) => <p key={i}>{s.name} · {statusLabel(s.status)}{s.error && " · " + s.error}</p>)}
                     </div>
-                    {runs.slice(0, 6).map((run) => {
-                      const dur = formatDuration(run.started_at, run.finished_at);
-                      return (
-                        <div class="rt-run-row" key={run.id + ":" + run.started_at}>
-                          <div class="rt-run-main">
-                            <div class="rt-run-head">
-                              <span class="rt-run-time">{formatClockStamp(run.started_at)} · {statusLabel(run.status)}{dur ? ` · ${dur}` : ""}</span>
-                            </div>
-                            {(run.error || run.summary) && <p class="rt-run-snippet">{run.error || run.summary}</p>}
-                          </div>
-                          {run.chat_id && <button type="button" class="pill sm" onClick={() => onOpenChat(run.chat_id)}>Open</button>}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
+                    {run.chat_id && <button type="button" class="pill sm" onClick={() => onOpenChat(qualifyId(machine, run.chat_id))}>Open chat</button>}
+                  </div>;
+                })}
+              </>}
+            </div>}
+          </AgentWorkRow>
+        );
+      })}
+    </Group>
+  </>;
 }

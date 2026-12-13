@@ -36,6 +36,8 @@ export type AgentChatSummary = {
 
 export type ServerAgent = {
   id: string;
+  portrait?: string | null;
+  color?: string | null;
   name: string;
   role_summary: string;
   system_prompt: string;
@@ -358,4 +360,9 @@ export function formatSpan(start?: number | null, end?: number | null): string {
   const mins = Math.floor(secs / 60);
   const rem = secs % 60;
   return mins < 60 ? `${mins}m ${rem}s` : `${Math.floor(mins / 60)}h ${mins % 60}m`;
+}
+
+// Only the exact reserved name identifies the internal account, never e.g. Art Director.
+export function isDirectorName(name: string): boolean {
+  return name.trim().toLowerCase() === "director";
 }

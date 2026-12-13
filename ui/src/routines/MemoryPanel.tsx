@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preac
 import { api } from "../api";
 import { at } from "../remote/route";
 import { useStore } from "../store";
+import { SearchBar } from "../sidebar/SearchBar";
 import { SlideTabs } from "../ui/SlideTabs";
 import { foldHeight, morphHeight } from "../ui/MorphPane";
 
@@ -247,6 +248,9 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
   const remove = (item: MemoryItem) => void mutateMemory({ action: "delete", id: item.id }, "Could not remove memory entry.");
   const remoteName = machine ? (serverName || machine) : (sync?.server || "");
   const onServer = !!remoteName || isServerHost;
+  const categories = Object.entries(KIND_LABELS).map(([id, label]) => ({
+    id, label, count: id !== "all" && byKind[id] > 0 ? byKind[id] : undefined,
+  }));
   const syncLabel = remoteName ? `On ${remoteName}` : isServerHost ? "On this server" : "On this computer";
   const syncTitle = onServer
     ? "Memory lives on the server; every computer paired with it reads the same memory"
@@ -256,26 +260,20 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
     <div class={"mem-panel" + (compact ? " is-compact" : "")} id="mem-panel">
       <div class="mem-top">
         <div class="mem-search-wrap">
-          <input type="search" class="field mem-search" aria-label="Search unified memory"
-            placeholder="Search notes, facts, rules, or guides…" value={query}
-            onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
-          <button type="button" class="pill main"
+          <div class="sb-morph mem-search">
+            <SearchBar label="Search memory" placeholder="Search memory" value={query} onValue={setQuery} />
+          </div>
+          <button type="button" class={form.open ? "pill" : "pill main"} aria-controls="mem-editor" aria-expanded={form.open}
             onClick={() => { setErr(""); setForm(form.open ? EMPTY_FORM : { ...EMPTY_FORM, open: true }); }}>
             {form.open ? "Cancel" : "+ Remember"}
           </button>
         </div>
 
         <div class="mem-bar">
-          <SlideTabs
-            cls="compact mem-kinds"
-            label="Memory categories"
-            value={kind}
-            onChange={pickKind}
-            items={(["all", "about", "rule", "note", "reflection"] as const).map((k) => {
-              const count = k === "all" ? 0 : (byKind[k] ?? 0);
-              return { id: k, label: KIND_LABELS[k], count: count > 0 ? count : undefined };
-            })}
-          />
+          <SlideTabs cls="compact mem-kinds" label="Memory categories" value={kind} onChange={pickKind} items={categories} />
+          <select class="r-sel mem-kind-select" aria-label="Memory categories" value={kind} onChange={e => pickKind(e.currentTarget.value)}>
+            {categories.map(({ id, label, count }) => <option key={id} value={id}>{count ? label + " (" + count + ")" : label}</option>)}
+          </select>
           <span class="mem-sync-quiet" title={syncTitle}>
             <span class={"rt-dot " + (onServer ? "ok" : "idle")} aria-hidden="true"></span>
             {syncLabel}
@@ -287,7 +285,7 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
 
       <div class={"wg-grow mem-grow" + (form.open ? " open" : "")} {...({ inert: !form.open } as any)}>
         <div class="wg-grow-in">
-        <form class="sg mem-form" onSubmit={handleSave}>
+        <form class="mem-form" id="mem-editor" onSubmit={handleSave}>
           <div class="mem-form-row">
             <select class="r-sel" aria-label="Memory kind" value={form.kind} disabled={!!form.editId}
               onChange={(e) => setForm((f) => ({ ...f, kind: (e.target as HTMLSelectElement).value as MemoryKind }))}>
@@ -297,15 +295,15 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
               onInput={(e) => setForm((f) => ({ ...f, title: (e.target as HTMLInputElement).value }))} />
           </div>
           {form.kind === "rule" && (
-            <input type="text" class="field" aria-label="Project path (optional)" placeholder="Project path (leave blank for global rule)"
+            <input type="text" class="field" aria-label="Project path (optional)" placeholder="Project path (optional)" title="Leave blank to apply to all projects"
               value={form.proj} onInput={(e) => setForm((f) => ({ ...f, proj: (e.target as HTMLInputElement).value }))} />
           )}
           <textarea class="field rt-textarea" aria-label="Memory content"
-            placeholder="What should fridae remember across every session and machine?" value={form.content}
+            placeholder="What should fridae remember?" value={form.content}
             onInput={(e) => setForm((f) => ({ ...f, content: (e.target as HTMLTextAreaElement).value }))} />
           <div class="mem-form-actions">
             <span class="grow"></span>
-            <button type="submit" class="pill sm main" disabled={busy}>
+            <button type="submit" class="pill main" disabled={busy || !form.content.trim()}>
               {busy ? "Saving…" : form.editId ? "Save changes" : "Save memory"}
             </button>
           </div>

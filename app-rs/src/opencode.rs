@@ -168,12 +168,13 @@ pub fn load_models() {
                 cmd.args(args);
                 run_captured(&mut cmd, ASK_LIMIT, true).unwrap_or_default()
             };
-            let list = parse_models(&run(&["models"]).0);
             let (auth, ok) = run(&["auth", "list"]);
             if ok {
                 *lock(&SIGNED_IN) = parse_auth_list(&auth);
                 AUTH_KNOWN.store(true, Ordering::SeqCst);
             }
+            AUTH_TRIED.store(true, Ordering::SeqCst);
+            let list = parse_models(&run(&["models"]).0);
             let mut m = lock(&MODELS);
             if !list.is_empty() {
                 m.0 = list;
@@ -183,7 +184,6 @@ pub fn load_models() {
                 m.2 = m.2.saturating_add(1);
             }
             drop(m);
-            AUTH_TRIED.store(true, Ordering::SeqCst);
         } else {
             let mut m = lock(&MODELS);
             m.2 = m.2.saturating_add(1);
@@ -245,6 +245,7 @@ fn reload_models() {
         m.2 = 0;
     }
     AUTH_KNOWN.store(false, Ordering::SeqCst);
+    AUTH_TRIED.store(false, Ordering::SeqCst);
     load_models();
 }
 
@@ -2799,6 +2800,21 @@ pub fn login_line(line: &str) -> (Option<String>, Option<String>) {
     (url, code)
 }
 
+// Either output stream may carry the device prompt. A cancelled login can still
+// drain its pipes after the user starts another one.
+fn device_line(l: &mut Login, pid: u32, line: &str) {
+    if l.pid != Some(pid) || l.state != "waiting" { return; }
+    let (url, code) = login_line(line);
+    if let Some(u) = url { l.url = u; }
+    if let Some(c) = code { l.code = c; }
+}
+
+fn finish_device(l: &mut Login, pid: u32, ok: bool, message: String) -> bool {
+    if l.pid != Some(pid) { return false; }
+    *l = Login { state: if ok { "done" } else { "failed" }, message: if ok { String::new() } else { message }, ..Default::default() };
+    true
+}
+
 /// Starts `opencode auth login opencode --method device` for Fridae's isolated OpenCode store.
 pub fn login_start() -> Value {
     let Some(exe) = paths::find_opencode() else { return json!({"ok": false, "error": "OpenCode is not installed."}) };
@@ -2819,35 +2835,37 @@ pub fn login_start() -> Value {
         *l = Login { pid: Some(child.id()), state: "waiting", ..Default::default() };
         child
     };
-    if let Some(err) = child.stderr.take() {
-        std::thread::spawn(move || { let _ = std::io::copy(&mut BufReader::new(err), &mut std::io::sink()); });
-    }
-    let stdout = child.stdout.take();
-    std::thread::spawn(move || {
-        let mut last = String::new();
-        for line in stdout.into_iter().flat_map(|out| BufReader::new(out).lines().map_while(Result::ok)) {
-            let (url, code) = login_line(&line);
-            {
+    let pid = child.id();
+    let pipes: [Option<Box<dyn Read + Send>>; 2] = [
+        child.stdout.take().map(|p| Box::new(p) as _),
+        child.stderr.take().map(|p| Box::new(p) as _),
+    ];
+    for pipe in pipes.into_iter().flatten() {
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 let mut l = lock(&LOGIN);
-                if let Some(u) = url { l.url = u; }
-                if let Some(c) = code { l.code = c; }
+                if l.pid != Some(pid) { break; }
+                device_line(&mut l, pid, &line);
             }
-            let plain = strip_ansi(&line).trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != ')').trim().to_string();
-            if !plain.is_empty() {
-                last = plain;
+        });
+    }
+    std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(600);
+        // A standalone helper may inherit stdout. Wait for the actual login
+        // process, not EOF from every descendant.
+        let (ok, message) = loop {
+            match child.try_wait() {
+                Ok(Some(s)) => break (s.success(), "OpenCode did not confirm the sign-in."),
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+                _ => {
+                    paths::end_trees(&[pid]);
+                    let _ = child.wait();
+                    break (false, "The device sign-in timed out.");
+                }
             }
-        }
-        let ok = child.wait().is_ok_and(|s| s.success());
-        procs::forget(child.id());
-        {
-            let mut l = lock(&LOGIN);
-            l.pid = None;
-            if l.state == "waiting" {
-                l.state = if ok { "done" } else { "failed" };
-                l.message = if ok { String::new() } else { last };
-            }
-        }
-        login_ended(ok);
+        };
+        procs::forget(pid);
+        if finish_device(&mut lock(&LOGIN), pid, ok, message.to_string()) { login_ended(ok); }
     });
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(250));
@@ -2869,8 +2887,7 @@ pub fn login_open() -> bool {
 pub fn login_cancel() {
     let pid = {
         let mut l = lock(&LOGIN);
-        if l.state == "waiting" { l.state = ""; }
-        l.pid.take()
+        std::mem::take(&mut *l).pid
     };
     if let Some(pid) = pid {
         paths::end_trees(&[pid]);
@@ -2886,6 +2903,19 @@ pub fn login_state() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_device_login_cannot_leak_its_code_into_the_next_attempt() {
+        let mut l = Login { pid: Some(42), state: "waiting", ..Default::default() };
+        device_line(&mut l, 41, "Enter code: OLD1-1111");
+        assert!(l.code.is_empty());
+        device_line(&mut l, 42, "Enter code: NEW2-2222");
+        assert_eq!(l.code, "NEW2-2222");
+        assert!(!finish_device(&mut l, 41, true, String::new()));
+        assert_eq!(l.pid, Some(42));
+        assert!(finish_device(&mut l, 42, true, String::new()));
+        assert!(l.code.is_empty() && l.url.is_empty());
+    }
 
     /// A plain system command for the timed reads (never OpenCode or any AI's program).
     fn shell(line: &str) -> Command {

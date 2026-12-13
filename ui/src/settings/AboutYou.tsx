@@ -49,10 +49,10 @@ export function AboutYou({ machine = "" }: { machine?: string } = {}) {
   return (
     <Group id="set-about-you" find="about you profile" title="About you">
       <SettingsRow id="set-about-you-row" find="about you profile" labelFor="ay-text" title="What every AI knows about you"
-        desc="Facts you told fridae about yourself. Every AI reads this before it starts. AIs add to it when you tell them something that matters in every chat; they never guess."
+        desc="Every AI reads these facts before starting a chat. Edit them here or tell fridae what to remember."
         after={<div class="ay">
           <textarea id="ay-text" ref={taRef} spellcheck={false} value={text} disabled={loading || saving}
-            placeholder="- Prefers short replies&#10;- Works on a school laptop: keep playtests short"
+            placeholder="For example, I prefer short replies." aria-describedby="ay-n"
             onInput={(e) => { const v = (e.target as HTMLTextAreaElement).value; dirtyRef.current = v !== savedRef.current; setText(v); if (said) setSaid(""); if (err) setErr(""); }}
             onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && dirty && !saving) { e.preventDefault(); save(); } }} />
           <div class={"gauge" + (n > cap ? " over" : n > cap * 0.85 ? " near" : "")} id="ay-gauge">

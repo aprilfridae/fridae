@@ -96,6 +96,7 @@ export type IntegrationsTabProps = {
   machine: string;
   agents: ServerAgent[];
   selectedAgentId?: string | null;
+  serverDefaultId?: string;
 };
 
 type AppCat = "all" | "alerts" | "productivity" | "design" | "dev";
@@ -315,17 +316,17 @@ function uniqueMcpName(base: string, existing: McpIntegration[], ownerName?: str
 
 function BotSelectOptions(p: {
   specialists: ServerAgent[];
-  director: ServerAgent | null;
+  currentId?: string;
   emptyLabel: string;
   emptyLast?: boolean;
-  hideDirector?: boolean;
 }) {
   const emptyOpt = <option value="">{p.emptyLabel}</option>;
   return (
     <>
       {!p.emptyLast && emptyOpt}
       {p.specialists.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-      {!p.hideDirector && p.director && <option value={p.director.id}>{p.director.name}</option>}
+      {p.currentId && !p.specialists.some(a => a.id === p.currentId) &&
+        <option disabled value={p.currentId}>Restricted</option>}
       {p.emptyLast && emptyOpt}
     </>
   );
@@ -376,7 +377,7 @@ function FieldList(p: {
   );
 }
 
-export function IntegrationsTab({ machine, agents, selectedAgentId }: IntegrationsTabProps) {
+export function IntegrationsTab({ machine, agents, selectedAgentId, serverDefaultId }: IntegrationsTabProps) {
   const status = useStore((s) => s.status);
   const machines = useStore((s) => s.machines);
   const machineProjects = useMachineProjects(machine);
@@ -561,13 +562,11 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
     return postHook(payload);
   };
 
-  const specialistChoices = useMemo(() => agents.filter((a) => a.name.trim().toLowerCase() !== "director"), [agents]);
-  const directorAgent = useMemo(() => agents.find((a) => a.name.trim().toLowerCase() === "director") || null, [agents]);
   const preferredDefaultBotId = useMemo(() => {
-    if (agentFilter) return agentFilter;
-    if (selectedAgentId && specialistChoices.some((a) => a.id === selectedAgentId)) return selectedAgentId;
-    return specialistChoices[0]?.id || directorAgent?.id || "";
-  }, [agentFilter, selectedAgentId, specialistChoices, directorAgent]);
+    if (agentFilter && agents.some(a => a.id === agentFilter)) return agentFilter;
+    if (selectedAgentId && agents.some((a) => a.id === selectedAgentId)) return selectedAgentId;
+    return agents[0]?.id || serverDefaultId || "";
+  }, [agentFilter, selectedAgentId, agents, serverDefaultId]);
   const resolvedOwner = useMemo(() => (ownerAgentId ? agents.find((a) => a.id === ownerAgentId) || null : null), [ownerAgentId, agents]);
 
   const openAppSetup = (app: AppSpec) => {
@@ -590,9 +589,9 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
     setFieldVals(init);
     setTgInbound(true);
     if (app.channelKind === "telegram") {
-      const tgDef = agentFilter && specialistChoices.some((a) => a.id === agentFilter)
+      const tgDef = agentFilter && agents.some((a) => a.id === agentFilter)
         ? agentFilter
-        : (selectedAgentId && specialistChoices.some((a) => a.id === selectedAgentId) ? selectedAgentId : "");
+        : (selectedAgentId && agents.some((a) => a.id === selectedAgentId) ? selectedAgentId : "");
       setOwnerAgentId(tgDef);
     } else {
       setOwnerAgentId(app.perBot ? preferredDefaultBotId : "");
@@ -708,9 +707,10 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
   const visibleCredentials = useMemo(() => siteCredentials.filter((c) => matchesBotFilter(c.agent_ids)), [siteCredentials, agentFilter]);
   const connectedCount = visibleOutbound.length + visibleMcpServers.length;
 
-  const singleOwnerOf = (agentIds?: string[] | null, explicitId?: string | null): ServerAgent | null => {
+  const singleOwnerOf = (agentIds?: string[] | null, explicitId?: string | null) => {
     const id = explicitId || (agentIds?.length === 1 ? agentIds[0] : "") || "";
-    return id ? agents.find((a) => a.id === id) || null : null;
+    // A binding to a hidden account is still private.
+    return id ? agents.find((a) => a.id === id) || { id, name: "Restricted" } : null;
   };
 
   const submitCustomMcp = async (e: Event) => {
@@ -778,7 +778,6 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
     { id: "cn-cr-totp", key: "totp", label: "2FA / TOTP Secret (optional)", placeholder: cred.editId ? "Base32 secret (blank to keep)" : "Base32 authenticator secret", secret: true },
   ];
 
-  const botFilterChoices = [...specialistChoices, ...(directorAgent ? [directorAgent] : [])];
 
   return (
     <div class="cn-wrap">
@@ -801,7 +800,7 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
             <span class="cn-bot-bar-lbl">Bot:</span>
             <button type="button" role="tab" aria-selected={agentFilter === "" ? "true" : "false"}
               class={"ag-chip" + (agentFilter === "" ? " on" : "")} onClick={() => setAgentFilter("")}>All bots</button>
-            {botFilterChoices.map((a) => (
+            {agents.map((a) => (
               <button key={a.id} type="button" role="tab" aria-selected={agentFilter === a.id ? "true" : "false"}
                 class={"ag-chip" + (agentFilter === a.id ? " on" : "")} onClick={() => setAgentFilter(a.id)}>
                 {a.name}
@@ -828,16 +827,16 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
           {agents.length > 0 && (
             <FormField id="cn-owner-agent" label={setupApp.channelKind === "telegram" ? "Agent for this bot" : "Bot / Agent"}>
               <select id="cn-owner-agent" class="r-sel" value={ownerAgentId} onChange={(e) => setOwnerAgentId(valOf(e))}>
-                <BotSelectOptions specialists={specialistChoices} director={directorAgent}
-                  emptyLabel={setupApp.channelKind === "telegram" ? "Director (default)" : "All bots (shared)"}
-                  emptyLast={setupApp.channelKind !== "telegram"} hideDirector={setupApp.channelKind === "telegram"} />
+                <BotSelectOptions specialists={agents}
+                  emptyLabel={setupApp.channelKind === "telegram" ? "Server default" : "All bots (shared)"}
+                  emptyLast={setupApp.channelKind !== "telegram"} />
               </select>
             </FormField>
           )}
           {setupApp.channelKind === "telegram" && (
             <label class="cn-tg-row">
-              <Switch on={tgInbound} label={`Let me chat with ${resolvedOwner?.name || "Director"} from Telegram`} onChange={setTgInbound} />
-              <span>Let me chat with {resolvedOwner?.name || "Director"} directly from Telegram</span>
+              <Switch on={tgInbound} label={`Let me chat with ${resolvedOwner?.name || "the server default"} from Telegram`} onChange={setTgInbound} />
+              <span>Let me chat with {resolvedOwner?.name || "the server default"} directly from Telegram</span>
             </label>
           )}
           {setupApp.whereHint && <p class="cn-hint">{setupApp.whereHint}</p>}
@@ -871,13 +870,13 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
             {visibleOutbound.map((ch) => {
               const busy = isBusy("ch:" + ch.id, "ch-del:" + ch.id, "ch-test:" + ch.id);
               const rawBound = ch.telegram_agent_id || (ch.agent_ids?.length === 1 ? ch.agent_ids[0] : "") || "";
-              const boundVal = ch.kind === "telegram" && directorAgent && rawBound === directorAgent.id ? "" : rawBound;
+              const boundVal = ch.kind === "telegram" && !agents.some(a => a.id === rawBound) ? "" : rawBound;
               const boundAgent = singleOwnerOf(ch.agent_ids, ch.kind === "telegram" ? ch.telegram_agent_id : null);
               const baseAppName = APPS.find((a) => a.channelKind === ch.kind)?.name || ch.kind;
               return (
                 <ConnectedRow key={ch.id} dot={ch.enabled ? "ok" : "paused"} icon={APP_ICONS[ch.kind] || APP_ICONS.ntfy} title={ch.name}
                   subtitle={ch.kind === "telegram"
-                    ? `${boundAgent?.name || "Director"} · Chat ${ch.telegram_chat_id || ""}${ch.telegram_inbound ? " · 2-way active" : ""}`
+                    ? `${boundAgent?.name || "Server default"} · Chat ${ch.telegram_chat_id || ""}${ch.telegram_inbound ? " · 2-way active" : ""}`
                     : `${boundAgent?.name || "Shared"} · ${ch.last_error || (ch.last_sent_at ? `Last sent ${ago(ch.last_sent_at)}` : "Alert channel · Ready")}`}
                   feedback={testFb[ch.id]}
                   acts={<>
@@ -900,11 +899,11 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
                                 ...(ch.kind === "telegram" ? { telegram_agent_id: nextId || null } : {}),
                                 agent_ids: nextId ? [nextId] : [],
                               } : x)));
-                              setNotice(`Assigned ${nextName} to ${nextAg?.name || (ch.kind === "telegram" ? "Director" : "All bots")}.`);
+                              setNotice(`Assigned ${nextName} to ${nextAg?.name || (ch.kind === "telegram" ? "Server default" : "All bots")}.`);
                             } else setErr(r.error || "Could not reassign channel.");
                           });
                         }}>
-                        <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel={ch.kind === "telegram" ? "Director" : "Shared"} hideDirector={ch.kind === "telegram"} />
+                        <BotSelectOptions specialists={agents} currentId={boundVal} emptyLabel={ch.kind === "telegram" ? "Server default" : "Shared"} />
                       </select>
                     )}
                     <button type="button" class="pill sm quiet" disabled={busy}
@@ -937,7 +936,7 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
                     {agents.length > 0 && (
                       <select class="r-sel cn-agent-sel" aria-label={`Assigned bot for ${srv.name}`} value={ownerAg?.id || ""} disabled={busy}
                         onChange={(e) => reassignTarget("mcp:" + srv.id, "update_mcp", srv.id, valOf(e), appMatch?.name || srv.name, setMcpServers, "Could not reassign integration.")}>
-                        <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel="Shared" />
+                        <BotSelectOptions specialists={agents} currentId={ownerAg?.id} emptyLabel="Shared" />
                       </select>
                     )}
                     {isBrowser && capable && <button type="button" class="pill sm quiet" onClick={() => openExternalUrl(liveChromeUrl)}>Live Chrome</button>}
@@ -983,7 +982,7 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
               {agents.length > 0 && (
                 <FormField id="cn-cr-agent" label="Bot / Agent">
                   <select id="cn-cr-agent" class="r-sel" value={cred.agentId} onChange={(e) => setCred((c) => ({ ...c, agentId: valOf(e) }))}>
-                    <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel="All bots (shared)" emptyLast />
+                    <BotSelectOptions specialists={agents} currentId={cred.agentId} emptyLabel="All bots (shared)" emptyLast />
                   </select>
                 </FormField>
               )}
@@ -1010,7 +1009,7 @@ export function IntegrationsTab({ machine, agents, selectedAgentId }: Integratio
                     {agents.length > 0 && (
                       <select class="r-sel cn-agent-sel" aria-label={`Assigned bot for ${c.label}`} value={ownerAg?.id || ""} disabled={busy}
                         onChange={(e) => reassignTarget("cr:" + c.id, "update_cred", c.id, valOf(e), `${c.label} login`, setSiteCredentials, "Could not reassign login.")}>
-                        <BotSelectOptions specialists={specialistChoices} director={directorAgent} emptyLabel="Shared" />
+                        <BotSelectOptions specialists={agents} currentId={ownerAg?.id} emptyLabel="Shared" />
                       </select>
                     )}
                     <button type="button" class="pill sm quiet" disabled={busy} onClick={() => openCredForm(c)}>Edit</button>

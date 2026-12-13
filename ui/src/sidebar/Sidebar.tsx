@@ -14,7 +14,7 @@ import { SideHead } from "./SideHead";
 import { PromoNav } from "../promos/PromoNav";
 import { OvNav } from "../overview/OvNav";
 import { useHeadlessServers } from "../agents/servers";
-import { WizardPreviewModal } from "../chat/StartCard";
+import { SetupWizard } from "../setup/SetupWizard";
 import { SettleNotice } from "./SettleNotice";
 
 export function Sidebar() {
@@ -41,5 +41,5 @@ export function Sidebar() {
 }
 
 export function SideOver() {
-  return <><CompactNav /><ProjectMenu /><DeleteProject /><DeleteChat /><WizardPreviewModal /></>;
+  return <><CompactNav /><ProjectMenu /><DeleteProject /><DeleteChat /><SetupWizard /></>;
 }

@@ -60,10 +60,13 @@ const bodyKey = (t: any) => {
   let k = bodyKeys.get(t); if (!k) bodyKeys.set(t, (k = "b" + ++bodyN)); return k;
 };
 
-export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children }: {
-  keep: string; what: string; bar: string; cls?: string; start?: boolean; onTuck?(): void; drawer?: Drawer; children: any;
+export function PullBar({ keep, what, bar, cls, start, onTuck, onPull, pullOpen, keepTab, drawer, children }: {
+  keep: string; what: string; bar: string; cls?: string; start?: boolean; onTuck?(): void; onPull?(): void; pullOpen?: boolean; keepTab?: boolean; drawer?: Drawer; children: any;
 }) {
-  const [out, setOut] = useState(() => { try { const v = localStorage.getItem(keep); return v === null ? !!start : v === "1"; } catch { return !!start; } });
+  const [savedOut, setOut] = useState(() => { try { const v = localStorage.getItem(keep); return v === null ? !!start : v === "1"; } catch { return !!start; } });
+  const out = !onPull && savedOut;
+  const expanded = onPull ? !!pullOpen : out;
+  const drag = useRef<number | null>(null);
   const [moving, setMoving] = useState(false);
   const outRef = useRef(out); outRef.current = out;
   const me = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), edge = useRef<SVGPathElement>(null);
@@ -75,7 +78,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   if (ps.open && ps.host === keep && P) drawer = { w: 660, h: "fit", most: 560, fill: true, dim: true, dismiss: () => closePalette(true), body: <P drawer /> };
   const sy = said.use(), say = sy?.keep === keep ? sy : null, sayRef = useRef(say); sayRef.current = say;
 
-  const size = useRef({ w: TAB_W, h: TAB_H, vw: 0, vh: 0, p: noHover() || out ? 1 : 0, vp: 0 });
+  const size = useRef({ w: TAB_W, h: TAB_H, vw: 0, vh: 0, p: keepTab || noHover() || out ? 1 : 0, vp: 0 });
   const raf = useRef(0), running = useRef(false), peak = useRef(TAB_H + 1);
   const foldT = useRef(0), hov = useRef(false), keys = useRef(false), leaveT = useRef(0);
   const [shown, setShown] = useState<Drawer>(null), shownRef = useRef<Drawer>(null); shownRef.current = shown;
@@ -121,7 +124,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     if (closingSide) return { w: 120, h: TAB_H, p: size.current.h < 38 ? 0 : 1 };
     if (closingCenter) return { w: TAB_W, h: TAB_H, p: size.current.h < 38 ? 0 : 1 };
     if (!d) {
-      const p = sayRef.current || outRef.current || hov.current || keys.current || noHover() ? 1 : 0;
+      const p = keepTab || sayRef.current || outRef.current || hov.current || keys.current || noHover() ? 1 : 0;
       return { w: sayRef.current && sayEl.current ? Math.max(TAB_W, Math.min(W - 32, sayEl.current.offsetWidth + 44)) : TAB_W, h: TAB_H, p };
     }
     const tw = targetWidth(d, W, targetAlign);
@@ -173,7 +176,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
     setClipPath(g, `path('${(flushLeft ? gEdge.line : `M0 ${(TOP + h - 0.5).toFixed(2)}H${x}L` + gEdge.line.slice(1)) + `H${w.toFixed(2)}`}V0H0Z')`);
     if (foot.current) {
       const hidden = f <= 0.6;
-      Object.assign(foot.current.style, { left: (x + (flushLeft ? (dw - 2 * r - FOOT_W) / 2 : (dw - FOOT_W) / 2)) + "px", top: `calc(100% + ${(oh - 1.5).toFixed(2)}px)`, height: (FOOT_H * f).toFixed(2) + "px", opacity: String(Math.max(0, (f - 0.4) / 0.6)), pointerEvents: hidden ? "none" : "" });
+      Object.assign(foot.current.style, { left: (x + (flushLeft ? (dw - 2 * r - FOOT_W) / 2 : (dw - FOOT_W) / 2)) + "px", top: `calc(100% + ${(oh - 1.5).toFixed(2)}px)`, height: (FOOT_H * f).toFixed(2) + "px", opacity: String(Math.max(0, (f - 0.4) / 0.6)), pointerEvents: hidden ? "none" : "auto" });
       foot.current.tabIndex = hidden ? -1 : 0; foot.current.toggleAttribute("inert", hidden); foot.current.setAttribute("aria-hidden", hidden ? "true" : "false");
     }
     const activeD = (live.current && !closing ? live.current : shownRef.current) || null;
@@ -263,7 +266,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   }, []);
 
   useEffect(() => {
-    if (noHover()) return;
+    if (keepTab || noHover()) return;
     const set = (on: boolean) => {
       clearTimeout(leaveT.current);
       if (on) { if (!hov.current) { hov.current = true; runRef.current(); } }
@@ -324,6 +327,7 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
   useEffect(() => { runRef.current(); }, [out]);
 
   const fold = () => {
+    if (onPull) {onPull();return;}
     const v = !out; outRef.current = v; setOut(v); setMoving(true);
     clearTimeout(foldT.current); foldT.current = window.setTimeout(() => setMoving(false), 320);
     if (!v) onTuck?.();
@@ -346,11 +350,15 @@ export function PullBar({ keep, what, bar, cls, start, onTuck, drawer, children 
       <div class="hf-glass" ref={glass} />
       <svg class="hf-edge" aria-hidden="true"><path ref={edge} /></svg>
       <div class="hf-in" inert={!out}><div class={bar}>{children}</div></div>
-      <button class="hf-tab" ref={tab} aria-expanded={out ? "true" : "false"} aria-label={(out ? "Tuck away " : "Show ") + what} title={(out ? "Tuck away " : "Show ") + what}
-        onClick={fold} onFocus={() => onKeys(true)} onBlur={() => onKeys(false)}>
+      <button class="hf-tab" style={onPull?{touchAction:"none"}:undefined}
+        onPointerDown={e=>{if(onPull && e.button===0){drag.current=e.clientY;e.currentTarget.setPointerCapture(e.pointerId)}}}
+        onPointerCancel={()=>{drag.current=null}}
+        onPointerUp={e=>{if(drag.current!==null && e.clientY<drag.current-10)drag.current=Infinity}}
+        ref={tab} aria-expanded={expanded} aria-label={(expanded ? "Tuck away " : "Show ") + what} title={(expanded ? "Tuck away " : "Show ") + what}
+        onClick={e=>{if(!e.detail||drag.current!==Infinity)fold();drag.current=null}} onFocus={() => onKeys(true)} onBlur={() => onKeys(false)}>
         <TabShape w={TAB_W} h={TAB_H} />{DOWN}<span class="hf-say" ref={sayEl} aria-live="polite">{say?.text || ""}</span>
       </button>
-      <button class="hf-foot" ref={foot} tabIndex={-1} inert aria-hidden="true" aria-label="Close" title="Close" onClick={() => live.current?.dismiss?.()}>{UP}</button>
+      <button class="hf-foot" ref={foot} tabIndex={-1} inert aria-hidden="true" aria-label="Close" title="Close" style={onPull?{touchAction:"none"}:undefined} onPointerDown={e=>{if(onPull&&e.button===0)e.currentTarget.setPointerCapture(e.pointerId)}} onClick={() => live.current?.dismiss?.()}>{UP}</button>
       {lv && <div key={"lv:" + bodyKey(lv.d.body.type)} class={"hf-drawer" + (lv.d.fill ? " fill" : "")} ref={leaveBox} inert>{lv.d.body}</div>}
       {body && <div key={bodyId} class={"hf-drawer" + (now?.fill ? " fill" : "")} ref={box} inert={!drawer || isClosingSide || isClosingCenter}>{body}</div>}
     </div>

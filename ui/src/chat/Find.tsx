@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { cell } from "../store";
 import { H } from "./host";
-import { frontTl, useTick, type Row } from "./chatStore";
+import { frontTl, tlOf, useTick, type Row } from "./chatStore";
 import { revealRow } from "./Timeline";
 import { changesClose } from "../changes/Changes";
 import { head } from "./Head";
@@ -57,9 +57,9 @@ function walkMatches(root: Node, fq: string, visit: (r: Range, node: Text) => bo
   }
 }
 
-function mark(q: string, on: Hit | null) {
+function mark(sc: HTMLElement | null, q: string, on: Hit | null) {
   if (!can) return;
-  const col = document.querySelector("#scroll .col"), fq = fold(q);
+  const col = sc?.querySelector(".col"), fq = fold(q);
   unmark();
   if (!col || !fq.trim()) return;
   const all: Range[] = [], mine: Range[] = [], el = (on?.row as any)?.el as HTMLElement | undefined;
@@ -85,9 +85,13 @@ const UP = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="c
 const DN = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3" /></svg>;
 const X = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" /></svg>;
 
-export function FindBar() {
+export function FindBar({ chatId, onClose }: { chatId?: string; onClose?: () => void }) {
   useTick();
-  const f = finder.use(), tl = frontTl();
+  const regular = finder.use(), id = chatId || H.current;
+  const f = chatId ? { open: true, q: "", n: 0, want: null } : regular;
+  const scrollId = chatId ? "agent-scroll" : "scroll", close = onClose || findClose;
+  const p = chatId && H.agents.get(chatId);
+  const tl = chatId ? (p ? tlOf(p) : null) : frontTl();
   const [q, setQ] = useState(f.q), [at, setAt] = useState(-1), [v, setV] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const hits = f.open && tl ? hitsOf(tl.rows, q) : [], cur = at >= 0 && at < hits.length ? hits[at] : null;
@@ -95,7 +99,7 @@ export function FindBar() {
   useEffect(() => { if (f.open) { setQ(f.q); setAt(-1); requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); }); } }, [f.n]);
   useEffect(() => { if (!tl || !f.open) return; const on = () => setV((x) => x + 1); tl.subs.add(on); return () => { tl.subs.delete(on); }; }, [tl, f.open]);
   useEffect(() => {
-    if (!f.open || !tl || (f.want && f.want.chat !== H.current) || (at >= 0 && at < hits.length)) return;
+    if (!f.open || !tl || (f.want && f.want.chat !== id) || (at >= 0 && at < hits.length)) return;
     if (!hits.length) { setAt(-1); return; }
     let i = hits.length - 1;
     if (f.want) {
@@ -106,26 +110,26 @@ export function FindBar() {
       finder.set({ ...finder.get(), want: null });
     }
     setAt(i);
-  }, [f.open, f.want, H.current, q, tl, v, hits.length]);
+  }, [f.open, f.want, id, q, tl, v, hits.length]);
 
-  useLayoutEffect(() => { if (cur) { const k = cur.k, fq = fold(q); revealRow(cur.row, (el) => depth(el, fq, k)); } }, [cur?.row, cur?.k]);
+  useLayoutEffect(() => { if (cur) { const k = cur.k, fq = fold(q); revealRow(scrollId, cur.row, (el) => depth(el, fq, k)); } }, [cur?.row, cur?.k]);
   useEffect(() => {
     if (!f.open) { unmark(); return; }
     let raf = 0;
-    const paint = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => mark(q, cur)); };
+    const sc = document.getElementById(scrollId);
+    const paint = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => mark(sc, q, cur)); };
     paint(); const t = setTimeout(paint, 120);
-    const sc = document.getElementById("scroll");
     sc?.addEventListener("scroll", paint, { passive: true });
     return () => { clearTimeout(t); cancelAnimationFrame(raf); sc?.removeEventListener("scroll", paint); };
   }, [f.open, q, cur, v]);
   useEffect(() => () => unmark(), []);
 
-  if (!f.open || !H.current) return null;
+  if (!f.open || !id) return null;
   const step = (d: number) => { if (hits.length) setAt(((at < 0 ? (d > 0 ? -1 : 0) : at) + d + hits.length) % hits.length); };
   const key = (e: KeyboardEvent) => {
     if (e.isComposing) return;
     if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); findClose(); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
   };
   const none = q.trim() && !hits.length;
   return (
@@ -136,7 +140,7 @@ export function FindBar() {
       <span class={"find-n" + (none ? " none" : "")} aria-live="polite">{!q.trim() ? "" : none ? "None" : `${at >= 0 ? at + 1 : 0} of ${hits.length}`}</span>
       <button class="find-b" title={`Previous (${MAC ? "⇧↵" : "Shift+Enter"})`} aria-label="Previous match" disabled={!hits.length} onClick={() => step(-1)}>{UP}</button>
       <button class="find-b" title="Next (↵)" aria-label="Next match" disabled={!hits.length} onClick={() => step(1)}>{DN}</button>
-      <button class="find-b" title={`Close (${label("esc")})`} aria-label="Close find" onClick={findClose}>{X}</button>
+      <button class="find-b" title={`Close (${label("esc")})`} aria-label="Close find" onClick={close}>{X}</button>
     </div>
   );
 }

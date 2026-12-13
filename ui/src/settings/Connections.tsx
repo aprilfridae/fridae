@@ -1,9 +1,13 @@
+import { canRetrySignIn, setupBusy, setupChoices, providerAction } from "../providerSetup";
+import { Fold } from "./Fold";
+import { Images } from "./Images";
+import { Chevron } from "../ui/icons";
 /* Settings, Connections: AIs, sign-in status, extra accounts, and OpenCode sign-in per computer. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store, useStore, type Ai } from "../store";
 import { host } from "../host";
-import { accError, elsewhereSaid, linkLine, noticeOf, openCodeSignIn, openLink, pressAccount, pressAccountAt, pressOpenCode, pressSignIn, pressSignInAt, signInLine, signInOf, signOutAt } from "../ai";
+import { watchSignIns, accError, elsewhereSaid, linkLine, noticeOf, openCodeSignIn, openLink, pressAccount, pressAccountAt, pressOpenCode, pressSignIn, pressSignInAt, signInLine, signInOf, signOutAt } from "../ai";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
@@ -14,8 +18,14 @@ import { Grow, hueOf, initialOf, MorphPane } from "../ui/MorphPane";
 import { at, nameOf, troubleOf } from "../remote/route";
 
 const accBusy = cell(false);
-const SignIn = ({ ai, label, action, busy, main }: { ai: string; label: string; action: string; busy?: boolean; main?: boolean }) =>
-  <Press cls={main ? "pill sm main" : undefined} disabled={busy} onPress={() => (ai === "opencode" ? pressOpenCode(action) : pressSignIn(ai, action))}>{label}</Press>;
+const SignIn = ({ ai, label, action, busy, main }: { ai: string; label: string; action: string; busy?: boolean; main?: boolean }) => {
+  const [starting, setStarting] = useState(false);
+  return <Press cls={main ? "pill sm main" : undefined} disabled={busy} onPress={async () => {
+    setStarting(action === "login" || action === "sure");
+    try { await (ai === "opencode" ? pressOpenCode(action) : pressSignIn(ai, action)); }
+    finally { setStarting(false); }
+  }}>{starting ? "Starting…" : label}</Press>;
+};
 
 function PasteBox({ done }: { done: (text: string) => unknown }) {
   const [text, setText] = useState("");
@@ -31,17 +41,6 @@ function PasteBox({ done }: { done: (text: string) => unknown }) {
 
 const Code = ({ code }: { code: string }) => <><span class="wg-code">{code}</span><CopyBtn text={code} label="Copy code" /></>;
 
-const ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
-const MORE_AIS: Record<string, Ai> = {
-  cursor: ["cursor", "Cursor", "the Cursor Agent tool", "Install the Cursor Agent command-line tool from cursor.com/cli."],
-  chatgpt: ["chatgpt", "ChatGPT", "OpenAI's Codex tool", "Install Codex from chatgpt.com/codex, then sign in to it here."],
-};
-function aisOf(a: any, mine: Ai[]): Ai[] {
-  const offered: string[] = Array.isArray(a?.offered) ? a.offered : mine.map((x) => x[0]);
-  const known = (id: string) => mine.find((x) => x[0] === id) || MORE_AIS[id];
-  const ids = [...ORDER, ...mine.map((x) => x[0]).filter((id) => !ORDER.includes(id))];
-  return ids.filter((id) => offered.includes(id) && known(id)).map((id) => known(id)!);
-}
 const waitingIn = (x: any) => !!x && (x.login || {}).state === "waiting";
 export function needsYou(a: any): boolean {
   if (!a) return false;
@@ -79,8 +78,8 @@ function stepsAt(m: string, id: string, a: any, act: (id: string, action: string
 function stepsHere(id: string) {
   const n = noticeOf(id);
   if (!n || n.text === "Not signed in." || (id === "opencode" && n.text.startsWith("Free models only"))) return null;
-  const login = id === "opencode" ? {} : signInOf(id).login || {};
-  const hasCode = login.state === "waiting" && login.link && !!login.code && !!login.url;
+  const login = (id === "opencode" ? store.get().status.ai?.opencode?.login : signInOf(id).login) || {};
+  const hasCode = login.state === "waiting" && (login.link || id === "opencode") && !!login.code && !!login.url;
   const paste = login.state === "waiting" && login.link && login.paste && login.url && !login.pasted;
   const done = async (text: string) => { await api("/api/signin", { ai: id, action: "paste", text }); await host.refresh(); };
   return (
@@ -112,9 +111,10 @@ function NotInstalled({ ai: [id, name, , how], on }: { ai: Ai; on: On }) {
   const i = on.a.install || {}, done = (i.done || {})[id], failed = !!done && !done.ok;
   if (i.now === id || (i.waiting || []).includes(id)) return <Row id={id} mark={<Mark ai={id} />} name={name} line={<><Dots />{i.now === id ? "Installing..." : "Waiting to install"}</>} />;
   const can = !!on.go && (i.can || []).includes(id);
-  return <Row id={id} mark={<Mark ai={id} />} name={name} line={failed ? "Didn't install" : "Not installed"} title={!on.m && !failed ? how || undefined : undefined}
-    act={can && <button class="pill sm" onClick={() => on.go!([id])}>{failed ? "Try again" : "Install"}</button>}
-    steps={failed && done.note ? <div class="wg-steps"><span class="coffee-inline">{done.note}</span></div> : null} />;
+  const note = cliNote(on.a, id);
+  return <Row id={id} mark={<Mark ai={id} />} name={name} line={failed ? "Didn't install" : note || "Not installed"} title={!on.m && !failed ? how || undefined : undefined}
+    act={can && <Press onPress={() => on.go!([id])}>{failed ? "Try again" : "Install"}</Press>}
+    steps={failed && done.note ? <div class="wg-steps"><span class="coffee-inline">{done.note}</span></div> : !can && on.go ? <div class="wg-steps"><span>{how} Update fridae on this computer for one-click setup.</span></div> : null} />;
 }
 
 function OpenCode({ on }: { on: On }) {
@@ -163,6 +163,11 @@ function Added({ ai, x, on }: { ai: string; x: any; on: On }) {
     steps={here ? stepsHere(id) : stepsAt(on.m, id, on.a, on.act)} />;
 }
 
+function cliNote(a: any, id: string) {
+  return id === "cursor" && Array.isArray(a.offered) && !a.offered.includes(id)
+    ? "CLI only on Windows. Choose another AI for local chats." : "";
+}
+
 function AiRow({ ai, on }: { ai: Ai; on: On }) {
   const [id, name] = ai, here = !on.m, a = on.a;
   const [ask, setAsk] = useState(""), [outSaid, setOutSaid] = useState({ k: "", t: "" });
@@ -176,17 +181,17 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
     : mine !== null ? (mine || "Signed in") + (others.length ? ` + ${others.length} more` : "")
     : s.state === "out" ? "Not signed in" : s.checked ? "Couldn't check the sign-in just now." : "Checking...";
   const steps = here ? stepsHere(id) : stepsAt(on.m, id, a, on.act);
-  const notes = [here ? accError[id] : "", here && (acc.left || []).length ? "A removed account's folder could not be deleted and may still hold its sign-in. Delete it yourself: " + acc.left.join(", ") : "",
+  const notes = [cliNote(a, id), s?.offered === false && mine === null ? "Update fridae on this computer to sign in here." : "", here ? accError[id] : "", here && (acc.left || []).length ? "A removed account's folder could not be deleted and may still hold its sign-in. Delete it yourself: " + acc.left.join(", ") : "",
     mine !== null && !acc.offered && acc.why_not ? acc.why_not : ""].filter(Boolean);
-  const unchecked = id === "claude" && s?.state === "unknown" && s.checked && !waiting;
+  const unchecked = canRetrySignIn(s);
   const retry = unchecked && !steps && <Press onPress={async () => {
     try {
       await api(here ? "/api/signin" : at(on.m, "/api/signin"), { ai: id, action: "check" });
       setOutSaid({ k: key, t: "" });
-      if (here) await host.refresh(); else on.again();
+      if (here) { await host.refresh(); watchSignIns(); } else on.again();
     } catch { setOutSaid({ k: key, t: "Couldn't reach fridae. Try again." }); }
   }}>Check again</Press>;
-  const signIn = (s?.state === "out" || unchecked) && s.offered && !waiting
+  const signIn = (s?.state === "out" || unchecked) && s.offered && !waiting && !s.verify
     && (here ? !steps && <SignIn ai={id} label="Sign in" action="login" main /> : !(elsewhereSaid.get()[on.m + "|" + id] || {}).confirm && <Press cls="pill sm main" onPress={() => on.act(id, "login")}>Sign in</Press>);
   const add = acc.offered && list.length < (acc.most || 20)
     && <button class="pill sm wg-add" disabled={on.busy} onClick={() => account(on.m, id, "add", "", on.again)}>+ Add account</button>;
@@ -195,7 +200,7 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
     && <button class="pill sm" aria-expanded={asking ? "true" : "false"} onClick={() => { setOutSaid({ k: "", t: "" }); setAsk(asking ? "" : key); }}>Sign out</button>;
   const sure = asking && <div class="wg-steps" role="group" aria-label={"Sign out of " + name}>
     <span>{`Sign ${mine || "this account"} out of ${name} on ${where}? Everything there that uses ${name} is signed out too, the terminal included.`}</span>
-    <Press cls="pill sm danger" onPress={async () => { const t = await signOutAt(on.m, id); setAsk(""); setOutSaid({ k: key, t }); if (here) await host.refresh(); else on.again(); }}>Sign out</Press>
+    <Press cls="pill sm danger" onPress={async () => { const t = await signOutAt(on.m, id); setAsk(""); setOutSaid({ k: key, t }); if (here) { await host.refresh(); watchSignIns(); } else on.again(); }}>Sign out</Press>
     <button class="pill sm" onClick={() => setAsk("")}>Cancel</button></div>;
   return (
     <div class="wg-ai" data-ai={id}>
@@ -234,14 +239,59 @@ function useTheirs(ms: { id: string; online: boolean }[], fast: boolean, again: 
 
 const shown = cell("");
 let theirsSeen: Record<string, any> = {};
+const accountLabels = {
+  manual: "Details", login: "Sign in", pending: "Finishing…", verify: "Verify", retry: "Try again", resume: "Finish sign-in",
+  install: "Install", connected: "Connected", checking: "Checking…", installing: "Installing…", queued: "Queued",
+};
+
+function ProviderList({ list, on }: { list: Ai[]; on: On }) {
+  const [detail, select] = useState("");
+  // A new navigation request should also leave a previous account detail
+  // when the search result points back to this same page.
+  const navigation = useStore(s => s.settings);
+  useEffect(() => { select(""); }, [navigation]);
+  const picked = list.find(([id]) => detail === id);
+  const go = (id: string) => {
+    select(id);
+    requestAnimationFrame(() => {
+      const target = document.getElementById(id ? "sf-ai-back" : "sf-ai-" + detail);
+      target?.focus({ preventScroll: true });
+    });
+  };
+  return <MorphPane k={on.m + ":" + detail} role="group" always>
+    {picked ? <div class="sf-account" onKeyDown={e => {
+      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); go(""); }
+    }}>
+      <button type="button" class="sf-back" id="sf-ai-back" onClick={() => go("")}>{Chevron}All AIs</button>
+      <AiRow key={picked[0]} ai={picked} on={on} />
+    </div> : list.map(([id, name]) => {
+      const action = providerAction(on.a, id);
+      const extras = on.a.accounts?.[id]?.accounts || [];
+      const waiting = extras.some((x: any) => waitingIn(on.a.sign_in?.[x.id]));
+      const text = waiting ? "Finish sign-in" : accountLabels[action];
+      const install = action === "install" && !!on.go;
+      return <div class="sf-ai-row" key={id} data-ai={id}>
+        <button id={"sf-ai-" + id} type="button" class="sf-jump" onClick={() => go(id)}>
+          <AiLogo ai={id} size={18} /><span>{name}</span>
+          {install ? (cliNote(on.a, id) && <small>CLI only</small>) : <small>{text}</small>}
+          {Chevron}
+        </button>
+        {install && <Press cls="pill sm sf-install" say={"Install " + name} onPress={async () => { go(id); await on.go!([id]); }}>Install</Press>}
+      </div>;
+    })}
+  </MorphPane>;
+}
+
 function Ais() {
   const status = useStore((s) => s.status), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), busy = accBusy.use();
   useStore((s) => s.here);
   const [again, setAgain] = useState(0), [said, setSaid] = useState("");
-  const busyAt = (a: any) => !!(a && ((a.install && (a.install.now || (a.install.waiting || []).length)) || Object.values(a.sign_in || {}).some(waitingIn) || waitingIn(a.opencode)));
   elsewhereSaid.use();
   const sel = shown.use(), mine = status.ai || {};
-  const theirs = useTheirs(machines, Object.values(theirsSeen).some(busyAt), again);
+  const open = useStore((s) => s.settings.open);
+  const busyHere = setupBusy(mine);
+  useEffect(() => { if (open && busyHere) watchSignIns(); }, [open, busyHere]);
+  const theirs = useTheirs(machines, Object.values(theirsSeen).some(setupBusy), again);
   theirsSeen = theirs;
   if (!("ai" in status)) return <div class="wg" id="ai-list"></div>;
   const installOn = (machine: string) => async (list: string[]) => {
@@ -249,7 +299,7 @@ function Ais() {
     let r: any = null; try { r = await api(machine ? at(machine, "/api/ais/install") : "/api/ais/install", { ais: list }); } catch {}
     if (!r?.ok) setSaid(r?.error || "Couldn't start the installer. Try again.");
     else if ((r.not_here || []).length) setSaid(r.not_here.join(" "));
-    if (machine) setAgain((n) => n + 1); else await host.refresh();
+    if (machine) setAgain((n) => n + 1); else { await host.refresh(); watchSignIns(); }
   };
   const signInOn = (machine: string) => async (id: string, action: string, text?: string) => { await pressSignInAt(machine, id, action, text); setAgain((n) => n + 1); };
   const comps = [{ id: "", name: nameOf(""), dot: needsYou(mine), off: false },
@@ -257,29 +307,38 @@ function Ais() {
   const cur = comps.some((c) => c.id === sel) ? sel : "", m = machines.find((x) => x.id === cur), a = cur ? theirs[cur] : mine;
   const on: On = { m: cur, a, act: cur ? signInOn(cur) : (id, action) => pressSignIn(id, action), go: !cur || m?.online ? installOn(cur) : undefined, busy, again: () => setAgain((n) => n + 1) };
   const trouble = cur ? troubleOf(cur) : "";
-  const body = cur && (!m || !m.online || trouble) ? <p class="wg-off">{nameOf(cur) + (trouble === "unpaired" ? " needs pairing again. Pair it in Settings, Other computers, to see its AIs." : trouble === "changed" ? "'s identity changed, so fridae doesn't talk to it. Pair it again in Settings, Other computers." : " is offline. Its AIs show here when it's back.")}</p>
+  const body = cur && (!m || !m.online || trouble) ? <p class="wg-off">{nameOf(cur) + (trouble === "unpaired" ? " needs pairing again. Pair it in Settings › Computers & Tools to see its AIs." : trouble === "changed" ? "'s identity changed, so fridae doesn't talk to it. Pair it again in Settings › Computers & Tools." : " is offline. Its AIs show here when it's back.")}</p>
     : !a ? <p class="wg-off"><Dots />{"Checking " + nameOf(cur) + "..."}</p>
-    : aisOf(a, ais).map((x) => <AiRow key={x[0]} ai={x} on={on} />);
+    : <ProviderList key={cur} list={setupChoices(a, ais)} on={on} />;
   return (
     <div class="wg" id="ai-list" data-m={cur}>
       {machines.length > 0 && <SlideTabs label="Computers" value={cur} onChange={(id) => shown.set(id)} items={comps.map((c) => ({
         id: c.id, label: c.name, dot: c.dot, off: c.off, dataM: c.id,
         title: c.off ? c.name + " is offline" : c.dot ? "Something on " + c.name + " needs you" : undefined,
       }))} />}
-      <MorphPane k={cur} role="tabpanel" always>{body}</MorphPane>
+      {body}
       {said && <p class="wg-said" role="status">{said}</p>}
     </div>
   );
 }
 
 export function Connections() {
-  const status = useStore((s) => s.status);
+  const status = useStore((s) => s.status), paired = useStore(s => s.machines.length);
   return (
-    <Group id="set-ais" find="claude gemini chatgpt cursor opencode account sign in" title="AIs">
-      <Ais />
-      <SettingsRow id="set-env-keys" find="api key environment billing" title="Use API keys from my environment" labelFor="env-keys" desc="Off: an AI signed in with your plan is never billed to an API key set on this computer."
-        more="Off: an AI signed in with your plan is never billed to an API key set on this computer, such as ANTHROPIC_API_KEY. Turn it on if you sign in with a key or a company gateway. It covers Claude, Cursor and ChatGPT; OpenCode never gets these keys, since each one would add a provider billed to it."
-        ctl={<Switch id="env-keys" on={!!status.env_keys} onChange={async (on) => { await api("/api/env-keys", { on }); await host.refresh(); }} />} />
-    </Group>
+    <>
+      <Group id="set-ais" title={paired ? "Computers" : "This computer"}>
+        <Ais />
+      </Group>
+      <div class="sg">
+        <Fold title="API keys and images">
+          <div class="sg">
+            <SettingsRow id="set-env-keys" find="api key environment billing" title="Use API keys from my environment" labelFor="env-keys" desc="Leave off to keep chats on your plan. Environment keys can incur separate charges."
+              more="Turn this on if you use an API key or a company gateway for Claude, Cursor or ChatGPT. OpenCode never receives these keys."
+              ctl={<Switch id="env-keys" on={!!status.env_keys} onChange={async (on) => { await api("/api/env-keys", { on }); await host.refresh(); }} />} />
+          </div>
+          <Fold title="Image generation and textures"><Images /></Fold>
+        </Fold>
+      </div>
+    </>
   );
 }

@@ -68,19 +68,19 @@ export function Learning() {
   const ais = st.ais.filter((a) => a.installed && a.id !== "chatgpt"), chosen = s.learning_models || {}, defaults = s.defaults || {};
   return (
     <Group id="set-learning" find="learn reviewer memory" title="Learning">
-      <SettingsRow id="ln-on" title="Learn from my chats"
-        desc="Now and then a smaller model reads what you said in a chat and keeps the corrections worth remembering as notes, rules or skill fixes. You can undo each one under the reply it came from."
+      <SettingsRow id="ln-on" labelFor="ln-switch" title="Learn from my chats"
+        desc="A smaller model reviews chats and saves useful corrections. Undo a change under the original reply."
         ctl={<Switch id="ln-switch" label="Learn from my chats" on={on} onChange={(v) => save({ learning: v ? "on" : "off" })} />}
-        more={<><p>fridae looks back after every 10 of your messages or 25 steps, right before a chat compacts, after verified autonomous task runs (distilling reusable skills from complex trajectories), or when you type <code>/learn</code>.</p>
-          <p>Every item is scanned for secrets, prompt injection, and unsafe commands before saving, tracks skill success/failure outcomes for self-refinement, and can be undone anytime.</p></>} />
-      <SettingsRow id="ln-save" hidden={!on} title="When something is learned" desc="Save it straight away with an Undo, or wait for your OK under the reply and here."
-        ctl={<Segmented label="When something is learned" options={[{ value: "now", label: "Save right away" }, { value: "ask", label: "Ask me first" }]} value={st.set ? (ask ? "ask" : "now") : null} onPick={(v) => save({ learning_save: v })} />} />
+        more={<><p>fridae looks back after every 10 of your messages or 25 steps, right before a chat compacts, after verified autonomous tasks, or when you type <code>/learn</code>.</p>
+          <p>Before saving, fridae checks for secrets, prompt injection and unsafe commands.</p></>} />
+      <SettingsRow id="ln-save" hidden={!on} title="Save corrections"
+        ctl={<Segmented label="Save corrections" options={[{ value: "now", label: "Save right away" }, { value: "ask", label: "Ask me first" }]} value={st.set ? (ask ? "ask" : "now") : null} onPick={(v) => save({ learning_save: v })} />} />
       <SettingsRow id="ln-models" cls="ln-models-row" hidden={!on || !ais.length} title="Reviewer model"
         desc="The model that reviews a chat, for each AI you have. A ChatGPT chat is reviewed by your default AI."
         after={<div class="ln-models">{ais.map((a) => <ModelRow key={a.id} ai={a} chosen={String(chosen[a.id] || "")} dflt={String(defaults[a.id] || "")} />)}</div>} />
-      <SettingsRow id="ln-synth" hidden={!on} find="pattern synthesis dialectic honcho user model trajectory" title="Cross-session pattern synthesis"
-        desc="Review recent corrections and change history to surface recurring working-style patterns for About you and your always-on agents."
-        ctl={<button type="button" class="pill sm" id="b-ln-synth" disabled={!!st.synthBusy} onClick={runSynthesis}>{st.synthBusy ? "Synthesizing…" : "Synthesize now"}</button>}
+      <SettingsRow id="ln-synth" hidden={!on} find="pattern synthesis dialectic honcho user model trajectory" title="Find recurring preferences"
+        desc="Look for patterns in recent corrections to share with your AIs."
+        ctl={<button type="button" class="pill sm" id="b-ln-synth" disabled={!!st.synthBusy} onClick={runSynthesis}>{st.synthBusy ? "Reviewing…" : "Review now"}</button>}
         after={(st.synthMsg || st.synthPatterns?.length) ? <div class="ln-synth-out">
           {st.synthMsg && <p class="sub">{st.synthMsg}</p>}
           {st.synthPatterns && st.synthPatterns.length > 0 && <ul class="ln-list">{st.synthPatterns.map((p, i) => <li class="ln-item" key={i}><div class="ln-text"><b><span class="k">{p.target === "about_you" ? "About you" : p.target}</span>{p.text}</b></div></li>)}</ul>}

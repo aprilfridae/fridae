@@ -5,13 +5,18 @@ import { calm, closed, draft, event, frontTl, goWaiting, leadLine, opened, place
 import { closeAllBtw } from "./Btw";
 import { C, addClips, addFile, attachedHere, closePops, focusBox, moveOpenCodePick, setGeminiMode, setText } from "./compose";
 import { ChatHead, TopBar, closeTopNote, head, showTopNote } from "./Head";
+import { changesClose } from "../changes/Changes";
 import { Timeline } from "./Timeline";
 import { Dock } from "./Composer";
+import { useStore } from "../store";
 import "./chat.css";
 
 export { TopBar };
 /* Find in this chat and what the chat changed both grow out of the chat bar's tab (Head.tsx, PullBar.tsx) */
-export function ChatMain() { return <><ChatHead /><Timeline /><Dock /></>; }
+export function ChatMain() {
+  const inAgents = useStore((s) => s.routinesOpen);
+  return <><ChatHead /><Timeline />{!inAgents && <Dock />}</>;
+}
 
 export const chat = {
   init: setChatHost,
@@ -34,8 +39,8 @@ export const chat = {
   escape() {
     const m = C.pop && document.getElementById({ add: "add-menu", model: "settings-panel", mode: "mode-menu", machine: "machine-menu" }[C.pop as "add"]);
     const had = m && m.contains(document.activeElement) ? C.pop : "";
-    closePops(); head.closeConv(); closeTopNote();
-    if (had) document.getElementById(had)!.focus();
+    closePops(); head.closeConv(); changesClose(); closeTopNote();
+    if (had) document.getElementById(had)?.focus();
   },
   /* for the harness and the curious: how many rows a chat has */
   rows: (id: string) => { const p = H.agents.get(id); return p ? tlOf(p).rows.length : draft.tl ? draft.tl.rows.length : 0; },

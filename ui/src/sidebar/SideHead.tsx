@@ -1,7 +1,8 @@
 /* The top bar of the sidebar and of every panel that takes its place (Settings, Usage, Agents): the Fridae logo and
    name centred between back and forward, over a small night sky in the theme's accent colour that slowly twinkles.
-   On the Mac the system's close, minimise and full screen buttons sit at the bar's left, so there the logo and name
-   stay in the middle and back and forward follow the name, all on one line with the window's buttons. */
+   On a windowed Mac the system's close, minimise and full screen buttons sit at the bar's left, so there the logo and name
+   stay in the middle and back and forward follow the name, all on one line with the window's buttons.
+   In fullscreen, CSS places Back before the brand without replacing either button. */
 import { Brand } from "../ui/Brand";
 import { macFrame } from "../ui/WindowBar";
 import { back, forward, useHistory } from "./history";

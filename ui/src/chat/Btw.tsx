@@ -2,7 +2,7 @@ import { Coffee } from "../ui/Coffee";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { api } from "../api";
 import { H } from "./host";
-import { C, fit } from "./compose";
+import { C, composerId, fit } from "./compose";
 import { poke } from "./chatStore";
 import { md } from "./md";
 import { wireChips } from "./appTools";
@@ -18,7 +18,7 @@ export function btwEvent(p: any, e: any, live = false) {
   if (at < 0) {
     if (e.state !== "asking") return;
     b.items.push({ bid: e.bid, question: e.question || "", state: "asking" });
-    if (live && p.id === H.current) b.open = true;
+    if (live && p.id === composerId()) b.open = true;
   } else {
     b.items[at] = { ...b.items[at], state: e.state, answer: e.answer, error: e.error };
   }
@@ -46,7 +46,7 @@ export function askBtw(p: any, question: string, again?: (question: string) => v
 export function closeBtw(p: any) {
   if (!p?.btw?.open) return false;
   p.btw.open = false;
-  if (H.agents.get(H.current) === p && C.box && /^\/btw\s*$/i.test(C.box.value)) {
+  if (H.agents.get(composerId()) === p && C.box && /^\/btw\s*$/i.test(C.box.value)) {
     C.box.value = "";
     fit();
   } else poke();

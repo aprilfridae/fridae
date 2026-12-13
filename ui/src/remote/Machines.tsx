@@ -36,8 +36,12 @@ function useMachine(p: any) {
   return { machines, m, name, started, to, stage, pct, far, stageLine, dt, dc, draftProj };
 }
 
-export function MachineChip({ p }: { p: any }) {
+export function MachineChip({ p, serverName, onServer }: { p: any; serverName?: string; onServer?: () => void }) {
   const { name, started, to, stage, pct, far, dt } = useMachine(p), open = C.pop === "machine";
+  // Server agents keep their identity, tools and jobs on their owning machine.
+  if (serverName) return onServer
+    ? <span class="pick"><button type="button" class="chip mc" id="machine" title={"Switch agent server · " + serverName} onClick={() => { closePops(); onServer(); }}>{MONITOR}<span>{serverName}</span></button></span>
+    : <span class="chip mc fixed" id="machine" title={"This agent runs on " + serverName}>{MONITOR}<span>{serverName}</span></span>;
   if (started && H.isHelper(p)) return <span class="chip mc fixed" id="machine" title={"This chat runs on " + name}>{MONITOR}<span>{name}</span></span>;
   const title = to !== null
     ? (far ? `Copying the project's files to ${nameOf(to)}: ${far}` : STAGE_LINE[stage || "wait"].replace("here", "to " + nameOf(to))).replace(/(\w)$/, "$1.")

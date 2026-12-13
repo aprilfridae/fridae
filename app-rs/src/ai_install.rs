@@ -23,8 +23,17 @@ const UNIX: [(&str, &str); 5] = [
     ("cursor", "curl https://cursor.com/install -fsS | bash"),
     ("opencode", "curl -fsSL https://opencode.ai/install | bash"),
 ];
-/// On Windows only Claude Code's maker gives a PowerShell installer; the others are installed from their sites.
-const WINDOWS: [(&str, &str); 1] = [("claude", "irm https://claude.ai/install.ps1 | iex")];
+// Each command is fixed here. No provider name or user input is interpolated into PowerShell.
+const WINDOWS: [(&str, &str); 5] = [
+    ("claude", "irm https://claude.ai/install.ps1 | iex"),
+    ("gemini", "irm https://antigravity.google/cli/install.ps1 | iex"),
+    ("chatgpt", "irm https://chatgpt.com/codex/install.ps1 | iex"),
+    ("cursor", "irm 'https://cursor.com/install?win32=true' | iex"),
+    ("opencode", include_str!("install_opencode.ps1")),
+];
+// Windows PowerShell 5.1 redraws a progress record for every chunk of some downloads.
+const PS_SETUP: &str = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12;";
+const SETUP_IDS: &[&str] = &["claude", "gemini", "chatgpt", "cursor", "opencode"];
 /// Where to get each one by hand, when there is no installer here or it did not work.
 const SITES: [(&str, &str); 5] = [
     ("claude", "https://code.claude.com/docs/en/setup"),
@@ -40,7 +49,7 @@ const LONGEST: Duration = Duration::from_secs(10 * 60);
 pub fn installer(ai: &str, windows: bool) -> Option<(String, Vec<String>)> {
     if windows {
         let (_, line) = WINDOWS.iter().find(|(a, _)| *a == ai)?;
-        return Some(("powershell".into(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", line].iter().map(|s| s.to_string()).collect()));
+        return Some(("powershell".into(), ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &format!("{PS_SETUP}\n{line}")].iter().map(|s| s.to_string()).collect()));
     }
     let (_, line) = UNIX.iter().find(|(a, _)| *a == ai)?;
     Some(("/bin/sh".into(), vec!["-c".into(), line.to_string()]))
@@ -97,7 +106,7 @@ pub fn start(ask: &[String]) -> Value {
     if paths::which("curl").is_none() && !std::path::Path::new("/usr/bin/curl").exists() {
         return json!({"ok": false, "error": "The installers need curl, which this computer doesn't have. Install curl, then try again."});
     }
-    let (run, not) = plan(ask, |a| paths::find_ai(a).is_some(), cfg!(windows), paths::AIS);
+    let (run, not) = plan(ask, |a| paths::find_ai(a).is_some(), cfg!(windows), SETUP_IDS);
     if let Some(first) = queue(&JOBS, &run) {
         std::thread::spawn(move || work(&JOBS, first, |ai| install(ai, LONGEST)));
     }
@@ -139,7 +148,7 @@ fn work(jobs: &Mutex<Jobs>, first: String, run: impl Fn(&str) -> (bool, String))
 /// For the app's status: which this computer can install by itself, which is installing, which wait, how each went.
 pub fn state() -> Value {
     let j = jobs();
-    let can: Vec<&str> = paths::AIS.iter().copied().filter(|a| installer(a, cfg!(windows)).is_some()).collect();
+    let can: Vec<&str> = SETUP_IDS.iter().copied().filter(|a| installer(a, cfg!(windows)).is_some()).collect();
     let done: serde_json::Map<String, Value> = j.done.iter().map(|(a, (ok, note))| (a.clone(), json!({"ok": ok, "note": note}))).collect();
     json!({"can": can, "now": j.now, "waiting": j.waiting, "done": done})
 }
@@ -152,6 +161,9 @@ fn install(ai: &str, limit: Duration) -> (bool, String) {
     let (status, last) = run_for(cmd, limit);
     paths::clear_which_cache();
     if paths::find_ai(ai).is_some() {
+        // A previously missing CLI may have a negative status cached for several minutes.
+        if ai == "opencode" { crate::opencode::load_models(); }
+        else { crate::signin::check(ai, true); }
         return (true, "Installed. Sign in to it next.".into());
     }
     let why = match status {
@@ -211,8 +223,10 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
         }
     };
     crate::procs::forget(child.id());
-    for r in readers {
-        let _ = r.join();
+    // A helper started by the installer can inherit its pipes and outlive the installer.
+    let drain = Instant::now() + Duration::from_millis(400);
+    while readers.iter().any(|r| !r.is_finished()) && Instant::now() < drain {
+        std::thread::sleep(Duration::from_millis(10));
     }
     if status.is_none() {
         return (None, "timed out".into());
@@ -269,8 +283,14 @@ mod tests {
         }
         let (ps, args) = installer("claude", true).unwrap();
         assert_eq!(ps, "powershell");
-        assert_eq!(args.last().unwrap(), "irm https://claude.ai/install.ps1 | iex");
-        assert!(installer("gemini", true).is_none() && installer("nope", false).is_none());
+        assert!(args.last().unwrap().contains("https://claude.ai/install.ps1"));
+        for id in ALL {
+            let (ps, args) = installer(id, true).expect(id);
+            assert_eq!(ps, "powershell");
+            assert!(args.contains(&"-NonInteractive".to_string()));
+            assert!(args.last().unwrap().contains("https://"));
+        }
+        assert!(installer("nope", true).is_none() && installer("nope", false).is_none());
     }
 
     #[test]
@@ -281,9 +301,8 @@ mod tests {
         assert!(not.is_empty());
         assert_eq!(plan(&s(&["all"]), |_| false, false, ALL).0, Vec::<String>::new(), "no install-everything");
         let (run, not) = plan(&s(&["claude", "gemini", "chatgpt", "opencode"]), |_| false, true, &["claude", "gemini", "chatgpt", "opencode"]);
-        assert_eq!(run, s(&["claude"]), "on Windows only Claude has an installer");
-        assert_eq!(not.len(), 3);
-        assert!(not[0].contains("antigravity.google"), "{not:?}");
+        assert_eq!(run, s(&["claude", "gemini", "chatgpt", "opencode"]));
+        assert!(not.is_empty());
         let (run, _) = plan(&s(&["opencode", "made-up"]), |_| false, false, ALL);
         assert_eq!(run, s(&["opencode"]), "one asked for; an unknown one is ignored");
     }

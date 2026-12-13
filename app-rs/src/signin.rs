@@ -4,7 +4,7 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     process::{ChildStdin, Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -112,7 +112,7 @@ pub fn offered(id: &str) -> bool {
     if let Some((ai, name)) = extra(id) {
         return crate::accounts::offered(ai) && crate::accounts::folder_of(ai, name).is_some();
     }
-    !cfg!(windows) && AIS.contains(&id)
+    AIS.contains(&id)
 }
 
 pub fn second_ready(id: &str) -> bool {
@@ -202,7 +202,7 @@ fn parse_codex_account(result: &Value) -> Answer {
 pub fn parse_agy(stdout: &str, stderr: &str, ok: bool) -> Answer {
     let known = if ok && stdout.lines().any(|l| l.split_once('\t').is_some_and(|(id, name)| !id.trim().is_empty() && !name.trim().is_empty())) {
         Known::In(None)
-    } else if !ok && stderr.to_lowercase().contains("please sign in") {
+    } else if !ok && [stdout, stderr].iter().any(|s| s.to_lowercase().contains("please sign in")) {
         Known::Out
     } else {
         Known::Unknown
@@ -224,6 +224,7 @@ fn due(known: &Known, asked_ago: Option<Duration>, asking: bool, logging_in: boo
 pub fn check(ai: &str, now: bool) {
     let Some(ai) = valid(ai) else { return };
     let go = with(ai, |e| {
+        if e.login.state == "waiting" { return false; }
         if now && e.asking {
             e.again = true;
             return false;
@@ -236,7 +237,13 @@ pub fn check(ai: &str, now: bool) {
     std::thread::spawn(move || {
         let mut forced = now;
         loop {
-            let answer = ask(ai);
+            let mut answer = ask(ai);
+            // Give a freshly completed login one chance to finish writing its credentials.
+            let confirming = |e: &mut Entry| e.login.state == "done" && !e.again && e.known == Known::Unknown;
+            if forced && !answer.verify && !matches!(answer.known, Known::In(_)) && with(ai, confirming) == Some(true) {
+                std::thread::sleep(Duration::from_millis(800));
+                if with(ai, confirming) == Some(true) { answer = ask(ai); }
+            }
             #[cfg(not(test))]
             let refresh_claude_models = ai == "claude" && matches!(&answer.known, Known::In(_));
             let again = with(ai, |e| take_answer_with(e, answer, forced));
@@ -254,6 +261,11 @@ pub fn check(ai: &str, now: bool) {
 fn take_answer(e: &mut Entry, answer: Answer) -> bool { take_answer_with(e, answer, true) }
 
 fn take_answer_with(e: &mut Entry, answer: Answer, forced: bool) -> bool {
+    if e.login.state == "waiting" {
+        e.asking = false;
+        e.again = false;
+        return false;
+    }
     if std::mem::take(&mut e.again) {
         e.asked = Some(Instant::now());
         return true;
@@ -331,12 +343,27 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
         std::thread::spawn(move || { let _ = Write::write_all(&mut pipe, text.as_bytes()); });
     }
-    fn read(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+    // Browser helpers can keep the CLI's output handles open after it exits.
+    // Keep bytes as they arrive so finishing a probe never depends on a helper exiting.
+    fn read(pipe: Option<impl Read + Send + 'static>) -> impl FnOnce(Instant) -> String {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let got = bytes.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut all = Vec::new();
-            if let Some(mut p) = pipe { let _ = p.read_to_end(&mut all); }
-            String::from_utf8_lossy(&all).into_owned()
-        })
+            if let Some(mut p) = pipe {
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = p.read(&mut chunk) {
+                    if n == 0 { break; }
+                    got.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
+                    if Arc::strong_count(&got) == 1 { break; }
+                }
+            }
+            let _ = tx.send(());
+        });
+        move |until| {
+            let _ = rx.recv_timeout(until.saturating_duration_since(Instant::now()));
+            String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+        }
     }
     let (out, err) = (read(child.stdout.take()), read(child.stderr.take()));
     let until = Instant::now() + limit;
@@ -349,8 +376,8 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     };
     procs::forget(pid);
     RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != pid);
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    status.map(|s| (out, err, s.success()))
+    let drain = until.min(Instant::now() + Duration::from_millis(300));
+    status.map(|s| (out(drain), err(drain), s.success()))
 }
 
 #[cfg(test)]
@@ -430,7 +457,7 @@ fn tool_env(cmd: &mut Command, id: &str) -> bool {
 // the next status poll picks up installs from Settings or the terminal.
 fn poll_accounts(now: bool) {
     for ai in ids() {
-        if tool(ai) == "claude" && paths::find_agent().is_none() { continue; }
+        if paths::find_ai(tool(ai)).is_none() { continue; }
         check(ai, now);
     }
 }
@@ -737,26 +764,34 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         std::thread::sleep(LOGIN_WAIT);
         if with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting") == Some(true) { login_cancel(ai); }
     });
-    let (mut stdin, stdout) = (child.stdin.take(), child.stdout.take());
+    let (mut stdin, mut stdout) = (child.stdin.take(), child.stdout.take());
+    // Only the Gemini ACP exchange requires stdin and stdout to drive completion.
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    if !acp && let Some(pipe) = stdout.take() {
+        std::thread::spawn(move || {
+            let mut last = String::new();
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                if link { note_link(ai, pid, &line); }
+                if let Some(r) = reason(&line) { last = r; }
+            }
+            let _ = out_tx.send(last);
+        });
+    }
     std::thread::spawn(move || {
-        let (mut last, mut answered) = (String::new(), None);
+        let mut answered = None;
         if acp && let Some(input) = stdin.as_mut() { let _ = writeln!(input, "{}", acp_initialize()); let _ = input.flush(); }
         for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
-            if acp {
-                match acp_line(&line) {
-                    Acp::Authenticate(req) => if let Some(input) = stdin.as_mut() { let _ = writeln!(input, "{req}"); let _ = input.flush(); }
-                    Acp::Ended(how) => { answered = Some(how); break; }
-                    Acp::Other => {}
-                }
-                continue;
+            match acp_line(&line) {
+                Acp::Authenticate(req) => if let Some(input) = stdin.as_mut() { let _ = writeln!(input, "{req}"); let _ = input.flush(); }
+                Acp::Ended(how) => { answered = Some(how); break; }
+                Acp::Other => {}
             }
-            if link { note_link(ai, pid, &line); }
-            if let Some(r) = reason(&line) { last = r; }
         }
         drop(stdin);
         if acp { paths::end_trees(&[pid]); }
         let exited = child.wait().is_ok_and(|s| s.success());
         procs::forget(pid);
+        let last = if acp { String::new() } else { out_rx.recv_timeout(Duration::from_millis(300)).unwrap_or_default() };
         let on_err = said_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
         let (ok, why) = match (acp, answered) {
             (true, Some(Ok(()))) => (true, String::new()),
@@ -773,6 +808,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
                     e.login.state = if ok { "done" } else { "failed" };
                     e.login.message = if ok { String::new() } else { why };
                     e.known = Known::Unknown;
+                    e.asked = None;
                 }
             }
             mine
@@ -1128,10 +1164,10 @@ mod tests {
         assert_eq!(failure_of("claude:claude-2-first", "Not logged in", false, true), app("Claude account 2 is not signed in. Sign in, then send your message again."));
         crate::accounts::stand_in(false, false);
         assert_eq!(confirm_line("claude", &Known::In(None)), "Claude says it is signed in. Signing in again replaces that sign-in, also outside Fridae. Press again to go on.");
-        // OpenCode has its own sign-in and its own lines; ChatGPT is not offered; nor is anything on Windows
+        // OpenCode has its own sign-in and its own lines.
         assert_eq!(failure_of("opencode", "Not logged in", false, false), as_said("Not logged in", false));
         assert_eq!(failure_of("claude", "Not logged in \u{b7} Please run /login", false, false), as_said("Not logged in \u{b7} Please run /login", false));
-        if !cfg!(windows) {
+        {
             // each of the app's lines is one the page can put a button beside: short, and it never sends the user to a terminal
             for line in [CLAUDE_SIGNED_OUT, crate::cursor::SIGNED_OUT, antigravity::SIGNED_OUT] {
                 assert!(!line.contains("terminal") && !line.contains('`') && line.matches(". ").count() == 1, "{line}");
@@ -1183,6 +1219,26 @@ mod tests {
         assert_eq!(reason("   "), None);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn status_does_not_wait_for_a_helper_that_inherited_the_pipe() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 3 & echo signed"]);
+        let start = Instant::now();
+        let (out, _, ok) = run_limited(cmd, Duration::from_secs(1)).unwrap();
+        assert!(ok && out.trim() == "signed");
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_probe_started_before_login_cannot_change_the_account_during_login() {
+        let mut e = Entry { known: Known::Out, asking: true, login: Login { state: "waiting", ..Default::default() }, ..Default::default() };
+        assert!(!take_answer(&mut e, Answer { known: Known::In(None), ..Default::default() }));
+        assert_eq!(e.known, Known::Out);
+        assert!(!e.asking);
+        assert_eq!(parse_agy("Please sign in", "", false).known, Known::Out);
+    }
+
     #[test]
     fn the_page_is_told_where_each_sign_in_stands() {
         let e = Entry { known: Known::In(Some("someone@example.com".into())), ..Default::default() };
@@ -1193,7 +1249,7 @@ mod tests {
         // every one of the three is in the status, and nothing else
         let all = state();
         assert_eq!(all.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["chatgpt", "claude", "cursor", "gemini"]);
-        assert!(offered("claude") == !cfg!(windows) && offered("chatgpt") == !cfg!(windows) && !offered("opencode"));
+        assert!(AIS.into_iter().all(offered) && !offered("opencode"));
         // a second account's sign-in is offered only once that account exists, and is Claude's own tool
         assert!(!offered("claude:claude-2-standin") && all.get("claude:claude-2-standin").is_none() && tool("claude:claude-2-standin") == "claude" && tool("cursor") == "cursor");
         assert_eq!(login_state("claude:claude-2-standin")["offered"], false);

@@ -1,17 +1,20 @@
+import { Fold } from "./Fold";
 /* Settings, Skills: import/tidy actions, overlapping skill/note decision cards, and searchable skills library. */
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { useStore } from "../store";
 import { ago } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
-import { Lens, Pin, ScriptsMark } from "../ui/icons";
+import { SearchBar } from "../sidebar/SearchBar";
+import { Pin, ScriptsMark } from "../ui/icons";
 import { shown } from "./state";
 import { SK_APPLIES, SK_OWNER, changed, sk, skAcceptAll, skCheckNotes, skDecide, skFrom, skHeadline, skHome, skImport, skLabels, skOpen, skPinned, skSideInfo, skSortedClose, skSortedShown } from "./skills-data";
 
 function Side(p: { tag: string; name: string; who?: string; desc?: string; where?: string; whereTitle?: string; scripts?: boolean; children?: ComponentChildren }) {
   return (
     <div class="sk-side">
-      {p.scripts && <p class="sk-scripts" title="This skill carries programs an AI may run on this computer. Read them before you keep it.">{ScriptsMark}<span>Has scripts: runs on your Mac</span></p>}
+      {p.scripts && <p class="sk-scripts" title="This skill carries programs an AI may run on this computer. Read them before you keep it.">{ScriptsMark}<span>Includes scripts that can run on this computer</span></p>}
       <em>{p.tag}</em><b>{p.name || "Untitled"}</b>
       {p.who && <p class="sk-who">{p.who}</p>}{p.desc && <p class="sk-desc">{p.desc}</p>}{p.where && <code title={p.whereTitle || p.where}>{p.where}</code>}
       {p.children}
@@ -36,7 +39,7 @@ function DecisionCard({ d, said }: { d: any; said?: string }) {
           : <><Side tag="In use" name={d.a} who={who(a, a.origin === "project" ? "this project's" : "")} desc={a.description} where={a.source || skHome(d.a_dir)} whereTitle={[a.source, d.a_dir].filter(Boolean).join("\n")} scripts={a.scripts} />
             <Side tag="New" name={d.b} who={who(b, from ? "from " + from : "")} desc={b.description} where={b.source || skHome(d.source || d.b_dir)} whereTitle={[b.source, d.source || d.b_dir].filter(Boolean).join("\n")} scripts={b.scripts} /></>}
       </div>
-      {!rec ? <div class="plain-words sk-rec none"><b>No suggestion yet</b><p>A cheap AI reads both and suggests one when one is connected (Settings, Connections). You can decide without it.</p><small class="sk-by"></small></div>
+      {!rec ? <div class="plain-words sk-rec none"><b>No suggestion yet</b><p>Connect an AI in Settings › AIs for suggestions, or choose a version yourself.</p><small class="sk-by"></small></div>
         : <div class={"plain-words sk-rec" + (pick ? "" : " none")}><b>{pick ? "Suggested: " + labels[pick] : "No clear pick"}</b>{rec.why && <p>{rec.why}</p>}<small class="sk-by">{rec.by ? "by " + rec.by : ""}</small></div>}
       {canMerge && <details class="moreinfo sk-merged"><summary>See the merged version</summary><pre>{rec.merged}</pre></details>}
       <div class="act">
@@ -54,6 +57,11 @@ function DecisionCard({ d, said }: { d: any; said?: string }) {
 function Library() {
   const [open, setOpen] = useState(() => { try { return localStorage.getItem("skills-shown") !== "0"; } catch { return true; } });
   const [filter, setFilter] = useState("");
+  const navigation = useStore(s => s.settings);
+  // Reveal search results for this visit. Only Show/Hide changes the user's preference.
+  useLayoutEffect(() => {
+    if (navigation.target === "set-your-skills") setOpen(true);
+  }, [navigation]);
   const fold = () => { try { localStorage.setItem("skills-shown", open ? "0" : "1"); } catch {} setOpen(!open); };
   const all: any[] = sk.data ? (sk.data.skills || []).slice().sort((x: any, y: any) => (+skPinned(y) - +skPinned(x)) || (x.name || x.id || "").localeCompare(y.name || y.id || "")) : [];
   const words = filter.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -62,21 +70,19 @@ function Library() {
   return (
     <Group id="set-your-skills" find="library pinned" titleCls="sk-h" title={<>Your skills <span id="sk-n">{sk.data ? (list.length === all.length ? String(all.length) : `${list.length} of ${all.length}`) : ""}</span></>}
       act={<button class="pill sm" id="sk-fold" aria-expanded={open} aria-controls="sk-body" onClick={fold}>{open ? "Hide" : "Show"}</button>} boxId="sk-body" boxHidden={!open}>
-      <div class="sk-search-wrap">
-        <span class="sk-search-ico" aria-hidden="true">{Lens}</span>
-        <input type="search" id="sk-filter" value={filter} onInput={(e) => setFilter((e.target as HTMLInputElement).value)} placeholder="Search skills by name, scope, or keyword…" autocomplete="off" spellcheck={false} aria-label="Filter your skills" />
+      <div class="sb-morph sk-search-wrap">
+        <SearchBar id="sk-filter" label="Filter your skills" placeholder="Search skills" value={filter} onValue={setFilter} />
       </div>
-      <div class="sk-grid" id="sk-list">
+      <div id="sk-list">
         {!sk.data ? <p class="sub">Loading...</p>
           : !list.length ? <p class="sub">{all.length ? `No skill matches “${words.join(" ")}”.` : "No skills yet."}</p>
           : list.map((s) => {
             const meta = [SK_OWNER[s.owner] || s.owner, SK_APPLIES[s.applies] || ""].filter(Boolean).join(" · ");
             return (
-              <div class="sk-card" key={s.id || s.name}>
-                <div class="sk-card-top"><b>{s.name || s.id}</b>{skPinned(s) && <span class="sk-pin" title="Pinned in every AI's instructions">{Pin}</span>}{meta && <span class="sk-badge">{meta}</span>}</div>
-                {s.description ? <small title={s.description}>{s.description}</small> : null}
-              </div>
-            );
+              <Fold key={s.id || s.name} cls="sf-skill" hint={meta}
+                title={<>{s.name || s.id}{skPinned(s) && <span class="sk-pin" role="img" aria-label="Pinned" title="Pinned in every AI’s instructions">{Pin}</span>}</>}>
+                <p>{s.description || s.name || s.id}</p>
+              </Fold>);
           })}
       </div>
     </Group>
@@ -112,18 +118,22 @@ export function Skills() {
           </div>
         </div>
       )}
-      <Group id="set-import" title="Import and tidy up">
-        <SettingsRow id="set-sk-import" title="Import skills" desc="Scan Claude Code, Codex, Cursor, OpenCode, and Gemini folders for new skills."
-          ctl={<button class="pill sm" id="sk-import" disabled={sk.importing} onClick={skImport}>Import now</button>}>
-          <p class="sr-status" id="sk-import-note" role="status">{sk.importNote}</p>
-        </SettingsRow>
-        <SettingsRow id="set-sk-notes" title="Check notes" desc="Find duplicate or conflicting notes across your library."
-          ctl={<button class="pill sm" id="sk-notes" disabled={sk.checking} onClick={skCheckNotes}>Check now</button>} after={<p class="sub sk-err" id="sk-err" role="status">{sk.err}</p>}>
-          <p class="sr-status" id="sk-notes-note" role="status">{sk.notesNote}</p>
-        </SettingsRow>
-      </Group>
       <Decisions />
       <Library />
+      <div class="sg">
+        <Fold title="Import skills and check notes" id="set-import">
+          <div class="sg">
+            <SettingsRow id="set-sk-import" title="Import skills" desc="Scan Claude Code, Codex, Cursor, OpenCode, and Gemini folders for new skills."
+              ctl={<button class="pill sm" id="sk-import" disabled={sk.importing} onClick={skImport}>Import now</button>}>
+              <p class="sr-status" id="sk-import-note" role="status">{sk.importNote}</p>
+            </SettingsRow>
+            <SettingsRow id="set-sk-notes" title="Check notes" desc="Find duplicate or conflicting notes across your library."
+              ctl={<button class="pill sm" id="sk-notes" disabled={sk.checking} onClick={skCheckNotes}>Check now</button>} after={<p class="sub sk-err" id="sk-err" role="status">{sk.err}</p>}>
+              <p class="sr-status" id="sk-notes-note" role="status">{sk.notesNote}</p>
+            </SettingsRow>
+          </div>
+        </Fold>
+      </div>
     </>
   );
 }

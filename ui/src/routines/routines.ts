@@ -188,6 +188,8 @@ async function postRoutine(body: Record<string, unknown>, machine = activeMachin
   return r;
 }
 
+export const saveRoutine = (data: Pick<Routine, "name" | "prompt" | "schedule" | "project" | "agent_id">, id?: string, machine = activeMachine) =>
+  postRoutine({ ...data, action: id ? "update" : "create", id }, machine);
 export const deleteRoutine = (id: string, machine = activeMachine) => postRoutine({ action: "delete", id }, machine);
 export const toggleRoutine = (id: string, enabled: boolean, machine = activeMachine) => postRoutine({ action: "toggle", id, enabled }, machine);
 export const runRoutineNow = (id: string, machine = activeMachine) => postRoutine({ action: "run_now", id }, machine);

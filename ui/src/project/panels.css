@@ -1,0 +1,114 @@
+/* One set of controls at the right of the chat bar. */
+.ps-tools,.ps-tools .ctx-top { display:flex; align-items:center; gap:6px; margin:0; flex:none }
+.ps-tools :is(.icon,.ctx-btn,.ctx-meter) { display:grid; place-items:center; width:34px; height:34px; padding:0; border:0; background:none; border-radius:var(--r-s); color:var(--dim) }
+.ps-tools :is(.icon,.ctx-btn,.ctx-meter) svg { width:17px; height:17px }
+.ps-tools .icon.on,.ps-tools :is(.icon,.ctx-meter,.ctx-btn):hover:not(:disabled) { color:var(--text); background:var(--ctl-hover) }
+.ps-caret { flex:none; color:var(--dim); transition:transform var(--t-mid) var(--ease) }
+#b-proj[aria-expanded=true] .ps-caret, #project-settings[aria-expanded=true] svg:last-child { transform:rotate(180deg) }
+#b-proj.with-ico>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+
+/* Project shortcuts and expandable settings. */
+#pd.drawer { inset:0; margin:auto; height:fit-content; max-height:90vh; transform:none; transition:none }
+#pd.drawer .plate { padding:16px; overflow:auto }
+#pd.drawer .pd-close-btn { align-self:flex-end }
+.sky-panel { --inset:24px; outline:none }
+.sky-panel .pd-btn:not(.primary,.danger-fill):hover:not(:disabled) { background:var(--ctl-hover); color:var(--text) }
+.project-strip .pd-path-row { padding:0; height:23px; gap:4px; border:0; background:none }
+.project-strip .pd-path-row>svg { display:none }
+.project-strip .pd-path-text { flex:0 1 auto }
+.project-strip .pd-quick { padding:0 var(--inset) 16px }
+.project-strip .pd-quick .pd-btn { min-height:34px; padding:0 12px }
+#project-settings,#pd-del-start { margin-left:auto }
+.ps-settings,.project-strip>.ps-line,.project-strip #pd-icon-picker { margin:0 var(--inset) }
+.ps-line,.ps-name { display:flex; align-items:center; gap:8px; min-width:0; font-size:13px }
+.ps-line { flex-wrap:wrap; min-height:66px; padding:10px 0; border-top:1px solid var(--line) }
+.ps-line .pd-input { flex:1; min-width:100px; border-color:var(--outline) }
+.ps-name { max-width:36%; font-weight:500; min-height:32px }
+.ps-name>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.ps-name>svg { color:var(--dim); flex:none }
+.ps-label { color:var(--dim); min-width:88px }
+.ps-line .pd-danger-bar { background:none; border:none; height:32px; font-size:13px; padding:0 10px }
+.ps-line .ps-danger,.ps-line .pd-danger-l { color:var(--dim) }
+.ps-line .ps-danger:hover,.ps-line .pd-danger-bar:hover .pd-danger-l { color:var(--bad-ink) }
+
+/* Changes sections share one sky and sliding tab bar. */
+.changes-panel .cd-x { margin-left:auto; align-self:flex-start; background:color-mix(in srgb,var(--bg) 76%,transparent); border-radius:50%; color:var(--text) }
+.changes-panel .wg-tabs { margin:0 var(--inset) 14px; border-radius:11px }
+.changes-panel .wg-tab { min-width:60px; flex:1 1 0; padding:0 5px }
+.changes-panel .cd-sheet,.repo-panel { padding:0; border-top:1px solid var(--line) }
+.changes-panel .cd-head { padding:12px var(--inset); min-height:56px }
+.cd-split { display:grid; grid-template-columns:minmax(180px,30%) minmax(0,1fr); min-height:215px }
+.cd-split .cd-files,.cd-split .cd-scroll { padding:0; min-width:0; max-height:min(360px,46vh); scrollbar-width:thin }
+.cd-split .cd-files { display:block; border:0; border-right:1px solid var(--line); padding:10px }
+.cd-split .cd-files button { display:flex; width:100%; padding:0 10px; min-height:41px; background:none; border-radius:var(--r-s); text-align:left }
+.cd-split .cd-files button:is([aria-pressed=true],:hover) { background:var(--ctl-hover) }
+.cd-split .cd-files small { display:block; padding:9px 10px; color:var(--dim); font-size:12px; overflow-wrap:anywhere }
+.cd-split .cd-file { border:0; border-radius:0; margin:0; background:none }
+.cd-split .cd-fhw { flex-wrap:wrap; background:none; padding:4px 10px }
+.cd-split .cd-fh { flex-basis:100% }
+.cd-split .cd-fh .cd-st { background:none; color:var(--dim) }
+.cd-split .cd-fhw .cd-acts { width:100%; max-width:none; opacity:1; flex-wrap:wrap; padding:0 4px 5px }
+.cd-split .cd-act { height:28px }
+.cd-split .cd-rv { margin-left:auto; flex-wrap:wrap; max-width:100% }
+
+/* Git workspace. */
+.repo-panel .pd-card { border:0; background:none; border-radius:0 }
+.repo-panel .pd-card-head { padding:12px var(--inset); min-height:56px }
+.repo-panel .pd-branch-btn { background:none; padding:0; font-size:14px }
+.repo-latest { display:flex; align-items:center; gap:10px; font-size:12.5px; color:var(--dim); min-width:0; max-width:60% }
+.repo-latest span,.repo-folder span,.repo-file span,.repo-sync button span,.repo-columns .pd-composer-bar span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.repo-latest code,.repo-file .m,.repo-panel .pd-branch-btn svg:first-child { color:color-mix(in srgb,#569eff 75%,var(--text)) }
+.repo-latest time { flex:none; font-size:12px; color:var(--faint) }
+.repo-columns { display:grid; grid-template-columns:minmax(0,1.04fr) minmax(0,1fr); padding:18px var(--inset) 24px; gap:44px }
+.repo-caption,.repo-file,.repo-folder,.repo-sync { display:flex; align-items:center; gap:8px; font-size:13px; min-width:0 }
+.repo-caption { min-height:32px; justify-content:space-between; margin-bottom:10px }
+.repo-caption h3 { font-size:13.5px; margin:0; font-weight:600 }
+.repo-caption span,.repo-panel #pd-write,.repo-note { color:var(--dim); font-size:12px }
+.repo-tree { max-height:232px; overflow:auto; scrollbar-width:thin }
+.repo-folder { height:32px; max-width:100%; color:var(--dim) }
+.repo-file { border-left:1px solid var(--line); margin-left:6px; padding-left:16px; height:36px }
+.repo-file svg,.repo-folder svg { flex:none; color:var(--dim) }
+.repo-file small { margin-left:auto; color:var(--dim); font-size:12px }
+.repo-file :is(.a,.u) { color:var(--pd-git-a) }
+.repo-file .d { color:var(--pd-git-d) }
+.repo-columns .pd-composer-wrap { padding:0; border:0 }
+.repo-columns .pd-composer { border:1px solid var(--outline); border-radius:16px; padding:14px }
+.repo-columns #pd-msg { min-height:90px; font-size:14px }
+.repo-columns .pd-composer-bar { font-size:13px; color:var(--dim) }
+.repo-columns .pd-composer-bar span { flex:1 }
+.repo-columns #pd-commit { padding:0 15px; min-height:34px }
+.repo-note { margin:12px 3px 0 }
+.repo-panel .pd-clean-bar { flex-direction:column; justify-content:center; padding:36px; gap:12px }
+.repo-panel .pd-commit:focus { background:var(--hover); outline:none }
+.repo-sync { padding:14px var(--inset); border-top:1px solid var(--line); flex-wrap:wrap }
+.repo-sync .pd-sync-pair { display:flex }
+.repo-sync .pd-btn.quiet { padding:0; min-width:0; max-width:100% }
+.repo-panel :is(.pd-remote-body,.pd-commits) { padding-inline:var(--inset) }
+@container (max-width:660px) {
+  .sky-heading,.project-strip .pd-quick,.repo-sync,.repo-columns,.repo-panel .pd-card-head,.changes-panel .cd-head { padding-inline:14px }
+  .changes-panel .wg-tabs,.ps-settings { margin-inline:12px }
+  .repo-columns,.cd-split { grid-template-columns:minmax(0,1fr); gap:8px }
+  .cd-split .cd-files { border:0; max-height:130px }
+  .repo-panel .pd-card-head { flex-wrap:wrap }
+  .repo-latest,.ps-name { max-width:100% }
+  .repo-tree { max-height:136px }
+  .repo-columns #pd-msg { min-height:48px; height:48px }
+  .repo-columns .pd-composer { padding:10px }
+  .ps-label { flex-basis:100% }
+  #project-settings,#pd-del-start { margin-left:0 }
+}
+.sky-heading :is(.pd-ico-trigger,.t3-badge.xl) { width:44px; height:44px; border-radius:12px }
+.sky-heading .t3-badge.xl svg { width:24px; height:24px }
+.ps-tools .ctx-meter.warn { color:var(--warn-ink) }
+.ps-tools .ctx-meter.bad { color:var(--bad-ink) }
+.repo-panel .pd-branch-btn,.repo-panel .pd-card-title-grp { min-width:0; max-width:100% }
+.repo-panel .pd-branch-btn span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+@container (max-width:480px) {
+  .changes-panel .wg-tab { font-size:12px; min-width:54px }
+  .changes-panel .wg-tab:first-of-type { min-width:70px }
+  .repo-caption { flex-wrap:wrap }
+  .repo-sync .pd-meta-stat { display:none }
+  .repo-panel .pd-card-title-grp { flex:1 0 100% }
+  .cd-split .cd-fh .cd-pm { display:none }
+  .repo-panel .pd-branch-btn { flex:1 }
+}

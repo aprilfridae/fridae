@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
 import { cap } from "./md";
 import { at as machinePath, machineOf } from "../remote/route";
-import { C } from "./compose";
+import { C, composerId } from "./compose";
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
 import { foldAppTools } from "./appTools";
@@ -270,7 +270,7 @@ export function askNight(p: any) {
   const tl = tlOf(p);
   for (const r of tl.rows.filter((x) => x.k === "nightask")) drop(tl, r);
   put(tl, mk("nightask", { p, busy: "", said: "", files: false }));
-  if (p.id === H.current) toLatest(tl);
+  if (p.id === composerId()) toLatest(tl);
 }
 
 function studioWaitLine(p: any, on: boolean) {
@@ -384,7 +384,7 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
     lastCompacted: false, studio: !!e.studio, carried: e.auto ? (p.carried || 0) + 1 : 0,
   });
   studioWaitLine(p, !!e.studio_waiting);
-  if (e.auto) { if (e.agent === H.current) poke(); return "auto"; }
+  if (e.auto) { if (e.agent === composerId()) poke(); return "auto"; }
   p.lastAsk = e.text || "";
   let you: Row | null = null;
   for (let i = tl.rows.length - 1; i >= 0; i--) {
@@ -501,12 +501,12 @@ export function event(p: any, e: any): string | void {
     case "agent_cleared":
       tl.rows.length = 0; resetPane(p);
       Object.assign(p, { btw: { open: false, items: [] }, started: false, busy: false, now: "", last: "Idle", replay: false });
-      opened(p); statusTick(p); if (e.agent === H.current) poke(); return;
+      opened(p); statusTick(p); if (e.agent === composerId()) poke(); return;
     case "agent_persistent":
     case "agent_owner":
       if (e.kind === "agent_persistent") p.persistent = !!e.persistent;
       else p.agentOwner = typeof e.agent_owner === "string" ? e.agent_owner : "";
-      statusTick(p); if (e.agent === H.current) poke(); return;
+      statusTick(p); if (e.agent === composerId()) poke(); return;
     case "helper_started": {
       const x = xpLink(p, e.helper, e.name, e.expert, e.runs_on);
       if (x.row) { if (x.part) { x.row.parts = x.row.parts.filter((q: Part) => q !== x.part); touch(x.row); } else drop(tl, x.row); }
@@ -551,7 +551,7 @@ export function event(p: any, e: any): string | void {
       break;
     }
     case "renamed": p.name = e.name; break;
-    case "tree": p.tree = { wanted: !!e.wanted, tree: e.tree || null, borrowed: !!e.borrowed }; if (e.agent === H.current) poke(); break;
+    case "tree": p.tree = { wanted: !!e.wanted, tree: e.tree || null, borrowed: !!e.borrowed }; if (e.agent === composerId()) poke(); break;
     case "tree_note": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null; break;
     case "account":
       p.account = e.account; p.accountPick = 0;
@@ -720,7 +720,7 @@ export function event(p: any, e: any): string | void {
   if (p.nightRow) paintNightTag(p);
   if (STATUS_TICK_KINDS.has(e.kind)) statusTick(p);
   const goEnd = e.kind === "user" || (e.kind === "queued" && queueGrew);
-  if (e.agent === H.current) { poke(); if (goEnd) toLatest(tl); }
+  if (e.agent === composerId()) { poke(); if (goEnd) toLatest(tl); }
   else if (live && tl.subs.size > 0 && goEnd) toLatest(tl);
 }
 

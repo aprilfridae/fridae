@@ -1,0 +1,51 @@
+.ag-profile { --row-inset: 16px; min-width: 0; gap: 19px; container: agent-profile / inline-size; }
+.ag-profile-head, .ag-profile-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ag-profile-head .wg-tabs { width: 208px; margin: 0; }
+.ag-profile-head .wg-tab { flex: 1; min-width: 0; }
+.ag-profile-actions .pill { min-width: 72px; }
+.ag-profile .sr { padding: 0 var(--row-inset); }
+.ag-profile .sr-in { min-height: 50px; padding: 9px 0; align-items: center; flex-direction: row; flex-wrap: wrap; gap: 8px 14px; }
+.ag-profile .sr-text { flex: 1 1 105px; overflow-wrap: anywhere; }
+.ag-profile .sr-ctl { width: auto; min-width: 0; max-width: 100%; flex-wrap: wrap; }
+.ag-profile .sf-fold-in .sr { padding-inline: 0; border-radius: 0; }
+.ag-profile .sf-fold-in .sr + .sr { border-top: 1px solid var(--line); }
+.ag-profile :is(.pill:not(.main),.field,.wg-tabs,.r-sel) { border: 1px solid var(--outline); }
+.ag-profile :is(.field,.r-sel) { min-width: 0; max-width: 100%; }
+.ag-profile :is(.field,.r-sel):focus-visible { box-shadow: inset 0 0 0 1px var(--focus); }
+.ag-profile .ag-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.ag-profile .ag-field { width: 100%; }
+.ag-profile .ag-num-in { flex: none; }
+.ag-profile .ag-skill-list { max-height: 15rem; overflow-y: auto; overscroll-behavior: contain; }
+.ag-profile .ag-skill-list:empty { display: none; }
+.ag-identity { display: flex; align-items: center; gap: 20px; padding: 18px 20px; }
+.ag-identity .t3-badge.xl { width: 56px; height: 56px; font-size: 22px; border-radius: 25%; }
+.ag-id-text { display: flex; flex: 1; min-width: 0; flex-direction: column; align-items: stretch; gap: 8px; }
+.ag-id-text input.field { font-size: 13.5px; flex: auto; width: 100%; height: 32px; background: var(--panel); }
+.ag-id-text input:first-child { font-weight: 550; font-size: 14px; }
+.ag-id-text small[role=alert] { color: var(--bad-ink); }
+.ag-profile .pd-swatch { width: 23px; height: 23px; border-radius: 50%; color: white; border: 1px solid var(--line); box-shadow: none; }
+.ag-profile .pd-swatch.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3px var(--outline); }
+.ag-profile .pd-swatches { display: flex; flex-wrap: wrap; gap: 11px; align-items: center; padding-block: 3px; }
+.ag-instructions { padding: 12px 16px 15px; font-size: 14px; font-weight: 500; }
+.ag-instructions label { display: block; overflow-wrap: anywhere; line-height: 1.5; }
+.ag-instructions textarea.field { height: 80px; width: 100%; display: block; font: 400 13.5px/1.55 var(--sans); padding: 9px 12px; resize: vertical; margin-top: 9px; background: var(--panel); }
+@container agent-profile (max-width: 500px) {
+  .ag-profile-head .wg-tabs { width: 142px; }
+  .ag-profile-head .wg-tab { padding-inline: 5px; font-size: 12px; }
+  .ag-profile-actions .pill { min-width: 0; padding-inline: 10px; }
+  .ag-profile .sr-text { flex-basis: 75px; }
+  .ag-identity { padding: 14px; gap: 12px; }
+  .ag-identity .t3-badge.xl { width: 42px; height: 42px; font-size: 17px; }
+  .ag-profile .pd-swatches { gap: 9px; }
+  .ag-profile .pd-swatch { height: 21px; width: 21px; }
+  .ag-instructions textarea.field { height: 110px; }
+  .ag-profile :is(.ag-np-row,.ag-np-add) { grid-template-columns: minmax(0,1fr); }
+}
+@container agent-profile (max-width: 345px) {
+  .ag-profile-head .wg-tabs { width: 130px; }
+  .ag-profile-actions { gap: 5px; }
+  .ag-profile-actions .pill { font-size: 11.5px; padding-inline: 7px; }
+  .ag-profile .pd-swatches { gap: clamp(4px, (100cqi - 190px) / 9, 8px); }
+  .ag-profile .pd-swatch { width: 19px; height: 19px; }
+  .ag-profile .sr-ctl .wg-tab { font-size: 11.5px; padding-inline: 6px; }
+}

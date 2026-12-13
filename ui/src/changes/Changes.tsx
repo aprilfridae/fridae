@@ -1,17 +1,24 @@
 import { Coffee } from "../ui/Coffee";
 /* Per-turn and whole-chat file diff sheet (after T3 Code's DiffPanel.tsx, MIT; see THIRD_PARTY.md). */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { cell } from "../store";
+import { createContext } from "preact";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { cell, useStore } from "../store";
 import { api } from "../api";
 import { H } from "../chat/host";
 import { useTick } from "../chat/chatStore";
 import { labelOf, MAC } from "../palette/keys";
 import { setText, text } from "../chat/compose";
-import { machineOf } from "../remote/route";
+import { isHome, machineOf } from "../remote/route";
 import { findClose } from "../chat/Find";
 import { head } from "../chat/Head";
 import { highlight, langOf } from "../chat/highlight";
 import { esc as escHtml } from "../chat/md";
+import { Repository, useRepository, refreshRepository, type ChangeTab } from "../project/Repository";
+import { Skyline } from "../project/Skyline";
+import { baseName } from "../project/kind";
+import { projectBadgeFor } from "../sidebar/ProjectBar";
+import { ProjectBadgeMark } from "../ui/projectIcon";
+import { SlideTabs, type SlideTabItem } from "../ui/SlideTabs";
 import "./changes.css";
 
 type Line = { t: " " | "-" | "+" | "@" | "\\"; text: string; old?: number; neu?: number };
@@ -119,7 +126,8 @@ export function changesOpen(chat: string, pick?: number) {
   findClose(); head.closeConv(); peekGone();
   sheet.set({ open: true, chat, pick: nextPick, n: s.n + 1 });
 }
-export const changesShown = (s: { open: boolean; chat: string }) => s.open && s.chat === H.current && listOf(s.chat).length > 0;
+export const projectPath = () => H.curProj && !isHome(H.curProj) ? H.curProj : "";
+export const changesShown = (s: { open: boolean; chat: string }) => s.open && s.chat === (H.current || "") && (!!projectPath() || chatHasChanges(s.chat));
 
 export const peek = cell({ chat: "", n: 0 });
 const PEEK_MS = 5000;
@@ -141,10 +149,9 @@ export function SeeChanges() {
 }
 export function changesClose() { const s = sheet.get(); if (s.open) sheet.set({ ...s, open: false }); }
 export function changesToggle() {
-  const s = sheet.get(), id = H.current;
+  const s = sheet.get(), id = H.current || "";
   if (s.open && s.chat === id) { changesClose(); return; }
-  if (!id) return;
-  if (!chatHasChanges(id)) { H.sayTop?.(missedNote(id) || "This chat hasn't changed any files yet."); return; }
+  if (!projectPath() && !chatHasChanges(id)) { H.sayTop?.(missedNote(id) || "This chat hasn't changed any files yet."); return; }
   changesOpen(id);
 }
 
@@ -195,8 +202,9 @@ export function quoteOf(path: string, status: string, lines: Line[], at: number)
   return `About this change in ${path}${where}:\n${fence}diff\n${bodyText}\n${fence}\n\n`;
 }
 
-function askAbout(q: string) {
-  changesClose();
+const CloseChanges = createContext(changesClose);
+function askAbout(q: string, close: () => void) {
+  close();
   requestAnimationFrame(() => { const was = text().replace(/\s+$/, ""); setText(was ? was + "\n\n" + q : q, true); });
 }
 
@@ -220,7 +228,7 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
     if (busy.current) return;
     busy.current = true; setRv(start);
     api(url, body)
-      .then((x) => { if (x?.ok) setRv(onOk(x)); else { setRv(fail); H.sayTop?.(x?.error || errMsg); } })
+      .then((x) => { if (x?.ok) { setRv(onOk(x)); if (H.current === r.chat) refreshRepository(projectPath()); } else { setRv(fail); H.sayTop?.(x?.error || errMsg); } })
       .catch(() => { setRv(fail); H.sayTop?.(netMsg); })
       .finally(() => { busy.current = false; });
   };
@@ -244,6 +252,7 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
 
 const FOLD_MS = 260;
 function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolean; toggle(): void; id: string; r: Range; where: string }) {
+  const close = useContext(CloseChanges);
   const rvKey = `${r.chat}|${r.before}|${r.after}|${f.path}`;
   const [all, setAll] = useState(false), [rv, setRvState] = useState<Rv>(() => rvKept.get(rvKey) || { k: "idle" });
   const setRv = (x: Rv) => { if (x.k === "idle" || x.k === "ask") rvKept.delete(rvKey); else rvKept.set(rvKey, x); setRvState(x); };
@@ -266,7 +275,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
   }, [open]);
   const lines = useMemo(() => (foldShown ? parsedOf(f) : []), [foldShown, f]);
   const rows = useMemo(() => foldShown ? stacked(lines, all ? lines.length : Math.min(SHOW, lines.length), langOf(f.path),
-    at => askAbout(quoteOf(f.path, f.status, lines, at))) : null, [lines, all, foldShown, f.path, f.status]);
+    at => askAbout(quoteOf(f.path, f.status, lines, at), close)) : null, [lines, all, foldShown, f.path, f.status]);
   const name = f.path.split("/").pop() || f.path, dir = f.path.slice(0, f.path.length - name.length);
   const held = rv.k !== "idle", reverted = rv.k === "done" || rv.k === "undoing";
   const reveal = () => api("/api/reveal", { path: `${where}/${f.path}` }).then((x) => { if (!x?.ok) H.sayTop?.("That file isn't there any more, or can't be shown here."); }, () => { H.sayTop?.("Could not reach the app."); });
@@ -280,7 +289,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
           <span class="cd-pm">{f.add !== null && <i class="a">+{f.add}</i>}{f.del !== null && <i class="d">−{f.del}</i>}{f.add === null && <i>picture or other file</i>}</span>
         </button>
         <div class="cd-acts" role="group" aria-label={"What to do with " + name}>
-          {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines.length ? lines : parsedOf(f), -1))} title="Put a short quote of this change in the message box">Ask about this change</button>}
+          {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines.length ? lines : parsedOf(f), -1), close)} title="Put a short quote of this change in the message box">Ask about this change</button>}
           {!held && where && f.status !== "D" && <button class="cd-act" onClick={reveal}>{MAC ? "Show in Finder" : "Show in folder"}</button>}
           <Revert f={f} r={r} rv={rv} setRv={setRv} />
         </div>
@@ -298,76 +307,223 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
 
 export function ChangesSheet() {
   useTick();
-  const s = sheet.use(), list = listOf(s.chat), on = s.chat === H.current && list.length > 0;
+  const s = sheet.use(),
+    path = projectPath(),
+    hasEdits = chatHasChanges(s.chat);
+  return useMemo(() => <ChangesPanel key={JSON.stringify([s.n, path])} path={path} chat={s.chat} />, [s.n, path, s.chat, hasEdits]);
+}
+
+export function ChangesPanel({ path, chat, onClose }: { path: string; chat: string; onClose?: () => void }) {
+  const close = onClose || changesClose;
+  const projects = useStore((s) => s.projects),
+    st = useRepository(path);
+  const name = projects.find((p) => p.path === path)?.name || baseName(path) || "This chat";
+  const badge = projectBadgeFor(projects, path, name);
+  const [choice, select] = useState<ChangeTab>(() => (!path || chatHasChanges(chat) ? "chat" : "git"));
+  const tab = st && !st.repo && choice !== "chat" ? "git" : choice;
+  const me = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    me.current?.focus({ preventScroll: true });
+  }, []);
+  const items: SlideTabItem<ChangeTab>[] = [
+    { id: "chat", label: "Chat edits", domId: "changes-chat" },
+    { id: "git", label: "Git", count: st?.changes?.length, domId: "changes-git" },
+  ];
+  if (!st || st.repo) items.push({ id: "history", label: "History", domId: "changes-history" }, { id: "remote", label: "Remote", domId: "changes-remote" });
+  return (
+    <div
+      class="sky-panel changes-panel"
+      role="region"
+      aria-label="Changes"
+      ref={me}
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          close();
+        }
+      }}
+    >
+      <Skyline>
+        <ProjectBadgeMark badge={badge} size="xl" />
+        <div class="sky-title">
+          <h2>Changes</h2>
+          <div class="sky-sub">{name}</div>
+        </div>
+        <button class="cd-x" title={`Close (${labelOf("changes")})`} aria-label="Close changes" onClick={close}>
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <path d="M2 2l6 6M8 2l-6 6" />
+          </svg>
+        </button>
+      </Skyline>
+      {path && <SlideTabs<ChangeTab> items={items} value={tab} label="Changes" onChange={select} />}
+      <div hidden={tab !== "chat"}>
+        {chatHasChanges(chat) ? <CloseChanges.Provider value={close}><ChatEdits localChat={onClose ? chat : undefined} /></CloseChanges.Provider> : <p class="cd-note">{missedNote(chat) || "This chat hasn’t changed any files yet."}</p>}
+      </div>
+      {path && <Repository path={path} tab={tab} select={select} />}
+    </div>
+  );
+}
+
+function ChatEdits({localChat}: {localChat?: string}) {
+  useTick();
+  const global = sheet.use();
+  const [localPick, setLocalPick] = useState<number | null>(null);
+  const s = localChat ? { open: true, chat: localChat, pick: localPick ?? listOf(localChat).length - 1, n: 0 } : global;
+  const list = listOf(s.chat), on = (!!localChat || s.chat === H.current) && list.length > 0;
   const pick = s.pick >= list.length ? list.length - 1 : s.pick;
   const range = pick < 0 ? (list.length ? { before: list[0].before, after: list[list.length - 1].after } : null) : list[pick] ? { before: list[pick].before, after: list[pick].after } : null;
 
   const pc = H.agents?.get(s.chat), where = !machineOf(s.chat) && pc?.project?.path ? String(pc.project.path).replace(/[\\/]+$/, "") : "";
   // Chat ticks can arrive on every token. The snapshot itself never streams.
   return useMemo(() => on && range
-    ? <Snapshot key={JSON.stringify([s.chat, range.before, range.after])} s={s} list={list} pick={pick} range={range} where={where} />
+    ? <Snapshot key={JSON.stringify([s.chat, range.before, range.after])} setLocalPick={localChat ? setLocalPick : undefined} s={s} list={list} pick={pick} range={range} where={where} />
     : null, [on, s.chat, s.n, list, list.length, pick, range?.before, range?.after, where]);
 }
 
-function Snapshot({ s, list, pick, range, where }: {
-  s: ReturnType<typeof sheet.get>; list: TurnChanges[]; pick: number; range: { before: string; after: string }; where: string;
+function Snapshot({
+  setLocalPick, s,
+  list,
+  pick,
+  range,
+  where,
+}: {
+  setLocalPick?: (n:number)=>void;
+  s: ReturnType<typeof sheet.get>;
+  list: TurnChanges[];
+  pick: number;
+  range: { before: string; after: string };
+  where: string;
 }) {
   const url = cacheUrl(s.chat, range.before, range.after);
-  const [files, setFiles] = useState<FileDiff[] | null>(() => cacheGet(url) || null), [err, setErr] = useState(""), [shut, setShut] = useState<Record<string, boolean>>({});
-  const body = useRef<HTMLDivElement>(null), me = useRef<HTMLDivElement>(null);
+  const [files, setFiles] = useState<FileDiff[] | null>(() => cacheGet(url) || null),
+    [err, setErr] = useState(""),
+    [shut, setShut] = useState<Record<string, boolean>>({});
+  const body = useRef<HTMLDivElement>(null);
+  const [selected, selectFile] = useState(0);
   useLayoutEffect(() => {
     const cached = cacheGet(url);
-    if (cached) { setFiles(cached); return; }
+    if (cached) {
+      setFiles(cached);
+      return;
+    }
     let live = true;
     fetchDiff(url)
-      .then((result) => { if (live) setFiles(result); })
-      .catch((e) => { if (live) setErr(e?.message || "The app didn't answer."); });
-    return () => { live = false; };
+      .then((result) => {
+        if (live) setFiles(result);
+      })
+      .catch((e) => {
+        if (live) setErr(e?.message || "The app didn't answer.");
+      });
+    return () => {
+      live = false;
+    };
   }, [url]);
-  useEffect(() => { me.current?.focus({ preventScroll: true }); }, [s.n]);
 
-  const stats = pick < 0 ? (files || []) as FileStat[] : list[pick].files, sum = sumOf(stats);
+  const stats = pick < 0 ? ((files || []) as FileStat[]) : list[pick].files,
+    sum = sumOf(stats);
   const chips: FileStat[] = files || (pick >= 0 ? stats : []);
-  // Keep the usual eight previews for small edits. For larger patches open
-  // about one file preview's worth of lines, retaining every header and jump.
-  let initial = 0, remaining = SHOW;
-  for (const f of files || []) {
-    const cost = f.big || f.binary ? 0 : Math.max((f.add || 0) + (f.del || 0), Math.ceil((f.diff?.length || 0) / 80));
-    if (initial === 8 || (initial && cost > remaining)) break;
-    initial++; remaining -= cost;
-  }
-  const isOpen = (f: FileDiff, i: number) => (Object.prototype.hasOwnProperty.call(shut, f.path) ? !shut[f.path] : i < initial);
-  const allOpen = !!files && files.every((f, i) => isOpen(f, i));
+  const isOpen = (f: FileDiff) => !shut[f.path];
   const r: Range = { chat: s.chat, before: range?.before || "", after: range?.after || "", whole: pick < 0 };
   const goFile = (i: number) => {
-    const f = files?.[i]; if (!f) return;
+    const f = files?.[i];
+    if (!f) return;
+    selectFile(i);
     setShut((x) => ({ ...x, [f.path]: false }));
-    requestAnimationFrame(() => { const el = document.getElementById("cd-f" + i); if (el && body.current) body.current.scrollTop = el.offsetTop - 4; });
+    if (body.current) body.current.scrollTop = 0;
   };
   return (
-    <div class="cd-sheet" role="region" aria-label="What this chat changed" tabIndex={-1} ref={me}
-      onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); changesClose(); } }}>
+    <div class="cd-sheet">
       <div class="cd-head">
-        <h3>Changes</h3>
         <label class="cd-pick">
-          <select value={String(pick)} onChange={(e) => sheet.set({ ...sheet.get(), pick: +(e.target as HTMLSelectElement).value })} aria-label="Which changes">
-            {list.map((t, i) => ({ t, i })).reverse().map(({ t, i }) => <option value={String(i)}>{`${quote(t.ask || "") || "Turn " + t.turn} · ${t.files.length} ${t.files.length === 1 ? "file" : "files"}`}</option>)}
+          <select value={String(pick)} onChange={(e) => setLocalPick ? setLocalPick(+e.currentTarget.value) : sheet.set({ ...sheet.get(), pick: +(e.target as HTMLSelectElement).value })} aria-label="Which changes">
+            {list
+              .map((t, i) => ({ t, i }))
+              .reverse()
+              .map(({ t, i }) => (
+                <option value={String(i)}>{`${quote(t.ask || "") || "Turn " + t.turn} · ${t.files.length} ${t.files.length === 1 ? "file" : "files"}`}</option>
+              ))}
             {list.length > 1 && <option value="-1">The whole chat</option>}
           </select>
-          <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>
+          <svg
+            width="9"
+            height="9"
+            viewBox="0 0 9 9"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M2 3.5l2.5 2.5L7 3.5" />
+          </svg>
         </label>
-        <span class="cd-sum">{files || pick >= 0 ? <><i class="a">+{sum.add}</i> <i class="d">−{sum.del}</i></> : ""}</span>
+        <span class="cd-sum">
+          {files || pick >= 0 ? (
+            <>
+              <i class="a">+{sum.add}</i> <i class="d">−{sum.del}</i>
+            </>
+          ) : (
+            ""
+          )}
+        </span>
         <span class="grow" />
-        {files && files.length > 1 && <button class="linkish cd-fold" onClick={() => setShut(Object.fromEntries(files.map((f) => [f.path, allOpen])))}>{allOpen ? "Fold all" : "Open all"}</button>}
-        <button class="cd-x" title={`Close (${labelOf("changes")})`} aria-label="Close changes" onClick={changesClose}><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" /></svg></button>
+        {files && files.length > 1 && (
+          <button
+            class="linkish cd-fold"
+            onClick={() => {
+              selectFile(selected === -1 ? 0 : -1);
+              setShut({});
+            }}
+          >
+            {selected === -1 ? "Single file" : "Show all files"}
+          </button>
+        )}
       </div>
-      {chips.length > 1 && <ul class="cd-files" aria-label="Files">{chips.map((f, i) => <li><button onClick={() => goFile(i)} title={f.path}><span class={"cd-st s" + f.status}>{f.status}</span>{f.path.split("/").pop()}<i class="a">{f.add ? "+" + f.add : ""}</i><i class="d">{f.del ? "−" + f.del : ""}</i></button></li>)}</ul>}
-      <div class="cd-scroll" ref={body}>
-        {err ? <Coffee icon="changes" title="Changes couldn’t load" body="Close this view and try again." raw={err} />
-          : !files ? <p class="cd-note cd-wait">Reading the changes…</p>
-          : !files.length ? <p class="cd-note">No files changed here.</p>
-          : files.map((f, i) => <FileFold key={f.path} id={"cd-f" + i} f={f} r={r} where={where} open={isOpen(f, i)} toggle={() => setShut((x) => ({ ...x, [f.path]: isOpen(f, i) }))} />)}
-        {pick >= 0 && list[pick].more ? <p class="cd-note">And {list[pick].more} more files.</p> : null}
+      <div class="cd-split">
+        <ul class="cd-files" aria-label="Files">
+          {chips.map((f, i) => {
+            const dir = f.path.slice(0, f.path.lastIndexOf("/") + 1);
+            const prev = chips[i - 1]?.path || "";
+            return (
+              <li key={f.path}>
+                {(i === 0 || dir !== prev.slice(0, prev.lastIndexOf("/") + 1)) && <small>{dir.slice(0, -1) || "Project root"}</small>}
+                <button onClick={() => goFile(i)} title={f.path} aria-pressed={selected === i}>
+                  <span class="cd-path">{f.path.slice(dir.length)}</span>
+                  <i class="a">{f.add ? "+" + f.add : ""}</i>
+                  <i class="d">{f.del ? "−" + f.del : ""}</i>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+        <div class="cd-scroll" ref={body}>
+          {err ? (
+            <Coffee icon="changes" title="Changes couldn’t load" body="Close this view and try again." raw={err} />
+          ) : !files ? (
+            <p class="cd-note cd-wait">Reading the changes…</p>
+          ) : !files.length ? (
+            <p class="cd-note">No files changed here.</p>
+          ) : (
+            files.map(
+              (f, i) =>
+                (i === selected || selected === -1) && (
+                  <FileFold
+                    key={f.path}
+                    id={"cd-f" + i}
+                    f={f}
+                    r={r}
+                    where={where}
+                    open={isOpen(f)}
+                    toggle={() => setShut((x) => ({ ...x, [f.path]: isOpen(f) }))}
+                  />
+                ),
+            )
+          )}
+          {pick >= 0 && list[pick].more ? <p class="cd-note">And {list[pick].more} more files.</p> : null}
+        </div>
       </div>
     </div>
   );

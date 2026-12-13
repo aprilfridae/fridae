@@ -12,7 +12,7 @@ import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
 import {
-  C, EFFORT_NAMES, SLASH, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
+  C, drafts, EFFORT_NAMES, SLASH, effortChoiceFor, resolveRowPick, clampEffort, effortLevelsFor, type AgentComposer, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
   mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, pickerChat, projectOf, putChatLink, putMention, removeAtt, rowOf,
   send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
   typed, wayName, type EffortChoice, type ModelRow,
@@ -31,7 +31,8 @@ import { FeedbackText, type Feedback } from "./Feedback";
 import { BtwCard, closeBtw, openBtw } from "./Btw";
 import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
 import { shortAgo } from "../sidebar/badge";
-import { VoiceBar, VoiceDraft, MicButton } from "./VoiceBar";
+import { VoiceBar, VoiceDraft } from "./VoiceBar";
+import { ComposerActions } from "./ComposerActions";
 import { V, cancelVoice } from "./voiceNote";
 import { openRoutines, openSetup } from "../windows";
 import { isAutonomousAgentsEnabled } from "../agents/servers";
@@ -81,7 +82,7 @@ function slashHits(p: any): Hit[] {
   const v = text(), project = projectOf(p), autoOn = isAutonomousAgentsEnabled();
   if (SLASH.test(v)) {
     const q = v.slice(1).toLowerCase(), ai = H.chatAi(p), game = !!project && H.isGameProj(project);
-    const baseCmds = autoOn ? COMMANDS : COMMANDS.filter((c) => c[0] !== "/director" && c[0] !== "/agents");
+    const baseCmds = C.agent ? COMMANDS.filter((c) => c[0] !== "/director") : autoOn ? COMMANDS : COMMANDS.filter((c) => c[0] !== "/director" && c[0] !== "/agents");
     const allCmds = game ? baseCmds.concat(GAME_COMMANDS) : baseCmds;
     const cmds: Hit[] = allCmds
       .filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase())))
@@ -108,7 +109,7 @@ function slashHits(p: any): Hit[] {
   const at = mentionAt();
   if (!at) return [];
   const { files, notes } = mentionsFor(project), q = at.q;
-  const dirHit: Hit[] = autoOn && (!q || fuzzy(q, "director") >= 0) ? [{ key: "ag:director", code: "@director", what: "Have Director read this chat and handle your request", group: "Agents", tip: "Pings your always-on Director with this chat's context", pick: () => putMention(at.from, "director") }] : [];
+  const dirHit: Hit[] = !C.agent && autoOn && (!q || fuzzy(q, "director") >= 0) ? [{ key: "ag:director", code: "@director", what: "Have Director read this chat and handle your request", group: "Agents", tip: "Pings your always-on Director with this chat's context", pick: () => putMention(at.from, "director") }] : [];
   const dirOf = (f: string) => { const i = f.lastIndexOf("/"); return i < 0 ? "" : f.slice(0, i + 1); };
   const fileHits = files.map((f) => ({ f, s: fuzzy(q, f) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 24 : 10)
     .map(({ f }): Hit => ({ key: "f:" + f, code: f.slice(f.lastIndexOf("/") + 1), what: dirOf(f) || "In the project's folder", group: "Files", tip: f, pick: () => putMention(at.from, f) }));
@@ -242,20 +243,46 @@ export function ModelPickerPanel({
   </>;
 }
 
-const Picker = keep(function PickerBody({ p }: { p: any }) {
+function choiceFor(p: any, agent?: AgentComposer) {
+  const ai = agent?.ai || H.chatAi(p);
+  const chosen = agent ? agent.model : modelOf(p), effort = agent?.effort || effortOf(p);
+  const eff = agent ? effortChoiceFor(ai, chosen, effort, undefined, (model, way) => {
+    const level = way.split("-").find((x) => x in EFFORT_NAMES);
+    agent.onPick({ model, effort: level || null });
+  }, (id) => agent.onPick({ effort: id })) : effortChoice(ai, chosen, effort);
+  return { ai, chosen, effort, eff };
+}
+
+const Picker = keep(function PickerBody({ p, agent }: { p: any; agent?: AgentComposer }) {
   p = pickerChat(p);
-  const ai = H.chatAi(p), list = modelRows(ai), chosen = modelOf(p), effort = effortOf(p), have = H.status.ai?.installed || {};
-  const eff = effortChoice(ai, chosen, effort), acct = accountChoice(p, ai);
+  const { ai, chosen, effort, eff } = choiceFor(p, agent);
+  const list = modelRows(ai), have = H.status.ai?.installed || {};
+  const acct = accountChoice(p, ai, undefined, agent?.machine, agent?.account);
+  const selectRow = (row: ModelRow) => {
+    if (!agent) { void Promise.resolve(pickRow(ai, row, effort, chosen)).then(() => tellPick(p)); return; }
+    const choice = resolveRowPick(row, effort, chosen);
+    agent.onPick({ model: choice.id, effort: choice.effort || clampEffort(effort, effortLevelsFor(ai, choice.id)) });
+  };
   return (
     <div class={"menu picker" + (!eff && !acct ? " own" : "")} id="settings-panel" role="dialog" aria-label="AI and model">
       <ModelPickerPanel
         ais={H.AIS} ai={ai} have={have} list={list} chosen={chosen} eff={eff}
-        notice={<Notice ai={ai} />} effortExtra={acct ? <AccountSection p={p} ai={ai} /> : null}
+        disabled={agent?.saving} aiDisabled={!!agent && !!p?.busy}
+        notice={<Notice ai={ai} />} effortExtra={acct ? <AccountSection p={p} ai={ai} selectedName={agent?.account}
+          onPicked={agent ? (a) => agent.onPick({ account: a.name }) : undefined} /> : null}
         ids={{ aiPick: "ai-pick", modelMenu: "model-menu", effortWrap: "effort-wrap", effort: "effort" }}
-        onSwitchAi={(id) => switchAi(id, () => byId("model")!.focus())}
-        onPickRow={(r) => { void Promise.resolve(pickRow(ai, r, effort, chosen)).then(() => tellPick(p)); }}
-        onPickEffort={(id) => { if (eff) void Promise.resolve(eff.pick(id)).then(() => tellPick(p)); }}
-        aiTitle={(id, name, missing) => (id === ai ? `This chat uses ${name}.` : p?.started ? `Carry on this chat with ${name}. It is handed the chat so far.` : `Use ${name} for this chat.`) + (missing ? ` ${name} is not set up on this computer yet: Settings, Connections says how.` : "")}
+        onSwitchAi={(id) => {
+          if (!agent) return switchAi(id, () => byId("model")?.focus());
+          if (ai !== id) agent.onPick({ ai: id, model: null, effort: null, account: null });
+        }}
+        onPickRow={selectRow}
+        onPickEffort={(id) => {
+          if (agent) { eff?.pick(id); return; }
+          if (eff) void Promise.resolve(eff.pick(id)).then(() => tellPick(p));
+        }}
+        aiTitle={(id, name, missing) => agent
+          ? (id === ai ? `${agent.name} uses ${name}.` : `Use ${name} for ${agent.name}.`) + (missing ? ` Not installed on ${agent.serverName}.` : "")
+          : (id === ai ? `This chat uses ${name}.` : p?.started ? `Carry on this chat with ${name}. It is handed the chat so far.` : `Use ${name} for this chat.`) + (missing ? ` ${name} is not set up on this computer yet: Settings, Connections says how.` : "")}
       />
     </div>
   );
@@ -267,9 +294,9 @@ export function showRow(list: Element | null, row: Element | null) {
   if (r.top < l.top) list.scrollTop += r.top - l.top; else if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom;
 }
 
-export function Dock() {
+export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRef?: { current: () => void } }) {
   useTick();
-  const followUp = useStore((s) => s.followUp), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
+  const followUp = useStore((s) => s.followUp), p = H.agents.get(agent?.chatId ?? H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
   const v = voice.use();
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
@@ -305,12 +332,16 @@ export function Dock() {
   }, [p?.id, busy, v.speak]);
 
   useLayoutEffect(() => {
-    C.box = box.current;
+    const field = box.current!, release = drafts.mount(agent?.chatId || "", field);
+    C.agent = agent || null;
+    slash.on = slash.stash = false;
+    closePops();
+    const liveKey = field.dataset.draftKey || "fridae_live_draft";
     try {
-      const raw = sessionStorage.getItem("fridae_live_draft") || localStorage.getItem("fridae_live_draft");
+      const raw = sessionStorage.getItem(liveKey) || localStorage.getItem(liveKey);
       if (raw && box.current && !box.current.value) {
-        sessionStorage.removeItem("fridae_live_draft");
-        localStorage.removeItem("fridae_live_draft");
+        sessionStorage.removeItem(liveKey);
+        localStorage.removeItem(liveKey);
         const d = JSON.parse(raw);
         if (d && typeof d.v === "string" && (!d.at || Date.now() - d.at < 120_000)) {
           box.current.value = d.v;
@@ -318,15 +349,23 @@ export function Dock() {
         }
       }
     } catch {}
-    const d = dock.current!, ro = new ResizeObserver(() => { (d.parentNode as HTMLElement).style.setProperty("--dock-h", d.offsetHeight + "px"); relayout(); });
+    const d = dock.current!, ro = new ResizeObserver(() => {
+      d.parentElement?.style.setProperty("--dock-h", d.offsetHeight + "px");
+      (relayoutRef?.current || relayout)();
+    });
     ro.observe(d); fit();
     const out = (ev: MouseEvent) => { if (!ev.composedPath().some((n: any) => n.classList?.contains("pick") || n.id === "pop-wrap")) closePops(); };
     document.addEventListener("click", out);
-    return () => { ro.disconnect(); document.removeEventListener("click", out); };
-  }, []);
+    return () => {
+      ro.disconnect(); document.removeEventListener("click", out);
+      if (C.box === field) { closePops(); C.agent = null; }
+      release();
+    };
+  }, [agent?.chatId]);
+  useLayoutEffect(() => { if (box.current === C.box) C.agent = agent || null; }, [agent]);
   useEffect(() => { const m = C.pop === "model" && byId("model-menu"); if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]')); }, [C.pop]);
 
-  const ai = H.chatAi(p), chosen = modelOf(p), effort = effortOf(p), cur = rowOf(ai, chosen), eff = effortChoice(ai, chosen, effort);
+  const { ai, chosen, eff } = choiceFor(p, agent), cur = rowOf(ai, chosen);
   const something = !!text().trim() || C.pending.some((a) => a.name), stop = busy && !something, vn = V.use();
   const mic = !v.on && v.phase !== "transcribing" && !something && !C.pending.length;
   // Measure only after the hidden textarea is back in layout.
@@ -339,7 +378,10 @@ export function Dock() {
     wasDictating.current = vn.on;
   }, [vn.on]);
   // Never let audio or a late partial follow the user into another conversation.
-  useLayoutEffect(() => () => cancelVoice(), [H.current, H.curProj, H.view]);
+  useLayoutEffect(() => () => {
+    cancelVoice();
+    if (voice.get().on || voice.get().phase === "transcribing") stopVoice(true);
+  }, [agent?.chatId ?? H.current, H.curProj, H.view]);
   useEffect(() => {
     window.addEventListener("pagehide", cancelVoice);
     return () => window.removeEventListener("pagehide", cancelVoice);
@@ -402,12 +444,12 @@ export function Dock() {
     if (which === "add") return (
       <div class="menu" id="add-menu" role="menu" aria-label="Add files">
         <button class="opt" id="attach" role="menuitem" onClick={() => { chose("add"); file.current!.click(); }}><span class="tick" /><span><b>Attach files</b></span></button>
-        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose("add"); const r = await api("/api/pick-files", { kind: "clips" }); addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
+        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose("add"); const r = await api("/api/pick-files", { kind: "clips" }); if (C.box && box.current === C.box) addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
       </div>
     );
     if (which === "machine") return <MachineMenu p={p} />;
     if (which === "tree") return <TreeMenu p={p} />;
-    if (which === "model") return <Picker p={p} />;
+    if (which === "model") return <Picker p={p} agent={agent} />;
     if (which === "mode") return (
       <div class="menu" id="mode-menu" role="menu" aria-label="Turn options">
         <button class="switch" id="selftest" role="switch" aria-checked={C.selfTest ? "true" : "false"} title="It checks its work with screenshots and playtests and fixes what it finds, up to five rounds." onClick={() => setSelfTest(!C.selfTest)}><span class="track"><span class="knob" /></span><span><span class="swl">Self-test</span><small>Checks its own work and fixes it.</small></span></button>
@@ -425,12 +467,12 @@ export function Dock() {
         <div class="c-bar" onWheel={scrollFromBar}>
           <span class="c-picks">
             <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title="Add images, documents or video clips. You can also paste them or drop them on the window." onClick={pop("add")}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg></button></span>
-            <MachineChip p={p} />
+            <MachineChip p={p} serverName={agent?.serverName} onServer={agent?.onMachine} />
             <TreeChip p={p} />
             <span class="pick">
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model" ? "true" : "false"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
                 title={[H.aiName(ai), cur?.name || "", eff?.on ? EFFORT_NAMES[eff.on] || wayName(eff.on) : ""].filter(Boolean).join(" · ") + ". Press to change the AI, its model or the effort, from your next message."}>
-                <AiLogo ai={ai} size={16} /><span id="model-name">{cur ? modelParts(ai, cur.name)[1] : H.aiName(ai)}</span>{eff?.on && <span class="m-eff">{effortWord(eff.on)}</span>}
+                <AiLogo ai={ai} size={16} /><span id="model-name">{cur ? modelParts(ai, cur.name)[1] : agent?.model || H.aiName(ai)}</span>{eff?.on && <span class="m-eff">{effortWord(eff.on)}</span>}
               </button>
             </span>
             <span class="pick">
@@ -460,8 +502,10 @@ export function Dock() {
         <input type="file" id="file" ref={file} multiple hidden onChange={(e) => { [...(e.currentTarget.files || [])].forEach(addFile); e.currentTarget.value = ""; }} />
         <div class={"c-write" + (vn.on ? " voice" : "")}>
           {vn.on && <VoiceDraft v={vn} />}
-          <textarea id="box" ref={box} rows={1} autofocus
-            placeholder={sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : "Ask anything."}
+          <textarea id="box" ref={box} rows={1} autofocus={!agent}
+            aria-label={agent ? "Message " + agent.name : undefined}
+            data-draft-key={agent ? "fridae_live_draft:" + agent.chatId : undefined}
+            placeholder={sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : agent ? "Message " + agent.name : "Ask anything."}
             aria-description={sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
             onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(true); }}
             onKeyUp={(e) => { if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(true); }}
@@ -477,15 +521,10 @@ export function Dock() {
           {busy && something && !/^\/(compact$|btw\b)/i.test(text().trim()) && (
             <button class="c-alt-send" type="button" title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${modKey})`} onClick={() => send(followUp !== "steer")}>{followUp === "steer" ? "Queue" : "Steer"}</button>
           )}
-          {(vn.on || mic) && <MicButton v={vn} />}
-          {!vn.on && (!mic || stop) && <button class={"send" + (stop ? " stop" : busy && followUp === "steer" ? " steer" : "")} id="send"
-            aria-label={stop ? "Stop" : busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : cs ? cs.label : "Send"}
-            title={stop ? "Stop" : busy ? (followUp === "steer" ? `Steer right now (Enter). ${modKey} queues instead.` : `Queue until it finishes (Enter). ${modKey} steers now.`) : cs ? cs.tip : ""}
-            disabled={copying || (!busy && !something)} onClick={() => send()}>
-            <span class="stars" aria-hidden="true" />
-            <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
-            <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
-          </button>}
+          <ComposerActions v={vn} mic={mic} stop={stop} steer={busy && followUp === "steer"}
+            label={busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : cs ? cs.label : "Send"}
+            title={busy ? (followUp === "steer" ? `Steer right now (Enter). ${modKey} queues instead.` : `Queue until it finishes (Enter). ${modKey} steers now.`) : cs ? cs.tip : ""}
+            disabled={copying || (!!agent?.saving && !stop) || (!busy && !something)} onSend={() => send()} />
         </div>
         <VoiceBar v={vn} />
         <BtwCard key={p?.id || ""} p={p} hide={hits.length > 0 || popOn} />

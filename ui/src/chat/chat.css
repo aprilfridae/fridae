@@ -37,6 +37,8 @@
 .pk-acct .pk-er small { font-size: 12px; color: var(--dim); }
 .pk-acct .ac-note { margin: 0 12px 10px; font-size: 12px; line-height: 1.35; color: var(--dim); }
 .turn .label .acct { color: var(--faint); }
+.turn .label.agent-speaker { display: flex; align-items: center; gap: 7px; font: 500 13px/1.4 var(--sans); color: var(--dim); }
+.turn .agent-speaker > :last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* App toolbox rows and links */
 .app-tool { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 2px 0; padding: 2px 0; font-size: 13px; line-height: 20px; color: var(--faint); }
@@ -414,8 +416,10 @@ body :is(.sprout, .top-note) .composer-feedback.coffee-inline:not(:empty)::befor
   .v-wave i, .voice-btn { transition: none; }
 }
 /* Dictation shares Send's control and the composer's existing Sprout outline. */
-.send.c-mic > svg { grid-area: 1 / 1; transition: opacity 150ms ease, transform 230ms var(--ease); }
-.send.c-mic > .vn-hidden { opacity: 0; transform: scale(.6); }
+/* Reserve space for Stop without jumping the moving icon across the composer. */
+.c-actions { position: relative; flex: none; width: var(--h-m); height: var(--h-m); transition: width 220ms var(--ease); }
+.c-actions.with-stop { width: calc(2 * var(--h-m) + 4px); }
+.c-actions.with-stop .stop { position: absolute; right: 0; top: 0; animation: fade 140ms ease; }
 .c-write.voice > textarea#box, .c-write.voice > .c-alt-send { display: none; }
 .vn-draft { flex: 1; min-width: 0; min-height: 40px; max-height: 168px; padding: 6px 8px 10px 16px;
   line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto;
@@ -429,7 +433,8 @@ body :is(.sprout, .top-note) .composer-feedback.coffee-inline:not(:empty)::befor
 .vn-x { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; color: var(--dim); transition: background-color 140ms ease, color 140ms ease; }
 .vn-x:hover { color: var(--text); background: var(--ctl-hover); }
 @media (prefers-reduced-motion: reduce) {
-  .send.c-mic > svg { transition: none; }
+  .c-actions { transition: none; }
+  .c-actions.with-stop .stop { animation: none; }
   .vn-draft > span { animation: none; }
 }
 /* Previously sent audio still plays in its message. */

@@ -1,0 +1,81 @@
+// Only index labels and synonyms. Account names, paths, keys and notes stay out of search.
+export type Hit = { page: string; target: string; title: string };
+type Entry = [id: string, title: string, keywords: string];
+const entries: Record<string, Entry[]> = {
+  general: [
+    ["set-default-ai", "Default AI", "new chats start general assistant"],
+    ["set-followup", "When a chat is busy", "follow up steer queue interrupt"],
+    ["set-suggest", "Suggest the next message", "predict autocomplete prompt tab ghost"],
+    ["set-alert", "Chat notifications", "desktop alerts example finished needs me"],
+    ["set-background", "Keep running when closed", "background tray menu bar quit"],
+    ["set-web-signout", "Browser session", "sign out lock web server"],
+    ["set-files", "Files and notes", "folders project notes"],
+    ["set-output", "Output folder", "saved files models textures renders"],
+    ["set-notes", "Your notes", "project folder house rules corrections"],
+  ],
+  appearance: [
+    ["set-palette", "Color theme", "theme colors accent palette colour appearance follow system light dark mode display"],
+    ["set-text-size", "Text size", "zoom font size scale"],
+    ["set-side-width", "Sidebar width", "wide narrow resize"],
+    ["set-rice", "Custom themes and desktop", "css dotfiles transparency blur titlebar linux niri hyprland"],
+  ],
+  ais: [
+    ["set-ais", "AI accounts", "ais install sign in out accounts providers claude chatgpt codex gemini antigravity opencode cursor cli"],
+    ["set-env-keys", "API keys", "environment billing gateway"],
+    ["set-ai-images", "Image generation", "textures gemini api key art"],
+  ],
+  memory: [
+    ["st-memories", "Memories", "memory house rules vault notes"],
+    ["set-about-you", "About you", "profile information facts"],
+    ["set-learning", "Learning", "models synthesis corrections"],
+    ["st-cleanup", "Skills cleanup", "duplicates merge"],
+    ["set-history", "Memory and skill changes", "memory history changes rules undo notes"],
+    ["set-rag", "Search index", "rag indexing knowledge embeddings"],
+    ["set-compact", "Chat compaction", "compact idle context"],
+    ["set-saved", "Saved chats", "chat history retention restore sessions"],
+    ["set-archived", "Archived chats", "archive restore"],
+  ],
+  skills: [
+    ["set-your-skills", "Skills library", "local built in folder filter search"],
+    ["set-import", "Import skills", "library scan"],
+    ["set-sk-notes", "Check notes", "duplicate conflicts"],
+  ],
+  computers: [
+    ["set-computers", "Computers & Tools", "devices network"],
+    ["set-autonomous", "Always-on agents", "director autonomous server vps homelab schedules"],
+    ["set-remote-pair-with", "Pair another computer", "network tools connection laptop other computers tailscale address remote"],
+    ["set-remote-host", "This computer", "devices name rename allow connections pairing code"],
+    ["set-github", "GitHub", "git repository push"],
+    ["set-studio", "Roblox Studio and Blender", "plugin 3d mcp tools"],
+    ["set-engine", "Promo videos", "video engine"],
+    ["set-agy-fast", "Antigravity accelerator", "agy fast cli health"],
+    ["set-check", "Check everything", "external tools other apps diagnostics"],
+  ],
+  about: [
+    ["set-version", "Version and updates", "about upgrade release"],
+    ["set-auto-update", "Update automatically", "auto updates"],
+    ["set-update-channel", "Update channel", "dev stable release"],
+    ["set-ui-sync", "LAN UI sync", "instant server hot refresh"],
+    ["set-setup-wizard", "First setup wizard", "onboarding welcome install"],
+    ["set-diagnostic", "Diagnostics", "troubleshooting report"],
+    ["set-guide", "Quick guide", "examples prompt shortcuts how to"],
+  ],
+};
+const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+export function searchSettings(query: string, web?: boolean, server?: boolean): Hit[] {
+  const q = words(query);
+  if (!q) return [];
+  const parts = q.split(" ");
+  const matches = [];
+  for (const [page, items] of Object.entries(entries)) {
+    for (const [target, title, aliases] of items) {
+      if (web && (target === "set-alert" || target === "set-background")) continue;
+      if (web === false && target === "set-web-signout") continue;
+      if (server && target === "set-autonomous") continue;
+      const name = words(title), full = name + " " + aliases;
+      if (!parts.every(part => (part.length <= 2 ? full.split(" ").some(word => word.startsWith(part)) : full.includes(part)))) continue;
+      matches.push({ page, target, title, rank: page === q ? -1 : name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : 3 });
+    }
+  }
+  return matches.sort((a, b) => a.rank - b.rank);
+}

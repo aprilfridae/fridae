@@ -1,8 +1,8 @@
+import { Fold } from "./Fold";
 /* Settings, Tools: GitHub, Roblox Studio + plugin + Blender, promo engine, agy-fast, and full check. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store, useStore } from "../store";
-import { shown } from "./state";
 import { host } from "../host";
 import { ghAct } from "../project/github";
 import { engineInstall } from "../promos/engine";
@@ -85,8 +85,8 @@ function Engine() {
   );
 }
 
-function AgyFast() {
-  const open = !!useStore((s) => s.settings) && shown("tools"), polls = useStore((s) => s.polls);
+function AgyFast({ open }: { open: boolean }) {
+  const polls = useStore((s) => s.polls);
   const [st, setSt] = useState<any>(null), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
   const busyRef = useRef(false), reqRef = useRef(0);
 
@@ -145,5 +145,12 @@ function Check() {
 }
 
 export function Tools() {
-  return <><Group id="set-github" find="github repository push" title="GitHub"><GitHub /></Group><Studio /><Engine /><AgyFast /><Check /></>;
+  const [checkFast, setCheckFast] = useState(false);
+  return <Group title="Tools">
+    <Fold title="GitHub"><div class="sg" id="set-github"><GitHub /></div></Fold>
+    <Fold title="Roblox Studio and Blender"><Studio /></Fold>
+    <Fold title="Promo videos"><Engine /></Fold>
+    <Fold title="Antigravity accelerator" onOpenChange={setCheckFast}><AgyFast open={checkFast} /></Fold>
+    <Fold title="Check tools and connect apps"><Check /></Fold>
+  </Group>;
 }

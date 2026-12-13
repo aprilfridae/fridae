@@ -15,7 +15,7 @@ import { pal, palView, closePalette, openPalette, type Mode } from "./state";
 import { exportCurrent, leaveWindows, run } from "./commands";
 import { findClose, findOpen } from "../chat/Find";
 import { head } from "../chat/Head";
-import { chatHasChanges, changesClose } from "../changes/Changes";
+import { projectPath, chatHasChanges, changesClose } from "../changes/Changes";
 import { sayInTab } from "../chat/PullBar";
 import { isGame } from "../project/kind";
 import { ProjectIcon } from "../ui/projectIcon";
@@ -80,7 +80,7 @@ function actions(): Item[] {
     a("newChat", "New chat", I.plus, "start conversation", here ? "In " + here : undefined),
     a("newProject", "New project", I.folder, "create game folder"),
     chat ? a("find", "Find in this chat", I.find, "search look") : H.view === "all" ? a("find", "Find a note", I.find, "search look knowledge map") : null,
-    chat && chatHasChanges(H.current) ? a("changes", "Show what this chat changed", I.changes, "diff files edits code") : null,
+    H.view === "chat" && (projectPath() || chatHasChanges(H.current)) ? a("changes", "Show changes", I.changes, "diff files edits code git branch commit history remote") : null,
     chat && H.agents.get(H.current)?.started ? { key: "a:export", group: "Actions", title: "Export this chat as Markdown", icon: I.download, also: "save download md markdown file share bug report handoff", sub: "Saved in your Downloads folder", go: exportCurrent } : null,
     a("searchAll", "Search every chat", I.quote, "messages words find"),
     a("overview", "Overview", I.overview, "graph all projects"),

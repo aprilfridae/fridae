@@ -13,7 +13,7 @@ export const KIND_NOTE: Record<string, string> = {
 };
 const KINDS: [string, string][] = [["plain", "Project"], ["game", "Roblox game"]];
 
-async function opened(project: any) {
+export async function openCreatedProject(project: any) {
   setProjectScope(nameKey(project));
   await host.loadProjects();
   host.showProject(project.path, "chat");
@@ -51,7 +51,7 @@ export function NewProject() {
     if (!r?.ok) { setNote(r?.error || (m ? `${nameOf(m)} did not answer. Check that it is on and try again.` : "Could not make the folder.")); return; }
     name().value = "";
     /* said once the project's chat is in front, so it drops out of that chat's bar */
-    await opened(r.project);
+    await openCreatedProject(r.project);
     if (r.project.note) host.sayTop(r.project.note);
   };
   const add = async () => {
@@ -59,7 +59,7 @@ export function NewProject() {
     const pick = await api("/api/project", { action: "pick" }); if (!pick.path) return;
     const r = await api("/api/project", { action: "add", path: pick.path, kind });
     if (!r.ok) { setNote(r.error || "Could not add that folder."); return; }
-    opened(r.project);
+    openCreatedProject(r.project);
   };
   const submitWebPath = async () => {
     const p = webPath.trim();
@@ -70,7 +70,7 @@ export function NewProject() {
     setBusy(false);
     if (!r?.ok) { setNote(r?.error || "Could not add that folder."); return; }
     setWebPick(""); setWebPath("");
-    opened(r.project);
+    openCreatedProject(r.project);
   };
   const changeParent = async () => {
     if (webMode) { setWebPick(webPick === "parent" ? "" : "parent"); setWebPath(parent || ""); setNote(""); return; }

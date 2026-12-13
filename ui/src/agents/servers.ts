@@ -7,7 +7,7 @@ import { host } from "../host";
 import { at, bare } from "../remote/route";
 import { store, useStore } from "../store";
 import { closeRoutines, closeSetup, closeUsage } from "../windows";
-import { AGENT_PRESETS, loadServerAgents, postServerAgent, qualifyId, type ServerAgent } from "./agents";
+import { AGENT_PRESETS, isDirectorName, loadServerAgents, postServerAgent, qualifyId, type ServerAgent } from "./agents";
 
 export type HeadlessServer = { id: string; name: string; online: boolean };
 
@@ -236,7 +236,7 @@ export function extractSnapshotEvents(snap: any): any[] {
 /* Identify the Director agent using exact case-insensitive matching so specialist bots
    like "Art Director" are never misclassified as the permanent single-thread Director. */
 export function findDirectorAgent(agents: ServerAgent[]): ServerAgent | null {
-  return agents.find((a) => (a.name || "").trim().toLowerCase() === "director") || null;
+  return agents.find((a) => isDirectorName(a.name || "")) || null;
 }
 
 function recordDirectorChat(serverId: string, rawChatId: string, agent?: ServerAgent) {

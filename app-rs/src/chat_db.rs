@@ -1071,10 +1071,10 @@ impl ChatDb {
         self.exists_in_state(chat_id, "active")
     }
 
-    pub fn count_active(&self) -> usize {
+    pub fn count_for_first_run(&self) -> usize {
         self.with_conn(false, true, |conn| {
             let n: i64 = conn
-                .query_row("SELECT count(*) FROM chats WHERE state = 'active'", [], |r| r.get(0))
+                .query_row("SELECT count(*) FROM chats WHERE state = 'active' AND (persistent = 0 OR user_count > 0)", [], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
             Ok(n.max(0) as usize)
         })
@@ -1678,6 +1678,23 @@ impl ChatDb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_standing_chat_does_not_skip_first_setup() {
+        let dir = paths::test_dir("first-setup-chat");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = ChatDb::for_dir(&dir);
+        let mut chat = ChatRecord::from_json("c1-1", "active", &json!({
+            "id":"c1-1", "name":"Director", "persistent":true, "agent_owner":"ag_abc"
+        }));
+        db.save_chat(&chat, &[], 0).unwrap();
+        assert_eq!(db.count_for_first_run(), 0);
+        chat.user_count = 1;
+        db.save_chat(&chat, &[json!({"kind":"user","text":"Hello"})], 0).unwrap();
+        assert_eq!(db.count_for_first_run(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn incremental_save_append_rewind_and_fts5() {

@@ -1,22 +1,7 @@
 /* Dictation lives in the composer. Only the meter and cancel action sprout above it. */
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import { cancelVoice, finishVoice, startVoice, voiceLevel, type VoiceState } from "./voiceNote";
+import { cancelVoice, finishVoice, voiceLevel, type VoiceState } from "./voiceNote";
 import { Sprout } from "./Sprout";
-
-export function MicButton({ v }: { v: VoiceState }) {
-  const label = !v.on ? "Start dictation" : v.phase === "listening" ? "Finish dictation (Enter)" : v.status;
-  return (
-    <button class="send c-mic" type="button" title={label} aria-label={label} disabled={v.on && v.phase !== "listening"}
-      onClick={() => void (v.on ? finishVoice() : startVoice())}>
-      <span class="stars" aria-hidden="true" />
-      <svg class={v.on ? "vn-hidden" : ""} width="17" height="17" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
-        <rect x="6.2" y="1.5" width="5.6" height="9.2" rx="2.8" />
-        <path d="M3.45 8.15a5.55 5.55 0 0 0 11.1 0M9 13.7v2.2" stroke="currentColor" stroke-linecap="round" fill="none" stroke-width="1.75" />
-      </svg>
-      <svg class={v.on ? "" : "vn-hidden"} width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 8.2l3.4 3.4L13 4.8" /></svg>
-    </button>
-  );
-}
 
 export function VoiceDraft({ v }: { v: VoiceState }) {
   const ref = useRef<HTMLDivElement>(null);

@@ -225,10 +225,10 @@ export function LearnedChip({ row }: { row: Row }) {
   };
 
   const openIt = (it: Item) => {
-    if (it.kind === "profile") { openSetup("knowledge"); setTimeout(() => document.getElementById("set-about-you")?.scrollIntoView({ block: "start", behavior: "smooth" }), 350); return; }
+    if (it.kind === "profile") { openSetup("profile"); return; }
     if (it.path) api("/api/reveal", { path: it.path }).then((x: any) => { if (!x?.ok) { it.why = "That file isn't there any more."; touch(row); } }, () => {});
   };
-  const settings = () => { openSetup("memory"); setTimeout(() => { document.getElementById("st-adv-memory")?.setAttribute("open", ""); document.getElementById("set-learning")?.scrollIntoView({ block: "start", behavior: "smooth" }); }, 350); };
+  const settings = () => openSetup("learning");
 
   const wait = l.items.some(waiting) || (l.ask && l.items.every((it) => it.status !== "saved" && it.status !== "undone")), showCard = !!l.open || closing;
   return (

@@ -73,8 +73,8 @@ export function History() {
   useEffect(() => { if (!asked) { asked = true; load(); } }, []);
   const undone = new Set(changes.map((c) => c.undoes).filter(Boolean) as string[]);
   return (
-    <Group id="set-history" find="history undo changes ledger" title="Change history" act={<span class="hi-sub">Every change to your notes, rules and skills</span>}>
-      {loaded && !changes.length && <div class="sr"><p class="sub hi-none">Nothing has changed yet. When fridae or an AI saves a note, rule or skill, it shows here with a way to undo it.</p></div>}
+    <Group id="set-history" find="history undo changes ledger" title="Change history">
+      {loaded && !changes.length && <div class="sr"><p class="sub hi-none">Changes to notes, rules and skills will appear here. You can undo them individually.</p></div>}
       {changes.length > 0 && <div class="sg-list hi-list">
         {changes.map((c) => {
           const f = (Array.isArray(c.flag) ? c.flag : []).filter((k) => FOUND[k]), gone = undone.has(c.id);

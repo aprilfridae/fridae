@@ -53,19 +53,23 @@ function setAway(on: boolean) { if (away.on !== on) { away.on = on; away.subs.fo
 export let relayout = () => {};
 /* a row is brought into view, a little below the top (find in this chat goes to its matches this way): far rows are
    not drawn, so the column first scrolls to where their guessed heights put it, then, once drawn, to the row itself */
-export let revealRow = (_row: Row, _inner?: (el: HTMLElement) => number) => {};
+type Reveal = (row: Row, inner?: (el: HTMLElement) => number) => void;
+export function revealRow(scrollId: string, row: Row, inner?: (el: HTMLElement) => number) {
+  const sc = document.getElementById(scrollId);
+  if (sc) scrollCtls.get(sc)?.reveal(row, inner);
+}
 const REVEAL_DY = 96;
 
 /* Per-container scroll helpers so expanding cards (e.g. LearnedChip) advance scroll in lockstep with
    their spring without breaking `tl.follow` or triggering "Jump to latest". */
-type ScrollCtl = { wheel: (e: WheelEvent) => void; pinBottom: () => void; nudgeBy: (dy: number) => void; syncBottom: () => void };
+type ScrollCtl = { reveal: Reveal; wheel: (e: WheelEvent) => void; pinBottom: () => void; nudgeBy: (dy: number) => void; syncBottom: () => void };
 const scrollCtls = new WeakMap<HTMLElement, ScrollCtl>();
 // The bars sit over the timeline as siblings. WebKit drops wheels here,
 // while Chromium may scroll behind them. Handle once, only on the bars.
 export function scrollFromBar(e: WheelEvent) {
   if (!e.deltaY || e.ctrlKey || e.metaKey || e.shiftKey || e.defaultPrevented || !(e.target instanceof Element)) return;
   if (e.target.closest("textarea,input,[contenteditable],.sprout,.menu")) return;
-  const pane = e.target.closest(".main") ?? e.target.closest(".stage")?.querySelector("#chat-main");
+  const pane = e.target.closest(".dir-chat-pane, .main") ?? e.target.closest(".stage")?.querySelector("#chat-main");
   const sc = pane?.querySelector<HTMLElement>(":scope > .scroll-frame > .scroll");
   const ctl = sc && scrollCtls.get(sc);
   if (!ctl || sc.scrollHeight <= sc.clientHeight || pane?.querySelector(".sprout.on:not(.feedback), .hf-dim.on")) return;
@@ -565,6 +569,17 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     ro.observe(c); ro.observe(sc);
     let remainder = 0;
     scrollCtls.set(sc, {
+      reveal: (row, inner) => {
+        const curRows = liveRef.current.rows;
+        const i = curRows.indexOf(row);
+        if (i < 0) return;
+        stopFollow(); if (!standalone) unglide(); tl.follow = false;
+        let y = 0; for (let k = 0; k < i; k++) y += tall(curRows[k]);
+        const el = (row as any).el as HTMLElement | undefined;
+        sc.scrollTop = Math.max(0, (el && el.parentElement === c ? el.offsetTop : c.offsetTop + y + bias.current) - REVEAL_DY); ours.current = sc.scrollTop; last.current = sc.scrollTop;
+        want.current = { row, left: 3, inner };
+        again();
+      },
       wheel: (e) => {
         onWheel(e);
         const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? sc.clientHeight : 1;
@@ -609,17 +624,6 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     if (relayoutRef) relayoutRef.current = () => fixRef.current();
     if (!standalone) {
       relayout = () => fixRef.current();
-      revealRow = (row: Row, inner?: (el: HTMLElement) => number) => {
-        const curRows = liveRef.current.rows;
-        const i = curRows.indexOf(row);
-        if (i < 0) return;
-        stopFollow(); unglide(); tl.follow = false;
-        let y = 0; for (let k = 0; k < i; k++) y += tall(curRows[k]);
-        const el = (row as any).el as HTMLElement | undefined;
-        sc.scrollTop = Math.max(0, (el && el.parentElement === c ? el.offsetTop : c.offsetTop + y + bias.current) - REVEAL_DY); ours.current = sc.scrollTop; last.current = sc.scrollTop;
-        want.current = { row, left: 3, inner };
-        again();
-      };
       away.go = () => { userLeftAt.current = 0; stopFollow(); glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); }); };
     }
     return () => {
@@ -636,7 +640,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       ro.disconnect();
       for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined;
       if (relayoutRef) relayoutRef.current = () => {};
-      if (!standalone) { relayout = () => {}; revealRow = () => {}; setAway(false); }
+      if (!standalone) { relayout = () => {}; setAway(false); }
     };
   }, [tl, standalone]);
   const out = [];
@@ -675,7 +679,9 @@ export function ChatTimeline({
   empty,
   banner,
   relayoutRef,
+  scrollId,
 }: {
+  scrollId?: string;
   tl: Tl | null;
   empty?: any;
   banner?: any;
@@ -684,7 +690,7 @@ export function ChatTimeline({
   const hasVisible = !!tl && tl.rows.some((r) => r.k !== "hello");
   return (
     <div class="scroll-frame">
-      <div class="scroll">
+      <div class="scroll" id={scrollId}>
         {banner}
         {hasVisible && tl ? <KeptList key={tl.id} tl={tl} standalone hideHello relayoutRef={relayoutRef} /> : empty}
       </div>
