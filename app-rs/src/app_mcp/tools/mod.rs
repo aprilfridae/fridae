@@ -49,7 +49,7 @@ pub fn now_text(scope: &super::keys::Scope) -> String {
 
 /// Collapse newlines and backtick-escape standalone slash tokens (like `/goal`) so chat titles
 /// or project names listed in `<fridae_now>` cannot trigger CLI slash-command parsing on other chats
-/// while leaving filesystem paths (`/Users/angela/fridae`) untouched.
+/// while leaving filesystem paths (`/Users/user/fridae`) untouched.
 fn sanitize_now_text(raw: &str) -> String {
     crate::antigravity::escape_slash_tokens(&raw.replace(['\n', '\r'], " "))
 }

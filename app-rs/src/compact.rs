@@ -524,46 +524,46 @@ mod tests {
 
     #[test]
     fn sharing_masks_email_home_and_user() {
-        let out = mask_for_sharing_with("see /Users/angela/x.txt, mail me at a.b@c.io, angela's build", "/Users/angela", "angela");
+        let out = mask_for_sharing_with("see /Users/jdoe/x.txt, mail me at a.b@c.io, jdoe's build", "/Users/jdoe", "jdoe");
         assert_eq!(out, "see ~/x.txt, mail me at [email], [user]'s build");
     }
 
     #[test]
     fn sharing_masks_a_second_accounts_home_whole() {
-        let home = "/Users/angela/Library/Application Support/Fridae Studios/accounts/gemini-2-1a663cb78c53";
-        assert_eq!(mask_for_sharing_with(&format!("notes in {home}/notes and {home}"), home, "angela"), "notes in ~/notes and ~");
+        let home = "/Users/jdoe/Library/Application Support/Fridae Studios/accounts/gemini-2-1a663cb78c53";
+        assert_eq!(mask_for_sharing_with(&format!("notes in {home}/notes and {home}"), home, "jdoe"), "notes in ~/notes and ~");
     }
 
     #[test]
     fn sharing_keeps_ordinary_text() {
-        assert_eq!(mask_for_sharing_with("run ./scripts/go.sh --fast", "/Users/angela", "angela"), "run ./scripts/go.sh --fast");
+        assert_eq!(mask_for_sharing_with("run ./scripts/go.sh --fast", "/Users/jdoe", "jdoe"), "run ./scripts/go.sh --fast");
         assert_eq!(mask_for_sharing_with("ui design", "/Users/ui", "ui"), "ui design");
-        assert_eq!(mask_for_sharing_with("/Users/angelax/y and angelas", "/Users/angela", "angela"), "/Users/angelax/y and angelas");
+        assert_eq!(mask_for_sharing_with("/Users/jdoex/y and jdoes", "/Users/jdoe", "jdoe"), "/Users/jdoex/y and jdoes");
     }
 
     #[test]
     fn sharing_masks_a_windows_home_in_any_form() {
-        let home = r"C:\Users\Angela";
+        let home = r"C:\Users\Jdoe";
         for (text, want) in [
-            (r"C:\Users\Angela\notes", r"~\notes"),
-            ("C:/Users/Angela/notes", "~/notes"),
-            (r"c:\users\angela\notes", r"~\notes"),
-            (r"C:\\Users\\Angela\\notes", r"~\\notes"),
-            (r"see C:\Users\Angela, then C:\Users\Angela!", r"see ~, then ~!"),
-            (r"C:\Users\Angelax\notes", r"C:\Users\Angelax\notes"),
-            (r"D:\Users\Angela\notes", r"D:\Users\[user]\notes"),
+            (r"C:\Users\Jdoe\notes", r"~\notes"),
+            ("C:/Users/Jdoe/notes", "~/notes"),
+            (r"c:\users\jdoe\notes", r"~\notes"),
+            (r"C:\\Users\\Jdoe\\notes", r"~\\notes"),
+            (r"see C:\Users\Jdoe, then C:\Users\Jdoe!", r"see ~, then ~!"),
+            (r"C:\Users\Jdoex\notes", r"C:\Users\Jdoex\notes"),
+            (r"D:\Users\Jdoe\notes", r"D:\Users\[user]\notes"),
         ] {
-            assert_eq!(mask_for_sharing_with(text, home, "Angela"), want, "{text}");
+            assert_eq!(mask_for_sharing_with(text, home, "Jdoe"), want, "{text}");
         }
         // the name on its own as it is written (the name mask keeps its case), and a home written with the other slash
-        assert_eq!(mask_for_sharing_with("made by Angela, not angela", home, "Angela"), "made by [user], not angela");
-        assert_eq!(mask_for_sharing_with(r"C:\Users\Angela\a", "C:/Users/Angela/", "Angela"), r"~\a");
+        assert_eq!(mask_for_sharing_with("made by Jdoe, not jdoe", home, "Jdoe"), "made by [user], not jdoe");
+        assert_eq!(mask_for_sharing_with(r"C:\Users\Jdoe\a", "C:/Users/Jdoe/", "Jdoe"), r"~\a");
     }
 
     #[test]
     fn sharing_on_a_mac_still_matches_case_and_slash_exactly() {
-        assert_eq!(mask_for_sharing_with("/users/angela/x", "/Users/angela", "angela"), "/users/[user]/x");
-        assert_eq!(mask_for_sharing_with(r"\Users\angela\x", "/Users/angela", "angela"), r"\Users\[user]\x");
+        assert_eq!(mask_for_sharing_with("/users/jdoe/x", "/Users/jdoe", "jdoe"), "/users/[user]/x");
+        assert_eq!(mask_for_sharing_with(r"\Users\jdoe\x", "/Users/jdoe", "jdoe"), r"\Users\[user]\x");
     }
 
     #[test]
@@ -586,7 +586,7 @@ mod tests {
     #[test]
     fn sharing_masks_keys_too() {
         let text = format!("token = ghp_{}", "a".repeat(30));
-        assert!(mask_for_sharing_with(&text, "/Users/angela", "angela").contains(MASK));
+        assert!(mask_for_sharing_with(&text, "/Users/jdoe", "jdoe").contains(MASK));
     }
 
     fn usage(output: u64) -> usage::Turn {

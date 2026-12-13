@@ -27,7 +27,7 @@ turn, and without two competing versions of the same instructions.
   - Their names and descriptions are in every agent's instructions.
   - They are also indexed by the search (the knowledge exam found the right guide on 8 of 8 guide questions).
   - Several are converted Claude skills (`redesign-skill`, `soft-skill`, ...). They are Roblox-leaning.
-- **Branch `feature/shared-skills`** (`fb64721`, worktree `/Users/angela/fridae-skills`, not merged).
+- **Branch `feature/shared-skills`** (`fb64721`, worktree `/Users/user/fridae-skills`, not merged).
   - `rbxskills.py` finds the user's skills in Claude Code's folders, plugins, what the Claude apps synced, other tools'
     folders and the project.
   - A new `rbx_skill` tool (list, load, read) serves them to every AI.

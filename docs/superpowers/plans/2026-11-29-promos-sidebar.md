@@ -28,7 +28,7 @@ stay visible and close them again.
 - There is no UI test runner: each task is checked in the demo (`MOCK_DEMO=1 python3 tests/remote-page/mock.py
   8819`, the Browser pane at `http://localhost:8819`) with the JS checks written in its steps.
 - Build: from `ui/`, `PATH="$R/engine/renderer/node_modules/@esbuild/darwin-arm64/bin:$HOME/.cargo/bin:$PATH"
-  "$R/.venv/bin/python" build.py`, where `R="/Users/angela/fridae studios"`. It must print no errors.
+  "$R/.venv/bin/python" build.py`, where `R="/Users/user/fridae studios"`. It must print no errors.
 
 ## Review Focus
 

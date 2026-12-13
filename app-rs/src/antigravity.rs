@@ -269,7 +269,7 @@ pub fn aside_args(model: Option<&str>) -> Vec<String> {
 }
 
 /// Backtick-escape standalone whitespace-bounded slash tokens (like `/goal`) while preserving exact
-/// whitespace/newlines and leaving multi-segment paths (`/Users/angela/fridae`) or already-backticked
+/// whitespace/newlines and leaving multi-segment paths (`/Users/user/fridae`) or already-backticked
 /// tokens (`` `/goal` ``) untouched.
 pub fn escape_slash_tokens(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
@@ -926,11 +926,11 @@ mod tests {
 
     #[test]
     fn escape_slash_tokens_disarms_commands_and_keeps_paths_and_newlines() {
-        let input = "User: /goal fix bug\nTry /grill-me on /Users/angela/fridae or `/goal` and https://x.dev/goal";
+        let input = "User: /goal fix bug\nTry /grill-me on /Users/user/fridae or `/goal` and https://x.dev/goal";
         let escaped = escape_slash_tokens(input);
         assert_eq!(
             escaped,
-            "User: `/goal` fix bug\nTry `/grill-me` on /Users/angela/fridae or `/goal` and https://x.dev/goal"
+            "User: `/goal` fix bug\nTry `/grill-me` on /Users/user/fridae or `/goal` and https://x.dev/goal"
         );
     }
 

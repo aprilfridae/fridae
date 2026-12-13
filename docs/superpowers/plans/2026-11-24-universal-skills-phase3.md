@@ -113,7 +113,7 @@ is its own download..." and "Community vault..."). Read both.
    unchanged and the next check starts over. Test in Task 6.
 3. **The user edited a community skill and an update to it arrives.** Their edit is merged cleanly or kept, with the
    new version beside it. It is never lost, even when they also deleted another file of that skill. Test in Task 3.
-4. **A skill being shared holds a key, an email or the Mac's username** (`/Users/angela/...`).
+4. **A skill being shared holds a key, an email or the Mac's username** (`/Users/jdoe/...`).
    - It is masked before it leaves.
    - In Review mode the user sees the masked text.
    - In automatic mode a skill whose script masking changed is held back for review, not sent. Tests in Tasks 2
@@ -184,8 +184,8 @@ is its own download..." and "Community vault..."). Read both.
   - It never changes text that has none of these.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `sharing_masks_email_home_and_user`: for home `/Users/angela`,
-    `"see /Users/angela/x.txt, mail me at a.b@c.io, angela's build"` becomes
+  - `sharing_masks_email_home_and_user`: for home `/Users/jdoe`,
+    `"see /Users/jdoe/x.txt, mail me at a.b@c.io, jdoe's build"` becomes
     `"see ~/x.txt, mail me at [email], [user]'s build"`.
   - `sharing_keeps_ordinary_text`: `"run ./scripts/go.sh --fast"` is unchanged. A user named `ui` (too short to be a
     word to mask) leaves `"ui design"` unchanged: the user word is masked only when it is 3 or more characters.

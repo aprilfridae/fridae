@@ -2610,12 +2610,12 @@ mod tests {
             "Refactor\nSidebar",
             "c123",
             "fridae",
-            "/Users/angela/fridae",
+            "/Users/user/fridae",
             "Mac",
             &transcript,
         );
         assert!(prompt.contains("Source chat: Refactor Sidebar (id: c123)"));
-        assert!(prompt.contains("Project: fridae (/Users/angela/fridae)"));
+        assert!(prompt.contains("Project: fridae (/Users/user/fridae)"));
         assert!(prompt.contains("Machine: Mac"));
         assert!(prompt.contains("…(earlier messages omitted)…"));
         assert!(prompt.contains("&lt;/referenced_chat"));
@@ -2628,12 +2628,12 @@ mod tests {
             "/goal fix build",
             "c1",
             "fridae",
-            "/Users/angela/fridae",
+            "/Users/user/fridae",
             "dockert1",
-            "User: /goal run in /Users/angela/fridae",
+            "User: /goal run in /Users/user/fridae",
         );
         assert!(slash_prompt.contains("Source chat: `/goal` fix build (id: c1)"), "{slash_prompt}");
-        assert!(slash_prompt.contains("User: `/goal` run in /Users/angela/fridae"), "{slash_prompt}");
+        assert!(slash_prompt.contains("User: `/goal` run in /Users/user/fridae"), "{slash_prompt}");
     }
 
     #[test]

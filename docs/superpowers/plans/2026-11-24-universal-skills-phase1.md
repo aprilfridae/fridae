@@ -19,7 +19,7 @@ the user's Keep / Replace / Merge / Keep both on an AI's recommendation.
 **Spec:** `docs/superpowers/specs/2026-11-24-universal-skills-design.md` (approved 2026-11-24). Read "Rulings" below:
 three spec points are settled differently or more exactly here.
 
-**Where:** worktree `/Users/angela/fridae-skills`, branch `feature/shared-skills`. It builds on `fb64721` (the
+**Where:** worktree `/Users/user/fridae-skills`, branch `feature/shared-skills`. It builds on `fb64721` (the
 `rbx_skill` tool and catalog).
 
 ## Rulings (decided while planning; recorded here because the spec says otherwise or says less)
@@ -87,7 +87,7 @@ three spec points are settled differently or more exactly here.
 
 **Files:** none changed by hand.
 
-- [ ] **Step 1:** In `/Users/angela/fridae-skills`, run `git merge --no-edit feature/ui-overhaul`. Expected: a clean
+- [ ] **Step 1:** In `/Users/user/fridae-skills`, run `git merge --no-edit feature/ui-overhaul`. Expected: a clean
   merge (it brings `5ec8ee6` and the spec commit `0c45ec2`). If it conflicts, stop and report.
 - [ ] **Step 2:** Run `.venv/bin/python -m unittest tests.test_skills` and
   `cargo test --manifest-path app-rs/Cargo.toml skills::`. Expected: all pass.

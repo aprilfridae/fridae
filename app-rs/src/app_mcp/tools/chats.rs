@@ -819,12 +819,12 @@ mod tests {
             "link": "[/goal project](fridae://project/p000000000001)"
         })];
         let chats = vec![
-            json!({"chatId": "c1", "title": "/goal fix /Users/angela/fridae", "projectId": "p000000000001", "ai": "gemini"}),
+            json!({"chatId": "c1", "title": "/goal fix /Users/user/fridae", "projectId": "p000000000001", "ai": "gemini"}),
             json!({"chatId": "c2", "title": "/goal current chat", "projectId": "p000000000001", "ai": "gemini"}),
         ];
         let text = super::super::now_block(&projects, &chats, "c2");
         assert!(text.contains("- `/goal` project · p000000000001 · [/goal project](fridae://project/p000000000001)"), "{text}");
-        assert!(text.contains("- `/goal` fix /Users/angela/fridae · c1 · p000000000001 · gemini"), "{text}");
+        assert!(text.contains("- `/goal` fix /Users/user/fridae · c1 · p000000000001 · gemini"), "{text}");
         assert!(text.contains("- (this chat) · c2 · p000000000001 · gemini"), "{text}");
     }
 

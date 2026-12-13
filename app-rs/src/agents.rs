@@ -9903,9 +9903,9 @@ mod tests {
         assert!(!h.contains("left out"), "nothing was cut");
         assert!(h.ends_with("follows.]\n\n"), "the user's new message goes right after it");
         assert!(handover_text(&[], "Gemini", 100).contains("(nothing was said yet)"));
-        let slash_log = vec![json!({"kind": "user", "text": "/goal inspect /Users/angela/fridae"})];
+        let slash_log = vec![json!({"kind": "user", "text": "/goal inspect /Users/user/fridae"})];
         let sh = handover_text(&slash_log, "Gemini", HANDOVER_CAP);
-        assert!(sh.contains("User: `/goal` inspect /Users/angela/fridae"), "{sh}");
+        assert!(sh.contains("User: `/goal` inspect /Users/user/fridae"), "{sh}");
     }
 
     #[test]
@@ -13239,8 +13239,8 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
         let p = btw_prompt("what now?", Some("user: Build the shop"), &["Reading a file".into()], true);
         assert!(p.contains("Reading a file") && p.contains("no tools") && p.contains("user: Build the shop") && p.ends_with("what now?"));
         assert!(!btw_prompt("q", None, &[], false).contains("<<<conversation"), "Claude's fork has the conversation itself");
-        let slash_prompt = btw_prompt("status?", Some("User: /goal shrink /Users/angela/fridae"), &[], true);
-        assert!(slash_prompt.contains("User: `/goal` shrink /Users/angela/fridae"), "{slash_prompt}");
+        let slash_prompt = btw_prompt("status?", Some("User: /goal shrink /Users/user/fridae"), &[], true);
+        assert!(slash_prompt.contains("User: `/goal` shrink /Users/user/fridae"), "{slash_prompt}");
     }
 
     #[test]
