@@ -175,6 +175,8 @@ MIT licensed (`licenses/t3code-LICENSE.txt`):
 
 Rewritten from its React and Tailwind source as plain HTML, CSS and JavaScript:
 
+- **Inline HTML** (`ui/src/chat/htmlPreview.ts`, `htmlDocument.ts`) adapts the sandboxed frame, sizing and
+  message handling from T3 Code's `HtmlRenderFrame.tsx` and `BrowserDocumentFrame.tsx`.
 - **Settings**: the window's layout (a list of pages, a header that says where you are, pages of titled groups whose
   rows hold a setting and its control), and the switch, button and field shapes. From `apps/web/src/components/settings/` (`SettingsSidebarNav.tsx`,
   `settingsLayout.tsx`, `SettingsGroup.tsx`, `ThemeSettings.tsx`, `ThemeWireframe.tsx`),

@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import unittest
 import wave
+from unittest.mock import patch
 
 import _paths  # noqa: F401  (python/ on the search path)
 import rbxstt
@@ -71,6 +72,38 @@ class SttTests(unittest.TestCase):
         self.assertEqual(rbxstt.transcribe(self.here, p)["text"], "")
         with self.assertRaises(rbxstt.SttError):
             rbxstt.transcribe(self.here, os.path.join(self.here, "missing.wav"))
+
+    def test_stream_reuses_model_and_recovers_after_bad_wav(self):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("numpy")
+        clip = io.BytesIO()
+        write_wav(clip, seconds=0.05)
+        packets = [clip.getvalue(), b"invalid", clip.getvalue()]
+        pipe = io.BytesIO(b"".join(struct.pack("<I", len(p)) + p for p in packets))
+        replies = []
+        with patch.object(rbxstt, "recognizer") as load:
+            rbxstt.serve(self.here, pipe, replies.append)
+            load.assert_called_once_with(self.here)
+        self.assertEqual([json.loads(line)["ok"] for line in replies], [True, False, True])
+
+    def test_startup_error_is_paired_with_a_request(self):
+        # The app can start the model before a user has spoken. Do not write
+        # an unsolicited reply and quit before the request pipe is drained.
+        msg = struct.pack("<I", 4) + b"fake"
+        pipe = io.BytesIO(msg)
+        replies = []
+        with patch.object(rbxstt, "recognizer", side_effect=rbxstt.SttError("No model")):
+            rbxstt.serve(self.here, pipe, replies.append)
+        self.assertEqual(pipe.tell(), len(msg))
+        self.assertEqual(json.loads(replies[0]), {"ok": False, "error": "No model"})
+
+    def test_stream_stops_on_truncated_or_oversized_frame(self):
+        with patch.object(rbxstt, "recognizer"):
+            for msg in (b"x", struct.pack("<I", 100) + b"short", struct.pack("<I", 2**32 - 1)):
+                with self.subTest(msg=msg):
+                    rbxstt.serve(self.here, io.BytesIO(msg), self.fail)
 
     def test_only_plain_files_inside_the_models_own_folder_are_unpacked(self):
         buf = io.BytesIO()

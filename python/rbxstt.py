@@ -1,7 +1,7 @@
 """`rbx stt ...`: speech to text for voice messages, on this computer, with NVIDIA's Parakeet TDT 0.6B v3 run by
 sherpa-onnx (int8 ONNX, CPU; 25 European languages, punctuation and capitals). The model (about 490 MB) is fetched
 once into the app's own folder; nothing leaves the computer."""
-import argparse, json, os, shutil, sys, tarfile, time, wave
+import argparse, io, json, os, shutil, sys, tarfile, time, wave
 import rbxpaths
 
 MODEL = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
@@ -158,8 +158,12 @@ def transcribe(data, path):
     """The words in a WAV file: {"text", "seconds", "took"}."""
     if not os.path.isfile(path):
         raise SttError("No such audio file: %s" % path)
+    return _decode(data, path)
+
+
+def _decode(data, source):
     try:
-        samples, rate = read_wav(path)
+        samples, rate = read_wav(source)
     except (wave.Error, EOFError, ValueError) as e:
         raise SttError("Fridae could only read a WAV recording here (%s)." % e)
     seconds = len(samples) / float(rate or 1)
@@ -177,6 +181,40 @@ def transcribe(data, path):
 # ------------------------------------------------------------------ the command line
 def _say(line):
     print(line, flush=True)
+
+
+def serve(data, pipe, emit):
+    """One local decoder for successive dictation windows. The app sends a
+    little-endian u32 byte count followed by WAV bytes, and closes stdin on exit."""
+    load_error = None
+    try:
+        recognizer(data)  # start loading while the microphone is opening
+    except Exception as exc:
+        load_error = str(exc) or "Could not load the speech model."
+    while True:
+        header = pipe.read(4)
+        if len(header) != 4:
+            break
+        size = int.from_bytes(header, "little")
+        if not 0 < size <= 64 * 1024 * 1024:
+            break
+        wav = pipe.read(size)
+        if len(wav) != size:
+            break
+        if load_error:
+            emit(json.dumps({"ok": False, "error": load_error}))
+            return
+        try:
+            reply = dict(_decode(data, io.BytesIO(wav)), ok=True)
+        except Exception as exc:
+            reply = {"ok": False, "error": str(exc) or "Could not transcribe speech."}
+        del wav
+        emit(json.dumps(reply))
+        del reply
+
+
+def _cmd_serve(a):
+    serve(a.data, sys.stdin.buffer, _say)
 
 
 def _cmd_transcribe(a):
@@ -226,6 +264,9 @@ def register(sub):
     def common(x):
         x.add_argument("--data", required=True, help="the speech folder (the app's own stt folder beside its knowledge index)")
 
+    x = s.add_parser("serve", help="decode successive length-prefixed WAVs from stdin")
+    common(x)
+    x.set_defaults(fn=_cmd_serve)
     x = s.add_parser("transcribe", help="print the words in a WAV file as JSON")
     common(x)
     x.add_argument("--file", required=True, help="a WAV recording (any rate; mono or stereo)")

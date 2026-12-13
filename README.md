@@ -88,6 +88,10 @@ A clean-room Rust + Preact fork of [T3 Code](https://github.com/pingdotgg/t3code
   to Active when it finishes or needs you. A chat that finished while you were elsewhere has a dot and a heavier
   title until you open it. Chats a chat starts, and its forks, sit together under the first chat's name; **Add to
   group…** makes a group of your own.
+- **Dictate a draft.** Click the microphone in an empty composer. Words appear as you speak. Click the
+  checkmark or press Enter to keep the draft, then edit and send it when ready. Escape discards it.
+- **Interactive HTML in chat.** Preview a self-contained HTML file or a completed HTML code block in a reply.
+  Expand it, try the controls, or switch to the source and copy it. External resources are blocked.
 - **Settle and snooze.** Hover a chat for **Snooze** and **Settle**. Settle closes it (it stays saved, under
   Settled, and **Undo** takes it back for five seconds); press Settle and drag over the rows below to settle a run
   of them. Snooze hides a chat until a time you pick: it keeps working, and wakes early if it needs you.
@@ -126,7 +130,7 @@ in Cursor, Codex, Gemini CLI and other agents.
 
 ## Download
 
-The latest version is **3.0.16**. Pick the download for your computer from the [latest release](../../releases/latest):
+The latest version is **3.0.17**. Pick the download for your computer from the [latest release](../../releases/latest):
 
 | Your computer | Download | Status |
 |---|---|---|

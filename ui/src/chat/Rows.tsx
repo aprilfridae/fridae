@@ -9,6 +9,7 @@ import { Coffee, errorCopy } from "../ui/Coffee";
 import { sendApp, togglePop } from "./compose";
 import { fileCard, md, voiceCard } from "./md";
 import { patchStreamingProse, resetStreamingProse } from "./streamMd";
+import { wireHtmlPreviews } from "./htmlPreview";
 import { wireDiagrams } from "./diagram";
 import { canRewind, forkFrom, resendFrom } from "./convo";
 import { keep } from "./keep";
@@ -94,7 +95,7 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
       wireChips(b, from);
       wireDiagrams(b);
       b.querySelectorAll<HTMLButtonElement>(".md-pic").forEach((x) => { preparePreview(x.querySelector("img")); x.onclick = () => { const i = x.querySelector("img"); if (i) zoom(i.src, undefined, x); }; });
-      return;
+      return wireHtmlPreviews(b, full);
     }
     targetRef.current = full;
     if (shownLenRef.current > full.length) shownLenRef.current = full.length;
@@ -448,7 +449,7 @@ function NightAsk({ row }: { row: Row }) {
 
 function DirectorMentionRow({ row }: { row: Row }) {
   const ref = useRef<HTMLDivElement>(null), reply = row.reply || "", from = row.p?.id || "", st = row.status || "working";
-  useLayoutEffect(() => { if (ref.current) { ref.current.innerHTML = reply ? md(reply) : ""; wireChips(ref.current, from); if (st !== "working") wireDiagrams(ref.current); } }, [reply, from, row.v, st]);
+  useLayoutEffect(() => { if (ref.current) { ref.current.innerHTML = reply ? md(reply) : ""; wireChips(ref.current, from); if (st !== "working") { wireDiagrams(ref.current); return wireHtmlPreviews(ref.current, reply || ""); } } }, [reply, from, row.v, st]);
   return (
     <div class={"dir-mention-card" + en(row)} role="region" aria-label="Director response">
       <div class="dm-head">

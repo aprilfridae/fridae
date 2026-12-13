@@ -1,0 +1,19 @@
+dialog.html-preview {
+  position: relative; inset: auto; margin: 10px 0 14px; padding: 0; width: 100%; max-width: 100%;
+  border-radius: var(--r-m); border: 1px solid var(--outline); background: var(--code-bg);
+  color: var(--text); overflow: hidden; text-align: left;
+}
+.html-bar { display: flex; align-items: center; padding: 8px 10px 8px 14px; gap: 6px; border-bottom: 1px solid var(--line); }
+.html-bar span { flex: 1; min-width: 0; font-size: 12px; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dim); }
+.html-preview > iframe { width: 100%; height: 180px; border: 0; background: var(--bg); }
+.html-preview > iframe:not([hidden]) { display: block; }
+.html-preview > [hidden] { display: none !important; }
+.html-preview.html-preview > pre { margin: 0; border: 0; border-radius: 0; max-height: min(65vh, 640px); overflow: auto; }
+.html-preview pre code[data-lang]::before { display: none; }
+dialog.html-preview:modal {
+  position: fixed; inset: 0; margin: auto; width: 94vw; max-width: none; height: 92vh; max-height: none;
+  display: flex; flex-direction: column;
+}
+.html-preview:modal::backdrop { background: rgb(0 0 0 / .54); }
+.html-preview:modal > :is(iframe,pre) { flex: 1; min-height: 0; max-height: none; }
+@media (max-width: 480px) { .html-bar { gap: 4px; padding: 6px; } .html-bar .pill.sm { padding: 0 7px; } }

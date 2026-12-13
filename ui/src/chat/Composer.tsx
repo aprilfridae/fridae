@@ -31,8 +31,8 @@ import { FeedbackText, type Feedback } from "./Feedback";
 import { BtwCard, closeBtw, openBtw } from "./Btw";
 import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
 import { shortAgo } from "../sidebar/badge";
-import { VoiceBar, MicButton } from "./VoiceBar";
-import { V } from "./voiceNote";
+import { VoiceBar, VoiceDraft, MicButton } from "./VoiceBar";
+import { V, cancelVoice } from "./voiceNote";
 import { openRoutines, openSetup } from "../windows";
 import { isAutonomousAgentsEnabled } from "../agents/servers";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
@@ -278,7 +278,7 @@ export function Dock() {
     const onGlobalKey = (e: KeyboardEvent) => {
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === "v" || e.key === "V" || e.code === "KeyV")) {
         e.preventDefault();
-        toggleVoice();
+        if (!V.get().on) toggleVoice();
       } else if (e.key === "Escape" && voice.get().on) {
         e.preventDefault();
         stopVoice();
@@ -328,6 +328,22 @@ export function Dock() {
 
   const ai = H.chatAi(p), chosen = modelOf(p), effort = effortOf(p), cur = rowOf(ai, chosen), eff = effortChoice(ai, chosen, effort);
   const something = !!text().trim() || C.pending.some((a) => a.name), stop = busy && !something, vn = V.use();
+  const mic = !v.on && v.phase !== "transcribing" && !something && !C.pending.length;
+  // Measure only after the hidden textarea is back in layout.
+  const wasDictating = useRef(false);
+  useLayoutEffect(() => {
+    if (wasDictating.current && !vn.on && box.current?.value) {
+      fit();
+      box.current.focus();
+    }
+    wasDictating.current = vn.on;
+  }, [vn.on]);
+  // Never let audio or a late partial follow the user into another conversation.
+  useLayoutEffect(() => () => cancelVoice(), [H.current, H.curProj, H.view]);
+  useEffect(() => {
+    window.addEventListener("pagehide", cancelVoice);
+    return () => window.removeEventListener("pagehide", cancelVoice);
+  }, []);
   const extras = [C.selfTest ? "Self-test" : "", C.geminiMode ? "Gemini textures" : ""].filter(Boolean);
   const gap = (C.fullAuto && st.ai?.gaps?.[ai]?.full) || "";
 
@@ -340,8 +356,8 @@ export function Dock() {
     now = <span class="sel" title="The agent is told what you have selected in Studio.">{`Selected in Studio: ${first}${st.plugin.selection.count > 1 ? " +" + (st.plugin.selection.count - 1) : ""}`}</span>;
   }
 
-  const hits = slash.on ? (slash.stash ? stashHits() : slashHits(p)) : [];
-  const sug = hits.length ? "" : suggestionOf(p);
+  const hits = !vn.on && slash.on ? (slash.stash ? stashHits() : slashHits(p)) : [];
+  const sug = vn.on || hits.length ? "" : suggestionOf(p);
   if (slash.sel >= hits.length) slash.sel = 0;
   const slashList = useRef<HTMLDivElement>(null), slashPill = useRef<HTMLDivElement>(null);
   useSlideOn(slashList, slashPill, "button.sel", slash.sel, hits.map((h) => h.key).join(" "));
@@ -358,6 +374,8 @@ export function Dock() {
     closePops(); slash.on = true; slash.stash = true; slash.sel = 0; poke();
   };
   const onKey = (e: KeyboardEvent) => {
+    // A held Finish key must not also send when focus returns to the draft.
+    if (e.key === "Enter" && e.repeat && !e.shiftKey && !e.isComposing) { e.preventDefault(); return; }
     if (slash.on && hits.length && !e.isComposing) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); slash.sel = (slash.sel + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % hits.length; poke(); return; }
       if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pickSlash(hits[slash.sel]); return; }
@@ -441,7 +459,7 @@ export function Dock() {
         </div>
         <input type="file" id="file" ref={file} multiple hidden onChange={(e) => { [...(e.currentTarget.files || [])].forEach(addFile); e.currentTarget.value = ""; }} />
         <div class={"c-write" + (vn.on ? " voice" : "")}>
-          {vn.on && <VoiceBar v={vn} />}
+          {vn.on && <VoiceDraft v={vn} />}
           <textarea id="box" ref={box} rows={1} autofocus
             placeholder={sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : "Ask anything."}
             aria-description={sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
@@ -459,16 +477,17 @@ export function Dock() {
           {busy && something && !/^\/(compact$|btw\b)/i.test(text().trim()) && (
             <button class="c-alt-send" type="button" title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${modKey})`} onClick={() => send(followUp !== "steer")}>{followUp === "steer" ? "Queue" : "Steer"}</button>
           )}
-          {!vn.on && !something && <MicButton />}
-          <button class={"send" + (stop ? " stop" : busy && followUp === "steer" ? " steer" : "")} id="send"
+          {(vn.on || mic) && <MicButton v={vn} />}
+          {!vn.on && (!mic || stop) && <button class={"send" + (stop ? " stop" : busy && followUp === "steer" ? " steer" : "")} id="send"
             aria-label={stop ? "Stop" : busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : cs ? cs.label : "Send"}
             title={stop ? "Stop" : busy ? (followUp === "steer" ? `Steer right now (Enter). ${modKey} queues instead.` : `Queue until it finishes (Enter). ${modKey} steers now.`) : cs ? cs.tip : ""}
             disabled={copying || (!busy && !something)} onClick={() => send()}>
             <span class="stars" aria-hidden="true" />
             <svg class="i-send" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
             <svg class="i-stop" width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor" /></svg>
-          </button>
+          </button>}
         </div>
+        <VoiceBar v={vn} />
         <BtwCard key={p?.id || ""} p={p} hide={hits.length > 0 || popOn} />
         <Sprout open={(v.on || v.phase === "transcribing") && hits.length === 0 && !popOn} id="voice-wrap" cls="voice-sprout" kind="voice">
           <div class="voice-bar" role="status" aria-live="polite">

@@ -6,10 +6,10 @@ use crate::{agents::BUS, attach, procs, promo::EngineLine};
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -63,7 +63,12 @@ pub fn setup() -> Value {
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         thread::spawn(move || run_setup(c));
     }
-    status()
+    let st = status();
+    // Start loading on the microphone click, before the first chunk arrives.
+    if st["model"] == true && let Ok(mut slot) = WORKER.try_lock() {
+        let _ = ready(&mut slot);
+    }
+    st
 }
 
 fn begin() -> bool {
@@ -144,33 +149,92 @@ fn finish(end: Result<(), String>) {
     }
 }
 
-/// Runs the tools and reads the one JSON object they print; their own `error` becomes the Err.
-fn run_json(mut cmd: Command, limit: Duration) -> Result<Value, String> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    paths::own_group(&mut cmd);
-    let mut child = cmd.start().map_err(|e| format!("Could not run the tools: {e}"))?;
-    let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
-    let until = Instant::now() + limit;
-    let code = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s.code(),
-            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
-            _ => {
-                paths::end_trees(&[child.id()]);
-                let _ = child.wait();
-                return Err("The speech tools took too long to answer.".into());
+/// A single decoder for this app. Keep the model warm between partial results,
+/// with no audio files on disk. The mutex serializes requests and their replies.
+const IDLE: Duration = Duration::from_secs(60);
+static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+
+struct Worker {
+    child: Child,
+    input: mpsc::Sender<Vec<u8>>,
+    output: mpsc::Receiver<Value>,
+    last: Instant,
+}
+
+impl Worker {
+    fn spawn(mut cmd: Command) -> Result<Self, String> {
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        paths::own_group(&mut cmd);
+        let mut child = cmd.start().map_err(|e| format!("Could not start the speech tools: {e}"))?;
+        procs::record("stt", child.id());
+        let mut writer = child.stdin.take().unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let (input, requests) = mpsc::channel::<Vec<u8>>();
+        let (answers, output) = mpsc::channel();
+        // A full pipe can block as well as an empty one. Keep both operations
+        // on this thread so the caller can time out and reap a stalled child.
+        thread::spawn(move || {
+            for bytes in requests {
+                let size = (bytes.len() as u32).to_le_bytes();
+                if writer.write_all(&size).and_then(|_| writer.write_all(&bytes)).is_err() { break; }
+                drop(bytes);
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() { break; }
+                let Ok(reply) = serde_json::from_str::<Value>(&line) else { break };
+                if !reply["ok"].is_boolean() || answers.send(reply).is_err() { break; }
             }
-        }
-    };
-    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
-    match out.trim().lines().last().and_then(|l| serde_json::from_str::<Value>(l.trim()).ok()) {
-        Some(v) if v.is_object() && v["error"].as_str().is_some_and(|e| !e.is_empty()) => Err(v["error"].as_str().unwrap_or("").to_string()),
-        Some(v) if v.is_object() && code == Some(0) => Ok(v),
-        _ => Err(match crate::promo::error_tail(&err) {
-            why if !why.is_empty() => why,
-            _ => format!("The speech tools' answer could not be read (exit {}).", code.map_or_else(|| "without a code".into(), |c| c.to_string())),
-        }),
+        });
+        Ok(Self { child, input, output, last: Instant::now() })
     }
+
+    fn decode(&mut self, bytes: Vec<u8>, timeout: Duration) -> Result<Value, String> {
+        let ended = "The speech tools stopped unexpectedly. Try again.";
+        self.input.send(bytes).map_err(|_| ended.to_string())?;
+        let reply = self.output.recv_timeout(timeout).map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => "The speech tools took too long to answer.".to_string(),
+            mpsc::RecvTimeoutError::Disconnected => ended.to_string(),
+        })?;
+        self.last = Instant::now();
+        Ok(reply)
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        procs::forget(self.child.id());
+    }
+}
+
+// A failed worker can be replaced while its timer is still asleep.
+fn reap_after(slot: &mut Option<Worker>, pid: u32, now: Instant) -> Option<Duration> {
+    let worker = slot.as_ref().filter(|w| w.child.id() == pid)?;
+    let delay = IDLE.saturating_sub(now.saturating_duration_since(worker.last));
+    if delay.is_zero() {
+        *slot = None;
+        return None;
+    }
+    Some(delay)
+}
+
+fn ready(slot: &mut Option<Worker>) -> Result<&mut Worker, String> {
+    if slot.as_mut().is_some_and(|w| matches!(w.child.try_wait(), Ok(None))) {
+        let worker = slot.as_mut().unwrap();
+        worker.last = Instant::now();
+        return Ok(worker);
+    }
+    let cmd = paths::cli(&["stt", "serve", "--data", &dir().display().to_string()]);
+    let worker = Worker::spawn(cmd)?;
+    let pid = worker.child.id();
+    thread::spawn(move || {
+        let mut delay = Some(IDLE);
+        while let Some(wait) = delay {
+            thread::sleep(wait);
+            delay = reap_after(&mut lock(&WORKER), pid, Instant::now());
+        }
+    });
+    Ok(slot.insert(worker))
 }
 
 /// The words in a WAV recording sent as base64 (or a `data:` URL). When the model is not here yet it is fetched
@@ -181,24 +245,57 @@ pub fn transcribe(data: &str) -> Value {
         let st = setup();
         return json!({"ok": false, "downloading": true, "fraction": st["fraction"], "error": st["error"]});
     }
-    let folder = paths::work("voice");
-    let _ = fs::create_dir_all(&folder);
-    let file = folder.join(format!("{}-{}.wav", paths::stamp(), paths::random_hex(1)));
-    if fs::write(&file, &bytes).is_err() {
-        return json!({"ok": false, "error": "The recording could not be saved."});
-    }
-    let (data_s, file_s) = (dir().display().to_string(), file.display().to_string());
-    let out = run_json(paths::cli(&["stt", "transcribe", "--data", &data_s, "--file", &file_s]), TRANSCRIBE_WAIT);
-    let _ = fs::remove_file(&file);
-    match out {
-        Ok(v) => json!({"ok": true, "text": v["text"].as_str().unwrap_or("").trim(), "seconds": v["seconds"], "took": v["took"]}),
-        Err(e) => json!({"ok": false, "error": e}),
+    let mut slot = lock(&WORKER);
+    match ready(&mut slot).and_then(|worker| worker.decode(bytes, TRANSCRIBE_WAIT)) {
+        Ok(v) => v,
+        Err(e) => {
+            *slot = None;
+            json!({"ok": false, "error": e})
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_idle_timer_only_reaps_its_own_inactive_worker() {
+        let mut c = Command::new("python3");
+        c.args(["-c", "import sys; sys.stdin.buffer.read()"]);
+        let worker = Worker::spawn(c).unwrap();
+        let pid = worker.child.id();
+        let now = worker.last;
+        let mut slot = Some(worker);
+        assert_eq!(reap_after(&mut slot, pid + 1, now + IDLE), None);
+        assert!(slot.is_some());
+        assert_eq!(reap_after(&mut slot, pid, now), Some(IDLE));
+        assert_eq!(reap_after(&mut slot, pid, now + IDLE), None);
+        assert!(slot.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn successive_windows_use_one_child_and_a_stall_times_out() {
+        let mut c = Command::new("python3");
+        c.args(["-c", r#"
+import sys, time, json
+for i in range(3):
+    n = int.from_bytes(sys.stdin.buffer.read(4), 'little')
+    data = sys.stdin.buffer.read(n)
+    if i == 2:
+        time.sleep(10)
+    print(json.dumps(dict(ok=True, text=str(i), bytes=len(data))), flush=True)
+"#]);
+        let mut worker = Worker::spawn(c).unwrap();
+        let wait = Duration::from_secs(5);
+        let first = worker.decode(vec![42; 192000], wait).unwrap();
+        assert_eq!(first["bytes"], 192000);
+        let second = worker.decode(vec![0; 8], wait).unwrap();
+        assert_eq!(second["text"], "1");
+        assert!(worker.decode(vec![0], Duration::from_millis(100)).unwrap_err().contains("too long"));
+    }
 
     #[test]
     fn the_model_is_present_only_with_all_its_files_filled() {

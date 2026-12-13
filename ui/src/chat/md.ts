@@ -200,6 +200,12 @@ export function parseSingleFence(src: string): { tag: string; body: string } | n
   return { tag: fm[2].trim().split(/\s/)[0].toLowerCase().slice(0, 20), body };
 }
 
+function codeBlock(tag: string, text: string, closed: boolean) {
+  const lang = langOf(tag);
+  const preview = closed && /^(html?|html-preview)$/.test(tag) ? " data-preview" : "";
+  return `<pre${preview}><code${tag ? ` data-lang="${esc(tag)}"` : ""}>${lang ? highlight(text, lang) : esc(text)}</code></pre>`;
+}
+
 function renderMdDirect(src: string, depth: number): string {
   // Fast path: single-line heading or plain paragraph without inner newlines.
   if (!src.includes("\n") && !src.includes("\r")) {
@@ -212,10 +218,7 @@ function renderMdDirect(src: string, depth: number): string {
   }
   // Fast path: single fenced code block (common during streaming active code fences)
   const fence = parseSingleFence(src);
-  if (fence) {
-    const lang = langOf(fence.tag);
-    return `<pre><code${fence.tag ? ` data-lang="${esc(fence.tag)}"` : ""}>${lang ? highlight(fence.body, lang) : esc(fence.body)}</code></pre>`;
-  }
+  if (fence) return codeBlock(fence.tag, fence.body, true);
   const { clean, ranges } = scanRawRanges(src);
   let out = "";
   for (const r of ranges) {
@@ -223,9 +226,9 @@ function renderMdDirect(src: string, depth: number): string {
     if (r.t === "code") {
       const nl1 = raw.indexOf("\n"), lines = nl1 < 0 ? [] : raw.slice(nl1 + 1).split("\n");
       const fm = FENCE_OPEN.exec((nl1 < 0 ? raw : raw.slice(0, nl1)).trim())!;
-      if (lines.length && closeFenceRe(fm[1].length).test(lines[lines.length - 1].trim())) lines.pop();
-      const lang = langOf(r.tag || ""), text = lines.join("\n");
-      out += `<pre><code${r.tag ? ` data-lang="${esc(r.tag)}"` : ""}>${lang ? highlight(text, lang) : esc(text)}</code></pre>`;
+      const closed = !!lines.length && closeFenceRe(fm[1].length).test(lines[lines.length - 1].trim());
+      if (closed) lines.pop();
+      out += codeBlock(r.tag || "", lines.join("\n"), closed);
     } else if (r.t === "quote") {
       const q = raw.split("\n").map((l) => l.replace(QUOTE_STRIP, ""));
       out += `<blockquote>${depth >= 12 ? `<p>${inline(q.join(" "))}</p>` : renderMdDirect(q.join("\n"), depth + 1)}</blockquote>`;

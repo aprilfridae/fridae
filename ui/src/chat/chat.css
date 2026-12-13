@@ -413,28 +413,28 @@ body :is(.sprout, .top-note) .composer-feedback.coffee-inline:not(:empty)::befor
 @media (prefers-reduced-motion: reduce) {
   .v-wave i, .voice-btn { transition: none; }
 }
-/* ---- voice messages: the mic, the recording bar, the bubble's player */
-.c-mic { flex: none; width: var(--h-m); height: var(--h-m); display: grid; place-items: center; border-radius: 50%; color: var(--dim); transition: background-color 140ms ease, color 140ms ease, transform 140ms var(--ease); }
-.c-mic:hover { color: var(--text); background: var(--ctl-hover); }
-.c-mic:active { transform: scale(0.94); }
-.c-write.voice > textarea#box, .c-write.voice > .c-alt-send, .c-write.voice > #send { display: none; }
-.vn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 4px 0 0 8px; animation: vn-in 180ms var(--ease) both; }
-@keyframes vn-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
-.vn-x { flex: none; width: var(--h-s); height: var(--h-s); display: grid; place-items: center; border-radius: 50%; color: var(--dim); transition: background-color 140ms ease, color 140ms ease; }
+/* Dictation shares Send's control and the composer's existing Sprout outline. */
+.send.c-mic > svg { grid-area: 1 / 1; transition: opacity 150ms ease, transform 230ms var(--ease); }
+.send.c-mic > .vn-hidden { opacity: 0; transform: scale(.6); }
+.c-write.voice > textarea#box, .c-write.voice > .c-alt-send { display: none; }
+.vn-draft { flex: 1; min-width: 0; min-height: 40px; max-height: 168px; padding: 6px 8px 10px 16px;
+  line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto;
+  color: color-mix(in srgb, var(--text) 65%, var(--panel)); }
+.vn-draft > span { display: inline-block; max-width: 100%; animation: vn-word 235ms var(--ease) backwards; }
+@keyframes vn-word { from { opacity: 0; transform: translateY(4px); filter: blur(2px); } }
+.vn-draft i { display: inline-block; height: 1em; vertical-align: -.13em; margin-left: 3px; width: 1.5px; border-radius: 1px; background: var(--accent); }
+.vn-meter { display: flex; align-items: center; gap: 12px; padding: 0 12px; height: 45px; width: min(290px, var(--sp-room, 290px)); }
+.vn-meter canvas { flex: 1; min-width: 0; height: 38px; color: var(--accent); }
+.vn-meter span { flex: 1; font-size: 13px; color: var(--dim); }
+.vn-x { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 50%; color: var(--dim); transition: background-color 140ms ease, color 140ms ease; }
 .vn-x:hover { color: var(--text); background: var(--ctl-hover); }
-.vn-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: vn-pulse 1.3s ease-in-out infinite; }
-.vn.busy .vn-dot, .vn.model .vn-dot { animation: none; opacity: 0.45; }
-@keyframes vn-pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.45; transform: scale(0.8); } }
-.vn-bars { flex: 1; min-width: 0; height: 26px; display: flex; align-items: center; justify-content: flex-end; gap: 3px; overflow: hidden; }
-.vn-bars i { flex: none; width: 3px; min-height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--text) 42%, transparent); transition: height 60ms linear; }
-.vn.busy .vn-bars i, .vn.model .vn-bars i { background: color-mix(in srgb, var(--text) 22%, transparent); }
-.vn-time { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dim); white-space: nowrap; }
-.vn .send { margin-left: 2px; }
-.vn-wait { animation: vn-spin 900ms linear infinite; }
-@keyframes vn-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .send.c-mic > svg { transition: none; }
+  .vn-draft > span { animation: none; }
+}
+/* Previously sent audio still plays in its message. */
 .you .voice { display: flex; justify-content: flex-end; margin-bottom: 8px; max-width: 100%; }
 .you .voice .fc-wrap { display: inline-flex; max-width: min(280px, 100%); }
 .you .voice-card { background: color-mix(in srgb, var(--msg-bg) 70%, var(--raised)); min-width: 200px; }
 .you .voice-card .fc-name { font-weight: 550; }
 .you .voice-card.fc-expanded .fc-info { display: none; }
-@media (prefers-reduced-motion: reduce) { .vn, .vn-dot, .vn-wait { animation: none; } }
