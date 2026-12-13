@@ -212,6 +212,9 @@ fn layer(project: &Path, dest: &Path, patch: &Path, head: &str, staged: bool, ap
     let mut listing = diff.clone();
     listing.extend(["--name-only", "-z", "--", "."]);
     let changed = names(project, &listing)?;
+    // Nothing changed in this layer (the usual case for a clean lead): the patch would be empty, so skip the diff
+    // process and the patch file. The digest is that of an empty patch, as before.
+    if changed.is_empty() { return Ok(Sha256::digest([]).to_vec()); }
     let exclusions: Vec<_> = changed.split_terminator('\0')
         .filter(|name| looks_secret(&name.to_ascii_lowercase()))
         .map(|name| format!(":(top,exclude,literal){name}")).collect();
@@ -567,6 +570,23 @@ mod tests {
         assert!(copy_for_chat(&dir, "failed move").is_err());
         assert!(!branch_exists(&dir, "fridae/failed-move"));
         assert_eq!(git(&dir, &["status", "--porcelain"]), before);
+    }
+
+    #[test]
+    fn a_clean_checkout_copies_with_a_stable_digest_and_no_patch_left() {
+        let dir = repo("clean-digest");
+        let (a, head, da) = copy_for_worker(&dir, "one").unwrap();
+        let (b, _, db) = copy_for_worker(&dir, "two").unwrap();
+        assert_eq!(da, db);
+        assert_eq!(da.to_vec(), {
+            let mut d = Sha256::new();
+            d.update(Sha256::digest([]));
+            d.update(Sha256::digest([]));
+            d.finalize().to_vec()
+        });
+        assert!(!Path::new(&a.path).join(".git/fridae-transfer.patch").exists());
+        discard_copy(&dir, &a, &head);
+        discard_copy(&dir, &b, &head);
     }
 
     #[test]
