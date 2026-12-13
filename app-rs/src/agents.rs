@@ -1839,6 +1839,9 @@ thread_local! {
     static LAUNCHES_FOR_TEST: std::cell::RefCell<Option<Vec<LaunchForTest>>> = const { std::cell::RefCell::new(None) };
     /// Tests, when Some: the toolbox's endpoint for `send` on this thread (`app_mcp::endpoint` is None in tests).
     static TOOLBOX_FOR_TEST: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// Tests, when Some: the `<fridae_now>` text for `send` on this thread, in place of the app's live lists (which
+    /// other tests change while they run).
+    static NOW_FOR_TEST: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A launch as a test sees it: the kept process's key, the environment of the process per message, and that of the
@@ -6015,7 +6018,14 @@ impl Agent {
             };
         }
         let mut next_now_hash = last_now_hash;
-        if let Some(now) = toolbox.as_ref().filter(|_| !body.trim_start().starts_with('/')).and_then(crate::app_mcp::now_for) {
+        let now_for = |w: &crate::app_mcp::Wire| {
+            #[cfg(test)]
+            if let Some(now) = NOW_FOR_TEST.with(|n| n.borrow().clone()) {
+                return Some(now);
+            }
+            crate::app_mcp::now_for(w)
+        };
+        if let Some(now) = toolbox.as_ref().filter(|_| !body.trim_start().starts_with('/')).and_then(now_for) {
             let nh = hash_text(&now);
             next_now_hash = Some(nh);
             if !can_reuse_turn || last_now_hash != Some(nh) {
@@ -12742,6 +12752,10 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             let l1 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Rename my project"));
             assert!(l1[0].4.contains("</fridae_now>") && l1[0].4.contains("Open chats"), "{ai}: {}", l1[0].4);
             assert!(!l1[0].4.contains(&raw), "{ai}: never the key");
+            // from here the lists are held still: other tests add and close chats and projects while this one runs, and
+            // a changed list rightly sends the block again
+            NOW_FOR_TEST.with(|n| *n.borrow_mut() = Some(crate::app_mcp::tools::now_block(&[], &[], &a.id)));
+            with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Lists held still"));
             // unchanged Turn 2 on the same session skips duplicate <fridae_now>
             let l2 = with_toolbox("http://127.0.0.1:4567/mcp", || launches(&a, "Turn 2 same state"));
             assert!(!l2[0].4.contains("</fridae_now>"), "{ai}: unchanged Turn 2 must skip <fridae_now>");
@@ -12758,6 +12772,7 @@ FRIDAE_MCP_AUTHORIZATION=Bearer {raw}")}));
             // without the toolbox, no list
             let l = launches(&a, "No toolbox");
             assert!(!l[0].4.contains("</fridae_now>"), "{ai}");
+            NOW_FOR_TEST.with(|n| *n.borrow_mut() = None);
             crate::app_mcp::keys::global().revoke_chat(&a.id);
         }
     }
