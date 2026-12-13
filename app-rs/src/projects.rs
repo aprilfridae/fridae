@@ -1602,6 +1602,9 @@ mod tests {
         fs::write(dir.join(".agents/hooks.json"), "{\"hooks\":{}}").unwrap();
         fs::write(dir.join("shop.luau"), "local price = 42\n").unwrap();
 
+        // The identity call cached a clean status. These writes change only
+        // the working tree, so the Git index fingerprint can still match.
+        invalidate_git_state(&dir);
         let state = git_state(&path);
         assert_eq!(state["changes"], json!([" M shop.luau"]), "own .agents files stay hidden from panel status");
         assert!(!changes_text(&dir).contains("mcp_config.json"), "own .agents files stay out of diff summary");
