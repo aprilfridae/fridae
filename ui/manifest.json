@@ -1,12 +1,12 @@
 {
-  "built_at": 1797170820,
+  "built_at": 1797170922,
   "files": {
     "app.css": {
       "sha256": "5a847fcf40f48313bee348b2b7ffc5e419166b199cacc7ef611907cca3dbf7b9",
       "size": 256544
     },
     "app.js": {
-      "sha256": "a239a710f869e4d25e811d6ea564bef1fc6110efb75ef6b36956b7d2cb456ed5",
+      "sha256": "a8f347b39d19057c6001cafabd854261ca7e40d843b3ae6e8cb8857cd28d66d3",
       "size": 81286
     },
     "chunks/IntegrationsTab-AGKEXTSR.js": {
@@ -37,8 +37,8 @@
       "sha256": "7c20a35d96bb608d9d995210f00186a98154df9724a0affac9c9afeebc7e44b7",
       "size": 69917
     },
-    "chunks/Settings-AKXCY3RE.js": {
-      "sha256": "c57f5d9d149871eda81e0dc114b67433369ebd3749c34fba58c6ba0472bb3cc4",
+    "chunks/Settings-D4OR6GEP.js": {
+      "sha256": "167cffbca5cddaab89a10e4390da2cf9184ed76edaf9fcc672b0f6f5905b5cdd",
       "size": 83638
     },
     "chunks/UsageWindow-FQPYXXAY.js": {
@@ -194,6 +194,6 @@
       "size": 37323
     }
   },
-  "hash": "6d4f272fab5bab64ac2e69325fb2935bbe7efc17074e5bcc2659390e8da395c2",
-  "version": "3.0.17"
+  "hash": "d04e96cd2e4c099e1c09ff7f192f4c7f7022448aa526cd088dfe0cc167eae2e6",
+  "version": "3.0.18"
 }
