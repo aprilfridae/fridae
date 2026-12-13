@@ -1,6 +1,6 @@
 import { changesPeek } from "../changes/Changes";
 import { btwEvent } from "./Btw";
-import { useEffect, useReducer } from "preact/hooks";
+import { useEffect, useLayoutEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
 import { cap } from "./md";
 import { at as machinePath, machineOf } from "../remote/route";
@@ -59,7 +59,8 @@ export function poke() {
 }
 export function useTick() {
   const again = useReducer((n: number) => n + 1, 0)[1] as unknown as () => void;
-  useEffect(() => { ticks.add(again); return () => { ticks.delete(again); }; }, []);
+  // Subscribe at mount so input before the first paint still updates the composer.
+  useLayoutEffect(() => { ticks.add(again); return () => { ticks.delete(again); }; }, []);
 }
 const statusTick = (p: any) => (p?._statusSubs as Set<() => void> | undefined)?.forEach((f) => f());
 export function useChatStatusTick(p: any) {
