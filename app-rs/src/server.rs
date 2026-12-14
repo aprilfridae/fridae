@@ -1009,6 +1009,7 @@ fn post(path: &str, body: Value) -> Reply {
                 "rename" => done(projects::rename(&path, &text_of("name"))),
                 "pick" => send_json(json!({"ok": true, "path": projects::pick_folder()})),
                 "open" => json_bool(projects::open(&path, &text_of("what"))),
+                "read" => send_json(projects::read_bible(&path)),
                 "apps" => send_json(json!({"ok": true, "apps": projects::open_with()})),
                 "forget" => { projects::forget(&path); json_ok() }
                 "delete" => ok_err(agents::delete_project(&path, flag("trash"))),

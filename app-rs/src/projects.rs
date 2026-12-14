@@ -148,6 +148,38 @@ pub fn adopt_bible(dir: &Path) -> bool {
     exact && old.is_file() && !new.exists() && fs::rename(&old, &new).is_ok()
 }
 
+/// The most of PROJECT.md the app's reader shows (a long-lived project's log runs to hundreds of KB).
+const BIBLE_READ_CAP: u64 = 4 * 1024 * 1024;
+
+/// POST /api/project {action: "read", path}: the project's PROJECT.md (or GAME.md, its old name) as text, for the
+/// app's own reader. Opening it with the project's computer's Markdown app shows nothing to someone looking from
+/// another computer: a server has no screen, and a paired computer may not open things there.
+pub fn read_bible(path: &str) -> Value {
+    if !known(path) {
+        return json!({"ok": false, "error": "That project isn't in your list."});
+    }
+    bible_text(Path::new(path))
+}
+
+fn bible_text(dir: &Path) -> Value {
+    let Some(file) = bible_path(dir) else {
+        return json!({"ok": false, "missing": true, "error": "This project has no PROJECT.md yet."});
+    };
+    let name = file.file_name().map_or_else(|| BIBLE.to_string(), |n| n.to_string_lossy().into_owned());
+    // never a link that leads out of the project's folder
+    if !matches!((fs::canonicalize(&file), fs::canonicalize(dir)), (Ok(f), Ok(d)) if f.starts_with(&d)) {
+        return json!({"ok": false, "error": format!("{name} leads outside the project's folder, so it isn't shown here.")});
+    }
+    let mut bytes = Vec::new();
+    if fs::File::open(&file).and_then(|f| f.take(BIBLE_READ_CAP + 1).read_to_end(&mut bytes)).is_err() {
+        return json!({"ok": false, "error": format!("{name} could not be read.")});
+    }
+    if bytes.len() as u64 > BIBLE_READ_CAP {
+        return json!({"ok": false, "error": format!("{name} is too big to show here (over {} MB).", BIBLE_READ_CAP / (1024 * 1024))});
+    }
+    json!({"ok": true, "name": name, "text": String::from_utf8_lossy(&bytes)})
+}
+
 pub fn default_parent() -> PathBuf {
     if paths::packaged() { PATHS.home.join("games") } else { paths::work("games") }
 }
@@ -1391,6 +1423,42 @@ mod tests {
         assert_eq!(bible_path(&both), Some(both.join("PROJECT.md")));
         assert!(!adopt_bible(&neither));
         assert_eq!(bible_path(&neither), None);
+    }
+
+    /// The app's own reader gets PROJECT.md as text: from any computer, where opening it with the project's computer's
+    /// Markdown app shows nothing (a server has no screen; a paired computer may not open things there).
+    #[test]
+    fn project_md_is_read_for_the_apps_reader() {
+        let root = paths::test_dir("project-read");
+        let dir = |name: &str| {
+            let d = root.join(name);
+            fs::create_dir_all(&d).unwrap();
+            d
+        };
+        let (lake, old, none, big, odd) = (dir("lake"), dir("old"), dir("none"), dir("big"), dir("odd"));
+        fs::write(lake.join("PROJECT.md"), "# Lake\n\nThe decisions.\n").unwrap();
+        let r = bible_text(&lake);
+        assert_eq!((r["ok"].as_bool(), r["name"].as_str(), r["text"].as_str()), (Some(true), Some("PROJECT.md"), Some("# Lake\n\nThe decisions.\n")));
+        // the old name is read as it is: reading never renames anything
+        fs::write(old.join("GAME.md"), "old notes").unwrap();
+        let r = bible_text(&old);
+        assert_eq!((r["name"].as_str(), r["text"].as_str()), (Some("GAME.md"), Some("old notes")));
+        assert!(old.join("GAME.md").is_file() && !old.join("PROJECT.md").exists());
+        let r = bible_text(&none);
+        assert_eq!((r["ok"].as_bool(), r["missing"].as_bool()), (Some(false), Some(true)), "{r}");
+        fs::write(big.join("PROJECT.md"), vec![b'a'; BIBLE_READ_CAP as usize + 1]).unwrap();
+        let r = bible_text(&big);
+        assert!(r["ok"] == false && r["error"].as_str().is_some_and(|e| e.contains("too big")), "{r}");
+        fs::write(odd.join("PROJECT.md"), b"caf\xe9 notes").unwrap();
+        assert_eq!(bible_text(&odd)["text"].as_str(), Some("caf\u{fffd} notes"), "bytes that are not UTF-8 still show");
+        #[cfg(unix)]
+        {
+            let (linked, outside) = (dir("linked"), root.join("secret.md"));
+            fs::write(&outside, "not the project's").unwrap();
+            std::os::unix::fs::symlink(&outside, linked.join("PROJECT.md")).unwrap();
+            let r = bible_text(&linked);
+            assert!(r["ok"] == false && r.get("text").is_none(), "a link out of the project's folder is not followed: {r}");
+        }
     }
 
     #[test]

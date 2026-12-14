@@ -1,0 +1,16 @@
+/* PROJECT.md's reader (projectDoc.ts): the chat's expanded preview (chat/htmlPreview.css) sized for reading, with the
+   chat's own Markdown look (.prose) in a 70-character column. */
+dialog.md-reader:modal { width: min(880px, 94vw); height: min(92vh, 1100px); background: var(--bg); animation: arrive var(--t-slow) var(--ease) backwards; }
+dialog.md-reader::backdrop { animation: fade var(--t-mid) ease backwards; }
+dialog.md-reader.leaving { animation: md-reader-leave var(--t-mid) var(--ease) forwards; }
+dialog.md-reader.leaving::backdrop { animation: md-reader-dim var(--t-mid) ease forwards; }
+@keyframes md-reader-leave { to { opacity: 0; transform: translateY(4px); } }
+@keyframes md-reader-dim { to { opacity: 0; } }
+.md-reader-title { display: flex; align-items: baseline; gap: 8px; }
+.md-reader-title b { flex: none; font-weight: 550; color: var(--text); }
+.md-reader-title i { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-style: normal; }
+.md-reader-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; outline: none; }
+.md-reader .md-reader-body { max-width: calc(70ch + 64px); margin: 0 auto; padding: 28px 32px 48px; -webkit-user-select: text; user-select: text; }
+.md-reader-body > :first-child { margin-top: 0; }
+.md-reader-note { color: var(--dim); }
+@media (max-width: 480px) { .md-reader .md-reader-body { padding: 18px 16px 32px; } }

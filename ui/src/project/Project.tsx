@@ -9,6 +9,7 @@ import { cell, store, useStore, type Project } from "../store";
 import { closeSetup } from "../windows";
 import { baseName, frontProj, isGame, isPage, projOf } from "./kind";
 import { apps, filesName, loadApps, openIn } from "./apps";
+import { openProjectDoc } from "./projectDoc";
 import { bare, machineOf } from "../remote/route";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { imageFileToIconDataUrl, PresetGlyph, PROJECT_COLORS, PROJECT_ICON_PRESETS, ProjectBadgeMark } from "../ui/projectIcon";
@@ -358,7 +359,7 @@ export function ProjectStrip({ actions, hasProject }: { actions: ComponentChildr
           class="pd-btn sm"
           id="pd-bible"
           hidden={!pr.bible}
-          onClick={() => api("/api/project", { action: "open", path: p.path, what: "bible" })}
+          onClick={() => openProjectDoc(p.path, pr.name || p.name)}
         >
           {IcoFileText}
           <span>PROJECT.md</span>

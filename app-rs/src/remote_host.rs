@@ -1622,6 +1622,8 @@ mod tests {
         assert!(kept_from_devices("/api/open") && kept_from_devices("/api/export-chat") && kept_from_devices("/api/copy") && kept_from_devices("/api/notes-open") && kept_from_devices("/api/knowledge-open") && kept_from_devices("/api/pick-files") && kept_from_devices("/api/github/open"));
         assert!(kept_from_devices("/api/github//api/github/open"));
         assert!(kept_action_from_devices("/api/project", br#"{"action":"open"}"#) && kept_action_from_devices("/api/project", br#"{"action":"pick"}"#) && !kept_action_from_devices("/api/project", br#"{"action":"list"}"#));
+        // reading PROJECT.md into the app's reader is how a paired computer shows it (it may not open it here)
+        assert!(!kept_action_from_devices("/api/project", br#"{"action":"read"}"#));
         assert!(kept_action_from_devices("/api/promo", br#"{"action":"reveal"}"#) && kept_action_from_devices("/api/promo", br#"{"action":"save"}"#) && !kept_action_from_devices("/api/promo", br#"{"action":"status"}"#));
         assert!(kept_action_from_devices("/api/texture", br#"{"action":"open"}"#) && kept_action_from_devices("/api/texture", br#"{"action":"copy"}"#) && !kept_action_from_devices("/api/texture", br#"{"action":"skip"}"#));
         assert!(kept_action_from_devices("/api/update", br#"{"action":"page"}"#) && kept_action_from_devices("/api/update", br#"{"action":"channel"}"#) && !kept_action_from_devices("/api/update", br#"{"action":"status"}"#));
