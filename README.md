@@ -134,7 +134,7 @@ The latest version is **3.0.19**. Pick the download for your computer from the [
 
 | Your computer | Download | Status |
 |---|---|---|
-| **Windows** 10 or 11 | `Fridae.zip` | Supported, updates itself |
+| **Windows** 10 or 11 | `Fridae-Setup.exe`, or `Fridae.zip` to run it without installing | Supported, updates itself |
 | **macOS** 12+ on Apple Silicon (M1 or newer) | `Fridae-macOS.dmg` | New, no self-update yet |
 | **Linux** (x86_64) | `Fridae-linux-x86_64.AppImage` or `Fridae-linux-x86_64.tar.gz` | Supported, updates itself. Everything but the Roblox Studio parts (Studio has no Linux version) |
 | **Linux server**, no screen | `Fridae-linux-x86_64-headless.tar.gz` | Supported. Driven from Fridae on your other computers |
@@ -147,8 +147,13 @@ before 2.9.1 can't follow it to update themselves. From 2.9.1 on, Windows update
 
 #### Windows
 
-Unzip `Fridae.zip` anywhere and run `Fridae.exe`. After that it
-updates itself. It installs an update only when the download matches the release's
+Run `Fridae-Setup.exe`. It installs Fridae for your Windows account, with no administrator
+prompt, puts it in the Start menu and opens it. After that it updates itself. To remove it, use
+Settings → Apps; your chats, projects and settings stay.
+
+Rather not install? Unzip `Fridae.zip` anywhere and run `Fridae.exe`. It updates itself the same way.
+
+Either way, it installs an update only when the download matches the release's
 checksum and size exactly.
 
 Windows may warn the first time because the program is not signed: choose
