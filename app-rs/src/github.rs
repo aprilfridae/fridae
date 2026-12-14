@@ -1193,7 +1193,10 @@ pub(crate) mod tests {
         let (_held, s) = setup(&[], vec![]);
         s.answers.lock().unwrap().extend([json!({"__status": 502}), json!({"__status": 200}), json!({"__status": 503}), json!({"access_token": TOKEN})]);
         connect();
-        let v = wait_until("connected", |v| v["connected"] == true || v["pending"].is_null());
+        wait_until("connected", |v| v["connected"] == true || v["pending"].is_null());
+        // asked again: status() looks for the saved sign-in before it looks at the code, so the read that saw the
+        // code end could still see no sign-in. The sign-in is saved before the code ends, so this read is settled.
+        let v = status(None);
         assert_eq!((v["connected"].as_bool(), v["error"].as_str()), (Some(true), Some("")), "{v}");
         assert_eq!(access_requests(&s).len(), 4);
     }
