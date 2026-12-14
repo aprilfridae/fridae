@@ -56,6 +56,8 @@ Compression=lzma2/max
 SolidCompression=yes
 LZMAUseSeparateProcess=yes
 WizardStyle=modern dynamic hidebevels
+; the plain size (modern's default is 120 %): one short page needs no more, and the bigger one is mostly blank
+WizardSizePercent=100
 ; the app's own icon in the corner, in both of Windows' modes (dynamic dark mode reads its own directive)
 WizardSmallImageFile=small-58.png,small-77.png,small-97.png,small-116.png,small-124.png,small-143.png,small-159.png
 WizardSmallImageFileDynamicDark=small-58.png,small-77.png,small-97.png,small-116.png,small-124.png,small-143.png,small-159.png
