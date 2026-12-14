@@ -89,6 +89,9 @@ mod usage;
 #[cfg(test)]
 mod bench_internal;
 mod web_ui;
+// Fridae-Setup.exe's entry in Settings → Apps (only Windows has one)
+#[cfg_attr(not(windows), allow(dead_code))]
+mod win_setup;
 #[cfg(feature = "window")]
 mod tray;
 #[cfg(feature = "window")]
@@ -286,6 +289,9 @@ fn main() {
             update::clear_stage_later();
         }
         thread::spawn(update::run_forever);
+        // an installed copy updates itself behind the installer's back: Settings → Apps names the version that runs
+        #[cfg(windows)]
+        win_setup::note_version(&PATHS.install, VERSION);
     }
     let url = app_services();
 

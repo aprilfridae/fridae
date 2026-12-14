@@ -1,15 +1,21 @@
-# The Windows download: built on GitHub's Windows runner (x86_64). Started by hand
-# (Actions > Build for Windows > Run workflow). With a release tag it also attaches Fridae.zip to that release;
-# without one Fridae.zip is kept as the run's artifact.
+# The Windows downloads: built on GitHub's Windows runner (x86_64). Started by hand
+# (Actions > Build for Windows > Run workflow). Fridae.zip is the program (what the app's own updates download) and
+# Fridae-Setup.exe installs the same program (packaging/windows/Fridae.iss), tried here by installing, upgrading and
+# uninstalling it. With a release tag both are attached to that release; without one they are the run's artifact.
 name: Build for Windows
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Attach Fridae.zip to this release (for example v3.0.0); leave empty to only build"
+        description: "Attach Fridae.zip and Fridae-Setup.exe to this release (for example v3.0.0); leave empty to only build"
         required: false
         default: ""
+      screenshots:
+        description: "Take pictures of the installer's pages in light and dark mode (an artifact)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -52,10 +58,45 @@ jobs:
           python packaging/build_app.py
           python -c "import shutil; shutil.make_archive('build-out/Fridae', 'zip', 'build-out/dist', 'Fridae')"
 
+      - name: Make Fridae-Setup.exe (Inno Setup, on the runner)
+        shell: pwsh
+        env:
+          FRIDAE_BUILD_DIR: ${{ github.workspace }}\build-out
+        run: python packaging/build_installer.py
+
+      - name: Try the installer (install, open, upgrade, update, uninstall)
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path python/rbxpaths.py -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
+          ./packaging/windows/test-installer.ps1 -Setup build-out/Fridae-Setup.exe -Version $version
+
+      - name: The installer's logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fridae-Setup-logs
+          path: build-out/installer-test
+          if-no-files-found: ignore
+
+      - name: Pictures of the installer
+        if: ${{ inputs.screenshots }}
+        continue-on-error: true
+        shell: powershell
+        run: ./packaging/windows/screens.ps1 -Setup build-out/Fridae-Setup.exe -Out build-out/installer-screens
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.screenshots }}
+        with:
+          name: Fridae-Setup-screens
+          path: build-out/installer-screens
+          if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v4
         with:
           name: Fridae-Windows
-          path: build-out/Fridae.zip
+          path: |
+            build-out/Fridae.zip
+            build-out/Fridae-Setup.exe
 
   release:
     needs: windows
@@ -76,4 +117,4 @@ jobs:
         run: |
           case "$RELEASE_TAG" in *[!A-Za-z0-9._-]*) echo "::error::the release tag has characters a tag does not use"; exit 1 ;; esac
           case "$RELEASE_TAG" in -*|"") echo "::error::the release tag is empty or starts with a dash"; exit 1 ;; esac
-          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" build-out/Fridae.zip
+          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" build-out/Fridae.zip build-out/Fridae-Setup.exe
