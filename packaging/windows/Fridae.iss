@@ -182,6 +182,23 @@ begin
     Result := False;
 end;
 
+// The finished page keeps a column on its left for a picture (WizardImageFile), and Fridae has none: without this its
+// words start a third of the way across an empty page. They start where the first page's title does instead.
+procedure InitializeWizard();
+var
+  Edge, Room: Integer;
+begin
+  Edge := WizardForm.PageNameLabel.Left;
+  Room := WizardForm.ClientWidth - 2 * Edge;
+  WizardForm.WizardBitmapImage2.Visible := False;
+  WizardForm.FinishedHeadingLabel.Left := Edge;
+  WizardForm.FinishedHeadingLabel.Width := Room;
+  WizardForm.FinishedLabel.Left := Edge;
+  WizardForm.FinishedLabel.Width := Room;
+  WizardForm.RunList.Left := Edge;
+  WizardForm.RunList.Width := Room;
+end;
+
 // No Ready page: the choices page's button says Install.
 procedure CurPageChanged(CurPageID: Integer);
 begin
