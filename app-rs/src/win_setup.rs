@@ -77,12 +77,12 @@ mod tests {
 
     #[test]
     fn the_entry_is_for_this_folder_only() {
-        let here = Path::new(r"C:\Users\River\AppData\Local\Programs\Fridae");
-        assert!(same_place(r"C:\Users\River\AppData\Local\Programs\Fridae\", here), "Inno Setup's trailing backslash");
-        assert!(same_place(r"c:\users\river\appdata\local\programs\fridae", here), "letters' case");
-        assert!(same_place(r"C:\Users\River\AppData\Local\Programs\Fridae", Path::new(r"\\?\C:\Users\River\AppData\Local\Programs\Fridae")), "a verbatim path");
-        assert!(!same_place(r"C:\Users\River\Downloads\Fridae\", here), "a copy unzipped elsewhere");
-        assert!(!same_place(r"C:\Users\River\AppData\Local\Programs\Fridae Old\", here));
+        let here = Path::new(r"C:\Users\user\AppData\Local\Programs\Fridae");
+        assert!(same_place(r"C:\Users\user\AppData\Local\Programs\Fridae\", here), "Inno Setup's trailing backslash");
+        assert!(same_place(r"c:\users\user\appdata\local\programs\fridae", here), "letters' case");
+        assert!(same_place(r"C:\Users\user\AppData\Local\Programs\Fridae", Path::new(r"\\?\C:\Users\user\AppData\Local\Programs\Fridae")), "a verbatim path");
+        assert!(!same_place(r"C:\Users\user\Downloads\Fridae\", here), "a copy unzipped elsewhere");
+        assert!(!same_place(r"C:\Users\user\AppData\Local\Programs\Fridae Old\", here));
         assert!(!same_place("", here) && !same_place(r"\", here), "an empty location names nothing");
     }
 

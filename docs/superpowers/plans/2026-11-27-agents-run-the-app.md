@@ -852,7 +852,7 @@ Worktree `H:/fridae-wt/credit`, branch `app-tools/credit`. Target dir `H:\fridae
 
 ## Task 6: Join and check (after 2–5)
 
-In `C:/Users/river/fridae studios` on `feature/app-tools` (target dir `H:\fridae-target-join`).
+In `C:/Users/user/fridae studios` on `feature/app-tools` (target dir `H:\fridae-target-join`).
 
 - [ ] `git merge --no-ff app-tools/core` (if not already the base), then `app-tools/tools`, `app-tools/wiring`,
   `app-tools/ui`, `app-tools/credit`, one at a time, running `cargo build --offline` after each. No conflicts are

@@ -26,7 +26,8 @@ try {
     if ("sha512-$hash" -cne $package.dist.integrity) { throw 'OpenCode download failed its integrity check.' }
     & "$env:SystemRoot\System32\tar.exe" -xzf $archive -C $tmp.FullName package/bin/opencode.exe
     if ($LASTEXITCODE -ne 0) { throw 'Could not unpack the OpenCode CLI.' }
-    [IO.File]::Move((Join-Path $tmp.FullName 'package\bin\opencode.exe'), (Join-Path $dir 'opencode.exe'))
+    # -Force: replace a copy left from an earlier install (File.Move refuses an existing file on PowerShell 5.1)
+    Move-Item -LiteralPath (Join-Path $tmp.FullName 'package\bin\opencode.exe') -Destination (Join-Path $dir 'opencode.exe') -Force
 } finally {
     Remove-Item -LiteralPath $tmp.FullName -Recurse -Force -ErrorAction SilentlyContinue
 }
