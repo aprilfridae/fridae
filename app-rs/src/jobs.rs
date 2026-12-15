@@ -376,7 +376,19 @@ mod tests {
         let mut answer = String::new();
         output.read_line(&mut answer).unwrap();
         assert!(answer.contains("NOT FINISHED YET"), "{answer}");
-        let child = fs::read_to_string(&pidfile).unwrap();
+        // The answer can arrive before the background job process has spawned its child and written the pidfile.
+        let child = {
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                match fs::read_to_string(&pidfile) {
+                    Ok(pid) => break pid,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound && Instant::now() < until => {
+                        std::thread::sleep(Duration::from_millis(25));
+                    }
+                    Err(e) => panic!("the slow tool did not write {}: {e}", pidfile.display()),
+                }
+            }
+        };
         let alive = |pid: &str| Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).run_status().unwrap().success();
         assert!(alive(child.trim()));
         // the turn ends: the server is told, answers, and the job's child (which ignores SIGTERM) is gone
