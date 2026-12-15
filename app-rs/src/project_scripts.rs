@@ -142,6 +142,10 @@ pub struct ScriptRun {
     pub preview_url: Option<String>,
     pub stop_on_settle: bool,
     pub output: VecDeque<String>,
+    /// Lines pushed so far (including ones dropped from the front of `output`); lets the port poller
+    /// read only appended lines instead of rescanning the whole buffer every tick.
+    #[serde(skip)]
+    output_seq: u64,
 }
 
 fn local_path() -> PathBuf {
@@ -289,33 +293,59 @@ fn port_regexes() -> &'static [Regex] {
 /// Listening ports found in output lines (common localhost URLs and "listening on" messages) and, on Linux, in the
 /// listening TCP sockets of `pid` and its descendants. Deduplicated and sorted; ports below 80 or above 65535 are
 /// ignored.
+fn add_line_ports(ports: &mut Vec<u16>, line: &str) {
+    for re in port_regexes() {
+        for cap in re.captures_iter(line) {
+            if let Some(m) = cap.get(1)
+                && let Ok(p) = m.as_str().parse::<u32>()
+                && (80..=65535).contains(&p)
+                && !ports.contains(&(p as u16))
+            {
+                ports.push(p as u16);
+            }
+        }
+    }
+}
+
+/// Ports found in a run's rolling output. Each appended line is matched once; ports stay known while
+/// the run is alive, and a full rescan happens only when a burst outran the buffer.
+#[derive(Default)]
+struct OutputPorts {
+    scanned: u64,
+    ports: Vec<u16>,
+}
+
+impl OutputPorts {
+    fn update(&mut self, lines: &VecDeque<String>, total_pushed: u64) -> Vec<u16> {
+        let start = total_pushed.saturating_sub(lines.len() as u64);
+        if start > self.scanned {
+            self.scanned = start;
+            self.ports.clear();
+        }
+        let skip = self.scanned.saturating_sub(start) as usize;
+        for line in lines.iter().skip(skip) {
+            add_line_ports(&mut self.ports, line);
+        }
+        self.scanned = total_pushed;
+        self.ports.sort_unstable();
+        self.ports.clone()
+    }
+}
+
 pub fn detect_ports<I, S>(pid: Option<u32>, output_lines: I) -> Vec<u16>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
     let mut ports: Vec<u16> = Vec::new();
-    let mut add = |p: u16| {
-        if p >= 80 && !ports.contains(&p) {
-            ports.push(p);
-        }
-    };
     for line in output_lines {
-        let line = line.as_ref();
-        for re in port_regexes() {
-            for cap in re.captures_iter(line) {
-                if let Some(m) = cap.get(1)
-                    && let Ok(p) = m.as_str().parse::<u32>()
-                    && (80..=65535).contains(&p)
-                {
-                    add(p as u16);
-                }
-            }
-        }
+        add_line_ports(&mut ports, line.as_ref());
     }
     if let Some(pid) = pid {
         for p in socket_ports(pid) {
-            add(p);
+            if p >= 80 && !ports.contains(&p) {
+                ports.push(p);
+            }
         }
     }
     ports.sort_unstable();
@@ -347,17 +377,19 @@ fn socket_ports(pid: u32) -> Vec<u16> {
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let Ok(text) = fs::read_to_string(table) else { continue };
         for line in text.lines().skip(1) {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.len() < 10 {
+            let mut cols = line.split_whitespace();
+            let (Some(_sl), Some(local), Some(_rem), Some(state), Some(_tx), Some(_tr), Some(_retr), Some(_uid), Some(_timeout), Some(inode)) =
+                (cols.next(), cols.next(), cols.next(), cols.next(), cols.next(), cols.next(), cols.next(), cols.next(), cols.next(), cols.next())
+            else {
                 continue;
-            }
-            if !cols[3].eq_ignore_ascii_case("0A") {
+            };
+            if !state.eq_ignore_ascii_case("0A") {
                 continue; // LISTEN
             }
-            if !inodes.contains(cols[9]) {
+            if !inodes.contains(inode) {
                 continue;
             }
-            if let Some((_, port_hex)) = cols[1].rsplit_once(':')
+            if let Some((_, port_hex)) = local.rsplit_once(':')
                 && let Ok(port) = u16::from_str_radix(port_hex, 16)
                 && port >= 80
             {
@@ -376,28 +408,29 @@ fn socket_ports(_pid: u32) -> Vec<u16> {
 /// `pid`, its descendants by PPID and every process in its process group (POSIX `/proc/<p>/stat`).
 #[cfg(target_os = "linux")]
 fn tree_pids(root: u32) -> Vec<u32> {
-    let mut rows: Vec<(u32, u32, u32)> = Vec::new();
+    use std::collections::{HashMap, HashSet};
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
     let Ok(entries) = fs::read_dir("/proc") else { return vec![root] };
     for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
-        let Ok(pid) = name.parse::<u32>() else { continue };
-        let path = entry.path().join("stat");
-        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
+        let Ok(text) = fs::read_to_string(entry.path().join("stat")) else { continue };
         let Some(after_comm) = text.rfind(')').map(|i| &text[i + 1..]) else { continue };
-        let fields: Vec<&str> = after_comm.split_whitespace().collect();
-        if fields.len() < 3 {
-            continue;
-        }
-        let ppid = fields[1].parse::<u32>().unwrap_or(0);
-        let pgrp = fields[2].parse::<u32>().unwrap_or(0);
-        rows.push((pid, ppid, pgrp));
+        // after ")": state, ppid, pgrp, ...
+        let mut fields = after_comm.split_whitespace();
+        let _state = fields.next();
+        let Some(ppid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        let Some(pgrp) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
+        children.entry(ppid).or_default().push(pid);
+        groups.entry(pgrp).or_default().push(pid);
     }
     let mut pids = vec![root];
+    let mut seen = HashSet::from([root]);
     let mut i = 0;
     while i < pids.len() {
         let cur = pids[i];
-        for &(p, ppid, pgrp) in &rows {
-            if (ppid == cur || pgrp == cur) && !pids.contains(&p) {
+        for &p in children.get(&cur).into_iter().flatten().chain(groups.get(&cur).into_iter().flatten()) {
+            if seen.insert(p) {
                 pids.push(p);
             }
         }
@@ -447,6 +480,7 @@ fn push_output(arc: &Arc<Mutex<ScriptRun>>, line: &str) {
         r.output.pop_front();
     }
     r.output.push_back(line.to_string());
+    r.output_seq = r.output_seq.saturating_add(1);
 }
 
 fn prune_finished(map: &mut RunMap) {
@@ -468,16 +502,24 @@ fn prune_finished(map: &mut RunMap) {
 }
 
 fn poll_ports(arc: Arc<Mutex<ScriptRun>>, run_id: String) {
+    let mut output_ports = OutputPorts::default();
     loop {
         thread::sleep(POLL_EVERY);
-        let (running, pid, lines) = {
+        let (pid, mut ports) = {
             let r = arc.lock().unwrap_or_else(|e| e.into_inner());
-            (r.status == "running", r.pid, r.output.iter().cloned().collect::<Vec<_>>())
+            if r.status != "running" {
+                break;
+            }
+            (r.pid, output_ports.update(&r.output, r.output_seq))
         };
-        if !running {
-            break;
+        if let Some(pid) = pid {
+            for p in socket_ports(pid) {
+                if p >= 80 && !ports.contains(&p) {
+                    ports.push(p);
+                }
+            }
         }
-        let ports = detect_ports(pid, lines.iter().map(String::as_str));
+        ports.sort_unstable();
         let changed = {
             let mut r = arc.lock().unwrap_or_else(|e| e.into_inner());
             if r.status == "running" && r.ports != ports {
@@ -544,6 +586,7 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
         preview_url: script.preview_url.clone(),
         stop_on_settle: script.stop_on_settle,
         output: VecDeque::new(),
+        output_seq: 0,
     };
     let arc = Arc::new(Mutex::new(run));
     {
@@ -1022,6 +1065,42 @@ mod tests {
         ];
         let ports = detect_ports(None, lines);
         assert_eq!(ports, vec![3000, 4321, 5173, 8080, 9000]);
+    }
+
+    #[test]
+    fn output_ports_reads_only_appended_lines_and_rescans_after_rollover() {
+        let mut out = VecDeque::new();
+        let mut total = 0u64;
+        let mut tracker = OutputPorts::default();
+        let mut push = |lines: &mut VecDeque<String>, total: &mut u64, line: &str| {
+            lines.push_back(line.to_string());
+            *total += 1;
+        };
+
+        push(&mut out, &mut total, "starting dev server");
+        assert!(tracker.update(&out, total).is_empty());
+        assert_eq!(tracker.scanned, 1);
+        push(&mut out, &mut total, "Local: http://localhost:5173/");
+        assert_eq!(tracker.update(&out, total), vec![5173]);
+        assert_eq!(tracker.scanned, 2, "only the new line was read");
+
+        // Evicting old lines one at a time (the normal rolling buffer) keeps the port already seen.
+        for i in 0..30 {
+            push(&mut out, &mut total, &format!("line {i}"));
+            if out.len() > 4 {
+                out.pop_front();
+            }
+            assert_eq!(tracker.update(&out, total), vec![5173]);
+        }
+        // A burst that drops lines the tracker never read rescans the buffer it has left.
+        for line in ["burst 1", "burst 2", "burst 3", "listening on port 8080", "http://127.0.0.1:9000"] {
+            push(&mut out, &mut total, line);
+            if out.len() > 4 {
+                out.pop_front();
+            }
+        }
+        assert_eq!(tracker.update(&out, total), vec![8080, 9000]);
+        assert_eq!(detect_ports(None, out.iter().map(String::as_str)), vec![8080, 9000]);
     }
 
     #[test]
