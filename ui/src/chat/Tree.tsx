@@ -9,6 +9,7 @@ import { poke } from "./chatStore";
 import { TICK } from "./AccountChip";
 import { isHome } from "../remote/route";
 import { setTreePref, wantsTree } from "./treePref";
+import { multiTargets, registerTreeProbe } from "./multiModel";
 
 const BRANCH = (
   <svg class="mc-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -34,6 +35,12 @@ function canOf(proj: string) {
   return able.get(proj)!;
 }
 
+/** Whether this project can give a chat a worktree (cached; asks the app once a minute). */
+export function canTree(proj: string): boolean {
+  return proj ? canOf(proj).can : false;
+}
+registerTreeProbe(canTree);
+
 /* The project of the chat on screen, or of the new chat being written. */
 function projOf(p: any): string {
   if (p) return p.project?.path || "";
@@ -55,12 +62,15 @@ function treeOf(p: any) {
 export function TreeChip({ p }: { p: any }) {
   const t = treeOf(p), open = C.pop === "tree";
   if (!t) return null;
-  const label = t.made ? leaf(t.made.branch) : t.on ? "New worktree" : "Project folder";
-  const title = t.made
-    ? `Works on its own branch, ${t.made.branch}, in a copy of the project. Press to open its pull request.`
-    : t.on
-      ? "Works on a branch of its own in a copy of the project, made when you send. Press to change."
-      : "Works in the project's own folder. Press to give this chat a worktree of its own.";
+  const multi = !p?.started ? multiTargets().length : 0;
+  const label = multi >= 2 ? `${multi} worktrees` : t.made ? leaf(t.made.branch) : t.on ? "New worktree" : "Project folder";
+  const title = multi >= 2
+    ? `Sends to ${multi} models, each in its own worktree on its own branch. Press to change.`
+    : t.made
+      ? `Works on its own branch, ${t.made.branch}, in a copy of the project. Press to open its pull request.`
+      : t.on
+        ? "Works on a branch of its own in a copy of the project, made when you send. Press to change."
+        : "Works in the project's own folder. Press to give this chat a worktree of its own.";
   return (
     <span class="pick">
       <button class={"chip mc tree" + (t.made ? " made" : "")} id="tree" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}

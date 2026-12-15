@@ -2063,8 +2063,6 @@ pub struct Written {
 
 /// Plan models tried in order for summaries and compact writes.
 pub const WRITERS: [&str; 3] = ["opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3-flash", "opencode-go/glm-5.3"];
-/// Preferred fast writers for skill advice.
-pub const ADVICE_WRITERS: [&str; 2] = ["opencode-go/glm-5.3-flash#low", "opencode-go/claude-haiku-5-5#none"];
 
 const WRITER_PLAN: &str = "opencode-go/";
 const WRITER_FAMILIES: [(&str, bool); 3] = [("deepseek", true), ("glm", true), ("glm", false)];
@@ -2105,22 +2103,37 @@ fn writers_from(listed: &[String]) -> Vec<String> {
     out
 }
 
+/// Free OpenCode models available for skill/note overlap advice (never paid or plan models).
 #[allow(dead_code)]
 pub fn advice_writers() -> Vec<String> {
-    let general = writers();
-    if general.is_empty() {
+    if paths::find_opencode().is_none() {
         return Vec::new();
     }
-    let listed: Vec<String> = models().into_iter().map(|(id, _)| id).collect();
-    advice_writers_from(&listed, &general)
+    let found = with_have(free_advice_writers_of);
+    if found.is_empty() {
+        eprintln!("skill advice: OpenCode lists no free model to write with");
+    }
+    found
 }
 
-fn advice_writers_from(listed: &[String], general: &[String]) -> Vec<String> {
-    let base = |m: &str| m.split('#').next().unwrap_or(m).to_string();
-    let mut out: Vec<String> = ADVICE_WRITERS.iter().filter(|w| listed.is_empty() || listed.contains(&base(w))).map(|w| w.to_string()).collect();
-    for g in general {
-        if !out.iter().any(|o| base(o) == base(g)) {
-            out.push(g.clone());
+fn free_advice_writers_of(have: &Have) -> Vec<String> {
+    if have.list.is_empty() {
+        return vec![KNOWN_FREE.to_string()];
+    }
+    let is_free_model = |id: &str| have.is_free(id) && (!id.starts_with(WRITER_PLAN) || id.ends_with("-free") || have.free.iter().any(|f| f == id));
+    let mut out = Vec::new();
+    if let Some(d) = have.own_default.filter(|d| have.lists(d) && is_free_model(d)) {
+        push_unique(&mut out, d.to_string());
+    }
+    for prefer_opencode in [true, false] {
+        for (id, _) in have.list {
+            if !is_free_model(id) || id.starts_with("opencode/") != prefer_opencode {
+                continue;
+            }
+            push_unique(&mut out, id.clone());
+            if out.len() >= 4 {
+                return out;
+            }
         }
     }
     out
@@ -3784,20 +3797,39 @@ mod tests {
         assert_eq!(model_ref("#low"), None);
     }
 
-    /// Skill recommendations: GLM flash thinking little, then Claude Haiku on the plan thinking not at all, then the
-    /// other writers; only models OpenCode lists, each model once; the list as it is before OpenCode has answered.
+    /// Skill recommendations always pick available FREE OpenCode models, never paid plan or per-use models
+    /// (such as GLM 5.3, DeepSeek plan, or Claude Haiku).
     #[test]
-    fn skill_advice_asks_the_quick_writers_first() {
-        let general: Vec<String> = WRITERS.iter().map(|m| m.to_string()).collect();
-        let listed: Vec<String> = ["opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3-flash", "opencode-go/glm-5.3", "opencode-go/claude-haiku-5-5"].map(String::from).to_vec();
-        assert_eq!(
-            advice_writers_from(&listed, &general),
-            ["opencode-go/glm-5.3-flash#low", "opencode-go/claude-haiku-5-5#none", "opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3"]
+    fn skill_advice_uses_only_free_opencode_models() {
+        // Signed-in OpenCode Go account: picks only confirmed free models, never paid GLM 5.3 / DeepSeek / Haiku
+        let signed = Have { list: listed(SIGNED_IN_LIST), ..Default::default() };
+        let picks = free_advice_writers_of(&signed);
+        assert!(!picks.is_empty());
+        assert!(picks.iter().all(|m| signed.is_free(m)), "only free models: {picks:?}");
+        assert!(
+            picks.iter().all(|m| !m.contains("glm-5.3") && !m.contains("claude-haiku") && m != "opencode-go/deepseek-v4.1-flash" && m != "opencode/deepseek-v4.1-flash"),
+            "never paid GLM 5.3 / DeepSeek / Haiku: {picks:?}"
         );
-        let no_haiku: Vec<String> = listed[..3].to_vec();
-        assert_eq!(advice_writers_from(&no_haiku, &general), ["opencode-go/glm-5.3-flash#low", "opencode-go/deepseek-v4.1-flash", "opencode-go/glm-5.3"]);
-        assert_eq!(advice_writers_from(&[], &general)[..2], ["opencode-go/glm-5.3-flash#low", "opencode-go/claude-haiku-5-5#none"]);
-        assert!(advice_writers_from(&listed, &[]).len() == 2, "no plan writers at all (free only): only what is listed");
+        assert!(picks[0].starts_with("opencode/"), "prefers opencode/ free models first: {picks:?}");
+
+        // Unsigned (free-only) OpenCode: still picks available free models
+        let unsigned = Have { list: listed(UNSIGNED_LIST), all_free: true, ..Default::default() };
+        let free_picks = free_advice_writers_of(&unsigned);
+        assert!(!free_picks.is_empty());
+        assert!(free_picks.iter().all(|m| unsigned.lists(m)));
+
+        // OpenCode's own default is preferred first only when it is free
+        let with_free_def = Have { own_default: Some("opencode/flint-40b-free"), ..signed };
+        assert_eq!(free_advice_writers_of(&with_free_def).first().map(String::as_str), Some("opencode/flint-40b-free"));
+        let with_paid_def = Have { own_default: Some("opencode-go/glm-5.3-flash"), ..signed };
+        assert_ne!(free_advice_writers_of(&with_paid_def).first().map(String::as_str), Some("opencode-go/glm-5.3-flash"));
+
+        // Before OpenCode has answered with its model list: falls back to KNOWN_FREE
+        assert_eq!(free_advice_writers_of(&Have::default()), [KNOWN_FREE]);
+
+        // If OpenCode lists zero free models (only paid ones): returns empty rather than spending paid usage
+        let paid_only = Have { list: listed("opencode-go/glm-5.3\nopencode-go/deepseek-v4.1-flash\n"), priced: true, ..Default::default() };
+        assert!(free_advice_writers_of(&paid_only).is_empty());
     }
 
     /// What the user's own signed-in OpenCode listed on 23 November 2026 (`opencode models`, v2.3.2, an OpenCode Go

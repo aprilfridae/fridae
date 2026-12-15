@@ -74,6 +74,7 @@ pub struct Answer {
     pub known: Known,
     pub by_key: bool,
     pub verify: bool,
+    pub account_id: Option<String>,
 }
 
 #[derive(Default)]
@@ -94,6 +95,7 @@ struct Entry {
     known: Known,
     by_key: bool,
     verify: bool,
+    account_id: Option<String>,
     asked: Option<Instant>,
     asking: bool,
     again: bool,
@@ -125,10 +127,28 @@ pub fn who(id: &str) -> Option<String> {
 
 pub fn same_as_first(id: &str) -> bool {
     let Some((ai, name)) = extra(id) else { return false };
-    let who = |id: &str| who(id).map(|w| w.to_lowercase());
-    let Some(mine) = who(id) else { return false };
+    let identity = |id: &str| {
+        with(id, |e| {
+            let w = match &e.known {
+                Known::In(Some(w)) => {
+                    let t = w.trim().to_lowercase();
+                    (!t.is_empty()).then_some(t)
+                }
+                _ => None,
+            };
+            let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+            (w, aid)
+        })
+        .unwrap_or((None, None))
+    };
+    let same = |a: &(Option<String>, Option<String>), b: &(Option<String>, Option<String>)| match (&a.1, &b.1) {
+        (Some(id_a), Some(id_b)) => id_a == id_b,
+        _ => matches!((&a.0, &b.0), (Some(wa), Some(wb)) if wa == wb),
+    };
+    let mine = identity(id);
+    if mine.0.is_none() && mine.1.is_none() { return false; }
     let earlier: Vec<String> = crate::accounts::list(ai).into_iter().take_while(|n| n != name).map(|n| crate::accounts::id_of(ai, &n)).collect();
-    who(ai).is_some_and(|w| w == mine) || earlier.iter().any(|e| who(e).is_some_and(|w| w == mine))
+    same(&identity(ai), &mine) || earlier.iter().any(|e| same(&identity(e), &mine))
 }
 
 pub fn known_out(id: &str) -> bool { with(id, |e| e.known == Known::Out).unwrap_or(false) }
@@ -156,7 +176,7 @@ pub fn parse_claude(stdout: &str) -> Answer {
         Some(false) => Known::Out,
         None => Known::Unknown,
     };
-    Answer { by_key: by_key && matches!(known, Known::In(_)), known, verify: false }
+    Answer { by_key: by_key && matches!(known, Known::In(_)), known, ..Default::default() }
 }
 
 pub fn parse_cursor(stdout: &str) -> Answer {
@@ -166,7 +186,7 @@ pub fn parse_cursor(stdout: &str) -> Answer {
         Some(false) => Known::Out,
         None => Known::Unknown,
     };
-    Answer { known, by_key: false, verify: false }
+    Answer { known, ..Default::default() }
 }
 
 pub fn parse_codex(said: &str) -> Answer {
@@ -175,7 +195,7 @@ pub fn parse_codex(said: &str) -> Answer {
     if has("not logged in") {
         Answer { known: Known::Out, ..Default::default() }
     } else if has("logged in using an api key") {
-        Answer { known: Known::In(None), by_key: true, verify: false }
+        Answer { known: Known::In(None), by_key: true, ..Default::default() }
     } else if has("logged in") {
         Answer { known: Known::In(None), ..Default::default() }
     } else {
@@ -188,15 +208,141 @@ fn as_whom(mut a: Answer, who: Option<String>) -> Answer {
     a
 }
 
-fn parse_codex_account(result: &Value) -> Answer {
+#[derive(Clone, Debug, Default, PartialEq)]
+struct CodexAuthMeta {
+    account_id: Option<String>,
+    user_id: Option<String>,
+    email: Option<String>,
+    plan_type: Option<String>,
+    workspace_name: Option<String>,
+}
+
+fn chatgpt_seat_id(user_id: Option<&str>, email: Option<&str>, workspace_id: Option<&str>) -> Option<String> {
+    let ws = workspace_id.and_then(clean_id)?;
+    let user = user_id.and_then(clean_id).or_else(|| email.and_then(clean_id))?;
+    Some(format!("{user}|{ws}"))
+}
+
+fn clean_id(s: &str) -> Option<String> {
+    let t = plain(s).to_lowercase();
+    (!t.is_empty() && t.len() <= 128).then_some(t)
+}
+
+fn codex_plan_label(plan: &str) -> Option<&'static str> {
+    match plain(plan).to_lowercase().as_str() {
+        "free" => Some("Free"),
+        "go" => Some("Go"),
+        "plus" => Some("Plus"),
+        "pro" | "prolite" | "promax" => Some("Pro"),
+        "team" => Some("Team"),
+        "business" | "self_serve_business_prolite" | "self_serve_business_usage_based" => Some("Business"),
+        "enterprise" | "ent26" | "enterprise_cbp_automation" | "enterprise_cbp_usage_based" | "hc_consumption" | "law" | "finserv" => Some("Enterprise"),
+        "edu" | "edu_plus" | "edu_pro" => Some("Edu"),
+        "sci" | "sci_plus" => Some("Science"),
+        _ => None,
+    }
+}
+
+fn format_chatgpt_who(email: Option<&str>, plan: Option<&str>, workspace: Option<&str>) -> Option<String> {
+    let email = email.map(plain).filter(|s| !s.is_empty());
+    let plan_label = plan.and_then(codex_plan_label);
+    let ws = workspace.map(plain).filter(|s| !s.is_empty() && !(plan_label.is_some() && s.eq_ignore_ascii_case("personal")));
+    let tag = match (ws, plan_label) {
+        (Some(w), Some(p)) => if w.to_lowercase().contains(&p.to_lowercase()) { Some(w) } else { Some(format!("{w} · {p}")) },
+        (Some(w), None) => Some(w),
+        (None, Some(p)) => Some(p.to_string()),
+        (None, None) => None,
+    };
+    match (email, tag) {
+        (Some(e), Some(t)) => account(&format!("{e} ({t})")),
+        (Some(e), None) => account(&e),
+        (None, Some(t)) => account(&t),
+        (None, None) => None,
+    }
+}
+
+fn decode_jwt_payload(jwt: &str) -> Option<Value> {
+    use base64::Engine;
+    let payload = jwt.split('.').nth(1)?.trim_end_matches('=');
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn is_personal_codex_plan(plan: &str) -> bool {
+    matches!(plain(plan).to_lowercase().as_str(), "free" | "go" | "plus" | "pro" | "prolite" | "promax")
+}
+
+fn parse_codex_auth_json(v: &Value) -> CodexAuthMeta {
+    let tokens = &v["tokens"];
+    let mut meta = CodexAuthMeta {
+        account_id: tokens["account_id"].as_str().and_then(clean_id),
+        ..Default::default()
+    };
+    for key in ["id_token", "access_token"] {
+        let Some(claims) = tokens[key].as_str().and_then(decode_jwt_payload) else { continue };
+        if meta.email.is_none() {
+            meta.email = claims["email"].as_str().map(plain).filter(|s| !s.is_empty());
+        }
+        let auth = &claims["https://api.openai.com/auth"];
+        if meta.account_id.is_none() {
+            meta.account_id = auth["chatgpt_account_id"].as_str().and_then(clean_id);
+        }
+        if meta.user_id.is_none() {
+            meta.user_id = auth["chatgpt_user_id"].as_str().and_then(clean_id);
+        }
+        if meta.plan_type.is_none() {
+            meta.plan_type = auth["chatgpt_plan_type"].as_str().map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"));
+        }
+        if meta.workspace_name.is_none()
+            && meta.plan_type.as_deref().is_some_and(|p| !is_personal_codex_plan(p))
+            && let Some(orgs) = auth["organizations"].as_array()
+        {
+            let picked = orgs.iter().find(|o| o["is_default"].as_bool() == Some(true)).or_else(|| (orgs.len() == 1).then(|| &orgs[0]));
+            meta.workspace_name = picked.and_then(|o| o["title"].as_str()).map(plain).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("personal"));
+        }
+    }
+    meta
+}
+
+fn read_codex_auth_meta(dir: &std::path::Path) -> CodexAuthMeta {
+    let file = dir.join("auth.json");
+    let Ok(bytes) = std::fs::read(&file) else { return CodexAuthMeta::default() };
+    serde_json::from_slice::<Value>(&bytes).map(|v| parse_codex_auth_json(&v)).unwrap_or_default()
+}
+
+fn parse_codex_account_with(result: &Value, meta: &CodexAuthMeta) -> Answer {
     let info = &result["account"];
     match info["type"].as_str() {
-        Some("chatgpt") => Answer { known: Known::In(info["email"].as_str().and_then(account)), ..Default::default() },
+        Some("chatgpt") => {
+            let email = info["email"].as_str().filter(|s| !s.trim().is_empty()).or(meta.email.as_deref());
+            let user_id = result["userId"].as_str().filter(|s| !s.trim().is_empty()).or(meta.user_id.as_deref());
+            let plan = info["planType"].as_str().filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("unknown")).or(meta.plan_type.as_deref());
+            let workspace = info["workspaceName"].as_str().filter(|s| !s.trim().is_empty()).or(meta.workspace_name.as_deref());
+            Answer {
+                known: Known::In(format_chatgpt_who(email, plan, workspace)),
+                account_id: chatgpt_seat_id(user_id, email, meta.account_id.as_deref()),
+                ..Default::default()
+            }
+        }
         Some("apiKey") => Answer { known: Known::In(None), by_key: true, ..Default::default() },
         _ if result.get("account") == Some(&Value::Null) && result["requiresOpenaiAuth"] == true =>
             Answer { known: Known::Out, ..Default::default() },
         _ => Answer::default(),
     }
+}
+
+#[cfg(test)]
+fn parse_codex_account(result: &Value) -> Answer {
+    parse_codex_account_with(result, &CodexAuthMeta::default())
+}
+
+fn account_key_of(account_id: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in account_id.trim().to_lowercase().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 pub fn parse_agy(stdout: &str, stderr: &str, ok: bool) -> Answer {
@@ -207,7 +353,7 @@ pub fn parse_agy(stdout: &str, stderr: &str, ok: bool) -> Answer {
     } else {
         Known::Unknown
     };
-    Answer { known, by_key: false, verify: asks_to_verify(stderr) }
+    Answer { known, verify: asks_to_verify(stderr), ..Default::default() }
 }
 
 pub fn asks_to_verify(text: &str) -> bool {
@@ -278,6 +424,7 @@ fn take_answer_with(e: &mut Entry, answer: Answer, forced: bool) -> bool {
     e.known = answer.known;
     e.by_key = answer.by_key;
     e.verify = answer.verify;
+    e.account_id = answer.account_id;
     e.asking = false;
     false
 }
@@ -291,6 +438,8 @@ struct BootCacheEntry {
     by_key: bool,
     #[serde(default)]
     verify: bool,
+    #[serde(default)]
+    account_id: Option<String>,
 }
 
 #[cfg(not(test))]
@@ -304,7 +453,7 @@ fn save_boot_cache() {
                 Known::Out => ("out".to_string(), None),
                 Known::Unknown => continue,
             };
-            m.insert((*k).to_string(), BootCacheEntry { state, account, by_key: e.by_key, verify: e.verify });
+            m.insert((*k).to_string(), BootCacheEntry { state, account, by_key: e.by_key, verify: e.verify, account_id: e.account_id.clone() });
         }
         m
     };
@@ -322,6 +471,7 @@ fn hydrate_boot_cache() {
             e.known = known;
             e.by_key = entry.by_key;
             e.verify = entry.verify;
+            e.account_id = entry.account_id.filter(|s| s.contains('|'));
         });
     }
 }
@@ -418,10 +568,19 @@ fn ask(ai: &str) -> Answer {
             }
             return Answer { known: if signed { Known::In(None) } else { Known::Out }, ..Default::default() };
         }
+        let codex_meta = if tool(ai) == "chatgpt" {
+            let dir = match extra(ai) {
+                Some((_, n)) => crate::accounts::folder_of("chatgpt", n),
+                None => Some(crate::accounts::users_codex()),
+            };
+            dir.as_deref().map(read_codex_auth_meta).unwrap_or_default()
+        } else {
+            CodexAuthMeta::default()
+        };
         if tool(ai) == "chatgpt"
             && let Some(Ok(reply)) = crate::limits::codex_account_request(extra(ai).map(|(_, n)| n), "account/read", json!({"refreshToken": false}), CHECK_WAIT)
         {
-            let answer = parse_codex_account(&reply["result"]);
+            let answer = parse_codex_account_with(&reply["result"], &codex_meta);
             if answer.known != Known::Unknown { return answer; }
         }
         let Some(exe) = paths::find_ai(tool(ai)) else { return Answer::default() };
@@ -435,7 +594,14 @@ fn ask(ai: &str) -> Answer {
         let Some((out, err, _)) = run_limited(cmd, CHECK_WAIT) else { return Answer::default() };
         match tool(ai) {
             "claude" => parse_claude(&out),
-            "chatgpt" => parse_codex(&format!("{out}\n{err}")),
+            "chatgpt" => {
+                let mut a = parse_codex(&format!("{out}\n{err}"));
+                if matches!(a.known, Known::In(None)) && !a.by_key {
+                    a.known = Known::In(format_chatgpt_who(codex_meta.email.as_deref(), codex_meta.plan_type.as_deref(), codex_meta.workspace_name.as_deref()));
+                    a.account_id = chatgpt_seat_id(codex_meta.user_id.as_deref(), codex_meta.email.as_deref(), codex_meta.account_id.as_deref());
+                }
+                a
+            }
             _ => parse_cursor(&out),
         }
     }
@@ -720,7 +886,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
     if !sure {
         let answer = ask(ai);
         let known = answer.known.clone();
-        with(ai, |e| { e.known = answer.known; e.by_key = answer.by_key; e.asked = Some(Instant::now()); });
+        with(ai, |e| { e.known = answer.known; e.by_key = answer.by_key; e.account_id = answer.account_id; e.asked = Some(Instant::now()); });
         if known != Known::Out {
             let mut v = login_state(ai);
             v["ok"] = json!(false);
@@ -926,7 +1092,13 @@ fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
         login["paste"] = json!(e.login.input.is_some());
         login["pasted"] = json!(e.login.pasted);
     }
-    json!({"offered": offered, "state": state, "who": who, "kept_key": kept_key, "verify": e.verify, "checked": checked, "login": login})
+    let mut out = json!({"offered": offered, "state": state, "who": who, "kept_key": kept_key, "verify": e.verify, "checked": checked, "login": login});
+    if matches!(e.known, Known::In(_))
+        && let Some(aid) = e.account_id.as_deref().filter(|s| !s.trim().is_empty())
+    {
+        out["account_key"] = json!(account_key_of(aid));
+    }
+    out
 }
 
 fn kept_key(ai: &str) -> bool {
@@ -1058,7 +1230,7 @@ mod tests {
 
     #[test]
     fn each_tools_own_answer_says_who_is_signed_in() {
-        assert_eq!(parse_claude(CLAUDE_IN), Answer { known: Known::In(Some("someone@example.com".into())), by_key: false, verify: false });
+        assert_eq!(parse_claude(CLAUDE_IN), Answer { known: Known::In(Some("someone@example.com".into())), ..Default::default() });
         assert_eq!(parse_claude(CLAUDE_OUT).known, Known::Out, "its exit code is 1 then; the answer is read all the same");
         assert_eq!(parse_cursor(CURSOR_IN).known, Known::In(Some("someone@example.com".into())));
         assert_eq!(parse_cursor(CURSOR_OUT).known, Known::Out);
@@ -1078,7 +1250,7 @@ mod tests {
         // Claude Code 2.1.319: `authMethod` with ANTHROPIC_API_KEY, with a base URL and token, with a key helper,
         // with Bedrock)
         for method in ["api_key", "oauth_token", "api_key_helper", "third_party"] {
-            assert_eq!(parse_claude(&json!({"loggedIn": true, "authMethod": method}).to_string()), Answer { known: Known::In(None), by_key: true, verify: false }, "{method}");
+            assert_eq!(parse_claude(&json!({"loggedIn": true, "authMethod": method}).to_string()), Answer { known: Known::In(None), by_key: true, ..Default::default() }, "{method}");
         }
         assert!(!parse_claude(r#"{"loggedIn": false, "authMethod": "none"}"#).by_key);
         // an account is shown as text: nothing that would not show as itself, and not without end
@@ -1133,9 +1305,9 @@ mod tests {
     fn an_answer_that_was_on_its_way_when_a_sign_in_ended_is_not_taken() {
         // asked at start; the user signs in meanwhile; the sign-in's end asks again while the first answer is out
         let mut e = Entry { asking: true, again: true, known: Known::Unknown, ..Default::default() };
-        assert!(take_answer(&mut e, Answer { known: Known::Out, by_key: false, verify: false }), "the old answer is dropped and the tool asked once more");
+        assert!(take_answer(&mut e, Answer { known: Known::Out, ..Default::default() }), "the old answer is dropped and the tool asked once more");
         assert_eq!((e.known.clone(), e.asking, e.again), (Known::Unknown, true, false));
-        assert!(!take_answer(&mut e, Answer { known: Known::In(None), by_key: true, verify: false }));
+        assert!(!take_answer(&mut e, Answer { known: Known::In(None), by_key: true, ..Default::default() }));
         assert_eq!((e.known.clone(), e.asking, e.by_key), (Known::In(None), false, true));
     }
 
@@ -1273,7 +1445,7 @@ mod tests {
     /// A stand-in tool for the tests below, and the state as a fresh app has it.
     #[cfg(unix)]
     fn stand_in(status: Known, login: Option<&str>) {
-        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), by_key: false, verify: false })).collect(), login: login.map(str::to_string), rest: None, logout: None });
+        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), ..Default::default() })).collect(), login: login.map(str::to_string), rest: None, logout: None });
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -1303,7 +1475,7 @@ mod tests {
         assert_eq!((state_for("claude")["sign_out"].as_bool(), state_for("cursor")["sign_out"].as_bool(), state_for("chatgpt")["sign_out"].as_bool()), (Some(true), Some(true), Some(true)));
         assert_eq!(state_for("gemini")["sign_out"], false, "agy has no sign-out of its own");
         // Claude Code's `auth logout`; then the tool is asked again who is signed in (now nobody)
-        STAND_IN.lock().unwrap().as_mut().unwrap().status.insert("claude", Answer { known: Known::Out, by_key: false, verify: false });
+        STAND_IN.lock().unwrap().as_mut().unwrap().status.insert("claude", Answer { known: Known::Out, ..Default::default() });
         let out = logout("claude");
         assert_eq!(out["ok"], true, "{out}");
         wait_for("asked again after the sign-out", || with("claude", |e| e.known == Known::Out) == Some(true));
@@ -1453,8 +1625,8 @@ mod tests {
         // measured, Codex 0.172.0: signed out, on stderr (a warning first in a scratch home under /tmp)
         assert_eq!(parse_codex("\nWARNING: proceeding, even though we could not create PATH aliases: x\nNot logged in\n").known, Known::Out);
         // its source's words when signed in (not measured: no Codex was signed in)
-        assert_eq!(parse_codex("Logged in using ChatGPT\n"), Answer { known: Known::In(None), by_key: false, verify: false });
-        assert_eq!(parse_codex("Logged in using an API key - sk-proj-***\n"), Answer { known: Known::In(None), by_key: true, verify: false });
+        assert_eq!(parse_codex("Logged in using ChatGPT\n"), Answer { known: Known::In(None), ..Default::default() });
+        assert_eq!(parse_codex("Logged in using an API key - sk-proj-***\n"), Answer { known: Known::In(None), by_key: true, ..Default::default() });
         for nothing in ["", "Error loading configuration: No such file or directory (os error 2)", "codex: command not found"] {
             assert_eq!(parse_codex(nothing).known, Known::Unknown, "{nothing}");
         }
@@ -1533,7 +1705,7 @@ mod tests {
         let script = format!("[ \"$FRIDAE_SIGNIN_WAY\" = link ] || {{ echo 'Error: started the wrong way'; exit 3; }}; {} sleep 60", CLAUDE_LINK.iter().map(|l| format!("printf '%s\\n' \"{}\";", l.replace('"', "\\\""))).collect::<String>());
         stand_in(Known::Out, Some(&script));
         // the account about to be added has nobody signed in: its sign-in starts on the first press
-        STAND_IN.lock().unwrap().as_mut().unwrap().rest = Some(Answer { known: Known::Out, by_key: false, verify: false });
+        STAND_IN.lock().unwrap().as_mut().unwrap().rest = Some(Answer { known: Known::Out, ..Default::default() });
         // Add pressed on another computer's page (`/m/<this one>/api/accounts`, `elsewhere`): the new account's sign-in
         // is the link way, and its link comes back for that page to open
         let added = add_account("claude", true);
@@ -1544,7 +1716,7 @@ mod tests {
         assert_eq!(state()[&id]["login"]["url"], added["login"]["url"], "the status that computer's page reads says the same");
         // the same press on this computer's own page: the desktop way, no link
         stand_in(Known::Out, Some("[ \"$FRIDAE_SIGNIN_WAY\" = browser ] || exit 3; echo 'Opening browser to sign in'; sleep 60"));
-        STAND_IN.lock().unwrap().as_mut().unwrap().rest = Some(Answer { known: Known::Out, by_key: false, verify: false });
+        STAND_IN.lock().unwrap().as_mut().unwrap().rest = Some(Answer { known: Known::Out, ..Default::default() });
         let here = add_account("claude", false);
         let here_id = here["id"].as_str().expect("the second new account").to_string();
         assert_eq!((here["login"]["state"].as_str(), here["login"].get("link")), (Some("waiting"), None), "{here}");
@@ -1752,10 +1924,145 @@ mod tests {
             asked: Some(Instant::now()),
             ..Entry::default()
         };
-        let unknown = Answer { known: Known::Unknown, by_key: false, verify: false };
+        let unknown = Answer { known: Known::Unknown, by_key: false, verify: false, account_id: None };
         assert!(!take_answer_with(&mut e, unknown.clone(), false), "periodic transient Unknown must not clobber Known::In");
         assert_eq!(e.known, Known::In(Some("dev@example.com".into())));
         assert!(!take_answer_with(&mut e, unknown, true), "explicit forced check updates state without re-queuing");
         assert_eq!(e.known, Known::Unknown);
+    }
+
+    #[test]
+    fn chatgpt_personal_and_workspace_accounts_with_same_email_stay_distinct() {
+        use base64::Engine;
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let jwt = |claims: Value| {
+            let h = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"alg":"none"}"#);
+            let p = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes());
+            format!("{h}.{p}.sig")
+        };
+
+        // Formatting covers personal plans, named workspaces, unnamed workspaces, and de-duped plan words
+        assert_eq!(
+            parse_codex_account(&json!({"account": {"type": "chatgpt", "email": "dev@example.com", "planType": "plus", "workspaceName": null}})).known,
+            Known::In(Some("dev@example.com (Plus)".into()))
+        );
+        assert_eq!(
+            parse_codex_account(&json!({"account": {"type": "chatgpt", "email": "dev@example.com", "planType": "team", "workspaceName": "Fridae Studios"}})).known,
+            Known::In(Some("dev@example.com (Fridae Studios · Team)".into()))
+        );
+        assert_eq!(
+            parse_codex_account(&json!({"account": {"type": "chatgpt", "email": "dev@example.com", "planType": "team", "workspaceName": "Fridae Team"}})).known,
+            Known::In(Some("dev@example.com (Fridae Team)".into()))
+        );
+        assert_eq!(
+            parse_codex_account(&json!({"account": {"type": "chatgpt", "email": "dev@example.com", "planType": "business", "workspaceName": null}})).known,
+            Known::In(Some("dev@example.com (Business)".into()))
+        );
+        assert_eq!(
+            parse_codex_account(&json!({"account": {"type": "chatgpt", "email": "dev@example.com", "planType": "pro", "workspaceName": "Personal"}})).known,
+            Known::In(Some("dev@example.com (Pro)".into()))
+        );
+
+        // auth.json parsing extracts account_id and plan; ignores org title on personal tokens
+        let personal_meta = parse_codex_auth_json(&json!({
+            "tokens": {
+                "account_id": "acc-personal-1",
+                "id_token": jwt(json!({
+                    "email": "dev@example.com",
+                    "https://api.openai.com/auth": {
+                        "chatgpt_account_id": "acc-personal-1",
+                        "chatgpt_plan_type": "plus",
+                        "organizations": [{"id": "org-1", "title": "Fridae Studios", "is_default": true}]
+                    }
+                }))
+            }
+        }));
+        assert_eq!(personal_meta.account_id.as_deref(), Some("acc-personal-1"));
+        assert_eq!(personal_meta.workspace_name, None, "personal plan does not inherit a workspace title");
+
+        let team_meta = parse_codex_auth_json(&json!({
+            "tokens": {
+                "id_token": jwt(json!({
+                    "email": "dev@example.com",
+                    "https://api.openai.com/auth": {
+                        "chatgpt_account_id": "acc-team-2",
+                        "chatgpt_user_id": "user-alice",
+                        "chatgpt_plan_type": "team",
+                        "organizations": [{"id": "org-2", "title": "Fridae Studios", "is_default": true}]
+                    }
+                }))
+            }
+        }));
+        assert_eq!(team_meta.account_id.as_deref(), Some("acc-team-2"));
+        assert_eq!(team_meta.user_id.as_deref(), Some("user-alice"));
+        assert_eq!(team_meta.workspace_name.as_deref(), Some("Fridae Studios"));
+
+        // Two DIFFERENT users on the SAME Team workspace get distinct seat IDs (per-seat usage adds up)
+        let teammate_meta = parse_codex_auth_json(&json!({
+            "tokens": {
+                "account_id": "acc-team-2",
+                "id_token": jwt(json!({
+                    "email": "teammate@example.com",
+                    "https://api.openai.com/auth": {
+                        "chatgpt_account_id": "acc-team-2",
+                        "chatgpt_user_id": "user-bob",
+                        "chatgpt_plan_type": "team",
+                        "organizations": [{"id": "org-2", "title": "Fridae Studios", "is_default": true}]
+                    }
+                }))
+            }
+        }));
+        let alice_seat = parse_codex_account_with(
+            &json!({"userId": "user-alice", "account": {"type": "chatgpt", "email": "dev@example.com", "planType": "team", "workspaceName": "Fridae Studios"}}),
+            &team_meta,
+        );
+        let bob_seat = parse_codex_account_with(
+            &json!({"userId": "user-bob", "account": {"type": "chatgpt", "email": "teammate@example.com", "planType": "team", "workspaceName": "Fridae Studios"}}),
+            &teammate_meta,
+        );
+        assert_eq!(alice_seat.account_id.as_deref(), Some("user-alice|acc-team-2"));
+        assert_eq!(bob_seat.account_id.as_deref(), Some("user-bob|acc-team-2"));
+        assert_ne!(alice_seat.account_id, bob_seat.account_id, "different users in the same workspace are separate seats");
+
+        // Duplicate detection: same email across Personal + Workspace A + Workspace B are all distinct;
+        // a different user on Workspace A is ALSO distinct; only the exact same user + workspace is duplicate.
+        crate::accounts::stand_in_many(&[("ws01", true), ("ws02", true), ("mate", true), ("dup1", true)]);
+        let set = |id: &str, who: &str, aid: Option<&str>| {
+            with(id, |e| {
+                e.known = Known::In(Some(who.to_string()));
+                e.by_key = false;
+                e.account_id = aid.map(str::to_string);
+            });
+        };
+        set("chatgpt", "dev@example.com (Plus)", None); // primary in OS keychain (no auth.json)
+        set("chatgpt:chatgpt-2-ws01", "dev@example.com (Fridae Studios · Team)", Some("user-alice|acc-team-2"));
+        set("chatgpt:chatgpt-2-ws02", "dev@example.com (Team)", Some("user-alice|acc-team-3"));
+        set("chatgpt:chatgpt-2-mate", "teammate@example.com (Fridae Studios · Team)", Some("user-bob|acc-team-2"));
+        set("chatgpt:chatgpt-2-dup1", "dev@example.com (Fridae Studios · Team)", Some("user-alice|acc-team-2"));
+
+        assert!(!same_as_first("chatgpt:chatgpt-2-ws01") && second_ready("chatgpt:chatgpt-2-ws01"));
+        assert!(!same_as_first("chatgpt:chatgpt-2-ws02") && second_ready("chatgpt:chatgpt-2-ws02"));
+        assert!(!same_as_first("chatgpt:chatgpt-2-mate") && second_ready("chatgpt:chatgpt-2-mate"), "another user in the same workspace adds usage");
+        assert!(same_as_first("chatgpt:chatgpt-2-dup1") && !second_ready("chatgpt:chatgpt-2-dup1"));
+
+        // Even two unnamed Team workspaces with identical `who` stay distinct when seat account_id differs
+        set("chatgpt:chatgpt-2-ws01", "dev@example.com (Team)", Some("user-alice|acc-team-2"));
+        assert!(!same_as_first("chatgpt:chatgpt-2-ws02") && second_ready("chatgpt:chatgpt-2-ws02"));
+
+        // State JSON exposes a deterministic non-raw account_key hash
+        let st = state();
+        let k1 = st["chatgpt:chatgpt-2-ws01"]["account_key"].as_str().expect("account_key");
+        let k2 = st["chatgpt:chatgpt-2-ws02"]["account_key"].as_str().expect("account_key");
+        let km = st["chatgpt:chatgpt-2-mate"]["account_key"].as_str().expect("account_key");
+        let kd = st["chatgpt:chatgpt-2-dup1"]["account_key"].as_str().expect("account_key");
+        assert_ne!(k1, k2);
+        assert_ne!(k1, km, "different users in the same workspace have distinct Usage keys");
+        assert_eq!(k1, kd);
+        assert!(!k1.contains("acc-team-2") && !k1.contains("user-alice"), "raw seat identity is hashed");
+
+        for id in ["chatgpt:chatgpt-2-ws01", "chatgpt:chatgpt-2-ws02", "chatgpt:chatgpt-2-mate", "chatgpt:chatgpt-2-dup1", "chatgpt"] {
+            forget(id);
+        }
+        crate::accounts::stand_in(false, false);
     }
 }

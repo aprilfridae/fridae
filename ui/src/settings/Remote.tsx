@@ -8,7 +8,7 @@ import { ago } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
-import { ListRow, Press } from "../ui/controls";
+import { CopyBtn, ListRow, Press } from "../ui/controls";
 import { PairGroup, pairShown } from "../remote/Pair";
 import { loadMachines } from "../remote/remote";
 import { useAutonomousAgentsEnabled } from "../agents/servers";
@@ -32,7 +32,7 @@ function Code({ code }: { code: { text: string; expires: number } }) {
     <div class="rm-pair">
       <div class="rm-code" aria-label={"Pairing code " + code.text.split("").join(" ")}>{code.text}</div>
       <p class="sub">Type this on your other computer. It works once, for <span class="rm-left">{left(code.expires)}</span> more.</p>
-      <div class="act"><Press onPress={() => load({ action: "cancel-code" })}>Cancel</Press></div>
+      <div class="act"><CopyBtn text={code.text} label="Copy code" /><Press onPress={() => load({ action: "cancel-code" })}>Cancel</Press></div>
     </div>
   );
 }

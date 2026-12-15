@@ -22,11 +22,14 @@ const START_LABELS: Record<string, (ai: string) => string> = {
 export const startLabel = (phase: string, ai: string) => (START_LABELS[phase] ? START_LABELS[phase](ai) : `Starting ${ai}`);
 
 export type Part = { id: number; k: string; v: number; born: number; [more: string]: any };
-export type Row = { id: number; k: string; v: number; born: number; on?: () => void; h?: number; [more: string]: any };
+export type Row = { id: number; key: string; k: string; v: number; born: number; on?: () => void; h?: number; [more: string]: any };
 export type Timeline = { id: number; rows: Row[]; subs: Set<() => void>; follow: boolean; anchor: { row: Row; dy: number } | null; snapSeq: number };
 
 let ids = 0, calmAt = 0, pokeQueued = false, jumps = 0;
-const mk = (k: string, more?: Record<string, any>) => Object.assign({ id: ++ids, k, v: 0, born: performance.now() }, more) as Row;
+const mk = (k: string, more?: Record<string, any>): Row => {
+  const id = ++ids;
+  return Object.assign({ id, key: k + "-" + id, k, v: 0, born: performance.now() }, more) as Row;
+};
 export function newTl(): Timeline { return { id: ++ids, rows: [], subs: new Set(), follow: true, anchor: null, snapSeq: 0 }; }
 export const tlOf = (p: any): Timeline => p.tl || (p.tl = newTl());
 const changed = (tl: Timeline) => tl.subs.forEach((f) => f());

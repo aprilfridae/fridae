@@ -1,6 +1,6 @@
 import {
   ONCE, OPEN_MENU, SHOW, STAGE_NAMES, SW, aiName, allowed, app, bdName, boxAis, boxStatus, caps,
-  chatAi, chatKnown, docEl, fridaeApp, hooks, isChat, isGameProj, isHelper, isPage, leadsRun,
+  chatAi, chatKnown, docEl, fridaeApp, hooks, isChat, isGameProj, isHelper, isHome, isPage, leadsRun,
   machineOf, memberOf, modeKept, pane, parentFor, plainProj, prName, projKey, projState,
   projectChats, runActive, setScale, slideMark, splitExpert, stageName, startStep, thingOf, xpState,
 } from "./state";
@@ -9,6 +9,7 @@ import { withOrgEvent } from "../sidebar/org";
 import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
 import { extractSnapshotEvents } from "../agents/servers";
+import { onProjectScriptsEvent } from "../project/ProjectScripts";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
@@ -102,6 +103,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean) => void> = {
   clips: (e, live) => { if (live) (app.view === "promos" ? fridaeApp().promos.addPaths : addClips)(e.paths || []); },
   attached: (e, live) => { if (live) attachedHere(e); },
   promo: onPromo, review: onReviewItem,
+  project_scripts: (e, live) => { if (live) onProjectScriptsEvent(e); },
   swarm: (e) => swarmSoon(e.lead),
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },
   routines_changed: (_e, live) => { if (live) { fridaeApp().routines.soon(); refreshAgents(); } },
@@ -262,7 +264,7 @@ export function bootApp() {
     setDraftAi: (id: string) => { app.draftAi = id; }, tied: (p: any) => { delete app.wantProj[p.id]; },
     select, showDraft, showProject, ensureChat, setView, openProject, openChatById, openSaved,
     loadHistory, loadReview, loadProjects, refresh, openWaiting, reviewAnswered: rvAnswered,
-    paintProject, paintNeeds, helloNeeds, say, sayTop, slideMark, isHelper, isPage, isGameProj,
+    paintProject, paintNeeds, helloNeeds, say, sayTop, slideMark, isHelper, isHome, isPage, isGameProj,
     projectChats, thingOf, prName, aiName, chatAi, caps, modeKept, leadsRun, runState,
     runActive, stageName, xpState, splitExpert, memberOf, bdName, chatKnown,
     frontProj: () => (isPage(app.view) || !app.curProj ? null : (app.projects.projects || []).find((x: any) => x.path === app.curProj) || { path: app.curProj, name: prName(app.curProj) }),

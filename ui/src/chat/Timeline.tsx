@@ -11,6 +11,8 @@ import { useAgain } from "../store";
 import { frontTl, useTick, type Row, type Timeline as Tl } from "./chatStore";
 import { RowBody } from "./Rows";
 import { keep } from "./keep";
+import { H } from "./host";
+import { SelectionBar } from "./SelectionBar";
 
 /* OVER: how far past the view, each way, rows are drawn ready. A fast flick scrolls on ahead of the page's own drawing
    (the window moves what is already drawn by itself), so this must be more than a flick covers before the next rows
@@ -667,9 +669,9 @@ const KeptList = keep(
 
 export function Timeline() {
   useTick();
-  const tl = frontTl();
+  const tl = frontTl(), p = H.agents.get(H.current);
   /* the frame stays still round the scrolling box */
-  return <div class="scroll-frame"><div class="scroll" id="scroll">{tl && <KeptList key={tl.id} tl={tl} />}</div></div>;
+  return <div class="scroll-frame"><div class="scroll" id="scroll">{tl && <KeptList key={tl.id} tl={tl} />}</div><SelectionBar p={p} /></div>;
 }
 
 /* Reusable chat timeline for secondary chat surfaces (e.g. the Agent Panel) using the exact same virtualized rows,

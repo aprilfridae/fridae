@@ -464,6 +464,11 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/chat-usage" => send_json(usage::chat_total(&qp(url, "chat"))),
         "/api/knowledge-note" => send_json(crate::knowledge_graph::note(&qp(url, "path"))),
         "/api/notes" => send_json(crate::notes::info(&qp(url, "path"))),
+        "/api/project-scripts" => {
+            let project = qp(url, "project");
+            let chat = q_opt("chat");
+            send_json(crate::project_scripts::api_get(&project, chat.as_deref()))
+        }
         "/api/events" => {
             let after = rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
             let wait = rc::query_param(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
@@ -913,6 +918,7 @@ fn post(path: &str, body: Value) -> Reply {
                 json!({"ok": target.is_some()})
             }))
         }
+        "/api/multi-send" => send_json(crate::multi_send::handle(&body)),
         "/api/compact" => target.map_or_else(gone, |a| ok_err(a.compact("manual"))),
         "/api/notes-open" => json_bool(crate::notes::open(&text_of("scope"), &text_of("path"))),
         "/api/knowledge-open" => send_json(crate::knowledge_graph::open(&text_of("path"))),
@@ -991,6 +997,26 @@ fn post(path: &str, body: Value) -> Reply {
             }
             send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "project": proj_json, "account": account_num, "tree": tree}))
         }
+        "/api/project-scripts" => return send_json({
+            let mut b = body.clone();
+            if b["action"].as_str() == Some("run")
+                && let Some(chat) = b["chat"].as_str().filter(|s| !s.is_empty())
+                && let Some(agent) = agents::get(chat)
+            {
+                if let Some(folder) = agent.work_folder() {
+                    b["cwd"] = json!(folder);
+                }
+                if let Some(tree) = agent.tree() {
+                    b["branch"] = json!(tree.branch);
+                }
+                if b["project"].as_str().is_none_or(|p| p.trim().is_empty())
+                    && let Some(project) = agent.project()
+                {
+                    b["project"] = json!(project);
+                }
+            }
+            crate::project_scripts::api_post(&b)
+        }),
         "/api/project" => {
             let path = text_of("path");
             let done = |r: Result<Value, String>| match r {
@@ -1097,10 +1123,13 @@ fn post(path: &str, body: Value) -> Reply {
                 json_bool(target.as_ref().is_some_and(|a| a.rename(&text_of("name"))))
             }
         }
-        "/api/btw" => send_json(match target.as_ref().and_then(|a| a.refuses_messages()) {
-            Some(why) => rc::err_json(why),
-            None => target.as_ref().and_then(|a| a.btw(&text_of("question"))).map_or_else(|| json!({"ok": false}), |bid| json!({"ok": true, "bid": bid})),
-        }),
+        "/api/btw" => {
+            let quote = body["quote"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(4000).collect::<String>());
+            send_json(match target.as_ref().and_then(|a| a.refuses_messages()) {
+                Some(why) => rc::err_json(why),
+                None => target.as_ref().and_then(|a| a.btw_with_quote(&text_of("question"), quote.as_deref())).map_or_else(|| json!({"ok": false}), |bid| json!({"ok": true, "bid": bid})),
+            })
+        }
         "/api/send-now" => json_bool(target.as_ref().is_some_and(|a| a.send_now(&text_of("qid")))),
         "/api/unqueue" => json_bool(target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))),
         "/api/app-card" => json_bool(crate::app_mcp::card::answer(&text_of("agent"), &text_of("card"), text_of("answer") == "allow")),

@@ -6,11 +6,32 @@ import { api } from "../api";
 export function CopyBtn({ text, label = "Copy", disabled }: { text: string; label?: string; disabled?: boolean }) {
   const [copied, setCopied] = useState("");
   const copy = async () => {
-    let ok = false; try { ok = !!(await api("/api/copy", { text })).ok; } catch {}
+    let ok = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch {}
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {}
+    }
+    if (!ok) {
+      try { ok = !!(await api("/api/copy", { text })).ok; } catch {}
+    }
     setCopied(ok ? "Copied" : "Could not copy");
     setTimeout(() => setCopied(""), 1500);
   };
-  return <button class="pill sm" disabled={disabled} onClick={copy}>{copied || label}</button>;
+  return <button type="button" class="pill sm" disabled={disabled} onClick={copy}>{copied || label}</button>;
 }
 
 export function DotRow(p: { dot?: string; name: ComponentChildren; children?: ComponentChildren; tag?: "div" | "li"; ai?: string }) {

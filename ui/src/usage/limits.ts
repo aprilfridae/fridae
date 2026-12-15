@@ -57,14 +57,17 @@ function accountWho(label: string, fallback = ""): { real: string; display: stri
   return { real: "", display: tail || (fallback && fallback !== "own" ? fallback : "Your account") };
 }
 
-function signInWho(status: any, ai: string, account: string): string {
+function signInInfo(status: any, ai: string, account: string): { who: string; accountKey: string } {
   const si = status?.ai?.sign_in || {}, own = !account || account === "own";
   const keys = (own ? [ai, usageId(ai), ai === "chatgpt" ? "codex" : ""] : [`${ai}:${account}`, `${usageId(ai)}:${account}`, account]).filter(Boolean);
+  let who = "", accountKey = "";
   for (const k of keys) {
     const w = typeof si[k]?.who === "string" ? si[k].who.trim() : "";
-    if (w && w.toLowerCase() !== "signed in") return w;
+    if (!who && w && w.toLowerCase() !== "signed in") who = w;
+    const ak = typeof si[k]?.account_key === "string" ? si[k].account_key.trim() : "";
+    if (!accountKey && ak) accountKey = ak;
   }
-  return "";
+  return { who, accountKey };
 }
 
 const resetKeys = (ws: Win[]) => new Set(ws.filter((w) => w.resets > 0).map((w) => `${w.id}@${Math.round(w.resets)}`));
@@ -73,27 +76,32 @@ const betterAccount = (c: Account, r: Account) =>
   (c.windows.length > 0) !== (r.windows.length > 0) ? c.windows.length > 0 : c.checked !== r.checked ? c.checked > r.checked : c.windows.length > r.windows.length;
 
 export function mergeLimitAccounts(sources: LimitSource[]): MergedAccount[] {
-  type Entry = { acc: Account; aiId: string; realWho: string; displayWho: string; sources: Set<string>; slotKeys: Set<string>; seq: number; pending: boolean };
+  type Entry = { acc: Account; aiId: string; realWho: string; displayWho: string; accountKey: string; sources: Set<string>; slotKeys: Set<string>; seq: number; pending: boolean };
   const list: Entry[] = [];
   let seq = 0;
 
-  const pushOne = (src: LimitSource, acc: Account, pending: boolean) => {
+  const pushOne = (src: LimitSource, acc: Account, pending: boolean, extraKey = "") => {
     const aiId = usageId(acc.ai), parsed = accountWho(acc.label, acc.account);
-    const realWho = (parsed.real || signInWho(src.status, acc.ai, acc.account)).trim(), displayWho = realWho || parsed.display;
+    const siInfo = signInInfo(src.status, acc.ai, acc.account);
+    const realWho = (parsed.real || siInfo.who).trim(), displayWho = realWho || parsed.display;
+    const accountKey = (extraKey || siInfo.accountKey).trim();
     const normEmail = realWho.toLowerCase(), slotKey = `${src.machineId}|${aiId}|${acc.account || "own"}`;
-    let hit = normEmail ? list.find((e) => e.aiId === aiId && e.realWho.toLowerCase() === normEmail) : undefined;
-    if (!hit && acc.windows.length > 0) hit = list.find((e) => e.aiId === aiId && !(normEmail && e.realWho && e.realWho.toLowerCase() !== normEmail) && sharesReset(e.acc.windows, acc.windows));
+    const keyClash = (e: Entry) => !!(accountKey && e.accountKey && e.accountKey !== accountKey);
+    let hit = accountKey ? list.find((e) => e.aiId === aiId && e.accountKey === accountKey) : undefined;
+    if (!hit && normEmail) hit = list.find((e) => e.aiId === aiId && !keyClash(e) && e.realWho.toLowerCase() === normEmail);
+    if (!hit && acc.windows.length > 0) hit = list.find((e) => e.aiId === aiId && !keyClash(e) && !(normEmail && e.realWho && e.realWho.toLowerCase() !== normEmail) && sharesReset(e.acc.windows, acc.windows));
     if (!hit && pending) hit = list.find((e) => e.slotKeys.has(slotKey));
     if (hit) {
       hit.sources.add(src.machineName); hit.slotKeys.add(slotKey);
       if (!hit.realWho && realWho) { hit.realWho = realWho; hit.displayWho = displayWho; }
+      if (!hit.accountKey && accountKey) hit.accountKey = accountKey;
       if (!pending && (hit.pending || betterAccount(acc, hit.acc))) {
         hit.acc = acc; hit.pending = false;
         if (parsed.display !== "Your account" && !hit.realWho) hit.displayWho = parsed.display;
       }
       return;
     }
-    list.push({ acc, aiId, realWho, displayWho, sources: new Set([src.machineName]), slotKeys: new Set([slotKey]), seq: seq++, pending });
+    list.push({ acc, aiId, realWho, displayWho, accountKey, sources: new Set([src.machineName]), slotKeys: new Set([slotKey]), seq: seq++, pending });
   };
 
   for (const src of sources) {
@@ -106,8 +114,9 @@ export function mergeLimitAccounts(sources: LimitSource[]): MergedAccount[] {
       if (!LIMIT_AIS.has(aiId) || caps(aiId).limits === false || (inst && !inst[baseAi] && !inst[aiId])) continue;
       const accField = sep >= 0 ? id.slice(sep + 1) : "own", slotKey = `${src.machineId}|${aiId}|${accField || "own"}`;
       const who = typeof info.who === "string" ? info.who.trim() : "", normEmail = who && who.toLowerCase() !== "signed in" ? who.toLowerCase() : "";
-      if (list.some((e) => e.slotKeys.has(slotKey) || (normEmail && e.aiId === aiId && e.realWho.toLowerCase() === normEmail))) continue;
-      pushOne(src, { ai: baseAi, account: accField, label: normEmail ? `${aiId} · ${who}` : id, checked: Number(info.checked) || 0, error: "", windows: [] }, true);
+      const ak = typeof info.account_key === "string" ? info.account_key.trim() : "";
+      if (list.some((e) => e.slotKeys.has(slotKey) || (ak && e.aiId === aiId && e.accountKey === ak) || (!ak && !e.accountKey && normEmail && e.aiId === aiId && e.realWho.toLowerCase() === normEmail))) continue;
+      pushOne(src, { ai: baseAi, account: accField, label: normEmail ? `${aiId} · ${who}` : id, checked: Number(info.checked) || 0, error: "", windows: [] }, true, ak);
     }
   }
 
@@ -117,7 +126,7 @@ export function mergeLimitAccounts(sources: LimitSource[]): MergedAccount[] {
 
   return list.map((e, idx) => {
     const tightest = tightestWindow(e.acc.windows);
-    const key = e.realWho ? `${e.aiId}:${e.realWho.toLowerCase()}` : e.acc.windows.length ? `${e.aiId}:w:${[...resetKeys(e.acc.windows)].sort().join(",")}` : `${e.aiId}:slot:${idx}:${[...e.slotKeys][0]}`;
+    const key = e.accountKey ? `${e.aiId}:id:${e.accountKey}` : e.realWho ? `${e.aiId}:${e.realWho.toLowerCase()}` : e.acc.windows.length ? `${e.aiId}:w:${[...resetKeys(e.acc.windows)].sort().join(",")}` : `${e.aiId}:slot:${idx}:${[...e.slotKeys][0]}`;
     return { ...e.acc, key, aiId: e.aiId, who: e.displayWho, sources: [...e.sources], tightest, remaining: tightest ? remainingPercent(tightest) : null, pending: e.pending };
   });
 }

@@ -149,7 +149,7 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .sk-row em { font-style: normal; font-size: 12px; color: var(--faint); white-space: nowrap; }
 .sk-row small { grid-column: 1 / -1; font-size: 13px; color: var(--dim); line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sk-list > .sub { padding: 8px 0; margin: 0; }
-.rm-code { font: 500 28px/1.2 var(--mono); letter-spacing: 0.12em; color: var(--text); user-select: all; }
+.rm-code { font: 600 28px/1.2 var(--code-face); font-variant-numeric: slashed-zero; font-feature-settings: "zero" 1; letter-spacing: 0.12em; color: var(--text); user-select: all; }
 .rm-pair .sub { margin: 4px 0 0; }
 .rm-left { font-variant-numeric: tabular-nums; }
 .sr-status.rm-error { color: var(--warn); }
@@ -215,7 +215,7 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .wg-steps + .wg-steps { margin-top: -4px; }
 .wg-steps > span:first-child { flex: 1 1 220px; min-width: 0; }
 .wg-unit.sub .wg-steps { margin-left: 92px; }
-.wg-code { font-family: var(--mono); font-size: 15px; letter-spacing: .1em; color: var(--text); user-select: all; -webkit-user-select: all; }
+.wg-code { font-family: var(--code-face); font-size: 15px; font-weight: 600; font-variant-numeric: slashed-zero; font-feature-settings: "zero" 1; letter-spacing: .1em; color: var(--text); user-select: all; -webkit-user-select: all; }
 .wg-paste { display: flex; flex: 1 1 240px; align-items: center; gap: 8px; min-width: 0; }
 .wg-paste .field { height: 30px; min-width: 0; }
 .wg-said { margin: 4px 16px 12px; font-size: 12.5px; color: var(--dim); }

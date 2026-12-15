@@ -61,7 +61,7 @@ function stepsAt(m: string, id: string, a: any, act: (id: string, action: string
     return (
       <div class="wg-steps" role="status">
         <span>{linkLine(id, l, true)}</span>
-        {l.code && l.url && <Code code={l.code} />}
+        {l.code && <Code code={l.code} />}
         {l.paste && l.url && !l.pasted && <PasteBox done={(text) => act(id, "paste", text)} />}
         {l.url && <Press cls="pill sm main" onPress={() => openLink(l.url)}>Open the sign-in page</Press>}
         <Press onPress={() => act(id, "cancel")}>Cancel</Press>
@@ -79,7 +79,7 @@ function stepsHere(id: string) {
   const n = noticeOf(id);
   if (!n || n.text === "Not signed in." || (id === "opencode" && n.text.startsWith("Free models only"))) return null;
   const login = (id === "opencode" ? store.get().status.ai?.opencode?.login : signInOf(id).login) || {};
-  const hasCode = login.state === "waiting" && (login.link || id === "opencode") && !!login.code && !!login.url;
+  const hasCode = login.state === "waiting" && (login.link || id === "opencode") && !!login.code;
   const paste = login.state === "waiting" && login.link && login.paste && login.url && !login.pasted;
   const done = async (text: string) => { await api("/api/signin", { ai: id, action: "paste", text }); await host.refresh(); };
   return (
@@ -145,22 +145,27 @@ function OpenCode({ on }: { on: On }) {
 
 function Added({ ai, x, on }: { ai: string; x: any; on: On }) {
   const here = !on.m, id = x.id, s = (on.a.sign_in || {})[id] || {}, waiting = waitingIn(s);
-  const line = here ? signInLine(id) : { text: "", buttons: [] as [string, string][] };
+  const steps = x.broken || x.changed ? null : here ? stepsHere(id) : stepsAt(on.m, id, on.a, on.act);
+  const line = here && !steps ? signInLine(id) : { text: "", buttons: [] as [string, string][] };
+  const sameHint = ai === "chatgpt"
+    ? "Remove it, sign in with a different account or workspace in your browser, and add another."
+    : "Remove it, sign out of that account in your browser, and add another.";
   const text = x.changed ? "fridae has stopped using this account: its keychain settings were changed from outside fridae. Check that your own Gemini sign-in still works, then remove this account and add it again."
     : x.broken ? "fridae does not use this account: its folder was changed from outside, or its keychain could not be opened. Remove it and add it again."
-    : here && line.text ? line.text : waiting ? "Signing in..."
-    : s.state === "in" && s.same ? `Signed in as ${s.who}, the same account as one above it, so it adds no usage. Remove it, sign out of that account in your browser, and add another.`
+    : waiting ? <><Dots />Signing in...</>
+    : here && line.text ? line.text
+    : s.state === "in" && s.same ? `Signed in as ${s.who}, the same account as one above it, so it adds no usage. ${sameHint}`
     : s.state === "in" && s.by_key ? `A key or token on ${here ? "this computer" : "that computer"} signs it in, not an account of its own, so chats do not move to it.`
     : s.state === "in" ? `Signed in${s.who ? " as " + s.who : ""}.${x.used ? " Out of usage for now." : ""}`
     : s.state === "out" ? "Not signed in."
     : s.checked ? "Could not check this account just now. fridae tries again every few minutes." : "Checking the sign-in...";
-  const signIn = x.broken || x.changed ? null
+  const signIn = x.broken || x.changed || steps ? null
     : here ? line.buttons.map(([label, action]) => <SignIn ai={id} label={label} action={action} busy={on.busy} />)
     : (s.state === "out" || (s.state !== "in" && s.checked)) && s.offered && !waiting && <Press onPress={() => on.act(id, "login")}>Sign in</Press>;
   const mark = s.state === "in" ? <Av who={s.who || "Account " + x.n} /> : <span class="wg-av none" aria-hidden="true">{x.n}</span>;
   return <Row sub id={id} mark={mark} name={"Account " + x.n} line={text}
     act={<>{signIn}{!waiting && <button class="pill sm" disabled={on.busy} onClick={() => account(on.m, ai, "remove", x.name, on.again)}>Remove</button>}</>}
-    steps={here ? stepsHere(id) : stepsAt(on.m, id, on.a, on.act)} />;
+    steps={steps} />;
 }
 
 function cliNote(a: any, id: string) {

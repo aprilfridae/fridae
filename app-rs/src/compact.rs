@@ -469,7 +469,19 @@ fn run_once_kept(target: &str, prompt: &str, advice_plan: bool, live_limits: &Li
     #[cfg(test)]
     let limits = &limits;
     #[cfg(not(test))]
-    let (means, limits) = (if advice_plan { Means { plan: crate::opencode::advice_writers(), ..means() } } else { means() }, live_limits);
+    let (means, limits) = if advice_plan {
+        (
+            Means {
+                plan: crate::opencode::advice_writers(),
+                claude: None,
+                plan_writes: Arc::new(|model, prompt, cancel| crate::opencode::write_only(model, prompt, cancel).map(|w| (w.text, w.usage))),
+                claude_writes: Arc::new(claude_writes),
+            },
+            live_limits,
+        )
+    } else {
+        (means(), live_limits)
+    };
     let out = first_kept(tries(target, (1, None), prompt, &means, limits), limits, stop, &|_| {}, &|text| text.trim().into());
     if let Some(tag) = log_tag {
         for (model, why) in &out.failed { eprintln!("{tag}: {model} did not answer: {}", why.chars().take(300).collect::<String>()); }
@@ -482,8 +494,8 @@ fn run_once_kept(target: &str, prompt: &str, advice_plan: bool, live_limits: &Li
 pub fn librarian_answer(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, false, &LIBRARIAN_LIMITS, stop, Some("librarian answer"), false) }
 /// Verify whether quoted passages support a Librarian answer.
 pub fn librarian_check(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, false, &LIBRARIAN_CHECK_LIMITS, stop, Some("librarian check"), false) }
-/// Generate a keep/replace/merge recommendation for overlapping skills.
-pub fn skill_advice(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept(&paths::default_ai(), prompt, true, &ADVICE_LIMITS, stop, Some("skill advice"), true) }
+/// Generate a keep/replace/merge recommendation for overlapping skills using only free OpenCode models.
+pub fn skill_advice(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, true, &ADVICE_LIMITS, stop, Some("skill advice"), true) }
 /// Generate a commit message from a masked diff prompt.
 pub fn commit_message(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept(&paths::default_ai(), prompt, false, &COMMIT_LIMITS, stop, None, false) }
 
@@ -604,6 +616,33 @@ mod tests {
         let plan = l.all.saturating_sub(l.reserve);
         assert!(plan >= l.one + Duration::from_secs(60), "a second plan model is tried after a slow first");
         assert!(l.reserve >= Duration::from_secs(45), "Claude's fall-back has time for a merge too");
+    }
+
+    #[test]
+    fn skill_advice_never_falls_back_to_claude() {
+        let asked: Asked = Default::default();
+        let asked_plan = asked.clone();
+        let asked_claude = asked.clone();
+        STAND_IN.with(|s| {
+            *s.borrow_mut() = Some((
+                Means {
+                    plan: vec!["opencode/big-pickle".into()],
+                    claude: Some(PathBuf::from("/usr/bin/claude")),
+                    plan_writes: Arc::new(move |m, _, _| {
+                        asked_plan.lock().unwrap().push(m.to_string());
+                        Err("busy".into())
+                    }),
+                    claude_writes: Arc::new(move |_, _, _, _, _| {
+                        asked_claude.lock().unwrap().push("claude".into());
+                        Ok(("should not run".into(), usage(1)))
+                    }),
+                },
+                QUICK,
+            ));
+        });
+        let out = skill_advice("compare skills", &NEVER);
+        assert!(out.summary.is_none());
+        assert_eq!(*asked.lock().unwrap(), ["opencode/big-pickle"]);
     }
 
     type Asked = Arc<Mutex<Vec<String>>>;

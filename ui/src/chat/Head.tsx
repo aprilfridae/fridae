@@ -26,6 +26,7 @@ import { pal } from "../palette/state";
 import { FeedbackText, feedbackClass, type Feedback } from "./Feedback";
 
 import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/Project";
+import { RunningServersPill } from "../project/ProjectScripts";
 
 function toggleStrip() {
   if (stripOpen.get()) {
@@ -143,6 +144,7 @@ export function TopBar() {
       )}
       {view === "chat" && (cur || (curProj && !isHome(curProj))) && (
         <div class="ps-tools">
+          <RunningServersPill project={curProj && !isHome(curProj) ? curProj : ""} chatId={cur?.id} onOpen={toggleStrip} />
           <ContextTop p={cur} />
           <button
             type="button"

@@ -10,6 +10,7 @@ import { closeSetup } from "../windows";
 import { baseName, frontProj, isGame, isPage, projOf } from "./kind";
 import { apps, filesName, loadApps, openIn } from "./apps";
 import { openProjectDoc } from "./projectDoc";
+import { ProjectScripts } from "./ProjectScripts";
 import { bare, machineOf } from "../remote/route";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { imageFileToIconDataUrl, PresetGlyph, PROJECT_COLORS, PROJECT_ICON_PRESETS, ProjectBadgeMark } from "../ui/projectIcon";
@@ -233,9 +234,13 @@ export function ProjectStrip({ actions, hasProject }: { actions: ComponentChildr
   const p = pd.use();
   const openWith = apps.use();
   const projectsList = useStore((s) => s.projects);
+  const navChat = useStore((s) => s.nav.chat);
+  const chats = useStore((s) => s.chats);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const pr: Project = projOf(p.path) || { path: p.path, name: p.name };
+  const chatRow = navChat ? chats.find((c) => c.id === navChat) : null;
+  const scriptChatId = chatRow && pr.path && (chatRow.project === pr.path || bare(chatRow.project) === bare(pr.path)) ? chatRow.id : undefined;
   const plain = !isGame(pr);
   const found = pr.kind_set === false && !plain;
 
@@ -375,6 +380,7 @@ export function ProjectStrip({ actions, hasProject }: { actions: ComponentChildr
         </button>
       </div>
       <IconPicker pr={pr} initials={badge.initials} activeBg={badge.bg} />
+      <ProjectScripts project={p.path} chatId={scriptChatId} />
       {settings && (
         <div class="ps-settings">
           {actions}

@@ -2,7 +2,7 @@
 # Windows"): a fresh install, the installed program, an upgrade while Fridae is open, the app's own update copying
 # itself into the installed folder, and an uninstall while Fridae is open. Stops at the first thing that is wrong.
 #
-#   pwsh -File packaging/windows/test-installer.ps1 -Setup build-out/Fridae-Setup.exe -Version 3.0.20
+#   pwsh -File packaging/windows/test-installer.ps1 -Setup build-out/Fridae-Setup.exe -Version 3.0.21
 param(
   [Parameter(Mandatory)][string]$Setup,
   [Parameter(Mandatory)][string]$Version

@@ -1,0 +1,36 @@
+/* Multi-model comparison: picker compare bar, selected rows, and the composer's worktree strip. */
+.pk-multi-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 8px 10px 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.pk-cmp { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--outline); background: transparent; color: var(--dim); font-size: 12px; font-weight: 500; white-space: nowrap; transition: color var(--t-fast) ease, background-color var(--t-fast) ease, border-color var(--t-fast) ease; }
+.pk-cmp:hover { color: var(--text); background: var(--hover); border-color: var(--outline); }
+.pk-cmp.on { color: var(--text); background: var(--press); border-color: var(--outline); }
+.pk-cmp:active { transform: translateY(0.5px); }
+.pk-cmp:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.pk-cmp svg { flex: none; color: currentColor; }
+.pk-multi-hint { flex: 1 0 100%; min-width: 0; font-size: 11.5px; line-height: 1.35; color: var(--faint); }
+.pk-multi-hint .linkish { font-size: inherit; color: var(--dim); }
+.pk-multi-hint .linkish:hover { color: var(--text); }
+
+.pk-m.multi-on { background: color-mix(in srgb, var(--text) 7%, transparent); }
+.pk-m.multi-on:hover, .pk-m.multi-on:focus-visible { background: color-mix(in srgb, var(--text) 11%, transparent); }
+
+.pk-ai .pk-n { position: absolute; top: 1px; right: 1px; display: grid; place-items: center; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 999px; background: var(--press); border: 1px solid var(--line); color: var(--text); font: 500 10px/1 var(--mono); pointer-events: none; }
+
+/* Composer: stacked provider marks and the compare strip above the text box. */
+#model .ai-logo.mm-logo { margin-left: -5px; }
+#model .ai-logo.mm-logo:first-child { margin-left: -2px; }
+
+.c-multi { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 2px 12px 6px; padding: 6px 8px; border-radius: calc(var(--r-s) * 0.75); border: 1px solid var(--outline); background: color-mix(in srgb, var(--muted-bg) 35%, transparent); min-width: 0; }
+.c-multi-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.c-multi-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 190px; height: 24px; padding: 0 4px 0 7px; border-radius: 999px; border: 1px solid var(--outline); background: var(--panel); color: var(--text); font-size: 12px; font-weight: 500; }
+.c-multi-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-multi-chip .ai-logo { flex: none; color: var(--dim); }
+.c-multi-chip button { flex: none; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border-radius: 50%; color: var(--dim); background: transparent; transition: color var(--t-fast) ease, background-color var(--t-fast) ease; }
+.c-multi-chip button:hover { color: var(--text); background: var(--hover); }
+.c-multi-chip button:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.c-multi-tag { flex: none; font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.c-multi-clear { flex: none; font-size: 12px; color: var(--dim); }
+.c-multi-clear:hover { color: var(--text); }
+
+@media (max-width: 640px) {
+  .c-multi-tag { display: none; }
+}

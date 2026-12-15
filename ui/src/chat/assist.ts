@@ -5,6 +5,7 @@ import "./assist.css";
 import { H } from "./host";
 import { C, fit, text } from "./compose";
 import { poke, tlOf } from "./chatStore";
+import { clearQuotes, quotesOf, restoreQuotes, type ReplyQuote } from "./quotes";
 
 // ------------------------------------------------------------------------------------ predicted next prompt
 const dismissed = new Map<string, string>();
@@ -13,7 +14,7 @@ const suggestOn = () => H.status?.prompt_suggestions !== false;
 /** The prediction to show for chat `p`, or "" when anything else has a claim on the empty box. */
 export function suggestionOf(p: any): string {
   const s = typeof p?.suggest === "string" ? p.suggest : "";
-  if (!s || p.busy || !suggestOn() || text() || C.pending.length || C.pop) return "";
+  if (!s || p.busy || !suggestOn() || text() || C.pending.length || C.pop || quotesOf().length) return "";
   if (p.q?.items?.length || recall.at >= 0 || dismissed.get(p.id) === s) return "";
   return s;
 }
@@ -62,21 +63,44 @@ export function recallKey(p: any, up: boolean): boolean {
 
 // ------------------------------------------------------------------------------------ the stash
 const STASH = "fridae_prompt_stash", MOST = 100;
-export type Stashed = { text: string; at: number };
+export type Stashed = { text: string; at: number; quotes?: ReplyQuote[] };
+function cleanStashedQuotes(value: any): ReplyQuote[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((q) => q && typeof q.id === "string" && typeof q.text === "string" && q.text.trim())
+    .map((q) => ({ id: q.id, text: q.text, comment: typeof q.comment === "string" ? q.comment : "", ...(typeof q.rowKey === "string" ? { rowKey: q.rowKey } : {}) }));
+}
 export function stashed(): Stashed[] {
-  try { const v = JSON.parse(localStorage.getItem(STASH) || "[]"); return Array.isArray(v) ? v.filter((x) => x && typeof x.text === "string") : []; } catch { return []; }
+  try {
+    const v = JSON.parse(localStorage.getItem(STASH) || "[]");
+    if (!Array.isArray(v)) return [];
+    return v
+      .filter((x) => x && typeof x.text === "string")
+      .map((x) => {
+        const quotes = cleanStashedQuotes(x.quotes);
+        return { text: x.text, at: typeof x.at === "number" ? x.at : 0, ...(quotes.length ? { quotes } : {}) };
+      });
+  } catch { return []; }
 }
 const keepStash = (list: Stashed[]) => { try { localStorage.setItem(STASH, JSON.stringify(list.slice(0, MOST))); } catch {} };
 export function takeStashed(at: number): string {
   const list = stashed(), hit = list.find((x) => x.at === at);
-  if (hit) keepStash(list.filter((x) => x !== hit));
+  if (hit) {
+    keepStash(list.filter((x) => x !== hit));
+    if (hit.quotes?.length) restoreQuotes(hit.quotes);
+  }
   return hit?.text || "";
 }
-/** Puts the draft aside and empties the box. Answers how many prompts wait in the stash. */
+/** Puts the draft (and its quotes) aside and empties the box. Answers how many prompts wait in the stash. */
 export function stashDraft(): number {
   const b = C.box, v = b?.value || "";
-  if (!b || !v.trim()) return 0;
-  const list = [{ text: v, at: Date.now() }, ...stashed().filter((x) => x.text !== v)];
+  if (!b) return 0;
+  const attached = quotesOf();
+  if (!v.trim() && !attached.length) return 0;
+  const quotes = clearQuotes();
+  const sig = (x: { text: string; quotes?: ReplyQuote[] }) => JSON.stringify([x.text, x.quotes || []]);
+  const entry: Stashed = { text: v, at: Date.now(), ...(quotes.length ? { quotes } : {}) };
+  const list = [entry, ...stashed().filter((x) => sig(x) !== sig(entry))];
   keepStash(list);
   b.value = ""; dropRecall(); fit();
   return Math.min(list.length, MOST);

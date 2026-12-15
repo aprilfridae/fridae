@@ -9,7 +9,12 @@ import { changesClose } from "../changes/Changes";
 import { Timeline } from "./Timeline";
 import { Dock } from "./Composer";
 import { useStore } from "../store";
+import { setMultiHost, setMultiNotifier } from "./multiModel";
 import "./chat.css";
+import "./multiModel.css";
+
+setMultiNotifier(poke);
+setMultiHost(() => H);
 
 export { TopBar };
 /* Find in this chat and what the chat changed both grow out of the chat bar's tab (Head.tsx, PullBar.tsx) */

@@ -58,7 +58,7 @@ export async function pressSignIn(id: string, action: string, fromChat?: boolean
 }
 
 export function linkLine(id: string, login: any, codeBeside?: boolean): string {
-  if (!login.url) return "Starting the sign-in...";
+  if (!login.url && !login.code) return "Starting the sign-in...";
   if (login.pasted) return "Checking the code...";
   if (login.code) return codeBeside ? "On the sign-in page, enter this code:" : `On the sign-in page, enter the code ${login.code}.`;
   if (login.paste) return id.startsWith("gemini")
@@ -129,7 +129,7 @@ export async function pressOpenCode(action: string) {
 }
 
 export function noticeOf(id: string): Line | null {
-  if (!ai().installed?.[id]) return null;
+  if (!ai().installed?.[id.split(":")[0]]) return null;
   const s = id === "opencode" ? openCodeSignIn() : signInLine(id);
   return s.text ? { text: s.text, buttons: s.buttons } : null;
 }

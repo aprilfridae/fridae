@@ -311,7 +311,7 @@ function Turn({ row }: { row: Row }) {
     u.text = r?.text || "Could not undo."; u.said = true; u.working = false; touch(row);
   };
   return (
-    <div class={"turn" + en(row)}>
+    <div class={"turn" + en(row)} data-row-key={row.key}>
       <TurnLabel row={row} />
       {row.parts.map((pt: Part) => <PartView key={pt.id} pt={pt} row={row} v={pt.v} />)}
       {p && (p.turn === row || p.lastTurn === row) && <Working row={row} />}

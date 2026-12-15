@@ -20,7 +20,7 @@ function Handoff({ provider: [id, name], ai, busy, act, back, error }: {
   const [paste, setPaste] = useState(""), [issue, setIssue] = useState("");
   const waiting = login.state === "waiting", confirm = !oc && !!signInConfirm(id);
   const pending = providerAction(ai, id) === "checking" || s.pending;
-  const code = waiting && !!login.url && login.code, needsPaste = waiting && login.paste && !login.pasted;
+  const code = waiting && login.code, needsPaste = waiting && login.paste && !login.pasted;
   const note = noticeOf(id);
   const send = async () => {
     if (!paste.trim()) return;

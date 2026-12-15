@@ -3,16 +3,18 @@ import { store, type FollowUp } from "../store";
 import { H } from "./host";
 import { ComposerDrafts } from "./composerDrafts";
 import { optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
-import { HERE, at, nameOf, troubleOf, troubleSaid } from "../remote/route";
+import { HERE, at, bare, nameOf, troubleOf, troubleSaid } from "../remote/route";
 import { openPair } from "../remote/Pair";
 import { dropChipNote, sayChip } from "../remote/notice";
 import { boxMachine, boxStatus, draftTargetFor, isDraftCopying } from "../remote/remote";
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
-import { askBtw } from "./Btw";
+import { askBtw, submitBtwFromComposer } from "./Btw";
+import { clearQuotes, formatQuotesForMessage, quotesOf, restoreQuotes, setQuoteChatKey, type ReplyQuote } from "./quotes";
 import { dispatchDirectorMention, hasDirectorMention } from "./directorMention";
 import { openRoutines, openSetup } from "../windows";
 import { isAutonomousAgentsEnabled } from "../agents/servers";
 import { onComposerSentOrCleared } from "./voice";
+import { canMultiModel, clearMultiTargets, multiTargets, setCompareMode } from "./multiModel";
 
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
 const EFFORTS: [string, string][] = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"], ["max", "Max"]];
@@ -81,6 +83,7 @@ export const MAX_ATTACH = 10, MAX_BYTES = 10_000_000_000;
 const CHUNK_FALLBACK_BYTES = 8 * 1024 * 1024, VISION_PREVIEW_THRESHOLD = 4 * 1024 * 1024, VISION_MAX_DIM = 2048;
 // The main Chat selection stays put while the Agents panel owns the dock.
 export const composerId = () => C.agent?.chatId ?? H.current;
+setQuoteChatKey(() => composerId());
 const cur = () => H.agents.get(composerId());
 export const note = (text: string) => H.say(text);
 
@@ -499,33 +502,82 @@ export function send(overrideSteer?: boolean) {
   if (offline()) return;
   if (!p) { void sendFromDraft(); return; }
   if (H.isHelper(p)) return;
-  const said = text().trim(), btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(said), learn = /^\/learn(?:\s+([\s\S]*))?$/i.exec(said);
+  if (!p.started && multiTargets().length >= 2 && canMultiModel(p)) { void sendMultiFromDraft(p); return; }
+  const said = text().trim();
+  if (p.btw?.open) {
+    if (!said) return;
+    const ok = submitBtwFromComposer(p, said, (q) => { if (cur() === p && !text().trim() && C.box) { C.box.value = q; fit(); } });
+    if (ok) { C.box!.value = ""; fit(); onComposerSentOrCleared(); }
+    return;
+  }
+  const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(said), learn = /^\/learn(?:\s+([\s\S]*))?$/i.exec(said);
   if (btw) { askBtw(p, (btw[1] || "").trim(), (q) => { if (cur() === p && !text().trim() && C.box) { C.box.value = "/btw " + q; fit(); } }); C.box!.value = ""; fit(); return; }
   if (learn && !C.pending.some((a) => a.name)) { learnNow(p, (learn[1] || "").trim()); return; }
-  if (p.busy && !said && !C.pending.some((a) => a.name)) { api("/api/stop", { agent: p.id }); return; }
+  const hasQuotes = quotesOf().length > 0;
+  if (p.busy && !said && !hasQuotes && !C.pending.some((a) => a.name)) { api("/api/stop", { agent: p.id }); return; }
   const ready = C.pending.filter((a) => a.name);
-  if ((!said && !ready.length) || C.pending.some((a) => !a.name && !a.failed)) return;
+  if ((!said && !ready.length && !hasQuotes) || C.pending.some((a) => !a.name && !a.failed)) return;
   if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && cur() === p && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
   const steer = !p.busy ? undefined : overrideSteer !== undefined ? overrideSteer : C.followUp === "steer" ? true : undefined;
   const first = idleDue(p) && !keeps(p);
   C.box!.value = ""; C.pending = []; fit(); setKeep(p, false);
   onComposerSentOrCleared();
-  plainSend(p, said, ready, first, steer);
+  const quotes = clearQuotes();
+  plainSend(p, formatQuotesForMessage(quotes, said), ready, first, steer, said, quotes);
 }
 
 async function sendFromDraft() {
   if (H.curProj === null || !H.draftOn) return;
-  const raw = text().trim();
-  if ((!raw && !C.pending.some((a) => a.name)) || C.pending.some((a) => !a.name && !a.failed)) return;
+  const raw = text().trim(), draftQuotes = quotesOf();
+  if ((!raw && !draftQuotes.length && !C.pending.some((a) => a.name)) || C.pending.some((a) => !a.name && !a.failed)) return;
   if (raw === "/compact") { note("Start a conversation before compacting this chat."); return; }
   if (/^\/btw(\s|$)/i.test(raw)) { note("Start a conversation first: a side question is about what a chat is doing."); return; }
   if (/^\/learn$/i.test(raw)) { note("Start a conversation first: /learn reviews what a chat taught fridae."); return; }
+  if (multiTargets().length >= 2 && canMultiModel(undefined)) { await sendMultiFromDraft(); return; }
   const acct = C.draftAccount; C.draftAccount = null;
   const id = await H.ensureChat(H.curProj, false, acct?.name);
   if (!id) return;
+  if (draftQuotes.length) {
+    const moved = clearQuotes("draft");
+    restoreQuotes(moved, composerId() || id);
+    poke();
+  }
   const pane = H.agents.get(id);
   if (acct && pane && acct.ai === H.chatAi(pane) && !pane.account) void api("/api/chat-account", { agent: id, account: acct.name }).catch(() => {});
   if (!C.agent && H.current === id && pane) send();
+}
+
+async function sendMultiFromDraft(p?: any) {
+  if (H.curProj === null || !C.box) return;
+  const targets = multiTargets();
+  if (targets.length < 2 || !canMultiModel(p)) return;
+  const raw = text().trim();
+  const quotes = quotesOf();
+  const ready = C.pending.filter((a) => a.name);
+  if ((!raw && !quotes.length && !ready.length) || C.pending.some((a) => !a.name && !a.failed)) return;
+  const finalText = quotes.length ? formatQuotesForMessage(quotes, raw) : raw;
+  const machine = boxMachine();
+  const r = await api(at(machine, "/api/multi-send"), {
+    project: bare(String(H.curProj)),
+    text: finalText,
+    attachments: ready.map((a) => a.name),
+    targets: targets.map((t) => ({ ai: t.ai, model: t.model, effort: t.effort || "", account: t.account || "", label: t.label })),
+    self_test: C.selfTest,
+    gemini_mode: C.geminiMode,
+    client_request_id: reqId(),
+  }).catch(() => null);
+  if (r?.ok && r.chats?.length) {
+    C.box.value = ""; C.pending = []; clearQuotes(); fit();
+    for (const a of ready) { if (a.blobUrl && a.preview) { try { URL.revokeObjectURL(a.preview); } catch {} a.blobUrl = false; } }
+    clearMultiTargets(); setCompareMode(false);
+    onComposerSentOrCleared();
+    void H.refresh?.();
+    const firstId = r.chats[0]?.id ? (machine ? `${machine}~${r.chats[0].id}` : r.chats[0].id) : "";
+    if (firstId) H.openChatById?.(firstId);
+    H.sayTop?.(`Started ${r.chats.length} chats in separate worktrees.`);
+  } else {
+    note(r?.error || "Could not start multi-model run.");
+  }
 }
 
 function learnNow(p: any, source: string) {
@@ -537,10 +589,10 @@ function learnNow(p: any, source: string) {
   );
 }
 
-function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, steer?: boolean) {
+function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, steer?: boolean, restoreText = said, quotes: ReplyQuote[] = []) {
   const hadOpt = !compactFirst && typeof steer !== "boolean" ? optimisticUser(p.id, said) : false;
   if (!hadOpt) toLatest(tlOf(p));
-  const revert = () => { if (hadOpt) rollbackOptimistic(p.id); unsent(p, said, ready); };
+  const revert = () => { if (hadOpt) rollbackOptimistic(p.id); unsent(p, restoreText, ready, quotes); };
   api("/api/send", {
     agent: p.id, text: said, ...sendOpts(p), attachments: ready.map((a) => a.name), client_request_id: reqId(),
     ...(compactFirst ? { compact_first: true } : {}), ...(typeof steer === "boolean" ? { steer } : {}),
@@ -550,12 +602,21 @@ function plainSend(p: any, said: string, ready: Att[], compactFirst?: boolean, s
   }, revert);
 }
 
-function unsent(p: any, said: string, ready: Att[]) {
+function unsent(p: any, said: string, ready: Att[], quotes: ReplyQuote[] = []) {
   const files = ready.length ? ` (${ready.length} ${ready.length > 1 ? "files" : "file"} not sent)` : "";
-  if (cur() !== p) { note(`Your message to ${p.name || "that chat"} did not go through: ${said}${files}`); return; }
+  const what = said || (quotes.length ? "the quoted passage" : "");
+  if (cur() !== p) {
+    if (quotes.length) restoreQuotes(quotes, p.id);
+    note(`Your message to ${p.name || "that chat"} did not go through: ${what}${files}`);
+    return;
+  }
+  if (quotes.length) restoreQuotes(quotes);
   C.pending = !C.pending.length ? ready : ready.length ? ready.concat(C.pending) : C.pending;
-  if (!text().trim() && C.box) { C.box.value = said; fit(); note("Your message did not go through. The words are back in the box."); }
-  else { fit(); note("Your message did not go through, and you have typed something new, so it is not in the box. It said: " + said); }
+  if (!text().trim() && C.box) {
+    if (said) C.box.value = said;
+    fit();
+    note(quotes.length && !said ? "Your message did not go through. The quoted passage is back in the box." : "Your message did not go through. The words are back in the box.");
+  } else { fit(); note("Your message did not go through, and you have typed something new, so it is not in the box. It said: " + what); }
 }
 
 

@@ -14,7 +14,7 @@
   #error Inno Setup 6.7 or newer is needed (the wizard's dynamic dark mode and hidebevels)
 #endif
 #ifndef AppVersion
-  #error Give the version: ISCC /DAppVersion=3.0.20 (build_installer.py reads it from python/rbxpaths.py)
+  #error Give the version: ISCC /DAppVersion=3.0.21 (build_installer.py reads it from python/rbxpaths.py)
 #endif
 #ifndef AppFolder
   #error Give the built program's folder: ISCC /DAppFolder=<build>\dist\Fridae
