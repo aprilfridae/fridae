@@ -80,6 +80,26 @@ fn login_name(user: Option<String>, username: Option<String>, home: &str) -> Str
 #[cfg(test)]
 fn windows_style(home: &str) -> bool { home.contains('\\') || home.as_bytes().get(1) == Some(&b':') }
 
+/// Compiled scrub patterns, keyed by their source text. The home folder and login name rarely change, so a
+/// scrub in a loop (or many chats sharing a machine) compiles each pattern once instead of every time.
+#[cfg(test)]
+fn scrub_regex(pattern: &str) -> Regex {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    const MAX: usize = 32;
+    static CACHE: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(re) = cache.get(pattern) {
+        return re.clone();
+    }
+    if cache.len() >= MAX {
+        cache.clear();
+    }
+    let re = Regex::new(pattern).expect("scrub regex");
+    cache.insert(pattern.to_string(), re.clone());
+    re
+}
+
 #[cfg(test)]
 fn mask_for_sharing_with(text: &str, home: &str, user: &str) -> String {
     static EMAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+").unwrap());
@@ -89,12 +109,12 @@ fn mask_for_sharing_with(text: &str, home: &str, user: &str) -> String {
         let body = if windows_style(home) {
             format!(r"(?i){}", home.split(['/', '\\']).filter(|p| !p.is_empty()).map(regex::escape).collect::<Vec<_>>().join(r"[/\\]+"))
         } else { regex::escape(home) };
-        out = Regex::new(&format!(r"{body}(/|\\|[^A-Za-z0-9_.-]|$)")).unwrap().replace_all(&out, "~$1").into_owned();
+        out = scrub_regex(&format!(r"{body}(/|\\|[^A-Za-z0-9_.-]|$)")).replace_all(&out, "~$1").into_owned();
     }
     let mut out = EMAIL.replace_all(&mask(&out), "[email]").into_owned();
     let user = user.trim();
     if user.chars().count() >= 3 {
-        out = Regex::new(&format!(r"\b{}\b", regex::escape(user))).unwrap().replace_all(&out, "[user]").into_owned();
+        out = scrub_regex(&format!(r"\b{}\b", regex::escape(user))).replace_all(&out, "[user]").into_owned();
     }
     out
 }

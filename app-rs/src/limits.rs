@@ -586,7 +586,36 @@ fn probe_command(exe: PathBuf, args: &[&str], ai: &str) -> Command {
     cmd
 }
 
+// Forced refreshes and retries for other providers also pass through this gate.
+// None reserves an account in flight. Never hold the mutex while running the CLI.
+#[derive(Default)]
+struct ClaudeGate(Mutex<std::collections::HashMap<String, Option<Instant>>>);
+
+impl ClaudeGate {
+    fn run(&self, account: &str, now: impl Fn() -> Instant, probe: impl FnOnce() -> Option<Said>) -> Option<Said> {
+        let mut accounts = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let start = now();
+        accounts.retain(|_, until| until.is_none_or(|end| end > start));
+        if accounts.contains_key(account) { return None; }
+        accounts.insert(account.to_owned(), None);
+        drop(accounts);
+
+        let result = probe();
+        let delay = match result {
+            Some(Said::Failed(_) | Said::None) => Duration::from_secs(30 * 60),
+            _ => EVERY,
+        };
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(account.to_owned(), Some(now() + delay));
+        result
+    }
+}
+
 pub fn probe_claude(account: Option<&str>) -> Option<Said> {
+    static GATE: std::sync::LazyLock<ClaudeGate> = std::sync::LazyLock::new(ClaudeGate::default);
+    GATE.run(account.filter(|s| !s.is_empty()).unwrap_or(OWN), Instant::now, || read_claude_usage(account))
+}
+
+fn read_claude_usage(account: Option<&str>) -> Option<Said> {
     let mut cmd = probe_command(
         paths::find_agent()?,
         &["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
@@ -750,6 +779,22 @@ pub fn watch() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn claude_probe_gate_covers_forced_refreshes_and_errors() {
+        let gate = ClaudeGate::default();
+        let now = Instant::now();
+        let probe = || Some(Said::Probed(vec![]));
+        assert!(gate.run(OWN, || now, || {
+            assert!(gate.run(OWN, || now, probe).is_none());
+            Some(Said::Failed("403".into()))
+        }).is_some());
+        assert!(gate.run(OWN, || now + Duration::from_secs(1799), probe).is_none());
+        assert!(gate.run(OWN, || now + Duration::from_secs(1800), probe).is_some());
+        assert!(gate.run("second", || now, probe).is_some());
+        assert!(gate.run("second", || now + Duration::from_secs(299), probe).is_none());
+        assert!(gate.run("second", || now + EVERY, probe).is_some());
+    }
+
     use super::*;
 
     fn probe_answer() -> Value {

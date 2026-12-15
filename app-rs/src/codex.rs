@@ -251,7 +251,7 @@ pub fn command(
     if thread.is_some() {
         cmd.arg("resume");
     }
-    cmd.args(["--json", "--skip-git-repo-check", "--trust"]);
+    cmd.args(["--json", "--skip-git-repo-check"]);
     if full {
         cmd.arg("--dangerously-bypass-approvals-and-sandbox");
     } else {
@@ -631,6 +631,7 @@ mod tests {
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
         let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, Some(&w), &[]);
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert!(!args.iter().any(|a| a == "--trust"));
         for want in [
             "sandbox_mode=\"workspace-write\"",
             "mcp_servers.fridae.url=\"http://127.0.0.1:5/mcp\"",
@@ -669,6 +670,7 @@ mod tests {
         let img = ws.join("shot.png");
         let cmd = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), Some("gpt-6.2-sol"), Some("high"), true, None, std::slice::from_ref(&img));
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        assert!(!args.iter().any(|a| a == "--trust"));
         assert_eq!(&args[..2], ["exec", "resume"]);
         assert!(args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()), "{args:?}");
         assert!(!args.contains(&"--sandbox".to_string()), "exec resume rejects --sandbox: {args:?}");

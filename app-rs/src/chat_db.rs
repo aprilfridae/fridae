@@ -8,7 +8,7 @@ use std::{
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, atomic::{AtomicU64, Ordering}},
+    sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
     time::UNIX_EPOCH,
 };
 
@@ -378,7 +378,7 @@ fn init_chat_schema(conn: &Connection) -> Result<(), String> {
     let mut cols: HashSet<String> = HashSet::new();
     {
         let mut stmt = conn
-            .prepare("PRAGMA table_info(chats)")
+            .prepare_cached("PRAGMA table_info(chats)")
             .map_err(|e| format!("could not inspect chats sqlite schema: {e}"))?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(1))
@@ -516,7 +516,7 @@ fn fts_unit_for_event(ev: &Value) -> Option<(&'static str, String)> {
 }
 
 fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Result<(), String> {
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO chats (
              id, state, name, session, project, role, expert, expert_text, parent, team,
              result_written, ai, model, account, account_name, account_at, account_pinned, account_pick,
@@ -568,7 +568,9 @@ fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Re
              tree_borrowed = excluded.tree_borrowed,
              tree_wanted = excluded.tree_wanted,
              rev = chats.rev + 1",
-        params![
+    )
+    .map_err(|e| format!("prepare chat header failed: {e}"))?
+    .execute(params![
             rec.id,
             rec.state,
             rec.name,
@@ -612,44 +614,69 @@ fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Re
     Ok(())
 }
 
-fn save_chat_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord, events: &[Value], clean_prefix: usize) -> Result<(), String> {
-    upsert_chat_header_tx(tx, rec)?;
-    let prefix = clean_prefix.min(events.len());
+fn save_chat_events_tx(
+    tx: &rusqlite::Transaction<'_>,
+    rec: &ChatRecord,
+    tail_events: &[Value],
+    start_seq: usize,
+    any_legacy: bool,
+) -> Result<bool, String> {
+    let old: Option<(String, String)> = tx
+        .prepare_cached("SELECT state, name FROM chats WHERE id = ?1")
+        .map_err(|e| format!("prepare chat lookup failed: {e}"))?
+        .query_row(params![rec.id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .map_err(|e| format!("read chat state failed: {e}"))?;
     let prev_count: i64 = tx
-        .query_row("SELECT count(*) FROM chat_events WHERE chat_id = ?1", params![rec.id], |r| r.get(0))
+        .prepare_cached("SELECT count(*) FROM chat_events WHERE chat_id = ?1")
+        .map_err(|e| format!("prepare chat count failed: {e}"))?
+        .query_row(params![rec.id], |r| r.get(0))
         .unwrap_or(0);
-    let effective_prefix = if (prev_count as usize) < prefix { 0 } else { prefix };
 
-    if effective_prefix == 0 || (prev_count as usize) > effective_prefix {
+    // The caller only cloned the tail; if SQLite is missing rows before `start_seq`,
+    // signal it to fall back to a full save instead of silently leaving a gap.
+    if start_seq > 0 && (prev_count as usize) < start_seq {
+        return Ok(false);
+    }
+
+    upsert_chat_header_tx(tx, rec)?;
+
+    if start_seq == 0 || (prev_count as usize) > start_seq {
         tx.execute(
             "DELETE FROM chat_events WHERE chat_id = ?1 AND seq >= ?2",
-            params![rec.id, effective_prefix as i64],
+            params![rec.id, start_seq as i64],
         )
         .map_err(|e| format!("could not trim chat_events: {e}"))?;
         tx.execute(
             "DELETE FROM chat_fts WHERE chat_id = ?1 AND seq >= ?2",
-            params![rec.id, effective_prefix as i64],
+            params![rec.id, start_seq as i64],
         )
         .map_err(|e| format!("could not trim chat_fts: {e}"))?;
     }
 
-    // Keep title FTS row fresh (only when state == 'active').
-    tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1 AND seq = -1", params![rec.id])
-        .map_err(|e| format!("could not refresh title fts: {e}"))?;
+    // Rewrite the title FTS row only when the header actually changed; an unchanged title/state
+    // on a 3-second autosave must not churn the FTS5 inverted index.
+    let title_changed = old
+        .as_ref()
+        .is_none_or(|(state, name)| state != &rec.state || name != &rec.name);
     if rec.state == "active" {
-        if !rec.name.trim().is_empty() {
-            tx.execute(
-                "INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, -1, 'title', ?2)",
-                params![rec.id, rec.name],
-            )
-            .map_err(|e| format!("could not insert title fts: {e}"))?;
+        if title_changed {
+            tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1 AND seq = -1", params![rec.id])
+                .map_err(|e| format!("could not refresh title fts: {e}"))?;
+            if !rec.name.trim().is_empty() {
+                tx.execute(
+                    "INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, -1, 'title', ?2)",
+                    params![rec.id, rec.name],
+                )
+                .map_err(|e| format!("could not insert title fts: {e}"))?;
+            }
         }
-    } else {
+    } else if old.as_ref().is_some_and(|(state, _)| state == "active") || start_seq == 0 {
         tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![rec.id])
             .map_err(|e| format!("could not clear inactive chat fts: {e}"))?;
     }
 
-    if effective_prefix < events.len() {
+    if !tail_events.is_empty() {
         let mut ins_ev = tx
             .prepare_cached(
                 "INSERT OR REPLACE INTO chat_events (chat_id, seq, kind, payload_json) VALUES (?1, ?2, ?3, ?4)",
@@ -658,22 +685,27 @@ fn save_chat_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord, events: &[Valu
         let mut ins_fts = tx
             .prepare_cached("INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, ?2, ?3, ?4)")
             .map_err(|e| format!("prepare chat_fts failed: {e}"))?;
-        for (i, ev) in events.iter().enumerate().skip(effective_prefix) {
+        for (i, ev) in tail_events.iter().enumerate() {
+            let seq = (start_seq + i) as i64;
             let kind = ev["kind"].as_str().unwrap_or("");
             let payload = serde_json::to_string(ev).map_err(|e| format!("serialize event failed: {e}"))?;
             ins_ev
-                .execute(params![rec.id, i as i64, kind, payload])
+                .execute(params![rec.id, seq, kind, payload])
                 .map_err(|e| format!("insert chat_event failed: {e}"))?;
             if rec.state == "active"
                 && let Some((fts_kind, body)) = fts_unit_for_event(ev)
             {
                 ins_fts
-                    .execute(params![rec.id, i as i64, fts_kind, body])
+                    .execute(params![rec.id, seq, fts_kind, body])
                     .map_err(|e| format!("insert chat_fts failed: {e}"))?;
             }
         }
     }
-    Ok(())
+
+    if any_legacy || start_seq == 0 {
+        let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![rec.id]);
+    }
+    Ok(true)
 }
 
 fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Result<(), String> {
@@ -695,7 +727,7 @@ fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Res
         .map_err(|e| format!("insert title fts failed: {e}"))?;
     }
     let mut stmt = tx
-        .prepare("SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
+        .prepare_cached("SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
         .map_err(|e| format!("select events for fts failed: {e}"))?;
     let rows: Vec<(i64, String)> = stmt
         .query_map(params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -715,6 +747,57 @@ fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Res
         }
     }
     Ok(())
+}
+
+fn query_summaries_locked(
+    conn: &Connection,
+    state: &str,
+    open_set: &HashSet<&str>,
+    archived: Option<bool>,
+) -> Result<Vec<Value>, String> {
+    let limit = (200 + open_set.len()) as i64;
+    let sql = match archived {
+        Some(_) => format!(
+            "SELECT {SELECT_CHAT_COLS} FROM chats
+             WHERE state = ?1 AND persistent = 0 AND (agent_owner IS NULL OR trim(agent_owner) = '')
+               AND archived = ?2
+             ORDER BY updated DESC
+             LIMIT ?3"
+        ),
+        None => format!(
+            "SELECT {SELECT_CHAT_COLS} FROM chats
+             WHERE state = ?1 AND persistent = 0 AND (agent_owner IS NULL OR trim(agent_owner) = '')
+             ORDER BY updated DESC
+             LIMIT ?2"
+        ),
+    };
+    let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    let push_rec = |rec: ChatRecord, out: &mut Vec<Value>| {
+        if !open_set.contains(rec.id.as_str()) && out.len() < 200 {
+            out.push(rec.to_summary_json());
+        }
+    };
+    if let Some(arch) = archived {
+        let rows = stmt
+            .query_map(params![state, i64::from(arch), limit], row_to_record)
+            .map_err(|e| e.to_string())?;
+        for rec in rows.flatten() {
+            push_rec(rec, &mut out);
+            if out.len() >= 200 {
+                break;
+            }
+        }
+    } else {
+        let rows = stmt.query_map(params![state, limit], row_to_record).map_err(|e| e.to_string())?;
+        for rec in rows.flatten() {
+            push_rec(rec, &mut out);
+            if out.len() >= 200 {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn file_sig(path: &Path) -> Option<(i64, i64)> {
@@ -745,7 +828,9 @@ struct ConnSlot {
     #[cfg(unix)]
     ino: Option<(u64, u64)>,
     initial_synced: bool,
-    empty_dir_sig: Option<(i64, i64, i64, i64)>,
+    last_dir_sig: Option<(i64, i64, i64, i64)>,
+    any_legacy: bool,
+    last_legacy_sync: Option<std::time::Instant>,
 }
 
 fn dir_mtime_ns(path: &Path) -> i64 {
@@ -762,6 +847,7 @@ pub struct ChatDb {
     dir: PathBuf,
     slot: Mutex<Option<ConnSlot>>,
     rev: AtomicU64,
+    any_legacy: AtomicBool,
 }
 
 static REGISTRY: LazyLock<Mutex<HashMap<PathBuf, Arc<ChatDb>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -799,6 +885,7 @@ impl ChatDb {
             dir: dir.to_path_buf(),
             slot: Mutex::new(None),
             rev: AtomicU64::new(1),
+            any_legacy: AtomicBool::new(false),
         });
         if reg.len() > 64 {
             reg.clear();
@@ -863,18 +950,29 @@ impl ChatDb {
                 #[cfg(unix)]
                 ino,
                 initial_synced: false,
-                empty_dir_sig: None,
+                last_dir_sig: None,
+                any_legacy: false,
+                last_legacy_sync: None,
             });
         }
         let slot = guard.as_mut().expect("connection open");
         let must_sync = !slot.initial_synced || sync_legacy;
         if must_sync {
             let sig = self.current_dir_sig();
-            if !slot.initial_synced || slot.empty_dir_sig != Some(sig) {
-                let any_legacy = self.sync_legacy_locked(&mut slot.conn)?;
-                slot.initial_synced = true;
-                slot.empty_dir_sig = if any_legacy { None } else { Some(sig) };
+            let should_sync = !slot.initial_synced
+                || slot.last_dir_sig != Some(sig)
+                || (slot.any_legacy
+                    && (cfg!(test)
+                        || slot
+                            .last_legacy_sync
+                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5))));
+            if should_sync {
+                slot.any_legacy = self.sync_legacy_locked(&mut slot.conn)?;
+                self.any_legacy.store(slot.any_legacy, Ordering::Relaxed);
+                slot.last_legacy_sync = Some(std::time::Instant::now());
             }
+            slot.initial_synced = true;
+            slot.last_dir_sig = Some(sig);
         }
         f(&mut slot.conn)
     }
@@ -924,7 +1022,7 @@ impl ChatDb {
         }
 
         let mut known: HashMap<String, (i64, i64, String, bool)> = HashMap::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT rel_path, mtime_ns, size, chat_id, sqlite_touched FROM legacy_imports")
+        if let Ok(mut stmt) = conn.prepare_cached("SELECT rel_path, mtime_ns, size, chat_id, sqlite_touched FROM legacy_imports")
             && let Ok(rows) = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -983,7 +1081,7 @@ impl ChatDb {
                         .filter(|e| e["kind"].is_string())
                         .cloned()
                         .collect();
-                    save_chat_tx(&tx, &rec, &events, 0)?;
+                    save_chat_events_tx(&tx, &rec, &events, 0, true)?;
                     tx.execute(
                         "INSERT OR REPLACE INTO legacy_imports (rel_path, mtime_ns, size, chat_id, sqlite_touched) VALUES (?1, ?2, ?3, ?4, 0)",
                         params![rel, mt, sz, rec.id],
@@ -1036,12 +1134,36 @@ impl ChatDb {
     /// Saves a chat record and appends/replaces events from `clean_prefix..`.
     pub fn save_chat(&self, rec: &ChatRecord, events: &[Value], clean_prefix: usize) -> Result<(), String> {
         let res = self.with_conn(true, false, |conn| {
+            let any_legacy = self.any_legacy.load(Ordering::Relaxed);
             let tx = conn.transaction().map_err(|e| format!("save_chat tx failed: {e}"))?;
-            save_chat_tx(&tx, rec, events, clean_prefix)?;
-            let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![rec.id]);
+            let start = clean_prefix.min(events.len());
+            if !save_chat_events_tx(&tx, rec, &events[start..], start, any_legacy)? {
+                // SQLite is missing rows before `clean_prefix`, so rewrite the full history.
+                save_chat_events_tx(&tx, rec, events, 0, any_legacy)?;
+            }
             tx.commit().map_err(|e| format!("save_chat commit failed: {e}"))
         });
         if res.is_ok() {
+            self.bump_gen();
+        }
+        res
+    }
+
+    /// Saves a chat header plus only its tail events (`start_seq..`), avoiding a full history clone.
+    ///
+    /// Returns `Ok(false)` when SQLite has fewer than `start_seq` rows, so the caller can fall back
+    /// to [`Self::save_chat`] with the complete log.
+    pub fn save_chat_tail(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize) -> Result<bool, String> {
+        let res = self.with_conn(true, false, |conn| {
+            let any_legacy = self.any_legacy.load(Ordering::Relaxed);
+            let tx = conn.transaction().map_err(|e| format!("save_chat_tail tx failed: {e}"))?;
+            if !save_chat_events_tx(&tx, rec, tail_events, start_seq, any_legacy)? {
+                return Ok(false);
+            }
+            tx.commit().map_err(|e| format!("save_chat_tail commit failed: {e}"))?;
+            Ok(true)
+        });
+        if res.as_ref().is_ok_and(|&saved| saved) {
             self.bump_gen();
         }
         res
@@ -1107,7 +1229,7 @@ impl ChatDb {
     pub fn tree_records(&self) -> Vec<ChatRecord> {
         self.with_conn(false, true, |conn| {
             let sql = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE tree_json IS NOT NULL ORDER BY updated DESC");
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
             let out = stmt
                 .query_map([], row_to_record)
                 .map_err(|e| e.to_string())?
@@ -1151,7 +1273,7 @@ impl ChatDb {
                 return Ok(None);
             };
             let mut stmt = conn
-                .prepare("SELECT payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
+                .prepare_cached("SELECT payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
                 .map_err(|e| e.to_string())?;
             let events: Vec<Value> = stmt
                 .query_map(params![rec.id], |r| r.get::<_, String>(0))
@@ -1170,7 +1292,7 @@ impl ChatDb {
     pub fn list_active_ids(&self) -> Vec<(String, f64)> {
         self.with_conn(false, true, |conn| {
             let mut stmt = conn
-                .prepare("SELECT id, updated FROM chats WHERE state = 'active' ORDER BY updated DESC")
+                .prepare_cached("SELECT id, updated FROM chats WHERE state = 'active' ORDER BY updated DESC")
                 .map_err(|e| e.to_string())?;
             let out = stmt
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))
@@ -1186,7 +1308,7 @@ impl ChatDb {
     pub fn list_active_stamps(&self) -> Vec<(String, (u64, u64))> {
         self.with_conn(false, true, |conn| {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT c.id, c.updated, c.name, c.archived, c.rev, c.project,
                             (SELECT count(*) FROM chat_events e WHERE e.chat_id = c.id)
                      FROM chats c
@@ -1251,7 +1373,7 @@ impl ChatDb {
                 return Ok(None);
             }
             let mut stmt = conn
-                .prepare("SELECT payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
+                .prepare_cached("SELECT payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
                 .map_err(|e| e.to_string())?;
             let rows: Vec<String> = stmt
                 .query_map(params![id], |r| r.get::<_, String>(0))
@@ -1268,47 +1390,19 @@ impl ChatDb {
     pub fn list_summaries(&self, state: &str, open: &[String], archived: Option<bool>) -> Vec<Value> {
         let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
         self.with_conn(false, true, |conn| {
-            let sql = match archived {
-                Some(_) => format!(
-                    "SELECT {SELECT_CHAT_COLS} FROM chats
-                     WHERE state = ?1 AND persistent = 0 AND (agent_owner IS NULL OR trim(agent_owner) = '')
-                       AND archived = ?2
-                     ORDER BY updated DESC"
-                ),
-                None => format!(
-                    "SELECT {SELECT_CHAT_COLS} FROM chats
-                     WHERE state = ?1 AND persistent = 0 AND (agent_owner IS NULL OR trim(agent_owner) = '')
-                     ORDER BY updated DESC"
-                ),
-            };
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let mut out = Vec::new();
-            let push_rec = |rec: ChatRecord, out: &mut Vec<Value>| {
-                if !open_set.contains(rec.id.as_str()) && out.len() < 200 {
-                    out.push(rec.to_summary_json());
-                }
-            };
-            if let Some(arch) = archived {
-                let rows = stmt.query_map(params![state, i64::from(arch)], row_to_record).map_err(|e| e.to_string())?;
-                for rec in rows.flatten() {
-                    push_rec(rec, &mut out);
-                }
-            } else {
-                let rows = stmt.query_map(params![state], row_to_record).map_err(|e| e.to_string())?;
-                for rec in rows.flatten() {
-                    push_rec(rec, &mut out);
-                }
-            }
-            Ok(out)
+            query_summaries_locked(conn, state, &open_set, archived)
         })
         .unwrap_or_default()
     }
 
     pub fn list_split_summaries(&self, open: &[String]) -> (Vec<Value>, Vec<Value>) {
-        (
-            self.list_summaries("active", open, Some(false)),
-            self.list_summaries("active", open, Some(true)),
-        )
+        let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
+        self.with_conn(false, true, |conn| {
+            let active = query_summaries_locked(conn, "active", &open_set, Some(false))?;
+            let archived = query_summaries_locked(conn, "active", &open_set, Some(true))?;
+            Ok((active, archived))
+        })
+        .unwrap_or_default()
     }
 
     /// Updates a single metadata field on an active saved chat without rewriting its events.
@@ -1458,7 +1552,7 @@ impl ChatDb {
         let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
         self.with_conn(false, true, |conn| {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT id, role, updated FROM chats
                      WHERE state = 'active' AND persistent = 0 AND (parent IS NOT NULL OR team IS NOT NULL)",
                 )
@@ -1522,7 +1616,7 @@ impl ChatDb {
     pub fn load_open_ids(&self) -> Vec<String> {
         self.with_conn(false, true, |conn| {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT o.chat_id
                      FROM open_chats o
                      LEFT JOIN chats c ON c.id = o.chat_id AND c.state = 'active'
@@ -1544,7 +1638,7 @@ impl ChatDb {
     pub fn find_director_chats(&self) -> Vec<(f64, String)> {
         self.with_conn(false, true, |conn| {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT updated, id FROM chats
                      WHERE state = 'active'
                        AND lower(trim(name)) = 'director'
@@ -1570,7 +1664,7 @@ impl ChatDb {
         }
         self.with_conn(false, true, |conn| {
             let mut stmt = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT f.chat_id, f.seq, f.kind, f.body, bm25(chat_fts) AS rank
                      FROM chat_fts f
                      JOIN chats c ON c.id = f.chat_id
@@ -1649,7 +1743,7 @@ impl ChatDb {
 
             if !fts_clauses.is_empty() {
                 let q = fts_clauses.join(" AND ");
-                if let Ok(mut stmt) = conn.prepare(
+                if let Ok(mut stmt) = conn.prepare_cached(
                     "SELECT DISTINCT c.id, c.updated
                      FROM chat_fts f
                      JOIN chats c ON c.id = f.chat_id
@@ -1669,7 +1763,7 @@ impl ChatDb {
             // Fallback/supplement for mid-word substring matches or punctuation-only queries.
             if chat_ids.len() < max_chats && !like_terms.is_empty() {
                 let first_like = &like_terms[0];
-                if let Ok(mut stmt) = conn.prepare(
+                if let Ok(mut stmt) = conn.prepare_cached(
                     "SELECT DISTINCT c.id, c.updated
                      FROM chats c
                      LEFT JOIN chat_events e ON e.chat_id = c.id AND e.kind IN ('user', 'text')
@@ -1693,9 +1787,9 @@ impl ChatDb {
 
             let mut results = Vec::with_capacity(chat_ids.len());
             let sql_meta = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE id = ?1 AND state = 'active'");
-            let mut stmt_meta = conn.prepare(&sql_meta).map_err(|e| e.to_string())?;
+            let mut stmt_meta = conn.prepare_cached(&sql_meta).map_err(|e| e.to_string())?;
             let mut stmt_ev = conn
-                .prepare("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND kind IN ('user', 'text') ORDER BY seq ASC")
+                .prepare_cached("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND kind IN ('user', 'text') ORDER BY seq ASC")
                 .map_err(|e| e.to_string())?;
 
             for cid in chat_ids {
@@ -1830,6 +1924,134 @@ mod tests {
         assert!(store.read_meta("c10-1").unwrap().pinned);
         assert!(store.transition_state("c10-1", "active", "deleted"));
         assert!(!store.exists_active("c10-1"), "untouched legacy json must not resurrect deleted chat");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_chat_tail_appends_rewinds_and_falls_back() {
+        let dir = paths::test_dir("chat-db-tail");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = ChatDb::for_dir(&dir);
+
+        let mut rec = ChatRecord::from_json(
+            "c30-1",
+            "active",
+            &json!({"id": "c30-1", "name": "Tail Chat", "project": "/p/fridae", "updated": 100.0}),
+        );
+        let events = vec![
+            json!({"kind": "user", "text": "first"}),
+            json!({"kind": "text", "text": "second"}),
+        ];
+        rec.user_count = 1;
+        store.save_chat(&rec, &events, 0).unwrap();
+
+        // Append only the tail events, as `Agent::save()` would.
+        let tail = vec![
+            json!({"kind": "user", "text": "third"}),
+            json!({"kind": "text", "text": "fourth"}),
+        ];
+        rec.user_count = 2;
+        rec.updated = 200.0;
+        assert!(store.save_chat_tail(&rec, &tail, 2).unwrap());
+        let full = store.read_chat_json("c30-1").unwrap();
+        assert_eq!(full["events"].as_array().unwrap().len(), 4);
+        assert_eq!(full["events"][3]["text"], "fourth");
+
+        // Rewind: the tail replaces everything from `start_seq` onward.
+        let rewound = vec![json!({"kind": "user", "text": "replacement"})];
+        rec.user_count = 2;
+        rec.updated = 300.0;
+        assert!(store.save_chat_tail(&rec, &rewound, 2).unwrap());
+        let full = store.read_chat_json("c30-1").unwrap();
+        assert_eq!(full["events"].as_array().unwrap().len(), 3);
+        assert_eq!(full["events"][2]["text"], "replacement");
+        assert!(store.query_fts(&db::fts5_quote("fourth"), 10).is_empty());
+
+        // Signal fallback instead of leaving a gap when SQLite has fewer rows than `start_seq`.
+        assert!(!store.save_chat_tail(&rec, &tail, 10).unwrap());
+        assert_eq!(store.read_chat_json("c30-1").unwrap()["events"].as_array().unwrap().len(), 3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_chat_tail_keeps_title_fts_until_rename() {
+        let dir = paths::test_dir("chat-db-tail-title");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = ChatDb::for_dir(&dir);
+        let title_hits = |term: &str| -> usize {
+            store
+                .query_fts(&db::fts5_quote(term), 10)
+                .into_iter()
+                .filter(|h| h.seq == -1)
+                .count()
+        };
+        let title_rowid = || -> i64 {
+            store
+                .with_conn(false, true, |conn| {
+                    conn.query_row(
+                        "SELECT rowid FROM chat_fts WHERE chat_id = ?1 AND seq = -1",
+                        params!["c31-1"],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())
+                })
+                .unwrap()
+        };
+
+        let mut rec = ChatRecord::from_json(
+            "c31-1",
+            "active",
+            &json!({"id": "c31-1", "name": "Alpha", "updated": 1.0}),
+        );
+        store.save_chat(&rec, &[json!({"kind": "user", "text": "hello"})], 0).unwrap();
+        assert_eq!(title_hits("Alpha"), 1);
+        let rowid_before = title_rowid();
+
+        // An unchanged title on an append must preserve the existing title row.
+        rec.updated = 2.0;
+        assert!(store.save_chat_tail(&rec, &[json!({"kind": "text", "text": "more"})], 1).unwrap());
+        assert_eq!(title_hits("Alpha"), 1);
+        assert_eq!(title_rowid(), rowid_before, "unchanged title must not be rewritten");
+
+        // A rename refreshes the title FTS row.
+        rec.name = "Beta".into();
+        rec.updated = 3.0;
+        assert!(store.save_chat_tail(&rec, &[json!({"kind": "text", "text": "renamed"})], 2).unwrap());
+        assert_eq!(title_hits("Alpha"), 0);
+        assert_eq!(title_hits("Beta"), 1);
+        assert_ne!(title_rowid(), rowid_before, "rename must rewrite the title row");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_split_summaries_splits_active_and_archived() {
+        let dir = paths::test_dir("chat-db-split");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = ChatDb::for_dir(&dir);
+        for (id, archived) in [("c40-1", false), ("c40-2", true)] {
+            let rec = ChatRecord::from_json(
+                id,
+                "active",
+                &json!({"id": id, "name": id, "archived": archived, "updated": 10.0}),
+            );
+            store.save_chat(&rec, &[json!({"kind": "user", "text": "hi"})], 0).unwrap();
+        }
+
+        let (active, archived) = store.list_split_summaries(&[]);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["id"], "c40-1");
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0]["id"], "c40-2");
+
+        let (active, archived) = store.list_split_summaries(&["c40-1".to_string()]);
+        assert!(active.is_empty(), "open chats are excluded");
+        assert_eq!(archived.len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

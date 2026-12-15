@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     fs,
-    io::{Cursor, Read},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
@@ -88,6 +88,39 @@ fn accepts_gzip(accept_encoding: &str) -> bool {
         it.next().unwrap_or("").trim().eq_ignore_ascii_case("gzip")
             && !it.any(|p| p.trim().strip_prefix("q=").is_some_and(|q| q.trim().parse::<f32>().ok() == Some(0.0)))
     })
+}
+
+/// How large a dynamic reply must be before gzip is worth the CPU (small JSON stays whole).
+const GZIP_MIN: usize = 2048;
+
+/// Gzip a dynamically built reply in place when it is a large compressible type and the request allows it.
+/// The original bytes are kept when compression does not make them smaller.
+fn gzip_reply(resp: Reply, accept_encoding: &str) -> Reply {
+    if !accepts_gzip(accept_encoding) {
+        return resp;
+    }
+    if resp.data_length().unwrap_or(0) < GZIP_MIN {
+        return resp;
+    }
+    let ctype = resp.headers().iter().find(|h| h.field.equiv("Content-Type")).map(|h| h.value.as_str().to_string()).unwrap_or_default();
+    if !is_compressible_type(&ctype) {
+        return resp;
+    }
+    let status = resp.status_code();
+    let headers = resp.headers().to_vec();
+    let body = resp.into_reader().into_inner();
+    let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 3), flate2::Compression::fast());
+    let compressed = enc.write_all(&body).and_then(|()| enc.finish()).ok();
+    let gzipped = compressed.as_ref().is_some_and(|gz| gz.len() < body.len());
+    let body = if gzipped { compressed.unwrap_or_default() } else { body };
+    let mut out = Response::from_data(body).with_status_code(status);
+    for h in headers {
+        out.add_header(h);
+    }
+    if gzipped {
+        out = out.with_header(header("Content-Encoding", "gzip")).with_header(header("Vary", "Accept-Encoding"));
+    }
+    out
 }
 
 /// RFC 5987 Content-Disposition header with ASCII fallback + UTF-8 percent-encoded `filename*`.
@@ -390,31 +423,32 @@ pub(crate) fn write_sse_chunk(w: &mut dyn std::io::Write, payload: &[u8]) -> std
 
 pub(crate) fn write_sse_end(w: &mut dyn std::io::Write) { let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush()); }
 
-fn advance_cursor_arc(cursor: &mut usize, evs: &[Arc<Value>]) {
-    if let Some(max_id) = evs.iter().filter_map(|e| e["id"].as_u64()).max() { *cursor = (*cursor).max(max_id as usize); }
-}
-
 fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
     let (mut cursor, mut w) = (rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0usize), req.into_writer());
     if write_sse_head(&mut *w, web_mode).is_err() || write_sse_chunk(&mut *w, b": ok\n\n").is_err() { return; }
     let mut chunk = Vec::with_capacity(4096);
     while !agents::shutting() {
-        let mut evs = agents::events_after_arc(cursor, 15.0);
+        let mut evs = agents::events_after_sse(cursor, 15.0);
         if agents::shutting() { break; }
         if !evs.is_empty() {
-            advance_cursor_arc(&mut cursor, &evs);
             // Brief 20ms burst-gather window when streaming deltas so rapid multi-chat events coalesce into one chunk.
-            let terminal = evs.iter().any(|e| matches!(e["kind"].as_str(), Some("done" | "error" | "user" | "ask" | "appcard" | "question")));
+            let terminal = evs.iter().any(|e| e.is_terminal);
             if !terminal && evs.len() < 64 {
-                let more = agents::events_after_arc(cursor, 0.02);
-                advance_cursor_arc(&mut cursor, &more);
+                let more = agents::events_after_sse(evs.iter().map(|e| e.id).max().unwrap_or(cursor).max(cursor), 0.02);
                 evs.extend(more);
             }
+            cursor = evs.iter().map(|e| e.id).max().unwrap_or(cursor).max(cursor);
             chunk.clear();
-            chunk.extend_from_slice(b"data: ");
-            let payload = EventsPayload { events: ArcValues(&evs), boot: &BOOT };
-            let _ = serde_json::to_writer(&mut chunk, &payload);
-            chunk.extend_from_slice(b"\n\n");
+            chunk.extend_from_slice(b"data: {\"events\":[");
+            for (i, ev) in evs.iter().enumerate() {
+                if i > 0 {
+                    chunk.push(b',');
+                }
+                chunk.extend_from_slice(ev.json.as_bytes());
+            }
+            chunk.extend_from_slice(b"],\"boot\":\"");
+            chunk.extend_from_slice(BOOT.as_bytes());
+            chunk.extend_from_slice(b"\"}\n\n");
             if write_sse_chunk(&mut *w, &chunk).is_err() { return; }
             if chunk.capacity() > 65_536 {
                 chunk = Vec::with_capacity(4096);
@@ -1620,6 +1654,9 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
         }
     };
     if web.is_some() { resp = with_web_headers(resp); }
+    // Dynamic JSON that is large enough to pay for it goes out gzipped when the client asks, with no extra
+    // copy for the small replies (the common case).
+    resp = gzip_reply(resp, head_str(&req, "Accept-Encoding"));
     let _ = req.respond(resp);
 }
 
@@ -1918,6 +1955,38 @@ mod tests {
         let disp = attachment_disposition(Path::new("/tmp/café report.html"));
         assert!(disp.contains("filename*=UTF-8''caf%C3%A9%20report.html"), "disp={disp}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_json_replies_gzip_only_when_the_request_accepts_it() {
+        let big = json!({"chats": (0..200).map(|i| json!({"id": format!("c{i}"), "name": format!("Chat number {i}"), "project": "/tmp/p"})).collect::<Vec<_>>()});
+        let plain = serde_json::to_vec(&big).unwrap();
+        assert!(plain.len() >= GZIP_MIN);
+
+        let resp = gzip_reply(reply(200, plain.clone(), "application/json"), "gzip, deflate");
+        assert!(resp.headers().iter().any(|h| h.field.equiv("Content-Encoding") && h.value.as_str() == "gzip"));
+        assert!(resp.headers().iter().any(|h| h.field.equiv("Vary") && h.value.as_str() == "Accept-Encoding"));
+        let mut gz = Vec::new();
+        resp.into_reader().read_to_end(&mut gz).unwrap();
+        assert!(gz.len() < plain.len(), "gzip shrinks repetitive JSON");
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(&gz[..]).read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, plain);
+
+        let resp = gzip_reply(reply(200, plain.clone(), "application/json"), "");
+        assert!(!resp.headers().iter().any(|h| h.field.equiv("Content-Encoding")));
+        assert!(!resp.headers().iter().any(|h| h.field.equiv("Vary")));
+        let mut body = Vec::new();
+        resp.into_reader().read_to_end(&mut body).unwrap();
+        assert_eq!(body, plain);
+
+        // Small replies are never compressed, even when gzip is accepted.
+        let small = serde_json::to_vec(&json!({"ok": true})).unwrap();
+        let resp = gzip_reply(reply(200, small.clone(), "application/json"), "gzip");
+        assert!(!resp.headers().iter().any(|h| h.field.equiv("Content-Encoding")));
+        let mut body = Vec::new();
+        resp.into_reader().read_to_end(&mut body).unwrap();
+        assert_eq!(body, small);
     }
 
     #[test]

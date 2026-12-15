@@ -12,6 +12,59 @@ def day_of(date):
     d = str(date or "").replace("-", "")[:8]
     return int(d) if len(d) == 8 and d.isdigit() else 0
 
+def _extra(extra_json):
+    return json.loads(extra_json) if extra_json and extra_json != "{}" else {}
+
+def _payload(pid, shelf, title, heading, path, rel, project, game, kind, source, date, i, part, text, extra_json):
+    """One stored row as the payload dict every store returns (field order kept stable for serialized output)."""
+    return {"id": pid, "shelf": shelf, "title": title, "heading": heading, "path": path,
+            "rel": rel, "project": project, "game": game, "kind": kind, "source": source,
+            "date": date, "i": int(i), "part": int(part), "text": text, **_extra(extra_json)}
+
+def _fuse(rankings):
+    """Reciprocal-rank fusion of ranked row lists, best first (the same result shape for every store)."""
+    fused = {}
+    for ranking in rankings:
+        for pos, row in enumerate(ranking):
+            fused[row] = fused.get(row, 0.0) + 1.0 / (pos + RRF_K)
+    return sorted(fused, key=lambda r: -fused[r])[:FUSED]
+
+class _Ranking:
+    """Vector and sparse ranking shared by MemStore and SqliteStore; each passes its own snapshot."""
+
+    def _sims(self, s, q):
+        np = self.np
+        if s.dense.dtype == np.float32:
+            return s.dense @ q
+        out = np.empty(s.n, dtype=np.float32)
+        for a in range(0, s.n, BLOCK):
+            out[a:a + BLOCK] = s.dense[a:a + BLOCK].astype(np.float32) @ q
+        return out
+
+    def _top(self, scores, allowed, k):
+        np, cand = self.np, self.np.flatnonzero(allowed)
+        if not len(cand):
+            return []
+        sc = scores[cand]
+        if len(cand) > k:
+            part = np.argpartition(-sc, k - 1)[:k]
+            cand, sc = cand[part], sc[part]
+        return [int(i) for i in cand[np.argsort(-sc, kind="stable")]]
+
+    def _sparse_top(self, s, sparse, mask, limit):
+        np = self.np
+        if not len(s.terms):
+            return []
+        acc, touched = np.zeros(s.n, dtype=np.float32), np.zeros(s.n, dtype=bool)
+        for t, qv in zip(*sparse):
+            k = int(np.searchsorted(s.terms, int(t)))
+            if k < len(s.terms) and s.terms[k] == int(t):
+                a, b = s.starts[k], s.ends[k]
+                rows, df = s.post_rows[a:b], b - a
+                np.add.at(acc, rows, np.float32(float(qv) * np.log((s.live - df + 0.5) / (df + 0.5) + 1.0)) * s.post_vals[a:b])
+                touched[rows] = True
+        return self._top(acc, mask & touched, limit) if touched.any() else []
+
 class QdrantStore:
     needs_sparse = True
 
@@ -202,7 +255,7 @@ class _Snapshot:
         with contextlib.suppress(Exception):
             if self._fh is not None: self._fh.close()
 
-class MemStore:
+class MemStore(_Ranking):
     needs_sparse = False
 
     def __init__(self, folder, shelves=None, dtype=DTYPE):
@@ -524,44 +577,14 @@ class MemStore:
                         mask[rows] = False
         return mask
 
-    def _sims(self, s, q):
-        np = self.np
-        if s.dense.dtype == np.float32: return s.dense @ q
-        out = np.empty(s.n, dtype=np.float32)
-        for a in range(0, s.n, BLOCK):
-            out[a:a + BLOCK] = s.dense[a:a + BLOCK].astype(np.float32) @ q
-        return out
-
-    def _top(self, scores, allowed, k):
-        np, cand = self.np, self.np.flatnonzero(allowed)
-        if not len(cand): return []
-        sc = scores[cand]
-        if len(cand) > k:
-            part = np.argpartition(-sc, k - 1)[:k]
-            cand, sc = cand[part], sc[part]
-        return [int(i) for i in cand[np.argsort(-sc, kind="stable")]]
-
     def search(self, dense, sparse, flt):
         s = self._snap
         if not s.n or not (mask := self._mask(s, flt)).any(): return []
-        q, fused = self._norm(dense), {}
-        for ranking in (self._top(self._sims(s, q), mask, PREFETCH) if len(q) == s.dense.shape[1] else [], self._sparse_top(s, sparse, mask, PREFETCH)):
-            for pos, row in enumerate(ranking):
-                fused[row] = fused.get(row, 0.0) + 1.0 / (pos + RRF_K)
-        return [s.payload(r) for r in sorted(fused, key=lambda r: -fused[r])[:FUSED]]
-
-    def _sparse_top(self, s, sparse, mask, limit):
-        np = self.np
-        if not len(s.terms): return []
-        acc, touched = np.zeros(s.n, dtype=np.float32), np.zeros(s.n, dtype=bool)
-        for t, qv in zip(*sparse):
-            k = int(np.searchsorted(s.terms, int(t)))
-            if k < len(s.terms) and s.terms[k] == int(t):
-                a, b = s.starts[k], s.ends[k]
-                rows, df = s.post_rows[a:b], b - a
-                np.add.at(acc, rows, np.float32(float(qv) * np.log((s.live - df + 0.5) / (df + 0.5) + 1.0)) * s.post_vals[a:b])
-                touched[rows] = True
-        return self._top(acc, mask & touched, limit) if touched.any() else []
+        q = self._norm(dense)
+        return [s.payload(r) for r in _fuse((
+            self._top(self._sims(s, q), mask, PREFETCH) if len(q) == s.dense.shape[1] else [],
+            self._sparse_top(s, sparse, mask, PREFETCH),
+        ))]
 
     def rankings(self, dense, sparse, flt, keys=(), limit=PREFETCH):
         s = self._snap
@@ -618,16 +641,12 @@ class _SqliteSnap:
         for idx, row in enumerate(rows):
             (pid, shelf, title, heading, path, rel, project, game, kind, source, date, day,
              sec_i, part, text, extra_json, dense_blob, sp_idx_blob, sp_val_blob) = row
-            extra = json.loads(extra_json) if extra_json and extra_json != "{}" else {}
-            pay = {
-                "id": pid, "shelf": shelf, "title": title, "heading": heading, "path": path,
-                "rel": rel, "project": project, "game": game, "kind": kind, "source": source,
-                "date": date, "i": int(sec_i), "part": int(part), "text": text, **extra,
-            }
+            i_val = int(sec_i)
             self.ids.append(pid)
-            self.payloads.append(pay)
+            self.payloads.append(_payload(pid, shelf, title, heading, path, rel, project, game, kind, source,
+                                          date, i_val, part, text, extra_json))
             self.by_title.setdefault((shelf, title), []).append(idx)
-            self.i[idx] = int(sec_i)
+            self.i[idx] = i_val
             self.shelf[idx] = self.shelf_codes.get(shelf, -1)
             self.day[idx] = int(day)
             self.kind.append(kind)
@@ -662,7 +681,7 @@ class _SqliteSnap:
             self.post_vals = np.zeros(0, dtype=np.float32)
 
 
-class SqliteStore:
+class SqliteStore(_Ranking):
     """Single-file SQLite knowledge index (`knowledge.db`) with dense/sparse vectors + FTS5 full-text search."""
     needs_sparse = False
 
@@ -688,6 +707,8 @@ class SqliteStore:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
         conn.execute("PRAGMA temp_store = MEMORY")
+        conn.execute("PRAGMA cache_size = -16000")
+        conn.execute("PRAGMA mmap_size = 67108864")
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS meta (
@@ -794,6 +815,7 @@ class SqliteStore:
         np = self.np
         rows, fts_ids, fts_rows = [], [], []
         for pid, dense, sp, payload in points:
+            pid = str(pid)
             vec = self._norm(dense).astype(self.dtype)
             dense_blob = vec.tobytes()
             sp_idx_blob = sp_val_blob = None
@@ -807,7 +829,7 @@ class SqliteStore:
             heading = str(payload.get("heading") or "")
             text = str(payload.get("text") or "")
             rows.append((
-                str(pid),
+                pid,
                 str(payload.get("shelf") or ""),
                 title,
                 heading,
@@ -827,8 +849,8 @@ class SqliteStore:
                 sqlite3.Binary(sp_idx_blob) if sp_idx_blob is not None else None,
                 sqlite3.Binary(sp_val_blob) if sp_val_blob is not None else None,
             ))
-            fts_ids.append((str(pid),))
-            fts_rows.append((str(pid), title, heading, text))
+            fts_ids.append((pid,))
+            fts_rows.append((pid, title, heading, text))
 
         with self._lock:
             conn = self._connect()
@@ -923,52 +945,16 @@ class SqliteStore:
                         mask[idx] = False
         return mask
 
-    def _sims(self, s, q):
-        np = self.np
-        if s.dense.dtype == np.float32:
-            return s.dense @ q
-        out = np.empty(s.n, dtype=np.float32)
-        for a in range(0, s.n, BLOCK):
-            out[a:a + BLOCK] = s.dense[a:a + BLOCK].astype(np.float32) @ q
-        return out
-
-    def _top(self, scores, allowed, k):
-        np, cand = self.np, self.np.flatnonzero(allowed)
-        if not len(cand):
-            return []
-        sc = scores[cand]
-        if len(cand) > k:
-            part = np.argpartition(-sc, k - 1)[:k]
-            cand, sc = cand[part], sc[part]
-        return [int(i) for i in cand[np.argsort(-sc, kind="stable")]]
-
-    def _sparse_top(self, s, sparse, mask, limit):
-        np = self.np
-        if not len(s.terms):
-            return []
-        acc, touched = np.zeros(s.n, dtype=np.float32), np.zeros(s.n, dtype=bool)
-        for t, qv in zip(*sparse):
-            k = int(np.searchsorted(s.terms, int(t)))
-            if k < len(s.terms) and s.terms[k] == int(t):
-                a, b = s.starts[k], s.ends[k]
-                rows, df = s.post_rows[a:b], b - a
-                np.add.at(acc, rows, np.float32(float(qv) * np.log((s.live - df + 0.5) / (df + 0.5) + 1.0)) * s.post_vals[a:b])
-                touched[rows] = True
-        return self._top(acc, mask & touched, limit) if touched.any() else []
-
     def search(self, dense, sparse, flt):
         with self._lock:
             s = self._ensure_snap()
         if not s.n or not (mask := self._mask(s, flt)).any():
             return []
-        q, fused = self._norm(dense), {}
-        for ranking in (
+        q = self._norm(dense)
+        return [s.payloads[r] for r in _fuse((
             self._top(self._sims(s, q), mask, PREFETCH) if len(q) == s.dense.shape[1] else [],
             self._sparse_top(s, sparse, mask, PREFETCH),
-        ):
-            for pos, row in enumerate(ranking):
-                fused[row] = fused.get(row, 0.0) + 1.0 / (pos + RRF_K)
-        return [s.payloads[r] for r in sorted(fused, key=lambda r: -fused[r])[:FUSED]]
+        ))]
 
     def rankings(self, dense, sparse, flt, keys=(), limit=PREFETCH):
         with self._lock:
@@ -1043,15 +1029,8 @@ class SqliteStore:
         with self._lock:
             conn = self._connect()
             rows = conn.execute(sql, params).fetchall()
-        out = []
-        for (pid, shelf, title, heading, path, rel, proj, gm, kind, source, date_s, sec_i, part, text, extra_json) in rows:
-            extra = json.loads(extra_json) if extra_json and extra_json != "{}" else {}
-            out.append({
-                "id": pid, "shelf": shelf, "title": title, "heading": heading, "path": path,
-                "rel": rel, "project": proj, "game": gm, "kind": kind, "source": source,
-                "date": date_s, "i": int(sec_i), "part": int(part), "text": text, **extra,
-            })
-        return out
+        return [_payload(pid, shelf, title, heading, path, rel, proj, gm, kind, source, date_s, sec_i, part, text, extra_json)
+                for (pid, shelf, title, heading, path, rel, proj, gm, kind, source, date_s, sec_i, part, text, extra_json) in rows]
 
     def count_path(self, path):
         with self._lock:

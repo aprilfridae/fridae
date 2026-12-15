@@ -1,5 +1,5 @@
 """Search and read Fridae's knowledge: Roblox guides and knowledge shelves (based on LihFolk Vault V2, CC BY 4.0)."""
-import contextlib, hashlib, heapq, io, json, math, os, re, sys, threading
+import contextlib, functools, hashlib, heapq, io, json, math, os, re, sys, threading
 from collections import Counter, defaultdict
 from itertools import compress, repeat
 
@@ -73,6 +73,12 @@ _PLAIN_MDLINK, _PLAIN_EMPH = re.compile(r"!?\[([^\]]*)\]\([^)]*\)"), re.compile(
 _GIST_SKIP_RE, _SENT_END_RE = re.compile(r"^(source labels|license|credit)\b", re.I), re.compile(r"(?<=[.!?])\s")
 _LIST_DASH_RE, _TABLE_SEP_RE = re.compile(r"^[ \t]*-[ \t]+(.+)$"), re.compile(r"^\|?[\s:|-]+\|?$")
 _HINTS_SPLIT_RE, _SINCE_RE = re.compile(r"\s*·\s*"), re.compile(r"^\s*(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?\s*$")
+_SUBHEADS_RE = re.compile(r"^(#{2,3}) +(.+)$", re.M)
+
+@functools.lru_cache(maxsize=16)
+def _head_end_re(level):
+    """The pattern that finds the next heading at or above `level` (levels repeat, so compile each one once)."""
+    return re.compile(r"^#{2,%d} " % level, re.M)
 
 def kb_dir():
     return KB if KB != _KB_AT_START else guides_dir()
@@ -480,8 +486,8 @@ def print_section(title, heading, idx):
     if not d:
         sys.exit(f"note not found (or ambiguous): {title}")
     text = read(os.path.join(kb_dir(), d["path"]))
-    heads = [(m.start(), len(m.group(1)), m.group(2).strip()) for m in re.finditer(r"^(#{2,3}) +(.+)$", text, re.M)]
-    end_of = lambda pos, level: nxt.start() if (nxt := re.compile(r"^#{2,%d} " % level, re.M).search(text, pos + 1)) else len(text)
+    heads = [(m.start(), len(m.group(1)), m.group(2).strip()) for m in _SUBHEADS_RE.finditer(text)]
+    end_of = lambda pos, level: nxt.start() if (nxt := _head_end_re(level).search(text, pos + 1)) else len(text)
     if heading is None:
         print(f"{d['title']} ({d['path']}, {d['kb']} KB)")
         for pos, lvl, h in heads:
@@ -760,15 +766,16 @@ def _title_value(v):
     v = " ".join((m.group(1) if m else v).replace('\\"', '"').split())
     return (v[:-3] if v.casefold().endswith(".md") else v).rsplit("/", 1)[-1].strip()
 
-def front_titles(text, key):
-    m = _FM_RE.match(text or "")
-    if not m:
-        return []
-    fm_block = m.group(1)
+@functools.lru_cache(maxsize=64)
+def _front_key_re(key):
+    """The frontmatter line pattern for one key; callers repeat a handful of keys, so compile each once."""
+    return re.compile(r"^%s[ \t]*:[ \t]*(.*)$" % re.escape(key))
+
+def _front_block_titles(fm_block, key):
     if key not in fm_block:
         return []
     lines = fm_block.splitlines()
-    key_re = re.compile(r"^%s[ \t]*:[ \t]*(.*)$" % re.escape(key))
+    key_re = _front_key_re(key)
     for n, line in enumerate(lines):
         mm = key_re.match(line)
         if not mm:
@@ -794,9 +801,16 @@ def front_titles(text, key):
         return out
     return []
 
+def front_titles(text, key):
+    m = _FM_RE.match(text or "")
+    return _front_block_titles(m.group(1), key) if m else []
+
 def supersession(text):
-    by = front_titles(text, "superseded_by")
-    return front_titles(text, "supersedes"), (by[0] if by else "")
+    m = _FM_RE.match(text or "")
+    if not m:
+        return [], ""
+    by = _front_block_titles(m.group(1), "superseded_by")
+    return _front_block_titles(m.group(1), "supersedes"), (by[0] if by else "")
 
 def superseded_map(entries=(), sidecars=None):
     claims, marks = {}, {}

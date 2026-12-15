@@ -6,6 +6,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 /// One thing the scan found: its `kind` ("secret", "injection" or "exfil") and `what`, in a few words (a secret is
 /// never repeated in it).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +70,22 @@ fn shown(s: &str) -> String {
     if s.chars().count() > 60 { format!("{}...", s.chars().take(57).collect::<String>()) } else { s }
 }
 
+/// The login name's whole-word matcher, compiled once per name instead of on every scan.
+fn user_regex(user: &str) -> Regex {
+    const MAX: usize = 16;
+    static CACHE: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(re) = cache.get(user) {
+        return re.clone();
+    }
+    if cache.len() >= MAX {
+        cache.clear();
+    }
+    let re = Regex::new(&format!(r"\b{}\b", regex::escape(user))).expect("username regex");
+    cache.insert(user.to_string(), re.clone());
+    re
+}
+
 /// The user's home folder and login name taken out (they are fine in notes) before secrets are looked for.
 fn without_home(text: &str, home: &str, user: Option<&str>) -> String {
     let home = home.trim_end_matches(['/', '\\']);
@@ -74,8 +93,7 @@ fn without_home(text: &str, home: &str, user: Option<&str>) -> String {
     let user = user.map(str::to_string).unwrap_or_else(|| home.rsplit(['/', '\\']).next().unwrap_or("").to_string());
     let user = user.trim();
     if user.chars().count() >= 3 {
-        let re = Regex::new(&format!(r"\b{}\b", regex::escape(user))).unwrap();
-        out = re.replace_all(&out, "user").to_string();
+        out = user_regex(user).replace_all(&out, "user").to_string();
     }
     out
 }

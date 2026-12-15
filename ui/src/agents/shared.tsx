@@ -1,6 +1,5 @@
 /* Shared UI primitives, icons, and async helpers for Always-On Agents & Routines views. */
 import type { ComponentChildren, JSX } from "preact";
-import { Fragment } from "preact";
 import { useCallback, useMemo, useState } from "preact/hooks";
 import { api } from "../api";
 import { at, bare } from "../remote/route";
@@ -71,14 +70,6 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function shortPathName(path: string, known: ProjectOption[]): string {
-  const clean = bare(path);
-  const found = known.find((p) => p.path === clean);
-  if (found) return found.name;
-  const parts = clean.split(/[\\/]/).filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : clean;
-}
-
 export function useMachineProjects(machine: string): ProjectOption[] {
   const projects = useStore((s) => s.projects);
   return useMemo(
@@ -107,13 +98,6 @@ export function usePending() {
   const isBusy = (...keys: string[]) => keys.some((k) => !!pending[k]);
   return { pending, run, isBusy };
 }
-
-export const onEnter = (fn: () => void) => (e: KeyboardEvent) => {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    fn();
-  }
-};
 
 export function FormField(p: { id?: string; label: string; children: ComponentChildren }) {
   return (
@@ -160,19 +144,3 @@ export function Banners(p: { err?: string; warn?: string; ok?: string }) {
   );
 }
 
-export function MetaItems(p: {
-  items: Array<ComponentChildren | false | null | undefined>;
-  sepCls?: string;
-}) {
-  const valid = p.items.filter((x) => x !== false && x !== null && x !== undefined && x !== "");
-  return (
-    <>
-      {valid.map((item, i) => (
-        <Fragment key={i}>
-          {i > 0 && (p.sepCls ? <span class={p.sepCls} aria-hidden="true">·</span> : <span>·</span>)}
-          {item}
-        </Fragment>
-      ))}
-    </>
-  );
-}

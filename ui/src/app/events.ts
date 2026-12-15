@@ -95,7 +95,16 @@ function scheduleLiveUiReload(hash: string) {
   bump();
 }
 
-const GLOBAL_EVENTS: Record<string, (e: any, live: boolean) => void> = {
+type BatchEffects = { pokeCurrent: boolean; syncSide: boolean; needHistory: boolean; needRefresh: boolean };
+const newBatch = (): BatchEffects => ({ pokeCurrent: false, syncSide: false, needHistory: false, needRefresh: false });
+function flushBatch(b: BatchEffects) {
+  if (b.syncSide) sideToStore();
+  if (b.needHistory) loadHistory();
+  if (b.needRefresh) refresh();
+  if (b.pokeCurrent) chatPoke();
+}
+
+const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects) => void> = {
   setup: (e) => fridaeApp().store.set({ setupOut: e.text }),
   promo_engine: (e) => fridaeApp().promos.onEngine(e),
   rag_setup: () => fridaeApp().settings.rag(),
@@ -111,9 +120,9 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean) => void> = {
   tasks_changed: (_e, live) => { if (live) refreshAgents(); },
   server_hooks_changed: (_e, live) => { if (live) refreshAgents(); },
   projects_changed: (_e, live) => { if (live) loadProjects(); },
-  history_changed: (_e, live) => { if (live) loadHistory(); },
-  settings_changed: (_e, live) => { if (live) refresh(); },
-  accounts_changed: (e, live) => { if (e.machine) void readStatus(e.machine, true); else if (live) refresh(); },
+  history_changed: (_e, live, batch) => { if (live) { if (batch) batch.needHistory = true; else loadHistory(); } },
+  settings_changed: (_e, live, batch) => { if (live) { if (batch) batch.needRefresh = true; else refresh(); } },
+  accounts_changed: (e, live, batch) => { if (e.machine) void readStatus(e.machine, true); else if (live) { if (batch) batch.needRefresh = true; else refresh(); } },
   user_css: (e, live) => { if (live) applyUserCss(e); },
   ui_updated: (e, live) => {
     if (!live) return;
@@ -135,9 +144,9 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean) => void> = {
 
 const SIDE_KINDS = new Set(["busy", "done", "agent_new", "project", "error", "handed_back", "tree"]);
 
-function onEvent(e: any) {
+function onEvent(e: any, batch?: BatchEffects) {
   const live = e.id > app.bootMark, globalHandler = GLOBAL_EVENTS[e.kind];
-  if (globalHandler) { globalHandler(e, live); return; }
+  if (globalHandler) { globalHandler(e, live, batch); return; }
   if (!e.agent) return;
   if (e.kind === "agent_removed") {
     const p = app.agents.get(e.agent);
@@ -150,7 +159,8 @@ function onEvent(e: any) {
         if (par) select(par); else if (app.curProj !== null) showProject(app.curProj, "chat");
       }
     }
-    sideToStore(); loadHistory(); refresh(); return;
+    if (batch) { batch.syncSide = true; batch.needHistory = true; batch.needRefresh = true; } else { sideToStore(); loadHistory(); refresh(); }
+    return;
   }
   if (e.kind === "org") {
     /* another computer's chats are not sorted here: its saved-chats reply carries no such values to hold them */
@@ -160,26 +170,32 @@ function onEvent(e: any) {
     return;
   }
   const p = pane(e.agent), wasBusy = p.busy;
-  if (fridaeApp().chat.event(p, e) === "auto") { sideToStore(); return; }
+  if (fridaeApp().chat.event(p, e) === "auto") { if (batch) batch.syncSide = true; else sideToStore(); return; }
   if (e.kind === "agent_new") {
     if (app.pendingSelect?.id === p.id) { const t = app.pendingSelect.tab; app.pendingSelect = null; select(p.id); if (t) setView(t); }
-    loadHistory();
-  } else if (e.kind === "agent_cleared" || e.kind === "agent_persistent" || e.kind === "agent_owner") { sideToStore(); loadHistory(); }
+    if (batch) batch.needHistory = true; else loadHistory();
+  } else if (e.kind === "agent_cleared" || e.kind === "agent_persistent" || e.kind === "agent_owner") { if (batch) { batch.syncSide = true; batch.needHistory = true; } else { sideToStore(); loadHistory(); } }
   else if (e.kind === "helper_started") paintSideSoon();
-  else if (e.kind === "tree") sideToStore();
+  else if (e.kind === "tree") { if (batch) batch.syncSide = true; else sideToStore(); }
   else if (e.kind === "project") {
     if (p.id === app.current && app.bootMark !== Infinity && app.curProj !== projKey(p)) { app.curProj = projKey(p); savePlace(); }
-    paintProject(); sideToStore();
+    paintProject(); if (batch) batch.syncSide = true; else sideToStore();
   } else if ((e.kind === "usage" || (e.kind === "busy" && p.busy)) && live) loadUsage();
-  else if (e.kind === "done") { refresh(); loadHistory(); if (p.project && projKey(p) === app.curProj) fridaeApp().project.done(app.curProj!); }
+  else if (e.kind === "done") {
+    if (batch) { batch.needRefresh = true; batch.needHistory = true; } else { refresh(); loadHistory(); }
+    if (p.project && projKey(p) === app.curProj) fridaeApp().project.done(app.curProj!);
+  }
   const xpWords = isHelper(p) ? xpState(p)[0] : "";
   if (xpWords && live && (e.kind === "busy" || (e.kind === "done" && wasBusy) || (e.kind === "agent_new" && !e.restored))) app.xpWhen.set(p.id, Date.now());
   if (SIDE_KINDS.has(e.kind) || xpWords !== (p.xpWords || "")) { p.xpWords = xpWords; paintSideSoon(); }
-  if (e.agent === app.current) chatPoke();
+  if (e.agent === app.current) { if (batch) batch.pokeCurrent = true; else chatPoke(); }
 }
 
 function remoteEvents(list: any[]) {
-  for (const e of list) { onEvent(e); overviewNote(e); }
+  const batch = newBatch();
+  for (const e of list) { onEvent(e, batch); overviewNote(e); }
+  batch.syncSide = false; /* the final sideToStore below covers it once */
+  flushBatch(batch);
   if (list.length > 40) fridaeApp().chat.calm();
   if (list.length) fridaeApp().chat.waiting();
   sideToStore();
@@ -204,11 +220,18 @@ async function poll() {
     if (!r || !Array.isArray(r.events)) return true;
     if (r.boot !== undefined) { if (app.appBoot !== null && r.boot !== app.appBoot) { location.reload(); return false; } app.appBoot = r.boot; }
     const first = !app.booted; app.booted = true;
+    const batch = newBatch();
     for (const e of r.events) {
       if (typeof e.id === "number" && e.id > 0 && e.id <= app.after) continue;
       if (typeof e.id === "number" && e.id > app.after) app.after = e.id;
-      onEvent(e); overviewNote(e);
+      onEvent(e, batch); overviewNote(e);
     }
+    if (first) {
+      /* The boot already refreshed the page and loaded history; replaying the backlog must not fetch them again. */
+      batch.needHistory = false;
+      batch.needRefresh = false;
+    }
+    flushBatch(batch);
     if (r.events.length > 40) f.chat.calm();
     if (r.events.length) f.chat.waiting();
     if (first) { app.bootMark = app.after; bootView(); f.chat.toLatest(); swarmPrime(); f.remote.start(); }

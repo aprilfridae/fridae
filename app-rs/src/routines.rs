@@ -1884,10 +1884,13 @@ fn trigger_manual_with(id: &str, extra_prompt: Option<String>) -> Value {
     }
 }
 
+/// Shared HTTP client for monitor URLs: one connection pool and timeout config for every routine fetch.
+static HTTP_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build().into()
+});
+
 fn run_monitor_url(url: &str) -> Result<(String, String), String> {
-    let cfg = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).build();
-    let agent: ureq::Agent = cfg.into();
-    let resp = agent.get(url).header("User-Agent", "Fridae-Cron/3.0").call().map_err(|e| format!("Monitor fetch failed: {e}"))?;
+    let resp = HTTP_AGENT.get(url).header("User-Agent", "Fridae-Cron/3.0").call().map_err(|e| format!("Monitor fetch failed: {e}"))?;
     let mut buf = Vec::new();
     let _ = std::io::Read::take(resp.into_body().into_reader(), 512 * 1024).read_to_end(&mut buf);
     let digest = paths::hex(&sha2::Sha256::digest(&buf));

@@ -17,7 +17,7 @@ use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -276,6 +276,14 @@ fn list_scripts_for(project: &Path, worktree_folder: &Path) -> (Vec<ProjectScrip
 
 // ------------------------------------------------------------------------------------------------ port detection
 
+/// A port-matching pattern compiled once and kept by its source text (`None` if it cannot compile), so a run's
+/// output polling never builds the same regex twice.
+fn cached_regex(pattern: &str) -> Option<Regex> {
+    static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.entry(pattern.to_string()).or_insert_with(|| Regex::new(pattern).ok()).clone()
+}
+
 fn port_regexes() -> &'static [Regex] {
     static RES: OnceLock<Vec<Regex>> = OnceLock::new();
     RES.get_or_init(|| {
@@ -285,7 +293,7 @@ fn port_regexes() -> &'static [Regex] {
             r"(?i)\bLocal:[^\n]*?:(\d{2,5})\b",
         ]
         .into_iter()
-        .filter_map(|p| Regex::new(p).ok())
+        .filter_map(cached_regex)
         .collect()
     })
 }

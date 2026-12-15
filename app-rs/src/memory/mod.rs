@@ -321,7 +321,7 @@ fn read_legacy_json_entries(path: &Path) -> Vec<MemoryEntry> {
 
 fn load_all_from_conn(conn: &Connection) -> BTreeMap<String, MemoryEntry> {
     let mut map = BTreeMap::new();
-    let Ok(mut stmt) = conn.prepare(
+    let Ok(mut stmt) = conn.prepare_cached(
         "SELECT id, kind, title, content, project, tags_json, source, hlc_ms, hlc_seq, node_id, deleted
          FROM memory_entries",
     ) else {
@@ -513,7 +513,7 @@ impl MemoryStore {
         let proj_key = project.map(str::trim).filter(|s| !s.is_empty()).map(categories::path_key);
         let guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let Some(conn) = guard.as_ref() else { return Vec::new() };
-        let Ok(mut stmt) = conn.prepare(
+        let Ok(mut stmt) = conn.prepare_cached(
             "SELECT f.id, -bm25(memory_fts, 0.0, 2.0, 1.5, 1.0) AS score, e.project
              FROM memory_fts f
              JOIN memory_entries e ON e.id = f.id

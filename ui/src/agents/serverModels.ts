@@ -1,13 +1,11 @@
 /* Live AI & model catalog for a target server (local web UI when machine === "",
    or a paired headless Linux server via /m/<machine>/api/status).
    Uses the exact same model-parsing and OpenCode/family grouping logic as the main chat composer. */
-import { useEffect, useState } from "preact/hooks";
-import { aiName, linkLine, openLink, pressOpenCode, pressSignIn, pressSignInAt, type Line } from "../ai";
+import { linkLine, openLink, pressOpenCode, pressSignIn, pressSignInAt, type Line } from "../ai";
 import { api } from "../api";
-import { MODELS, modelParts, modelRows, modelsFor, rowOf, type ModelRow } from "../chat/compose";
+import { MODELS } from "../chat/compose";
 import { H } from "../chat/host";
 import { at } from "../remote/route";
-import { useStore } from "../store";
 import type { ServerAgent } from "./agents";
 
 export type ServerAiCatalog = {
@@ -30,16 +28,12 @@ const ALL_AIS: [string, string][] = [
 
 const CLAUDE_MODELS: [string, string][] = MODELS.map(([id, label]) => [id, label]);
 const cache = new Map<string, ServerAiCatalog>();
-const subs = new Set<() => void>();
-const notifyCatalogSubs = () => subs.forEach((fn) => fn());
-
 if (typeof window !== "undefined") {
   window.addEventListener("fridae-remote-status", (ev: Event) => {
     const detail = (ev as CustomEvent<{ machine?: string; status?: any }>).detail;
     const parsed = detail?.machine && detail.status?.ai ? parseAiStatus(detail.status.ai) : null;
     if (parsed && detail?.machine) {
       cache.set(detail.machine, parsed);
-      notifyCatalogSubs();
     }
   });
 }
@@ -93,88 +87,11 @@ export async function refreshServerAiCatalog(machine: string): Promise<ServerAiC
     const parsed = parseAiStatus(res.ai);
     if (parsed) {
       cache.set(machine, parsed);
-      notifyCatalogSubs();
     }
     return parsed;
   } catch {
     return cache.get(machine) || null;
   }
-}
-
-export function useServerAiCatalog(machine: string): ServerAiCatalog | null {
-  useStore((h) => (machine === "" ? h.status?.ai : null));
-  const localCat = machine === "" ? parseAiStatus(H.status?.ai) : null;
-  const [, bump] = useState(0);
-
-  useEffect(() => {
-    if (machine === "") return;
-    const fn = () => bump((n) => n + 1);
-    subs.add(fn);
-    return () => { subs.delete(fn); };
-  }, [machine]);
-
-  useEffect(() => {
-    if (machine === "") return;
-    let alive = true, timer = 0, tries = 0;
-    const poll = async () => {
-      const cat = await refreshServerAiCatalog(machine);
-      if (alive && needsModelRetry(cat) && tries++ < 6) {
-        timer = window.setTimeout(() => { if (alive) void poll(); }, 4000);
-      }
-    };
-    void poll();
-    return () => { alive = false; clearTimeout(timer); };
-  }, [machine]);
-
-  return machine === "" ? localCat : (cache.get(machine) || null);
-}
-
-export function serverAis(cat: ServerAiCatalog | null): [string, string][] {
-  if (!cat) return ALL_AIS;
-  const known = new Set<string>([...cat.offered, ...Object.keys(cat.installed).filter((k) => cat.installed[k])]);
-  const filtered = ALL_AIS.filter(([id]) => known.size === 0 || known.has(id));
-  return filtered.length ? filtered : ALL_AIS;
-}
-
-export function serverModelsFor(cat: ServerAiCatalog | null, ai: string): [string, string][] {
-  const list = modelsFor(ai, cat?.rawAi || {});
-  if (list.length > 0) return list.map(([id, label]) => [id, label]);
-  const dflt = cat?.defaultModels[ai];
-  return dflt ? [[dflt, dflt]] : [];
-}
-
-export const serverModelRowsFor = (cat: ServerAiCatalog | null, ai: string): ModelRow[] =>
-  modelRows(ai, cat?.rawAi || {});
-
-export function modelLabelFor(cat: ServerAiCatalog | null, ai: string, modelId: string | null | undefined): string {
-  const id = (modelId || "").trim();
-  if (!id) return "";
-  const r = rowOf(ai, id, cat?.rawAi || {});
-  if (r) return modelParts(ai, r.name, cat?.rawAi || {})[1];
-  const hit = serverModelsFor(cat, ai).find(([m]) => m === id);
-  return hit ? modelParts(ai, hit[1], cat?.rawAi || {})[1] : id;
-}
-
-export function defaultModelFor(cat: ServerAiCatalog | null, ai: string): { id: string; label: string } {
-  const id = (cat?.defaultModels[ai] || (ai === "claude" ? "opus" : "") || "").trim();
-  return id ? { id, label: modelLabelFor(cat, ai, id) } : { id: "", label: "" };
-}
-
-export function resolveAgentAiModel(
-  agent: ServerAgent | null | undefined,
-  liveChatAi: string | null | undefined,
-  cat: ServerAiCatalog | null
-) {
-  const effectiveAi = (agent?.ai || liveChatAi || cat?.defaultAi || "claude").trim() || "claude";
-  const dflt = defaultModelFor(cat, effectiveAi);
-  const effectiveModelId = (agent?.model || "").trim() || dflt.id;
-  return {
-    effectiveAi,
-    effectiveAiLabel: aiName(effectiveAi),
-    effectiveModelId,
-    effectiveModelLabel: effectiveModelId ? modelLabelFor(cat, effectiveAi, effectiveModelId) : "",
-    defaultModelLabel: dflt.label,
-  };
 }
 
 const fmtFail = (msg?: string) =>

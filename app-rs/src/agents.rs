@@ -380,6 +380,7 @@ fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
 
 fn rewind_state(st: &mut State, at: usize) -> (Vec<Value>, Option<Arc<Live>>) {
     st.log.truncate(at);
+    st.sync_user_count();
     st.persisted_log_len = st.persisted_log_len.min(at);
     st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
     st.handover = None;
@@ -393,7 +394,7 @@ fn rewind_state(st: &mut State, at: usize) -> (Vec<Value>, Option<Arc<Live>>) {
     st.notes.clear();
     st.queue.clear();
     st.handover_summary = st.handover_summary.take().filter(|s| s.upto <= at);
-    if st.log.iter().any(is_user) {
+    if st.user_count() > 0 {
         let from = ai_label(&st.ai.clone().unwrap_or_else(paths::default_ai));
         hand_over(st, at, from, true);
     }
@@ -796,8 +797,22 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").unw
 const BUS_CAP: usize = 2_048;
 const ERROR_RING_CAP: usize = 64;
 
+/// A bus event, pre-serialized once so every SSE client can write the same `Arc<str>` bytes with no
+/// per-client `serde_json` work. `is_terminal` is the kinds after which the page should stop burst-gathering.
+#[derive(Clone)]
+pub struct BusEvent {
+    pub id: usize,
+    pub is_terminal: bool,
+    pub value: Arc<Value>,
+    pub json: Arc<str>,
+}
+
+fn terminal_kind(kind: &str) -> bool {
+    matches!(kind, "done" | "error" | "user" | "ask" | "appcard" | "question")
+}
+
 struct BusState {
-    items: VecDeque<Arc<Value>>,
+    items: VecDeque<BusEvent>,
     base_id: usize,
     next_id: usize,
     errors: VecDeque<String>,
@@ -825,7 +840,9 @@ impl BusState {
         }
         ev.insert("kind".into(), Value::String(kind.to_string()));
         ev.insert("id".into(), Value::from(id));
-        self.items.push_back(Arc::new(Value::Object(ev)));
+        let value = Arc::new(Value::Object(ev));
+        let json: Arc<str> = match serde_json::to_string(&*value) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
+        self.items.push_back(BusEvent { id, is_terminal: terminal_kind(kind), value, json });
         while self.items.len() > BUS_CAP {
             self.items.pop_front();
             self.base_id += 1;
@@ -875,6 +892,11 @@ impl Bus {
     }
 
     pub fn after_arc(&self, n: usize, wait: f64) -> Vec<Arc<Value>> {
+        self.after_events(n, wait).into_iter().map(|e| e.value).collect()
+    }
+
+    /// Events after `n`, with their pre-serialized JSON and terminal flag, cloning only `Arc`s.
+    pub fn after_events(&self, n: usize, wait: f64) -> Vec<BusEvent> {
         let mut state = self.state.lock().unwrap();
         if !shutting() && state.next_id.saturating_sub(1) <= n && wait > 0.0 {
             state = self.cond.wait_timeout(state, Duration::from_secs_f64(wait.min(60.0))).unwrap().0;
@@ -912,6 +934,32 @@ pub fn events_after_arc(after: usize, wait: f64) -> Vec<Arc<Value>> {
     events_after_with(&BUS, &live, after, wait).into_iter().map(Arc::new).collect()
 }
 
+/// SSE event fetch: the hot in-window path clones only `BusEvent` `Arc`s (no JSON serialization); the rare
+/// eviction fallback builds the hydration snapshot and serializes each replay event exactly once.
+pub fn events_after_sse(after: usize, wait: f64) -> Vec<BusEvent> {
+    let live = {
+        let state = BUS.state.lock().unwrap();
+        let last_id = state.next_id.saturating_sub(1);
+        let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
+        if in_window {
+            drop(state);
+            return BUS.after_events(after, wait);
+        }
+        drop(state);
+        agents()
+    };
+    events_after_with(&BUS, &live, after, wait)
+        .into_iter()
+        .map(|val| {
+            let id = val["id"].as_u64().unwrap_or(0) as usize;
+            let is_terminal = val["kind"].as_str().is_some_and(terminal_kind);
+            let value = Arc::new(val);
+            let json: Arc<str> = match serde_json::to_string(&*value) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
+            BusEvent { id, is_terminal, value, json }
+        })
+        .collect()
+}
+
 fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64) -> Vec<Value> {
     let (last_id, globals) = {
         let state = bus.state.lock().unwrap();
@@ -921,7 +969,7 @@ fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: 
             drop(state);
             return bus.after(after, wait);
         }
-        let globals: Vec<Value> = state.items.iter().filter(|e| e["agent"].is_null()).map(|e| (**e).clone()).collect();
+        let globals: Vec<Value> = state.items.iter().filter(|e| e.value["agent"].is_null()).map(|e| (*e.value).clone()).collect();
         (last_id, globals)
     };
     let mut ceiling = last_id;
@@ -984,6 +1032,10 @@ struct State {
     retiring: Vec<Arc<Live>>,
     closed: bool,
     log: Vec<Value>,
+    /// How many entries in `log` are the user's own messages (`is_user`), paired with `log.len()` when last
+    /// synced so `save` and `put_then` are O(1) while remaining safe if a test mutates `log` directly.
+    user_count: usize,
+    user_count_len: usize,
     persisted_log_len: usize,
     log_dirty_epoch: u64,
     session: Option<String>,
@@ -1086,6 +1138,21 @@ struct State {
     last_bus_id: usize,
     turn_thinking: String,
     turn_thinking_flushed: Option<String>,
+}
+
+impl State {
+    fn sync_user_count(&mut self) {
+        self.user_count = self.log.iter().filter(|e| is_user(e)).count();
+        self.user_count_len = self.log.len();
+    }
+
+    fn user_count(&self) -> usize {
+        if self.user_count_len == self.log.len() {
+            self.user_count
+        } else {
+            self.log.iter().filter(|e| is_user(e)).count()
+        }
+    }
 }
 
 #[derive(Default, Clone, Debug, PartialEq)]
@@ -3905,7 +3972,14 @@ impl Agent {
     }
     #[cfg(test)]
     pub fn add_user_event_for_test(&self, text: &str) {
-        self.lock().log.push(json!({"kind": "user", "text": text}));
+        let mut st = self.lock();
+        st.log.push(json!({"kind": "user", "text": text}));
+        if st.user_count_len + 1 == st.log.len() {
+            st.user_count += 1;
+            st.user_count_len = st.log.len();
+        } else {
+            st.sync_user_count();
+        }
     }
     /// The folder the chat's AI works in (`work_of`).
     pub fn work_folder(&self) -> Option<String> { work_of(&self.lock()) }
@@ -4035,7 +4109,10 @@ impl Agent {
                 self.push_turn_open(&mut out, start_phase);
                 opened = true;
             }
-            let mut ev = e.as_object().cloned().unwrap_or_default();
+            let mut ev = match e {
+                Value::Object(m) => m,
+                _ => Map::new(),
+            };
             ev.insert("agent".into(), json!(self.id));
             out.push(Value::Object(ev));
         }
@@ -4562,6 +4639,7 @@ impl Agent {
             st.named = true;
             st.model = model;
             st.log = kept.clone();
+            st.sync_user_count();
             hand_over(&mut st, kept.len(), ai_label(&ai), true);
             st.turned = true;
             org_edit(&chat.id, &mut st, |st| st.org = org);
@@ -4849,10 +4927,22 @@ impl Agent {
                 data["pics"] = Value::Object(pics);
             }
         }
-        let mut ev = data.as_object().cloned().unwrap_or_default();
-        let mut shown = ev.clone();
-        shown.insert("agent".into(), json!(self.id));
-        let bus_id = BUS.put_id(kind, Value::Object(shown));
+        let sender = sender_of(&data);
+        let mut ev = match data {
+            Value::Object(m) => m,
+            _ => Map::new(),
+        };
+        let persist = !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw" | "suggest" | "tree" | "project_scripts");
+        let bus_id = if persist {
+            let mut shown = ev.clone();
+            shown.insert("agent".into(), json!(self.id));
+            BUS.put_id(kind, Value::Object(shown))
+        } else {
+            // Ephemeral kinds are not written to the log, so hand the one copy to the bus without cloning.
+            let mut shown = std::mem::take(&mut ev);
+            shown.insert("agent".into(), json!(self.id));
+            BUS.put_id(kind, Value::Object(shown))
+        };
         let (became_idle, stale, first_user, out) = {
             let mut st = self.lock();
             Self::touch_bus(&mut st, bus_id);
@@ -4860,15 +4950,15 @@ impl Agent {
             if became_idle {
                 st.phase = TurnPhase::Idle;
             }
-            let first_user = kind == "user" && !st.log.iter().any(is_user);
+            let first_user = kind == "user" && st.user_count() == 0;
             let out = then(&mut st);
             if kind == "user" {
                 st.suggest = None;
-                if sender_of(&data) == Sender::You {
+                if sender == Sender::You {
                     org_edit(&self.id, &mut st, |st| st.org.snooze_until = 0.0);
                 }
             }
-            if !matches!(kind, "agent_new" | "agent_removed" | "busy" | "queued" | "starting" | "btw" | "suggest" | "tree" | "project_scripts") {
+            if persist {
                 let cid = ev.get("cid").cloned();
                 let older = match kind {
                     "context" => st.log.iter().rposition(|e| e["kind"] == "context"),
@@ -4877,13 +4967,33 @@ impl Agent {
                     _ => None,
                 };
                 ev.insert("kind".into(), json!(kind));
+                let stored_is_user = kind == "user";
+                let tracked = st.user_count_len == st.log.len();
                 match older {
                     Some(at) => {
+                        let was_user = is_user(&st.log[at]);
                         st.log[at] = Value::Object(ev);
+                        if tracked {
+                            if stored_is_user != was_user {
+                                st.user_count = if stored_is_user { st.user_count + 1 } else { st.user_count.saturating_sub(1) };
+                            }
+                        } else {
+                            st.sync_user_count();
+                        }
                         st.persisted_log_len = st.persisted_log_len.min(at);
                         st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
                     }
-                    None => st.log.push(Value::Object(ev)),
+                    None => {
+                        st.log.push(Value::Object(ev));
+                        if tracked {
+                            if stored_is_user {
+                                st.user_count += 1;
+                            }
+                            st.user_count_len = st.log.len();
+                        } else {
+                            st.sync_user_count();
+                        }
+                    }
                 }
             }
             (became_idle, paths::now_secs() - st.saved_at > 3.0, first_user, out)
@@ -5090,9 +5200,10 @@ impl Agent {
     }
 
     pub fn save(&self) {
-        let (rec, events, clean_prefix, snap_epoch, closed) = {
+        let (rec, tail_events, clean_prefix, total_len, snap_epoch, closed) = {
             let st = self.lock();
-            if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && !st.log.iter().any(is_user)) {
+            let user_count = st.user_count();
+            if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && user_count == 0) {
                 return;
             }
             let queued = saved_queue(&st.queue);
@@ -5144,11 +5255,12 @@ impl Agent {
                 tree_borrowed: st.tree_borrowed,
                 tree_wanted: st.tree_wanted,
                 updated: paths::now_secs(),
-                user_count: st.log.iter().filter(|e| is_user(e)).count(),
+                user_count,
                 queued_json,
                 extra_json: "{}".into(),
             };
-            (rec, st.log.clone(), st.persisted_log_len, st.log_dirty_epoch, st.closed)
+            let prefix = st.persisted_log_len.min(st.log.len());
+            (rec, st.log[prefix..].to_vec(), prefix, st.log.len(), st.log_dirty_epoch, st.closed)
         };
         #[cfg(test)]
         if let Some(f) = BEFORE_SAVE_LOCK_FOR_TEST.with(|f| f.borrow_mut().take()) {
@@ -5162,12 +5274,25 @@ impl Agent {
         if purged || (closed && !chat_exists(&self.id)) {
             return;
         }
-        let saved_len = events.len();
-        if crate::chat_db::ChatDb::shared().save_chat(&rec, &events, clean_prefix).is_ok() {
+        let db = crate::chat_db::ChatDb::shared();
+        let (saved_ok, saved_len, saved_epoch) = match db.save_chat_tail(&rec, &tail_events, clean_prefix) {
+            Ok(true) => (true, total_len, snap_epoch),
+            Ok(false) => {
+                // Rare fallback: SQLite had fewer rows than `clean_prefix` (e.g. fresh DB); write the full log once.
+                let (full, full_epoch) = {
+                    let st = self.lock();
+                    (st.log.clone(), st.log_dirty_epoch)
+                };
+                let len = full.len();
+                (db.save_chat(&rec, &full, 0).is_ok(), len, full_epoch)
+            }
+            Err(_) => (false, total_len, snap_epoch),
+        };
+        if saved_ok {
             crate::chat_index::note_saved(&self.id);
             let mut st = self.lock();
             st.saved_at = paths::now_secs();
-            if st.log_dirty_epoch == snap_epoch {
+            if st.log_dirty_epoch == saved_epoch {
                 st.persisted_log_len = saved_len.min(st.log.len());
             }
         }
@@ -8536,6 +8661,8 @@ pub fn clear_chat(chat_id: &str) -> Result<(), String> {
             return Err("Wait until it finishes working before clearing.".into());
         }
         st.log.clear();
+        st.user_count = 0;
+        st.user_count_len = 0;
         st.persisted_log_len = 0;
         st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
         st.session = None;
@@ -8861,6 +8988,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         st.tree_borrowed = st.tree.is_some() && b_or("tree_borrowed");
         st.tree_wanted = st.tree.is_none() && b_or("tree_wanted");
         st.log = d["events"].as_array().into_iter().flatten().filter(|e| e["kind"].is_string()).cloned().collect();
+        st.sync_user_count();
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);
         st.queue = load_queue(&d["queued"]);

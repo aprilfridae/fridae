@@ -36,7 +36,9 @@ pub fn configure_connection(conn: &Connection) -> Result<(), String> {
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
-         PRAGMA temp_store = MEMORY;",
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16000;
+         PRAGMA mmap_size = 67108864;",
     )
     .map_err(|e| format!("sqlite pragmas failed: {e}"))
 }

@@ -1,7 +1,6 @@
 /* Routines client state & API calls (GET/POST /api/routines, optionally routed to a paired server via /m/<machine>). */
 import { api } from "../api";
-import { formatShortTime, formatSpan } from "../agents/agents";
-import { at, bare, withM } from "../remote/route";
+import { at, withM } from "../remote/route";
 import { store } from "../store";
 
 export type Schedule =
@@ -130,20 +129,8 @@ export type RoutinesSnapshot = {
   };
 };
 
-export type PreCheckTestResult = {
-  ok: boolean;
-  exit_code?: number;
-  digest?: string;
-  output?: string;
-  timed_out?: boolean;
-  duration_ms?: number;
-  error?: string;
-};
-
 let loadTimer = 0;
 let activeMachine = "";
-
-export const setRoutinesMachine = (m: string) => { activeMachine = m || ""; };
 
 function qualifyRoutine(machine: string, r: Routine): Routine {
   if (!machine) return r;
@@ -180,33 +167,3 @@ export function loadRoutinesSoon() {
   clearTimeout(loadTimer);
   loadTimer = setTimeout(() => { void loadRoutines(activeMachine); }, 80) as unknown as number;
 }
-
-async function postRoutine(body: Record<string, unknown>, machine = activeMachine): Promise<RoutinesSnapshot & { error?: string }> {
-  const clean = machine && typeof body.project === "string" ? { ...body, project: bare(body.project) } : body;
-  const r = await api(at(machine, "/api/routines"), clean);
-  if (r && r.ok) applySnap(r, machine);
-  return r;
-}
-
-export const saveRoutine = (data: Pick<Routine, "name" | "prompt" | "schedule" | "project" | "agent_id">, id?: string, machine = activeMachine) =>
-  postRoutine({ ...data, action: id ? "update" : "create", id }, machine);
-export const deleteRoutine = (id: string, machine = activeMachine) => postRoutine({ action: "delete", id }, machine);
-export const toggleRoutine = (id: string, enabled: boolean, machine = activeMachine) => postRoutine({ action: "toggle", id, enabled }, machine);
-export const runRoutineNow = (id: string, machine = activeMachine) => postRoutine({ action: "run_now", id }, machine);
-export const stopRoutine = (id: string, machine = activeMachine) => postRoutine({ action: "stop", id }, machine);
-export const clearRoutineRuns = (id?: string, machine = activeMachine) => postRoutine({ action: "clear_runs", id: id || "" }, machine);
-export const resetRoutineCircuit = (id: string, machine = activeMachine) => postRoutine({ action: "reset_circuit", id }, machine);
-
-export function formatRelativeFuture(ts?: number | null, nowSecs = Date.now() / 1000): string {
-  if (!ts || ts <= 0) return "";
-  const diff = Math.round(ts - nowSecs);
-  if (diff <= 0) return "due now";
-  if (diff < 60) return "in <1m";
-  const mins = Math.round(diff / 60);
-  if (mins < 60) return `in ${mins}m`;
-  const hrs = Math.round(mins / 60);
-  return hrs < 48 ? `in ${hrs}h` : `in ${Math.round(hrs / 24)}d`;
-}
-
-export const formatClockStamp = (ts?: number | null): string => formatShortTime(ts);
-export const formatDuration = (start: number, end?: number | null): string => formatSpan(start, end);
