@@ -6364,6 +6364,9 @@ impl Agent {
                 text = format!("{now}\n\n{text}");
             }
         }
+        if !body.trim_start().starts_with('/') && let Some(sky) = crate::skydive::prompt_context_for_chat(&self.id) {
+            text = format!("{sky}\n\n{text}");
+        }
         {
             let mut st = self.lock();
             st.last_turn_ai = Some(kind.clone());
@@ -7360,6 +7363,7 @@ impl Agent {
             (stopped, st.project.clone())
         };
         crate::codemap::after_turn(project.as_deref());
+        crate::skydive::clear_hud_for_chat(&self.id);
         if phase == TurnPhase::Idle {
             notify_turn_idle();
         }
@@ -7782,6 +7786,7 @@ impl Agent {
     fn stopped_before_start(self: &Arc<Self>) {
         self.lock().resend_due = false;
         self.end_send();
+        crate::skydive::clear_hud_for_chat(&self.id);
         if self.lock().compact_turn.is_some() {
             return self.end_compact_turn(true, None);
         }

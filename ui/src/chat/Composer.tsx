@@ -38,11 +38,13 @@ import { formatQuotesForMessage, quotesOf, removeQuote, setQuoteComment, type Re
 import { codePointCount, isInlinePasteShortcut, isSideChatDraft, pastedTextFile, pastedTextNotice, planTextPaste } from "./largePaste";
 import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
 import { shortAgo } from "../sidebar/badge";
-import { VoiceBar, VoiceDraft } from "./VoiceBar";
+import { VoiceBar, VoiceDraft, VoiceWave } from "./VoiceBar";
 import { ComposerActions, DraftMic } from "./ComposerActions";
 import { V, cancelVoice } from "./voiceNote";
+import { ScreenIcon, ScreenMenu } from "./SkydiveOverlay";
+import { chatSkydive, loadSkydive, modeLabel, saveChatSkydive, skydive } from "./skydive";
 import { openRoutines, openSetup } from "../windows";
-import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
+import { liveVoiceLevel, speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 
 const byId = (id: string) => document.getElementById(id);
 export const effortWord = (id: string) => wayName(id);
@@ -72,13 +74,14 @@ const COMMANDS: [string, string, string?][] = [
   ["/compact", "Summarize the conversation and reduce context usage"],
   ["/btw", "Ask a side question without interrupting the current turn"],
   ["/voice", "Toggle Voice Control so you can talk or yell hands-free"],
+  ["/screen", "Toggle computer use (Skydive) for this chat"],
 ];
 const GAME_COMMANDS: [string, string, string?][] = [
   ["/texture", "A surface material that tiles: stone, wood, metal"],
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
 ];
-const WHOLE = new Set(["/compact", "/learn", "/cron", "/skills", "/voice"]);
+const WHOLE = new Set(["/compact", "/learn", "/cron", "/skills", "/voice", "/screen"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
 const slash = { on: false, sel: 0, stash: false }, MOST = 40;
 type Hit = { key: string; code: string; what: string; group: string; tip?: string; note?: boolean; pick(): void };
@@ -99,6 +102,7 @@ function slashHits(p: any): Hit[] {
           if (cmd === "/skills") { setText("", false); openSetup("skills"); return; }
           if (cmd === "/btw") { setText("", false); closePops(); openBtw(p); return; }
           if (cmd === "/voice") { setText("", false); closePops(); toggleVoice(); return; }
+          if (cmd === "/screen") { setText("", false); closePops(); if (p?.id) void saveChatSkydive(p.id, { enabled: !chatSkydive(p.id).enabled }); else togglePop("screen"); return; }
           setText(put || (WHOLE.has(cmd) ? cmd : cmd + " "), true);
         },
       }));
@@ -486,6 +490,10 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
   useTick();
   const followUp = useStore((s) => s.followUp), p = H.agents.get(agent?.chatId ?? H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
   const v = voice.use();
+  skydive.use();
+  const skKey = p?.id || "__draft__";
+  const skCfg = chatSkydive(skKey);
+  useEffect(() => { if (p?.id) void loadSkydive(p.id); else void loadSkydive(); }, [p?.id]);
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
@@ -691,6 +699,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
     if (which === "machine") return <MachineMenu p={p} />;
     if (which === "tree") return <TreeMenu p={p} />;
     if (which === "model") return <Picker p={p} agent={agent} />;
+    if (which === "screen") return <ScreenMenu chatId={skKey} />;
     if (which === "mode") return (
       <div class="menu" id="mode-menu" role="menu" aria-label="Turn options">
         <button class="switch" id="selftest" role="switch" aria-checked={C.selfTest ? "true" : "false"} title="It checks its work with screenshots and playtests and fixes what it finds, up to five rounds." onClick={() => setSelfTest(!C.selfTest)}><span class="track"><span class="knob" /></span><span><span class="swl">Self-test</span><small>Checks its own work and fixes it.</small></span></button>
@@ -793,6 +802,16 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
             <button disabled={uploading} class="c-alt-send" type="button" title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${modKey})`} onClick={() => send(followUp !== "steer")}>{followUp === "steer" ? "Queue" : "Steer"}</button>
           )}
           {draftMic && <DraftMic />}
+          <span class="pick c-screen-pick">
+            <button type="button" class={"send c-screen-btn" + (skCfg.enabled ? " sk-on" : "")} id="screen"
+              aria-haspopup="dialog" aria-expanded={C.pop === "screen" ? "true" : "false"} aria-controls={C.pop === "screen" ? "screen-menu" : undefined}
+              aria-label={skCfg.enabled ? `Computer use on (${modeLabel(skCfg.mode)})` : "Computer use"}
+              title={skCfg.enabled ? `Computer use: ${modeLabel(skCfg.mode)}${skCfg.scope === "private" && skCfg.target_app ? " · " + skCfg.target_app : ""}. Esc × 2 stops immediately.` : "Computer use (off). Press to let this chat see and act on your screen."}
+              onClick={pop("screen")}>
+              <span class="stars" aria-hidden="true" />
+              {ScreenIcon}
+            </button>
+          </span>
           <ComposerActions v={vn} mic={mic} stop={btwActive ? false : stop} steer={!btwActive && busy && followUp === "steer"}
             label={btwActive ? "Ask side question" : busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : multiActive ? `Send to ${targets.length} models` : cs ? cs.label : "Send"}
             title={btwActive ? "Ask aside (Enter). Esc closes side questions." : busy ? (followUp === "steer" ? `Steer right now (Enter). ${modKey} queues instead.` : `Queue until it finishes (Enter). ${modKey} steers now.`) : multiActive ? `Send this prompt to ${targets.length} models, each in its own worktree (Enter).` : cs ? cs.tip : ""}
@@ -802,9 +821,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
         <BtwCard key={p?.id || ""} p={p} hide={hits.length > 0 || popOn} />
         <Sprout open={(v.on || v.phase === "transcribing") && hits.length === 0 && !popOn} id="voice-wrap" cls="voice-sprout" kind="voice">
           <div class="voice-bar" role="status" aria-live="polite">
-            <span class={"v-wave" + (v.phase === "speaking" ? " speaking" : "")} aria-hidden="true">
-              {v.bars.map((b, i) => <i key={i} style={{ transform: `scaleY(${b})` }} />)}
-            </span>
+            <VoiceWave compact cls="v-wave-canvas" level={liveVoiceLevel} />
             <span class="v-copy">
               {v.status ? v.status
                 : v.phase === "transcribing" ? "Transcribing…"

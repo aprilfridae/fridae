@@ -37,6 +37,15 @@ export const voice = cell<VoiceState>({
   engine: "none",
 });
 
+/** Normalized 0..1 audio level from hands-free voice meter for shared VoiceWave canvas. */
+export function liveVoiceLevel(): number {
+  const b = voice.get().bars;
+  if (!b.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < b.length; i++) sum += b[i];
+  return Math.max(0, Math.min(1, sum / b.length));
+}
+
 function patch(p: Partial<VoiceState>) {
   voice.set({ ...voice.get(), ...p });
 }

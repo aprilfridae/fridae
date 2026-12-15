@@ -35,6 +35,8 @@ pub(crate) enum Ui {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ScaleBy(i32),
     SyncTray(bool),
+    /// Show or hide the OS-level transparent always-on-top Computer Use overlay over external apps.
+    SyncSkydiveOverlay { show: bool, full_screen: bool },
 }
 
 static UI_PROXY: std::sync::OnceLock<std::sync::Mutex<Option<tao::event_loop::EventLoopProxy<Ui>>>> = std::sync::OnceLock::new();
@@ -45,6 +47,15 @@ pub fn sync_background_mode(on: bool) {
         && let Some(proxy) = guard.as_ref()
     {
         let _ = proxy.send_event(Ui::SyncTray(on));
+    }
+}
+
+pub fn sync_skydive_overlay(show: bool, full_screen: bool) {
+    if let Some(lock) = UI_PROXY.get()
+        && let Ok(guard) = lock.lock()
+        && let Some(proxy) = guard.as_ref()
+    {
+        let _ = proxy.send_event(Ui::SyncSkydiveOverlay { show, full_screen });
     }
 }
 
@@ -526,10 +537,38 @@ pub fn run(url: String) {
     let menu_proxy = event_loop.create_proxy();
     // closing has been done (every agent stopped): never twice
     let mut closed = false;
-    event_loop.run(move |event, _, control_flow| {
+    let overlay_url = if url.contains('?') {
+        format!("{url}&skydive_overlay=1")
+    } else {
+        format!("{url}?skydive_overlay=1")
+    };
+    let overlay_data = if paths::packaged() { PATHS.home.join("webview-overlay") } else { paths::work("webview-overlay") };
+    let mut overlay_ctx = WebContext::new(Some(overlay_data));
+    let mut overlay: Option<(Window, wry::WebView)> = None;
+    let main_id = window.id();
+    event_loop.run(move |event, elwt, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(Ui::Close) => {
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id != main_id => {
+                if let Some((ref ov, _)) = overlay {
+                    ov.set_visible(false);
+                }
+            }
+            Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == main_id => {
+                if paths::background_mode_on() && (cfg!(target_os = "macos") || tray.active()) {
+                    keep_place(&window, normal);
+                    alerts::FOCUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+                    window.set_visible(false);
+                } else {
+                    tray.sync(false);
+                    keep_place(&window, normal);
+                    crate::remote_host::stop_for_exit();
+                    agents::shut_down();
+                    closed = true;
+                    *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::UserEvent(Ui::Close) => {
                 if paths::background_mode_on() && (cfg!(target_os = "macos") || tray.active()) {
                     keep_place(&window, normal);
                     alerts::FOCUSED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -559,6 +598,74 @@ pub fn run(url: String) {
             }
             Event::UserEvent(Ui::SyncTray(on)) => {
                 tray.sync(on);
+            }
+            Event::UserEvent(Ui::SyncSkydiveOverlay { show, full_screen }) => {
+                if !show {
+                    if let Some((ref ov, _)) = overlay {
+                        ov.set_visible(false);
+                    }
+                } else {
+                    let mon = window.current_monitor().or_else(|| elwt.primary_monitor());
+                    let (scale, pos_px, sz_px) = if let Some(m) = mon {
+                        (m.scale_factor().max(1.0), m.position(), m.size())
+                    } else {
+                        (1.0, PhysicalPosition::new(0, 0), PhysicalSize::new(1440, 900))
+                    };
+                    let lw = sz_px.width as f64 / scale;
+                    let lh = sz_px.height as f64 / scale;
+                    let (ow, oh, ox_px, oy_px) = if full_screen {
+                        (lw.max(640.0), lh.max(480.0), pos_px.x, pos_px.y)
+                    } else {
+                        let w = 480.0f64.min(lw);
+                        let h = 64.0f64;
+                        let dx = ((lw - w) / 2.0 * scale).round() as i32;
+                        let dy = (18.0 * scale).round() as i32;
+                        (w, h, pos_px.x + dx, pos_px.y + dy)
+                    };
+                    if overlay.is_none() {
+                        let ov_builder = WindowBuilder::new()
+                            .with_title("Fridae Computer Use")
+                            .with_decorations(false)
+                            .with_transparent(true)
+                            .with_always_on_top(true)
+                            .with_focused(false)
+                            .with_resizable(false)
+                            .with_visible(false)
+                            .with_inner_size(LogicalSize::new(ow, oh));
+                        if let Ok(ov_win) = ov_builder.build(elwt) {
+                            let _ = ov_win.set_ignore_cursor_events(true);
+                            let wv_b = WebViewBuilder::new_with_web_context(&mut overlay_ctx)
+                                .with_transparent(true)
+                                .with_background_color((0, 0, 0, 0))
+                                .with_url(&overlay_url);
+                            #[cfg(target_os = "macos")]
+                            let wv_b = {
+                                use wry::WebViewBuilderExtMacos;
+                                wv_b.with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
+                            };
+                            #[cfg(target_os = "linux")]
+                            let built_ov = {
+                                use tao::platform::unix::WindowExtUnix;
+                                use wry::WebViewBuilderExtUnix;
+                                match ov_win.default_vbox() {
+                                    Some(vbox) => wv_b.build_gtk(vbox),
+                                    None => wv_b.build(&ov_win),
+                                }
+                            };
+                            #[cfg(not(target_os = "linux"))]
+                            let built_ov = wv_b.build(&ov_win);
+                            if let Ok(ov_wv) = built_ov {
+                                overlay = Some((ov_win, ov_wv));
+                            }
+                        }
+                    }
+                    if let Some((ref ov_win, _)) = overlay {
+                        ov_win.set_inner_size(LogicalSize::new(ow, oh));
+                        ov_win.set_outer_position(PhysicalPosition::new(ox_px, oy_px));
+                        let _ = ov_win.set_ignore_cursor_events(true);
+                        ov_win.set_visible(true);
+                    }
+                }
             }
             // the app ended another way: on Windows the user signing out or the computer shutting down (tao sends
             // this on WM_ENDSESSION and ends the process right after it), on a Mac quitting from the Dock. Closed as
@@ -590,7 +697,9 @@ pub fn run(url: String) {
             Event::UserEvent(Ui::ScaleBy(step)) => {
                 let _ = _webview.evaluate_script(&format!("typeof setScale === 'function' && typeof scale === 'number' && setScale({step} === 0 ? 100 : scale + {step})"));
             }
-            Event::WindowEvent { event: WindowEvent::Moved(_), .. } => normal = place_now(&window).or(normal),
+            Event::WindowEvent { window_id, event: WindowEvent::Moved(_), .. } if window_id == main_id => {
+                normal = place_now(&window).or(normal);
+            }
             Event::UserEvent(Ui::Zoom(z)) => {
                 let _ = _webview.zoom(z);
                 #[cfg(target_os = "macos")]
@@ -605,7 +714,7 @@ pub fn run(url: String) {
                 window.set_minimized(false);
                 window.set_focus();
             }
-            Event::WindowEvent { event: WindowEvent::Focused(on), .. } => {
+            Event::WindowEvent { window_id, event: WindowEvent::Focused(on), .. } if window_id == main_id => {
                 alerts::FOCUSED.store(on, std::sync::atomic::Ordering::Relaxed);
                 #[cfg(target_os = "macos")]
                 place_mac_buttons(&window, zoom);
@@ -618,7 +727,7 @@ pub fn run(url: String) {
                 }
             }
             // the page's maximise button shows restore while the window fills the screen
-            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => {
+            Event::WindowEvent { window_id, event: WindowEvent::Resized(_), .. } if window_id == main_id => {
                 normal = place_now(&window).or(normal);
                 #[cfg(target_os = "macos")]
                 place_mac_buttons(&window, zoom);

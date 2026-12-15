@@ -4,7 +4,8 @@ import { api } from "../api";
 import { cell } from "../store";
 import { C, composerId, note, setText } from "./compose";
 import { H } from "./host";
-import { Dictation, dictationPrefix } from "./dictation";
+import { Dictation, dictationPrefix, isStopCommand } from "./dictation";
+import { chatSkydive, setLocalHudPhase, skydive, skydiveControl, tryInstantCommand } from "./skydive";
 
 export type VoiceState = { on: boolean; prefix: string; phase: "idle" | "starting" | "listening" | "finishing"; text: string; status: string };
 const idle: VoiceState = { on: false, prefix: "", phase: "idle", text: "", status: "" };
@@ -17,6 +18,7 @@ type Session = {
   analyser?: AnalyserNode; dictation?: Dictation; timer?: number;
 };
 let current: Session | null = null;
+let hudListeningOwned = false;
 
 export function voiceSupported() { return !!navigator.mediaDevices?.getUserMedia && !!(window.AudioContext || (window as any).webkitAudioContext); }
 
@@ -63,6 +65,10 @@ export function cancelVoice() {
   current = null;
   release(s);
   s.dictation?.cancel();
+  if (hudListeningOwned) {
+    hudListeningOwned = false;
+    if (skydive.get().hud.phase === "listening") setLocalHudPhase("idle");
+  }
   V.set(idle);
 }
 
@@ -125,14 +131,21 @@ export async function startVoice() {
     const analyser = s.analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
     const processor = s.node = ctx.createScriptProcessor(1024, 1, 1);
+    const sk = skydive.get().settings;
     const d = s.dictation = new Dictation(ctx.sampleRate, parts => decode(s, ctx.sampleRate, parts),
-      text => { if (current === s) patch({ text }); }, () => { if (current === s) void finishVoice(); });
+      text => { if (current === s) patch({ text }); }, () => { if (current === s) void finishVoice(); },
+      { adaptiveVad: sk.stt_adaptive_vad, cleanTags: sk.stt_clean_tags });
     processor.onaudioprocess = ev => d.push(ev.inputBuffer.getChannelData(0));
     src.connect(analyser);
     analyser.connect(processor);
     processor.connect(ctx.destination);
     stream.getAudioTracks()[0]?.addEventListener("ended", () => { if (current === s) void finishVoice(); });
     patch({ phase: "listening", status: "" });
+    const hudPhase = skydive.get().hud.phase;
+    if (chatSkydive(s.chat).enabled && (hudPhase === "idle" || hudPhase === "done")) {
+      hudListeningOwned = true;
+      setLocalHudPhase("listening", "Listening");
+    }
     s.timer = window.setTimeout(finishVoice, 300000);
   } catch (err: any) {
     if (current !== s) return;
@@ -153,8 +166,22 @@ export async function finishVoice() {
   catch (e: any) { error = e?.message || "Dictation was interrupted."; }
   if (current !== s) return;
   const words = s.dictation.text;
+  const chatId = s.chat;
+  const hudBefore = skydive.get().hud.phase;
+  const skydiveWasBusy = hudBefore === "thinking" || hudBefore === "acting" || hudBefore === "paused";
   cancelVoice();
   if (!sameDraft(s)) return;
+  if (words && isStopCommand(words)) {
+    const p = H.agents.get(chatId);
+    if (p?.busy || skydiveWasBusy) {
+      void skydiveControl("stop", { chat: chatId, reason: "Stopped" });
+      return;
+    }
+  }
+  if (words && !s.original.trim() && chatSkydive(chatId).enabled) {
+    if (await tryInstantCommand(chatId, words)) return;
+    if (current || !sameDraft(s)) return;
+  }
   if (words) setText(dictationPrefix(s.original) + words, true);
   if (error || !words) note(error || "No speech detected. Try again.");
 }

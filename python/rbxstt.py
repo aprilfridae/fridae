@@ -1,7 +1,7 @@
 """`rbx stt ...`: speech to text for voice messages, on this computer, with NVIDIA's Parakeet TDT 0.6B v3 run by
 sherpa-onnx (int8 ONNX, CPU; 25 European languages, punctuation and capitals). The model (about 490 MB) is fetched
 once into the app's own folder; nothing leaves the computer."""
-import argparse, io, json, os, shutil, sys, tarfile, time, wave
+import argparse, io, ipaddress, json, math, os, re, shutil, sys, tarfile, time, unicodedata, urllib.parse, wave
 import rbxpaths
 
 MODEL = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
@@ -111,9 +111,65 @@ def setup(data, progress=lambda fraction: None, fetch=download):
 
 
 # ------------------------------------------------------------------ transcribing
+_NOISE_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
+_LANG_CODE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$")
+SILENCE_DBFS = -55.0
+
+
+def clean_transcript(text):
+    """Strip non-speech noise tags ('[BLANK_AUDIO]', '(coughing)', '♪') and drop punctuation-only noise."""
+    words = _NOISE_TAGS.sub(" ", text or "")
+    if not any(unicodedata.category(ch)[0] in ("L", "N") for ch in words):
+        return ""
+    return " ".join(words.split())
+
+
+def normalize_language(code):
+    raw = (code or "").strip().lower().replace("_", "-")
+    if raw in ("", "auto", "detect"):
+        return ""
+    return raw.split("-", 1)[0] if _LANG_CODE.match(raw) else ""
+
+
+def is_loopback_url(url):
+    """True only for http:// URLs pointing strictly to loopback (127.0.0.1, ::1, localhost)."""
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower()
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def heard_speech(samples, rate):
+    """False for digital/near silence so empty clips skip the speech model completely."""
+    n = len(samples)
+    if n == 0 or rate <= 0:
+        return False
+    step = max(1, int(rate * 0.03))
+    thresh = 10.0 ** (SILENCE_DBFS / 20.0)
+    thresh_sq = thresh * thresh
+    for i in range(0, n, step):
+        seg = samples[i : i + step]
+        if len(seg) == 0:
+            continue
+        mean_sq = float((seg * seg).mean())
+        if mean_sq > thresh_sq:
+            return True
+    return False
+
+
 def _threads():
+    # Parakeet TDT 0.6B v3 int8 benchmarks faster capped at 4 intra-op CPU threads.
     n = os.cpu_count() or 4
-    return max(2, min(8, n - 1))
+    return max(2, min(4, n - 1))
 
 
 def recognizer(data):
@@ -167,14 +223,15 @@ def _decode(data, source):
     except (wave.Error, EOFError, ValueError) as e:
         raise SttError("Fridae could only read a WAV recording here (%s)." % e)
     seconds = len(samples) / float(rate or 1)
-    if seconds < 0.15:
-        return {"text": "", "seconds": seconds, "took": 0.0}
+    if seconds < 0.15 or not heard_speech(samples, rate):
+        return {"text": "", "seconds": round(seconds, 2), "took": 0.0}
     t0 = time.monotonic()
     rec = recognizer(data)
     stream = rec.create_stream()
     stream.accept_waveform(rate, samples)
     rec.decode_stream(stream)
-    text = " ".join(stream.result.text.split())
+    raw_text = " ".join(stream.result.text.split())
+    text = raw_text if os.environ.get("FRIDAE_STT_KEEP_TAGS") == "1" else clean_transcript(raw_text)
     return {"text": text, "seconds": round(seconds, 2), "took": round(time.monotonic() - t0, 2)}
 
 

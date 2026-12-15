@@ -16,7 +16,7 @@ import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
 import { lib, promoPick, promoTitle } from "../promos/lib";
 import { Skyline } from "../project/Skyline";
-import { Chevron, ChangesIcon, X } from "../ui/icons";
+import { Chevron, ChangesIcon } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
@@ -29,7 +29,7 @@ import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/P
 import { RunningServersPill } from "../project/ProjectScripts";
 
 // Keep the current drawer through pointerdown. The click swaps its body in place.
-const headerTriggers = "#b-proj, #b-chat-settings, #settings-close, #chat-changes";
+const headerTriggers = "#b-proj, #b-chat-settings, #chat-changes";
 
 function toggleStrip(which: "chat" | "project" = "project") {
   if (stripOpen.get() === which) {
@@ -138,7 +138,6 @@ export function TopBar() {
 
       {view === "chat" && (cur || (curProj && !isHome(curProj))) && (
         <div class="ps-tools">
-          {actOpen && <button class="icon" id="settings-close" aria-label="Close settings" onClick={closeProject}>{X}</button>}
           <RunningServersPill project={curProj && !isHome(curProj) ? curProj : ""} chatId={cur?.id} onOpen={() => toggleStrip()} />
           <ContextTop p={cur} />
           <button

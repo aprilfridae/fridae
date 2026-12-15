@@ -1,6 +1,7 @@
 import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
+import { chatSkydive, saveChatSkydive, tryInstantCommand } from "./skydive";
 import { ComposerDrafts } from "./composerDrafts";
 import { optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
 import { HERE, at, bare, nameOf, troubleOf, troubleSaid } from "../remote/route";
@@ -513,6 +514,16 @@ export function send(overrideSteer?: boolean) {
   if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && cur() === p && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
   const steer = !p.busy ? undefined : overrideSteer !== undefined ? overrideSteer : C.followUp === "steer" ? true : undefined;
   const first = idleDue(p) && !keeps(p);
+  if (said && !ready.length && !hasQuotes && chatSkydive(p.id).enabled) {
+    C.box!.value = ""; fit(); onComposerSentOrCleared();
+    void tryInstantCommand(p.id, said).then((matched) => {
+      if (!matched) {
+        setKeep(p, false);
+        plainSend(p, said, [], first, steer, said, []);
+      }
+    });
+    return;
+  }
   C.box!.value = ""; C.pending = []; fit(); setKeep(p, false);
   onComposerSentOrCleared();
   const quotes = clearQuotes();
@@ -530,6 +541,11 @@ async function sendFromDraft() {
   const acct = C.draftAccount?.ai === H.chatAi(null) ? C.draftAccount : null; C.draftAccount = null;
   const id = await H.ensureChat(H.curProj, false, acct?.name);
   if (!id) return;
+  const draftSk = chatSkydive("__draft__");
+  if (draftSk.enabled) {
+    await saveChatSkydive(id, draftSk);
+    void saveChatSkydive("__draft__", { enabled: false });
+  }
   if (draftQuotes.length) {
     const moved = clearQuotes("draft");
     restoreQuotes(moved, composerId() || id);

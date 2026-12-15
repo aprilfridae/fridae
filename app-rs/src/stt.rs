@@ -50,8 +50,21 @@ static SETUP: Mutex<Setup> = Mutex::new(Setup { running: false, fraction: 0.0, e
 /// What is in place and how the fetch is going, for the page.
 pub fn status() -> Value {
     let s = lock(&SETUP);
+    let cfg = crate::skydive::settings();
     // a model is only "there" once setup is over: while it unpacks, the files exist but are not whole yet
-    json!({"ok": true, "model": model_present() && !s.running, "running": s.running, "fraction": s.fraction, "error": s.error, "model_name": MODEL_NAME, "model_bytes": MODEL_BYTES})
+    json!({
+        "ok": true,
+        "model": model_present() && !s.running,
+        "running": s.running,
+        "fraction": s.fraction,
+        "error": s.error,
+        "model_name": MODEL_NAME,
+        "model_bytes": MODEL_BYTES,
+        "adaptive_vad": cfg.stt_adaptive_vad,
+        "clean_tags": cfg.stt_clean_tags,
+        "language": cfg.stt_language,
+        "whisper_url": cfg.stt_whisper_url,
+    })
 }
 
 /// Starts fetching the model unless it is in place or on its way. Returns the status.
@@ -224,7 +237,9 @@ fn ready(slot: &mut Option<Worker>) -> Result<&mut Worker, String> {
         worker.last = Instant::now();
         return Ok(worker);
     }
-    let cmd = paths::cli(&["stt", "serve", "--data", &dir().display().to_string()]);
+    let mut cmd = paths::cli(&["stt", "serve", "--data", &dir().display().to_string()]);
+    // Always get raw text from the warm worker so live `stt_clean_tags` toggles take effect immediately in Rust.
+    cmd.env("FRIDAE_STT_KEEP_TAGS", "1");
     let worker = Worker::spawn(cmd)?;
     let pid = worker.child.id();
     thread::spawn(move || {
@@ -237,22 +252,89 @@ fn ready(slot: &mut Option<Worker>) -> Result<&mut Worker, String> {
     Ok(slot.insert(worker))
 }
 
+/// Strip non-speech noise tags (`[BLANK_AUDIO]`, `(coughing)`, `*laughs*`, `♪`) and drop punctuation-only noise.
+pub fn clean_transcript(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut star = false;
+    for ch in raw.chars() {
+        match ch {
+            '[' => { bracket += 1; out.push(' '); }
+            ']' if bracket > 0 => { bracket -= 1; out.push(' '); }
+            '(' => { paren += 1; out.push(' '); }
+            ')' if paren > 0 => { paren -= 1; out.push(' '); }
+            '*' => { star = !star; out.push(' '); }
+            '♪' | '♫' => out.push(' '),
+            _ if bracket == 0 && paren == 0 && !star => out.push(ch),
+            _ => {}
+        }
+    }
+    let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().any(char::is_alphanumeric) { words } else { String::new() }
+}
+
+fn transcribe_whisper_loopback(url: &str, language: &str, wav: &[u8]) -> Result<Value, String> {
+    let safe_base = crate::skydive::validate_whisper_url(url)?;
+    let endpoint = if safe_base.ends_with("/inference") || safe_base.ends_with("/audio/transcriptions") {
+        safe_base
+    } else {
+        format!("{safe_base}/v1/audio/transcriptions")
+    };
+    let boundary = "----FridaeWhisperBoundary7MA4YWxkTrZu0gW";
+    let mut body = Vec::with_capacity(wav.len() + 512);
+    let push_field = |buf: &mut Vec<u8>, name: &str, val: &str| {
+        buf.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n").as_bytes());
+    };
+    push_field(&mut body, "model", "whisper-1");
+    push_field(&mut body, "response_format", "json");
+    if !language.is_empty() {
+        push_field(&mut body, "language", language);
+    }
+    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
+    body.extend_from_slice(wav);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let started = Instant::now();
+    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(30))).build().new_agent();
+    let mut resp = agent
+        .post(&endpoint)
+        .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
+        .send(&body[..])
+        .map_err(|e| format!("Local Whisper server error: {e}"))?;
+    let v: Value = resp.body_mut().read_json().map_err(|e| format!("Invalid JSON from local Whisper server: {e}"))?;
+    let text = v["text"].as_str().unwrap_or("").trim().to_string();
+    Ok(json!({"ok": true, "text": text, "took": (started.elapsed().as_secs_f64() * 100.0).round() / 100.0}))
+}
+
 /// The words in a WAV recording sent as base64 (or a `data:` URL). When the model is not here yet it is fetched
 /// first: then `downloading` is true, and the page asks again once `/api/stt` says the model is in.
 pub fn transcribe(data: &str) -> Value {
     let Some(bytes) = attach::decode(data).filter(|b| b.len() <= MAX_AUDIO) else { return json!({"ok": false, "error": "The recording could not be read."}) };
-    if !model_present() || lock(&SETUP).running {
-        let st = setup();
-        return json!({"ok": false, "downloading": true, "fraction": st["fraction"], "error": st["error"]});
-    }
-    let mut slot = lock(&WORKER);
-    match ready(&mut slot).and_then(|worker| worker.decode(bytes, TRANSCRIBE_WAIT)) {
-        Ok(v) => v,
-        Err(e) => {
-            *slot = None;
-            json!({"ok": false, "error": e})
+    let cfg = crate::skydive::settings();
+    let mut res = if !cfg.stt_whisper_url.is_empty() {
+        match transcribe_whisper_loopback(&cfg.stt_whisper_url, &cfg.stt_language, &bytes) {
+            Ok(v) => v,
+            Err(e) => json!({"ok": false, "error": e}),
         }
+    } else {
+        if !model_present() || lock(&SETUP).running {
+            let st = setup();
+            return json!({"ok": false, "downloading": true, "fraction": st["fraction"], "error": st["error"]});
+        }
+        let mut slot = lock(&WORKER);
+        match ready(&mut slot).and_then(|worker| worker.decode(bytes, TRANSCRIBE_WAIT)) {
+            Ok(v) => v,
+            Err(e) => {
+                *slot = None;
+                json!({"ok": false, "error": e})
+            }
+        }
+    };
+    if res["ok"] == true && cfg.stt_clean_tags && let Some(t) = res["text"].as_str() {
+        res["text"] = json!(clean_transcript(t));
     }
+    res
 }
 
 #[cfg(test)]

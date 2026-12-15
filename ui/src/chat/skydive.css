@@ -1,0 +1,277 @@
+/* Simplified Skydive (Computer Use) composer menu, Companion HUD, and Guide overlay.
+   Reuses Fridae's exact --outline, frosted glass, Stars thinking atom, and VoiceWave ribbon. */
+
+/* Computer Use button inherits .send 1:1 from base.css (theme --main accent, --main-ink, .stars hover spin) */
+.c-screen-pick {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.send.c-screen-btn.sk-on {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* Native Fridae .menu layout inside Sprout (#pop-wrap) — Astra redesign */
+#pop-wrap #screen-menu,
+.sprout.pop #screen-menu {
+  box-sizing: border-box;
+  width: min(320px, var(--sp-room, 320px));
+  padding: 8px;
+}
+#screen-menu .controls {
+  container: screen-controls / inline-size;
+}
+#screen-menu .seg {
+  margin-inline: 8px;
+}
+#screen-menu .seg button {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+#screen-menu .targets {
+  max-height: calc(4 * var(--h-s, 30px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#screen-menu .targets .opt {
+  height: var(--h-s, 30px);
+}
+#screen-menu .targets b {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#screen-menu .stop-hint {
+  margin: 6px 8px 0;
+  padding: 9px 0 4px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--dim);
+}
+@container screen-controls (max-width: 269px) {
+  #screen-menu .seg.mode {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Composer handsfree voice bar using the shared VoiceWave canvas */
+.voice-bar .v-wave-canvas {
+  width: 78px;
+  height: 22px;
+  color: var(--accent);
+  flex: none;
+}
+
+/* OS-level transparent desktop overlay window (?skydive_overlay=1) */
+html.sk-overlay-win,
+body.sk-overlay-win {
+  background: transparent !important;
+  overflow: hidden !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+body.sk-overlay-win .sk-hud {
+  top: 10px;
+}
+
+/* Floating Companion HUD — compact frosted pill rendered only in the OS desktop overlay window */
+.sk-hud {
+  position: fixed;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 95;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  max-width: min(460px, calc(100vw - 32px));
+  padding: 0 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) var(--glass-opacity, 74%), transparent);
+  -webkit-backdrop-filter: var(--glass-filter, blur(18px) saturate(1.4));
+  backdrop-filter: var(--glass-filter, blur(18px) saturate(1.4));
+  border: 1px solid var(--outline);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sk-hud-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.sk-hud-stars {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+.sk-hud-wave {
+  display: inline-flex;
+  align-items: center;
+  width: 68px;
+  height: 22px;
+}
+.sk-hud-wave canvas {
+  width: 68px;
+  height: 22px;
+  color: var(--accent);
+}
+.sk-hud-txt.sheen {
+  color: var(--dim);
+}
+.sk-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.sk-dot.live { background: var(--accent); }
+.sk-dot.warn { background: var(--warn, #e5a23c); }
+.sk-check { color: var(--accent); flex: none; }
+.sk-stop {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--outline);
+  background: var(--raised);
+  color: var(--text);
+  cursor: pointer;
+}
+.sk-stop:hover {
+  background: var(--hover);
+}
+
+/* Click-through Guide Overlay */
+.sk-guide-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 92;
+  pointer-events: none;
+}
+.sk-guide-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.sk-g-box {
+  fill: color-mix(in srgb, var(--accent) 10%, transparent);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.sk-g-arrow {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.sk-g-step-bg { fill: var(--main); }
+.sk-g-step-txt {
+  fill: var(--main-ink, var(--bg));
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+}
+.sk-g-tag-bg { fill: var(--main); }
+.sk-g-tag-txt {
+  fill: var(--main-ink, var(--bg));
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+}
+
+.sk-guide-card {
+  position: fixed;
+  right: 28px;
+  bottom: 92px;
+  width: min(360px, calc(100vw - 40px));
+  padding: 14px 16px;
+  border-radius: var(--r-l, 14px);
+  background: color-mix(in srgb, var(--panel) var(--glass-opacity, 74%), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 18px)) saturate(var(--glass-saturation, 1.4));
+  backdrop-filter: blur(var(--glass-blur, 18px)) saturate(var(--glass-saturation, 1.4));
+  border: 1px solid var(--outline);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.32);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sk-gc-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--dim);
+}
+.sk-gc-brand { font-weight: 600; color: var(--text); }
+.sk-gc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.sk-ans-line { margin: 0; }
+.sk-ans-line code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--outline);
+  background: var(--raised);
+  font-size: 12px;
+}
+.sk-gc-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+/* Compact per-app notes inside Settings -> General */
+.sk-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.sk-note-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-m, 8px);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  font-size: 12px;
+}
+.sk-note-row b { min-width: 78px; color: var(--text); }
+.sk-note-row span { flex: 1; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sk-note-add {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.sk-note-add input {
+  border: 1px solid var(--outline);
+  border-radius: var(--r-s, 6px);
+  background: var(--panel);
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 12px;
+}
+.sk-note-add input:first-child { width: 112px; }
+.sk-note-add input:nth-child(2) { flex: 1; min-width: 0; }
