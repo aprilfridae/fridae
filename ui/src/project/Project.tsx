@@ -1,4 +1,5 @@
 /* Project strip in the chat pull bar. The sidebar can also open an icon chooser for another project. */
+import type { ComponentType } from "preact";
 import { useEffect, useRef, useState, useLayoutEffect } from "preact/hooks";
 import { Skyline } from "./Skyline";
 import { refreshRepository } from "./Repository";
@@ -9,13 +10,34 @@ import { closeSetup } from "../windows";
 import { baseName, frontProj, isGame, isPage, projOf } from "./kind";
 import { apps, filesName, loadApps, openIn } from "./apps";
 import { openProjectDoc } from "./projectDoc";
-import { Issues } from "./Issues";
-import { ProjectScripts } from "./ProjectScripts";
 import { bare, machineOf } from "../remote/route";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { imageFileToIconDataUrl, PresetGlyph, PROJECT_COLORS, PROJECT_ICON_PRESETS, ProjectBadgeMark } from "../ui/projectIcon";
 import "./project.css";
 import "./panels.css";
+
+let IssuesCached: ComponentType<{ project: string; back: () => void }> | null = null;
+let ScriptsCached: ComponentType<{ project: string; chatId?: string }> | null = null;
+function LazyIssues(props: { project: string; back: () => void }) {
+  const [Comp, setComp] = useState(() => IssuesCached);
+  useEffect(() => {
+    if (IssuesCached) return;
+    let alive = true;
+    void import("./Issues").then((m) => { IssuesCached = m.Issues; if (alive) setComp(() => m.Issues); });
+    return () => { alive = false; };
+  }, []);
+  return Comp ? <Comp {...props} /> : null;
+}
+function LazyProjectScripts(props: { project: string; chatId?: string }) {
+  const [Comp, setComp] = useState(() => ScriptsCached);
+  useEffect(() => {
+    if (ScriptsCached) return;
+    let alive = true;
+    void import("./ProjectScripts").then((m) => { ScriptsCached = m.ProjectScripts; if (alive) setComp(() => m.ProjectScripts); });
+    return () => { alive = false; };
+  }, []);
+  return Comp ? <Comp {...props} /> : null;
+}
 
 const pd = cell({
   open: false,
@@ -326,7 +348,7 @@ export function ProjectStrip() {
     } catch {}
   };
 
-  if (showIssues) return <Issues key={p.path} project={p.path} back={() => setShowIssues(false)} />;
+  if (showIssues) return <LazyIssues key={p.path} project={p.path} back={() => setShowIssues(false)} />;
   const toggleIconPicker = () => {
     const next = !p.iconOpen;
     set({ iconOpen: next, iconErr: "" });
@@ -435,7 +457,7 @@ export function ProjectStrip() {
           </div>
       </div>
       <div class="ps-settings"><div class="ps-line"><span class="ps-label">Issue tracking</span><span class="grow" /><button class="pd-btn sm" id="project-issues" onClick={() => setShowIssues(true)}>Issues ›</button></div></div>
-      <ProjectScripts project={p.path} chatId={scriptChatId} />
+      <LazyProjectScripts project={p.path} chatId={scriptChatId} />
       <div class="ps-settings">
           <div class="ps-line">
             <div id="pd-del-start" hidden={p.del}>

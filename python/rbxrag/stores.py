@@ -202,6 +202,236 @@ class QdrantStore:
         f = m.Filter(must=[m.FieldCondition(key="path", match=m.MatchValue(value=path))])
         with self._db: return self.client.count(self.collection, count_filter=f, exact=True).count
 
+
+class QdrantHttpStore:
+    """Zero-dependency HTTP REST client for a Qdrant server (replaces qdrant_client + grpc + pydantic at runtime)."""
+
+    needs_sparse = True
+
+    def __init__(self, url, api_key=None, collection="fridae", timeout=30.0):
+        import urllib.parse
+        parsed = urllib.parse.urlparse(str(url).rstrip("/"))
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError("Invalid Qdrant URL: %r" % (url,))
+        self._scheme = parsed.scheme
+        self._host = parsed.hostname
+        self._port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        self._base_path = parsed.path.rstrip("/")
+        self._api_key = api_key or None
+        self._timeout = float(timeout)
+        self.collection = collection
+        self._db = threading.RLock()
+        self._conn = None
+
+    def _connect(self):
+        import http.client
+        if self._conn is None:
+            cls = http.client.HTTPSConnection if self._scheme == "https" else http.client.HTTPConnection
+            self._conn = cls(self._host, self._port, timeout=self._timeout)
+        return self._conn
+
+    def close(self):
+        with self._db:
+            self._close_conn()
+
+    def _close_conn(self):
+        if self._conn is not None:
+            with contextlib.suppress(Exception):
+                self._conn.close()
+            self._conn = None
+
+    def _req(self, method, path, body=None):
+        import http.client
+        full_path = self._base_path + path
+        headers = {"Accept": "application/json", "Connection": "keep-alive"}
+        if self._api_key:
+            headers["api-key"] = self._api_key
+        data = None
+        if body is not None:
+            data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        last_err = None
+        for attempt in range(2):
+            conn = self._connect()
+            try:
+                conn.request(method, full_path, body=data, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+                if resp.status >= 400:
+                    raise RuntimeError("Qdrant HTTP %d on %s %s: %s" % (resp.status, method, path, raw[:240].decode("utf-8", "replace")))
+                return json.loads(raw) if raw else {}
+            except (http.client.HTTPException, OSError) as e:
+                last_err = e
+                self._close_conn()
+                if attempt == 1:
+                    raise
+        raise last_err
+
+    def ping(self):
+        with self._db:
+            return self._req("GET", "/collections")
+
+    def open(self, manifest):
+        with self._db:
+            res = self._req("GET", "/collections/%s/exists" % self.collection)
+            return bool((res.get("result") or {}).get("exists"))
+
+    def reset(self, dim):
+        with self._db:
+            if self.open(None):
+                self._req("DELETE", "/collections/%s" % self.collection)
+            self._req("PUT", "/collections/%s" % self.collection, {
+                "vectors": {"dense": {"size": int(dim), "distance": "Cosine"}},
+                "sparse_vectors": {"sparse": {"modifier": "idf"}},
+            })
+            for key in ("shelf", "project", "path", "title") + LABEL_FIELDS:
+                self._req("PUT", "/collections/%s/index?wait=true" % self.collection,
+                          {"field_name": key, "field_schema": "keyword"})
+            self._req("PUT", "/collections/%s/index?wait=true" % self.collection,
+                      {"field_name": "day", "field_schema": "integer"})
+
+    def upsert(self, points):
+        structs = [{
+            "id": pid,
+            "payload": dict(payload, day=day_of(payload.get("date"))),
+            "vector": {
+                "dense": [float(x) for x in dense],
+                "sparse": {"indices": [int(i) for i in sp[0]], "values": [float(v) for v in sp[1]]},
+            },
+        } for pid, dense, sp, payload in points]
+        if structs:
+            with self._db:
+                self._req("PUT", "/collections/%s/points?wait=true" % self.collection, {"points": structs})
+
+    def delete(self, ids):
+        ids = list(ids)
+        with self._db:
+            for n in range(0, len(ids), 512):
+                self._req("POST", "/collections/%s/points/delete?wait=true" % self.collection,
+                          {"points": ids[n:n + 512]})
+
+    def repath(self, mapping):
+        if not mapping:
+            return 0
+        changed = 0
+        with self._db:
+            for old_p, new_p in mapping.items():
+                if old_p != new_p:
+                    self._req("POST", "/collections/%s/points/payload?wait=true" % self.collection, {
+                        "payload": {"path": new_p},
+                        "filter": {"must": [{"key": "path", "match": {"value": old_p}}]},
+                    })
+                    changed += 1
+        return changed
+
+    def commit(self):
+        return None
+
+    @staticmethod
+    def _filter(flt):
+        must = []
+        if flt.get("shelves") is not None:
+            must.append({"key": "shelf", "match": {"any": list(flt["shelves"])}})
+        project, game = flt.get("project"), flt.get("game")
+        if project and game == "this":
+            must.append({"key": "project", "match": {"value": project}})
+        elif project and game != "general":
+            must.append({"should": [{"key": "project", "match": {"value": ""}},
+                                    {"key": "project", "match": {"value": project}}]})
+        else:
+            must.append({"key": "project", "match": {"value": "\x00" if game == "this" else ""}})
+        for key in LABEL_FIELDS:
+            if flt.get(key):
+                must.append({"key": key, "match": {"any": list(flt[key])}})
+        if flt.get("since"):
+            must.append({"key": "day", "range": {"gte": int(flt["since"])}})
+        out = {"must": must}
+        if project and flt.get("hide_team"):
+            out["must_not"] = [{"must": [
+                {"key": "shelf", "match": {"value": "team"}},
+                {"key": "project", "match": {"value": ""}},
+                {"key": "title", "match": {"any": list(flt["hide_team"])}},
+            ]}]
+        return out
+
+    @staticmethod
+    def _points(res):
+        r = res.get("result")
+        if isinstance(r, dict):
+            return r.get("points") or []
+        return r if isinstance(r, list) else []
+
+    def search(self, dense, sparse, flt):
+        f = self._filter(flt)
+        prefetch = [{"query": [float(x) for x in dense], "using": "dense", "limit": PREFETCH, "filter": f}]
+        if len(sparse[0]):
+            prefetch.append({
+                "query": {"indices": [int(i) for i in sparse[0]], "values": [float(v) for v in sparse[1]]},
+                "using": "sparse", "limit": PREFETCH, "filter": f,
+            })
+        with self._db:
+            res = self._req("POST", "/collections/%s/points/query" % self.collection, {
+                "prefetch": prefetch, "query": {"fusion": "rrf"}, "limit": FUSED, "with_payload": True,
+            })
+        return [p["payload"] for p in self._points(res) if p.get("payload")]
+
+    def rankings(self, dense, sparse, flt, keys=(), limit=PREFETCH):
+        f, dense = self._filter(flt), [float(x) for x in dense]
+        with self._db:
+            res_d = self._req("POST", "/collections/%s/points/query" % self.collection, {
+                "query": dense, "using": "dense", "filter": f, "limit": int(limit), "with_payload": True,
+            })
+        dense_top = [p["payload"] for p in self._points(res_d) if p.get("payload")]
+        sparse_top = []
+        if len(sparse[0]):
+            sq = {"indices": [int(i) for i in sparse[0]], "values": [float(v) for v in sparse[1]]}
+            with self._db:
+                res_s = self._req("POST", "/collections/%s/points/query" % self.collection, {
+                    "query": sq, "using": "sparse", "filter": f, "limit": int(limit), "with_payload": True,
+                })
+            sparse_top = [p["payload"] for p in self._points(res_s) if p.get("payload")]
+        kw, seen = [], set()
+        if keys:
+            best = self._best(dense, f, keys)
+            for key in keys:
+                if (hit := best.get(tuple(key))) and hit[1].get("id") not in seen:
+                    seen.add(hit[1].get("id"))
+                    kw.append(hit[1])
+        return dense_top, sparse_top, kw
+
+    def _best(self, dense, f, keys):
+        titles = sorted({k[1] for k in keys})
+        if not titles:
+            return {}
+        kf = {"must": [f, {"key": "title", "match": {"any": titles}}]}
+        with self._db:
+            res = self._req("POST", "/collections/%s/points/scroll" % self.collection, {
+                "filter": kf, "limit": 4096, "with_payload": True, "with_vector": ["dense"],
+            })
+        pts = self._points(res)
+        dense = [float(x) for x in dense]
+        qn, best = math.sqrt(sum(x * x for x in dense)) or 1.0, {}
+        for p in pts:
+            pay, vec = p.get("payload") or {}, p.get("vector")
+            vec = vec.get("dense") if isinstance(vec, dict) else vec
+            if not pay or not vec:
+                continue
+            sim = sum(a * b for a, b in zip(dense, vec)) / (qn * (math.sqrt(sum(x * x for x in vec)) or 1.0))
+            for key in ((pay.get("shelf"), pay.get("title"), None), (pay.get("shelf"), pay.get("title"), pay.get("i"))):
+                if key not in best or sim > best[key][0]:
+                    best[key] = (sim, pay)
+        return best
+
+    def best_parts(self, dense, flt, keys):
+        best = self._best(dense, self._filter(flt), keys)
+        return {tuple(k): best[tuple(k)] for k in keys if tuple(k) in best}
+
+    def count_path(self, path):
+        f = {"must": [{"key": "path", "match": {"value": path}}]}
+        with self._db:
+            res = self._req("POST", "/collections/%s/points/count" % self.collection, {"filter": f, "exact": True})
+            return int((res.get("result") or {}).get("count", 0))
+
 class _Snapshot:
     def __init__(self, np, st, shelves):
         n = self.n = st.n

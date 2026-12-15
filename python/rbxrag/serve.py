@@ -265,7 +265,7 @@ def heavy_factory(data, qdrant_url, qdrant_key, ollama_url=None):
         import warnings
         from rbxrag.engine import PLANS, Engine, KeywordRanker
         from rbxrag.models import OLLAMA_URL, HeavyEmbedders
-        from rbxrag.stores import SqliteStore
+        from rbxrag.stores import QdrantHttpStore, SqliteStore
         from rbxrag.setup import missing_models, models_dir
         if missing := missing_models("heavy", data):
             raise RuntimeError("The reranker is not downloaded yet (missing: %s). Run step 4 (Start the reranker)." % ", ".join(missing))
@@ -275,18 +275,15 @@ def heavy_factory(data, qdrant_url, qdrant_key, ollama_url=None):
         if not qdrant_url or str(qdrant_url).strip().lower() == "sqlite":
             return Engine(SqliteStore(folder), emb, os.path.join(folder, "manifest.json"),
                           keyword=KeywordRanker(), plan=PLANS["heavy"])
-        from qdrant_client import QdrantClient
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            client = QdrantClient(url=qdrant_url, api_key=qdrant_key or None, check_compatibility=False, timeout=30)
+        store = QdrantHttpStore(qdrant_url, api_key=qdrant_key or None, timeout=30)
         for attempt in range(30):
             try:
-                client.get_collections()
+                store.ping()
                 break
             except Exception as e:
                 if attempt == 29: raise RuntimeError("Qdrant is not answering at %s (%s)." % (qdrant_url, type(e).__name__))
                 time.sleep(1.0)
-        return Engine(client, emb, os.path.join(folder, "manifest.json"), keyword=KeywordRanker(), plan=PLANS["heavy"])
+        return Engine(store, emb, os.path.join(folder, "manifest.json"), keyword=KeywordRanker(), plan=PLANS["heavy"])
     return make
 
 def watch_parent(stream, gone):

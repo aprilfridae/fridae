@@ -58,7 +58,19 @@ def main():
     macos = os.path.join(app, "Contents", "MacOS")
     os.makedirs(macos)
     # the tools go in Resources: code signing allows only programs in Contents/MacOS
-    shutil.copytree(os.path.join(dist, TOOLS_NAME), os.path.join(app, "Contents", "Resources", "tools"), symlinks=True)
+    tools_dst = os.path.join(app, "Contents", "Resources", "tools")
+    shutil.copytree(os.path.join(dist, TOOLS_NAME), tools_dst, symlinks=True)
+    # strip debug/local symbols from bundled Mach-O libraries before ad-hoc codesign
+    strip_exe = shutil.which("strip")
+    internal = os.path.join(tools_dst, "_internal")
+    if strip_exe and os.path.isdir(internal):
+        for root, _dirs, files in os.walk(internal):
+            for name in files:
+                if not name.endswith((".so", ".dylib")):
+                    continue
+                p = os.path.join(root, name)
+                if not os.path.islink(p):
+                    subprocess.run([strip_exe, "-x", p], capture_output=True)
     # cargo's output folder: CARGO_TARGET_DIR when it is set (relative to where cargo ran), else app-rs/target
     target = os.path.join(KIT, "app-rs", os.environ.get("CARGO_TARGET_DIR") or "target")
     shutil.copyfile(os.path.join(target, "release", "fridae"), os.path.join(macos, APP_NAME))
@@ -92,7 +104,7 @@ def main():
         os.symlink("/Applications", os.path.join(stage, "Applications"))
         if os.path.exists(dmg):
             os.remove(dmg)
-        run("hdiutil", "create", "-volname", APP_NAME, "-srcfolder", stage, "-format", "UDZO", "-ov", dmg)
+        run("hdiutil", "create", "-volname", APP_NAME, "-srcfolder", stage, "-format", "UDZO", "-imagekey", "zlib-level=9", "-ov", dmg)
     print("Built", dmg)
 
     # Self-installing .tar.gz archive for macOS auto-update on reopen (never a .zip, which Windows picks first).

@@ -1,4 +1,5 @@
 /* Entry bundle: core chat & sidebar load immediately; secondary screens split into lazy /chunks/* modules. */
+import "./base.css";
 import { render, type ComponentType } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { Asks } from "./remote/Pair";
@@ -6,7 +7,7 @@ import { bootApp } from "./app/events";
 import { store, useStore, type State } from "./store";
 import { host, setHost } from "./host";
 import * as ai from "./ai";
-import { Lightbox, zoom } from "./review/Lightbox";
+import { zoom } from "./review/zoom";
 import { closeSettings, openSettings, showPage } from "./settings/state";
 import { skCount, skOpen } from "./settings/skills-data";
 import { Sidebar, SideOver } from "./sidebar/Sidebar";
@@ -22,16 +23,19 @@ import "./routines/routines.css";
 import "./agents/agents.css";
 import "./overview/overview.css";
 import "./remote/remote.css";
+import "./setup/setup.css";
+import "./palette/palette.css";
+import "./project/issues.css";
+import "./project/projectScripts.css";
 import "./ui/window.css";
 import "./ui/slide.css";
 import { ChatMain, TopBar, chat } from "./chat/index";
 import { onEngine } from "./promos/engine";
 import { addPaths, loadPromos, prNote, promoPick, promoProj, upsert } from "./promos/lib";
-import { NewProject, newProject } from "./project/NewProject";
 import { ProjectPanel, project } from "./project/Project";
 import { WindowBar, setUpFrame } from "./ui/WindowBar";
 import { api } from "./api";
-import { Palette } from "./palette/Palette";
+import { pal } from "./palette/state";
 import { installKeys, run as runCommand } from "./palette/commands";
 import * as remoteRoute from "./remote/route";
 import { boxStatus, start as startRemote, withHistory, withProjects } from "./remote/remote";
@@ -56,8 +60,32 @@ function gatedLazy<P extends Record<string, any>>(pickOpen: (s: State) => boolea
   };
 }
 
+const newProject = {
+  open() { host.loadProjects(); setTimeout(() => (document.getElementById("np-name") as HTMLInputElement | null)?.focus(), 0); },
+};
+
+let PaletteCached: ComponentType<any> | null = null, palettePending: Promise<ComponentType<any>> | null = null;
+function LazyPalette() {
+  const open = pal.use().open, [Comp, setComp] = useState<ComponentType<any> | null>(() => PaletteCached);
+  useEffect(() => {
+    if (!open || PaletteCached) return;
+    let alive = true;
+    palettePending = palettePending || import("./palette/Palette").then((m) => {
+      PaletteCached = m.Palette;
+      const cur = pal.get();
+      if (cur.open) pal.set({ ...cur, n: cur.n + 1 });
+      return m.Palette;
+    });
+    void palettePending.then((c) => { if (alive) setComp(() => c); }, () => { palettePending = null; });
+    return () => { alive = false; };
+  }, [open]);
+  return Comp ? <Comp /> : null;
+}
+
 const screens: Record<string, ComponentType<any>> = {
-  lightbox: Lightbox, sidebar: Sidebar, "side-over": SideOver, chat: ChatMain, "chat-top": TopBar, newproj: NewProject, project: ProjectPanel, "win-bar": WindowBar,
+  sidebar: Sidebar, "side-over": SideOver, chat: ChatMain, "chat-top": TopBar, project: ProjectPanel, "win-bar": WindowBar,
+  lightbox: gatedLazy((s) => !!s.light, () => import("./review/Lightbox").then((m) => m.Lightbox), true),
+  newproj: gatedLazy((s) => s.nav.view === "newproj", () => import("./project/NewProject").then((m) => m.NewProject)),
   settings: gatedLazy((s) => s.settings.open, () => import("./settings/Settings").then((m) => m.Settings)),
   usage: gatedLazy((s) => s.usageOpen, () => import("./usage/UsageWindow").then((m) => m.UsageWindow)),
   promos: gatedLazy((s) => s.nav.view === "promos", () => import("./promos/Promos").then((m) => m.Promos)),
@@ -98,7 +126,7 @@ w.fridae = {
 };
 
 setUpFrame();
-mountOverlay("pal-host", <Palette />);
+mountOverlay("pal-host", <LazyPalette />);
 installKeys();
 mountOverlay("asks-host", <Asks />);
 installCopyClean();

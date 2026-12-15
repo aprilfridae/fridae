@@ -1,5 +1,6 @@
 import { CompactNav } from "./CompactNav";
-import { useEffect, useLayoutEffect } from "preact/hooks";
+import type { ComponentType } from "preact";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { DeleteChat } from "./DeleteChat";
 import { DeleteProject } from "./DeleteProject";
@@ -13,8 +14,21 @@ import "./sidebar.css";
 import { SideHead } from "./SideHead";
 import { PromoNav } from "../promos/PromoNav";
 import { OvNav } from "../overview/OvNav";
-import { SetupWizard } from "../setup/SetupWizard";
 import { SettleNotice } from "./SettleNotice";
+
+let SetupCached: ComponentType | null = null, setupPending: Promise<ComponentType> | null = null;
+function LazySetupWizard() {
+  const active = useStore((s) => !!s.status.first_run || s.wizardPreview);
+  const [Comp, setComp] = useState<ComponentType | null>(() => SetupCached);
+  useEffect(() => {
+    if (!active || SetupCached) return;
+    let alive = true;
+    setupPending = setupPending || import("../setup/SetupWizard").then((m) => (SetupCached = m.SetupWizard));
+    void setupPending.then((c) => { if (alive) setComp(() => c); }, () => { setupPending = null; });
+    return () => { alive = false; };
+  }, [active]);
+  return Comp && active ? <Comp /> : null;
+}
 
 export function Sidebar() {
   const busy = useStore((s) => s.chats.some((p) => p.busy));
@@ -39,5 +53,5 @@ export function Sidebar() {
 }
 
 export function SideOver() {
-  return <><CompactNav /><ProjectMenu /><DeleteProject /><DeleteChat /><SetupWizard /></>;
+  return <><CompactNav /><ProjectMenu /><DeleteProject /><DeleteChat /><LazySetupWizard /></>;
 }

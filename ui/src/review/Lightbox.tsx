@@ -2,11 +2,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { X } from "../ui/icons";
 import { store, useStore, type Light } from "../store";
+export { zoom } from "./zoom";
 
-export function zoom(src: string, list?: string[], from?: HTMLElement | null) {
-  const all = list?.length ? list : [src];
-  store.set({ light: { list: all, at: Math.max(0, all.indexOf(src)), from: from || null } });
-}
 function close() {
   const l = store.get().light;
   if (!l) return;

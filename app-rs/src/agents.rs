@@ -797,13 +797,13 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").unw
 const BUS_CAP: usize = 2_048;
 const ERROR_RING_CAP: usize = 64;
 
-/// A bus event, pre-serialized once so every SSE client can write the same `Arc<str>` bytes with no
-/// per-client `serde_json` work. `is_terminal` is the kinds after which the page should stop burst-gathering.
+/// A bus event, pre-serialized once so every SSE and `/api/events` client writes the same `Arc<str>` bytes
+/// without per-client `serde_json` work or retaining duplicate `serde_json::Value` trees in the ring buffer.
 #[derive(Clone)]
 pub struct BusEvent {
     pub id: usize,
     pub is_terminal: bool,
-    pub value: Arc<Value>,
+    pub is_global: bool,
     pub json: Arc<str>,
 }
 
@@ -838,11 +838,11 @@ impl BusState {
                 self.errors.push_back(t.to_string());
             }
         }
+        let is_global = ev.get("agent").is_none_or(Value::is_null);
         ev.insert("kind".into(), Value::String(kind.to_string()));
         ev.insert("id".into(), Value::from(id));
-        let value = Arc::new(Value::Object(ev));
-        let json: Arc<str> = match serde_json::to_string(&*value) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
-        self.items.push_back(BusEvent { id, is_terminal: terminal_kind(kind), value, json });
+        let json: Arc<str> = match serde_json::to_string(&Value::Object(ev)) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
+        self.items.push_back(BusEvent { id, is_terminal: terminal_kind(kind), is_global, json });
         while self.items.len() > BUS_CAP {
             self.items.pop_front();
             self.base_id += 1;
@@ -891,10 +891,6 @@ impl Bus {
         self.state.lock().unwrap().next_id.saturating_sub(1)
     }
 
-    pub fn after_arc(&self, n: usize, wait: f64) -> Vec<Arc<Value>> {
-        self.after_events(n, wait).into_iter().map(|e| e.value).collect()
-    }
-
     /// Events after `n`, with their pre-serialized JSON and terminal flag, cloning only `Arc`s.
     pub fn after_events(&self, n: usize, wait: f64) -> Vec<BusEvent> {
         let mut state = self.state.lock().unwrap();
@@ -906,7 +902,10 @@ impl Bus {
     }
 
     pub fn after(&self, n: usize, wait: f64) -> Vec<Value> {
-        self.after_arc(n, wait).into_iter().map(|v| (*v).clone()).collect()
+        self.after_events(n, wait)
+            .into_iter()
+            .filter_map(|e| serde_json::from_str::<Value>(&e.json).ok())
+            .collect()
     }
 
     pub fn recent_errors(&self) -> Vec<String> { self.state.lock().unwrap().errors.iter().cloned().collect() }
@@ -915,27 +914,14 @@ impl Bus {
 /// Long-poll endpoint helper: serves from `BUS` when no required events were evicted, or builds a lossless snapshot
 /// from live `AGENTS` + sanitized `st.log` + non-agent ring events so reloads and phones stay in sync indefinitely.
 pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
-    events_after_arc(after, wait).into_iter().map(|v| Arc::try_unwrap(v).unwrap_or_else(|a| (*a).clone())).collect()
+    events_after_sse(after, wait)
+        .into_iter()
+        .filter_map(|e| serde_json::from_str::<Value>(&e.json).ok())
+        .collect()
 }
 
-/// Zero-clone event fetch for HTTP/SSE streaming: avoids cloning `serde_json::Value` trees on the hot in-window path.
-pub fn events_after_arc(after: usize, wait: f64) -> Vec<Arc<Value>> {
-    let live = {
-        let state = BUS.state.lock().unwrap();
-        let last_id = state.next_id.saturating_sub(1);
-        let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
-        if in_window {
-            drop(state);
-            return BUS.after_arc(after, wait);
-        }
-        drop(state);
-        agents()
-    };
-    events_after_with(&BUS, &live, after, wait).into_iter().map(Arc::new).collect()
-}
-
-/// SSE event fetch: the hot in-window path clones only `BusEvent` `Arc`s (no JSON serialization); the rare
-/// eviction fallback builds the hydration snapshot and serializes each replay event exactly once.
+/// SSE & `/api/events` fetch: the hot in-window path clones only `BusEvent` `Arc<str>` handles (zero JSON
+/// serialization); the rare eviction fallback builds the hydration snapshot and serializes each replay event once.
 pub fn events_after_sse(after: usize, wait: f64) -> Vec<BusEvent> {
     let live = {
         let state = BUS.state.lock().unwrap();
@@ -953,9 +939,9 @@ pub fn events_after_sse(after: usize, wait: f64) -> Vec<BusEvent> {
         .map(|val| {
             let id = val["id"].as_u64().unwrap_or(0) as usize;
             let is_terminal = val["kind"].as_str().is_some_and(terminal_kind);
-            let value = Arc::new(val);
-            let json: Arc<str> = match serde_json::to_string(&*value) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
-            BusEvent { id, is_terminal, value, json }
+            let is_global = val.get("agent").is_none_or(Value::is_null);
+            let json: Arc<str> = match serde_json::to_string(&val) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
+            BusEvent { id, is_terminal, is_global, json }
         })
         .collect()
 }
@@ -969,7 +955,12 @@ fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: 
             drop(state);
             return bus.after(after, wait);
         }
-        let globals: Vec<Value> = state.items.iter().filter(|e| e.value["agent"].is_null()).map(|e| (*e.value).clone()).collect();
+        let globals: Vec<Value> = state
+            .items
+            .iter()
+            .filter(|e| e.is_global)
+            .filter_map(|e| serde_json::from_str::<Value>(&e.json).ok())
+            .collect();
         (last_id, globals)
     };
     let mut ceiling = last_id;
@@ -3879,6 +3870,13 @@ fn tag_log_event(e: &Value, agent_id: &str) -> Option<(String, Value)> {
     shown.remove("kind");
     shown.insert("agent".into(), json!(agent_id));
     Some((kind.into(), Value::Object(shown)))
+}
+
+fn tag_log_event_owned(mut e: Value, agent_id: &str) -> Option<(String, Value)> {
+    let shown = e.as_object_mut()?;
+    let kind = shown.remove("kind").and_then(|v| match v { Value::String(s) => Some(s), _ => None })?;
+    shown.insert("agent".into(), Value::String(agent_id.to_string()));
+    Some((kind, e))
 }
 
 fn emit_log_to_bus(agent_id: &str, events: &[Value]) {
@@ -8521,7 +8519,11 @@ fn read_chat_json(chat_id: &str) -> Option<Value> {
 /// Reopen the chats that were open last time.
 pub fn restore_open() -> usize {
     let listed = crate::chat_db::ChatDb::shared().load_open_ids();
-    listed.iter().filter(|id| open_chat(id).is_some()).count()
+    let count = listed.iter().filter(|id| open_chat(id).is_some()).count();
+    if count > 0 {
+        paths::return_freed_memory();
+    }
+    count
 }
 
 fn chat_file(chat_id: &str) -> PathBuf {
@@ -8950,44 +8952,47 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         return Some(a);
     }
     crate::orchestrator::EFFECTS.await_pending(&chat_id);
-    let d = read_chat_json(&chat_id)?;
+    let mut d = read_chat_json(&chat_id)?;
     let agent = Agent::new(chat_id, d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"));
-    let s_opt = |k: &str| d[k].as_str().map(str::to_string);
-    let b_or = |k: &str| d[k].as_bool().unwrap_or(false);
+    let s_opt = |d: &Value, k: &str| d[k].as_str().map(str::to_string);
+    let b_or = |d: &Value, k: &str| d[k].as_bool().unwrap_or(false);
     let (replayed, restored_q) = {
         let mut st = agent.lock();
-        st.team = s_opt("team");
-        st.result_written = b_or("result_written");
+        st.team = s_opt(&d, "team");
+        st.result_written = b_or(&d, "result_written");
         st.turned = true;
         st.named = true;
-        st.session = s_opt("session");
-        st.project = s_opt("project");
-        st.role = s_opt("role");
-        st.expert = s_opt("expert");
-        st.expert_text = s_opt("expert_text");
-        st.parent = s_opt("parent");
+        st.session = s_opt(&d, "session");
+        st.project = s_opt(&d, "project");
+        st.role = s_opt(&d, "role");
+        st.expert = s_opt(&d, "expert");
+        st.expert_text = s_opt(&d, "expert_text");
+        st.parent = s_opt(&d, "parent");
         st.ai = Some(d["ai"].as_str().unwrap_or("claude").to_string());
-        st.model = s_opt("model");
-        st.handover = s_opt("handover");
+        st.model = s_opt(&d, "model");
+        st.handover = s_opt(&d, "handover");
         st.handover_summary = Stored::read(&d["handover_summary"]);
         st.carry = CarryWaiting::read(&d["carry"]);
         st.carry_fallback = d["carry_fallback"].as_str().map(|h| (Some(h.to_string()), None));
-        st.account_name = s_opt("account_name");
+        st.account_name = s_opt(&d, "account_name");
         st.account = d["account"].as_u64().filter(|a| *a <= crate::accounts::MOST as u64 + 1).unwrap_or(0) as u8;
         st.account_at = d["account_at"]
             .as_f64()
             .filter(|t| *t > 0.0)
             .unwrap_or_else(|| if st.account >= 1 { d["updated"].as_f64().filter(|t| *t > 0.0).unwrap_or_else(paths::now_secs) } else { 0.0 });
-        st.account_pinned = b_or("account_pinned");
-        st.account_pick = s_opt("account_pick");
-        st.pinned = b_or("pinned");
-        st.persistent = b_or("persistent");
+        st.account_pinned = b_or(&d, "account_pinned");
+        st.account_pick = s_opt(&d, "account_pick");
+        st.pinned = b_or(&d, "pinned");
+        st.persistent = b_or(&d, "persistent");
         st.agent_owner = d["agent_owner"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         st.org = Org::read(&d);
         st.tree = crate::chat_tree::ChatTree::read(&d["tree"]);
-        st.tree_borrowed = st.tree.is_some() && b_or("tree_borrowed");
-        st.tree_wanted = st.tree.is_none() && b_or("tree_wanted");
-        st.log = d["events"].as_array().into_iter().flatten().filter(|e| e["kind"].is_string()).cloned().collect();
+        st.tree_borrowed = st.tree.is_some() && b_or(&d, "tree_borrowed");
+        st.tree_wanted = st.tree.is_none() && b_or(&d, "tree_wanted");
+        let mut loaded_events = d.get_mut("events").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+        loaded_events.retain(|e| e["kind"].is_string());
+        loaded_events.shrink_to_fit();
+        st.log = loaded_events;
         st.sync_user_count();
         (st.swap_told, st.told) = told_from_log(&st.log);
         st.ctx = context_from_log(&st.log);
@@ -9005,6 +9010,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         }
         all.push(agent.clone());
     }
+    let ended_with_done = replayed.last().is_some_and(|e| e["kind"] == "done");
     let mut batch: Vec<(String, Value)> = Vec::with_capacity(replayed.len() + 3);
     let push_with_agent = |batch: &mut Vec<(String, Value)>, kind: &str, mut val: Value| {
         if let Some(o) = val.as_object_mut() {
@@ -9019,7 +9025,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
             batch.push(("account_pick".into(), json!({"agent": agent.id, "account": place})));
         }
     }
-    batch.extend(replayed.iter().filter_map(|e| tag_log_event(e, &agent.id)));
+    batch.extend(replayed.into_iter().filter_map(|e| tag_log_event_owned(e, &agent.id)));
     if let Some(p) = agent.project().filter(|p| !p.is_empty()) {
         push_with_agent(&mut batch, "project", projects::describe(&p));
     }
@@ -9030,7 +9036,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     if let Some(t) = tree {
         push_with_agent(&mut batch, "tree", t);
     }
-    if !replayed.last().is_some_and(|e| e["kind"] == "done") {
+    if !ended_with_done {
         batch.push(("done".into(), json!({"agent": agent.id})));
     }
     if let Some(q) = restored_q {

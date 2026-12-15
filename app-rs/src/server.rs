@@ -164,8 +164,7 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
     let ctype = content_type_for(&path);
     let scriptable = sandbox && rc::is_scriptable_type(ctype);
     let effective_ctype = if scriptable { "text/plain; charset=utf-8" } else { ctype };
-    let Ok(mut file) = fs::File::open(&path) else { return media::missing() };
-    let Some(meta) = file.metadata().ok().filter(|m| m.is_file()) else { return media::missing() };
+    let Some(meta) = fs::metadata(&path).ok().filter(|m| m.is_file()) else { return media::missing() };
     let (len, tag, last_mod) = (meta.len(), media::file_etag(&meta), meta.modified().ok().map(media::http_date));
 
     let mut headers = vec![header("ETag", &tag), header("Cache-Control", cache_ctl), header("X-Content-Type-Options", "nosniff")];
@@ -195,6 +194,7 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
                 if head_only {
                     return stream_resp(206, headers, Box::new(std::io::empty()), Some(n as usize));
                 }
+                let Ok(mut file) = fs::File::open(&path) else { return media::missing() };
                 if file.seek(SeekFrom::Start(start)).is_err() {
                     return media::missing();
                 }
@@ -219,12 +219,12 @@ impl Read for ArcBytesReader {
     }
 }
 
-const GZIP_CACHE_MAX_FILES: usize = 48;
+const GZIP_CACHE_MAX_FILES: usize = 96;
 const GZIP_CACHE_MAX_SRC_BYTES: u64 = 1024 * 1024;
 static GZIP_CACHE: std::sync::LazyLock<Mutex<HashMap<PathBuf, (String, Arc<Vec<u8>>)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn cached_gzip(path: &Path, tag: &str, mut file: fs::File) -> Option<Arc<Vec<u8>>> {
+fn cached_gzip(path: &Path, tag: &str, src_len: u64) -> Option<Arc<Vec<u8>>> {
     {
         let cache = GZIP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((cached_tag, bytes)) = cache.get(path)
@@ -233,9 +233,12 @@ fn cached_gzip(path: &Path, tag: &str, mut file: fs::File) -> Option<Arc<Vec<u8>
             return Some(bytes.clone());
         }
     }
-    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+    let mut file = fs::File::open(path).ok()?;
+    let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity((src_len as usize / 3).max(512)), flate2::Compression::new(6));
     std::io::copy(&mut file, &mut enc).ok()?;
-    let gz = Arc::new(enc.finish().ok()?);
+    let mut raw = enc.finish().ok()?;
+    raw.shrink_to_fit();
+    let gz = Arc::new(raw);
     let mut cache = GZIP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= GZIP_CACHE_MAX_FILES && !cache.contains_key(path) {
         cache.clear();
@@ -253,7 +256,7 @@ fn cached_gzip(path: &Path, tag: &str, mut file: fs::File) -> Option<Arc<Vec<u8>
     } else if compressible && accepts_gzip(accept_encoding) {
         headers.push(header("Content-Encoding", "gzip"));
         if len <= GZIP_CACHE_MAX_SRC_BYTES
-            && let Some(gz) = cached_gzip(&path, &tag, file)
+            && let Some(gz) = cached_gzip(&path, &tag, len)
         {
             let gz_len = gz.len();
             return stream_resp(200, headers, Box::new(ArcBytesReader { data: gz, pos: 0 }), Some(gz_len));
@@ -261,6 +264,7 @@ fn cached_gzip(path: &Path, tag: &str, mut file: fs::File) -> Option<Arc<Vec<u8>
         let Ok(file) = fs::File::open(&path) else { return media::missing() };
         stream_resp(200, headers, Box::new(flate2::read::GzEncoder::new(file, flate2::Compression::new(6))), None)
     } else {
+        let Ok(file) = fs::File::open(&path) else { return media::missing() };
         stream_resp(200, headers, Box::new(file), Some(len as usize))
     }
 }
@@ -460,23 +464,20 @@ fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
     write_sse_end(&mut *w);
 }
 
-struct ArcValues<'a>(&'a [Arc<Value>]);
-
-impl serde::Serialize for ArcValues<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
-        for v in self.0 {
-            seq.serialize_element(&**v)?;
+fn events_json_bytes(evs: &[agents::BusEvent], boot: &str) -> Vec<u8> {
+    let cap = 32 + boot.len() + evs.iter().map(|e| e.json.len() + 1).sum::<usize>();
+    let mut out = Vec::with_capacity(cap);
+    out.extend_from_slice(b"{\"events\":[");
+    for (i, ev) in evs.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
         }
-        seq.end()
+        out.extend_from_slice(ev.json.as_bytes());
     }
-}
-
-#[derive(serde::Serialize)]
-struct EventsPayload<'a> {
-    events: ArcValues<'a>,
-    boot: &'a str,
+    out.extend_from_slice(b"],\"boot\":");
+    let _ = serde_json::to_writer(&mut out, boot);
+    out.push(b'}');
+    out
 }
 
 fn get(path: &str, url: &str) -> Reply {
@@ -504,8 +505,8 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/events" => {
             let after = rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
             let wait = rc::query_param(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
-            let evs = agents::events_after_arc(after, wait);
-            let body = serde_json::to_vec(&EventsPayload { events: ArcValues(&evs), boot: &BOOT }).unwrap_or_default();
+            let evs = agents::events_after_sse(after, wait);
+            let body = events_json_bytes(&evs, &BOOT);
             Response::from_data(body).with_header(header("Content-Type", "application/json; charset=utf-8")).with_header(header("Cache-Control", "no-store"))
         }
         "/api/history" => {

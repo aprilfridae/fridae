@@ -513,8 +513,8 @@ struct Entry { id: String, stamp: Stamp, meta: Meta, units: Vec<UnitMeta>, posts
 #[derive(Clone, Copy)]
 struct Block { slot: u32, start: u32, len: u32 }
 
-const LOG_CACHE_MAX_ENTRIES: usize = 384;
-const LOG_CACHE_MAX_BYTES: usize = 12 * 1024 * 1024;
+const LOG_CACHE_MAX_ENTRIES: usize = 64;
+const LOG_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 struct CachedLog {
     stamp: Stamp,

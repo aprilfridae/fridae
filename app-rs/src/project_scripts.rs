@@ -1089,7 +1089,7 @@ mod tests {
         let mut out = VecDeque::new();
         let mut total = 0u64;
         let mut tracker = OutputPorts::default();
-        let mut push = |lines: &mut VecDeque<String>, total: &mut u64, line: &str| {
+        let push = |lines: &mut VecDeque<String>, total: &mut u64, line: &str| {
             lines.push_back(line.to_string());
             *total += 1;
         };

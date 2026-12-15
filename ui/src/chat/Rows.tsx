@@ -1,7 +1,7 @@
 import { createContext, type ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, withToken } from "../api";
-import { zoom } from "../review/Lightbox";
+import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
 import { caps, pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";

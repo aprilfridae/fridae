@@ -5,7 +5,7 @@ import { CardFold } from "../chat/CardFold";
 import { fresh } from "../chat/chatStore";
 import { api } from "../api";
 import { store } from "../store";
-import { zoom } from "./Lightbox";
+import { zoom } from "./zoom";
 import { isClip, mediaUrl, useKept, type Answer, type Kept, type Thing } from "./model";
 
 const Tick = <svg class="b-ico tick" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 7.4 5.6 10.4 11.5 3.8" pathLength="1" /></svg>;

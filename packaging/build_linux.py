@@ -151,6 +151,35 @@ The service expects this folder at ~/.local/opt/fridae (edit ExecStart= otherwis
 """
 
 
+def strip_bundled_libs(folder):
+    """Strip debug info and unneeded symbols from bundled shared libraries inside _internal/."""
+    strip_exe = shutil.which("strip")
+    internal = os.path.join(folder, "_internal")
+    if not strip_exe or not os.path.isdir(internal):
+        return
+    before = after = count = 0
+    for root, _dirs, files in os.walk(internal):
+        for name in files:
+            if not (name.endswith(".so") or ".so." in name):
+                continue
+            path = os.path.join(root, name)
+            if os.path.islink(path):
+                continue
+            try:
+                sz = os.path.getsize(path)
+                r = subprocess.run([strip_exe, "--strip-unneeded", path], capture_output=True)
+                if r.returncode == 0:
+                    nsz = os.path.getsize(path)
+                    before += sz
+                    after += nsz
+                    count += 1
+            except OSError:
+                pass
+    if count:
+        print("Stripped %d bundled libraries: %.1f MB -> %.1f MB (saved %.1f MB)"
+              % (count, before / 1e6, after / 1e6, (before - after) / 1e6))
+
+
 def build_folder(headless=False):
     """The UI bundle, the Rust program and the PyInstaller tools, as one folder. Returns its path. `headless`: the
     server build, with no window (no GTK or WebKit needed to run it)."""
@@ -167,6 +196,7 @@ def build_folder(headless=False):
     dist, work = os.path.join(OUT, "dist-headless" if headless else "dist"), os.path.join(OUT, "build")
     run(sys.executable, "-m", "PyInstaller", os.path.join(HERE, "rbxkit.spec"), "--noconfirm", "--distpath", dist, "--workpath", work, cwd=KIT)
     folder = os.path.join(dist, TOOLS_NAME)
+    strip_bundled_libs(folder)
     if headless:
         shutil.copyfile(window, os.path.join(folder, HEADLESS_NAME))
         executable(os.path.join(folder, HEADLESS_NAME))
@@ -189,7 +219,7 @@ def make_tar(folder, headless=False):
     out = os.path.join(OUT, asset_name("tar.gz", headless))
     if os.path.exists(out):
         os.remove(out)
-    with tarfile.open(out, "w:gz") as t:
+    with tarfile.open(out, "w:gz", compresslevel=9) as t:
         t.add(folder, arcname=HEADLESS_NAME if headless else APP_NAME)
     print("Built", out)
     return out

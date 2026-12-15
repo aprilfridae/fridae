@@ -1,7 +1,7 @@
 /* Mermaid code blocks in settled replies, drawn as diagrams. The renderer is pele (ui/vendor/pele), fetched as its own
    chunk the first time a reply holds a diagram. A reply that is still streaming keeps its code as code. */
 import "./diagram.css";
-import { zoom } from "../review/Lightbox";
+import { zoom } from "../review/zoom";
 import { relayout } from "./Timeline";
 import { still } from "./PullBar";
 import { copyText } from "./compose";

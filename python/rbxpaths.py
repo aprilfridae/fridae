@@ -1,7 +1,7 @@
 """Paths, atomic file I/O, write-confinement, and lock-file helpers for rbxkit."""
-import contextlib, json, os, re, secrets, shutil, sys, time
+import contextlib, json, os, re, sys, time
 
-VERSION = "3.0.23"
+VERSION = "3.0.24"
 UPDATE_REPO = "aprilfridae/fridae"
 FORMER_REPO = "aprilfridae/fridae-studios"
 
@@ -144,7 +144,7 @@ def _atomic_to(path, write_fn):
     parent = os.path.dirname(os.path.abspath(path))
     if parent:
         os.makedirs(parent, exist_ok=True)
-    tmp = "%s.%d.%s.tmp" % (path, os.getpid(), secrets.token_hex(4))
+    tmp = "%s.%d.%s.tmp" % (path, os.getpid(), os.urandom(4).hex())
     try:
         write_fn(tmp)
         replace(tmp, path)
@@ -161,6 +161,7 @@ def write_atomic(path, data, newline=None):
     _atomic_to(path, _write)
 
 def copy_atomic(src, dst):
+    import shutil
     _atomic_to(dst, lambda tmp: shutil.copyfile(src, tmp))
 
 def write_json(path, data, **options):
@@ -350,7 +351,7 @@ def lock_owner(path):
     return lock_info(path)["pid"]
 
 def take_lock(path):
-    mine = _lock_text(os.getpid(), secrets.token_hex(8))
+    mine = _lock_text(os.getpid(), os.urandom(8).hex())
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except (FileExistsError, PermissionError):

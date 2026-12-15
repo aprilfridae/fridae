@@ -62,7 +62,7 @@ def main():
     dist = os.path.dirname(app)
     zpath = os.path.join(BUILD, "Fridae.zip")
     count = 0
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for root, _dirs, files in os.walk(app):
             for f in files:
                 full = os.path.join(root, f)
