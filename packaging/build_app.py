@@ -101,7 +101,7 @@ def check_page():
     # With no draft, the composer mounts the microphone. Typing must turn that same button into Send so its icon can morph.
     verdict = ("<script>(function () { var tries = 0, action = null; function judge() {"
                " var box = document.getElementById('box');"
-               " var mounted = document.getElementById('light') && box && document.getElementById('proj-list');"
+               " var mounted = box && document.getElementById('proj-list') && document.getElementById('screen');"
                " if (window.__errors.length) { document.title = 'PAGE-BROKEN ' + window.__errors.join(' | '); return; }"
                " if (window.fridae && mounted && !action && document.querySelector('.c-write .c-mic')) {"
                "   action = document.querySelector('.c-write .c-mic'); box.value = 'test'; box.dispatchEvent(new Event('input', { bubbles: true }));"
