@@ -1,6 +1,5 @@
 /* Project strip in the chat pull bar. The sidebar can also open an icon chooser for another project. */
-import { useEffect, useRef, useState } from "preact/hooks";
-import type { ComponentChildren } from "preact";
+import { useEffect, useRef, useState, useLayoutEffect } from "preact/hooks";
 import { Skyline } from "./Skyline";
 import { refreshRepository } from "./Repository";
 import { api } from "../api";
@@ -32,7 +31,7 @@ const pd = cell({
 });
 
 const set = (patch: Partial<ReturnType<typeof pd.get>>) => pd.set({ ...pd.get(), ...patch });
-export const stripOpen = cell(false);
+export const stripOpen = cell<false | "project" | "chat">(false);
 const bodyCls = () => document.body.classList;
 
 export function openProject(opts?: { path?: string; pickIcon?: boolean }) {
@@ -40,7 +39,7 @@ export function openProject(opts?: { path?: string; pickIcon?: boolean }) {
   const pr = targetPath ? projOf(targetPath) || { path: targetPath, name: baseName(targetPath) } : frontProj();
   if (!targetPath && isPage(store.get().nav.view)) return;
   if (!pr) {
-    stripOpen.set(true);
+    stripOpen.set("chat");
     return;
   }
   closeSetup();
@@ -60,7 +59,7 @@ export function openProject(opts?: { path?: string; pickIcon?: boolean }) {
   });
   loadApps();
   if (!opts?.pickIcon) {
-    stripOpen.set(true);
+    stripOpen.set("project");
     return;
   }
   stripOpen.set(false);
@@ -88,7 +87,6 @@ const IcoCheck = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" str
 const IcoTerminal = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5" /><line x1="12" x2="20" y1="19" y2="19" /></svg>;
 const IcoCode = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6" /><polyline points="8 6 2 12 8 18" /></svg>;
 const IcoFileText = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /></svg>;
-const IcoChevDown = <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>;
 const IcoPenTiny = <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>;
 const IcoTrash = <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18" /><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" /><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" /></svg>;
 const IcoUpload = <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" x2="12" y1="3" y2="15" /></svg>;
@@ -229,8 +227,41 @@ function IconPicker({ pr, initials, activeBg }: { pr: Project; initials: string;
 }
 
 /* ---------- Panel Root ---------- */
-export function ProjectStrip({ actions, hasProject }: { actions: ComponentChildren; hasProject: boolean }) {
-  const [settings, showSettings] = useState(false);
+function ProjectTitle({ path, name }: { path: string; name: string }) {
+  const [editing, edit] = useState(false);
+  const [saving, save] = useState(false);
+  const [error, warn] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => { if (editing) { input.current?.focus(); input.current?.select(); } }, [editing]);
+  if (!editing) return (
+    <button class="project-rename" title="Rename project" onClick={() => { warn(""); edit(true); }}>
+      <span>{name}</span>{IcoPenTiny}
+    </button>
+  );
+  return <form class="project-name-edit" onKeyDown={e => {
+    if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); edit(false); }
+  }} onSubmit={async e => {
+    e.preventDefault();
+    const next = input.current?.value.trim();
+    if (!next || saving) return;
+    if (next === name) { edit(false); return; }
+    save(true);
+    try {
+      const r = await api("/api/project", { action: "rename", path, name: next });
+      if (!r?.ok) { warn(r?.error || "Could not rename the project."); return; }
+      await host.projectRenamed(path, next);
+      edit(false);
+    } catch { warn("Could not rename the project."); }
+    finally { save(false); }
+  }}>
+    <input class="pd-input" aria-label="Project name" ref={input} defaultValue={name} required />
+    <button type="submit" class="pd-btn sm" disabled={saving} aria-label="Save project name">{IcoCheck}</button>
+    <button type="button" class="pd-btn sm" disabled={saving} aria-label="Cancel rename" onClick={() => edit(false)}>{IcoClose}</button>
+    {error && <small role="alert">{error}</small>}
+  </form>;
+}
+
+export function ProjectStrip() {
   const p = pd.use();
   const openWith = apps.use();
   const projectsList = useStore((s) => s.projects);
@@ -299,15 +330,6 @@ export function ProjectStrip({ actions, hasProject }: { actions: ComponentChildr
     if (next && bodyRef.current) bodyRef.current.scrollTop = 0;
   };
 
-  if (!hasProject)
-    return (
-      <div class="sky-panel project-strip">
-        <Skyline>
-          <h2>Chat settings</h2>
-        </Skyline>
-        {actions}
-      </div>
-    );
   return (
     <div class="sky-panel project-strip" ref={bodyRef} role="region" aria-label="Project details">
       <Skyline>
@@ -327,9 +349,9 @@ export function ProjectStrip({ actions, hasProject }: { actions: ComponentChildr
         </button>
 
         <div class="sky-title">
-          <h2 class="pd-title" id="pd-name">
-            {pr.name || p.name}
-          </h2>
+          <div class="pd-title" id="pd-name">
+            <ProjectTitle key={p.path} path={p.path} name={pr.name || p.name} />
+          </div>
 
           <div class="pd-path-row" id="pd-path" title={p.path}>
             {IcoFolder}
@@ -369,26 +391,14 @@ export function ProjectStrip({ actions, hasProject }: { actions: ComponentChildr
           {IcoFileText}
           <span>PROJECT.md</span>
         </button>
-        <button class="pd-btn sm" id="project-settings" aria-expanded={settings} onClick={() => showSettings(!settings)}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-            <path d="M5 3v5m0 4v9M12 3v10m0 4v4M19 3v3m0 4v11" />
-            <circle cx="5" cy="10" r="2" />
-            <circle cx="12" cy="15" r="2" />
-            <circle cx="19" cy="8" r="2" />
-          </svg>
-          Project settings {IcoChevDown}
+        <button class="pd-btn sm" onClick={toggleIconPicker} aria-expanded={p.iconOpen}>
+          {IcoPenTiny} Change icon
         </button>
       </div>
       <IconPicker pr={pr} initials={badge.initials} activeBg={badge.bg} />
-      <ProjectScripts project={p.path} chatId={scriptChatId} />
-      {settings && (
-        <div class="ps-settings">
-          {actions}
+      <div class="ps-settings">
           <div class="ps-line">
-            <span class="ps-label">Project</span>
-            <button class="pd-btn sm" onClick={toggleIconPicker}>
-              Change icon
-            </button>
+            <span>Project type</span>
             <div
               class="pd-seg"
               id="pd-kind"
@@ -419,6 +429,11 @@ export function ProjectStrip({ actions, hasProject }: { actions: ComponentChildr
               })}
             </div>
 
+          </div>
+      </div>
+      <ProjectScripts project={p.path} chatId={scriptChatId} />
+      <div class="ps-settings">
+          <div class="ps-line">
             <div id="pd-del-start" hidden={p.del}>
               <button type="button" class="pd-danger-bar" id="pd-del" ref={del} onClick={() => ask(true)}>
                 <span class="pd-danger-l">
@@ -451,8 +466,7 @@ export function ProjectStrip({ actions, hasProject }: { actions: ComponentChildr
             {p.delOut}
           </p>
           {p.out && <p role="alert">{p.out}</p>}
-        </div>
-      )}
+      </div>
     </div>
   );
 }

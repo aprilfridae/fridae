@@ -3,7 +3,7 @@ import { api } from "../api";
 import { cssZoom } from "../util";
 import { H } from "./host";
 import { poke, useTick } from "./chatStore";
-import { closePops } from "./compose";
+import { closePops, rowOf, modelOf } from "./compose";
 import { isHome, machineOf, nameOf } from "../remote/route";
 import { cell, useStore } from "../store";
 import { clearDirectorChat, directorForChat, isDirectorChatId, useAutonomousAgentsEnabled, useHeadlessServers } from "../agents/servers";
@@ -16,7 +16,8 @@ import { ChangesSheet, changesShown, changesClose, changesToggle, changesPrefetc
 import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
 import { lib, promoPick, promoTitle } from "../promos/lib";
-import { Chevron, ChangesIcon } from "../ui/icons";
+import { Skyline } from "../project/Skyline";
+import { Chevron, ChangesIcon, X } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
@@ -28,8 +29,8 @@ import { FeedbackText, feedbackClass, type Feedback } from "./Feedback";
 import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/Project";
 import { RunningServersPill } from "../project/ProjectScripts";
 
-function toggleStrip() {
-  if (stripOpen.get()) {
+function toggleStrip(which: "chat" | "project" = "project") {
+  if (stripOpen.get() === which) {
     closeProject();
     return;
   }
@@ -37,7 +38,8 @@ function toggleStrip() {
   findClose();
   changesClose();
   closeTopNote();
-  openProject();
+  if (which === "chat") stripOpen.set("chat");
+  else openProject();
 }
 
 export const head = { closeConv: () => {}, closeRun: (_refocus?: boolean) => {} };
@@ -118,22 +120,27 @@ export function TopBar() {
           </ol>
         </nav>
       ) : isDir ? (
-        <div class="dir-top-badge" id="dir-top-badge">
+        <button class="dir-top-badge" id="dir-top-badge" aria-expanded={actOpen === "chat"} onClick={() => toggleStrip("chat")}>
           <span class={"dot-live" + (cur.busy ? " busy" : "")} aria-hidden="true" />
           <b>Director</b>
           <span class="dir-top-meta">· {dirSrvName} · 24/7</span>
-        </div>
-      ) : curProj && !isHome(curProj) && !page ? (
-        <button class="pname with-ico" id="b-proj" title="Project details" aria-expanded={actOpen} onClick={toggleStrip}>
-          <ProjectBadgeMark badge={projectBadgeFor(projectsList, curProj, name)} size="sm" />
-          <span>{name}</span>
-          <svg width="12" height="12" viewBox="0 0 12 12" class="ps-caret" fill="none" stroke="currentColor">
-            <path d="M2 4l4 4 4-4" />
-          </svg>
         </button>
+      ) : curProj && !isHome(curProj) && !page ? (
+        <div class="st-crumb settings-crumbs">
+          <button class="pname with-ico" id="b-proj" title="Project settings" aria-expanded={actOpen === "project"} onClick={() => toggleStrip()}>
+            <ProjectBadgeMark badge={projectBadgeFor(projectsList, curProj, name)} size="sm" />
+            <span>{name}</span>
+          </button>
+          {view === "chat" && cur && <>
+            {Chevron}
+            <button class="pname" id="b-chat-settings" title={cur.name || "Chat settings"} aria-expanded={actOpen === "chat"} onClick={() => toggleStrip("chat")}>
+              {isDir ? "Director" : cur.name || "New chat"}
+            </button>
+          </>}
+        </div>
       ) : (
-        <button class="pname" id="b-proj" onClick={toggleStrip} aria-expanded={actOpen}>
-          {name}
+        <button class="pname" id="b-proj" onClick={() => toggleStrip("chat")} aria-expanded={!!actOpen}>
+          {view === "chat" && cur ? (isDir ? "Director" : cur.name || name) : name}
         </button>
       )}
       <span class="grow" />
@@ -144,7 +151,8 @@ export function TopBar() {
       )}
       {view === "chat" && (cur || (curProj && !isHome(curProj))) && (
         <div class="ps-tools">
-          <RunningServersPill project={curProj && !isHome(curProj) ? curProj : ""} chatId={cur?.id} onOpen={toggleStrip} />
+          {actOpen && <button class="icon" id="settings-close" aria-label="Close settings" onClick={closeProject}>{X}</button>}
+          <RunningServersPill project={curProj && !isHome(curProj) ? curProj : ""} chatId={cur?.id} onOpen={() => toggleStrip()} />
           <ContextTop p={cur} />
           <button
             type="button"
@@ -206,8 +214,9 @@ export function ChatActions({
   clearing,
   sureClear,
   onClear,
-  label, onFinish, onDelete,
+  label, onFinish, onDelete, panel = false,
 }: {
+  panel?: boolean;
   onFinish?: () => void;
   onDelete?: () => void;
   p: any;
@@ -222,7 +231,7 @@ export function ChatActions({
     [saving, save] = useState(false);
   const input = useRef<HTMLInputElement>(null),
     regular = !isDir && !H.isHelper(p);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editing) {
       input.current?.focus();
       input.current?.select();
@@ -278,9 +287,7 @@ export function ChatActions({
         {error && <span role="alert">{error}</span>}
       </form>
     );
-  return (
-    <div class="ps-line">
-      <span class="ps-label">Current chat</span>
+  const nameButton = (
       <button
         class="ps-name"
         id="chat-rename"
@@ -298,8 +305,8 @@ export function ChatActions({
           </svg>
         )}
       </button>
-      {label && <small id="chat-meta">{label}</small>}
-      <span class="grow" />
+  );
+  const actions = <>
       {p.started && (
         <button
           class="pd-btn quiet"
@@ -308,7 +315,7 @@ export function ChatActions({
             void exportChat(p);
           }}
         >
-          Export Markdown
+          {panel && <ActionIcon path="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5" />}Export Markdown{panel && Chevron}
         </button>
       )}
       {regular && !p.busy && !machineOf(p.id) && (
@@ -319,7 +326,7 @@ export function ChatActions({
             void archiveChat(p.id, p.name).then(() => onFinish?.());
           }}
         >
-          Archive
+          {panel && <ActionIcon path="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />}{panel ? "Archive chat" : "Archive"}{panel && Chevron}
         </button>
       )}
       {isDir ? (
@@ -334,11 +341,33 @@ export function ChatActions({
             if (onDelete) onDelete(); else askDeleteChat(p.id);
           }}
         >
-          {H.isHelper(p) ? "Delete expert" : "Delete chat"}
+          {panel && <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />}{H.isHelper(p) ? "Delete expert" : "Delete chat"}{panel && Chevron}
         </button>
       )}
-    </div>
+  </>;
+  if (!panel) return <div class="ps-line"><span class="ps-label">Current chat</span>{nameButton}
+    {label && <small id="chat-meta">{label}</small>}<span class="grow" />{actions}</div>;
+  const ai = H.chatAi(p);
+  return (
+    <>
+      <Skyline>
+        <span class="chat-setting-mark"><ActionIcon path="M5 4h14q2 0 2 2v10q0 2-2 2h-9l-6 4v-4q-2 0-2-2V6q0-2 3-2z" /></span>
+        <div class="sky-title">
+          {nameButton}
+          <div class="sky-sub" id="chat-meta">{[H.aiName(ai), rowOf(ai, modelOf(p))?.name, label].filter(Boolean).join(" · ")}</div>
+        </div>
+      </Skyline>
+      <div class="chat-setting-actions">{actions}</div>
+    </>
   );
+}
+
+function ActionIcon({ path }: { path: string }) {
+  return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={path}/></svg>;
+}
+
+function ChatSettings({ children }: { children: import("preact").ComponentChildren }) {
+  return <div class="sky-panel chat-settings" role="region" aria-label="Chat settings">{children}</div>;
 }
 
 export function ChatHead() {
@@ -387,14 +416,13 @@ export function ChatHead() {
         h: "fit" as const,
         lockWidth: true,
         clip: true,
-        stay: "#b-proj",
+        noFoot: true,
+        stay: "#dir-top-badge, #b-proj, #b-chat-settings, #settings-close",
         dismiss: close,
-        body: (
-          <ProjectStrip
-            hasProject={hasProject}
-            actions={
-              p ? (
-                <ChatActions
+        body: actOpen === "project" && hasProject ? <ProjectStrip /> : (
+          <ChatSettings>
+            {p ? (
+                <ChatActions panel
                   key={p.id}
                   p={p}
                   isDir={isDir}
@@ -403,11 +431,8 @@ export function ChatHead() {
                   onClear={() => void handleClearDirector()}
                   label={label}
                 />
-              ) : (
-                <p class="cd-note">Start a chat to see its settings.</p>
-              )
-            }
-          />
+            ) : <p class="cd-note">Start a chat to see its settings.</p>}
+          </ChatSettings>
         ),
       }
     : cs
@@ -423,7 +448,7 @@ export function ChatHead() {
               : null;
 
   return (
-    <PullBar keep="headout" what={hasProject ? "project details" : "chat settings"} bar="chathead" onPull={toggleStrip} pullOpen={actOpen} drawer={drawer}>
+    <PullBar keep="headout" what={hasProject ? "project details" : "chat settings"} bar="chathead" hideTab drawer={drawer}>
       {null}
     </PullBar>
   );

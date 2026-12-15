@@ -379,7 +379,7 @@ export function ProjectScripts({ project, chatId }: { project: string; chatId?: 
   return (
     <div class="pds" id="pd-scripts">
       <div class="pds-bar">
-        <span class="pds-label">Scripts</span>
+        <span class="pds-label">Project scripts</span>
         <div class="pds-list">
           {entry.loaded && entry.scripts.length === 0 && <span class="pds-empty">No scripts yet</span>}
           {entry.scripts.map((s) => {
