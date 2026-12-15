@@ -179,19 +179,28 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
         if (pr?.ok && pr.project) applyProject(q, pr.project);
         else projErr = (pr && pr.error) || "Could not open that project.";
       }
-      if (account && !createdAccount) await api("/api/chat-account", { agent: id, account }).catch(() => {});
+
     } else {
       const ops: Promise<any>[] = [];
-      if (chatAi(q) !== wantAi) ops.push(api("/api/ai", { agent: id, choice: wantAi }).then(() => { q.ai = wantAi; }));
+      if (chatAi(q) !== wantAi) {
+        const changed = await api("/api/ai", { agent:id, choice:wantAi }).catch(()=>null);
+        if (!changed?.ok) { sayTop(changed?.error || "Could not switch AI."); return null; }
+        q.ai = wantAi;
+      }
       if (there) ops.push(api("/api/project", { agent: id, action: "use", path: targetKey }).then((r) => {
         if (r?.ok && r.project) applyProject(q, r.project);
         else projErr = (r && r.error) || "Could not open that project.";
       }, () => { projErr = "Could not open that project."; }));
-      if (account) ops.push(api("/api/chat-account", { agent: id, account }).catch(() => {}));
+
       if (ops.length) await Promise.all(ops);
       if (tree && !projErr) await api("/api/chat-tree", { agent: id, action: "want" }).catch(() => null);
     }
     if (projErr) { sayTop(projErr); return null; }
+    if (account !== undefined && (reuse || !createdAccount)) {
+      const picked = await api("/api/chat-account", {agent:id, account}).catch(()=>null);
+      if (!picked?.ok) { sayTop(picked?.error || "Could not select that account."); return null; }
+      q.accountPick = picked.account;
+    }
     if (app.curProj === targetKey) select(id);
     return id;
   } finally { app.ensuring = false; }

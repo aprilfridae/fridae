@@ -364,9 +364,7 @@ pub(crate) fn status() -> Value {
         "limits": crate::limits::state(), "plugin": plugin::status(), "git": projects::git_installed(), "gemini": guarded.gemini, "gemini_api": guarded.gemini_api, "gemini_images": guarded.gemini_images, "compact_idle": paths::compact_idle_in(&cfg), "compact_after": paths::compact_after_in(&cfg), "env_keys": guarded.env_keys, "settings_put_back": guarded.put_back, "alerts": paths::cfg_bool_in(&cfg, crate::alerts::KEY, true), "background_mode": paths::background_mode_on_in(&cfg), "version": VERSION, "update": update::state(), "ui_sync": crate::ui_sync::state(), "commands": guarded.commands, "remote_asks": crate::remote_host::asks_waiting(),
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
-        "autonomous_agents": paths::autonomous_agents_on_of(&cfg, crate::web_ui::ENABLED_ON_THIS_BUILD),
         "prompt_suggestions": paths::prompt_suggestions_on_in(&cfg),
-        "autonomous_agents_chosen": paths::autonomous_agents_chosen_of(&cfg, crate::web_ui::ENABLED_ON_THIS_BUILD),
         "web_mode": web_mode,
         "always_on_capable": crate::web_ui::ENABLED_ON_THIS_BUILD,
         "web_work_dir": web_mode.then(|| WORK_DIR_STR.as_str()),
@@ -551,7 +549,6 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
             Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
             _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
         }),
-        "/api/server-agents" => send_json(if crate::web_ui::ENABLED_ON_THIS_BUILD { crate::server_agents::list_json() } else { json!({"ok": true, "capable": false, "agents": []}) }),
         "/api/tasks" => send_json(if crate::web_ui::ENABLED_ON_THIS_BUILD {
             crate::task_queue::list_json(rc::query_param(url, "agent_id"), rc::query_param(url, "state"), rc::query_param(url, "project"))
         } else {
@@ -755,86 +752,6 @@ fn build_ask(body: &Value) -> agents::Ask {
     }
 }
 
-fn ensure_director_chat(busy_err: &str) -> Result<(crate::server_agents::ServerAgent, Arc<agents::Agent>), String> {
-    let ag = crate::server_agents::ensure_director()?;
-    let chat = crate::server_agents::ensure_standing_chat(&ag.id).ok_or_else(|| busy_err.to_string())?;
-    Ok((ag, chat))
-}
-
-fn server_agent_chat_reply(ag: crate::server_agents::ServerAgent, chat: Arc<agents::Agent>) -> Reply {
-    let latest = crate::server_agents::get(&ag.id).unwrap_or(ag);
-    send_json(json!({"ok": true, "chat_id": chat.id, "agent": latest.to_json(), "snapshot": chat.snapshot()}))
-}
-
-fn server_agent_post(body: &Value) -> Reply {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-        return headless_only_err("Always-on agents");
-    }
-    let text_of = |k: &str| body[k].as_str().unwrap_or("");
-    match body["action"].as_str() {
-        Some("director_chat" | "director_clear") => {
-            let clear = body["action"].as_str() == Some("director_clear");
-            let (ag, chat) = match ensure_director_chat(if clear { "Director chat is not available." } else { "All agent slots are busy right now." }) {
-                Ok(v) => v,
-                Err(err) => return json_err(err),
-            };
-            if clear && let Err(err) = agents::clear_chat(&chat.id) {
-                return json_err(err);
-            }
-            server_agent_chat_reply(ag, chat)
-        }
-        Some("director_mention") => send_json(crate::orchestrator::RECEIPTS.check_or_record(body["client_request_id"].as_str(), "director", "director_mention", || {
-            let msg = text_of("message").trim();
-            if msg.is_empty() {
-                return rc::err_json("Enter a request after @director.");
-            }
-            let (ag, chat) = match ensure_director_chat("All agent slots are busy right now.") {
-                Ok(v) => v,
-                Err(err) => return rc::err_json(err),
-            };
-            let prompt = crate::server_agents::format_director_mention_prompt(msg, text_of("source_chat_title"), text_of("source_chat_id"), text_of("source_project_name"), text_of("source_project"), text_of("source_machine"), text_of("transcript"));
-            let (run_chat, target_ai, target_model, target_effort, full_auto) =
-                (chat.clone(), ag.ai.clone().unwrap_or_else(paths::default_ai), ag.model.clone(), ag.effort.clone(), ag.full_auto);
-            thread::spawn(move || {
-                let Some(_standing_guard) = crate::server_agents::acquire_standing_turn(&run_chat.id, "user") else { return };
-                while run_chat.busy() && !agents::shutting() {
-                    thread::sleep(Duration::from_millis(200));
-                }
-                // A busy chat refuses the switch; on failure keep the old AI and don't hand it the new AI's model.
-                // A model-only change on the same AI is still safe. "No AI set" means the default AI, so the chat
-                // must still move back to it.
-                let _ = run_chat.switch_ai(&target_ai);
-                let on_target = run_chat.ai() == target_ai;
-                if on_target { run_chat.set_pinned_model(target_model.clone()); }
-                let ask = agents::Ask {
-                    full: full_auto,
-                    model: if on_target { target_model } else { None },
-                    effort: if on_target { target_effort } else { None },
-                    from: agents::Sender::You,
-                    ..Default::default()
-                };
-                run_chat.ask(&prompt, &ask);
-            });
-            json!({"ok": true, "chat_id": chat.id, "agent": crate::server_agents::get(&ag.id).unwrap_or(ag).to_json()})
-        })),
-        Some("chat_open" | "chat_new") => {
-            let Some(ag) = crate::server_agents::get(text_of("id")) else { return json_err("That agent was not found.") };
-            let chat = if body["action"].as_str() == Some("chat_open") {
-                crate::server_agents::ensure_standing_chat(&ag.id)
-            } else {
-                crate::server_agents::create_agent_chat(&ag.id, body["title"].as_str())
-            };
-            chat.map_or_else(|| json_err("All agent slots are busy right now."), |c| server_agent_chat_reply(ag, c))
-        }
-        _ => {
-            let res = crate::server_agents::handle_post(body);
-            if res["ok"] == true {
-                crate::task_queue::wake_dispatcher();
-            }
-            send_json(res)
-        }
-    }
-}
 
 fn synthesize_patterns(body: &Value) -> Reply {
     static SYNTH_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -862,6 +779,7 @@ fn synthesize_patterns(body: &Value) -> Reply {
 
 fn post(path: &str, body: Value) -> Reply {
     match path {
+        "/api/issues" => return send_json(crate::issues::handle(&body)),
         "/api/compact-settings" => return send_json(paths::set_compact_settings(&body)),
         "/api/theme-now" => return send_json(crate::app_mcp::events::report_theme(&body)),
         "/api/user-theme" => return send_json(crate::user_theme::handle_post(&body)),
@@ -874,7 +792,6 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/project-copy" => return send_json(crate::project_copy::api(&body)),
         "/api/alerts" => return send_json(crate::alerts::set(&body)),
         "/api/background-mode" => return send_json(paths::set_background_mode(&body)),
-        "/api/autonomous-agents" => return send_json(paths::set_autonomous_agents(&body)),
         "/api/prompt-suggestions" => return send_json(paths::set_prompt_suggestions(&body)),
         "/api/remote/host" => return send_json(crate::remote_host::api_post(&body)),
         "/api/remote/answer" => return send_json(crate::remote_host::answer_asker(&body)),
@@ -898,6 +815,10 @@ fn post(path: &str, body: Value) -> Reply {
     let target = body["agent"].as_str().filter(|s| !s.is_empty()).and_then(agents::get);
     match path {
         "/api/send" => {
+            // Stale clients must not send a retired browser request to a native CLI.
+            if retired_browser_request(&body) {
+                return json_err("Gemini Web was removed. Refresh and select a native model.");
+            }
             if let Some(why) = target.as_ref().and_then(|a| a.refuses_messages()) {
                 return json_err(why);
             }
@@ -909,9 +830,6 @@ fn post(path: &str, body: Value) -> Reply {
                     let text = if text.is_empty() { "Look at what I attached.".to_string() } else { text };
                     let compact_first = flag("compact_first");
                     thread::spawn(move || {
-                        let _standing_guard = crate::server_agents::is_director_chat(&agent.id)
-                            .then(|| crate::server_agents::try_acquire_standing_turn(&agent.id, "user"))
-                            .flatten();
                         if compact_first { agent.compact_then_ask(&text, &ask); } else { agent.ask(&text, &ask); }
                     });
                 }
@@ -1365,7 +1283,6 @@ fn post(path: &str, body: Value) -> Reply {
             let p = text_of("path");
             json_bool(may_reveal(&p) && promo::reveal_path(&p))
         }
-        "/api/server-agents" => server_agent_post(&body),
         "/api/tasks" => {
             if !crate::web_ui::ENABLED_ON_THIS_BUILD {
                 return headless_only_err("Always-on server task queues");
@@ -1841,6 +1758,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/learning/synthesize"
             | "/api/pick-files"
             | "/api/chat-tree"
+            | "/api/issues"
     ) || path.starts_with("/m/")
         || path.starts_with("/api/github/")
 }
@@ -2302,4 +2220,16 @@ mod tests {
 
         server.unblock();
     }
+}
+
+fn retired_browser_request(body: &Value) -> bool {
+    body["architect"] == true || body["model"].as_str().is_some_and(|m| m.starts_with("web:") || m.starts_with("gemini-web/"))
+}
+
+#[test]
+fn retired_browser_requests_cannot_start_a_native_cli() {
+    assert!(retired_browser_request(&json!({"model":"web:neon"})));
+    assert!(retired_browser_request(&json!({"architect":true})));
+    assert!(!retired_browser_request(&json!({"model":"gemini-4-neon-high"})));
+    assert!(!retired_browser_request(&json!({})));
 }

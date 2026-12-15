@@ -777,6 +777,15 @@ fn stamp_from_fields(updated: f64, name: &str, archived: bool, rev: i64, project
 }
 
 impl ChatDb {
+    /// Preserve conversations, including their ids and messages, as normal chats.
+    pub fn release_legacy_chats(&self) -> Result<(), String> {
+        if !self.db_path().is_file() && !self.has_legacy_json() { return Ok(()); }
+        self.with_conn(false, true, |conn| {
+            conn.execute("UPDATE chats SET persistent=0, agent_owner=NULL, rev=rev+1 WHERE persistent<>0 OR agent_owner IS NOT NULL", [])
+                .map(|_| ()).map_err(|e| e.to_string())
+        })
+    }
+
     pub fn shared() -> Arc<Self> {
         Self::for_dir(&paths::work("chats"))
     }
@@ -1092,6 +1101,45 @@ impl ChatDb {
         })
         .ok()
         .flatten()
+    }
+
+    /// Metadata rows for every chat (in any state) that still records a worktree.
+    pub fn tree_records(&self) -> Vec<ChatRecord> {
+        self.with_conn(false, true, |conn| {
+            let sql = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE tree_json IS NOT NULL ORDER BY updated DESC");
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let out = stmt
+                .query_map([], row_to_record)
+                .map_err(|e| e.to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(out)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Drops a chat's stale worktree pointer after that worktree was cleaned up (any chat state).
+    pub fn clear_tree_pointer(&self, chat_id: &str, expected: &str) -> bool {
+        let id = paths::base_name(chat_id);
+        self.with_conn(false, true, |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let changed = tx
+                .execute(
+                    "UPDATE chats SET tree_json = NULL, tree_borrowed = 0, tree_wanted = 0, rev = rev + 1
+                     WHERE id = ?1 AND tree_json = ?2",
+                    params![id, expected],
+                )
+                .map_err(|e| e.to_string())?;
+            if changed > 0 {
+                let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![id]);
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            if changed > 0 {
+                self.bump_gen();
+            }
+            Ok(changed > 0)
+        })
+        .unwrap_or(false)
     }
 
     /// Reads the full chat JSON (metadata + ordered events) for an active chat.
@@ -1693,6 +1741,12 @@ mod tests {
         chat.user_count = 1;
         db.save_chat(&chat, &[json!({"kind":"user","text":"Hello"})], 0).unwrap();
         assert_eq!(db.count_for_first_run(), 1);
+        let before = db.read_chat_event_payloads("c1-1").unwrap();
+        db.release_legacy_chats().unwrap();
+        db.release_legacy_chats().unwrap();
+        let row = db.read_meta("c1-1").unwrap();
+        assert!(!row.persistent && row.agent_owner.is_none());
+        assert_eq!(db.read_chat_event_payloads("c1-1").unwrap(), before);
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -63,10 +63,10 @@ impl ChatTree {
 /// Where chats' worktrees go.
 pub fn root() -> PathBuf { paths::work("trees") }
 
-fn canon(p: &Path) -> PathBuf { fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) }
+pub(crate) fn canon(p: &Path) -> PathBuf { fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) }
 
 /// Inside the worktrees folder (never the folder itself), with no way out of it.
-fn under_root(path: &Path) -> bool {
+pub(crate) fn under_root(path: &Path) -> bool {
     let root = root();
     if path.components().any(|c| matches!(c, Component::ParentDir)) || !path.starts_with(&root) || path == root {
         return false;
@@ -83,7 +83,7 @@ fn under_root(path: &Path) -> bool {
     canon(&known).starts_with(&real_root)
 }
 
-fn branch_ok(branch: &str) -> bool {
+pub(crate) fn branch_ok(branch: &str) -> bool {
     !branch.is_empty() && !branch.starts_with('-') && !branch.contains("..") && branch.chars().all(|c| c.is_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '+'))
 }
 
@@ -108,7 +108,7 @@ fn top_of(dir: &Path) -> Option<PathBuf> {
 }
 
 /// `<repository folder's name>-<6 hex of its path>`: one folder of worktrees for each repository.
-fn repo_key(top: &Path) -> String {
+pub(crate) fn repo_key(top: &Path) -> String {
     let name: String = top.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
         .chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
     let name = name.trim_matches(['-', '.']).chars().take(40).collect::<String>();
@@ -116,7 +116,7 @@ fn repo_key(top: &Path) -> String {
     format!("{}-{:02x}{:02x}{:02x}", if name.is_empty() { "project" } else { &name }, hash[0], hash[1], hash[2])
 }
 
-fn branch_exists(top: &Path, branch: &str) -> bool {
+pub(crate) fn branch_exists(top: &Path, branch: &str) -> bool {
     projects::git_in(top, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).0
 }
 

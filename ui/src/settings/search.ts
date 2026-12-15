@@ -42,7 +42,6 @@ const entries: Record<string, Entry[]> = {
   ],
   computers: [
     ["set-computers", "Computers & Tools", "devices network"],
-    ["set-autonomous", "Always-on agents", "director autonomous server vps homelab schedules"],
     ["set-remote-pair-with", "Pair another computer", "network tools connection laptop other computers tailscale address remote"],
     ["set-remote-host", "This computer", "devices name rename allow connections pairing code"],
     ["set-github", "GitHub", "git repository push"],
@@ -71,7 +70,6 @@ export function searchSettings(query: string, web?: boolean, server?: boolean): 
     for (const [target, title, aliases] of items) {
       if (web && (target === "set-alert" || target === "set-background")) continue;
       if (web === false && target === "set-web-signout") continue;
-      if (server && target === "set-autonomous") continue;
       const name = words(title), full = name + " " + aliases;
       if (!parts.every(part => (part.length <= 2 ? full.split(" ").some(word => word.startsWith(part)) : full.includes(part)))) continue;
       matches.push({ page, target, title, rank: page === q ? -1 : name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : 3 });

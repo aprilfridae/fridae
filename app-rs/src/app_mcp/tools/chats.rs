@@ -530,7 +530,7 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
     if let Some(m) = &message { max_len("message", m, MAX_MESSAGE)?; }
     let (scratch, user_chat) = (opt_bool(args, "scratch")?.unwrap_or(false), opt_bool(args, "userChat")?.unwrap_or(false));
     let explicit_project_id = text(args, "projectId");
-    let owner_agent_id = (explicit_project_id.is_none() && !user_chat).then(|| crate::server_agents::owner_of_chat(&caller.agent.id)).flatten();
+    let owner_agent_id = (explicit_project_id.is_none() && !user_chat).then(|| caller.agent.agent_owner()).flatten();
     if let Some(machine) = trim_opt_str(args, "machine")? {
         if explicit_project_id.is_some() && scratch { return Err(fail("invalid_request", "Pass projectId or scratch, not both.")); }
         let (ai, model, effort, _) = selection_arg(args)?;
@@ -572,7 +572,7 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         chat.set_agent_owner(Some(owner_id));
         crate::server_agents::add_agent_chat(owner_id, &chat.id);
         crate::server_hooks::register_chat_agent(&chat.id, owner_id);
-    } else if caller.agent.is_ordinary() && !crate::server_agents::is_director_chat(&caller.agent.id) {
+    } else if caller.agent.is_ordinary() {
         // a chat the user sees started this one: the sidebar keeps the two together
         chat.descend_from(&caller.agent);
     }

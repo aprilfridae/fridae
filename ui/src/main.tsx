@@ -60,8 +60,6 @@ const screens: Record<string, ComponentType<any>> = {
   lightbox: Lightbox, sidebar: Sidebar, "side-over": SideOver, chat: ChatMain, "chat-top": TopBar, newproj: NewProject, project: ProjectPanel, "win-bar": WindowBar,
   settings: gatedLazy((s) => s.settings.open, () => import("./settings/Settings").then((m) => m.Settings)),
   usage: gatedLazy((s) => s.usageOpen, () => import("./usage/UsageWindow").then((m) => m.UsageWindow)),
-  // The Agents screen hides its contents when closed and keeps the current chat selection.
-  routines: gatedLazy((s) => s.routinesOpen, () => import("./routines/RoutinesWindow").then((m) => m.RoutinesWindow), true),
   promos: gatedLazy((s) => s.nav.view === "promos", () => import("./promos/Promos").then((m) => m.Promos)),
   overview: gatedLazy((s) => s.nav.view === "all", async () => {
     const [ov, g, k] = await Promise.all([import("./overview/Overview"), import("./overview/graph"), import("./overview/Knowledge")]);

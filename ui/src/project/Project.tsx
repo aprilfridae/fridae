@@ -9,6 +9,7 @@ import { closeSetup } from "../windows";
 import { baseName, frontProj, isGame, isPage, projOf } from "./kind";
 import { apps, filesName, loadApps, openIn } from "./apps";
 import { openProjectDoc } from "./projectDoc";
+import { Issues } from "./Issues";
 import { ProjectScripts } from "./ProjectScripts";
 import { bare, machineOf } from "../remote/route";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
@@ -31,7 +32,7 @@ const pd = cell({
 });
 
 const set = (patch: Partial<ReturnType<typeof pd.get>>) => pd.set({ ...pd.get(), ...patch });
-export const stripOpen = cell<false | "project" | "chat">(false);
+export const stripOpen = cell<false | "project" | "chat" | "jobs">(false);
 const bodyCls = () => document.body.classList;
 
 export function openProject(opts?: { path?: string; pickIcon?: boolean }) {
@@ -263,6 +264,7 @@ function ProjectTitle({ path, name }: { path: string; name: string }) {
 
 export function ProjectStrip() {
   const p = pd.use();
+  const [showIssues, setShowIssues] = useState(false);
   const openWith = apps.use();
   const projectsList = useStore((s) => s.projects);
   const navChat = useStore((s) => s.nav.chat);
@@ -324,6 +326,7 @@ export function ProjectStrip() {
     } catch {}
   };
 
+  if (showIssues) return <Issues key={p.path} project={p.path} back={() => setShowIssues(false)} />;
   const toggleIconPicker = () => {
     const next = !p.iconOpen;
     set({ iconOpen: next, iconErr: "" });
@@ -431,6 +434,7 @@ export function ProjectStrip() {
 
           </div>
       </div>
+      <div class="ps-settings"><div class="ps-line"><span class="ps-label">Issue tracking</span><span class="grow" /><button class="pd-btn sm" id="project-issues" onClick={() => setShowIssues(true)}>Issues ›</button></div></div>
       <ProjectScripts project={p.path} chatId={scriptChatId} />
       <div class="ps-settings">
           <div class="ps-line">

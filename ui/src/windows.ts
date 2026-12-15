@@ -6,7 +6,6 @@ import { loadUsage } from "./usage/usage";
 import { loadGithub } from "./project/github";
 import { loadEngine } from "./promos/engine";
 import { goScreen } from "./screen";
-import { isAutonomousAgentsEnabled } from "./agents/servers";
 
 const body = () => document.body.classList;
 const closeOverlay = (cls: string, onClose: () => void) => {
@@ -35,11 +34,8 @@ export function openUsage() {
 export const closeUsage = () => closeOverlay("usage", () => store.set({ usageOpen: false }));
 
 export function openRoutines(initialTab?: string) {
-  if (!isAutonomousAgentsEnabled()) { if (initialTab === "skills") openSetup("skills"); return; }
-  goScreen(() => {
-    host.closePops(); host.closeProject(); closeSetup(); closeUsage();
-    body().add("routines"); host.panelOpened(document.querySelector("#rt-list button.on"));
-    store.set({ routinesOpen: true, routinesTab: initialTab || null }); host.refresh();
-  });
+  if (initialTab === "skills") { openSetup("skills"); return; }
+  closeSetup(); closeUsage();
+  window.dispatchEvent(new Event("fridae-chat-jobs"));
 }
 export const closeRoutines = () => closeOverlay("routines", () => store.set({ routinesOpen: false }));

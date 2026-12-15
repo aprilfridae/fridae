@@ -1,0 +1,14 @@
+.sky-panel.issues { display:grid; gap:14px; padding:14px var(--inset) 24px; max-height:calc(100dvh - 80px); overflow:auto; grid-template-columns:minmax(0,1fr); font-size:14px; overflow-wrap:anywhere }
+.issues :is(h2,h3,p) { margin:0; letter-spacing:-.02em }
+.issues :is(small,label) { color:var(--dim); font-size:13px }
+.issues :is(.issues-body,form,label) { display:grid; gap:12px; grid-template-columns:minmax(0,1fr) }
+.issues label { gap:6px }
+.issues .pd-btn { justify-self:start }
+.issues .issues-row,.issues .issue-item { display:flex; gap:10px; align-items:center; justify-content:space-between; flex-wrap:wrap }
+.issues .field { width:100%; min-width:0; color:var(--text); font-size:14px }
+.issues textarea.field { resize:vertical; height:auto; line-height:1.45; padding:10px }
+.issues .issues-row .field,.issues .issue-item span { flex:1; min-width:100px }
+.issues .issue-item { width:100%; padding:13px 5px; text-align:left; border-top:1px solid var(--line); line-height:1.4 }
+.issues .issue-item:hover { background:var(--ctl-hover) }
+.issues [role=alert] { color:var(--bad-ink) }
+.issue-description { max-height:24vh; overflow:auto; white-space:pre-wrap; line-height:1.55 }

@@ -3,7 +3,6 @@ import { useRef } from "preact/hooks";
 import { ovMode, setMode, type Mode } from "./mode";
 import { useKnowCats } from "./Knowledge";
 import { useNavSlide } from "../ui/slide";
-import { useAutonomousAgentsEnabled } from "../agents/servers";
 
 const I = (d: any) => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d}</svg>;
 const NODES = I(<><circle cx="4" cy="4" r="2" /><circle cx="12" cy="5" r="2" /><circle cx="7" cy="12" r="2" /><path d="M5.7 5l4.5.2M5 5.8l1.4 4.4M11 6.8l-2.8 3.6" /></>);
@@ -12,13 +11,13 @@ const BRAIN = I(<><circle cx="8" cy="5.5" r="2.75" /><path d="M3.5 13.5c.6-2.4 2
 const DOT = I(<circle cx="8" cy="8" r="2.2" />);
 
 export function OvNav() {
-  const mode = ovMode.use(), cats = useKnowCats(), autonomous = useAutonomousAgentsEnabled();
+  const mode = ovMode.use(), cats = useKnowCats();
   const nav = useRef<HTMLElement>(null), pill = useRef<HTMLSpanElement>(null);
   useNavSlide(nav, pill, "button.on", mode);
   const items: [Mode, any, string, string][] = [
     ["chats", NODES, "Chats", "Every project, its chats and experts in 3D"],
     ["knowledge", BOOK, "Knowledge", "3D map of your vault, guides, skills, and shared memories"],
-    ["about", BRAIN, "What fridae knows", autonomous ? "Everything fridae and your autonomous agents know about you" : "Everything fridae knows about you"],
+    ["about", BRAIN, "What fridae knows", "Everything fridae knows about you"],
   ];
   return (
     <nav class="st-nav-in pr-nav" ref={nav} aria-label="3D Map">

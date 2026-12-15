@@ -2089,7 +2089,7 @@ fn resolve_telegram_target_agent(target_agent_id: Option<&str>) -> Result<server
         }
         return Ok(ag);
     }
-    server_agents::ensure_director().map_err(|err| format!("Director is unavailable: {err}"))
+    Ok(server_agents::job_defaults())
 }
 
 fn wait_with_typing<T>(
@@ -2128,10 +2128,22 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
         Ok(ag) => ag,
         Err(err) => return send(&err),
     };
-    let agent_name = ag.name.clone();
-    let Some(chat) = server_agents::ensure_standing_chat(&ag.id) else {
-        return send(&format!("{agent_name} is busy right now (all agent slots are full). Try again in a moment."));
+    let agent_name = "Fridae".to_string();
+    // Keep each Telegram conversation separate across restarts, even on a shared connection.
+    static OPEN: Mutex<()> = Mutex::new(());
+    let chat = {
+        let _lock = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let key = telegram_token_key(&format!("{bot_token}:{chat_id}:{}", ag.id));
+        let path = paths::private_dir().join(format!("telegram-chat-{key}.json"));
+        let saved = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok());
+        saved.as_deref().and_then(agents::open_chat).or_else(|| {
+            let chat = agents::new_routine_chat("Telegram", None, ag.ai.clone(), ag.model.clone())?;
+            let _ = write_private_json_700(&path, &chat.id);
+            Some(chat)
+        })
     };
+    let Some(chat) = chat else { return send("Fridae is busy. Try again shortly."); };
+    if ag.id != "chat-jobs" { register_chat_agent(&chat.id, &ag.id); }
     let Some(_standing_guard) = wait_with_typing(
         &bot_token, &chat_id, started, max_wait, &mut last_typing, 250,
         &format!("{agent_name} has been busy for a while. Check the {agent_name} chat in Fridae."),
@@ -2183,8 +2195,6 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
 }
 
 fn build_telegram_status_reply() -> String {
-    let agents_list = server_agents::list();
-    let cnt_a = |st: &str| agents_list.iter().filter(|a| a.status() == st).count();
     let tasks_val = task_queue::list_json(None, None, None);
     let (mut queued, mut running, mut verifying, mut blocked) = (0usize, 0, 0, 0);
     for t in tasks_val["tasks"].as_array().into_iter().flatten() {
@@ -2196,33 +2206,14 @@ fn build_telegram_status_reply() -> String {
             _ => {}
         }
     }
-    format!(
-        "Fridae Server Status\n\
-         Agents: {} total ({} working, {} idle, {} paused, {} circuit open)\n\
-         Tasks: {queued} queued, {running} running, {verifying} verifying, {blocked} blocked",
-        agents_list.len(), cnt_a("working"), cnt_a("idle"), cnt_a("paused"), cnt_a("circuit_open")
-    )
+    format!("Fridae tasks: {queued} queued, {running} running, {verifying} verifying, {blocked} blocked")
 }
 
 fn handle_telegram_message(bot_token: &str, chat_id: &str, target_agent_id: Option<&str>, text: &str) {
     match parse_telegram_command(text) {
         TelegramCommand::Ignore => {}
-        TelegramCommand::Help => {
-            let agent_name = target_agent_id
-                .and_then(|aid| server_agents::find_by_name_or_id(aid).map(|a| a.name))
-                .unwrap_or_else(|| "Director".to_string());
-            telegram_send_message(
-                bot_token,
-                chat_id,
-                &format!(
-                    "Message me anything to chat directly with {agent_name}.\n\n\
-                     Commands:\n\
-                     /status - Show live agent & task counts\n\
-                     /task <prompt> - Queue a background task\n\
-                     @<agent_name> <prompt> - Queue a task for a specific agent"
-                ),
-            );
-        }
+        TelegramCommand::Help => telegram_send_message(bot_token, chat_id,
+            "Message Fridae here. Use /status to check jobs or /task followed by instructions to queue work."),
         TelegramCommand::Chat { message } => {
             let (tok, cid) = (bot_token.to_string(), chat_id.to_string());
             let aid = target_agent_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);

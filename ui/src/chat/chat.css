@@ -477,3 +477,11 @@ body :is(.sprout, .top-note) .composer-feedback.coffee-inline:not(:empty)::befor
 .you .voice-card { background: color-mix(in srgb, var(--msg-bg) 70%, var(--raised)); min-width: 200px; }
 .you .voice-card .fc-name { font-weight: 550; }
 .you .voice-card.fc-expanded .fc-info { display: none; }
+
+/* WebKit can drop the backdrop blur inside the animated model popup. */
+@supports (-webkit-touch-callout: none) or (-webkit-nbsp-mode: space) {
+  #pop-wrap .menu.picker, .sprout.pop .menu.picker {
+    background: color-mix(in srgb, var(--panel) 90%, transparent);
+  }
+}
+

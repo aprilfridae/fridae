@@ -24,7 +24,6 @@ import { still } from "./PullBar";
 import { NowLine } from "./Twinkle";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
-import { isDirectorChatId } from "../agents/servers";
 import { openRoutines } from "../windows";
 import { draftTargetFor } from "../remote/remote";
 import { machineOf, nameOf } from "../remote/route";
@@ -352,7 +351,7 @@ function TurnActs({ row }: { row: Row }) {
   useChatStatusTick(row.p);
   const p = row.p;
   if (!canRewind(p) || !p.lastYou) return null;
-  const isDir = !!(p.persistent || isDirectorChatId(p.id)), you = retryable(row);
+  const isDir = !!(p.persistent), you = retryable(row);
   if (!you && isDir) return null;
   return (
     <div class={"turn-acts" + (you && row.parts.some((x: Part) => x.k === "err" && x.text === "Stopped.") ? " shown" : "")}>
@@ -470,7 +469,6 @@ function DirectorMentionRow({ row }: { row: Row }) {
         <span class="dm-badge">@director</span>
         <span class="dm-status">{st === "working" ? (row.phase || "Reading this chat…") : st === "error" ? "Paused" : "Handled"}</span>
         <span class="grow" />
-        <button type="button" class="linkish dm-open" onClick={() => openRoutines("overview")}>Open Director</button>
       </div>
       {row.request && <div class="dm-req">{row.request}</div>}
       {st === "error" && <Coffee icon="director" title="Director didn’t answer" body="Try asking again in a moment." raw={row.error} />}

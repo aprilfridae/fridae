@@ -7,7 +7,7 @@ import { boxMachine, boxStatus } from "../remote/remote";
 export const TICK = <span class="tick"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.5l2.5 2.5 4.5-5.5" /></svg></span>;
 
 export type Acct = { name: string; n: number; who: string; used: number | null };
-const hostAiOf = (aiStatus?: any, m?: string): any => (aiStatus !== undefined ? (aiStatus || {}) : m ? ((boxStatus() || {}).ai || {}) : ((H.status || {}).ai || {}));
+const hostAiOf = (aiStatus?: any, m?: string): any => (aiStatus !== undefined ? (aiStatus || {}) : m ? ((boxStatus(m) || {}).ai || {}) : ((H.status || {}).ai || {}));
 const accountsOf = (ai: string, aiStatus?: any, m?: string): any => (hostAiOf(aiStatus, m).accounts || {})[ai] || {};
 const signInOf = (id: string, aiStatus?: any, m?: string): any => (hostAiOf(aiStatus, m).sign_in || {})[id] || {};
 
@@ -29,12 +29,14 @@ const usedLine = (until: number | null) => {
 export function accountChoice(p: any, ai: string, aiStatus?: any, machine?: string, selectedName?: string | null): { list: Acct[]; n: number } | null {
   if (H.isHelper(p)) return null;
   const m = machine !== undefined ? machine : boxMachine();
-  if (aiStatus === undefined && m && !boxStatus()) return null;
-  const list = pickable(ai, aiStatus, m);
+  if (aiStatus === undefined && m && !boxStatus(m)) return null;
+  const status = hostAiOf(aiStatus, m);
+  const list = pickable(ai, status);
   const draft = !p && C.draftAccount && C.draftAccount.ai === ai ? list.find((a) => a.name === C.draftAccount!.name) : null;
   let n: number = p ? p.accountPick || p.account || (p.started ? 1 : 0) : draft ? draft.n : 0;
   if (!n && selectedName !== undefined && selectedName !== null) n = list.find((a) => a.name === selectedName)?.n || 0;
-  return list.length < 2 && n < 2 ? null : { list, n };
+  const signedInPrimary = ai === "gemini" && status.sign_in?.gemini?.state === "in";
+  return !signedInPrimary && list.length < 2 && n < 2 ? null : { list, n };
 }
 
 export function AccountSection({ p, ai, aiStatus, machine, selectedName, onPicked }: { p: any; ai: string; aiStatus?: any; machine?: string; selectedName?: string | null; onPicked?: (a: Acct) => void }) {
@@ -56,13 +58,14 @@ export function AccountSection({ p, ai, aiStatus, machine, selectedName, onPicke
         {list.map((a) => {
           const small = [a.who, usedLine(a.used)].filter(Boolean).join(" · ");
           return (
-            <button class="pk-er" role="radio" data-account={a.name} aria-checked={a.n === n ? "true" : "false"} title={(small ? small + ". " : "") + "From your next message."} onClick={() => choose(a)}>
+            <button type="button" class="pk-er" role="radio" data-account={a.name} aria-checked={a.n === n ? "true" : "false"} title={(small ? small + ". " : "") + "From your next message."} onClick={() => choose(a)}>
               <span><b>{title(a.n).replace("Your own account", "Your account")}</b>{small && <small>{small}</small>}</span>{TICK}
             </button>
           );
         })}
       </div>
-      <p class="ac-note">{"From your next message. If it runs out of usage, the chat moves on to your next account by itself."
+      <p class="ac-note">{"From your next message."
+        + (list.length > 1 ? " If it runs out of usage, the chat moves on to your next account by itself." : "")
         + (missing.length ? " " + (missing.length === 1 ? "Account " + missing[0] + " isn't" : "Accounts " + missing.join(", ") + " aren't") + " signed in yet: Settings, Connections." : "")}</p>
     </div>
   );

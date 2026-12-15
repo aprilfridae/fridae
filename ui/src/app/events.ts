@@ -248,7 +248,7 @@ function hydrateSnapshot(id: string, snapshot: any) {
 
 const MOUNTS: [string, string][] = [
   ["chat-top", "top"], ["chat", "chat-main"], ["sidebar", "side"], ["side-over", "side-over"],
-  ["overview", "allproj"], ["settings", "sd"], ["usage", "ud"], ["routines", "rd"],
+  ["overview", "allproj"], ["settings", "sd"], ["usage", "ud"],
   ["win-bar", "win-bar"], ["promos", "promos"], ["newproj", "newproj"], ["project", "pd"], ["lightbox", "light-host"],
 ];
 

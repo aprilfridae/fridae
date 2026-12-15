@@ -31,7 +31,12 @@ import { MemoryPanel } from "../routines/MemoryPanel";
 import { useHeadlessServers } from "../agents/servers";
 import "./sheet.css";
 
-const ComputersToolsPage = () => <><Remote /><Tools /></>;
+import { IntegrationsTab } from "../agents/IntegrationsTab";
+function ComputersToolsPage() {
+  const { primary } = useHeadlessServers();
+  return <><Remote /><Tools />{primary && <details><summary>Connections</summary>
+    <IntegrationsTab machine={primary.id} agents={[]} /></details>}</>;
+}
 
 function MemoryPage() {
   changed.use();

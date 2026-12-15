@@ -363,7 +363,7 @@ mod tests {
             "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob",
         ];
         if crate::web_ui::ENABLED_ON_THIS_BUILD {
-            expected.extend(["director_overview", "director_agents", "director_jobs", "director_plans"]);
+            expected.push("background_jobs");
         }
         assert_eq!(names, expected);
         let desc = |n: &str| defs().into_iter().find(|d| d.name == n).unwrap().description;

@@ -13,7 +13,6 @@ import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
 import { openProject } from "../project/Project";
 import { moveChat, moveTargets } from "./moveChat";
-import { isDirectorChatId } from "../agents/servers";
 
 type At = Element | { x: number; y: number };
 /** "p" a project, "c" a chat, "x" an expert, "none" the no-project row; then a chat's panels: "z" snooze, "zt" pick a
@@ -197,7 +196,7 @@ export function ProjectMenu() {
     );
   } else if (m.kind !== "p") {
     const c = m.kind === "none" ? null : chatOf(path);
-    const isDir = isDirectorChatId(path) || !!store.get().chats.find((x) => x.id === path && x.persistent);
+    const isDir = !!store.get().chats.find((x) => x.id === path && x.persistent);
     const chat = !isDir && !!c && m.kind === "c", here = chat && !machineOf(path), mine = here && c!.open;
     const pinned = mine && pinnedIds().includes(path);
     const o = orgOf(store.get().saved, path), unread = !!o.unread, asleep = snoozedNow(o);

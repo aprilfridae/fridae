@@ -1,0 +1,40 @@
+.chat-jobs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.chat-jobs strong, .chat-jobs summary { color: var(--text); }
+.chat-jobs article, .chat-jobs form, .chat-jobs label, .cj-history {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+.chat-jobs article, .chat-jobs form {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.chat-jobs form { gap: 12px; }
+.cj-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.cj-actions strong { margin-right: auto; }
+.chat-jobs input, .chat-jobs textarea, .chat-jobs .cj-actions button {
+  font: inherit;
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+  border: 1px solid var(--outline);
+  border-radius: var(--r-m, 9px);
+  padding: 6px 9px;
+}
+.chat-jobs input, .chat-jobs textarea { width: 100%; min-width: 0; box-sizing: border-box; resize: vertical; }
+.chat-jobs summary, .cj-actions button { cursor: pointer; }
+.chat-jobs .cj-actions button:is(:hover:enabled, [type=submit]) { background: color-mix(in srgb, var(--text) 12%, transparent); }
+.chat-jobs .cj-actions button:disabled { opacity: .5; cursor: default; }
+.chat-jobs [role=alert], .chat-jobs .cj-actions .cj-danger { color: var(--bad-ink); }
+.cj-history { max-height: 160px; overflow: auto; margin-top: 6px; gap: 10px; }
+.chat-settings:has(.chat-jobs) { padding: 8px var(--inset, 20px) 20px; overflow-y: auto; max-height: calc(100dvh - 78px); }
+.chat-jobs { margin-top: 8px; }
+.chat-jobs > .cj-actions > strong { font-size: 18px; letter-spacing: -.02em; }
+.chat-jobs form .cj-actions { justify-content: flex-end; }

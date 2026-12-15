@@ -133,3 +133,4 @@ button.pname:hover, .us-row:hover { background: var(--hover); }
   .us-stat-val { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .us-meter-fill, .us-chev, .us-grow, .us-grow:not(.open), .us-grow:not(.open) .wg-grow-in, .lw-fill { transition: none; } .uc-svg { animation: none; } #us-refresh.busy svg { animation: none; } }
+.us-main .us-page { padding-bottom: 20px; }

@@ -3,7 +3,6 @@ import { store } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
-import { isAutonomousAgentsEnabled } from "../agents/servers";
 import { match, type Cmd } from "./keys";
 import { openPalette, pal, closePalette } from "./state";
 import { findOpen } from "../chat/Find";
@@ -32,7 +31,7 @@ export function run(cmd: Cmd, n?: number) {
   if (cmd === "newProject") return host.showNewProject();
   if (cmd === "overview") return host.showAll();
   if (cmd === "usage") return openUsage();
-  if (cmd === "routines") { if (isAutonomousAgentsEnabled()) openRoutines(); return; }
+  if (cmd === "routines") { openRoutines(); return; }
   if (cmd === "settings") return openSetup();
   const list = projectChats(); if (!list.length) return;
   const i = list.findIndex((c) => c.id === H.current);

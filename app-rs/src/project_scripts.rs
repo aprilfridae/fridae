@@ -448,6 +448,15 @@ fn runs() -> &'static Mutex<RunMap> {
     RUNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+pub(crate) fn running_under(tree: &Path) -> bool {
+    let root = crate::chat_tree::canon(tree);
+    let Ok(map) = runs().try_lock() else { return true };
+    map.values().any(|run| {
+        let Ok(run) = run.try_lock() else { return true };
+        run.status == "running" && crate::chat_tree::canon(Path::new(&run.cwd)).starts_with(&root)
+    })
+}
+
 fn lock_runs() -> std::sync::MutexGuard<'static, RunMap> {
     runs().lock().unwrap_or_else(|e| e.into_inner())
 }

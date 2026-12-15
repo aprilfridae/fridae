@@ -16,7 +16,7 @@ export const SHORTCUTS: Shortcut[] = [
   { cmd: "jump", keys: "mod+1…9", what: "Go to this project's first to ninth chat" },
   { cmd: "overview", keys: "mod+shift+o", what: "Overview" },
   { cmd: "usage", keys: "mod+u", what: "Usage" },
-  { cmd: "routines", keys: "mod+j", what: "Routines" },
+  { cmd: "routines", keys: "mod+j", what: "Scheduled jobs" },
   { cmd: "settings", keys: "mod+,", what: "Settings" },
   { cmd: "keys", keys: "mod+/", what: "Keyboard shortcuts" },
 ];

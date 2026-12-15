@@ -790,7 +790,7 @@ pub fn build_agent_prompt(
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
 
-    let mut header_lines = vec![format!("[Server Agent: {} ({})]", agent.name, agent.id)];
+    let mut header_lines = if agent.id == "chat-jobs" { vec!["[Background job]".into()] } else { vec![format!("[Server Agent: {} ({})]", agent.name, agent.id)] };
     if !agent.role_summary.trim().is_empty() {
         header_lines.push(format!("Role: {}", agent.role_summary.trim()));
     }
@@ -2860,4 +2860,8 @@ mod tests {
         crate::server_hooks::clear_chat_agent_cache_for_test(&cid);
         agents::remove_agent(&cid);
     }
+}
+
+pub fn job_defaults() -> ServerAgent {
+    ServerAgent::from_json(&json!({"id":"chat-jobs","name":"Background job","full_auto":true})).expect("valid job defaults")
 }

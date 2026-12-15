@@ -2136,6 +2136,7 @@ impl ActiveTaskGuard {
 impl Drop for ActiveTaskGuard {
     fn drop(&mut self) {
         self.flush_tokens();
+        if let Some(id) = self.chat_id.as_deref() { crate::agents::remove_agent(id); }
         if !self.finished {
             crate::server_agents::release_active_task(&self.agent_id, &self.task_id);
             notify_queue_changed();
@@ -2317,12 +2318,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         (task.project.clone(), None, None)
     };
 
-    let (chat_opt, reused_standing) = if crate::web_ui::ENABLED_ON_THIS_BUILD {
-        (crate::server_agents::ensure_standing_chat(&agent_id), true)
-    } else {
-        let chat_title = format!("{}: {}", agent_prof.name, task.title);
-        (crate::agents::new_routine_chat(&chat_title, work_dir_opt.clone(), agent_prof.ai.clone(), agent_prof.model.clone()), false)
-    };
+    let chat_opt = crate::agents::new_routine_chat(&task.title, work_dir_opt.clone(), agent_prof.ai.clone(), agent_prof.model.clone());
     // Nothing is persisted on the task until `mark_running`, so a return before it must remove the worktree and
     // branch itself or they leak on disk with no `worktree_path` in the queue to ever clean them up.
     let discard_wt = || {
@@ -2339,20 +2335,6 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         return;
     };
     let mut last_lease = Instant::now();
-    let _standing_guard = if reused_standing {
-        let owner = format!("task:{task_id}");
-        let Some(g) = wait_poll_with_lease(
-            &task_id, &mut last_lease, &mut active_guard,
-            || get_task(&task_id).is_none_or(|t| t.state != TaskState::Claimed),
-            || crate::server_agents::try_acquire_standing_turn(&chat.id, &owner),
-        ) else {
-            discard_wt();
-            return;
-        };
-        Some(g)
-    } else {
-        None
-    };
     active_guard.set_chat(chat.id.clone());
     crate::server_hooks::register_chat_agent(&chat.id, &agent_id);
     mark_running(&task_id, Some(&chat.id), wt_branch.as_deref(), wt_path.as_deref(), now_unix(), DEFAULT_LEASE_SECS);
@@ -2360,26 +2342,11 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
     notify_queue_changed();
 
     let deps = dependency_summaries(&task);
-    let mut prompt = crate::server_agents::build_agent_prompt(&agent_prof, &task.title, &task.prompt, &deps, task.verify_cmd.as_deref());
-    if reused_standing
-        && let (Some(branch), Some(path)) = (wt_branch.as_deref(), wt_path.as_deref())
-    {
-        prompt.push_str(&format!("\n\n[Isolated Worktree]\nRun all edits and checks for this job in `{path}` (branch `{branch}`)."));
-    }
+    let prompt = crate::server_agents::build_agent_prompt(&agent_prof, &task.title, &task.prompt, &deps, task.verify_cmd.as_deref());
     let ask = crate::agents::Ask {
         autopilot: true, full: agent_prof.full_auto, model: agent_prof.model.clone(),
         effort: agent_prof.effort.clone(), from: crate::agents::Sender::App, ..Default::default()
     };
-    if reused_standing
-        && wait_poll_with_lease(
-            &task_id, &mut last_lease, &mut active_guard,
-            || get_task(&task_id).is_some_and(|t| t.state == TaskState::Cancelled),
-            || (!chat.busy() && chat.queued() == 0).then_some(()),
-        )
-        .is_none()
-    {
-        return;
-    }
     if !chat.try_ask_with(&prompt, &ask, || {}) {
         end_task_unsuccessful("failed", &task_id, &agent_prof, &task, &mut active_guard, "Could not start agent turn.", "Could not start agent turn.", false);
         return;
@@ -2523,12 +2490,6 @@ pub fn start_dispatcher() {
     return;
     #[cfg(not(test))]
     thread::spawn(|| {
-        // Recover cleanly from any crash/reboot before claiming new work, and ensure Director's single standing
-        // chat exists on disk immediately from first launch (never duplicated, always restored).
-        crate::server_agents::clear_stale_active_tasks();
-        if let Ok(ag) = crate::server_agents::ensure_director() {
-            let _ = crate::server_agents::ensure_standing_chat(&ag.id);
-        }
         loop {
             if crate::agents::shutting() {
                 break;
@@ -2540,19 +2501,29 @@ pub fn start_dispatcher() {
                 notify_queue_changed();
             }
 
-            for agent in crate::server_agents::list() {
-                if !agent.can_accept_task() || agent.daily_cap_reached(now) {
-                    continue;
-                }
+            // Dispatch only real queued work. No resident chat or saved worker.
+            let pending = with_store(|s| {
+                if s.tasks.iter().any(|t| t.state.is_active()) { return Vec::new(); }
+                s.tasks.iter().filter(|t| t.state == TaskState::Queued && s.deps_satisfied(t))
+                    .map(|t| (t.priority, t.agent_id.clone())).collect::<Vec<_>>()
+            });
+            let mut pending = pending;
+            pending.sort_by_key(|(priority, _)| std::cmp::Reverse(*priority));
+            for (_, owner) in pending {
+                let agent = match owner.as_deref() {
+                    None | Some("chat-jobs") => crate::server_agents::job_defaults(),
+                    Some(id) => match crate::server_agents::get(id) {
+                        Some(a) if a.can_accept_task() && !a.daily_cap_reached(now) => a,
+                        _ => continue,
+                    },
+                };
                 let ai_id = agent.ai.clone().unwrap_or_else(paths::default_ai);
-                if crate::limits::near(&ai_id, crate::limits::OWN, 0.98, paths::now_secs()).is_some() {
-                    continue;
-                }
-                if let Some(task) = claim_next(&agent.id, &agent.projects, now, DEFAULT_LEASE_SECS) {
-                    crate::server_agents::record_task_started(&agent.id, &task.id);
+                if crate::limits::near(&ai_id, crate::limits::OWN, 0.98, paths::now_secs()).is_none()
+                    && let Some(task) = claim_next(&agent.id, &agent.projects, now, DEFAULT_LEASE_SECS) {
+                    if agent.id != "chat-jobs" { crate::server_agents::record_task_started(&agent.id, &task.id); }
                     notify_queue_changed();
-                    let ag_clone = agent.clone();
-                    thread::spawn(move || run_claimed_task(ag_clone, task));
+                    thread::spawn(move || run_claimed_task(agent, task));
+                    break;
                 }
             }
 

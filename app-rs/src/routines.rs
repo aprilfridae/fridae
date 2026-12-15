@@ -213,6 +213,8 @@ pub struct Routine {
     pub name: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Regular chat receiving results. Runs use separate, disposable chats.
+    pub chat_id: Option<String>,
     pub agent_id: Option<String>,
     pub project: Option<String>,
     #[serde(default, deserialize_with = "de_schedule")]
@@ -261,6 +263,10 @@ pub struct Routine {
 }
 
 impl Routine {
+    fn delivery_target(&self) -> Option<String> {
+        self.deliver.clone().or_else(|| self.chat_id.as_ref().map(|id| format!("chat:{id}")))
+    }
+
     fn from_json(v: &Value) -> Option<Self> {
         let mut r: Self = from_json_lenient(v)?;
         if r.id.is_empty() { return None; }
@@ -283,6 +289,7 @@ impl Routine {
         r.pre_check_mode = normalize_pre_check_mode(Some(&r.pre_check_mode));
         r.pre_check = trim_opt_str(r.pre_check).map(|s| clamp_chars(&s, MAX_PRE_CHECK_CHARS));
         for slot in [
+            &mut r.chat_id,
             &mut r.agent_id,
             &mut r.project,
             &mut r.ai,
@@ -840,6 +847,20 @@ fn dir() -> PathBuf {
     paths::work("routines")
 }
 
+fn inherit_job_settings(r: &mut Routine, profile: crate::server_agents::ServerAgent) {
+    r.chat_id = r.chat_id.take().or(profile.standing_chat_id).or_else(|| profile.chat_ids.first().cloned());
+    if r.ai.is_none() || r.ai == profile.ai {
+        r.ai = r.ai.take().or(profile.ai);
+        r.model = r.model.take().or(profile.model);
+        r.effort = r.effort.take().or(profile.effort);
+    }
+    for skill in profile.skills {
+        if !r.skills.contains(&skill) { r.skills.push(skill); }
+    }
+    if profile.paused { r.enabled = false; }
+    // Keep the original integration scope for restricted connections.
+}
+
 fn load_from_dir(root: &Path, now: f64) -> Vec<Routine> {
     let path = root.join(FILE_NAME);
     let Ok(bytes) = fs::read(&path) else { return Vec::new() };
@@ -849,7 +870,10 @@ fn load_from_dir(root: &Path, now: f64) -> Vec<Routine> {
     };
     let mut list: Vec<Routine> = v["routines"].as_array().map(|a| a.iter().filter_map(Routine::from_json).collect()).unwrap_or_default();
     for r in &mut list {
-        // Recover cleanly from an abrupt app shutdown while a routine was marked running.
+        // Transfer the former owner's defaults without starting a permanent chat.
+        if r.chat_id.is_none() && let Some(profile) = r.agent_id.as_deref().and_then(crate::server_agents::get) {
+            inherit_job_settings(r, profile);
+        }
         if r.running_chat_id.take().is_some() {
             if r.last_status.as_deref() == Some("running") {
                 r.last_status = Some("stopped".into());
@@ -891,9 +915,13 @@ fn notify_changed() {
 }
 
 fn snapshot_of(routines: &[Routine]) -> Value {
+    snapshot_for_chat(routines, None)
+}
+
+fn snapshot_for_chat(routines: &[Routine], chat_id: Option<&str>) -> Value {
     json!({
         "ok": true,
-        "routines": routines.iter().map(Routine::to_json).collect::<Vec<_>>(),
+        "routines": routines.iter().filter(|r| chat_id.is_none() || r.chat_id.as_deref() == chat_id).map(Routine::to_json).collect::<Vec<_>>(),
         "blueprints": blueprints(),
         "limits": {
             "max_notepad_keys": MAX_NOTEPAD_KEYS,
@@ -922,7 +950,11 @@ fn referenced_skills_in(routines: &[Routine]) -> HashSet<String> {
 // ------------------------------------------------------------------ CRUD & API
 
 pub fn api_get() -> Value {
-    with_store(&dir(), paths::now_secs(), |list| snapshot_of(list))
+    api_list(None)
+}
+
+pub(crate) fn api_list(chat_id: Option<&str>) -> Value {
+    with_store(&dir(), paths::now_secs(), |list| snapshot_for_chat(list, chat_id))
 }
 
 fn stop_routine_chat(routine_id: &str, chat_id: Option<&str>) {
@@ -957,6 +989,7 @@ pub fn api_post(body: &Value) -> Value {
     let root = dir();
 
     match action {
+        "list" => return api_list(opt_str(&body["chat_id"]).as_deref()),
         "preview_schedule" => {
             return match Schedule::from_json(&body["schedule"]).and_then(|s| next_run(&s, now).map(|n| (s, n))) {
                 Ok((s, n)) => json!({"ok": true, "label": describe_schedule(&s), "next_run_at": n}),
@@ -1284,6 +1317,7 @@ fn build_routine_from_body(existing: Option<Routine>, all: &[Routine], body: &Va
             .map(str::to_string)
             .collect();
     }
+    set_opt_str(body, "chat_id", &mut r.chat_id);
     if let Some(val) = body.get("agent_id") {
         r.agent_id = match opt_str(val) {
             None => None,
@@ -1886,18 +1920,17 @@ fn deliver_outcome(
         return;
     }
     if let Some(dest_chat) = target.strip_prefix("chat:").map(str::trim).filter(|s| !s.is_empty())
-        && let Some(dest) = agents::get(dest_chat)
+        && let Some(dest) = agents::open_chat(dest_chat)
     {
         let body = format!("[Cronjob: {routine_name} ({status})]\n{}", clamp_chars(text.trim(), 4000));
-        let ask = agents::Ask { from: agents::Sender::App, ..dest.last_ask() };
-        let _ = dest.try_ask_with(&body, &ask, || {});
-    } else if let Some(dest_agent) = target.strip_prefix("agent:").map(str::trim).filter(|s| !s.is_empty())
-        && let Some(ag) = crate::server_agents::find_by_name_or_id(dest_agent)
-        && let Some(chat) = crate::server_agents::ensure_standing_chat(&ag.id)
+        dest.put("job_result", json!({"text":body}));
+        dest.save();
+    } else if let Some(chat) = target.strip_prefix("agent:")
+        .and_then(crate::server_agents::find_by_name_or_id)
+        .and_then(|a| a.standing_chat_id).and_then(|id| agents::open_chat(&id))
     {
-        let body = format!("[Cronjob: {routine_name} ({status})]\n{}", clamp_chars(text.trim(), 4000));
-        let ask = agents::Ask { autopilot: true, full: ag.full_auto, model: ag.model.clone(), effort: ag.effort.clone(), from: agents::Sender::App, ..Default::default() };
-        let _ = chat.try_ask_with(&body, &ask, || {});
+        chat.put("job_result", json!({"text": format!("[Cronjob: {routine_name} ({status})]\n{}", clamp_chars(text.trim(), 4000))}));
+        chat.save();
     }
     if want_notify || target.eq_ignore_ascii_case("notify") {
         let outcome = match status {
@@ -2068,6 +2101,11 @@ fn wait_routine_owned(routine_id: &str, chat_id: &str, mut pred: impl FnMut() ->
     }
 }
 
+struct RunChat(String);
+impl Drop for RunChat {
+    fn drop(&mut self) { agents::remove_agent(&self.0); }
+}
+
 fn dispatch_routine(id: &str, trigger: &str) -> Result<(), String> {
     dispatch_routine_with(id, trigger, None)
 }
@@ -2167,7 +2205,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
                 });
                 true
             });
-            deliver_outcome(routine_copy.deliver.as_deref(), routine_copy.notify, id, &routine_copy.name, "", &routine_copy.name, status, &text);
+            deliver_outcome(routine_copy.delivery_target().as_deref(), routine_copy.notify, id, &routine_copy.name, routine_copy.agent_id.as_deref().unwrap_or(""), &routine_copy.name, status, &text);
             return Ok(());
         }
         if trigger == "schedule"
@@ -2269,23 +2307,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
     };
     let wt_branch_opt = worktree_info.as_ref().map(|(b, _)| b.clone());
 
-    let target_agent = if crate::web_ui::ENABLED_ON_THIS_BUILD {
-        match resolve_routine_target_agent(routine_copy.agent_id.as_deref()) {
-            Ok(ag) => Some(ag),
-            Err(err) => {
-                abort_pending_run(&root, id, &pending_tag, run_id, now, now, trigger, &err, wt_branch_opt, false);
-                return Err(err);
-            }
-        }
-    } else {
-        None
-    };
-
-    let (agent_opt, reused_standing) = if let Some(ref target) = target_agent {
-        (crate::server_agents::ensure_standing_chat(&target.id), true)
-    } else {
-        (agents::new_routine_chat(&routine_copy.name, chat_project.clone(), routine_copy.ai.clone(), routine_copy.model.clone()), false)
-    };
+    let agent_opt = agents::new_routine_chat(&routine_copy.name, chat_project.clone(), routine_copy.ai.clone(), routine_copy.model.clone());
     let Some(agent) = agent_opt else {
         let err = "All agent slots are busy right now.";
         abort_pending_run(&root, id, &pending_tag, run_id, now, now, trigger, err, wt_branch_opt, false);
@@ -2312,15 +2334,21 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
         true
     });
     if !still_claimed {
-        if !reused_standing {
-            agent.stop_with_helpers();
-            agents::remove_agent(&chat_id);
-        }
+        agent.stop_with_helpers();
+        agents::remove_agent(&chat_id);
         return Err("Routine was stopped or deleted before starting.".into());
     }
 
+    let run_chat = RunChat(chat_id.clone());
+    if let Some(scope) = routine_copy.agent_id.as_deref() {
+        crate::server_hooks::register_chat_agent(&chat_id, scope);
+    }
     let wt_ref = worktree_info.as_ref().map(|(b, p)| (b.as_str(), *p));
     let mut prompt = compose_prompt_with_context(&routine_copy, &all_snapshot, pre_check_res.as_ref(), wt_ref);
+    // Existing schedules retain their saved instructions and scoped notes, never a standing session.
+    if let Some(profile) = routine_copy.agent_id.as_deref().and_then(crate::server_agents::get) {
+        prompt = crate::server_agents::build_agent_prompt(&profile, &routine_copy.name, &prompt, &[], None);
+    }
     if let Some(mon) = monitor_excerpt.as_deref() {
         prompt.push_str("\n\n");
         prompt.push_str(mon);
@@ -2328,66 +2356,37 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
     if let Some(extra) = extra_prompt.as_deref().filter(|_| routine_copy.stages.is_empty()) {
         prompt.push_str(&format!("\n\n[One-off Run Instructions]\n{extra}"));
     }
-    // A routine on a standing chat has no project of its own: say where the work belongs (the isolated worktree
-    // when there is one, else the routine's project), as task_queue does for its tasks.
-    if reused_standing
-        && let Some(dir) = chat_project.as_deref()
-    {
-        match worktree_info.as_ref() {
-            Some((branch, _)) => prompt.push_str(&format!(
-                "\n\n[Isolated Worktree]\nRun all edits and checks for this job in `{dir}` (branch `{branch}`)."
-            )),
-            None => prompt.push_str(&format!("\n\n[Project]\nWork in the project folder `{dir}`.")),
-        }
-    }
     // Only a routine whose AI matches the chat's may hand it its model/effort; otherwise the chat's own agent
     // model (the target AI's) is used.
     let same_ai = routine_copy.ai.as_deref().is_none_or(|ai| ai == agent.ai());
-    let fallback_model = target_agent.as_ref().and_then(|a| a.model.clone());
-    let fallback_effort = target_agent.as_ref().and_then(|a| a.effort.clone());
     let ask = agents::Ask {
         autopilot: true,
         full: routine_copy.full_auto,
-        model: if same_ai { routine_copy.model.clone().or(fallback_model) } else { fallback_model },
-        effort: if same_ai { routine_copy.effort.clone().or(fallback_effort) } else { fallback_effort },
+        model: same_ai.then(|| routine_copy.model.clone()).flatten(),
+        effort: same_ai.then(|| routine_copy.effort.clone()).flatten(),
         from: agents::Sender::App,
         ..Default::default()
     };
 
     let stages = routine_copy.stages.clone();
     let is_pipeline = !stages.is_empty();
-    let deferred_start = reused_standing || is_pipeline;
+    let deferred_start = is_pipeline;
     if !deferred_start && !start_routine_turn(&root, id, &chat_id, &run_id, &agent, &prompt, &ask, pre_check_res.as_ref()) {
         return Err("Could not start routine turn.".into());
     }
 
-    let (routine_id, routine_name) = (id.to_string(), routine_copy.name);
-    let routine_agent_id = target_agent.as_ref().map(|a| a.id.clone()).unwrap_or_default();
-    let routine_agent_name = target_agent.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| routine_name.clone());
-    let deliver = routine_copy.deliver.clone();
+    let (routine_id, routine_name) = (id.to_string(), routine_copy.name.clone());
+    let routine_agent_id = routine_copy.agent_id.clone().unwrap_or_default();
+    let routine_agent_name = routine_name.clone();
+    let deliver = routine_copy.delivery_target();
     let verify_cwd = chat_project.as_deref().map(PathBuf::from).unwrap_or_else(paths::home_dir);
     let (want_notify, max_run_mins) = (routine_copy.notify, routine_copy.max_run_minutes);
     let max_run_dur = (max_run_mins > 0).then(|| Duration::from_secs(max_run_mins as u64 * 60));
     let inactivity_dur = Duration::from_secs_f64(INACTIVITY_TIMEOUT_SECS);
-    let mut run_started = Instant::now();
+    let run_started = Instant::now();
     thread::spawn(move || {
-        let mut _turn_guard: Option<crate::server_agents::StandingTurnGuard> = None;
-        if reused_standing {
-            let owner = format!("routine:{routine_id}:{run_id}");
-            let mut acquired = None;
-            if !wait_routine_owned(&routine_id, &chat_id, || {
-                acquired = crate::server_agents::try_acquire_standing_turn(&chat_id, &owner);
-                acquired.is_some()
-            }) {
-                return;
-            }
-            _turn_guard = acquired;
-            if !wait_routine_owned(&routine_id, &chat_id, || !agent.busy() && agent.queued() == 0) {
-                return;
-            }
-            run_started = Instant::now();
-        }
 
+        let _cleanup = run_chat;
         let clean_snip = |s: &str| clamp_chars(&s.split_whitespace().collect::<Vec<_>>().join(" "), 240);
         let wait_turn = |a: &std::sync::Arc<agents::Agent>, run_started: Instant| -> (&'static str, String, bool, bool) {
             let (mut last_ev, mut last_seen, mut timed_out, mut budget_hit) = (a.last_activity(), Instant::now(), false, false);
@@ -2611,6 +2610,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
 
 /// Resolves which always-on server agent owns a routine's execution turn.
 /// Routines bound to a specialist `agent_id` never fall back to Director when missing or paused.
+#[cfg(test)]
 fn resolve_routine_target_agent(agent_id: Option<&str>) -> Result<crate::server_agents::ServerAgent, String> {
     match agent_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(aid) => {
@@ -3123,6 +3123,47 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(4), "should return promptly after timeout");
             let _ = fs::remove_dir_all(&tmp);
         }
+    }
+
+    #[test]
+    fn legacy_schedule_preserves_history_and_paused_state() {
+        let mut job: Routine = serde_json::from_value(json!({"id":"old","agent_id":"old-profile",
+            "enabled":true, "skills":["existing"], "runs":[{"id":"run1","status":"done"}]})).unwrap();
+        let profile = crate::server_agents::ServerAgent::from_json(&json!({
+            "id":"old-profile","name":"Old","chat_ids":["c123-1"],"paused":true,"skills":["existing","extra"]
+        })).unwrap();
+        inherit_job_settings(&mut job, profile);
+        assert_eq!(job.chat_id.as_deref(), Some("c123-1"));
+        assert_eq!(job.agent_id.as_deref(), Some("old-profile"));
+        assert_eq!(job.skills, ["existing","extra"]);
+        assert!(!job.enabled);
+        assert_eq!(job.runs[0].id, "run1");
+        assert!(job.running_chat_id.is_none());
+    }
+
+    #[test]
+    fn chat_owner_persists_filters_and_routes_without_becoming_the_run_chat() {
+        let mut list = Vec::new();
+        mutate_in(&mut list, "create", &json!({
+            "name": "Check", "prompt": "Report", "chat_id": "c123-1", "schedule": "manual"
+        }), 1000.0).unwrap();
+        let id = list[0].id.clone();
+        mutate_in(&mut list, "update", &json!({"id": id, "enabled": false}), 1010.0).unwrap();
+        let saved: Routine = serde_json::from_value(list[0].to_json()).unwrap();
+        assert_eq!(saved.chat_id.as_deref(), Some("c123-1"));
+        assert_eq!(saved.running_chat_id, None);
+        assert_eq!(saved.delivery_target().as_deref(), Some("chat:c123-1"));
+        let legacy: Routine = serde_json::from_value(json!({"id":"old"})).unwrap();
+        assert_eq!(legacy.delivery_target(), None);
+        list.push(legacy);
+        assert_eq!(snapshot_of(&list)["routines"].as_array().unwrap().len(), 2);
+        let filtered = snapshot_for_chat(&list, Some("c123-1"));
+        assert_eq!(filtered["routines"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["routines"][0]["id"], id);
+        mutate_in(&mut list, "update", &json!({"id": id, "chat_id":"c123-2"}), 1020.0).unwrap();
+        assert_eq!(list[0].delivery_target().as_deref(), Some("chat:c123-2"));
+        mutate_in(&mut list, "update", &json!({"id": id, "chat_id":null}), 1030.0).unwrap();
+        assert_eq!(list[0].delivery_target(), None);
     }
 
     #[test]

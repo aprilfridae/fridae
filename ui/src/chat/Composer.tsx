@@ -14,7 +14,7 @@ import { keep } from "./keep";
 import {
   C, drafts, EFFORT_NAMES, SLASH, effortChoiceFor, resolveRowPick, clampEffort, effortLevelsFor, type AgentComposer, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
   mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, pickerChat, projectOf, putChatLink, putMention, removeAtt, rowOf,
-  send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
+  note, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
   typed, wayName, type EffortChoice, type ModelRow,
 } from "./compose";
 import { FileTile } from "./Rows";
@@ -34,14 +34,14 @@ import { Sprout } from "./Sprout";
 import { FeedbackText, type Feedback } from "./Feedback";
 import { BtwCard, closeBtw, openBtw } from "./Btw";
 import { jumpToQuoteSource } from "./SelectionBar";
-import { quotesOf, removeQuote, setQuoteComment, type ReplyQuote } from "./quotes";
+import { formatQuotesForMessage, quotesOf, removeQuote, setQuoteComment, type ReplyQuote } from "./quotes";
+import { codePointCount, isInlinePasteShortcut, isSideChatDraft, pastedTextFile, pastedTextNotice, planTextPaste } from "./largePaste";
 import { acceptSuggestion, dismissSuggestion, recallKey, stashDraft, stashed, suggestionOf, takeStashed } from "./assist";
 import { shortAgo } from "../sidebar/badge";
 import { VoiceBar, VoiceDraft } from "./VoiceBar";
 import { ComposerActions, DraftMic } from "./ComposerActions";
 import { V, cancelVoice } from "./voiceNote";
 import { openRoutines, openSetup } from "../windows";
-import { isAutonomousAgentsEnabled } from "../agents/servers";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 
 const byId = (id: string) => document.getElementById(id);
@@ -65,8 +65,7 @@ const COMMANDS: [string, string, string?][] = [
   ["/recall", "Search permanent memory, notes, and past chats"],
   ["/plan", "Inspect the codebase and draft a step-by-step plan before editing"],
   ["/review", "Run an adversarial correctness & security critic review"],
-  ["/director", "Open the Director hub (autonomous bots, jobs, plans, connections & skills)"],
-  ["/agents", "Open always-on server agents, task queue & integrations"],
+  ["/cron", "Schedule work and manage jobs in this chat"],
   ["/skills", "Browse & install Hermes-compatible SKILL.md skills"],
   ["/learn", "Save what this chat taught fridae"],
   ["/learn <folder or link>", "Turn docs or code into one skill", "/learn "],
@@ -79,25 +78,25 @@ const GAME_COMMANDS: [string, string, string?][] = [
   ["/particle", "A white shape on clear, for particle effects"],
   ["/decal", "A coloured picture on clear: a crack, a stain, a sign"],
 ];
-const WHOLE = new Set(["/compact", "/learn", "/director", "/agents", "/skills", "/voice"]);
+const WHOLE = new Set(["/compact", "/learn", "/cron", "/skills", "/voice"]);
 const PICTURE = new Set(["/texture", "/particle", "/decal"]);
 const slash = { on: false, sel: 0, stash: false }, MOST = 40;
 type Hit = { key: string; code: string; what: string; group: string; tip?: string; note?: boolean; pick(): void };
 
 function slashHits(p: any): Hit[] {
-  const v = text(), project = projectOf(p), autoOn = isAutonomousAgentsEnabled();
+  const v = text(), project = projectOf(p);
   if (SLASH.test(v)) {
     const q = v.slice(1).toLowerCase(), ai = H.chatAi(p), game = !!project && H.isGameProj(project);
-    const baseCmds = C.agent ? COMMANDS.filter((c) => c[0] !== "/director") : autoOn ? COMMANDS : COMMANDS.filter((c) => c[0] !== "/director" && c[0] !== "/agents");
+    const baseCmds = COMMANDS.filter(([cmd]) => cmd !== "/cron" || (p && !C.agent));
     const allCmds = game ? baseCmds.concat(GAME_COMMANDS) : baseCmds;
     const cmds: Hit[] = allCmds
       .filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase())))
       .map(([cmd, what, put]) => ({
         key: cmd, code: cmd, group: "Commands",
-        what: cmd === "/skills" && !autoOn ? "Browse & manage your skills" : PICTURE.has(cmd) ? what + ". Then say what it shows." : what,
+        what: cmd === "/skills" ? "Browse & manage your skills" : PICTURE.has(cmd) ? what + ". Then say what it shows." : what,
         pick: () => {
-          if (cmd === "/director" || cmd === "/agents") { if (autoOn) { setText("", false); openRoutines(cmd === "/director" ? "overview" : undefined); } return; }
-          if (cmd === "/skills") { setText("", false); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }
+          if (cmd === "/cron") { setText("", false); closePops(); openRoutines(); return; }
+          if (cmd === "/skills") { setText("", false); openSetup("skills"); return; }
           if (cmd === "/btw") { setText("", false); closePops(); openBtw(p); return; }
           if (cmd === "/voice") { setText("", false); closePops(); toggleVoice(); return; }
           setText(put || (WHOLE.has(cmd) ? cmd : cmd + " "), true);
@@ -115,7 +114,6 @@ function slashHits(p: any): Hit[] {
   const at = mentionAt();
   if (!at) return [];
   const { files, notes } = mentionsFor(project), q = at.q;
-  const dirHit: Hit[] = !C.agent && autoOn && (!q || fuzzy(q, "director") >= 0) ? [{ key: "ag:director", code: "@director", what: "Have Director read this chat and handle your request", group: "Agents", tip: "Pings your always-on Director with this chat's context", pick: () => putMention(at.from, "director") }] : [];
   const dirOf = (f: string) => { const i = f.lastIndexOf("/"); return i < 0 ? "" : f.slice(0, i + 1); };
   const fileHits = files.map((f) => ({ f, s: fuzzy(q, f) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).slice(0, q ? 24 : 10)
     .map(({ f }): Hit => ({ key: "f:" + f, code: f.slice(f.lastIndexOf("/") + 1), what: dirOf(f) || "In the project's folder", group: "Files", tip: f, pick: () => putMention(at.from, f) }));
@@ -128,7 +126,7 @@ function slashHits(p: any): Hit[] {
     .filter((c) => c.id && c.name && !seen.has(c.id) && !!seen.add(c.id));
   const chatHits = chats.map((c) => ({ c, s: q ? fuzzy(q, c.name) : (c.project === project ? 1 : 0) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s || b.c.when - a.c.when).slice(0, q ? 8 : 4)
     .map(({ c }): Hit => ({ key: "c:" + c.id, code: c.name, what: shortAgo(c.when) ? "Chat · " + shortAgo(c.when) : "Chat", group: "Chats", note: true, tip: "Puts a link to this chat in your message, so the AI can read it", pick: () => putChatLink(at.from, c.id, c.name) }));
-  return dirHit.concat(fileHits, chatHits, noteHits).slice(0, MOST);
+  return fileHits.concat( chatHits, noteHits).slice(0, MOST);
 }
 
 /** The stash as a list in the same popup as commands and mentions: picking one puts it back in the box. */
@@ -282,13 +280,13 @@ export function ModelPickerPanel({
       </div>
     </div>
     <div class="pk-effort" id={ids?.effortWrap} hidden={!eff && !effortExtra}>
+      {effortExtra}
       {eff && <>
         <div class="pk-eh"><span>Effort</span><em>{effortWord(eff.on)}</em></div>
         <div class="pk-er-list" id={ids?.effort} role="radiogroup" aria-label="Effort">
           {eff.levels.map(([id, name]) => <button type="button" key={id} class="pk-er" role="radio" aria-checked={id === eff.on ? "true" : "false"} disabled={!!disabled} title={wayTip(id)} onClick={() => (onPickEffort ? onPickEffort(id) : eff.pick(id))}><span>{name}</span>{TICK}</button>)}
         </div>
       </>}
-      {effortExtra}
     </div>
   </>;
 }
@@ -331,9 +329,9 @@ const Picker = keep(function PickerBody({ p, agent }: { p: any; agent?: AgentCom
   return (
     <div class={"menu picker" + (!eff && !acct ? " own" : "")} id="settings-panel" role="dialog" aria-label="AI and model">
       <ModelPickerPanel
-        ais={H.AIS} ai={ai} have={have} list={list} chosen={chosen} eff={eff}
+        ais={H.AIS.map(([id,name]: [string,string]): [string,string] => [id,id==="gemini"?"Antigravity":name])} ai={ai} have={have} list={list} chosen={chosen} eff={eff}
         disabled={agent?.saving} aiDisabled={!!agent && !!p?.busy}
-        notice={<Notice ai={ai} />} effortExtra={acct ? <AccountSection p={p} ai={ai} selectedName={agent?.account}
+        notice={<Notice ai={ai} />} effortExtra={acct ? <AccountSection p={p} ai={ai} machine={agent?.machine} selectedName={agent?.account}
           onPicked={agent ? (a) => agent.onPick({ account: a.name }) : undefined} /> : null}
         ids={{ aiPick: "ai-pick", modelMenu: "model-menu", effortWrap: "effort-wrap", effort: "effort" }}
         multi={multiAllowed ? {
@@ -489,6 +487,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
   const followUp = useStore((s) => s.followUp), p = H.agents.get(agent?.chatId ?? H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
   const v = voice.use();
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
+  const inlinePaste = useRef(false);
   const wasBusyRef = useRef<{ id: string; busy: boolean }>({ id: "", busy: false });
 
   useEffect(() => {
@@ -575,7 +574,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
     syncMultiDraft(home ? "" : proj, !!agent || !!p?.started);
   }, [agent?.chatId, p?.id, p?.started, H.current, H.curProj, H.draftOn, H.view]);
   const quotes = quotesOf();
-  const something = !!text().trim() || quotes.length > 0 || C.pending.some((a) => a.name), stop = busy && !something, vn = V.use();
+  const something = !!text().trim() || quotes.length > 0 || C.pending.length > 0, stop = busy && !something, vn = V.use();
   const canDictate = !v.on && v.phase !== "transcribing";
   const mic = canDictate && !something && !C.pending.length;
   const draftMic = canDictate && !mic && !vn.on;
@@ -601,6 +600,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
   const gap = (C.fullAuto && st.ai?.gaps?.[ai]?.full) || "";
 
   const copying = !p && isDraftCopying();
+  const uploading = C.pending.some(a => !a.name && !a.failed);
   let now = null;
   if (busy) now = p.now && p.now === p.startLabel ? <span class="now starting"><AiLogo ai={ai} size={14} /><span class="starting-label">{p.now}</span></span> : <span class="now">{p.now || "Starting"}</span>;
   else if (copying) now = <span class="now">{draftCopyLine()}</span>;
@@ -627,6 +627,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
     closePops(); slash.on = true; slash.stash = true; slash.sel = 0; poke();
   };
   const onKey = (e: KeyboardEvent) => {
+    inlinePaste.current = isInlinePasteShortcut(e);
     // A held Finish key must not also send when focus returns to the draft.
     if (e.key === "Enter" && e.repeat && !e.shiftKey && !e.isComposing) { e.preventDefault(); return; }
     if (slash.on && hits.length && !e.isComposing) {
@@ -646,6 +647,33 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
     if (e.key === "ArrowUp" && e.altKey && !mod && !e.shiftKey && box.current?.selectionStart === 0 && box.current.selectionEnd === 0 && p?.q?.items?.length) { e.preventDefault(); void editNewestQueued(p); return; }
     if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey && busy && something) { e.preventDefault(); send(followUp !== "steer"); return; }
     if (e.key === "Enter" && !e.shiftKey && !mod) { e.preventDefault(); if (!copying) send(); }
+  };
+
+  const onPaste = (e: ClipboardEvent) => {
+    const inline = inlinePaste.current;
+    inlinePaste.current = false;
+    if (inline) return;
+    const cd = e.clipboardData;
+    if (!cd) return;
+    // Existing file/image paste handling owns anything with files (screenshots, copied files).
+    if (cd.files?.length) return;
+    const items = cd.items ? Array.from(cd.items) : [];
+    if (items.some((it) => it.kind === "file")) return;
+    const pasted = cd.getData("text/plain");
+    if (!pasted) return;
+    const field = box.current;
+    if (!field || field !== C.box) return;
+    const quoted = formatQuotesForMessage(quotesOf(), "");
+    const extraChars = quoted ? codePointCount(quoted) + 2 : 0;
+    const plan = planTextPaste({
+      text: pasted, currentValue: field.value, selectionStart: field.selectionStart, selectionEnd: field.selectionEnd,
+      sideChat: isSideChatDraft(field.value, !!p?.btw?.open), extraChars,
+    });
+    if (!plan.attach) return;
+    const pastedFile = pastedTextFile(pasted, C.pending.map((a) => a.label));
+    if (!addFile(pastedFile)) return; // Keep the default paste if the attachment could not be accepted.
+    e.preventDefault();
+    note(pastedTextNotice(pastedFile.name, plan.reason, MAC));
   };
 
   const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); togglePop(name); };
@@ -679,7 +707,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
         <div class="cm-glass" aria-hidden="true" />
         <div class="c-bar" onWheel={scrollFromBar}>
           <span class="c-picks">
-            <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title="Add images, documents or video clips. You can also paste them or drop them on the window." onClick={pop("add")}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg></button></span>
+            <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg></button></span>
             <MachineChip p={p} serverName={agent?.serverName} onServer={agent?.onMachine} />
             <TreeChip p={p} />
             <span class="pick">
@@ -750,9 +778,10 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
             placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : agent ? "Message " + agent.name : "Ask anything."}
             aria-description={!btwActive && sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
             onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(true); }}
-            onKeyUp={(e) => { if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(true); }}
+            onKeyUp={(e) => { if (e.key === "v" || e.key === "V") inlinePaste.current = false; if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(true); }}
             onClick={() => { if (slash.on) typed(true); }}
-            onBlur={() => { if (slash.on) { slash.on = false; slash.stash = false; poke(); } }}
+            onPaste={onPaste}
+            onBlur={() => { inlinePaste.current = false; if (slash.on) { slash.on = false; slash.stash = false; poke(); } }}
             onKeyDown={onKey} />
           {!btwActive && sug && (
             <span class="c-ghost" key={sug} aria-hidden="true">
@@ -761,13 +790,13 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
             </span>
           )}
           {!btwActive && busy && something && !/^\/(compact$|btw\b)/i.test(text().trim()) && (
-            <button class="c-alt-send" type="button" title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${modKey})`} onClick={() => send(followUp !== "steer")}>{followUp === "steer" ? "Queue" : "Steer"}</button>
+            <button disabled={uploading} class="c-alt-send" type="button" title={`${followUp === "steer" ? "Queue for next turn" : "Steer right now"} (${modKey})`} onClick={() => send(followUp !== "steer")}>{followUp === "steer" ? "Queue" : "Steer"}</button>
           )}
           {draftMic && <DraftMic />}
           <ComposerActions v={vn} mic={mic} stop={btwActive ? false : stop} steer={!btwActive && busy && followUp === "steer"}
             label={btwActive ? "Ask side question" : busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : multiActive ? `Send to ${targets.length} models` : cs ? cs.label : "Send"}
             title={btwActive ? "Ask aside (Enter). Esc closes side questions." : busy ? (followUp === "steer" ? `Steer right now (Enter). ${modKey} queues instead.` : `Queue until it finishes (Enter). ${modKey} steers now.`) : multiActive ? `Send this prompt to ${targets.length} models, each in its own worktree (Enter).` : cs ? cs.tip : ""}
-            disabled={btwActive ? !btwText : copying || (!!agent?.saving && !stop) || (!busy && !something)} onSend={() => send()} />
+            disabled={btwActive ? !btwText : uploading || copying || (!!agent?.saving && !stop) || (!busy && !something)} onSend={() => send()} />
         </div>
         <VoiceBar v={vn} />
         <BtwCard key={p?.id || ""} p={p} hide={hits.length > 0 || popOn} />

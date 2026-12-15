@@ -179,11 +179,11 @@ export function Days({ days, ais, metric, label, note }: { days: UsageDay[]; ais
         {!idle && mid > 0 && <span class="mid" style={{ left: xOf(mid) * 100 + "%" }}>{dayName(mid, "short")}</span>}
         {!idle && n > 1 && <span class="today">Today</span>}
       </div>
-      {!idle && <table class="uc-sr">
+      {!idle && <div class="uc-sr"><table>
         <caption>{label}</caption>
         <thead><tr><th scope="col">Day</th>{ais.map((id) => <th scope="col" key={id}>{aiName(id)}</th>)}{ais.length > 1 && <th scope="col">Total</th>}</tr></thead>
         <tbody>{days.map((d, i) => <tr key={d.at}><th scope="row">{dayName(i, "long")}</th>{ais.map((id, k) => <td key={id}>{formatMetric(vals[k][i], metric)}</td>)}{ais.length > 1 && <td>{formatMetric(totals[i], metric)}</td>}</tr>)}</tbody>
-      </table>}
+      </table></div>}
     </div>
   );
 }

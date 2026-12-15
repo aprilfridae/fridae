@@ -11,7 +11,6 @@ import { Switch } from "../ui/Switch";
 import { CopyBtn, ListRow, Press } from "../ui/controls";
 import { PairGroup, pairShown } from "../remote/Pair";
 import { loadMachines } from "../remote/remote";
-import { useAutonomousAgentsEnabled } from "../agents/servers";
 import { host as appHost } from "../host";
 import { closeRoutines } from "../windows";
 
@@ -64,7 +63,7 @@ function NameRow({ h }: { h: Host }) {
 }
 
 export function Remote() {
-  const _s = useStore((st) => st.settings), h = host.use(), autonomous = useAutonomousAgentsEnabled();
+  const _s = useStore((st) => st.settings), h = host.use();
   const headlessHost = useStore((st) => !!st.status?.web_mode || !!st.status?.always_on_capable);
   const here = !!_s && shown("remote");
   const [pairing, setPairing] = useState(false);
@@ -76,13 +75,6 @@ export function Remote() {
   const on = !!h?.on, devices = h?.devices || [];
   return (
     <Group id="set-computers" title="Computers">
-      {!headlessHost && (
-        <div id="set-autonomous">
-          <SettingsRow id="set-autonomous-on" title="Always-on agents" labelFor="autonomous-on"
-            desc="Use a Linux server for scheduled work and the Director."
-            ctl={<Switch id="autonomous-on" on={autonomous} onChange={async (v) => { await api("/api/autonomous-agents", { on: v }); await appHost.refresh(); if (!v) closeRoutines(); }} />} />
-        </div>
-      )}
       <Fold title="Pair another computer" onOpenChange={setPairing}><PairGroup /></Fold>
       <Fold title="This computer" hint={h?.name}><Group id="set-remote-host" find="network tailscale pair remote laptop devices name rename" title="This computer">
         {h && <NameRow h={h} />}

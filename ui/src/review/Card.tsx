@@ -12,12 +12,11 @@ const Tick = <svg class="b-ico tick" width="14" height="14" viewBox="0 0 14 14" 
 const Pencil = <svg class="b-ico pen" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.6 2.2a1.4 1.4 0 0 1 2 2L5 10.8l-2.8.8.8-2.8z" /><path d="M8.4 3.4l2 2" /></svg>;
 
 type Keep = (patch: Partial<Kept>) => void;
-async function submit(keep: Keep, url: string, body: object, id: string, said: string, onAnswered: Answer, fallback = "That did not work.", after?: () => void) {
+async function submit(keep: Keep, url: string, body: object, id: string, said: string, onAnswered: Answer, fallback = "That did not work.") {
   keep({ busy: true, err: "" });
   let r: any; try { r = await api(url, body); } catch { r = { ok: false, error: "Could not reach the app." }; }
   if (!r?.ok) { keep({ busy: false, err: r?.error || fallback }); return; }
   onAnswered(id, said);
-  after?.();
 }
 
 function Decide({ thing, kept, keep, onAnswered }: { thing: Thing; kept: Kept; keep: Keep; onAnswered: Answer }) {
@@ -57,6 +56,12 @@ function Decide({ thing, kept, keep, onAnswered }: { thing: Thing; kept: Kept; k
 
 function ReviewItem({ thing, flash, onAnswered, onExit }: { onExit?: (e: AnimationEvent) => void; thing: Thing; flash: boolean; onAnswered: Answer }) {
   const [kept, keep] = useKept(thing.key), it = thing.item, c = thing.need, r = thing.media.length ? store.get().review[thing.path] : null;
+  const moveNeed = (column: "done" | "todo") => {
+    if (!c) return;
+    const said = (column === "done" ? "Done: " : "Do later: ") + (c.title || "");
+    return submit(keep, "/api/board", { path: thing.path, action: "move", id: c.id, column },
+      c.id, said, onAnswered, "Could not move the card.");
+  };
   const cls = "rv-item rv-card" + (thing.said !== null ? " done" : "") + (flash ? " flash" : "");
   return (
     <CardFold onExit={onExit} face={thing.said === null ? "open" : "done"} arrive={fresh(kept.born)}>
@@ -75,8 +80,8 @@ function ReviewItem({ thing, flash, onAnswered, onExit }: { onExit?: (e: Animati
             <>
               <h4 title={c.note || ""}>{c.title || ""}</h4>
               <div class="act">
-                <button class="pill main rv-yes" disabled={kept.busy} onClick={() => submit(keep, "/api/board", { path: thing.path, action: "move", id: c.id, column: "done" }, c.id, "Done: " + (c.title || ""), onAnswered, "Could not move the card.", () => { if (thing.path && c.title) api("/api/review", { path: thing.path, action: "needs_done", title: c.title }).catch(() => {}); })}>{Tick}<span>Done</span></button>
-                <button class="pill quiet rv-later" disabled={kept.busy} title="It stays on the board as a to-do, and the AI carries on with other work" onClick={() => submit(keep, "/api/review", { path: thing.path, action: "later", title: c.title || "" }, c.id, "Do later: " + (c.title || ""), onAnswered)}>Do later</button>
+                <button class="pill main rv-yes" disabled={kept.busy} onClick={() => moveNeed("done")}>{Tick}<span>Done</span></button>
+                <button class="pill quiet rv-later" disabled={kept.busy} title="Move this card to To do" onClick={() => moveNeed("todo")}>Do later</button>
               </div>
             </>
           )}

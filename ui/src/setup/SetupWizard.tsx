@@ -3,7 +3,7 @@ import { api } from "../api";
 import { host } from "../host";
 import { store, useStore } from "../store";
 import { closeRoutines, openSetup } from "../windows";
-import { isAutonomousAgentsEnabled, useHeadlessServers } from "../agents/servers";
+import { useHeadlessServers } from "../agents/servers";
 import { openCreatedProject } from "../project/NewProject";
 import { SkylineArt } from "../project/Skyline";
 import { Brand } from "../ui/Brand";
@@ -22,30 +22,13 @@ const Back = ({ back, busy }: { back: () => void; busy?: boolean }) =>
 function Workspace({ next, back }: Move) {
   const st = useStore(s => s.status), { primary } = useHeadlessServers();
   const headless = !!(st.web_mode || st.always_on_capable);
-  const [error, setError] = useState(""), [busy, setBusy] = useState(false);
-  const enabled = isAutonomousAgentsEnabled(st);
-  const pickServer = async (on: boolean) => {
-    if (busy) return;
-    setBusy(true); setError("");
-    try {
-      const r = await api("/api/autonomous-agents", { on });
-      if (r?.ok === false) { setError(r.error || "Could not save your choice."); return; }
-      await host.refresh();
-      if (!on) closeRoutines();
-    } catch { setError("Could not reach the app. Try again."); }
-    finally { setBusy(false); }
-  };
   return <>
     <div class="ob-body" id="ob-step-workspace">
       <h1 id="ob-title" tabIndex={-1}>Choose your workspace</h1>
       <p>You can change these options any time in Settings.</p>
-      {!headless && <div class="ob-row">
-        <label class="ob-grow" for="ob-server">Always-on agents<small>Run scheduled work on a Linux server.</small></label>
-        <Switch id="ob-server" label="Always-on agents" disabled={busy} on={enabled} onChange={pickServer} />
-      </div>}
-      {enabled && <div class="ob-row">
-        <div class="ob-grow">{headless ? "This server" : primary ? primary.name : "Your server"}<small>{headless ? "Always-on agents are available here." : primary ? (primary.online ? "Connected" : "Offline") : "Pair a server now or come back later."}</small></div>
-        <button class="pill" id="ob-srv-pair" disabled={busy} onClick={() => openSetup("remote")}>{headless || primary ? "Computers" : "Pair server"}{Chevron}</button>
+      {<div class="ob-row">
+        <div class="ob-grow">{headless ? "This server" : primary ? primary.name : "Your server"}<small>{headless ? "Scheduled chats run on this server." : primary ? (primary.online ? "Connected" : "Offline") : "Pair a server now or come back later."}</small></div>
+        <button class="pill" id="ob-srv-pair" onClick={() => openSetup("remote")}>{headless || primary ? "Computers" : "Pair server"}{Chevron}</button>
       </div>}
       <h2>Optional tools</h2>
       <div class="ob-row">
@@ -56,10 +39,8 @@ function Workspace({ next, back }: Move) {
         <div class="ob-grow">Blender<small>{st.blender ? "Found on this computer" : "Create 3D models and animations."}</small></div>
         <button class="pill" onClick={() => openSetup("tools")}>{st.blender ? "Manage" : "Check"}{Chevron}</button>
       </div>
-      {!enabled && <button class="ob-link ob-pair" onClick={() => openSetup("remote")}>Pair another computer{Chevron}</button>}
-      {error && <p role="alert" class="ob-issue">{error}</p>}
     </div>
-    <footer><Back back={back} busy={busy} /><button id="ob-srv-next" class="pill main" disabled={busy} onClick={next}>Continue{Chevron}</button></footer>
+    <footer><Back back={back} /><button id="ob-srv-next" class="pill main" onClick={next}>Continue{Chevron}</button></footer>
   </>;
 }
 

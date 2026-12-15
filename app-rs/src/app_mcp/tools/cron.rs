@@ -82,7 +82,7 @@ fn schema_cronjob() -> Value {
             ("schedule", json!({"description": "Schedule string ('30m', 'every 2h', 'in 15m', 'weekdays at 9am', 'every monday 9am', 'daily at 21:00', '0 9 * * *', ISO timestamp '2026-12-10T09:00:00', or 'manual') OR structured schedule object."})),
             ("prompt", prop_str("Self-contained prompt for create/update (optional when `stages` or `no_agent: true` + `script` is given). For `run`: optional one-off extra context for this run only.")),
             ("stages", stages_schema()),
-            ("agent_id", prop_str("Optional server agent id or name that owns this job (headless server builds; defaults to caller's owner agent or Director).")),
+            ("chat_id", prop_str("Filter list by owning chat id. Regular chats own jobs they create and receive results by default.")),
             ("project", prop_str("Optional project folder path (defaults to this chat's project on create).")),
             ("skills", prop_str_arr("Optional ordered skill names loaded before the job runs.")),
             ("script", prop_str_max(512, "Optional shell script/command run before the agent (or as the entire job when `no_agent: true`).")),
@@ -96,7 +96,7 @@ fn schema_cronjob() -> Value {
             ("catch_up", prop_bool("Missed runs while offline: true = run once on return, false = skip. Omit for default.")),
             ("grace_minutes", prop_int(0, Some(1440), "Catch-up grace window in minutes (0 = never catch up).")),
             ("max_run_minutes", prop_int(0, Some(480), "Optional hard wall-clock cap in minutes (0 = inactivity watchdog only, default for pipelines).")),
-            ("deliver", prop_str_max(200, "Delivery target: 'notify' (default), 'local' (silent), 'chat:<id>', or 'agent:<name>'.")),
+            ("deliver", prop_str_max(200, "Delivery target: 'notify', 'local' (silent) or 'chat:<id>'.")),
             ("ai", prop_str("Optional AI provider override (claude, chatgpt, gemini, opencode, cursor).")),
             ("model", prop_str("Optional model id override.")),
             ("effort", prop_enum(&EFFORTS, "Optional reasoning effort.")),
@@ -168,7 +168,8 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
     match action.as_str() {
         "list" => {
             access::read_caller(call.scope)?;
-            let jobs = crate::routines::api_get()["routines"].as_array().cloned().unwrap_or_default();
+            let chat_id = trim_opt_str(args, "chat_id")?;
+            let jobs = crate::routines::api_list(chat_id.as_deref())["routines"].as_array().cloned().unwrap_or_default();
             Ok(json!({"ok": true, "jobs": jobs, "total": jobs.len()}))
         }
         "get" => {
@@ -206,10 +207,15 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
             }
             let project = trim_opt_str(args, "project")?.or_else(|| caller.agent.project());
             put_opt(&mut body, "project", project);
-            if crate::web_ui::ENABLED_ON_THIS_BUILD {
-                let agent_id = trim_opt_str(args, "agent_id")?
-                    .or_else(|| caller.agent.agent_owner().filter(|aid| crate::server_agents::get(aid).is_some()));
-                put_opt(&mut body, "agent_id", agent_id);
+            let mut ai = trim_opt_str(args, "ai")?;
+            let mut model = trim_opt_str(args, "model")?;
+            {
+                body.insert("chat_id".into(), json!(caller.agent.id));
+                let provider = caller.agent.ai();
+                if model.is_none() && ai.as_ref().is_none_or(|requested| requested == &provider) {
+                    model = caller.agent.model();
+                }
+                ai.get_or_insert(provider);
             }
             put_opt(&mut body, "skills", opt_str_list(args, "skills")?);
             put_opt(&mut body, "pre_check", script);
@@ -223,8 +229,8 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
             put_opt(&mut body, "grace_minutes", opt_int(args, "grace_minutes", 0, 1440)?);
             put_opt(&mut body, "max_run_minutes", opt_int(args, "max_run_minutes", 0, 480)?);
             put_opt(&mut body, "deliver", deliver);
-            put_opt(&mut body, "ai", trim_opt_str(args, "ai")?);
-            put_opt(&mut body, "model", trim_opt_str(args, "model")?);
+            put_opt(&mut body, "ai", ai);
+            put_opt(&mut body, "model", model);
             put_opt(&mut body, "effort", opt_choice(args, "effort", &EFFORTS)?);
 
             let res = check_ok(crate::routines::api_post(&Value::Object(body)), "Could not create cronjob.")?;
@@ -247,9 +253,6 @@ fn run_cronjob(call: &Call, args: &Map<String, Value>) -> Outcome {
             put_opt(&mut body, "prompt", opt_text(args, "prompt")?);
             if let Some(sv) = stages_v {
                 body.insert("stages".into(), sv.clone());
-            }
-            if crate::web_ui::ENABLED_ON_THIS_BUILD && args.contains_key("agent_id") {
-                body.insert("agent_id".into(), args.get("agent_id").cloned().unwrap_or(Value::Null));
             }
             put_opt(&mut body, "project", trim_opt_str(args, "project")?);
             put_opt(&mut body, "skills", opt_str_list(args, "skills")?);
@@ -329,6 +332,7 @@ mod tests {
     fn creates_lists_pauses_updates_and_removes_hermes_style_cronjob_and_pipeline() {
         let _g = serial();
         let a = caller(true);
+        a.set_last_ask_for_test(crate::agents::Ask { full: true, model: Some("sonnet".into()), ..Default::default() });
         let created = ok(&call(&a, "cronjob", json!({
             "action": "create",
             "name": "Nightly End-to-End Pipeline",
@@ -344,6 +348,13 @@ mod tests {
         })));
         let id = created["job"]["id"].as_str().unwrap().to_string();
         assert_eq!(created["job"]["stages"].as_array().unwrap().len(), 3);
+        assert_eq!(created["job"]["chat_id"], a.id);
+        assert_eq!(created["job"]["ai"], "claude");
+        assert_eq!(created["job"]["model"], "sonnet");
+        let mine = ok(&call(&a, "cronjob", json!({"action":"list", "chat_id":a.id})));
+        assert!(mine["jobs"].as_array().unwrap().iter().any(|job| job["id"] == id));
+        let other = ok(&call(&a, "cronjob", json!({"action":"list", "chat_id":"c0-0"})));
+        assert!(!other["jobs"].as_array().unwrap().iter().any(|job| job["id"] == id));
         assert_eq!(created["job"]["repeat"], 5);
         assert_eq!(created["job"]["catch_up"], false);
         assert_eq!(created["job"]["deliver"], "local");

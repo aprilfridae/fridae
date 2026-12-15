@@ -1,6 +1,5 @@
 import { ALL_AIS } from "../providerSetup";
 import { api as apiCall } from "../api";
-import { isAgentChatId, isDirectorChatId } from "../agents/servers";
 import { SW, splitExpert, swTip } from "../sidebar/team";
 
 export { SW, splitExpert, swTip };
@@ -161,7 +160,7 @@ export const isHome = (key: string | null | undefined) => !!(fridaeApp() && key 
 export const machineOf = (key: string | null | undefined) => (fridaeApp() && key ? fridaeApp().remote.machineOf(key) : "");
 export const isHelper = (p: any) => !!(p && (p.parent || p.team));
 export const isChat = (p: any) =>
-  !!p && !isHelper(p) && !p.persistent && !p.agentOwner && !isDirectorChatId(p.id) && !isAgentChatId(p.id);
+  !!p && !isHelper(p) && !p.persistent && !p.agentOwner;
 export const isPage = (v: string) => v === "newproj" || v === "all";
 export const gameTab = (v: string) => v === "promos";
 

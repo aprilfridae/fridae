@@ -1322,6 +1322,110 @@ pub fn watch_nap() -> Duration { Duration::from_millis(if any_busy() { 700 } els
 
 pub fn agents() -> Vec<Arc<Agent>> { AGENTS.lock().unwrap().clone() }
 
+#[cfg(test)]
+pub fn register_open_for_test(agent: &Arc<Agent>) { AGENTS.lock().unwrap().push(agent.clone()); }
+#[cfg(test)]
+pub fn unregister_open_for_test(id: &str) { AGENTS.lock().unwrap().retain(|a| a.id != id); }
+
+/// Snapshot of every open (or closing) chat that has a worktree, for automatic worktree cleanup.
+#[derive(Clone, Debug)]
+pub(crate) struct OpenTreeSnapshot {
+    pub id: String,
+    pub tree: Option<crate::chat_tree::ChatTree>,
+    pub borrowed: bool,
+    pub in_use: bool,
+    pub closing: bool,
+}
+
+fn state_in_use(st: &State) -> bool {
+    st.writing_ahead || st.ahead_cancel.is_some() || st.btw.is_some() || st.closed
+        || st.purged
+        || not_free(st)
+        || !st.queue.is_empty()
+        || st.live.is_some()
+        || st.proc_.is_some()
+        || st.pid.is_some()
+        || st.moving
+        || st.compact_then.is_some()
+        || !st.retiring.is_empty()
+}
+
+pub(crate) fn open_tree_snapshots() -> Vec<OpenTreeSnapshot> {
+    let mut out = Vec::new();
+    for a in agents() {
+        let st = a.lock();
+        if st.tree.is_none() {
+            continue;
+        }
+        out.push(OpenTreeSnapshot {
+            id: a.id.clone(),
+            tree: st.tree.clone(),
+            borrowed: st.tree_borrowed,
+            in_use: state_in_use(&st),
+            closing: false,
+        });
+    }
+    for a in CLOSING.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        let st = a.lock_unpoisoned();
+        if st.tree.is_none() {
+            continue;
+        }
+        out.push(OpenTreeSnapshot {
+            id: a.id.clone(),
+            tree: st.tree.clone(),
+            borrowed: st.tree_borrowed,
+            in_use: true,
+            closing: true,
+        });
+    }
+    out
+}
+
+/// Remove a clean merged worktree while holding the state locks of every open chat that uses it (so no chat can
+/// start a turn in it meanwhile). On success every matching open chat drops its stale worktree pointer, is told via
+/// the bus and saved. Returns the work result and how many open chats were cleared.
+pub(crate) fn with_idle_open_trees<T>(
+    path: &str,
+    work: impl FnOnce() -> Result<T, String>,
+) -> Result<(T, usize), String> {
+    let want = crate::chat_tree::canon(Path::new(path));
+    let all: Vec<_> = agents().into_iter().filter(|a| a.tree().is_some_and(|t| crate::chat_tree::canon(Path::new(&t.path)) == want)).collect();
+    let mut locked: Vec<(Arc<Agent>, std::sync::MutexGuard<'_, State>)> = Vec::new();
+    for a in &all {
+        let st = a.st.try_lock().map_err(|_| "Chat state changing")?;
+        let matches = st.tree.as_ref().is_some_and(|t| crate::chat_tree::canon(Path::new(&t.path)) == want);
+        if matches {
+            locked.push((a.clone(), st));
+        }
+    }
+    let closing_match = CLOSING.try_lock().map_err(|_| "Chats closing")?.iter().any(|a| {
+        let Ok(st) = a.st.try_lock() else { return true };
+        st.tree.as_ref().is_some_and(|t| crate::chat_tree::canon(Path::new(&t.path)) == want)
+    });
+    if closing_match {
+        return Err("A chat using this worktree is still closing.".into());
+    }
+    for (a, st) in &locked {
+        if state_in_use(st) {
+            return Err(format!("Chat {} is still active in this worktree.", a.id));
+        }
+    }
+    let result = work()?;
+    for (_, st) in locked.iter_mut() {
+        st.tree = None;
+        st.tree_borrowed = false;
+        st.tree_wanted = false;
+    }
+    let cleared = locked.len();
+    let agents_cleared: Vec<Arc<Agent>> = locked.iter().map(|(a, _)| a.clone()).collect();
+    drop(locked);
+    for a in agents_cleared {
+        a.put_tree();
+        a.save();
+    }
+    Ok((result, cleared))
+}
+
 fn working_helper_of(st: &State, lead: &str) -> bool {
     !lead.is_empty() && st.team.is_some() && st.parent.as_deref() == Some(lead) && working(st)
 }
@@ -3789,6 +3893,20 @@ impl Agent {
     pub fn project(&self) -> Option<String> { self.lock().project.clone() }
     /// The chat's own worktree, when it works in one.
     pub fn tree(&self) -> Option<crate::chat_tree::ChatTree> { self.lock().tree.clone() }
+    #[cfg(test)]
+    pub fn set_tree_for_test(&self, tree: Option<crate::chat_tree::ChatTree>, borrowed: bool) {
+        let mut st = self.lock();
+        st.tree = tree;
+        st.tree_borrowed = borrowed;
+    }
+    #[cfg(test)]
+    pub fn set_idle_state_for_test(&self, idle: bool) {
+        self.lock().phase = if idle { TurnPhase::Idle } else { TurnPhase::Running };
+    }
+    #[cfg(test)]
+    pub fn add_user_event_for_test(&self, text: &str) {
+        self.lock().log.push(json!({"kind": "user", "text": text}));
+    }
     /// The folder the chat's AI works in (`work_of`).
     pub fn work_folder(&self) -> Option<String> { work_of(&self.lock()) }
     pub fn is_persistent(&self) -> bool { self.lock().persistent }
@@ -5728,7 +5846,9 @@ impl Agent {
         if role.is_none() {
             prompt += FEATURES_PROMPT;
         }
-        prompt += &crate::server_agents::standing_chat_prompt(&self.id);
+        if !self.is_subagent() {
+            prompt += "\nUse cronjob for scheduled or recurring work in this chat. Use background_jobs when available for durable queued work, dependencies, verification, and retries.\n";
+        }
         let sort = sort_for(&self.id, project);
         if !has_session || matches!(kind, "claude" | "opencode") {
             prompt += &crate::skills::catalog(kind, sort, project, second_dir.filter(|_| kind == "claude"));
@@ -7898,6 +8018,9 @@ impl Agent {
             let me = self.clone();
             spawn_after(400, move || { let _ = me.compact("auto"); });
         }
+        // A turn can merge branches or change refs: let the automatic worktree cleanup look again soon.
+        #[cfg(not(test))]
+        crate::worktree_cleanup::wake();
     }
 
     fn auto_compact_due(&self, kind: &str, after: Option<u64>) -> bool {
@@ -8399,8 +8522,7 @@ pub fn move_chat_project(chat_id: &str, to: &str) -> Result<bool, String> {
 pub fn is_protected_standing_chat(chat_id: &str) -> bool {
     let cid = paths::base_name(chat_id);
     !cid.is_empty()
-        && (crate::server_agents::is_director_chat(&cid)
-            || get(&cid).is_some_and(|a| a.is_persistent())
+        && (get(&cid).is_some_and(|a| a.is_persistent())
             || crate::chat_db::ChatDb::shared().read_meta(&cid).is_some_and(|m| m.persistent))
 }
 

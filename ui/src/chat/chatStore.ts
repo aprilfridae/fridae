@@ -555,6 +555,7 @@ export function event(p: any, e: any): string | void {
     }
     case "renamed": p.name = e.name; break;
     case "tree": p.tree = { wanted: !!e.wanted, tree: e.tree || null, borrowed: !!e.borrowed }; if (e.agent === composerId()) poke(); break;
+    case "job_result": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); break;
     case "tree_note": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null; break;
     case "account":
       p.account = e.account; p.accountPick = 0;

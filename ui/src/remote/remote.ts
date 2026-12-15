@@ -234,8 +234,8 @@ export function boxMachine(): string {
   }
   return "";
 }
-export function boxStatus(): any {
-  const m = boxMachine(); if (!m) return null;
+export function boxStatus(m = boxMachine()): any {
+  if (!m) return null;
   const s = stat[m];
   if (!s || Date.now() - s.at > 20000) readStatus(m);
   return s ? s.s : null;

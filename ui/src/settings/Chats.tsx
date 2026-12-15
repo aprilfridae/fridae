@@ -9,11 +9,10 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Field, ListRow } from "../ui/controls";
 import { closeSetup } from "../windows";
-import { isAgentChatId, isDirectorChatId } from "../agents/servers";
 
 const IDLE: [string, string][] = [["on_return", "When you return"], ["before_cache_expires", "Before the cache expires (beta)"], ["off", "Never"]];
 const commas = (n: number) => n.toLocaleString("en-US");
-const isPlainChat = (c: any) => !c.persistent && !c.agent_owner && !isDirectorChatId(c.id) && !isAgentChatId(c.id);
+const isPlainChat = (c: any) => !c.persistent && !c.agent_owner;
 const chatMeta = (c: any) => `${aiName(c.ai || "claude")} · ${ago(c.updated)} · ${c.messages} ${c.messages === 1 ? "message" : "messages"}`;
 
 function readAfter(v: string): number | null | undefined {

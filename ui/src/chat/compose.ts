@@ -10,9 +10,7 @@ import { boxMachine, boxStatus, draftTargetFor, isDraftCopying } from "../remote
 import { compactNow, idleDue, keeps, setKeep } from "./compact";
 import { askBtw, submitBtwFromComposer } from "./Btw";
 import { clearQuotes, formatQuotesForMessage, quotesOf, restoreQuotes, setQuoteChatKey, type ReplyQuote } from "./quotes";
-import { dispatchDirectorMention, hasDirectorMention } from "./directorMention";
 import { openRoutines, openSetup } from "../windows";
-import { isAutonomousAgentsEnabled } from "../agents/servers";
 import { onComposerSentOrCleared } from "./voice";
 import { canMultiModel, clearMultiTargets, multiTargets, setCompareMode } from "./multiModel";
 
@@ -100,7 +98,7 @@ export function modelsFor(ai: string, aiStatus?: any): [string, string, string][
         .map(([id, label]): [string, string, string] => [id, label + " (auto)", ""])];
   }
   if (ai === "opencode") return openCodeModels(listed, st);
-  return listed.map(([id, name]) => [id, name.replace(/^Gemini /, ""), id]);
+  return listed.map(([id, name]): [string,string,string] => [id, name.replace(/^Gemini /, ""), id]);
 }
 
 function placeModels(ai: string): [string, string][] | null {
@@ -339,7 +337,7 @@ export function pickerChat(p: any) {
   return pending ? { ...p, ai: pending.target } : p;
 }
 
-export async function switchAi(id: string, focusModel: () => void) {
+export async function switchAi(id: string, focusModel: () => void, selectingModel = false) {
   const p = cur();
   if (!p) { H.setDraftAi(id); poke(); H.paintNeeds(); return; }
   const pending = switches.get(p.id);
@@ -361,7 +359,7 @@ export async function switchAi(id: string, focusModel: () => void) {
     switches.delete(p.id);
     poke(); H.paintNeeds();
   }
-  tellPick(p);
+  if (!selectingModel || state.target !== id) tellPick(p);
 }
 
 export const text = () => C.box?.value || "";
@@ -490,15 +488,9 @@ export function send(overrideSteer?: boolean) {
     note("These files belong to another computer. Remove them or switch back before sending.");
     return;
   }
-  const p = cur(), saidPre = text().trim(), autoOn = isAutonomousAgentsEnabled();
-  if (autoOn && /^\/(director|agents)$/i.test(saidPre)) { C.box!.value = ""; fit(); openRoutines(saidPre.toLowerCase() === "/director" ? "overview" : undefined); return; }
-  if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); if (autoOn) openRoutines("skills"); else openSetup("skills"); return; }
-  if (!C.agent && autoOn && hasDirectorMention(saidPre) && !C.pending.some((a) => a.name)) {
-    const draftProj = !p && typeof H.curProj === "string" ? H.curProj : "";
-    C.box!.value = ""; fit();
-    void dispatchDirectorMention(p || null, saidPre, draftProj).then((ok) => { if (!ok && cur() === p && !text().trim() && C.box) { C.box.value = saidPre; fit(); } });
-    return;
-  }
+  const p = cur(), saidPre = text().trim();
+  if (p && saidPre.toLowerCase() === "/cron") { C.box!.value = ""; fit(); closePops(); openRoutines(); return; }
+  if (/^\/skills$/i.test(saidPre)) { C.box!.value = ""; fit(); openSetup("skills"); return; }
   if (offline()) return;
   if (!p) { void sendFromDraft(); return; }
   if (H.isHelper(p)) return;
@@ -512,11 +504,12 @@ export function send(overrideSteer?: boolean) {
   }
   const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(said), learn = /^\/learn(?:\s+([\s\S]*))?$/i.exec(said);
   if (btw) { askBtw(p, (btw[1] || "").trim(), (q) => { if (cur() === p && !text().trim() && C.box) { C.box.value = "/btw " + q; fit(); } }); C.box!.value = ""; fit(); return; }
+  if (C.pending.some(a => !a.name && !a.failed)) return;
   if (learn && !C.pending.some((a) => a.name)) { learnNow(p, (learn[1] || "").trim()); return; }
   const hasQuotes = quotesOf().length > 0;
   if (p.busy && !said && !hasQuotes && !C.pending.some((a) => a.name)) { api("/api/stop", { agent: p.id }); return; }
   const ready = C.pending.filter((a) => a.name);
-  if ((!said && !ready.length && !hasQuotes) || C.pending.some((a) => !a.name && !a.failed)) return;
+  if (!said && !ready.length && !hasQuotes) return;
   if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && cur() === p && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
   const steer = !p.busy ? undefined : overrideSteer !== undefined ? overrideSteer : C.followUp === "steer" ? true : undefined;
   const first = idleDue(p) && !keeps(p);
@@ -534,7 +527,7 @@ async function sendFromDraft() {
   if (/^\/btw(\s|$)/i.test(raw)) { note("Start a conversation first: a side question is about what a chat is doing."); return; }
   if (/^\/learn$/i.test(raw)) { note("Start a conversation first: /learn reviews what a chat taught fridae."); return; }
   if (multiTargets().length >= 2 && canMultiModel(undefined)) { await sendMultiFromDraft(); return; }
-  const acct = C.draftAccount; C.draftAccount = null;
+  const acct = C.draftAccount?.ai === H.chatAi(null) ? C.draftAccount : null; C.draftAccount = null;
   const id = await H.ensureChat(H.curProj, false, acct?.name);
   if (!id) return;
   if (draftQuotes.length) {
@@ -543,7 +536,6 @@ async function sendFromDraft() {
     poke();
   }
   const pane = H.agents.get(id);
-  if (acct && pane && acct.ai === H.chatAi(pane) && !pane.account) void api("/api/chat-account", { agent: id, account: acct.name }).catch(() => {});
   if (!C.agent && H.current === id && pane) send();
 }
 
@@ -637,18 +629,19 @@ function releaseAtt(a: Att, abortRemote = true) {
 }
 
 export function removeAtt(a: Att) { releaseAtt(a, true); C.pending = C.pending.filter((b) => b !== a); poke(); }
-export function addFile(file: File | null) {
-  if (!file || !C.box) return;
-  if (H.view === "chat" && H.isHelper(cur())) { note("An expert's chat is read only. Open the chat that started it to send it a file."); return; }
+export function addFile(file: File | null): boolean {
+  if (!file || !C.box) return false;
+  if (H.view === "chat" && H.isHelper(cur())) { note("An expert's chat is read only. Open the chat that started it to send it a file."); return false; }
   const image = !!file.type?.startsWith("image/"), ask = image ? waitingAsk() : null;
-  if (ask) { sendTextureBlob(ask, file); return; }
-  if (C.pending.length >= MAX_ATTACH) { note(`Up to ${MAX_ATTACH} files per message.`); return; }
-  if (file.size === 0) { note(`${file.name || "That file"} is empty.`); return; }
-  if (file.size > MAX_BYTES) { note(`${file.name || "That file"} is over 10 GB.`); return; }
+  if (ask) { sendTextureBlob(ask, file); return true; }
+  if (C.pending.length >= MAX_ATTACH) { note(`Up to ${MAX_ATTACH} files per message.`); return false; }
+  if (file.size === 0) { note(`${file.name || "That file"} is empty.`); return false; }
+  if (file.size > MAX_BYTES) { note(`${file.name || "That file"} is over 10 GB.`); return false; }
   const preview = image ? URL.createObjectURL(file) : "";
   const a: Att = { file, target: boxMachine(), image, label: file.name || "pasted image", preview, blobUrl: !!preview, name: null, failed: false, progress: 0 };
   C.pending.push(a); poke();
   void upload(a, file);
+  return true;
 }
 
 // A draft can move while a chunked upload is still running. Abort the old target

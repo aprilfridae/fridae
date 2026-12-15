@@ -835,8 +835,8 @@ export function IntegrationsTab({ machine, agents, selectedAgentId, serverDefaul
           )}
           {setupApp.channelKind === "telegram" && (
             <label class="cn-tg-row">
-              <Switch on={tgInbound} label={`Let me chat with ${resolvedOwner?.name || "the server default"} from Telegram`} onChange={setTgInbound} />
-              <span>Let me chat with {resolvedOwner?.name || "the server default"} directly from Telegram</span>
+              <Switch on={tgInbound} label={`Let me chat with ${resolvedOwner?.name || "Fridae"} from Telegram`} onChange={setTgInbound} />
+              <span>Let me chat with {resolvedOwner?.name || "Fridae"} directly from Telegram</span>
             </label>
           )}
           {setupApp.whereHint && <p class="cn-hint">{setupApp.whereHint}</p>}
@@ -1100,12 +1100,12 @@ export function IntegrationsTab({ machine, agents, selectedAgentId, serverDefaul
                 <input id="cn-wh-name" class="field" placeholder="GitHub CI Failure" value={whForm.name}
                   onInput={(e) => setWhForm((w) => ({ ...w, name: valOf(e) }))} />
               </FormField>
-              <FormField id="cn-wh-agent" label="Agent">
+              {agents.length > 0 && <FormField id="cn-wh-agent" label="Agent">
                 <select id="cn-wh-agent" class="r-sel" value={whForm.agentId} onChange={(e) => setWhForm((w) => ({ ...w, agentId: valOf(e) }))}>
                   <option value="">Any agent</option>
                   {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
-              </FormField>
+              </FormField>}
               <FormField id="cn-wh-prio" label="Priority">
                 <select id="cn-wh-prio" class="r-sel" value={whForm.priority} onChange={(e) => setWhForm((w) => ({ ...w, priority: valOf(e) as TaskPriority }))}>
                   {(["urgent", "high", "normal", "low"] as TaskPriority[]).map((p) => <option key={p} value={p}>{priorityLabel(p)}</option>)}

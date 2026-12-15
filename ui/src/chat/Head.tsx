@@ -6,8 +6,7 @@ import { poke, useTick } from "./chatStore";
 import { closePops, rowOf, modelOf } from "./compose";
 import { isHome, machineOf, nameOf } from "../remote/route";
 import { cell, useStore } from "../store";
-import { clearDirectorChat, directorForChat, isDirectorChatId, useAutonomousAgentsEnabled, useHeadlessServers } from "../agents/servers";
-import { openRoutines } from "../windows";
+import { ChatJobs } from "./ChatJobs";
 import { archiveChat } from "../sidebar/ProjectMenu";
 import { PullBar } from "./PullBar";
 import { jumpToLatest, useLatest, scrollFromBar } from "./Timeline";
@@ -28,6 +27,9 @@ import { FeedbackText, feedbackClass, type Feedback } from "./Feedback";
 
 import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/Project";
 import { RunningServersPill } from "../project/ProjectScripts";
+
+// Keep the current drawer through pointerdown. The click swaps its body in place.
+const headerTriggers = "#b-proj, #b-chat-settings, #settings-close, #chat-changes";
 
 function toggleStrip(which: "chat" | "project" = "project") {
   if (stripOpen.get() === which) {
@@ -69,8 +71,7 @@ export function showTopNote(text: string, more?: HTMLElement): boolean {
 }
 const TopNote = ({ note }: { note: Note }) => <div class="top-note"><FeedbackText text={note.text} more={note.more} /></div>;
 
-const isDirectorPane = (p: any, ids: string[]) => !!p && (!!p.persistent || isDirectorChatId(p.id) || ids.includes(p.id));
-const directorSrvId = (p: any, primaryId?: string) => directorForChat(p.id) ?? (machineOf(p.id) || primaryId || "");
+
 
 export function TopBar() {
   useTick();
@@ -80,17 +81,12 @@ export function TopBar() {
     actOpen = stripOpen.use(),
     csOpen = changesShown(sheet.use());
   const nav = useStore((s) => s.nav),
-    projectsList = useStore((s) => s.projects),
-    directorChatIds = useStore((s) => s.directorChatIds);
-  const autonomous = useAutonomousAgentsEnabled(),
-    { primary, servers } = useHeadlessServers();
+    projectsList = useStore((s) => s.projects);
   const view = H.view,
     curProj = H.curProj,
     page = H.isPage(view),
     cur = nav.chat ? H.agents.get(nav.chat) : null;
-  const isDir = view === "chat" && isDirectorPane(cur, directorChatIds);
-  const srvId = isDir ? directorSrvId(cur, primary?.id) : "";
-  const dirSrvName = (srvId && servers.find((s) => s.id === srvId)?.name) || primary?.name || (srvId ? "Server" : "This server");
+
   const pr = projectsList.find((x: any) => x.path === curProj) || (H.projects.projects || []).find((x: any) => x.path === curProj);
   const name = view === "newproj" ? "New project" : view === "all" ? "3D Map" : curProj && !isHome(curProj) ? (pr ? pr.name : H.prName(curProj)) : "Chat";
   const crumb =
@@ -119,12 +115,7 @@ export function TopBar() {
             )}
           </ol>
         </nav>
-      ) : isDir ? (
-        <button class="dir-top-badge" id="dir-top-badge" aria-expanded={actOpen === "chat"} onClick={() => toggleStrip("chat")}>
-          <span class={"dot-live" + (cur.busy ? " busy" : "")} aria-hidden="true" />
-          <b>Director</b>
-          <span class="dir-top-meta">· {dirSrvName} · 24/7</span>
-        </button>
+
       ) : curProj && !isHome(curProj) && !page ? (
         <div class="st-crumb settings-crumbs">
           <button class="pname with-ico" id="b-proj" title="Project settings" aria-expanded={actOpen === "project"} onClick={() => toggleStrip()}>
@@ -133,22 +124,18 @@ export function TopBar() {
           </button>
           {view === "chat" && cur && <>
             {Chevron}
-            <button class="pname" id="b-chat-settings" title={cur.name || "Chat settings"} aria-expanded={actOpen === "chat"} onClick={() => toggleStrip("chat")}>
-              {isDir ? "Director" : cur.name || "New chat"}
+            <button class="pname" id="b-chat-settings" title={cur.name || "Chat settings"} aria-expanded={actOpen === "chat" || actOpen === "jobs"} onClick={() => toggleStrip("chat")}>
+              {cur.name || "New chat"}
             </button>
           </>}
         </div>
       ) : (
         <button class="pname" id="b-proj" onClick={() => toggleStrip("chat")} aria-expanded={!!actOpen}>
-          {view === "chat" && cur ? (isDir ? "Director" : cur.name || name) : name}
+          {view === "chat" && cur ? (cur.name || name) : name}
         </button>
       )}
       <span class="grow" />
-      {isDir && autonomous && (
-        <button type="button" class="pill sm" id="b-dir-panel" onClick={() => openRoutines("overview")}>
-          Open Agent Panel
-        </button>
-      )}
+
       {view === "chat" && (cur || (curProj && !isHome(curProj))) && (
         <div class="ps-tools">
           {actOpen && <button class="icon" id="settings-close" aria-label="Close settings" onClick={closeProject}>{X}</button>}
@@ -179,11 +166,6 @@ export function TopBar() {
   );
 }
 
-function useSure(ms: number): [string, (id: string) => boolean] {
-  const [sure, set] = useState(""), t = useRef(0);
-  return [sure, (id) => { if (sure === id) { set(""); return true; } set(id); clearTimeout(t.current); t.current = window.setTimeout(() => set(""), ms); return false; }];
-}
-
 function metaOf(p: any): string {
   const live = p?.overnight && p.overnight > Date.now() / 1000;
   let text = "";
@@ -210,27 +192,19 @@ function Latest({ busy }: { busy: boolean }) {
 
 export function ChatActions({
   p,
-  isDir,
-  clearing,
-  sureClear,
-  onClear,
   label, onFinish, onDelete, panel = false,
 }: {
   panel?: boolean;
   onFinish?: () => void;
   onDelete?: () => void;
   p: any;
-  isDir: boolean;
-  clearing: boolean;
-  sureClear: string;
-  onClear: () => void;
   label: string;
 }) {
   const [editing, edit] = useState(false),
     [error, setError] = useState(""),
     [saving, save] = useState(false);
   const input = useRef<HTMLInputElement>(null),
-    regular = !isDir && !H.isHelper(p);
+    regular = !H.isHelper(p);
   useLayoutEffect(() => {
     if (editing) {
       input.current?.focus();
@@ -298,7 +272,7 @@ export function ChatActions({
         title={regular ? "Rename chat" : p.name}
         disabled={!regular}
       >
-        <span id="chat-name">{isDir ? "Director" : p.name}</span>
+        <span id="chat-name">{p.name}</span>
         {regular && (
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
             <path d="M15 5l4 4M4 20l4-1L21 6l-4-4L4 15z" />
@@ -307,6 +281,9 @@ export function ChatActions({
       </button>
   );
   const actions = <>
+      {panel && regular && <button class="pd-btn quiet" id="chat-jobs-open" onClick={() => stripOpen.set("jobs")}>
+        <ActionIcon path="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2" />Scheduled jobs{Chevron}
+      </button>}
       {p.started && (
         <button
           class="pd-btn quiet"
@@ -329,11 +306,6 @@ export function ChatActions({
           {panel && <ActionIcon path="M3 4h18v5H3zM5 9v11h14V9M10 13h4" />}{panel ? "Archive chat" : "Archive"}{panel && Chevron}
         </button>
       )}
-      {isDir ? (
-        <button class="pd-btn quiet ps-danger" disabled={clearing} onClick={onClear}>
-          {clearing ? "Clearing…" : sureClear === p.id ? "Confirm clear conversation" : "Clear conversation"}
-        </button>
-      ) : (
         <button
           class="pd-btn quiet ps-danger"
           onClick={() => {
@@ -343,7 +315,6 @@ export function ChatActions({
         >
           {panel && <ActionIcon path="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7" />}{H.isHelper(p) ? "Delete expert" : "Delete chat"}{panel && Chevron}
         </button>
-      )}
   </>;
   if (!panel) return <div class="ps-line"><span class="ps-label">Current chat</span>{nameButton}
     {label && <small id="chat-meta">{label}</small>}<span class="grow" />{actions}</div>;
@@ -376,11 +347,6 @@ export function ChatHead() {
     p = H.agents.get(H.current),
     note = topNote.use(),
     palOpen = pal.use().open;
-  const directorChatIds = useStore((s) => s.directorChatIds),
-    { primary } = useHeadlessServers();
-  const isDir = isDirectorPane(p, directorChatIds);
-  const [clearing, setClearing] = useState(false),
-    [sureClear, askClear] = useSure(4000);
   const close = () => {
     if (stripOpen.get()) closeProject();
   };
@@ -396,14 +362,15 @@ export function ChatHead() {
     cs = changesShown(sheet.use()),
     pk = peekShown(peek.use()),
     latest = useLatest();
-  const handleClearDirector = async () => {
-    if (!p || clearing || !askClear(p.id)) return;
-    setClearing(true);
-    const res = await clearDirectorChat(directorSrvId(p, primary?.id));
-    setClearing(false);
-    close();
-    H.sayTop(res.ok ? "Director conversation cleared." : res.error || "Could not clear Director conversation.");
-  };
+  useEffect(() => {
+    const showJobs = () => {
+      if (!p || H.view !== "chat") return H.sayTop("Open a chat to schedule jobs.");
+      changesClose();
+      stripOpen.set("jobs");
+    };
+    window.addEventListener("fridae-chat-jobs", showJobs);
+    return () => window.removeEventListener("fridae-chat-jobs", showJobs);
+  }, [p]);
   /* one of the bar's own drawers, or another view, sends the message back up for good */
   const taken = actOpen || cs || !!(fo && H.current) || palOpen || H.view !== "chat";
   useEffect(() => {
@@ -417,18 +384,19 @@ export function ChatHead() {
         lockWidth: true,
         clip: true,
         noFoot: true,
-        stay: "#dir-top-badge, #b-proj, #b-chat-settings, #settings-close",
+        stay: headerTriggers,
         dismiss: close,
-        body: actOpen === "project" && hasProject ? <ProjectStrip /> : (
+        body: actOpen === "project" && hasProject ? <ProjectStrip /> : actOpen === "jobs" && p ? (
+          <ChatSettings>
+            <button class="pd-btn quiet" onClick={() => stripOpen.set("chat")}>‹ Chat settings</button>
+            <ChatJobs p={p} />
+          </ChatSettings>
+        ) : (
           <ChatSettings>
             {p ? (
                 <ChatActions panel
                   key={p.id}
                   p={p}
-                  isDir={isDir}
-                  clearing={clearing}
-                  sureClear={sureClear}
-                  onClear={() => void handleClearDirector()}
                   label={label}
                 />
             ) : <p class="cd-note">Start a chat to see its settings.</p>}
@@ -436,7 +404,7 @@ export function ChatHead() {
         ),
       }
     : cs
-      ? { w: 906, h: "fit" as const, lockWidth: true, clip: true, dim: true, dismiss: changesClose, stay: "#chat-changes", body: <ChangesSheet /> }
+      ? { w: 906, h: "fit" as const, lockWidth: true, clip: true, dim: true, dismiss: changesClose, stay: headerTriggers, body: <ChangesSheet /> }
       : fo && H.current
         ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> }
         : note

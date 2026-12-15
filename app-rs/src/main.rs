@@ -36,6 +36,8 @@ mod cursor;
 mod db;
 mod expert_ai;
 mod github;
+mod issues;
+mod worktree_cleanup;
 mod headless;
 mod fridae_lock;
 mod jobs;
@@ -172,7 +174,9 @@ fn app_start() -> Option<String> {
     if testing.is_some() {
         return testing;
     }
+    if let Err(err) = chat_db::ChatDb::shared().release_legacy_chats() { eprintln!("Could not migrate saved chats: {err}"); }
     agents::restore_open();
+    worktree_cleanup::start_watcher();
     memory::migrate::ensure_migrated();
     // the knowledge index chosen in Setup (Off / Light / Heavy): its service starts in the background, and is ended
     // on quit (`agents::shut_down` -> `rag::shut_down`)
@@ -199,7 +203,7 @@ fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, 
     user_theme::start_watcher(); // live-reload ~/.config/fridae/{theme.css,custom.css,themes/*.css} (+ SIGUSR2)
     routines::start_watcher(); // scheduled routines & notepad watcher
     if web_ui::ENABLED_ON_THIS_BUILD {
-        task_queue::start_dispatcher(); // always-on persistent server agents + durable task queue (headless Linux ONLY)
+        task_queue::start_dispatcher();
         server_hooks::start_telegram_poller(); // optional inbound Telegram bot commands (headless Linux ONLY)
     }
     Ok((url, web))

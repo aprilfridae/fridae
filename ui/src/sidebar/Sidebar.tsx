@@ -13,12 +13,10 @@ import "./sidebar.css";
 import { SideHead } from "./SideHead";
 import { PromoNav } from "../promos/PromoNav";
 import { OvNav } from "../overview/OvNav";
-import { useHeadlessServers } from "../agents/servers";
 import { SetupWizard } from "../setup/SetupWizard";
 import { SettleNotice } from "./SettleNotice";
 
 export function Sidebar() {
-  useHeadlessServers();
   const busy = useStore((s) => s.chats.some((p) => p.busy));
   const promos = useStore((s) => s.nav.view === "promos");
   const sideAlt = useStore((s) => s.nav.view === "promos" || s.nav.view === "all");

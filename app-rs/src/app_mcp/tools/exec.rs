@@ -577,20 +577,16 @@ print(json.dumps({
     }
 
     #[test]
-    fn standing_server_agent_can_call_director_overview_inside_execute_code() {
+    fn ordinary_chat_can_list_background_jobs() {
         let _g = serial();
-        let created = crate::server_agents::handle_post(&json!({"action": "create", "name": "exec-director-test", "role_summary": "test"}));
-        assert_eq!(created["ok"], true, "{created}");
-        let agent_id = created["agent"]["id"].as_str().unwrap().to_string();
         let chat = caller(true);
-        crate::server_agents::set_standing_chat(&agent_id, &chat.id);
         let scope = keys::Scope { chat: chat.id.clone(), ai: chat.ai(), subagent: false, namespace: "test".into() };
         let flag = AtomicBool::new(false);
         let script = r#"
 import json
 names = [t["name"] for t in tools()]
-has_dir = "director_overview" in names
-snap = fridae.director_overview() if has_dir else None
+has_dir = "background_jobs" in names
+snap = fridae.background_jobs(action="list") if has_dir else None
 print(json.dumps({"has_director": has_dir, "got_snap": isinstance(snap, dict)}))
 "#;
         let r = call_tool(&scope, "execute_code", json!({"code": script}), &flag, exposure::Mode::Full).unwrap();
@@ -598,7 +594,6 @@ print(json.dumps({"has_director": has_dir, "got_snap": isinstance(snap, dict)}))
         let parsed: Value = serde_json::from_str(v["stdout"].as_str().unwrap().trim()).unwrap();
         assert_eq!(parsed["has_director"], crate::web_ui::ENABLED_ON_THIS_BUILD);
         assert_eq!(parsed["got_snap"], crate::web_ui::ENABLED_ON_THIS_BUILD);
-        let _ = crate::server_agents::handle_post(&json!({"action": "delete", "id": agent_id}));
         drop_chat(&chat);
     }
 }

@@ -23,12 +23,10 @@ export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "revie
 
 export const isChat = (p: Chat, directorIds?: string[], agentIds?: string[]) =>
   !p.helper && !p.persistent && !p.agentOwner &&
-  !directorIds?.includes(p.id) && !agentIds?.includes(p.id) &&
-  (p.name || "").trim().toLowerCase() !== "director";
+  !directorIds?.includes(p.id) && !agentIds?.includes(p.id);
 
 const isSavedAgentOwned = (c: any, directorIds: string[], agentIds?: string[]) =>
-  !!c.persistent || !!c.agent_owner || directorIds.includes(c.id) || !!agentIds?.includes(c.id) ||
-  (c.name || "").trim().toLowerCase() === "director";
+  !!c.persistent || !!c.agent_owner || directorIds.includes(c.id) || !!agentIds?.includes(c.id);
 
 export function projState(s: Pick<State, "review" | "reviewDone" | "chats">, path: string) {
   const r = s.review[path];
