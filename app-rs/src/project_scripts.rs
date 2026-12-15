@@ -1031,7 +1031,7 @@ mod tests {
         let r = api_post(&json!({
             "action": "save",
             "project": project,
-            "script": { "name": "Serve", "command": "echo 'Listening on http://localhost:4321'; echo hello; exit 0" }
+            "script": { "name": "Serve", "command": if cfg!(windows) { "echo Listening on http://localhost:4321&echo hello&exit /b 0" } else { "echo 'Listening on http://localhost:4321'; echo hello; exit 0" } }
         }));
         assert_eq!(r["ok"], true, "{r}");
         let script_id = r["scripts"].as_array().unwrap().iter().find(|s| s["name"] == "Serve").unwrap()["id"].as_str().unwrap().to_string();
@@ -1062,7 +1062,7 @@ mod tests {
         let r = api_post(&json!({
             "action": "save",
             "project": project,
-            "script": { "id": "broken", "name": "Broken", "command": "echo oops >&2; exit 7" }
+            "script": { "id": "broken", "name": "Broken", "command": if cfg!(windows) { "1>&2 echo oops&exit /b 7" } else { "echo oops >&2; exit 7" } }
         }));
         assert_eq!(r["ok"], true, "{r}");
         let run = api_post(&json!({"action": "run", "project": project, "scriptId": "broken"}));
@@ -1085,7 +1085,7 @@ mod tests {
         let r = api_post(&json!({
             "action": "save",
             "project": project,
-            "script": { "id": "sleeper", "name": "Sleeper", "command": "echo started; sleep 30", "stopOnSettle": true }
+            "script": { "id": "sleeper", "name": "Sleeper", "command": if cfg!(windows) { "echo started&ping -n 31 127.0.0.1 >nul" } else { "echo started; sleep 30" }, "stopOnSettle": true }
         }));
         assert_eq!(r["ok"], true, "{r}");
         let run = api_post(&json!({"action": "run", "project": project, "scriptId": "sleeper", "chat": "chat-stop-test"}));
@@ -1110,11 +1110,11 @@ mod tests {
         let dir = fresh_dir("settle");
         fs::write(
             dir.join("fridae.json"),
-            r#"{ "scripts": [
-                { "id": "stay", "name": "Stay", "command": "echo up; sleep 30", "stopOnSettle": true },
-                { "id": "stay-other", "name": "Other chat", "command": "echo other; sleep 30", "stopOnSettle": true },
+            json!({ "scripts": [
+                { "id": "stay", "name": "Stay", "command": if cfg!(windows) { "echo up&ping -n 31 127.0.0.1 >nul" } else { "echo up; sleep 30" }, "stopOnSettle": true },
+                { "id": "stay-other", "name": "Other chat", "command": if cfg!(windows) { "echo other&ping -n 31 127.0.0.1 >nul" } else { "echo other; sleep 30" }, "stopOnSettle": true },
                 { "id": "clean", "name": "Clean", "command": "echo cleaned > settle-marker.txt", "runOnSettle": true }
-            ] }"#,
+            ] }).to_string(),
         )
         .unwrap();
         let project = dir.display().to_string();
@@ -1140,10 +1140,10 @@ mod tests {
         let worktree = fresh_dir("setup-worktree");
         fs::write(
             dir.join("fridae.json"),
-            r#"{ "scripts": [
+            json!({ "scripts": [
                 {
                   "name": "Setup",
-                  "command": "printf '%s|%s|%s|%s' \"$FRIDAE_WORKTREE_PATH\" \"$FRIDAE_PROJECT_ROOT\" \"$FRIDAE_BRANCH\" \"$FRIDAE_CHAT_ID\" > env.txt; echo synced > setup-marker.txt",
+                  "command": if cfg!(windows) { "echo %FRIDAE_WORKTREE_PATH%^|%FRIDAE_PROJECT_ROOT%^|%FRIDAE_BRANCH%^|%FRIDAE_CHAT_ID%>env.txt&echo synced>setup-marker.txt" } else { "printf '%s|%s|%s|%s' \"$FRIDAE_WORKTREE_PATH\" \"$FRIDAE_PROJECT_ROOT\" \"$FRIDAE_BRANCH\" \"$FRIDAE_CHAT_ID\" > env.txt; echo synced > setup-marker.txt" },
                   "icon": "configure",
                   "runOnWorktreeCreate": true,
                   "async": false
@@ -1158,7 +1158,7 @@ mod tests {
                   "name": "Never",
                   "command": "echo nope > never-marker.txt"
                 }
-              ] }"#,
+              ] }).to_string(),
         )
         .unwrap();
         let summary = on_worktree_created(&dir, &worktree, Some("chat-setup"), Some("fridae/setup-test"));
@@ -1169,7 +1169,7 @@ mod tests {
         assert_eq!(fs::read_to_string(worktree.join("setup-marker.txt")).unwrap().trim(), "synced");
         let env = fs::read_to_string(worktree.join("env.txt")).unwrap();
         let expected = format!("{}|{}|{}|{}", worktree.display(), dir.display(), "fridae/setup-test", "chat-setup");
-        assert_eq!(env, expected);
+        assert_eq!(env.trim_end(), expected);
         // The asynchronous script runs in the background.
         assert!(wait_until(6000, || worktree.join("boot-marker.txt").is_file()), "async setup script wrote its marker");
         assert_eq!(fs::read_to_string(worktree.join("boot-marker.txt")).unwrap().trim(), "booted");
@@ -1186,9 +1186,9 @@ mod tests {
         let worktree = fresh_dir("setup-fail-worktree");
         fs::write(
             dir.join("t3.json"),
-            r#"{ "scripts": [
-                { "name": "Setup", "command": "echo broken >&2; exit 3", "runOnWorktreeCreate": true, "async": false }
-            ] }"#,
+            json!({ "scripts": [
+                { "name": "Setup", "command": if cfg!(windows) { "1>&2 echo broken&exit /b 3" } else { "echo broken >&2; exit 3" }, "runOnWorktreeCreate": true, "async": false }
+            ] }).to_string(),
         )
         .unwrap();
         let summary = on_worktree_created(&dir, &worktree, None, None).unwrap();
