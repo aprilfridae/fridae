@@ -1,12 +1,12 @@
 {
-  "built_at": 1797303923,
+  "built_at": 1797304366,
   "files": {
     "app.css": {
       "sha256": "c401066d834f2011b8963b0cf17e3c5cfd364ea39e253ecb9fba836af43a643b",
       "size": 279599
     },
     "app.js": {
-      "sha256": "3af94bdc872b02175d8a0bd861e08e496ac4a3cd4dcb211f6ad702aef2ca00e7",
+      "sha256": "814ea268b83a8f9ad31a355a50649a3f1d5ac44b028c1da59e8051f7a294e2b4",
       "size": 81368
     },
     "chunks/IntegrationsTab-MJ2UKCDE.js": {
@@ -37,8 +37,8 @@
       "sha256": "c3adf7d734b8ca6a0ea9a337d650455bb28263ae09c8312bb4fd6aa5faacec76",
       "size": 69919
     },
-    "chunks/Settings-7MMXX3RX.js": {
-      "sha256": "57d697a7a252e77a18b9e508435415a8ab8a6c87c11910448505c3afd904bfec",
+    "chunks/Settings-UJRTRAYD.js": {
+      "sha256": "b8a0801cffe3e34d2b20a478b969bc8a4a84802da90cbef6ffeec67096a150ad",
       "size": 83841
     },
     "chunks/UsageWindow-TNIOTN7V.js": {
@@ -194,6 +194,6 @@
       "size": 37323
     }
   },
-  "hash": "2a78b03a92bd8c4fdff4a250601a57a7bd2e468a400aaed6acc22c02a295660a",
-  "version": "3.0.22"
+  "hash": "1c77f0506a8e44f91aabb548b346a0086aae8fdd98f5db13e0c55a8fd29dd003",
+  "version": "3.0.23"
 }
