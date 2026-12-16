@@ -41,6 +41,83 @@ const STREAM_MAX_WIDTH: u32 = 1920;
 const STREAM_JPEG_QUALITY: u8 = 78;
 const CHANGE_GATE_THRESHOLD: f32 = 1.8;
 const CHANGE_GATE_KEEPALIVE_MS: u64 = 10_000;
+const STREAM_MAX_CONSECUTIVE_FAILURES: u8 = 2;
+
+pub const MACOS_SCREEN_PERM_ERROR: &str = "macOS Screen Recording permission is missing or stale after an update. Open System Settings → Privacy & Security → Screen & System Audio Recording, remove (−) and re-add Fridae.app, then reopen Fridae.";
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+static MACOS_PERM_REQUESTED: AtomicBool = AtomicBool::new(false);
+static MACOS_PERM_NOTIFIED: AtomicBool = AtomicBool::new(false);
+
+/// Silent check for OS screen capture permission (zero macOS system popup).
+pub fn screen_capture_permitted() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let ok = unsafe { CGPreflightScreenCaptureAccess() };
+        if ok {
+            MACOS_PERM_NOTIFIED.store(false, Ordering::SeqCst);
+        }
+        ok
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+/// Trigger macOS's Screen Recording permission prompt AT MOST ONCE per app launch,
+/// only from an explicit user action (toggling Computer Use on or calling `screen_look`),
+/// NEVER from the background 1 FPS stream loop.
+fn request_screen_capture_once() {
+    #[cfg(target_os = "macos")]
+    {
+        if !screen_capture_permitted()
+            && MACOS_PERM_REQUESTED
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            let _ = unsafe { CGRequestScreenCaptureAccess() };
+        }
+    }
+}
+
+/// Stop any active screen stream and surface a single one-time HUD notice when macOS Screen Recording is denied/stale.
+fn report_screen_perm_missing(chat_id: &str) {
+    stop_stream();
+    if MACOS_PERM_NOTIFIED
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        let cfg = chat_config(chat_id);
+        set_hud(
+            "paused",
+            chat_id,
+            "Screen Recording permission needed",
+            &cfg.mode,
+            &cfg.target_app,
+            MACOS_SCREEN_PERM_ERROR,
+            None,
+        );
+    }
+}
+
+/// Decide whether the background stream loop should continue after a capture result.
+/// Resets consecutive failures on `Ok`; backs off once on failure #1 and stops at `STREAM_MAX_CONSECUTIVE_FAILURES` (2).
+fn stream_next_action(ok: bool, consecutive_failures: &mut u8) -> bool {
+    if ok {
+        *consecutive_failures = 0;
+        true
+    } else {
+        *consecutive_failures = consecutive_failures.saturating_add(1);
+        *consecutive_failures < STREAM_MAX_CONSECUTIVE_FAILURES
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1814,6 +1891,10 @@ pub fn ensure_stream_for(chat_id: &str) {
     if cfg!(test) || chat_id.is_empty() || !desktop_available() {
         return;
     }
+    if !screen_capture_permitted() {
+        report_screen_perm_missing(chat_id);
+        return;
+    }
     let stop_flag = {
         let mut g = rt();
         if g.stream.running && g.stream.chat_id == chat_id && !g.stream.stop.load(Ordering::SeqCst) {
@@ -1835,10 +1916,15 @@ pub fn ensure_stream_for(chat_id: &str) {
         let _ = fs::create_dir_all(&tmp_dir);
         let raw_tmp = tmp_dir.join(format!("stream-raw-{}.png", std::process::id()));
         let raw_str = raw_tmp.display().to_string();
+        let mut consecutive_failures: u8 = 0;
 
         while !stop_flag.load(Ordering::SeqCst) {
             let cfg = chat_config(&cid);
             if !cfg.enabled {
+                break;
+            }
+            if !screen_capture_permitted() {
+                report_screen_perm_missing(&cid);
                 break;
             }
             let fps = settings().stream_fps.clamp(0.25, 2.0);
@@ -1851,7 +1937,9 @@ pub fn ensure_stream_for(chat_id: &str) {
             } else {
                 capture_full_display(&raw_str).map(|()| None)
             };
+            let mut cap_ok = false;
             if let Ok(win_rect) = cap && let Ok((jpeg, thumb, w, h)) = encode_stream_frame(&raw_tmp) {
+                cap_ok = true;
                 let accepted = {
                     let mut g = rt();
                     if g.stream.chat_id == cid {
@@ -1866,8 +1954,20 @@ pub fn ensure_stream_for(chat_id: &str) {
             }
             let _ = fs::remove_file(&raw_tmp);
 
+            if !stream_next_action(cap_ok, &mut consecutive_failures) {
+                if !screen_capture_permitted() {
+                    report_screen_perm_missing(&cid);
+                }
+                break;
+            }
+
+            let target_wait = if cap_ok {
+                interval
+            } else {
+                interval.max(Duration::from_secs(3))
+            };
             let elapsed = started.elapsed();
-            if let Some(wait) = interval.checked_sub(elapsed) {
+            if let Some(wait) = target_wait.checked_sub(elapsed) {
                 let (m, cv) = stream_wake();
                 let g = lock(m);
                 let _ = cv.wait_timeout(g, wait);
@@ -1887,6 +1987,19 @@ pub fn look_buffered(chat_id: &str, count: usize, fresh: bool) -> Value {
         return json!({
             "ok": false,
             "error": "No desktop display is attached on this machine. Run computer use from a desktop Fridae window, or use dry_run/guide mode.",
+            "mode": cfg.mode,
+            "scope": cfg.scope,
+            "target_app": cfg.target_app,
+            "platform": platform_name(),
+        });
+    }
+    if !screen_capture_permitted() {
+        request_screen_capture_once();
+        report_screen_perm_missing(chat_id);
+        return json!({
+            "ok": false,
+            "permission_required": true,
+            "error": MACOS_SCREEN_PERM_ERROR,
             "mode": cfg.mode,
             "scope": cfg.scope,
             "target_app": cfg.target_app,
@@ -1948,6 +2061,19 @@ pub fn capture_screen(chat_id: &str) -> Value {
         return json!({
             "ok": false,
             "error": "No desktop display is attached on this machine. Run computer use from a desktop Fridae window, or use dry_run/guide mode.",
+            "mode": cfg.mode,
+            "scope": cfg.scope,
+            "target_app": cfg.target_app,
+            "platform": platform_name(),
+        });
+    }
+    if !screen_capture_permitted() {
+        request_screen_capture_once();
+        report_screen_perm_missing(chat_id);
+        return json!({
+            "ok": false,
+            "permission_required": true,
+            "error": MACOS_SCREEN_PERM_ERROR,
             "mode": cfg.mode,
             "scope": cfg.scope,
             "target_app": cfg.target_app,
@@ -2035,6 +2161,9 @@ fn capture_private_window(target_app: &str, out_path: &str) -> Result<Option<(i3
     let safe = validate_app_name(target_app)?;
     #[cfg(target_os = "macos")]
     {
+        if !screen_capture_permitted() {
+            return Err(MACOS_SCREEN_PERM_ERROR.into());
+        }
         let out = Command::new("osascript")
             .env("FRIDAE_TARGET_APP", &safe)
             .args(["-e", "tell application \"System Events\" to tell process (system attribute \"FRIDAE_TARGET_APP\") to get {position, size} of front window"])
@@ -2112,6 +2241,10 @@ Write-Output "$($r.L),$($r.T),$w,$h"
 }
 
 fn capture_full_display(out_path: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if !screen_capture_permitted() {
+        return Err(MACOS_SCREEN_PERM_ERROR.into());
+    }
     let ok = {
         #[cfg(target_os = "macos")]
         {
@@ -2400,10 +2533,17 @@ pub fn api_config(body: &Value) -> Value {
     drop(g);
 
     let mut live_error: Option<String> = None;
+    let mut permission_error: Option<String> = None;
     if let Some(ref c) = updated_chat {
         if c.enabled {
-            ensure_stream_for(chat_id);
-            if c.live_video {
+            if !screen_capture_permitted() {
+                request_screen_capture_once();
+                report_screen_perm_missing(chat_id);
+                permission_error = Some(MACOS_SCREEN_PERM_ERROR.to_string());
+            } else {
+                ensure_stream_for(chat_id);
+            }
+            if c.live_video && permission_error.is_none() {
                 let (ai, model) = crate::agents::get(chat_id)
                     .map(|a| (a.ai(), a.model().unwrap_or_default()))
                     .unwrap_or_default();
@@ -2430,6 +2570,7 @@ pub fn api_config(body: &Value) -> Value {
         "stream": stream_status(),
         "live": skydive_live::status(),
         "live_error": live_error,
+        "permission_error": permission_error,
     })
 }
 
@@ -2695,5 +2836,19 @@ mod tests {
             assert!(push_stream_frame_locked(&mut g, "c-stream", vec![i; 16], thumb, 1280, 720, None, false).is_some());
         }
         assert_eq!(g.stream.frames.len(), MAX_STREAM_FRAMES);
+    }
+
+    #[test]
+    fn stream_backoff_stops_after_two_consecutive_failures_and_resets_on_ok() {
+        let mut fails = 0u8;
+        assert!(stream_next_action(false, &mut fails), "first failure allows one backoff retry");
+        assert_eq!(fails, 1);
+        assert!(stream_next_action(true, &mut fails), "success resets consecutive failure counter");
+        assert_eq!(fails, 0);
+        assert!(stream_next_action(false, &mut fails));
+        assert!(!stream_next_action(false, &mut fails), "second consecutive failure stops the stream");
+        assert_eq!(fails, STREAM_MAX_CONSECUTIVE_FAILURES);
+        assert!(MACOS_SCREEN_PERM_ERROR.contains("Screen & System Audio Recording"));
+        assert!(MACOS_SCREEN_PERM_ERROR.contains("Fridae.app"));
     }
 }

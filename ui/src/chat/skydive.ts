@@ -267,7 +267,9 @@ export async function saveChatSkydive(chatId: string, patch: Partial<ChatSkydive
     stream: r.stream ? { ...IDLE_STREAM, ...r.stream } : latest.stream,
     live: r.live ? { ...IDLE_LIVE, ...r.live } : latest.live,
   });
-  if (r.live_error) {
+  if (r.permission_error) {
+    note(String(r.permission_error));
+  } else if (r.live_error) {
     note(String(r.live_error));
   }
 }
