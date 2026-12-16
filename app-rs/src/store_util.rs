@@ -260,6 +260,7 @@ pub fn trim_opt(v: &Value, k: &str) -> Option<String> {
 }
 
 /// Extracts required non-empty trimmed string field `k` from JSON object `v`.
+#[cfg(test)]
 pub fn req_str(v: &Value, k: &str) -> Result<String, String> {
     trim_opt(v, k).ok_or_else(|| format!("missing required field `{k}`"))
 }

@@ -22,4 +22,7 @@ fn main() {
     println!("cargo:rustc-env=FRIDAE_VERSION={}", pick(&src, "VERSION"));
     println!("cargo:rustc-env=FRIDAE_REPO={}", pick(&src, "UPDATE_REPO"));
     println!("cargo:rustc-env=FRIDAE_FORMER_REPO={}", pick(&src, "FORMER_REPO"));
+    println!("cargo:rerun-if-env-changed=FRIDAE_UPDATE_PUBKEY");
+    let pubkey = std::env::var("FRIDAE_UPDATE_PUBKEY").unwrap_or_else(|_| pick(&src, "UPDATE_PUBKEY"));
+    println!("cargo:rustc-env=FRIDAE_UPDATE_PUBKEY={pubkey}");
 }

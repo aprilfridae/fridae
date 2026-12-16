@@ -115,6 +115,7 @@ fn mtime_secs(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+#[allow(dead_code)]
 fn file_quick_sig(path: &Path) -> (u128, u64) {
     let Ok(m) = fs::symlink_metadata(path) else { return (0, 0) };
     let mt = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
@@ -122,6 +123,7 @@ fn file_quick_sig(path: &Path) -> (u128, u64) {
 }
 
 /// Fast metadata-only fingerprint over all allowlisted UI files (zero file reads, zero SHA-256).
+#[allow(dead_code)]
 fn dir_quick_sig(dir: &Path) -> u64 {
     use std::hash::Hasher;
     let mut h = crate::store_util::Fx::default();
@@ -620,6 +622,7 @@ pub fn sync_now() -> Value {
 }
 
 /// True iff two manifests differ ONLY in `app.css` (same `index.html`, `app.js`, chunks, etc.).
+#[allow(dead_code)]
 pub fn diff_is_css_only(prev: &Value, next: &Value) -> bool {
     let (Some(a), Some(b)) = (prev["files"].as_object(), next["files"].as_object()) else {
         return false;

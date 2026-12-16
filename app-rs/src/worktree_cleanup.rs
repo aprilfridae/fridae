@@ -39,6 +39,7 @@ use crate::{
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(300);
 const INITIAL_DELAY: Duration = Duration::from_secs(5);
 
+#[cfg(test)]
 static SWEEP: Mutex<()> = Mutex::new(());
 static WAKE: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -355,6 +356,7 @@ fn branch_moved(repo_top: &Path, branch: &str) -> bool {
 }
 
 struct Proof {
+    #[allow(dead_code)]
     base: String,
     head: String,
     reason: String,
@@ -576,6 +578,7 @@ struct Prepared {
     managed: Managed,
     tree: ChatTree,
     bases: Vec<String>,
+    #[allow(dead_code)]
     base: String,
     head: String,
 }

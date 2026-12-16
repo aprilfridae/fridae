@@ -4,6 +4,7 @@ import contextlib, json, os, re, sys, time
 VERSION = "3.0.28"
 UPDATE_REPO = "aprilfridae/fridae"
 FORMER_REPO = "aprilfridae/fridae-studios"
+UPDATE_PUBKEY = ""
 
 FROZEN = bool(getattr(sys, "frozen", False))
 if FROZEN:

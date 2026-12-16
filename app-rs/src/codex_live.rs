@@ -248,7 +248,7 @@ fn reply_server_request(live: &Live, msg: &Value, full: bool) {
 }
 
 enum CallErr {
-    Rpc(String),
+    Rpc(#[allow(dead_code)] String),
     Closed,
     Stopped,
     Timeout,

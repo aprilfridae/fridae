@@ -137,9 +137,54 @@ fn notify(title: &str, body: &str, _chat: &str) {
     }
 }
 
-/// Windows: the taskbar button flashes (`turn_ended`); no notification of its own yet.
+/// Windows: show a native desktop toast via WinRT `ToastNotificationManager` (falling back to a tray balloon
+/// on older Windows builds) alongside flashing the taskbar button (`turn_ended`). Title and body are passed via
+/// environment variables and XML-escaped so arbitrary chat text never injects PowerShell or toast XML.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn win_toast_script() -> &'static str {
+    concat!(
+        "$t = [System.Security.SecurityElement]::Escape($env:FRIDAE_ALERT_TITLE);\n",
+        "$b = [System.Security.SecurityElement]::Escape($env:FRIDAE_ALERT_BODY);\n",
+        "try {\n",
+        "  $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime];\n",
+        "  $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime];\n",
+        "  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument;\n",
+        "  $xml.LoadXml(\"<toast><visual><binding template='ToastText02'><text id='1'>$t</text><text id='2'>$b</text></binding></visual></toast>\");\n",
+        "  $toast = [Windows.UI.Notifications.ToastNotification]::new($xml);\n",
+        "  $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';\n",
+        "  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast);\n",
+        "} catch {\n",
+        "  try {\n",
+        "    Add-Type -AssemblyName System.Windows.Forms;\n",
+        "    $n = New-Object System.Windows.Forms.NotifyIcon;\n",
+        "    $n.Icon = [System.Drawing.SystemIcons]::Information;\n",
+        "    $n.Visible = $true;\n",
+        "    $n.ShowBalloonTip(5000, $env:FRIDAE_ALERT_TITLE, $env:FRIDAE_ALERT_BODY, [System.Windows.Forms.ToolTipIcon]::Info);\n",
+        "    Start-Sleep -Milliseconds 1500;\n",
+        "    $n.Dispose();\n",
+        "  } catch {}\n",
+        "}\n"
+    )
+}
+
 #[cfg(windows)]
-fn notify(_title: &str, _body: &str, _chat: &str) {}
+fn notify(title: &str, body: &str, _chat: &str) {
+    use crate::paths::Start;
+    let (title, body) = (title.to_string(), body.to_string());
+    std::thread::spawn(move || {
+        let mut cmd = std::process::Command::new("powershell.exe");
+        paths::quiet(&mut cmd);
+        cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", win_toast_script()])
+            .env("FRIDAE_ALERT_TITLE", &title)
+            .env("FRIDAE_ALERT_BODY", &body)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Ok(mut child) = cmd.start() {
+            let _ = child.wait();
+        }
+    });
+}
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn notify(_title: &str, _body: &str, _chat: &str) {}
@@ -316,5 +361,13 @@ mod tests {
         assert_eq!(words(&Outcome::Needs("x ".repeat(60))).as_deref(), Some("Needs you"), "a long reason is left out");
         assert_eq!(words(&Outcome::Going), None, "a run that carries on is not over");
         assert_eq!(words(&Outcome::Stopped), None);
+    }
+
+    #[test]
+    fn windows_toast_script_reads_env_vars_and_escapes_xml() {
+        let s = win_toast_script();
+        assert!(s.contains("FRIDAE_ALERT_TITLE") && s.contains("FRIDAE_ALERT_BODY"));
+        assert!(s.contains("SecurityElement]::Escape"));
+        assert!(s.contains("ToastNotificationManager") && s.contains("NotifyIcon"));
     }
 }

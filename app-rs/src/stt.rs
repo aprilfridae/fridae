@@ -159,6 +159,7 @@ struct Worker {
     input: mpsc::Sender<Vec<u8>>,
     output: mpsc::Receiver<Value>,
     stderr: Arc<Mutex<String>>,
+    err_reader: Option<thread::JoinHandle<()>>,
     last: Instant,
 }
 
@@ -171,7 +172,7 @@ impl Worker {
         let mut writer = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
         let stderr_tail = Arc::new(Mutex::new(String::new()));
-        if let Some(mut err_pipe) = child.stderr.take() {
+        let err_reader = child.stderr.take().map(|mut err_pipe| {
             let tail = Arc::clone(&stderr_tail);
             thread::spawn(move || {
                 let mut buf = [0u8; 512];
@@ -190,8 +191,8 @@ impl Worker {
                         s.drain(..start);
                     }
                 }
-            });
-        }
+            })
+        });
         let (input, requests) = mpsc::channel::<Vec<u8>>();
         let (answers, output) = mpsc::channel();
         // A full pipe can block as well as an empty one. Keep both operations
@@ -207,7 +208,7 @@ impl Worker {
                 if !reply["ok"].is_boolean() || answers.send(reply).is_err() { break; }
             }
         });
-        Ok(Self { child, input, output, stderr: stderr_tail, last: Instant::now() })
+        Ok(Self { child, input, output, stderr: stderr_tail, err_reader, last: Instant::now() })
     }
 
     fn stopped_message(&mut self) -> String {
@@ -218,6 +219,16 @@ impl Worker {
                 break;
             }
             thread::sleep(Duration::from_millis(25));
+        }
+        // Let the stderr drain thread finish reading buffered bytes before checking `self.stderr`.
+        if let Some(reader) = self.err_reader.take() {
+            let until = Instant::now() + Duration::from_millis(250);
+            while !reader.is_finished() && Instant::now() < until {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if reader.is_finished() {
+                let _ = reader.join();
+            }
         }
         let detail = {
             let raw = lock(&self.stderr);

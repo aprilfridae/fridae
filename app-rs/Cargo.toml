@@ -13,6 +13,15 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
+[profile.test]
+opt-level = 1
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.digest]
+opt-level = 3
+
 [features]
 # the app's window (tao + wry: WebView2, WKWebView, WebKitGTK) and the clipboard. Without it the app is only ever
 # headless, for a server (headless.rs): `cargo build --release --no-default-features` links no GTK or WebKit

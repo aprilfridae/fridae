@@ -13,8 +13,7 @@
 //! 5. Per-agent MCP server config injection + 1-click preset definitions.
 //!
 //! Runtime side effects (inbound HTTP webhook triggering, outbound delivery, Telegram polling,
-//! and live MCP injection) are strictly gated on `crate::web_ui::ENABLED_ON_THIS_BUILD`, while
-//! all store, validation, HMAC, framing, and MCP logic compiles and runs in `cargo test` on any OS.
+//! and live MCP injection) run on both desktop and headless builds when configured.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -43,7 +42,6 @@ use crate::{
         parse_string_list, sanitize_single_line, set_bool,
     },
     task_queue::{self, write_private_json_700},
-    web_ui,
 };
 
 const FILE_NAME: &str = "server-hooks.json";
@@ -916,7 +914,7 @@ impl HookStore {
     pub fn list_json(&self) -> Value {
         json!({
             "ok": true,
-            "capable": web_ui::ENABLED_ON_THIS_BUILD,
+            "capable": true,
             "inbound": self.inbound.iter().map(|h| h.to_api_json(false)).collect::<Vec<_>>(),
             "outbound": self.outbound.iter().map(OutboundChannel::to_api_json).collect::<Vec<_>>(),
             "mcp_servers": self.mcp_servers.iter().map(McpIntegration::to_api_json).collect::<Vec<_>>(),
@@ -1636,9 +1634,8 @@ where
 
 /// HTTP `POST /api/hook/<hook_id>` handler.
 ///
-/// Strictly gated on `crate::web_ui::ENABLED_ON_THIS_BUILD`. Authenticates via Bearer token,
-/// `X-Hook-Secret`, or `X-Hub-Signature-256` HMAC-SHA256, renders the framed prompt, enqueues
-/// the task, wakes the dispatcher, and increments hit counters.
+/// Authenticates via Bearer token, `X-Hook-Secret`, or `X-Hub-Signature-256` HMAC-SHA256,
+/// renders the framed prompt, enqueues the task, wakes the dispatcher, and increments hit counters.
 pub fn handle_inbound_webhook(
     hook_id: &str,
     auth_header: &str,
@@ -1647,9 +1644,6 @@ pub fn handle_inbound_webhook(
     event_header: &str,
     raw_body: &[u8],
 ) -> (u16, Value) {
-    if !web_ui::ENABLED_ON_THIS_BUILD {
-        return (403, err_json("Server webhooks are only active on headless Linux server builds."));
-    }
     let prepared = {
         let guard = GLOBAL_STORE.lock().unwrap_or_else(|e| e.into_inner());
         match prepare_inbound(&guard, hook_id, auth_header, hook_secret_header, hub_sig_header, event_header, raw_body) {
@@ -1836,9 +1830,9 @@ fn record_outbound_results(results: Vec<(String, Result<(), String>)>, ts: i64) 
 }
 
 /// Spawns a non-blocking background thread to deliver a task/agent event to every matching
-/// enabled outbound channel (gated on `crate::web_ui::ENABLED_ON_THIS_BUILD`).
+/// enabled outbound channel.
 pub fn notify_task_event(event: &str, agent_id: &str, agent_name: &str, task_title: &str, detail: &str) {
-    if !web_ui::ENABLED_ON_THIS_BUILD { return; }
+    if cfg!(test) { return; }
     let targets: Vec<OutboundChannel> = with_store(|s| {
         s.outbound
             .iter()
@@ -1894,9 +1888,6 @@ fn matching_agent_message_channels(channels: &[OutboundChannel], agent_id: &str,
 pub fn send_agent_message(agent_id: &str, agent_name: &str, title: &str, text: &str) -> Result<usize, String> {
     let clean = text.trim();
     if clean.is_empty() { return Err("Message text cannot be empty.".into()); }
-    if !web_ui::ENABLED_ON_THIS_BUILD {
-        return Err("Agent messaging runs only on a headless Linux server (fridae-headless).".into());
-    }
     let targets = with_store(|s| matching_agent_message_channels(&s.outbound, agent_id, agent_name));
     if targets.is_empty() { return Err("No enabled Telegram or notification channel is configured for this agent.".into()); }
 
@@ -1923,19 +1914,8 @@ pub fn send_agent_message(agent_id: &str, agent_name: &str, title: &str, text: &
     Ok(sent)
 }
 
-#[cfg(not(test))]
-fn not_capable_json() -> Value {
-    json!({
-        "ok": false,
-        "capable": false,
-        "error": "Server integrations run only on a headless Linux server (fridae-headless)."
-    })
-}
-
 /// Synchronously sends a test notification to the specified outbound channel and updates its status.
 pub fn test_outbound_channel(id: &str) -> Value {
-    #[cfg(not(test))]
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD { return not_capable_json(); }
     let key = id.trim();
     if key.is_empty() { return err_json("Missing channel id."); }
     let Some(ch) = with_store(|s| s.outbound.iter().find(|c| c.id == key).cloned()) else {
@@ -2382,10 +2362,9 @@ fn telegram_poller_loop() {
     }
 }
 
-/// Starts the background Telegram inbound bot poller thread (idempotent).
-/// Strictly gated on `crate::web_ui::ENABLED_ON_THIS_BUILD` (no-op in tests and desktop builds).
+/// Starts the background Telegram inbound bot poller thread (idempotent, no-op in tests).
 pub fn start_telegram_poller() {
-    if !web_ui::ENABLED_ON_THIS_BUILD { return; }
+    if cfg!(test) { return; }
     static STARTED: AtomicBool = AtomicBool::new(false);
     if STARTED.swap(true, Ordering::SeqCst) { return; }
     let _ = thread::Builder::new()
@@ -2443,9 +2422,8 @@ pub fn extra_mcp_servers_from(servers: &[McpIntegration], agent_id: &str) -> Map
 }
 
 /// Returns enabled MCP server integrations matching `agent_id` (or global `agent_ids.is_empty()`),
-/// formatted for Claude/Gemini/OpenCode MCP configs. Gated on `crate::web_ui::ENABLED_ON_THIS_BUILD`.
+/// formatted for Claude/Gemini/OpenCode MCP configs.
 pub fn extra_mcp_servers_for_agent(agent_id: &str) -> Map<String, Value> {
-    if !web_ui::ENABLED_ON_THIS_BUILD { return Map::new(); }
     let creds = paths::private_dir().join(CREDENTIALS_FILE);
     with_store(|s| extra_mcp_servers_from_with_creds(&s.mcp_servers, agent_id, Some(&creds)))
 }
@@ -2628,8 +2606,6 @@ pub fn list_json() -> Value {
 /// `rotate_secret`, `create_outbound`, `update_outbound`, `delete_outbound`, `toggle_outbound`,
 /// `test_outbound`, `create_mcp`, `update_mcp`, `delete_mcp`, `toggle_mcp`.
 pub fn handle_post(body: &Value) -> Value {
-    #[cfg(not(test))]
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD { return not_capable_json(); }
     match body["action"].as_str().unwrap_or("").trim() {
         "test_outbound" => match opt_str(&body["id"]) {
             Some(id) => test_outbound_channel(&id),
@@ -2682,9 +2658,9 @@ pub fn register_chat_agent(chat_id: &str, server_agent_id: &str) {
     }
 }
 
-/// Lookup custom MCP servers attached to the persistent server agent owning `chat_id` (headless Linux only).
+/// Lookup custom MCP servers attached to the persistent server agent owning `chat_id`.
 pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Map<String, Value> {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.is_empty() { return Map::new(); }
+    if chat_id.is_empty() { return Map::new(); }
     // Drop the cache lock before scanning `server_agents::list()` and populating via `register_chat_agent`;
     // chaining `.or_else(...)` directly onto `.lock()` keeps the MutexGuard alive and self-deadlocks on cache miss.
     let cached = {

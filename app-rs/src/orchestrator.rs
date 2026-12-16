@@ -16,8 +16,6 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::projects;
-
 // ------------------------------------------------------------------ command receipt idempotency
 
 const MAX_RECEIPTS: usize = 1024;

@@ -1630,6 +1630,7 @@ pub fn import_session(body: &Value) -> Result<(u16, Value), String> {
 }
 
 /// True if `session` still exists on the server (or server cannot be checked yet).
+#[cfg(test)]
 pub fn chat_saved(session: &str) -> bool { chat_saved_for(session, None) }
 
 pub fn chat_saved_for(session: &str, account_dir: Option<&Path>) -> bool {
@@ -1732,6 +1733,7 @@ fn model_ref(id: &str) -> Option<Value> {
 }
 
 /// Runs one turn on OpenCode, emitting normalized `Out` events to `put`.
+#[cfg(test)]
 pub fn run(spec: &Spec, put: impl FnMut(Out)) -> Ended { run_for(spec, None, put) }
 
 pub fn run_for(spec: &Spec, account_dir: Option<&Path>, mut put: impl FnMut(Out)) -> Ended {

@@ -107,6 +107,7 @@ pub fn parse_catalog(raw: &str) -> (Vec<(String, String)>, BTreeMap<String, Vec<
 }
 
 /// Parses `codex debug models` JSON into `(slug, display_name)` pairs ordered by priority.
+#[cfg(test)]
 pub fn parse_models(raw: &str) -> Vec<(String, String)> {
     parse_catalog(raw).0
 }

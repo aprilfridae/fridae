@@ -13,7 +13,7 @@
 .pk-m.multi-on { background: color-mix(in srgb, var(--text) 7%, transparent); }
 .pk-m.multi-on:hover, .pk-m.multi-on:focus-visible { background: color-mix(in srgb, var(--text) 11%, transparent); }
 
-.pk-ai .pk-n { position: absolute; top: 1px; right: 1px; display: grid; place-items: center; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 999px; background: var(--press); border: 1px solid var(--line); color: var(--text); font: 500 10px/1 var(--mono); pointer-events: none; }
+.pk-ai .pk-n { position: absolute; top: 1px; right: 1px; display: grid; place-items: center; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 999px; background: var(--press); border: 1px solid var(--outline); color: var(--text); font: 500 10px/1 var(--mono); pointer-events: none; }
 
 /* Composer: stacked provider marks and the compare strip above the text box. */
 #model .ai-logo.mm-logo { margin-left: -5px; }

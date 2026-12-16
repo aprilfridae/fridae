@@ -131,9 +131,10 @@ jobs:
       - name: Install TypeScript and esbuild (outside repo)
         run: npm install --prefix /tmp/ui-tools --no-save typescript@5.8.3 esbuild@0.28.1
 
-      - name: Type-check UI (tsc --noEmit) & build bundles
+      - name: Type-check UI (tsc --noEmit), run UI tests & build bundles
         run: |
           /tmp/ui-tools/node_modules/.bin/tsc -p ui/tsconfig.json --noEmit
+          PATH="/tmp/ui-tools/node_modules/.bin:$PATH" node ui/tests/run.mjs
           PATH="/tmp/ui-tools/node_modules/.bin:$PATH" python3 ui/build.py
           git diff --exit-code ui/app.js ui/app.css ui/graph3d.js
 

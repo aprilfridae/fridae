@@ -1,5 +1,6 @@
 //! Which AI and model an expert/helper runs on (`rbx_team`): Setup > Experts table first, then Lead's request,
 //! then the Lead's own AI/model. Per-use models only run when chosen by the user.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use serde_json::{Value, json};
 

@@ -1,5 +1,6 @@
 //! The per-project lock for Studio's files: `<project>/.fridae/.lock`, the same one `rbxstage.locked` takes in Python
 //! (`rbxpaths.take_lock`), and the way every lock file of the app is taken and let go.
+#![cfg_attr(not(test), allow(dead_code))]
 //!
 //! The file is made exclusively and holds "<pid> <token> start=<process start>": the token is the proof it is ours,
 //! so it is removed on the way out only while it still holds our words. It is retried for about 5 seconds and taken

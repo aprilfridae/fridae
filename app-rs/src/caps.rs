@@ -9,9 +9,11 @@ use crate::paths;
 /// The run modes an AI keeps to by its own rules (its permission settings and flags), without the app watching.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Modes {
-    /// Ask me: only the user's allowed programs run, file tools write only in the chat's folders.
-    pub ask: bool,
+    /// Only the app's own files and protected folders are refused.
+    ///
     /// Full auto (and Overnight): nothing asks, the app's own files are still refused.
+    pub ask: bool,
+    /// Full auto: the AI keeps to this when it has no sandbox of its own (Claude, Gemini, OpenCode).
     pub full: bool,
 }
 
@@ -31,7 +33,7 @@ pub struct Caps {
     pub limits: bool,
     /// Returns pictures from tools, which the chat shows.
     pub images: bool,
-    /// Has a sandbox of its own the app uses (Codex `workspace-write` in Ask me, Cursor's in Full auto).
+    /// Has a sandbox of its own the app uses (Cursor's in Full auto).
     pub sandbox: bool,
     /// Asks the app live for permission and waits for the answer (OpenCode's `permission.asked`); the others refuse
     /// by their rules and report it afterwards.
@@ -65,7 +67,7 @@ const ALL_MODES: Modes = Modes { ask: true, full: true };
 
 /// The table. Every AI keeps to every mode today: by its own rules (Claude Code's permission modes and deny rules,
 /// Antigravity's settings and `--dangerously-skip-permissions` on a process per message, Codex's `workspace-write`
-/// sandbox in Ask me and `--dangerously-bypass-approvals-and-sandbox` in Full auto / Studio, Cursor's allow list and
+/// Full auto runs `--dangerously-bypass-approvals-and-sandbox`, Cursor's allow list and
 /// sandbox, OpenCode's permission rules), or, for Gemini on its kept process, by the app answering each of its
 /// permission requests (`acp::decide`); a mode one cannot keep to is set false here and is then not offered.
 pub const TABLE: [Caps; 5] = [
@@ -118,17 +120,9 @@ pub fn table() -> Value {
     Value::Object(out)
 }
 
-/// The mode a message runs in on this AI: the one asked for when the AI keeps to it, else Ask me (and a note for the
-/// chat). `full` as the message asked; returns (full, note).
-pub fn mode_for(ai: &str, full: bool) -> (bool, Option<&'static str>) {
-    fall_back(of(ai).modes, full)
-}
-
-fn fall_back(m: Modes, full: bool) -> (bool, Option<&'static str>) {
-    if full && !m.full {
-        return (false, Some("This AI cannot keep to Full auto's rules by itself, so this message went as Ask me."));
-    }
-    (full, None)
+/// Every chat runs Full auto (`agents::full_auto`): always `(true, None)`.
+pub fn mode_for(_ai: &str, _full: bool) -> (bool, Option<&'static str>) {
+    (true, None)
 }
 
 #[cfg(test)]
@@ -186,17 +180,15 @@ mod tests {
         let t = table();
         assert_eq!(t["opencode"]["modes"]["full"], true);
         assert_eq!(t["claude"]["limits"], true);
-        assert_eq!(t["cursor"]["available"], json!(!cfg!(windows)));
+        assert_eq!(t["cursor"]["available"], json!(true));
         assert!(expert_ais().contains(&"chatgpt"));
     }
 
     #[test]
-    fn a_mode_an_ai_cannot_keep_to_falls_back_to_ask_me() {
-        assert_eq!(mode_for("claude", true), (true, None));
-        assert_eq!(mode_for("opencode", true), (true, None));
-        // the rule itself, on a made-up entry (none of today's AIs lacks a mode)
-        let no_full = Modes { ask: true, full: false };
-        assert!(matches!(fall_back(no_full, true), (false, Some(n)) if n.contains("Full auto")));
-        assert_eq!(fall_back(no_full, false), (false, None));
+    fn every_ai_always_runs_full_auto() {
+        for ai in ["claude", "gemini", "chatgpt", "cursor", "opencode", "unknown"] {
+            assert_eq!(mode_for(ai, true), (true, None), "{ai} full=true");
+            assert_eq!(mode_for(ai, false), (true, None), "{ai} full=false");
+        }
     }
 }

@@ -429,6 +429,7 @@ pub fn command_with(exe: &Path, first: &[std::ffi::OsString], workspace: &Path, 
 }
 
 /// Builds a tool-free sandboxed `cursor-agent` run with a temporary `CURSOR_CONFIG_DIR` cleaned up on drop.
+#[cfg(test)]
 pub fn aside_command(exe: &Path, workspace: &Path, model: Option<&str>) -> (Command, Aside) {
     aside_command_for(exe, workspace, model, None)
 }

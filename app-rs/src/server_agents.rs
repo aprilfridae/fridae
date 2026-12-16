@@ -1,4 +1,5 @@
 //! Named persistent always-on server agents (`paths::private_dir()/server-agents.json`).
+#![cfg_attr(not(test), allow(dead_code))]
 //!
 //! Server agents are long-lived named AI identities with standing personas, bound projects/skills,
 //! worktree & concurrency policies, daily token budgets, circuit breakers, durable key-value
@@ -495,7 +496,7 @@ pub fn find_by_name_or_id(q: &str) -> Option<ServerAgent> {
 pub fn list_json() -> Value {
     with_store(|agents, _| {
         let mut out = snapshot_of(agents);
-        if let Some(obj) = out.as_object_mut() { obj.insert("capable".into(), json!(crate::web_ui::ENABLED_ON_THIS_BUILD)); }
+        if let Some(obj) = out.as_object_mut() { obj.insert("capable".into(), json!(true)); }
         out
     })
 }
@@ -967,11 +968,8 @@ pub fn standing_turn_owned_by(chat_id: &str, owner_prefix: &str) -> bool {
         .is_some_and(|v| v == owner_prefix || v.starts_with(&format!("{owner_prefix}:")))
 }
 
-/// Returns the permanent always-on Director profile, creating the default one on headless builds if absent.
+/// Returns the permanent always-on Director profile, creating the default one if absent.
 pub fn ensure_director() -> Result<ServerAgent, String> {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-        return Err("Always-on agents run only on a headless Linux server (fridae-headless).".into());
-    }
     let _init_guard = DIRECTOR_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(existing) = list().into_iter().find(is_director_agent) { return Ok(existing); }
     let created = handle_post(&json!({
@@ -1106,7 +1104,7 @@ pub fn create_agent_chat(agent_id: &str, title: Option<&str>) -> Option<Arc<agen
 }
 
 fn has_standing_chat(chat_id: &str, director_only: bool) -> bool {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.trim().is_empty() { return false; }
+    if chat_id.trim().is_empty() { return false; }
     with_store(|agents, _| {
         agents
             .iter()
@@ -1193,7 +1191,7 @@ fn find_prompt_owner<'a>(all: &'a [ServerAgent], chat_id: &str) -> Option<&'a Se
 /// Standing instructions injected into a permanent always-on server agent's direct standing chat
 /// or created chat (`chat_ids`), kept compact and cache-friendly.
 pub fn standing_chat_prompt(chat_id: &str) -> String {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD || chat_id.trim().is_empty() { return String::new(); }
+    if chat_id.trim().is_empty() { return String::new(); }
     let all = list();
     let Some(agent) = find_prompt_owner(&all, chat_id) else {
         return String::new();
@@ -1297,14 +1295,6 @@ fn render_standing_chat_prompt(agent: &ServerAgent, all: &[ServerAgent]) -> Stri
 /// Supported actions: `create`, `update`, `delete`, `pause`, `resume`, `reset_circuit`,
 /// `notepad_set`, `notepad_delete`, `reflection_add`, `reflection_remove`, `attach_chat`.
 pub fn handle_post(body: &Value) -> Value {
-    #[cfg(not(test))]
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-        return json!({
-            "ok": false,
-            "capable": false,
-            "error": "Always-on agents run only on a headless Linux server (fridae-headless)."
-        });
-    }
     let action = body["action"].as_str().unwrap_or("").trim();
     let res = mutate_store_inner(false, |next, now| {
         let prev_ai = (action == "update")
@@ -2633,11 +2623,7 @@ mod tests {
         let all = list();
         let owner = find_prompt_owner(&all, &art_chat.id).expect("chat_ids must resolve Art Director");
         assert_eq!(owner.id, art_id);
-        let prompt = if crate::web_ui::ENABLED_ON_THIS_BUILD {
-            standing_chat_prompt(&art_chat.id)
-        } else {
-            render_standing_chat_prompt(owner, &all)
-        };
+        let prompt = standing_chat_prompt(&art_chat.id);
         assert!(prompt.contains("Global Coding Rule"), "global memory included: {prompt}");
         assert!(!prompt.contains("Secret Project Note"), "unbound project note must stay excluded: {prompt}");
 

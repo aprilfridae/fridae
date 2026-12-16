@@ -2,7 +2,7 @@
    flipping between the diagram and its code changes what is inside, not the block. Colours reach the drawing only
    through pele's variables, set here from the theme's tokens: a theme change recolours it without drawing it again. */
 .dg {
-  position: relative; margin: 0 0 12px; border: 1px solid var(--line); border-radius: var(--r-m); background: var(--code-bg); overflow: hidden;
+  position: relative; margin: 0 0 12px; border: 1px solid var(--outline); border-radius: var(--r-m); background: var(--code-bg); overflow: hidden;
   --pele-bg: var(--code-bg); --pele-fg: var(--text); --pele-muted: var(--dim); --pele-line: var(--faint);
   --pele-surface: var(--raised); --pele-surface-alt: color-mix(in srgb, var(--text) 10%, var(--code-bg));
   --pele-border: var(--outline); --pele-accent: var(--accent); --pele-critical: var(--bad);

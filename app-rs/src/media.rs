@@ -74,6 +74,7 @@ pub fn byte_range(header: &str, len: u64) -> Option<Result<(u64, u64), ()>> {
 
 /// The first and last byte (inclusive) a `Range` header asks for, in a file of `len` bytes.
 /// None when it cannot be met or is not one plain byte range (the caller answers 416).
+#[cfg(test)]
 pub fn parse_range(header: &str, len: u64) -> Option<(u64, u64)> {
     match byte_range(header, len) {
         Some(Ok(r)) => Some(r),
@@ -99,6 +100,7 @@ pub fn missing() -> Streamed {
 }
 
 /// The file at `path` as `ctype`: whole (200) with no `range`, else the asked-for part (206), or 416.
+#[cfg(test)]
 pub fn serve(path: &Path, ctype: &str, range: &str) -> Streamed {
     serve_with(path, ctype, range, "", false)
 }

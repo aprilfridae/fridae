@@ -57,7 +57,7 @@
 .sg.pair .pair-code { display: block; width: 100%; margin: 16px 0 0; height: 40px; font: 500 18px/1 var(--mono); letter-spacing: 0.12em; text-align: center; }
 .pair-err { margin: 12px 0 0; padding-left: 8px; border-left: 2px solid var(--bad); font-size: 13px; line-height: 1.45; color: var(--text); }
 .pair-err:empty { display: none; }
-.pair-wait { display: flex; align-items: center; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-s); font-size: 13px; line-height: 1.45; color: var(--dim); }
+.pair-wait { display: flex; align-items: center; gap: 12px; padding: 14px; border: 1px solid var(--outline); border-radius: var(--r-s); font-size: 13px; line-height: 1.45; color: var(--dim); }
 .pair-dots { display: inline-flex; gap: 4px; flex: none; }
 .pair-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--text); opacity: .3; animation: pair-dot 1.2s infinite ease-in-out; }
 .pair-dots i:nth-child(2) { animation-delay: .15s; }

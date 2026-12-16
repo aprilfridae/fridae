@@ -592,8 +592,8 @@ print(json.dumps({"has_director": has_dir, "got_snap": isinstance(snap, dict)}))
         let r = call_tool(&scope, "execute_code", json!({"code": script}), &flag, exposure::Mode::Full).unwrap();
         let v = ok(&r);
         let parsed: Value = serde_json::from_str(v["stdout"].as_str().unwrap().trim()).unwrap();
-        assert_eq!(parsed["has_director"], crate::web_ui::ENABLED_ON_THIS_BUILD);
-        assert_eq!(parsed["got_snap"], crate::web_ui::ENABLED_ON_THIS_BUILD);
+        assert_eq!(parsed["has_director"], true);
+        assert_eq!(parsed["got_snap"], true);
         drop_chat(&chat);
     }
 }

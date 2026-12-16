@@ -1,6 +1,7 @@
 //! Swarm Librarian quick answers: splits board questions, searches knowledge in one `rbx lookup` call,
 //! runs a no-tool OpenCode writer, verifies quoted claims against passages, and renders cited answers
 //! (with guide pointers for `guides` hits and fallback passages on writer failure).
+#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::paths::{self, Start};
 use regex::Regex;

@@ -19,8 +19,18 @@ export class Dictation {
   private lead: Float32Array[] = [];
   text = "";
 
-  constructor(private rate: number, private decode: (parts: Float32Array[]) => Promise<string>,
-              private update: (text: string) => void, private failed?: () => void) {}
+  private rate: number;
+  private decode: (parts: Float32Array[]) => Promise<string>;
+  private update: (text: string) => void;
+  private failed?: () => void;
+
+  constructor(rate: number, decode: (parts: Float32Array[]) => Promise<string>,
+              update: (text: string) => void, failed?: () => void) {
+    this.rate = rate;
+    this.decode = decode;
+    this.update = update;
+    this.failed = failed;
+  }
 
   push(input: Float32Array) {
     if (this.stopped) return;

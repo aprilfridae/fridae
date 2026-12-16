@@ -4,7 +4,7 @@
 .cd-head h3 { margin: 0; font-size: 14px; font-weight: 600; }
 .cd-head .grow { flex: 1; }
 .cd-pick { position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%; }
-.cd-pick select { appearance: none; -webkit-appearance: none; height: 28px; max-width: min(420px, 60vw); padding: 0 26px 0 10px; border-radius: var(--r-s); border: 1px solid var(--line-strong); background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); font: 500 13px/1 var(--sans); text-overflow: ellipsis; cursor: pointer; }
+.cd-pick select { appearance: none; -webkit-appearance: none; height: 28px; max-width: min(420px, 60vw); padding: 0 26px 0 10px; border-radius: var(--r-s); border: 1px solid var(--outline); background: color-mix(in srgb, var(--text) 5%, transparent); color: var(--text); font: 500 13px/1 var(--sans); text-overflow: ellipsis; cursor: pointer; }
 .cd-pick select:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
 .cd-pick svg { position: absolute; right: 9px; pointer-events: none; color: var(--dim); }
 .cd-sum { font: 500 12.5px/1 var(--mono); white-space: nowrap; }
@@ -21,7 +21,7 @@
 .cd-files i:empty { display: none; }
 
 .cd-scroll { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 10px 10px 4px; overscroll-behavior: contain; }
-.cd-file { border: 1px solid var(--line); border-radius: var(--r-m); margin: 0 0 8px; overflow: clip; background: var(--card, var(--bg)); }
+.cd-file { border: 1px solid var(--outline); border-radius: var(--r-m); margin: 0 0 8px; overflow: clip; background: var(--card, var(--bg)); }
 .cd-fhw { position: relative; display: flex; align-items: center; background: color-mix(in srgb, var(--raised) 92%, var(--text)); }
 .cd-fh { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border: 0; border-radius: 0; background: none; color: var(--text); font: 400 13px/1 var(--sans); text-align: left; cursor: pointer; }
 .cd-file.shown .cd-fhw { border-bottom: 1px solid var(--line); }
@@ -70,7 +70,7 @@
 .cd-act:disabled { cursor: default; opacity: .6; }
 .cd-rv { flex: none; display: flex; align-items: center; gap: 2px; border-radius: var(--r-s); overflow: hidden; white-space: nowrap; }
 .cd-rv.k-ask, .cd-rv.k-busy { padding-left: 10px; background: color-mix(in srgb, var(--bad) 13%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 30%, transparent); }
-.cd-rv.k-done, .cd-rv.k-undoing { padding-left: 10px; background: color-mix(in srgb, var(--text) 6%, transparent); box-shadow: inset 0 0 0 1px var(--line); }
+.cd-rv.k-done, .cd-rv.k-undoing { padding-left: 10px; background: color-mix(in srgb, var(--text) 6%, transparent); box-shadow: inset 0 0 0 1px var(--outline); }
 .cd-q { font: 500 12.5px/1 var(--sans); color: var(--text); margin-right: 4px; }
 .cd-rv .cd-yes { color: var(--text); font-weight: 600; }
 .cd-rv.k-ask .cd-yes, .cd-rv.k-busy .cd-yes { color: var(--bad); }

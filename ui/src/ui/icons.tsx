@@ -6,7 +6,7 @@ export const Arrow = <span class="go"><svg width="12" height="12" viewBox="0 0 1
 export const ScriptsMark = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3.5L1.5 6 4 8.5M8 3.5L10.5 6 8 8.5M7 2L5 10" /></svg>;
 export const Pin = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Pinned"><title>Pinned: in every AI's instructions</title><path d="M4.5 1.5h3M5 1.5v3L3 7h6L7 4.5v-3M6 7v3.5" /></svg>;
 export const MoreDots = <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></svg>;
-/* Noun Project icons (credited in THIRD_PARTY.md): Change (1766505), Book (6252926) and Agent (6892250). */
+/* Noun Project icons (credited in THIRD_PARTY.md): Change (1766505), Info (1929135) and Agent (6892250). */
 export const ChangesIcon = (
   <svg aria-hidden="true" width="16" height="16" viewBox="0 0 100 100" fill="currentColor">
     <path d="M28.7,66.5c-2.1,2.5-5.3,3.9-8.5,3.9H4.9c-1.3,0-2.4,1.1-2.4,2.4s1.1,2.4,2.4,2.4h15.2c4.7,0,9.1-2,12.2-5.6l10.2-11.8l-3.2-3.7L28.7,66.5z" />
@@ -15,8 +15,8 @@ export const ChangesIcon = (
   </svg>
 );
 export const KnowledgeIcon = (
-  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 95 95" fill="currentColor" fill-rule="evenodd">
-    <path d="M92.5,75.447V29.434h-5.25v38.7a2.335,2.335,0,0,1-2.521,2.32c-11.03-.889-20.782.791-29.1,4.994ZM2.5,29.434V75.447H39.381c-8.318-4.2-18.07-5.883-29.1-4.994a2.336,2.336,0,0,1-2.521-2.32v-38.7Zm9.919-9.791c12.788-.653,23.8,2.253,32.757,8.644V73.368c-8.368-5.185-18.178-7.8-29.266-7.8-1.153,0-2.314.028-3.491.087V19.643Zm70.167,0V65.651c-12.531-.6-23.511,1.99-32.758,7.719V28.287C58.787,21.9,69.792,18.991,82.588,19.643Z" />
+  <svg aria-hidden="true" width="16" height="16" viewBox="4 4 92 92" fill="currentColor" fill-rule="evenodd">
+    <path d="M50,94c24.3,0,44-19.7,44-44S74.3,6,50,6S6,25.7,6,50S25.7,94,50,94L50,94z M59.5,23.3c0,2.8-1,5.3-2.9,7.2c-2,2-4.3,3-7.1,3c-2.8,0-5.1-1-7.1-3c-2-2-3-4.4-3-7.2c0-2.8,1-5.3,3-7.3c2-2,4.3-3,7.1-3c2.8,0,5.1,1,7.1,3C58.5,18.1,59.5,20.5,59.5,23.3L59.5,23.3z M62.8,84.9c-2.7,1.3-4.9,2.3-6.5,3c-1.6,0.7-3.5,1-5.6,1c-3.3,0-5.8-1-7.6-2.9c-1.8-1.9-2.7-4.4-2.7-7.4c0-1.2,0.1-2.3,0.2-3.6c0.1-1.2,0.4-2.6,0.7-4.1l3.4-14.5c0.3-1.4,0.6-2.7,0.8-4c0.2-1.2,0.3-2.4,0.3-3.4c0-1.9-0.3-3.2-0.9-3.9c-0.6-0.7-1.8-1.1-3.6-1.1c-0.9,0-1.8,0.2-2.7,0.5C37.5,44.9,37,41,37,41c2.2-1.1,4.3-2,6.4-2.8c2-0.8,3.9-1.2,5.7-1.2c3.2,0,5.8,1,7.5,2.9c1.8,1.9,2.6,4.4,2.6,7.4c0,0.6-0.1,1.7-0.2,3.3c-0.1,1.6-0.3,3.1-0.7,4.4L55,69.5c-0.3,1.2-0.5,2.5-0.7,4C54.1,75,54,76.1,54,76.9c0,1.9,0.4,3.2,1.1,3.9c0.7,0.7,1.9,1,3.7,1c0.8,0,1.7-0.2,2.8-0.5C62.5,81,62.8,84.9,62.8,84.9L62.8,84.9z" />
   </svg>
 );
 export const AgentIcon = (

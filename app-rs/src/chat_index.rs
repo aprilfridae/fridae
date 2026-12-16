@@ -5,7 +5,7 @@
 use crate::{paths, store_util::{Fx, FxMap}};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     hash::Hasher,
     ops::ControlFlow,
@@ -302,6 +302,7 @@ fn for_each_span(s: &str, mut visit: impl FnMut(&str, usize, usize) -> ControlFl
 }
 
 /// The words of `s` as indexed.
+#[cfg(test)]
 pub fn tokens(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     for_each_span(s, |t, _, _| {
@@ -1087,6 +1088,10 @@ fn marks_in_pred(s: &str, has_term: impl Fn(&str) -> bool) -> Vec<[usize; 2]> {
 }
 
 /// Matched word ranges in `s`, as `[start, end)` UTF-16 code units, merging adjacent/overlapping spans.
+#[cfg(test)]
+use std::collections::HashSet;
+
+#[cfg(test)]
 pub fn marks_in(s: &str, terms: &HashSet<String>) -> Vec<[usize; 2]> {
     marks_in_pred(s, |t| terms.contains(t))
 }

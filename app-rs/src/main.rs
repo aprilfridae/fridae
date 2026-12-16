@@ -52,6 +52,7 @@ mod multi_send;
 mod notes;
 mod accounts;
 mod compact;
+mod ed25519_verify;
 mod night_undo;
 mod opencode;
 mod orchestrator;
@@ -202,10 +203,8 @@ fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, 
     thread::spawn(chat_relay::watch); // stream desktop chats to server & poll incoming cross-computer chat commands
     user_theme::start_watcher(); // live-reload ~/.config/fridae/{theme.css,custom.css,themes/*.css} (+ SIGUSR2)
     routines::start_watcher(); // scheduled routines & notepad watcher
-    if web_ui::ENABLED_ON_THIS_BUILD {
-        task_queue::start_dispatcher();
-        server_hooks::start_telegram_poller(); // optional inbound Telegram bot commands (headless Linux ONLY)
-    }
+    task_queue::start_dispatcher();
+    server_hooks::start_telegram_poller(); // optional inbound Telegram bot commands (active when configured)
     Ok((url, web))
 }
 
@@ -251,7 +250,7 @@ fn main() {
     if web_ui::ENABLED_ON_THIS_BUILD && args.iter().any(|a| a == "--web-url") {
         std::process::exit(headless::web_url_main());
     }
-    if web_ui::ENABLED_ON_THIS_BUILD && args.iter().any(|a| a == "--enqueue") {
+    if args.iter().any(|a| a == "--enqueue") {
         std::process::exit(headless::enqueue_main(&args[1..]));
     }
     let _ = fs::create_dir_all(&PATHS.work);

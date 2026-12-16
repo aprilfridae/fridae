@@ -24,7 +24,7 @@
   line-height: 16px;
   color: var(--dim);
 }
-.rt-chip-meta { border: 1px solid var(--line); }
+.rt-chip-meta { border: 1px solid var(--outline); }
 .rt-err-banner {
   padding: 10px 14px;
   border-radius: var(--r-s);

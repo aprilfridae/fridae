@@ -16,7 +16,7 @@
 .pal-chip > span { display: inline-block; padding: 0 10px; }
 .pal-chip.on { margin-right: 0; opacity: 1; transform: none; pointer-events: auto; }
 .pal-chip:hover { background: color-mix(in srgb, var(--main) 28%, transparent); }
-.pal kbd { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: calc(var(--r-s) * 0.625); background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid color-mix(in srgb, var(--text) 8%, transparent); font: 500 11.5px/1 var(--sans); color: var(--dim); letter-spacing: 0.02em; }
+.pal kbd { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: calc(var(--r-s) * 0.625); background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid var(--outline); font: 500 11.5px/1 var(--sans); color: var(--dim); letter-spacing: 0.02em; }
 .pal-spin { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--main) 30%, transparent); border-top-color: var(--main); animation: pal-spin 700ms linear infinite; }
 @keyframes pal-spin { to { transform: rotate(360deg); } }
 

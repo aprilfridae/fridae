@@ -358,13 +358,10 @@ mod tests {
     #[test]
     fn defs_are_in_order_with_pinned_descriptions() {
         let names: Vec<&str> = defs().iter().map(|d| d.name).collect();
-        let mut expected = vec![
+        let expected = vec![
             "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "worktree_swarm", "ask_user", "project_list",
-            "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob",
+            "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob", "background_jobs",
         ];
-        if crate::web_ui::ENABLED_ON_THIS_BUILD {
-            expected.push("background_jobs");
-        }
         assert_eq!(names, expected);
         let desc = |n: &str| defs().into_iter().find(|d| d.name == n).unwrap().description;
         assert_eq!(desc("chat_list"), "List chats newest first, in one project or with `allProjects`. Page with `cursor`.");

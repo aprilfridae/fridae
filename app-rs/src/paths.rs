@@ -27,6 +27,8 @@ pub const APP: &str = "fridae";
 pub const DATA_DIR: &str = "Fridae Studios";
 pub const VERSION: &str = env!("FRIDAE_VERSION");
 pub const UPDATE_REPO: &str = env!("FRIDAE_REPO");
+/// Optional 64-hex Ed25519 public key for detached `.sig` release signature verification (free, no paid certs).
+pub const UPDATE_PUBKEY: &str = env!("FRIDAE_UPDATE_PUBKEY");
 /// Former release repository name; its addresses are still the project's own.
 pub const FORMER_REPO: &str = env!("FRIDAE_FORMER_REPO");
 /// The app's executable filename on this OS.
@@ -333,7 +335,23 @@ pub fn leader_exited(pid: u32, limit: Duration) -> bool {
                 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
         })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        if pid == 0 {
+            return true;
+        }
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const WAIT_OBJECT_0: u32 = 0;
+        let h = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        if h == 0 {
+            return true;
+        }
+        let ms = limit.as_millis().min(u32::MAX as u128) as u32;
+        let exited = unsafe { WaitForSingleObject(h, ms) } == WAIT_OBJECT_0;
+        unsafe { CloseHandle(h) };
+        exited
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (pid, limit);
         true
@@ -1334,6 +1352,7 @@ pub fn guarded_settings() -> Map<String, Value> {
     known()
 }
 
+#[cfg(test)]
 pub fn put_back_at_start() -> Value {
     start_note_json(lock(&GUARD).as_ref().and_then(|x| x.at_start.as_ref()))
 }
@@ -1932,7 +1951,7 @@ fn opencode_in(set: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>
 }
 
 /// Supported AIs for new chats on this platform.
-pub const AIS: &[&str] = if cfg!(windows) { &["claude", "gemini", "chatgpt", "opencode"] } else { &["claude", "gemini", "chatgpt", "cursor", "opencode"] };
+pub const AIS: &[&str] = &["claude", "gemini", "chatgpt", "cursor", "opencode"];
 
 pub fn find_ai(kind: &str) -> Option<PathBuf> {
     match kind {
@@ -2871,6 +2890,7 @@ pub fn set_prompt_suggestions(body: &Value) -> Value {
 
 pub const AUTONOMOUS_AGENTS_KEY: &str = "autonomous_agents";
 
+#[cfg(test)]
 pub fn autonomous_agents_on_of(cfg: &Map<String, Value>, always_on_host: bool) -> bool {
     always_on_host
         || cfg
@@ -2879,18 +2899,22 @@ pub fn autonomous_agents_on_of(cfg: &Map<String, Value>, always_on_host: bool) -
             .unwrap_or_else(|| cfg.get("first_run").and_then(Value::as_str) == Some("done"))
 }
 
+#[cfg(test)]
 pub fn autonomous_agents_chosen_of(cfg: &Map<String, Value>, always_on_host: bool) -> bool {
     always_on_host || cfg.get(AUTONOMOUS_AGENTS_KEY).and_then(Value::as_bool).is_some()
 }
 
+#[cfg(test)]
 pub fn autonomous_agents_on() -> bool {
     autonomous_agents_on_of(&load_config_arc(), crate::web_ui::ENABLED_ON_THIS_BUILD)
 }
 
+#[cfg(test)]
 pub fn autonomous_agents_chosen() -> bool {
     autonomous_agents_chosen_of(&load_config_arc(), crate::web_ui::ENABLED_ON_THIS_BUILD)
 }
 
+#[cfg(test)]
 pub fn set_autonomous_agents(body: &Value) -> Value {
     if let Some(on) = body["on"].as_bool() {
         update_config(|cfg| cfg.insert(AUTONOMOUS_AGENTS_KEY.into(), json!(on)));
@@ -3079,6 +3103,8 @@ unsafe extern "system" {
     fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
     fn Thread32First(snap: isize, entry: *mut ThreadEntry) -> i32;
     fn Thread32Next(snap: isize, entry: *mut ThreadEntry) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+    fn WaitForSingleObject(h: isize, ms: u32) -> u32;
     fn OpenThread(access: u32, inherit: i32, tid: u32) -> isize;
     fn ResumeThread(thread: isize) -> u32;
 }

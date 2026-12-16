@@ -274,6 +274,7 @@ pub(crate) fn cookie_value_str<'a>(cookie_header: &'a str, name: &str) -> Option
 }
 
 /// Extract a named cookie value from an HTTP `Cookie` header.
+#[cfg(test)]
 pub fn cookie_value(cookie_header: &str, name: &str) -> Option<String> {
     cookie_value_str(cookie_header, name).map(str::to_string)
 }

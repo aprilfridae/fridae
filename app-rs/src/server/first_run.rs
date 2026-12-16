@@ -41,6 +41,7 @@ pub(crate) fn open_in(cfg: &serde_json::Map<String, Value>) -> bool {
 }
 
 /// Whether the welcome card shows now (the page's status, `first_run`).
+#[cfg(test)]
 pub fn open() -> bool { open_in(&paths::load_config_arc()) }
 
 fn finish_in(cfg: &mut serde_json::Map<String, Value>) {

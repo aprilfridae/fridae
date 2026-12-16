@@ -209,9 +209,9 @@ export function defaultAi() {
 export const chatAi = (p?: any) => p?.ai || (!p && app.draftAi) || defaultAi();
 export const aiName = (id: string) => app.AIS.find((x) => x[0] === id)?.[1] ?? (id === "chatgpt" ? "ChatGPT" : "Claude");
 export const caps = (ai: string) => boxStatus()?.ai?.caps?.[ai] || {};
-export function modeKept(ai: string, id: string) {
+export function modeKept(ai: string, _id: string) {
   const m = caps(ai).modes;
-  return !m || (id === "ask" ? m.ask !== false : m.full !== false);
+  return !m || m.full !== false;
 }
 export const allowed = () => app.status.commands || [];
 

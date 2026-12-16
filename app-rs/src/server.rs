@@ -48,7 +48,6 @@ fn json_err(why: impl AsRef<str>) -> Reply { send_json(rc::err_json(why)) }
 fn ok_err<E: AsRef<str>>(r: Result<(), E>) -> Reply { r.map_or_else(json_err, |()| json_ok()) }
 fn gone() -> Reply { json_err("That chat is gone.") }
 fn is_headless_web() -> bool { WEB.get().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD }
-fn headless_only_err(what: &str) -> Reply { send_json(json!({"ok": false, "capable": false, "error": format!("{what} run only on a headless Linux server (fridae-headless).")})) }
 fn stream_resp(code: u16, headers: Vec<Header>, reader: Box<dyn Read + Send>, len: Option<usize>) -> media::Streamed { Response::new(tiny_http::StatusCode(code), headers, reader, len, None) }
 
 fn head_str<'a>(req: &'a Request, name: &'static str) -> &'a str {
@@ -404,6 +403,7 @@ pub(crate) fn status() -> Value {
         "prompt_suggestions": paths::prompt_suggestions_on_in(&cfg),
         "web_mode": web_mode,
         "always_on_capable": crate::web_ui::ENABLED_ON_THIS_BUILD,
+        "local_agents_capable": true,
         "web_work_dir": web_mode.then(|| WORK_DIR_STR.as_str()),
     })
 }
@@ -584,16 +584,12 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
             Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
             _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
         }),
-        "/api/tasks" => send_json(if crate::web_ui::ENABLED_ON_THIS_BUILD {
-            crate::task_queue::list_json(rc::query_param(url, "agent_id"), rc::query_param(url, "state"), rc::query_param(url, "project"))
-        } else {
-            json!({"ok": true, "capable": false, "tasks": []})
-        }),
-        "/api/hooks" => send_json(if crate::web_ui::ENABLED_ON_THIS_BUILD {
-            crate::server_hooks::list_json()
-        } else {
-            json!({"ok": true, "capable": false, "inbound": [], "outbound": [], "mcp_servers": [], "mcp_presets": [], "site_credentials": []})
-        }),
+        "/api/tasks" => send_json(crate::task_queue::list_json(
+            rc::query_param(url, "agent_id"),
+            rc::query_param(url, "state"),
+            rc::query_param(url, "project"),
+        )),
+        "/api/hooks" => send_json(crate::server_hooks::list_json()),
         "/api/marketplace" => {
             let (q, cat) = (rc::query_param(url, "q").map(|s| rc::unescape_url(s, true)), rc::query_param(url, "category").map(|s| rc::unescape_url(s, true)));
             let refresh = matches!(rc::query_param(url, "refresh"), Some("1" | "true"));
@@ -1319,9 +1315,6 @@ fn post(path: &str, body: Value) -> Reply {
             json_bool(may_reveal(&p) && promo::reveal_path(&p))
         }
         "/api/tasks" => {
-            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-                return headless_only_err("Always-on server task queues");
-            }
             let res = crate::task_queue::handle_post(&body);
             if res["ok"] == true {
                 crate::task_queue::wake_dispatcher();
@@ -1329,12 +1322,7 @@ fn post(path: &str, body: Value) -> Reply {
             }
             send_json(res)
         }
-        "/api/hooks" => {
-            if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-                return headless_only_err("Server integrations");
-            }
-            send_json(crate::server_hooks::handle_post(&body))
-        }
+        "/api/hooks" => send_json(crate::server_hooks::handle_post(&body)),
         "/api/open" => {
             let _ = fs::create_dir_all(&PATHS.work);
             if is_headless_web() {
@@ -1540,7 +1528,7 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
         if !allow_mcp || !is_local(&req) || !peer_is_loopback(&req) { let _ = req.respond(forbidden()); return; }
         return crate::app_mcp::http::serve(req);
     }
-    if crate::web_ui::ENABLED_ON_THIS_BUILD && *req.method() == Method::Post && let Some(hook_id) = path.strip_prefix("/api/hooks/in/") {
+    if *req.method() == Method::Post && let Some(hook_id) = path.strip_prefix("/api/hooks/in/") {
         let resp = handle_webhook(&mut req, hook_id, web);
         let _ = req.respond(resp);
         return;
@@ -1736,6 +1724,7 @@ pub fn begin_shutdown() {
 }
 
 pub fn local() -> Option<(u16, String)> { LOCAL.get().cloned() }
+#[allow(dead_code)]
 pub fn web_state() -> Option<Arc<crate::web_ui::WebState>> { WEB.get().cloned() }
 
 /// Fixed-size worker pool for fast HTTP requests, avoiding per-request OS thread creation & glibc arena churn.

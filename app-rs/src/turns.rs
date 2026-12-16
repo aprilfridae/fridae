@@ -10,7 +10,7 @@ use std::{
     io::Read,
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Arc, Condvar, LazyLock, Mutex, Weak, atomic::{AtomicU32, Ordering}},
+    sync::{Arc, Condvar, LazyLock, Mutex, Weak},
     thread,
     time::{Duration, Instant},
 };
@@ -21,6 +21,7 @@ const MAX_FILES: usize = 300;
 const BIG_LINES: usize = 3000;
 const BIG_BYTES: usize = 400_000;
 const MOST_READ: u64 = 64 * 1024 * 1024;
+#[cfg(test)]
 const GC_EVERY: u32 = 50;
 const EXCLUDE: &str = ".fridae/\nnode_modules/\n.git/\n";
 const UNDOS_KEPT: usize = 20;
@@ -43,6 +44,10 @@ static RESTING: LazyLock<Mutex<HashMap<PathBuf, Instant>>> = LazyLock::new(|| Mu
 static READING: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Chats whose turn could not be pictured, with the turn and why: its end says so instead of "nothing changed".
 static MISSED: LazyLock<Mutex<HashMap<String, (u64, String)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+#[cfg(test)]
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[cfg(test)]
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 static INDEXES: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static UNDOS: LazyLock<Mutex<Vec<(String, Undo)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
@@ -482,6 +487,7 @@ fn commit_tree(repo: &Path, chat: &str, n: u64, tree: &str, which: &str, parent:
 }
 
 /// Take a snapshot of `project` for chat `chat`'s turn `n` under `root`.
+#[cfg(test)]
 pub fn snapshot(root: &Path, project: &Path, chat: &str, n: u64, parent: Option<&str>) -> Result<Snap, String> {
     let (repo, tree) = capture_tree(root, project, chat)?;
     let commit = commit_tree(&repo, chat, n, &tree, if parent.is_some() { "after" } else { "before" }, parent)?;

@@ -1635,6 +1635,7 @@ impl ChatDb {
     }
 
     /// Lists top-level saved chats named `"Director"` (case-insensitive), newest first.
+    #[allow(dead_code)]
     pub fn find_director_chats(&self) -> Vec<(f64, String)> {
         self.with_conn(false, true, |conn| {
             let mut stmt = conn

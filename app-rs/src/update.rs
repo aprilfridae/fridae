@@ -6,7 +6,9 @@
 //! it is downloaded and checked against the checksum and size GitHub reports (a release without a checksum is never
 //! installed). It waits in the app's private folder (`stage`), which no AI's file tools may write
 //! (`paths::app_protected`), and only a program inside that folder is ever started from it.
-//! (Signatures of the app's own are not checked yet: the checksum comes from the same GitHub answer as the file.)
+//! When `UPDATE_PUBKEY` (a free 64-hex Ed25519 public key) is configured at build time, the updater also fetches
+//! `<asset>.sig` and verifies the detached RFC 8032 Ed25519 signature over `fridae-release-v1\n{version}\n{name}\n{size}\n{sha256}\n`
+//! before unpacking or staging anything (fail-closed if missing or invalid).
 //!
 //! Installing: Windows and the Linux folder (.tar.gz) unpack it beside the work folder and the new program copies itself
 //! over the install folder after the app has closed (splash.rs). A Linux AppImage is downloaded beside itself and
@@ -30,7 +32,7 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::paths::{self, EXE_NAME, FORMER_REPO, OLD_EXE_NAME, PATHS, UPDATE_REPO, VERSION};
+use crate::paths::{self, EXE_NAME, FORMER_REPO, OLD_EXE_NAME, PATHS, UPDATE_PUBKEY, UPDATE_REPO, VERSION};
 
 /// The program in an unpacked update: `Fridae.exe`, `Fridae`, `Fridae.app/Contents/MacOS/Fridae`, or pre-rename names.
 fn program_in(folder: &std::path::Path) -> Option<PathBuf> {
@@ -116,6 +118,36 @@ fn program_inside(stage: &Path, folder: &Path) -> Option<PathBuf> {
 }
 
 const NO_CHECKSUM: &str = "This release has no checksum to check the download against, so it was not installed.";
+const BAD_SIGNATURE: &str = "This release's signature could not be verified, so it was not installed.";
+
+/// Canonical signed payload matching `packaging/sign_release.py`.
+fn signature_payload(version: &str, name: &str, size: u64, sha256: &str) -> String {
+    format!("fridae-release-v1\n{version}\n{name}\n{size}\n{}\n", sha256.to_ascii_lowercase())
+}
+
+/// Verifies a detached Ed25519 release signature when `pubkey_hex` is configured (fail-closed).
+/// When `pubkey_hex` is empty, returns `Ok(())` so unsigned releases still work via SHA-256 + size.
+fn verify_release_signature(
+    pubkey_hex: &str,
+    version: &str,
+    name: &str,
+    size: u64,
+    sha256: &str,
+    sig_hex: Option<&str>,
+) -> Result<(), &'static str> {
+    let pk_trim = pubkey_hex.trim();
+    if pk_trim.is_empty() {
+        return Ok(());
+    }
+    let pk = crate::ed25519_verify::decode_hex::<32>(pk_trim).ok_or(BAD_SIGNATURE)?;
+    let sig = sig_hex.and_then(crate::ed25519_verify::decode_hex::<64>).ok_or(BAD_SIGNATURE)?;
+    let payload = signature_payload(version, name, size, sha256);
+    if crate::ed25519_verify::verify(&pk, payload.as_bytes(), &sig) {
+        Ok(())
+    } else {
+        Err(BAD_SIGNATURE)
+    }
+}
 
 /// The largest download an update may be: far more than any release of the app (a few hundred megabytes), and
 /// never a size that would fill the disk or overflow a count.
@@ -255,6 +287,8 @@ struct Release {
     name: String,
     size: u64,
     sha256: String,
+    /// Optional detached `<name>.sig` URL (from the same trusted release host or LAN peer) for Ed25519 verification.
+    sig_url: Option<String>,
     notes: String,
     /// the release's page on GitHub, for a copy that cannot install it itself
     page: String,
@@ -445,6 +479,7 @@ fn check_lan_dev() -> Option<Found> {
         name,
         size,
         sha256,
+        sig_url: None,
         notes: format!("Dev build synced over LAN from {}.", peer.name),
         page: String::new(),
         is_dev: true,
@@ -533,13 +568,22 @@ fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
         return Found::Nothing; // only ever download from the project's own releases
     }
     let digest = asset["digest"].as_str().unwrap_or("");
+    let name = asset["name"].as_str().unwrap_or("").to_string();
+    let sig_name = format!("{name}.sig");
+    let sig_url = assets
+        .iter()
+        .find(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&sig_name)))
+        .and_then(|a| a["browser_download_url"].as_str())
+        .filter(|u| is_ours(u, ours))
+        .map(str::to_string);
     Found::Release(Release {
         version,
         url,
         lan_peer: None,
-        name: asset["name"].as_str().unwrap_or("").to_string(),
+        name,
         size: asset["size"].as_u64().unwrap_or(0),
         sha256: digest.strip_prefix("sha256:").unwrap_or("").to_string(),
+        sig_url,
         notes: rel["body"].as_str().unwrap_or("").trim().chars().take(1200).collect(),
         page,
         is_dev: false,
@@ -670,6 +714,20 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
             let _ = fs::remove_file(&zpath);
         }
         return fail(e);
+    }
+    if !UPDATE_PUBKEY.trim().is_empty() && info.lan_peer.is_none() {
+        let sig_text = info.sig_url.as_deref().and_then(|u| {
+            let mut resp = http(20).get(u).header("User-Agent", "fridae-studios-updater").call().ok()?;
+            let mut raw = Vec::new();
+            resp.body_mut().as_reader().take(1024).read_to_end(&mut raw).ok()?;
+            String::from_utf8(raw).ok()
+        });
+        if let Err(e) = verify_release_signature(UPDATE_PUBKEY, &info.version, &info.name, info.size, &info.sha256, sig_text.as_deref()) {
+            if kind == Archive::AppImage {
+                let _ = fs::remove_file(&zpath);
+            }
+            return fail(e);
+        }
     }
     let out = stage().join("files");
     let ch = if info.is_dev { "dev" } else { "stable" };
@@ -1205,5 +1263,28 @@ mod tests {
         let (program, args) = relaunch_after_exit(42, Path::new("/apps/my apps/Fridae.AppImage"));
         assert_eq!(program, "/bin/sh");
         assert_eq!(args, ["-c", "while kill -0 42 2>/dev/null; do sleep 0.2; done; exec \"$0\"", "/apps/my apps/Fridae.AppImage"], "the path is an argument, never in the script");
+    }
+
+    #[test]
+    fn detached_ed25519_release_signature_is_enforced_when_pubkey_is_set() {
+        // Unsigned mode (empty pubkey) permits SHA-256-verified releases.
+        assert_eq!(verify_release_signature("", "3.0.28", "Fridae.zip", 10, &"ab".repeat(32), None), Ok(()));
+        // With a configured pubkey, missing or invalid signature fails closed.
+        let pk = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+        assert_eq!(verify_release_signature(pk, "3.0.28", "Fridae.zip", 10, &"ab".repeat(32), None), Err(BAD_SIGNATURE));
+        assert_eq!(verify_release_signature(pk, "3.0.28", "Fridae.zip", 10, &"ab".repeat(32), Some(&"00".repeat(64))), Err(BAD_SIGNATURE));
+        // `release_of` picks up matching `<asset>.sig` from the same trusted release host only.
+        let rel = json!({
+            "tag_name": "v3.0.28",
+            "html_url": "https://github.com/me/app/releases/tag/v3.0.28",
+            "assets": [
+                {"name": "Fridae.zip", "size": 100, "digest": format!("sha256:{}", "ab".repeat(32)), "browser_download_url": "https://github.com/me/app/releases/download/v3.0.28/Fridae.zip"},
+                {"name": "Fridae.zip.sig", "size": 129, "browser_download_url": "https://github.com/me/app/releases/download/v3.0.28/Fridae.zip.sig"},
+            ]
+        });
+        match release_of(&rel, Build::Windows, "x86_64", &["https://github.com/me/app/"]) {
+            Found::Release(r) => assert_eq!(r.sig_url.as_deref(), Some("https://github.com/me/app/releases/download/v3.0.28/Fridae.zip.sig")),
+            _ => panic!("expected release with sig_url"),
+        }
     }
 }

@@ -263,7 +263,7 @@ used under Creative Commons Attribution (CC BY 3.0), their makers' credit lines 
 
 - Chat: "chat" by NAPISAH, from the Noun Project (icon 7131528)
 - Changes: "change" by Adrien Coquet, from the Noun Project (icon 1766505)
-- 3D Overview / Knowledge: "Book" by iconpro86, from the Noun Project (icon 6252926)
+- 3D Overview / Knowledge: "Info" by Paul Jessop, from the Noun Project (icon 1929135)
 - Usage: "graph chart" by Saeful Muslim, from the Noun Project (icon 1258526)
 - Settings: "Settings" by Win Ningsih, from the Noun Project (icon 8502052)
 - Agents: "agent" by Singlar, from the Noun Project (icon 6892250)

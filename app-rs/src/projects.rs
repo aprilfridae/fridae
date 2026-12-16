@@ -380,6 +380,7 @@ fn describe_with(path: &str, saved_list: &[Value]) -> Value {
     })
 }
 
+#[cfg(test)]
 pub fn paths() -> Vec<String> {
     saved().iter().filter_map(|p| p["path"].as_str()).filter(|p| Path::new(p).is_dir()).map(str::to_string).collect()
 }
@@ -1053,6 +1054,7 @@ pub fn night_message(studio: bool) -> &'static str {
 }
 
 pub fn checkpoint(path: &str, message: &str) -> Option<String> { commit_all(Path::new(path), message) }
+#[cfg(test)]
 pub fn is_repo(path: &str) -> bool { git_installed() && Path::new(path).join(".git").exists() }
 
 pub fn commit_exists(path: &str, commit: &str) -> bool {

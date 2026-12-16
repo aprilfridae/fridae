@@ -21,7 +21,6 @@ fn check_writer(call: &Call) -> Result<access::Caller, Failure> {
 }
 
 pub fn defs() -> Vec<ToolDef> {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD { return vec![]; }
     vec![tool_def("background_jobs", "Manage background jobs", "List, enqueue, cancel, or retry background jobs with optional dependencies, worktree isolation and verification.", schema_jobs, Hints::WRITE, job_access, labels_jobs, jobs_tool)]
 }
 fn schema_jobs() -> Value {

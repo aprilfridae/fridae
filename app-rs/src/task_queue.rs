@@ -1173,7 +1173,7 @@ pub fn dependency_summaries(task: &TaskItem) -> Vec<(String, String)> {
 pub fn list_json(agent_filter: Option<&str>, state_filter: Option<&str>, project_filter: Option<&str>) -> Value {
     let mut out = with_store(|s| s.list_json(agent_filter, state_filter, project_filter));
     if let Some(obj) = out.as_object_mut() {
-        obj.insert("capable".into(), json!(crate::web_ui::ENABLED_ON_THIS_BUILD));
+        obj.insert("capable".into(), json!(true));
     }
     out
 }
@@ -1182,14 +1182,6 @@ pub fn list_json(agent_filter: Option<&str>, state_filter: Option<&str>, project
 /// Supports `action`: `"enqueue"`, `"update"`, `"cancel"`, `"retry"`, `"requeue"`, `"delete"`,
 /// `"merge_worktree"`, `"discard_worktree"`.
 pub fn handle_post(body: &Value) -> Value {
-    #[cfg(not(test))]
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-        return json!({
-            "ok": false,
-            "capable": false,
-            "error": "Always-on agents run only on a headless Linux server (fridae-headless)."
-        });
-    }
     let now = now_unix();
     let action = body["action"].as_str().unwrap_or("").trim();
     match action {
@@ -2255,6 +2247,7 @@ fn release_if_not_state(task_id: &str, expected: TaskState, active_guard: &mut A
 }
 
 #[cfg_attr(test, allow(dead_code))]
+#[cfg(test)]
 fn wait_poll_with_lease<T>(
     task_id: &str,
     last_lease: &mut Instant,
@@ -2480,9 +2473,6 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
 
 /// Start the autonomous background dispatcher for always-on persistent server agents and queued tasks.
 pub fn start_dispatcher() {
-    if !crate::web_ui::ENABLED_ON_THIS_BUILD {
-        return;
-    }
     if DISPATCHER_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }

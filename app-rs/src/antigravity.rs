@@ -210,6 +210,7 @@ pub fn takes_effort(id: &str) -> bool {
 }
 
 /// Human-readable model name for `id` (falls back to `id`).
+#[cfg(test)]
 pub fn model_name(id: &str) -> String {
     with_lists(|lists| lists.values().flatten().find(|(known, _)| known == id).map(|(_, name)| name.clone())).unwrap_or_else(|| id.to_string())
 }

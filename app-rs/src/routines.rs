@@ -131,6 +131,7 @@ impl Schedule {
         }
     }
 
+    #[cfg(test)]
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).expect("Schedule serializes")
     }
@@ -1942,10 +1943,8 @@ fn deliver_outcome(
             _ => alerts::Outcome::Done,
         };
         alerts::turn_ended(chat_id, routine_name, &outcome);
-        if crate::web_ui::ENABLED_ON_THIS_BUILD {
-            let formatted = crate::server_hooks::format_telegram_agent_reply(routine_agent_name, status, text);
-            let _ = crate::server_hooks::send_agent_message(routine_agent_id, routine_agent_name, routine_name, &formatted);
-        }
+        let formatted = crate::server_hooks::format_telegram_agent_reply(routine_agent_name, status, text);
+        let _ = crate::server_hooks::send_agent_message(routine_agent_id, routine_agent_name, routine_name, &formatted);
     }
 }
 
@@ -3221,10 +3220,8 @@ mod tests {
         let bot_id = created["agent"]["id"].as_str().unwrap().to_string();
         let bot_chat = crate::server_agents::ensure_standing_chat(&bot_id).expect("bot chat");
         assert_ne!(bot_chat.id, dir_chat.id);
-        if crate::web_ui::ENABLED_ON_THIS_BUILD {
-            assert!(crate::server_agents::is_standing_chat(&bot_chat.id));
-            assert!(!crate::server_agents::is_director_chat(&bot_chat.id));
-        }
+        assert!(crate::server_agents::is_standing_chat(&bot_chat.id));
+        assert!(!crate::server_agents::is_director_chat(&bot_chat.id));
 
         let target = resolve_routine_target_agent(Some(&bot_id)).expect("target specialist");
         assert_eq!(target.id, bot_id);
