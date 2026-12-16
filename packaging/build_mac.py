@@ -71,7 +71,7 @@ def verify_speech_tools(app):
         with open(wav_path, "wb") as f:
             f.write(wav)
 
-        tr = subprocess.run([cli, "--rbx", "stt", "transcribe", "--data", tmp, wav_path], capture_output=True, text=True, timeout=60)
+        tr = subprocess.run([cli, "--rbx", "stt", "transcribe", "--data", tmp, "--file", wav_path], capture_output=True, text=True, timeout=60)
         if tr.returncode != 0 or not json.loads(tr.stdout.strip()).get("ok"):
             raise RuntimeError(f"Signed fridae-cli stt transcribe smoke failed (rc={tr.returncode}): stdout={tr.stdout!r} stderr={tr.stderr!r}")
 
