@@ -38,9 +38,12 @@ export function NotchIsland() {
     }
   };
 
+  const notchPad = notch.has_notch ? Math.max(34, Math.ceil(notch.notch_h || 34)) : 0;
+  const shellStyle = notchPad ? ({ "--ni-notch-h": `${notchPad}px` } as any) : undefined;
+
   if (!active) {
     return (
-      <div class={"ni-shell" + (notch.has_notch ? " ni-notched" : "")} aria-hidden="true">
+      <div class={"ni-shell" + (notch.has_notch ? " ni-notched" : "")} style={shellStyle} aria-hidden="true">
         <div class="ni-pill ni-idle" />
       </div>
     );
@@ -57,7 +60,7 @@ export function NotchIsland() {
     (notch.has_notch ? " ni-anchored" : "");
 
   return (
-    <div class={"ni-shell" + (notch.has_notch ? " ni-notched" : "")}>
+    <div class={"ni-shell" + (notch.has_notch ? " ni-notched" : "")} style={shellStyle}>
       <div
         class={pillClass}
         role="status"
@@ -185,8 +188,10 @@ export function NotchIsland() {
         {!isBg && !isInter && !isAlert && (
           <div class="ni-sky-row">
             <span class={"ni-dot " + (snap.paused ? "ni-dot-warn" : "ni-dot-live")} aria-hidden="true" />
-            <span class="ni-title">{snap.title || "Computer use"}</span>
-            {snap.subtitle && <span class="ni-sub">{snap.subtitle}</span>}
+            <div class="ni-sky-meta">
+              <div class="ni-title">{snap.title || "Computer use"}</div>
+              {snap.subtitle && <div class="ni-sub" title={snap.subtitle}>{snap.subtitle}</div>}
+            </div>
             <button
               type="button"
               class="ni-icon-btn ni-icon-stop"

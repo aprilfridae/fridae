@@ -86,10 +86,23 @@ export const IDLE_ISLAND: IslandSnapshot = {
   logs: [],
 };
 
+function initialNotchFromUrl(): NotchInfo {
+  if (typeof location === "undefined") return { has_notch: false, notch_w: 0, notch_h: 0 };
+  const p = new URLSearchParams(location.search);
+  const has = p.get("has_notch") === "1";
+  const nh = Number(p.get("notch_h") || 0);
+  const nw = Number(p.get("notch_w") || 0);
+  return {
+    has_notch: has,
+    notch_w: Number.isFinite(nw) && nw > 0 ? nw : (has ? 188 : 0),
+    notch_h: Number.isFinite(nh) && nh > 0 ? nh : (has ? 34 : 0),
+  };
+}
+
 export const island = cell<IslandState>({
   loaded: false,
   snap: IDLE_ISLAND,
-  notch: { has_notch: false, notch_w: 0, notch_h: 0 },
+  notch: initialNotchFromUrl(),
 });
 
 /* Mutable level updated at ~8 Hz from `island_audio` BUS events so VoiceWave animates at 60–120 fps

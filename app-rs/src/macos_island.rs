@@ -217,15 +217,21 @@ pub fn detect_notch_geometry(mtm: MainThreadMarker) -> NotchGeometry {
 }
 
 /// Compute panel `(width, height)` in macOS points for the current Island state.
+/// Always reserves the full physical notch height (`safeAreaInsets.top`, min 34pt when notched) above content
+/// so zero text or controls ever render behind the MacBook camera housing.
 fn panel_size_for(visual_state: &str, expanded: bool, geom: &NotchGeometry) -> (f64, f64) {
-    let min_w = if geom.has_notch { (geom.notch_w + 150.0).max(340.0) } else { 332.0 };
+    let top_safe = if geom.has_notch { geom.notch_h.max(34.0) } else { 0.0 };
+    let min_w = if geom.has_notch { (geom.notch_w + 168.0).max(360.0) } else { 340.0 };
     let (w, h) = match (visual_state, expanded) {
-        ("idle", _) => (if geom.has_notch { geom.notch_w.max(180.0) } else { 220.0 }, if geom.has_notch { geom.notch_h.max(32.0) } else { 36.0 }),
-        ("background", true) => (420.0f64.max(min_w), 268.0),
-        ("background", false) => (376.0f64.max(min_w), if geom.has_notch { geom.notch_h.max(38.0) + 12.0 } else { 46.0 }),
-        ("interactive", _) => (448.0f64.max(min_w), if geom.has_notch { geom.notch_h.max(38.0) + 48.0 } else { 80.0 }),
-        ("alert", _) => (396.0f64.max(min_w), if geom.has_notch { geom.notch_h.max(38.0) + 22.0 } else { 56.0 }),
-        _ => (380.0f64.max(min_w), if geom.has_notch { geom.notch_h.max(38.0) + 14.0 } else { 48.0 }),
+        ("idle", _) => (
+            if geom.has_notch { geom.notch_w.max(180.0) } else { 220.0 },
+            if geom.has_notch { top_safe } else { 36.0 },
+        ),
+        ("background", true) => (428.0f64.max(min_w), top_safe + 264.0),
+        ("background", false) => (408.0f64.max(min_w), top_safe + 64.0),
+        ("interactive", _) => (464.0f64.max(min_w), top_safe + 80.0),
+        ("alert", _) => (420.0f64.max(min_w), top_safe + 76.0),
+        _ => (420.0f64.max(min_w), top_safe + 76.0),
     };
     (w.min(geom.screen_w - 24.0), h.min(geom.screen_h - 48.0))
 }
@@ -256,6 +262,14 @@ impl MacIslandOverlay {
         let view_ptr = NonNull::new(Retained::as_ptr(&content_view) as *mut c_void)?;
         let handle = NsViewHandle { ptr: view_ptr };
 
+        let sep = if url.contains('?') { '&' } else { '?' };
+        let full_url = format!(
+            "{url}{sep}has_notch={}&notch_h={}&notch_w={}",
+            if geom.has_notch { 1 } else { 0 },
+            geom.notch_h.round() as i32,
+            geom.notch_w.round() as i32,
+        );
+
         let webview = WebViewBuilder::new_with_web_context(ctx)
             .with_transparent(true)
             .with_background_color((0, 0, 0, 0))
@@ -264,7 +278,7 @@ impl MacIslandOverlay {
                 position: LogicalPosition::new(0.0, 0.0).into(),
                 size: LogicalSize::new(w, h).into(),
             })
-            .with_url(url)
+            .with_url(&full_url)
             .build_as_child(&handle)
             .ok()?;
 

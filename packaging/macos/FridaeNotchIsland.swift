@@ -239,17 +239,17 @@ struct IslandRootView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, hasNotch ? max(8, store.geometry.notchHeight * 0.22) : 10)
-                .padding(.bottom, 10)
+                .padding(.top, hasNotch ? max(34, store.geometry.notchHeight) + 6 : 10)
+                .padding(.bottom, 12)
                 .frame(maxWidth: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: hasNotch ? 22 : 20, style: .continuous)
-                        .fill(Color(red: 0.04, green: 0.04, blue: 0.05).opacity(0.96))
+                        .fill(Color.black)
                         .overlay(
                             RoundedRectangle(cornerRadius: hasNotch ? 22 : 20, style: .continuous)
-                                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                                .stroke(Color.white.opacity(0.08), lineWidth: 1)
                         )
-                        .shadow(color: Color.black.opacity(0.42), radius: 18, x: 0, y: 8)
+                        .shadow(color: Color.black.opacity(0.45), radius: 16, x: 0, y: 8)
                 )
                 .onHover { inside in
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) {
@@ -376,10 +376,18 @@ struct IslandRootView: View {
             Circle()
                 .fill(store.snap.paused ? Color.orange : Color(red: 0.36, green: 0.64, blue: 1.0))
                 .frame(width: 8, height: 8)
-            Text(store.snap.title.isEmpty ? "Computer use" : store.snap.title)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.snap.title.isEmpty ? "Computer use" : store.snap.title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                if !store.snap.subtitle.isEmpty {
+                    Text(store.snap.subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(Color.white.opacity(0.68))
+                        .lineLimit(1)
+                }
+            }
             Spacer(minLength: 4)
             Button("Stop") {
                 store.send("stop", extra: ["chat": store.snap.chat_id])
@@ -442,21 +450,22 @@ final class IslandAppDelegate: NSObject, NSApplicationDelegate {
         let geom = store.geometry
         let state = store.snap.visual_state
         let expanded = store.isExpanded
-        let minW: CGFloat = geom.hasNotch ? max(geom.notchWidth + 150, 340) : 332
+        let topSafe: CGFloat = geom.hasNotch ? max(geom.notchHeight, 34) : 0
+        let minW: CGFloat = geom.hasNotch ? max(geom.notchWidth + 168, 360) : 340
         let size: CGSize
         switch (state, expanded) {
         case ("idle", _):
-            size = CGSize(width: geom.hasNotch ? max(geom.notchWidth, 180) : 220, height: geom.hasNotch ? max(geom.notchHeight, 32) : 36)
+            size = CGSize(width: geom.hasNotch ? max(geom.notchWidth, 180) : 220, height: geom.hasNotch ? topSafe : 36)
         case ("background", true):
-            size = CGSize(width: max(420, minW), height: 268)
+            size = CGSize(width: max(428, minW), height: topSafe + 264)
         case ("background", false):
-            size = CGSize(width: max(376, minW), height: geom.hasNotch ? max(geom.notchHeight, 38) + 12 : 46)
+            size = CGSize(width: max(408, minW), height: topSafe + 64)
         case ("interactive", _):
-            size = CGSize(width: max(448, minW), height: geom.hasNotch ? max(geom.notchHeight, 38) + 48 : 80)
+            size = CGSize(width: max(464, minW), height: topSafe + 80)
         case ("alert", _):
-            size = CGSize(width: max(396, minW), height: geom.hasNotch ? max(geom.notchHeight, 38) + 22 : 56)
+            size = CGSize(width: max(420, minW), height: topSafe + 76)
         default:
-            size = CGSize(width: max(380, minW), height: geom.hasNotch ? max(geom.notchHeight, 38) + 14 : 48)
+            size = CGSize(width: max(420, minW), height: topSafe + 76)
         }
         let x = geom.screenFrame.origin.x + (geom.screenFrame.width - size.width) / 2.0
         let topMargin: CGFloat = geom.hasNotch ? 0 : 8
