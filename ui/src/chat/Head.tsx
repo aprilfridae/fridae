@@ -403,7 +403,7 @@ export function ChatHead() {
         ),
       }
     : cs
-      ? { w: 906, h: "fit" as const, lockWidth: true, clip: true, dim: true, dismiss: changesClose, stay: headerTriggers, body: <ChangesSheet /> }
+      ? { w: 906, h: "fit" as const, lockWidth: true, clip: true, noFoot: true, dismiss: changesClose, stay: headerTriggers, body: <ChangesSheet /> }
       : fo && H.current
         ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> }
         : note

@@ -165,4 +165,3 @@
 @container (max-width:600px) {
   :is(.project-strip,.chat-settings) .sky-title:not(:has(.project-name-edit)) { max-width:calc(74% - 52px) }
 }
-.headfold:has(.chat-settings,.project-strip) .hf-glass { background:var(--bg) }

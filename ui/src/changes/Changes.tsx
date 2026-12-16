@@ -351,11 +351,13 @@ export function ChangesPanel({ path, chat, onClose }: { path: string; chat: stri
           <h2>Changes</h2>
           <div class="sky-sub">{name}</div>
         </div>
-        <button class="cd-x" title={`Close (${labelOf("changes")})`} aria-label="Close changes" onClick={close}>
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-            <path d="M2 2l6 6M8 2l-6 6" />
-          </svg>
-        </button>
+        {onClose && (
+          <button class="cd-x" title={`Close (${labelOf("changes")})`} aria-label="Close changes" onClick={close}>
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <path d="M2 2l6 6M8 2l-6 6" />
+            </svg>
+          </button>
+        )}
       </Skyline>
       {path && <SlideTabs<ChangeTab> items={items} value={tab} label="Changes" onChange={select} />}
       <div hidden={tab !== "chat"}>
