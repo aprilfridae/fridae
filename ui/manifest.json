@@ -1,12 +1,12 @@
 {
-  "built_at": 1797392561,
+  "built_at": 1797393180,
   "files": {
     "app.css": {
       "sha256": "a474fd9c1bb6224401be3dc81fafaae3c2d44f0d3bc1c189f0bd716d038a869e",
       "size": 304927
     },
     "app.js": {
-      "sha256": "96f11040fcb8ae42d9f98573b7c47722f015b0e95dc076525d8806139fa6ee27",
+      "sha256": "d0cf45a583610a9d15b3a0312ff85d5e9841bc7dc8f155399b43a3bae7729604",
       "size": 112269
     },
     "chunks/Issues-KHBM3OK6.js": {
@@ -45,8 +45,8 @@
       "sha256": "18bed0c44b85c7a141df47ae0aac29216f2746f0d6be7aa1ed4ce06b925a25d2",
       "size": 292
     },
-    "chunks/Settings-NVYCU4WQ.js": {
-      "sha256": "00875d9aac4ca73a2e579ba36cff8f021865145caaaa5938fd3a293259993954",
+    "chunks/Settings-FBDRX27V.js": {
+      "sha256": "7724d9c0a3dce527c81f472dbf152222c88662a1a503b37c031e00bc2e0f860f",
       "size": 121722
     },
     "chunks/SetupWizard-XAM4LDDK.js": {
@@ -234,6 +234,6 @@
       "size": 21643
     }
   },
-  "hash": "5ab3688cac8f31617ab0b828f491d887177b0c935beb1c397fa56044320c6324",
-  "version": "3.0.27"
+  "hash": "dfe885aa43e3d2e4e94c63ea6b63dc8ba4f1af56b279295ea1a5153db471da57",
+  "version": "3.0.28"
 }

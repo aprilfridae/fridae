@@ -90,7 +90,8 @@ a = Analysis([os.path.join(SRC, "cli_main.py")], pathex=[SRC], datas=datas, bina
 pyz = PYZ(a.pure)
 
 # the window (Fridae.exe) is the Rust program in app-rs; build_app.py puts it beside these tools
-cli = EXE(pyz, a.scripts, [], exclude_binaries=True, name="fridae-cli", console=True, strip=(sys.platform != "win32"), upx=False, icon=os.path.join(HERE, "ui", "fridae.ico"))
+# Never strip Mach-O binaries on macOS: stripping invalidates ad-hoc signatures under Contents/Resources/tools/.
+cli = EXE(pyz, a.scripts, [], exclude_binaries=True, name="fridae-cli", console=True, strip=(sys.platform == "linux"), upx=False, icon=os.path.join(HERE, "ui", "fridae.ico"))
 import shutil
 coll = COLLECT(cli, a.binaries, a.datas, name="Fridae", upx=False)
 

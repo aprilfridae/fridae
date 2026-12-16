@@ -9,7 +9,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Mutex, MutexGuard, mpsc},
+    sync::{Arc, Mutex, MutexGuard, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -158,17 +158,40 @@ struct Worker {
     child: Child,
     input: mpsc::Sender<Vec<u8>>,
     output: mpsc::Receiver<Value>,
+    stderr: Arc<Mutex<String>>,
     last: Instant,
 }
 
 impl Worker {
     fn spawn(mut cmd: Command) -> Result<Self, String> {
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         paths::own_group(&mut cmd);
         let mut child = cmd.start().map_err(|e| format!("Could not start the speech tools: {e}"))?;
         procs::record("stt", child.id());
         let mut writer = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+        if let Some(mut err_pipe) = child.stderr.take() {
+            let tail = Arc::clone(&stderr_tail);
+            thread::spawn(move || {
+                let mut buf = [0u8; 512];
+                while let Ok(n) = err_pipe.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = String::from_utf8_lossy(&buf[..n]);
+                    let mut s = lock(&tail);
+                    s.push_str(&chunk);
+                    if s.len() > 2048 {
+                        let mut start = s.len() - 2048;
+                        while start < s.len() && !s.is_char_boundary(start) {
+                            start += 1;
+                        }
+                        s.drain(..start);
+                    }
+                }
+            });
+        }
         let (input, requests) = mpsc::channel::<Vec<u8>>();
         let (answers, output) = mpsc::channel();
         // A full pipe can block as well as an empty one. Keep both operations
@@ -184,16 +207,49 @@ impl Worker {
                 if !reply["ok"].is_boolean() || answers.send(reply).is_err() { break; }
             }
         });
-        Ok(Self { child, input, output, last: Instant::now() })
+        Ok(Self { child, input, output, stderr: stderr_tail, last: Instant::now() })
+    }
+
+    fn stopped_message(&mut self) -> String {
+        let mut status = None;
+        for _ in 0..6 {
+            if let Ok(Some(st)) = self.child.try_wait() {
+                status = Some(st);
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let detail = {
+            let raw = lock(&self.stderr);
+            raw.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().chars().take(180).collect::<String>())
+        };
+        if let Some(line) = detail {
+            return format!("The speech tools stopped unexpectedly: {line}");
+        }
+        if let Some(st) = status {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(sig) = st.signal() {
+                    return format!("The speech tools stopped unexpectedly (signal {sig}). Try again.");
+                }
+            }
+            if let Some(code) = st.code() {
+                return format!("The speech tools stopped unexpectedly (exit {code}). Try again.");
+            }
+        }
+        "The speech tools stopped unexpectedly. Try again.".to_string()
     }
 
     fn decode(&mut self, bytes: Vec<u8>, timeout: Duration) -> Result<Value, String> {
-        let ended = "The speech tools stopped unexpectedly. Try again.";
-        self.input.send(bytes).map_err(|_| ended.to_string())?;
-        let reply = self.output.recv_timeout(timeout).map_err(|e| match e {
-            mpsc::RecvTimeoutError::Timeout => "The speech tools took too long to answer.".to_string(),
-            mpsc::RecvTimeoutError::Disconnected => ended.to_string(),
-        })?;
+        if self.input.send(bytes).is_err() {
+            return Err(self.stopped_message());
+        }
+        let reply = match self.output.recv_timeout(timeout) {
+            Ok(v) => v,
+            Err(mpsc::RecvTimeoutError::Timeout) => return Err("The speech tools took too long to answer.".to_string()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.stopped_message()),
+        };
         self.last = Instant::now();
         Ok(reply)
     }
@@ -338,5 +394,15 @@ for i in range(3):
         assert_eq!(v["ok"], false);
         assert_eq!(v["error"], "The recording could not be read.");
         assert!(v["downloading"].is_null());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crashing_worker_surfaces_its_stderr_detail() {
+        let mut c = Command::new("python3");
+        c.args(["-c", "import sys; sys.stderr.write('dyld: bad signature\\n'); sys.stderr.flush(); sys.exit(1)"]);
+        let mut worker = Worker::spawn(c).unwrap();
+        let err = worker.decode(vec![0; 8], Duration::from_secs(5)).unwrap_err();
+        assert!(err.contains("dyld: bad signature"), "got: {err}");
     }
 }
