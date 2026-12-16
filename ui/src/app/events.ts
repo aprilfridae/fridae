@@ -11,6 +11,8 @@ import { readStatus } from "../remote/remote";
 import { extractSnapshotEvents } from "../agents/servers";
 import { onProjectScriptsEvent } from "../project/ProjectScripts";
 import { onSkydiveEvent, onSkydiveLiveEvent } from "../chat/skydive";
+import { onIslandAudioEvent, onIslandEvent } from "../chat/island";
+import { syncInteractiveVoiceFromIsland } from "../chat/voiceNote";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
@@ -116,6 +118,13 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   project_scripts: (e, live) => { if (live) onProjectScriptsEvent(e); },
   skydive: (e, live) => { if (live) onSkydiveEvent(e); },
   skydive_live: (e, live) => { if (live) onSkydiveLiveEvent(e); },
+  island: (e, live) => {
+    if (live) {
+      onIslandEvent(e);
+      syncInteractiveVoiceFromIsland(e);
+    }
+  },
+  island_audio: (e, live) => { if (live) onIslandAudioEvent(e); },
   stt: (e, live) => { if (live) window.dispatchEvent(new CustomEvent("fridae-stt", { detail: e })); },
   swarm: (e) => swarmSoon(e.lead),
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },

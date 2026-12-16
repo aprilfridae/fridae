@@ -34,8 +34,10 @@ mod codex_live;
 mod cron_parse;
 mod cursor;
 mod db;
+mod execution_modes;
 mod expert_ai;
 mod github;
+mod intent_router;
 mod issues;
 mod worktree_cleanup;
 mod headless;
@@ -98,6 +100,8 @@ mod web_ui;
 // Fridae-Setup.exe's entry in Settings → Apps (only Windows has one)
 #[cfg_attr(not(windows), allow(dead_code))]
 mod win_setup;
+#[cfg(all(feature = "window", target_os = "macos"))]
+mod macos_island;
 #[cfg(feature = "window")]
 mod tray;
 #[cfg(feature = "window")]

@@ -6608,6 +6608,7 @@ impl Agent {
             self.put_done();
             Vec::new()
         };
+        crate::execution_modes::on_worker_ended_early(&self.id, reason, stopped);
         if !held.is_empty() {
             self.dispatch_held(held, false);
         } else if steered_back || !self.lock().queue.is_empty() {
@@ -6961,12 +6962,18 @@ impl Agent {
         let label = label.filter(|l| !l.is_empty()).or_else(|| studio.then(|| name.replace('_', " ")));
         if let Some(label) = label {
             let mut ev = if studio { json!({"label": label, "studio": true, "t": paths::now_secs()}) } else { json!({"label": label}) };
-            if let Some(d) = step_detail(input) {
+            let detail = step_detail(input);
+            if let Some(d) = &detail {
                 ev["detail"] = json!(d);
             }
             if let Some(c) = call.filter(|c| !c.is_empty()) {
                 ev["call"] = json!(c);
             }
+            let activity = match detail {
+                Some(d) if !d.is_empty() => format!("{label}: {d}"),
+                _ => label,
+            };
+            crate::execution_modes::on_agent_activity(&self.id, "tool", &activity);
             self.put("tool", ev);
         }
     }
@@ -7793,7 +7800,11 @@ impl Agent {
         crate::turns::forget(&self.id);
         self.put_error("Stopped.");
         self.lock().jobs_lost = None;
-        let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
+        let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else {
+            crate::execution_modes::on_worker_ended_early(&self.id, "Stopped before start.", true);
+            return;
+        };
+        crate::execution_modes::on_worker_ended_early(&self.id, "Stopped before start.", true);
         if let Some(p) = self.project() {
             let (column, note) = if held.is_empty() { ("todo", Some("Stopped before it finished.")) } else { ("doing", None) };
             board::track(&p, &self.id, &self.name(), column, None, note, self.in_a_run());
@@ -8136,6 +8147,13 @@ impl Agent {
             }
         }
         let quiet = held.is_empty() && (carry_on.is_none() || moving) && !stopped;
+        crate::execution_modes::on_worker_turn_ended(
+            &self.id,
+            stopped,
+            !got_result || result_error,
+            &reply,
+            !held.is_empty() || carry_on.is_some(),
+        );
         if !held.is_empty() {
             self.send_held(held);
         } else if let Some((ask, say)) = carry_on.filter(|_| !moving) {
@@ -8376,6 +8394,22 @@ pub(crate) const SWARM_ROLE: &str = "worktree-worker";
 
 pub(crate) fn spawn_worktree_worker(parent: &Agent, team: &str, title: &str, project: &str, ai: &str, model: Option<String>, tree: crate::chat_tree::ChatTree) -> Option<Arc<Agent>> {
     spawn_in(Some(team), Some(SWARM_ROLE), title, Some(project.into()), Some(ai.into()), model, Some(&parent.id), None, false, Some(tree))
+}
+
+/// Spawn an autonomous background worker inheriting parent's project, AI, model, and worktree.
+pub fn spawn_background_worker(parent: &Agent, title: &str, model: Option<String>) -> Option<Arc<Agent>> {
+    spawn_in(
+        None,
+        Some(crate::execution_modes::BACKGROUND_WORKER_ROLE),
+        title,
+        parent.project(),
+        Some(parent.ai()),
+        model.or_else(|| parent.model()),
+        Some(&parent.id),
+        None,
+        false,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

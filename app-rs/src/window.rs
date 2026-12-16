@@ -35,8 +35,10 @@ pub(crate) enum Ui {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ScaleBy(i32),
     SyncTray(bool),
-    /// Show or hide the OS-level transparent always-on-top Computer Use overlay over external apps.
+    /// Show or hide the OS-level transparent always-on-top Computer Use Guide overlay over external apps.
     SyncSkydiveOverlay { show: bool, full_screen: bool },
+    /// Show, resize, or collapse the Notch / Dynamic Island status overlay (macOS NSPanel / cross-platform top-center pill).
+    SyncIslandOverlay { show: bool, expanded: bool, interactive_mouse: bool, visual_state: String },
 }
 
 static UI_PROXY: std::sync::OnceLock<std::sync::Mutex<Option<tao::event_loop::EventLoopProxy<Ui>>>> = std::sync::OnceLock::new();
@@ -56,6 +58,24 @@ pub fn sync_skydive_overlay(show: bool, full_screen: bool) {
         && let Some(proxy) = guard.as_ref()
     {
         let _ = proxy.send_event(Ui::SyncSkydiveOverlay { show, full_screen });
+    }
+}
+
+pub fn sync_island_overlay(show: bool, expanded: bool, interactive_mouse: bool, visual_state: String) {
+    if let Some(lock) = UI_PROXY.get()
+        && let Ok(guard) = lock.lock()
+        && let Some(proxy) = guard.as_ref()
+    {
+        let _ = proxy.send_event(Ui::SyncIslandOverlay { show, expanded, interactive_mouse, visual_state });
+    }
+}
+
+pub fn focus_main_window() {
+    if let Some(lock) = UI_PROXY.get()
+        && let Ok(guard) = lock.lock()
+        && let Some(proxy) = guard.as_ref()
+    {
+        let _ = proxy.send_event(Ui::Front);
     }
 }
 
@@ -542,16 +562,35 @@ pub fn run(url: String) {
     } else {
         format!("{url}?skydive_overlay=1")
     };
+    let island_url = if url.contains('?') {
+        format!("{url}&island_overlay=1")
+    } else {
+        format!("{url}?island_overlay=1")
+    };
     let overlay_data = if paths::packaged() { PATHS.home.join("webview-overlay") } else { paths::work("webview-overlay") };
     let mut overlay_ctx = WebContext::new(Some(overlay_data));
     let mut overlay: Option<(Window, wry::WebView)> = None;
+    let island_data = if paths::packaged() { PATHS.home.join("webview-island") } else { paths::work("webview-island") };
+    let mut island_ctx = WebContext::new(Some(island_data));
+    #[cfg(target_os = "macos")]
+    let mut mac_island: Option<crate::macos_island::MacIslandOverlay> = None;
+    #[cfg(not(target_os = "macos"))]
+    let mut island_win: Option<(Window, wry::WebView)> = None;
     let main_id = window.id();
     event_loop.run(move |event, elwt, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id != main_id => {
-                if let Some((ref ov, _)) = overlay {
+                if let Some((ref ov, _)) = overlay
+                    && ov.id() == window_id
+                {
                     ov.set_visible(false);
+                }
+                #[cfg(not(target_os = "macos"))]
+                if let Some((ref iw, _)) = island_win
+                    && iw.id() == window_id
+                {
+                    iw.set_visible(false);
                 }
             }
             Event::WindowEvent { window_id, event: WindowEvent::CloseRequested, .. } if window_id == main_id => {
@@ -598,6 +637,81 @@ pub fn run(url: String) {
             }
             Event::UserEvent(Ui::SyncTray(on)) => {
                 tray.sync(on);
+            }
+            Event::UserEvent(Ui::SyncIslandOverlay { show, expanded, interactive_mouse, visual_state }) => {
+                #[cfg(target_os = "macos")]
+                {
+                    if show && mac_island.is_none() {
+                        mac_island = crate::macos_island::MacIslandOverlay::new(&island_url, &mut island_ctx);
+                    }
+                    if let Some(ref mut isl) = mac_island {
+                        isl.sync(show, expanded, interactive_mouse, &visual_state);
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    if !show {
+                        if let Some((ref iw, _)) = island_win {
+                            let _ = iw.set_ignore_cursor_events(true);
+                            iw.set_visible(false);
+                        }
+                    } else {
+                        let mon = elwt.primary_monitor().or_else(|| window.current_monitor());
+                        let (scale, pos_px, sz_px) = if let Some(m) = mon {
+                            (m.scale_factor().max(1.0), m.position(), m.size())
+                        } else {
+                            (1.0, PhysicalPosition::new(0, 0), PhysicalSize::new(1440, 900))
+                        };
+                        let lw = sz_px.width as f64 / scale;
+                        let (w, h) = match (visual_state.as_str(), expanded) {
+                            ("background", true) => (420.0f64.min(lw - 24.0), 268.0),
+                            ("background", false) => (376.0f64.min(lw - 24.0), 48.0),
+                            ("interactive", _) => (448.0f64.min(lw - 24.0), 80.0),
+                            ("alert", _) => (396.0f64.min(lw - 24.0), 58.0),
+                            _ => (380.0f64.min(lw - 24.0), 48.0),
+                        };
+                        let dx = ((lw - w) / 2.0 * scale).round() as i32;
+                        let dy = (10.0 * scale).round() as i32;
+                        if island_win.is_none() {
+                            let b = WindowBuilder::new()
+                                .with_title("Fridae Dynamic Island")
+                                .with_decorations(false)
+                                .with_transparent(true)
+                                .with_always_on_top(true)
+                                .with_focused(false)
+                                .with_resizable(false)
+                                .with_visible(false)
+                                .with_inner_size(LogicalSize::new(w, h));
+                            if let Ok(iw) = b.build(elwt) {
+                                let _ = iw.set_ignore_cursor_events(!interactive_mouse);
+                                let wv_b = WebViewBuilder::new_with_web_context(&mut island_ctx)
+                                    .with_transparent(true)
+                                    .with_background_color((0, 0, 0, 0))
+                                    .with_url(&island_url);
+                                #[cfg(target_os = "linux")]
+                                let built_iw = {
+                                    use tao::platform::unix::WindowExtUnix;
+                                    use wry::WebViewBuilderExtUnix;
+                                    match iw.default_vbox() {
+                                        Some(vbox) => wv_b.build_gtk(vbox),
+                                        None => wv_b.build(&iw),
+                                    }
+                                };
+                                #[cfg(not(target_os = "linux"))]
+                                let built_iw = wv_b.build(&iw);
+                                if let Ok(wv) = built_iw {
+                                    island_win = Some((iw, wv));
+                                }
+                            }
+                        }
+                        if let Some((ref iw, _)) = island_win {
+                            iw.set_inner_size(LogicalSize::new(w, h));
+                            iw.set_outer_position(PhysicalPosition::new(pos_px.x + dx, pos_px.y + dy));
+                            let _ = iw.set_ignore_cursor_events(!interactive_mouse);
+                            iw.set_visible(true);
+                        }
+                    }
+                }
             }
             Event::UserEvent(Ui::SyncSkydiveOverlay { show, full_screen }) => {
                 if !show {

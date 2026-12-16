@@ -48,6 +48,28 @@ export function isStopCommand(text: string): boolean {
   return (parts.length === 2 || parts.length === 3) && parts.every((w) => w === parts[0]) && STOP_WORDS.has(parts[0]);
 }
 
+const POLITE_EXIT_PHRASES = new Set([
+  "stop computer use", "exit computer use", "end computer use", "quit computer use",
+  "close computer use", "turn off computer use", "disable computer use", "cancel computer use",
+  "leave computer use", "stop using my computer", "stop controlling my computer",
+  "stop controlling the computer", "stop controlling my screen", "stop driving",
+  "stop driving my computer", "stop skydive", "exit skydive", "disable skydive",
+  "turn off skydive", "done with computer use", "we're done with computer use",
+  "we are done with computer use", "i'm done with computer use", "im done with computer use",
+  "stop screen control", "end screen control", "give me my computer back", "give me back control",
+  "we're done", "we are done", "i'm done", "im done", "all done", "you can stop",
+  "stop listening", "exit interactive", "end session", "stop session",
+]);
+
+/** True when the utterance politely asks to exit Interactive Computer Use mode. */
+export function isPoliteExitCommand(text: string): boolean {
+  const s = normStop(text)
+    .replace(/^(?:(?:can you|could you|would you|go ahead and)\s+)+/i, "")
+    .replace(/(?:\s+(?:thanks|thank you|now|for me|bro|bruh))+$/i, "")
+    .trim();
+  return !!s && POLITE_EXIT_PHRASES.has(s);
+}
+
 function chunkDbfs(input: Float32Array): number {
   if (!input.length) return -120;
   let power = 0;
@@ -63,6 +85,10 @@ export type DictationOptions = {
   minDb?: number;
   startMs?: number;
   hangoverMs?: number;
+  /** Called once each finalized utterance finishes decoding (continuous voice loop). */
+  onPhraseFinal?: (phrase: string) => void;
+  /** Reset accumulated prefix/text after each finalized utterance so continuous sessions never grow unboundedly. */
+  resetPerPhrase?: boolean;
 };
 
 /** Parakeet decodes complete utterances. Refresh just the current phrase while
@@ -87,6 +113,8 @@ export class Dictation {
   private readonly minDb: number;
   private readonly startMs: number;
   private readonly hangoverMs: number;
+  private readonly onPhraseFinal?: (phrase: string) => void;
+  private readonly resetPerPhrase: boolean;
   text = "";
 
   constructor(private rate: number, private decode: (parts: Float32Array[]) => Promise<string>,
@@ -97,6 +125,8 @@ export class Dictation {
     this.minDb = opts.minDb ?? -45;
     this.startMs = opts.startMs ?? 90;
     this.hangoverMs = opts.hangoverMs ?? 500;
+    this.onPhraseFinal = opts.onPhraseFinal;
+    this.resetPerPhrase = opts.resetPerPhrase ?? Boolean(opts.onPhraseFinal);
   }
 
   /** Current adaptive ambient floor in dBFS (useful for diagnostics/UI). */
@@ -154,11 +184,20 @@ export class Dictation {
       return;
     }
     p.submitted = p.samples;
+    const isFinalDecode = closed;
     this.running = this.decode(p.parts.slice()).then(result => {
       const cleaned = this.cleanTags ? cleanTranscript(result) : result.trim();
       if (this.canceled || !cleaned) return;
       this.text = [this.prefix, cleaned].filter(Boolean).join(" ");
       this.update(this.text);
+      if (isFinalDecode && this.onPhraseFinal) {
+        const finalPhrase = this.text.trim();
+        if (this.resetPerPhrase) {
+          this.prefix = "";
+          this.text = "";
+        }
+        if (finalPhrase) this.onPhraseFinal(finalPhrase);
+      }
     }).catch(e => {
       if (this.canceled) return;
       this.error = e;
@@ -166,6 +205,10 @@ export class Dictation {
       this.failed?.();
     }).finally(() => {
       this.running = null;
+      if (isFinalDecode && this.queue[0] === p) {
+        if (!this.resetPerPhrase) this.prefix = this.text;
+        this.queue.shift();
+      }
       this.pump();
     });
   }

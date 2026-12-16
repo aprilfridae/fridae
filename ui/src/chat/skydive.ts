@@ -2,6 +2,7 @@
 import { api } from "../api";
 import { cell } from "../store";
 import { note } from "./compose";
+import { island, islandControl } from "./island";
 
 export type SkydiveMode = "background" | "drive" | "guide" | "dry_run";
 export type SkydiveScope = "private" | "full";
@@ -353,12 +354,17 @@ export function installSkydiveKeys() {
       void skydiveControl("clear_guide");
       return;
     }
-    const active = s.hud.phase === "thinking" || s.hud.phase === "acting" || s.hud.phase === "paused" || s.hud.phase === "listening";
+    const isl = island.get().snap;
+    const interactiveActive = isl.visual_state === "interactive";
+    const active = interactiveActive || s.hud.phase === "thinking" || s.hud.phase === "acting" || s.hud.phase === "paused" || s.hud.phase === "listening";
     const now = performance.now();
     if (active && now - lastEscAt <= 450) {
       lastEscAt = 0;
       e.preventDefault();
-      void skydiveControl("stop", { chat: s.hud.chat_id, reason: "Stopped (Esc × 2)" });
+      void skydiveControl("stop", { chat: s.hud.chat_id || isl.chat_id, reason: "Stopped (Esc × 2)" });
+      if (interactiveActive) {
+        void islandControl("stop", { chat: isl.chat_id, reason: "Stopped (Esc × 2)" });
+      }
       return;
     }
     lastEscAt = active ? now : 0;

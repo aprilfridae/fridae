@@ -115,6 +115,11 @@ jobs:
           cargo clippy -- -A clippy::all -D clippy::disallowed_methods
           cargo test
 
+      - name: Compile-verify standalone macOS Dynamic Island Swift bridge
+        run: |
+          swiftc -framework AppKit -framework SwiftUI packaging/macos/FridaeNotchIsland.swift -o /tmp/fridae-notch-island
+          rm -f /tmp/fridae-notch-island
+
   ui-checks:
     runs-on: ubuntu-22.04
     steps:

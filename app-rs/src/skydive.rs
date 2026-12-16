@@ -459,24 +459,25 @@ pub fn is_enabled_for(chat_id: &str) -> bool {
     !chat_id.is_empty() && chat_config(chat_id).enabled
 }
 
-fn emit_bus(g: &Runtime) {
+/// Lock-order-safe snapshot of Skydive HUD & Guide state for the unified overlay coordinator.
+pub fn overlay_snapshot() -> (HudState, bool) {
+    let g = rt();
+    (g.hud.clone(), !g.guide.is_empty())
+}
+
+fn emit_bus_detached(hud: HudState, guide: Vec<GuideItem>) {
     BUS.put(
         "skydive",
         json!({
-            "hud": g.hud,
-            "guide": g.guide,
+            "hud": hud,
+            "guide": guide,
         }),
     );
-    let full_screen = !g.guide.is_empty();
-    let show = full_screen || matches!(g.hud.phase.as_str(), "acting" | "paused" | "listening" | "done");
-    #[cfg(feature = "window")]
-    crate::window::sync_skydive_overlay(show, full_screen);
-    #[cfg(not(feature = "window"))]
-    let _ = (show, full_screen);
+    crate::execution_modes::sync_unified_overlay();
 }
 
 pub fn set_hud(phase: &str, chat_id: &str, label: &str, mode: &str, target_app: &str, paused_reason: &str, took_ms: Option<u64>) {
-    let hud_seq = {
+    let (hud_seq, snap) = {
         let mut g = rt();
         g.hud_gen = g.hud_gen.wrapping_add(1);
         g.hud = HudState {
@@ -488,16 +489,23 @@ pub fn set_hud(phase: &str, chat_id: &str, label: &str, mode: &str, target_app: 
             paused_reason: paused_reason.into(),
             took_ms,
         };
-        emit_bus(&g);
-        g.hud_gen
+        (g.hud_gen, (g.hud.clone(), g.guide.clone()))
     };
+    emit_bus_detached(snap.0, snap.1);
     if phase == "done" {
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(2800));
-            let mut g = rt();
-            if g.hud_gen == hud_seq && g.hud.phase == "done" {
-                g.hud = HudState { phase: "idle".into(), ..Default::default() };
-                emit_bus(&g);
+            let next = {
+                let mut g = rt();
+                if g.hud_gen == hud_seq && g.hud.phase == "done" {
+                    g.hud = HudState { phase: "idle".into(), ..Default::default() };
+                    Some((g.hud.clone(), g.guide.clone()))
+                } else {
+                    None
+                }
+            };
+            if let Some((hud, guide)) = next {
+                emit_bus_detached(hud, guide);
             }
         });
     }
@@ -508,14 +516,21 @@ pub fn clear_hud_for_chat(chat_id: &str) {
     if chat_id.is_empty() {
         return;
     }
-    let mut g = rt();
-    if g.paused_chat.as_deref() == Some(chat_id) {
-        g.paused_chat = None;
-        PAUSED.store(false, Ordering::SeqCst);
-    }
-    if g.hud.chat_id == chat_id && matches!(g.hud.phase.as_str(), "thinking" | "acting" | "paused") {
-        g.hud = HudState { phase: "idle".into(), ..Default::default() };
-        emit_bus(&g);
+    let next = {
+        let mut g = rt();
+        if g.paused_chat.as_deref() == Some(chat_id) {
+            g.paused_chat = None;
+            PAUSED.store(false, Ordering::SeqCst);
+        }
+        if g.hud.chat_id == chat_id && matches!(g.hud.phase.as_str(), "thinking" | "acting" | "paused") {
+            g.hud = HudState { phase: "idle".into(), ..Default::default() };
+            Some((g.hud.clone(), g.guide.clone()))
+        } else {
+            None
+        }
+    };
+    if let Some((hud, guide)) = next {
+        emit_bus_detached(hud, guide);
     }
 }
 
@@ -523,72 +538,96 @@ pub fn stop_now(reason: &str) {
     ABORT.store(true, Ordering::SeqCst);
     PAUSED.store(false, Ordering::SeqCst);
     skydive_live::stop_session();
-    let mut g = rt();
-    g.paused_chat = None;
-    let chat_id = g.hud.chat_id.clone();
-    let mode = g.hud.mode.clone();
-    let target_app = g.hud.target_app.clone();
-    g.hud = HudState {
-        phase: "idle".into(),
-        chat_id,
-        label: reason.into(),
-        mode,
-        target_app,
-        paused_reason: String::new(),
-        took_ms: None,
+    let snap = {
+        let mut g = rt();
+        g.paused_chat = None;
+        let chat_id = g.hud.chat_id.clone();
+        let mode = g.hud.mode.clone();
+        let target_app = g.hud.target_app.clone();
+        g.hud = HudState {
+            phase: "idle".into(),
+            chat_id,
+            label: reason.into(),
+            mode,
+            target_app,
+            paused_reason: String::new(),
+            took_ms: None,
+        };
+        (g.hud.clone(), g.guide.clone())
     };
-    emit_bus(&g);
+    emit_bus_detached(snap.0, snap.1);
+    crate::execution_modes::on_skydive_stopped(reason);
 }
 
 pub fn pause_now(reason: &str) {
     PAUSED.store(true, Ordering::SeqCst);
-    let mut g = rt();
-    if !g.hud.chat_id.is_empty() {
-        g.paused_chat = Some(g.hud.chat_id.clone());
-    }
-    g.hud.phase = "paused".into();
-    g.hud.paused_reason = if reason.is_empty() { "you moved the mouse".into() } else { reason.into() };
-    emit_bus(&g);
+    let snap = {
+        let mut g = rt();
+        if !g.hud.chat_id.is_empty() {
+            g.paused_chat = Some(g.hud.chat_id.clone());
+        }
+        g.hud.phase = "paused".into();
+        g.hud.paused_reason = if reason.is_empty() { "you moved the mouse".into() } else { reason.into() };
+        (g.hud.clone(), g.guide.clone())
+    };
+    emit_bus_detached(snap.0, snap.1);
 }
 
 pub fn resume_now() {
     PAUSED.store(false, Ordering::SeqCst);
     ABORT.store(false, Ordering::SeqCst);
-    let mut g = rt();
-    g.paused_chat = None;
-    if g.hud.phase == "paused" {
-        g.hud.phase = "acting".into();
-        g.hud.paused_reason.clear();
-        emit_bus(&g);
+    let next = {
+        let mut g = rt();
+        g.paused_chat = None;
+        if g.hud.phase == "paused" {
+            g.hud.phase = "acting".into();
+            g.hud.paused_reason.clear();
+            Some((g.hud.clone(), g.guide.clone()))
+        } else {
+            None
+        }
+    };
+    if let Some((hud, guide)) = next {
+        emit_bus_detached(hud, guide);
     }
 }
 
 pub fn clear_guide() {
-    let mut g = rt();
-    if !g.guide.is_empty() {
-        g.guide.clear();
-        emit_bus(&g);
+    let next = {
+        let mut g = rt();
+        if !g.guide.is_empty() {
+            g.guide.clear();
+            Some((g.hud.clone(), g.guide.clone()))
+        } else {
+            None
+        }
+    };
+    if let Some((hud, guide)) = next {
+        emit_bus_detached(hud, guide);
     }
 }
 
 pub fn add_guide_items(items: Vec<GuideItem>, replace: bool) -> Vec<GuideItem> {
-    let mut g = rt();
-    if replace {
-        g.guide.clear();
-    }
-    for mut item in items {
-        if item.id.is_empty() {
-            item.id = format!("g{}", g.next_guide_id);
-            g.next_guide_id += 1;
+    let (hud, guide) = {
+        let mut g = rt();
+        if replace {
+            g.guide.clear();
         }
-        g.guide.push(item);
-    }
-    if g.guide.len() > 24 {
-        let keep = g.guide.len() - 24;
-        g.guide.drain(0..keep);
-    }
-    emit_bus(&g);
-    g.guide.clone()
+        for mut item in items {
+            if item.id.is_empty() {
+                item.id = format!("g{}", g.next_guide_id);
+                g.next_guide_id += 1;
+            }
+            g.guide.push(item);
+        }
+        if g.guide.len() > 24 {
+            let keep = g.guide.len() - 24;
+            g.guide.drain(0..keep);
+        }
+        (g.hud.clone(), g.guide.clone())
+    };
+    emit_bus_detached(hud, guide.clone());
+    guide
 }
 
 pub fn platform_name() -> &'static str {
@@ -1758,6 +1797,16 @@ pub fn stop_stream() {
     };
     old_stop.store(true, Ordering::SeqCst);
     nudge_stream();
+}
+
+pub fn stop_stream_if_chat(chat_id: &str) {
+    if chat_id.is_empty() {
+        return;
+    }
+    let matches = rt().stream.chat_id == chat_id;
+    if matches {
+        stop_stream();
+    }
 }
 
 /// Start or switch the continuous change-gated screen stream background thread for `chat_id`.

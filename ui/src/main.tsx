@@ -125,9 +125,37 @@ w.fridae = {
   remote: { start: startRemote, withProjects, withHistory, boxStatus, machineOf: remoteRoute.machineOf, bare: remoteRoute.bare, homeOf: remoteRoute.homeOf, isHome: remoteRoute.isHome, at: remoteRoute.at },
 };
 
-const isSkydiveOverlayWin = typeof location !== "undefined" && new URLSearchParams(location.search).get("skydive_overlay") === "1";
+const overlayParams = typeof location !== "undefined" ? new URLSearchParams(location.search) : null;
+const isSkydiveOverlayWin = overlayParams?.get("skydive_overlay") === "1";
+const isIslandOverlayWin = overlayParams?.get("island_overlay") === "1";
 
-if (isSkydiveOverlayWin) {
+if (isIslandOverlayWin) {
+  document.documentElement.classList.add("sk-overlay-win");
+  document.body.classList.add("sk-overlay-win");
+  document.body.innerHTML = "";
+  mountOverlay("island-host", <NotchIsland />);
+  void loadIsland();
+  void (async () => {
+    let after = 0;
+    for (;;) {
+      try {
+        const r: any = await api("/api/events?after=" + after + (after === 0 ? "&wait=0" : ""));
+        if (typeof r?.last === "number") after = r.last;
+        if (Array.isArray(r?.events)) {
+          for (const e of r.events) {
+            if (typeof e?.id === "number" && e.id > after) after = e.id;
+            const k = e?.kind || e?.type;
+            if (k === "island") onIslandEvent(e.data || e);
+            else if (k === "island_audio") onIslandAudioEvent(e.data || e);
+            else if (k === "skydive") onSkydiveEvent(e.data || e);
+          }
+        }
+      } catch {
+        await new Promise((ok) => setTimeout(ok, 600));
+      }
+    }
+  })();
+} else if (isSkydiveOverlayWin) {
   document.documentElement.classList.add("sk-overlay-win");
   document.body.classList.add("sk-overlay-win");
   document.body.innerHTML = "";
@@ -158,6 +186,7 @@ if (isSkydiveOverlayWin) {
   installSkydiveKeys();
   installCopyClean();
   bootApp();
+  void loadIsland();
   if (typeof w.fridaeReady === "function") w.fridaeReady();
   loadUsage();
   setInterval(() => { if (!document.hidden) loadUsage(); }, 60000);
@@ -168,4 +197,6 @@ import "./chat/skydive.css";
 import "./ui/coffee.css";
 import "./chat/audioCard";
 import { SkydiveOverlay } from "./chat/SkydiveOverlay";
+import { NotchIsland } from "./chat/NotchIsland";
+import { loadIsland, onIslandAudioEvent, onIslandEvent } from "./chat/island";
 import { installSkydiveKeys, loadSkydive, onSkydiveEvent } from "./chat/skydive";

@@ -66,7 +66,7 @@ libc = "0.2.191"
 objc2 = { version = "0.6.5", features = ["exception"] }
 # the window's own close, minimise and full screen buttons, moved into the page's top bar (main.rs, place_mac_buttons),
 # and the menu bar (window.rs, mac_menu): without an Edit menu the Mac sends Cmd+C and Cmd+V nowhere
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSView", "NSResponder", "NSButton", "NSControl", "NSApplication", "NSMenu", "NSMenuItem", "NSColor"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWindow", "NSPanel", "NSScreen", "NSGraphics", "NSView", "NSResponder", "NSButton", "NSControl", "NSApplication", "NSMenu", "NSMenuItem", "NSColor"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString"] }
 objc2-web-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "WKWebView", "WKWebViewConfiguration", "WKPreferences"] }
 block2 = "0.6.2"
