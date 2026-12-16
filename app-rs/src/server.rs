@@ -539,6 +539,13 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/rag/status" => send_json(crate::rag::status(rc::query_param(url, "mode"))),
         "/api/stt" => send_json(crate::stt::status()),
         "/api/skydive" => send_json(crate::skydive::api_get(q_opt("chat").as_deref())),
+        "/api/skydive/frame" => {
+            let cid = q_opt("chat").unwrap_or_default();
+            match crate::skydive::latest_stream_frame_bytes(&cid) {
+                Some((jpeg, _)) => reply(200, jpeg, "image/jpeg"),
+                None => not_found(),
+            }
+        }
         "/api/ui-sync/manifest" => send_json(crate::ui_sync::manifest_api()),
         "/api/dev-releases/manifest" => send_json(update::dev_releases_manifest()),
         _ => learning_get(path, url).unwrap_or_else(not_found),
@@ -838,6 +845,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/skydive/config" => return send_json(crate::skydive::api_config(&body)),
         "/api/skydive/instant" => return send_json(crate::skydive::api_instant(&body)),
         "/api/skydive/control" => return send_json(crate::skydive::api_control(&body)),
+        "/api/skydive/live" => return send_json(crate::skydive::api_live(&body)),
         "/api/rag/test" => return send_json(crate::rag::test_query(&body)),
         "/api/routines" => return send_json(crate::routines::api_post(&body)),
         "/api/marketplace" => return send_json(crate::skill_marketplace::handle_post(&body)),

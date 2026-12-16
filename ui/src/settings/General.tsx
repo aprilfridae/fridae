@@ -50,6 +50,10 @@ export function General() {
   const [pendingAi, setPendingAi] = useState<string | null>(null);
   const [whisperDraft, setWhisperDraft] = useState<string | null>(null);
   const [whisperErr, setWhisperErr] = useState("");
+  const [liveUrlDraft, setLiveUrlDraft] = useState<string | null>(null);
+  const [liveModelDraft, setLiveModelDraft] = useState<string | null>(null);
+  const [liveKeyDraft, setLiveKeyDraft] = useState("");
+  const [liveErr, setLiveErr] = useState("");
   const [noteApp, setNoteApp] = useState("");
   const [noteText, setNoteText] = useState("");
   useEffect(() => {
@@ -132,6 +136,40 @@ export function General() {
                 <button type="button" class="pill sm" onClick={() => void saveWhisper()}>Save</button>
               </div>}>
               {whisperErr && <p class="sr-status" style={{ color: "var(--bad)" }}>{whisperErr}</p>}
+            </SettingsRow>
+            <SettingsRow id="set-skydive-fps" title="Screen stream rate" desc="Change-gated capture cadence (static screens drop duplicate frames)."
+              ctl={<Segmented id="skydive-stream-fps" label="Screen stream rate" pressed value={String(sk.stream_fps || 1)}
+                onPick={(v) => void saveSkydiveSettings({ stream_fps: Number(v) })}
+                options={[{ value: "0.5", label: "0.5 fps" }, { value: "1", label: "1 fps" }, { value: "2", label: "2 fps" }]} />} />
+            <SettingsRow id="set-skydive-live-proto" title="Live video protocol" desc="Auto-detects Gemini Live or OpenAI Realtime, or override for any compatible WebSocket."
+              ctl={<select id="skydive-live-proto" class="r-sel" value={sk.live_protocol || ""}
+                onChange={(e) => void saveSkydiveSettings({ live_protocol: e.currentTarget.value })}>
+                <option value="">Auto</option>
+                <option value="gemini_live">Gemini Live (BidiGenerateContent)</option>
+                <option value="openai_realtime">OpenAI Realtime (compatible WS)</option>
+              </select>} />
+            <SettingsRow id="set-skydive-live-url" title="Custom Live socket URL" desc="Optional wss:// (or loopback ws://) endpoint for any model exposing a Live video socket."
+              ctl={<div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                <input id="skydive-live-url" type="text" class="r-sel" placeholder="wss://... (optional)"
+                  value={liveUrlDraft ?? sk.live_ws_url}
+                  onInput={(e) => setLiveUrlDraft(e.currentTarget.value)} />
+                <button type="button" class="pill sm" onClick={async () => {
+                  const r = await saveSkydiveSettings({ live_ws_url: (liveUrlDraft ?? sk.live_ws_url).trim(), live_model: (liveModelDraft ?? sk.live_model).trim(), ...(liveKeyDraft.trim() ? { live_api_key: liveKeyDraft.trim() } : {}) });
+                  setLiveErr(r.ok ? "" : r.error || "Invalid Live settings.");
+                  if (r.ok) { setLiveUrlDraft(null); setLiveModelDraft(null); setLiveKeyDraft(""); }
+                }}>Save</button>
+              </div>}>
+              <div style={{ display: "flex", gap: "6px", marginTop: "6px", flexWrap: "wrap" }}>
+                <input id="skydive-live-model" type="text" class="r-sel" placeholder="Live model (e.g. gpt-realtime or gemini-2.5-flash-native-audio-preview)"
+                  style={{ flex: "1 1 200px" }}
+                  value={liveModelDraft ?? sk.live_model}
+                  onInput={(e) => setLiveModelDraft(e.currentTarget.value)} />
+                <input id="skydive-live-key" type="password" class="r-sel" placeholder={sk.has_live_key ? "Live API key (saved)" : "Live API key (optional)"}
+                  style={{ flex: "1 1 160px" }}
+                  value={liveKeyDraft}
+                  onInput={(e) => setLiveKeyDraft(e.currentTarget.value)} />
+              </div>
+              {liveErr && <p class="sr-status" style={{ color: "var(--bad)" }}>{liveErr}</p>}
             </SettingsRow>
             <SettingsRow id="set-skydive-notes" title="Per-app notes" desc="Short standing hints given to the AI when acting in that app.">
               <div class="sk-notes-list">

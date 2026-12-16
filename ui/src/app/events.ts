@@ -10,7 +10,7 @@ import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
 import { extractSnapshotEvents } from "../agents/servers";
 import { onProjectScriptsEvent } from "../project/ProjectScripts";
-import { onSkydiveEvent } from "../chat/skydive";
+import { onSkydiveEvent, onSkydiveLiveEvent } from "../chat/skydive";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
@@ -115,6 +115,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   promo: onPromo, review: onReviewItem,
   project_scripts: (e, live) => { if (live) onProjectScriptsEvent(e); },
   skydive: (e, live) => { if (live) onSkydiveEvent(e); },
+  skydive_live: (e, live) => { if (live) onSkydiveLiveEvent(e); },
   stt: (e, live) => { if (live) window.dispatchEvent(new CustomEvent("fridae-stt", { detail: e })); },
   swarm: (e) => swarmSoon(e.lead),
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },

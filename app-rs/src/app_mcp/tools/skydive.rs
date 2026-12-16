@@ -4,7 +4,7 @@
 use serde_json::{Map, Value, json};
 
 use super::{reads, words, writes_environment};
-use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_str, tool_def};
+use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, fail, prop_bool, prop_str, tool_def};
 use crate::skydive::{self, GuideItem};
 
 pub fn defs() -> Vec<ToolDef> {
@@ -12,7 +12,7 @@ pub fn defs() -> Vec<ToolDef> {
         tool_def(
             "screen_look",
             "Look at the screen",
-            "Capture the current screen (or target app in private mode) and return the image path, active mode, and open apps for computer use in this chat.",
+            "Read the latest change-gated frame(s) from the continuous screen stream (or capture fresh), returning image path(s), window coordinates, stream status, and open apps.",
             schema_look,
             Hints::READ,
             reads,
@@ -43,7 +43,19 @@ pub fn defs() -> Vec<ToolDef> {
 }
 
 fn schema_look() -> Value {
-    obj_schema(&[], &[])
+    json!({
+        "type": "object",
+        "properties": {
+            "frames": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 6,
+                "description": "How many recent change-gated stream frames to return (default 1; pass 2-4 to see recent motion/animations)."
+            },
+            "fresh": prop_bool("Force an immediate fresh OS capture instead of using a warm buffered stream frame.")
+        },
+        "additionalProperties": false
+    })
 }
 
 fn schema_act() -> Value {
@@ -89,12 +101,14 @@ fn labels_guide(_: &Map<String, Value>) -> (Labels, Summary) {
     words("Guide", "Drawing guide overlay", "Drew guide overlay", "guide", "Drew", "guide", "guides")
 }
 
-fn look(call: &Call, _args: &Map<String, Value>) -> Outcome {
+fn look(call: &Call, args: &Map<String, Value>) -> Outcome {
     let _caller = access::read_caller(call.scope)?;
     if !skydive::is_enabled_for(&call.scope.chat) {
         return Err(fail("disabled", "Computer use is off for this chat. Turn on Screen in the composer first."));
     }
-    Ok(skydive::capture_screen(&call.scope.chat))
+    let frames = args.get("frames").and_then(Value::as_u64).unwrap_or(1).clamp(1, 6) as usize;
+    let fresh = args.get("fresh").and_then(Value::as_bool).unwrap_or(false);
+    Ok(skydive::look_buffered(&call.scope.chat, frames, fresh))
 }
 
 fn act(call: &Call, args: &Map<String, Value>) -> Outcome {

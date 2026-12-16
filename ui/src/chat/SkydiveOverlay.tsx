@@ -115,7 +115,34 @@ export function ScreenMenu({ chatId }: { chatId: string }) {
               </div>
             </>
           )}
-          <div class="stop-hint">Esc × 2 stops</div>
+          <h5 class="rule">Stream</h5>
+          <button
+            type="button"
+            class="switch"
+            id="sk-chat-live"
+            role="switch"
+            aria-checked={cfg.live_video ? "true" : "false"}
+            onClick={() => update({ live_video: !cfg.live_video })}
+          >
+            <span class="track"><span class="knob" /></span>
+            <span>
+              <span class="swl">Live video socket</span>
+              <small>
+                {s.live.active && s.live.connected && s.live.chat_id === chatId
+                  ? `Live · ${s.live.fps} fps (${s.live.provider})`
+                  : s.live.error && cfg.live_video
+                    ? s.live.error
+                    : s.liveSupported && s.liveTarget
+                      ? `Stream video over ${s.liveTarget.provider === "gemini" ? "Gemini" : s.liveTarget.provider === "openai" ? "OpenAI" : s.liveTarget.provider} Live socket.`
+                      : `Change-gated stream (${s.settings.stream_fps || 1} fps). Set a Live socket in Settings for realtime video.`}
+              </small>
+            </span>
+          </button>
+          <div class="stop-hint">
+            {s.live.active && s.live.connected && s.live.chat_id === chatId
+              ? `Live video · ${s.live.fps} fps · Esc × 2 stops`
+              : `Screen stream · ${s.settings.stream_fps || 1} fps · Esc × 2 stops`}
+          </div>
         </div>
       )}
     </div>

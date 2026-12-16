@@ -68,6 +68,7 @@ mod promo;
 mod promo_tab;
 mod rag;
 mod skydive;
+mod skydive_live;
 mod stt;
 mod remote_client;
 mod remote_common;

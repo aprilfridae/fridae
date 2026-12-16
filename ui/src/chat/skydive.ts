@@ -12,6 +12,44 @@ export type ChatSkydive = {
   mode: SkydiveMode;
   scope: SkydiveScope;
   target_app: string;
+  live_video: boolean;
+};
+
+export type StreamStatus = {
+  running: boolean;
+  chat_id: string;
+  fps: number;
+  frames_captured: number;
+  frames_changed: number;
+  frames_dropped_unchanged: number;
+  buffered: number;
+  last_frame_ts: number;
+  width: number;
+  height: number;
+};
+
+export type LiveStatus = {
+  active: boolean;
+  connected: boolean;
+  chat_id: string;
+  protocol: string;
+  provider: string;
+  model: string;
+  ws_url: string;
+  fps: number;
+  frames_sent: number;
+  frames_dropped_rate_limit: number;
+  audio_bytes_sent: number;
+  reconnects: number;
+  last_text: string;
+  error: string;
+};
+
+export type LiveTargetInfo = {
+  protocol: string;
+  model: string;
+  ws_url: string;
+  provider: string;
 };
 
 export type SkydiveSettings = {
@@ -22,6 +60,13 @@ export type SkydiveSettings = {
   stt_whisper_url: string;
   stt_adaptive_vad: boolean;
   stt_clean_tags: boolean;
+  stream_fps: number;
+  live_ws_url: string;
+  live_protocol: string;
+  live_model: string;
+  has_live_key: boolean;
+  has_gemini_key: boolean;
+  has_openai_key: boolean;
 };
 
 export type HudState = {
@@ -56,6 +101,10 @@ export type SkydiveState = {
   chats: Record<string, ChatSkydive>;
   hud: HudState;
   guide: GuideItem[];
+  stream: StreamStatus;
+  live: LiveStatus;
+  liveSupported: boolean;
+  liveTarget: LiveTargetInfo | null;
 };
 
 const DEFAULT_SETTINGS: SkydiveSettings = {
@@ -66,6 +115,43 @@ const DEFAULT_SETTINGS: SkydiveSettings = {
   stt_whisper_url: "",
   stt_adaptive_vad: true,
   stt_clean_tags: true,
+  stream_fps: 1.0,
+  live_ws_url: "",
+  live_protocol: "",
+  live_model: "",
+  has_live_key: false,
+  has_gemini_key: false,
+  has_openai_key: false,
+};
+
+const IDLE_STREAM: StreamStatus = {
+  running: false,
+  chat_id: "",
+  fps: 1.0,
+  frames_captured: 0,
+  frames_changed: 0,
+  frames_dropped_unchanged: 0,
+  buffered: 0,
+  last_frame_ts: 0,
+  width: 0,
+  height: 0,
+};
+
+const IDLE_LIVE: LiveStatus = {
+  active: false,
+  connected: false,
+  chat_id: "",
+  protocol: "",
+  provider: "",
+  model: "",
+  ws_url: "",
+  fps: 1.0,
+  frames_sent: 0,
+  frames_dropped_rate_limit: 0,
+  audio_bytes_sent: 0,
+  reconnects: 0,
+  last_text: "",
+  error: "",
 };
 
 const IDLE_HUD: HudState = {
@@ -87,6 +173,10 @@ export const skydive = cell<SkydiveState>({
   chats: {},
   hud: IDLE_HUD,
   guide: [],
+  stream: IDLE_STREAM,
+  live: IDLE_LIVE,
+  liveSupported: false,
+  liveTarget: null,
 });
 
 let doneFadeTimer = 0;
@@ -104,12 +194,13 @@ function scheduleDoneFade(phase: HudPhase) {
 
 export function chatSkydive(chatId: string | undefined): ChatSkydive {
   const s = skydive.get();
-  if (chatId && s.chats[chatId]) return s.chats[chatId];
+  if (chatId && s.chats[chatId]) return { live_video: false, ...s.chats[chatId] };
   return {
     enabled: false,
     mode: s.settings.default_mode,
     scope: s.settings.default_scope,
     target_app: "",
+    live_video: false,
   };
 }
 
@@ -142,6 +233,10 @@ export async function loadSkydive(chatId?: string) {
     chats,
     hud,
     guide: Array.isArray(r.guide) ? r.guide : cur.guide,
+    stream: r.stream ? { ...IDLE_STREAM, ...r.stream } : cur.stream,
+    live: r.live ? { ...IDLE_LIVE, ...r.live } : cur.live,
+    liveSupported: typeof r.live_supported === "boolean" ? r.live_supported : cur.liveSupported,
+    liveTarget: r.live_target !== undefined ? r.live_target : cur.liveTarget,
   });
   scheduleDoneFade(hud.phase);
 }
@@ -151,6 +246,7 @@ export async function saveChatSkydive(chatId: string, patch: Partial<ChatSkydive
   const cur = skydive.get();
   const prevCfg = cur.chats[chatId];
   const next: ChatSkydive = { ...chatSkydive(chatId), ...patch };
+  if (!next.enabled) next.live_video = false;
   skydive.set({ ...cur, chats: { ...cur.chats, [chatId]: next } });
   if (chatId === "__draft__") return;
   const r = await api("/api/skydive/config", { chat: chatId, ...next }).catch(() => ({ ok: false, error: "Could not save computer use settings." }));
@@ -163,9 +259,15 @@ export async function saveChatSkydive(chatId: string, patch: Partial<ChatSkydive
     note(r?.error || "Could not update computer use.");
     return;
   }
-  if (r.chat) {
-    const latest = skydive.get();
-    skydive.set({ ...latest, chats: { ...latest.chats, [chatId]: r.chat } });
+  const latest = skydive.get();
+  skydive.set({
+    ...latest,
+    chats: r.chat ? { ...latest.chats, [chatId]: r.chat } : latest.chats,
+    stream: r.stream ? { ...IDLE_STREAM, ...r.stream } : latest.stream,
+    live: r.live ? { ...IDLE_LIVE, ...r.live } : latest.live,
+  });
+  if (r.live_error) {
+    note(String(r.live_error));
   }
 }
 
@@ -226,6 +328,13 @@ export function onSkydiveEvent(e: any) {
   const guide: GuideItem[] = Array.isArray(e?.guide) ? e.guide : cur.guide;
   skydive.set({ ...cur, hud, guide });
   scheduleDoneFade(hud.phase);
+}
+
+export function onSkydiveLiveEvent(e: any) {
+  const cur = skydive.get();
+  if (e?.live) {
+    skydive.set({ ...cur, live: { ...IDLE_LIVE, ...e.live } });
+  }
 }
 
 let keysInstalled = false;
