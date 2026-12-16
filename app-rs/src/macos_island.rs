@@ -87,6 +87,7 @@ pub fn notch_geometry_json() -> Value {
 define_class!(
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
+    #[ivars = ()]
     #[name = "FridaeIslandPanel"]
     struct FridaeIslandPanel;
 
@@ -106,10 +107,10 @@ define_class!(
 impl FridaeIslandPanel {
     fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
         let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
-        let alloc = Self::alloc(mtm);
+        let this = Self::alloc(mtm).set_ivars(());
         let panel: Retained<Self> = unsafe {
             msg_send![
-                super(alloc),
+                super(this),
                 initWithContentRect: frame,
                 styleMask: style,
                 backing: NSBackingStoreType::Buffered,
