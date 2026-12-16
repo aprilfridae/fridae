@@ -538,15 +538,6 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/review" => send_json(needs_of(&qp(url, "path"))),
         "/api/rag/status" => send_json(crate::rag::status(rc::query_param(url, "mode"))),
         "/api/stt" => send_json(crate::stt::status()),
-        "/api/skydive" => send_json(crate::skydive::api_get(q_opt("chat").as_deref())),
-        "/api/execution-mode" => send_json(crate::execution_modes::api_get()),
-        "/api/skydive/frame" => {
-            let cid = q_opt("chat").unwrap_or_default();
-            match crate::skydive::latest_stream_frame_bytes(&cid) {
-                Some((jpeg, _)) => reply(200, jpeg, "image/jpeg"),
-                None => not_found(),
-            }
-        }
         "/api/ui-sync/manifest" => send_json(crate::ui_sync::manifest_api()),
         "/api/dev-releases/manifest" => send_json(update::dev_releases_manifest()),
         _ => learning_get(path, url).unwrap_or_else(not_found),
@@ -843,13 +834,6 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/rag/setup" => return send_json(crate::rag::setup(&body)),
         "/api/stt/setup" => return send_json(crate::stt::setup()),
         "/api/transcribe" => return send_json(crate::stt::transcribe(&body["data"].as_str().unwrap_or(""))),
-        "/api/skydive/config" => return send_json(crate::skydive::api_config(&body)),
-        "/api/skydive/instant" => return send_json(crate::skydive::api_instant(&body)),
-        "/api/skydive/control" => return send_json(crate::skydive::api_control(&body)),
-        "/api/skydive/live" => return send_json(crate::skydive::api_live(&body)),
-        "/api/intent/classify" => return send_json(crate::intent_router::api_classify(&body)),
-        "/api/execution-mode/control" => return send_json(crate::execution_modes::api_control(&body)),
-        "/api/island/audio" => return send_json(crate::execution_modes::api_audio(&body)),
         "/api/rag/test" => return send_json(crate::rag::test_query(&body)),
         "/api/routines" => return send_json(crate::routines::api_post(&body)),
         "/api/marketplace" => return send_json(crate::skill_marketplace::handle_post(&body)),
@@ -877,25 +861,9 @@ fn post(path: &str, body: Value) -> Reply {
             send_json(crate::orchestrator::RECEIPTS.check_or_record(body["client_request_id"].as_str(), agent_key, "send", || {
                 let text = text_of("text").trim().to_string();
                 let ask = build_ask(&body);
-                let skip_intent = flag("skip_intent");
                 if let Some(agent) = target.clone().filter(|_| !text.is_empty() || !ask.attachments.is_empty()) {
                     let text = if text.is_empty() { "Look at what I attached.".to_string() } else { text };
                     let compact_first = flag("compact_first");
-                    if !skip_intent && !text.starts_with('/') {
-                        match crate::execution_modes::intercept_send(&agent, &text, &ask) {
-                            crate::execution_modes::SendIntercept::Handled { response } => return response,
-                            crate::execution_modes::SendIntercept::Proceed { text: routed_text, ask: routed_ask, routed } => {
-                                thread::spawn(move || {
-                                    if compact_first { agent.compact_then_ask(&routed_text, &routed_ask); } else { agent.ask(&routed_text, &routed_ask); }
-                                });
-                                return if let Some(r) = routed {
-                                    json!({"ok": true, "routed": r})
-                                } else {
-                                    json!({"ok": true})
-                                };
-                            }
-                        }
-                    }
                     thread::spawn(move || {
                         if compact_first { agent.compact_then_ask(&text, &ask); } else { agent.ask(&text, &ask); }
                     });

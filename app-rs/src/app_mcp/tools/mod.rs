@@ -9,7 +9,6 @@ pub mod director;
 pub mod exec;
 pub mod projects;
 pub mod settings;
-pub mod skydive;
 pub mod theme;
 mod swarm;
 
@@ -28,7 +27,6 @@ pub fn defs() -> Vec<ToolDef> {
     all.extend(theme::defs());
     all.extend(exec::defs());
     all.extend(cron::defs());
-    all.extend(skydive::defs());
     all.extend(director::defs());
     all
 }
@@ -362,7 +360,7 @@ mod tests {
         let names: Vec<&str> = defs().iter().map(|d| d.name).collect();
         let mut expected = vec![
             "fridae_capabilities", "chat_list", "chat_search", "chat_read", "chat_launch", "chat_send", "chat_wait", "chat_interrupt", "chat_update", "chat_organize", "chat_configure", "chat_queue", "worktree_swarm", "ask_user", "project_list",
-            "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob", "screen_look", "screen_act", "screen_guide",
+            "project_read", "project_create", "project_update", "project_delete", "settings_read", "settings_update", "theme_read", "theme_set", "execute_code", "cronjob",
         ];
         if crate::web_ui::ENABLED_ON_THIS_BUILD {
             expected.push("background_jobs");

@@ -693,7 +693,7 @@ pub fn config_file() -> PathBuf {
 pub fn app_protected() -> Vec<(PathBuf, bool)> {
     let w = &PATHS.work;
     let know = crate::categories::knowledge(&PATHS.home);
-    let mut out = vec![(config_file(), false), (guard_copy(), false), (crate::skydive::store_path(), false)];
+    let mut out = vec![(config_file(), false), (guard_copy(), false)];
     for f in ["processes.json", "usage.jsonl", "limits.json"] {
         out.push((w.join(f), false));
     }

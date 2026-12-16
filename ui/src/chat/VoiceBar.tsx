@@ -35,34 +35,33 @@ export function VoiceDraft({ v }: { v: VoiceState }) {
   );
 }
 
-export function VoiceWave({ compact = false, cls, level }: { compact?: boolean; cls?: string; level?: () => number }) {
+function Meter() {
   const ref = useRef<HTMLCanvasElement>(null);
   useLayoutEffect(() => {
     const canvas = ref.current!, ctx = canvas.getContext("2d");
     if (!ctx) return;
     const samples = new Float32Array(1024), still = matchMedia("(prefers-reduced-motion: reduce)");
-    const W = compact ? 240 : 720, H = compact ? 64 : 114, steps = compact ? 96 : 240;
     let frame = 0, last = performance.now(), volume = 0;
     const draw = (now: number) => {
       const dt = Math.min(80, now - last);
       last = now;
-      const target = level ? level() : voiceLevel(samples);
+      const target = voiceLevel(samples);
       volume += (target - volume) * (1 - Math.exp(-dt / (target > volume ? 42 : 155)));
       const t = still.matches ? 1.4 : now / 1000;
-      ctx.clearRect(0, 0, W, H);
+      ctx.clearRect(0, 0, 720, 114);
       ctx.strokeStyle = getComputedStyle(canvas).color;
       // The overlaid lines travel at different phases but meet at both ends.
-      const sin = Math.sin, mid = H / 2, amp = compact ? (still.matches ? 16 : 6 + 22 * volume) : (still.matches ? 30 : 9 + 44 * volume);
+      const sin = Math.sin;
       for (let j = 0; j < 10; j++) {
         ctx.globalAlpha = j ? .11 + .21 * (1 - j / 10) : .99;
-        ctx.lineWidth = compact ? (j ? 1.8 : 3.2) : (j ? 2.7 : 4.8);
+        ctx.lineWidth = j ? 2.7 : 4.8;
         ctx.beginPath();
-        for (let i = 0; i <= steps; i++) {
-          const x = i / steps, phase = x * Math.PI * 2;
+        for (let i = 0; i <= 240; i++) {
+          const x = i / 240, phase = x * Math.PI * 2;
           const u = phase * 3.3 - t * 4.8 + j * .26, drift = phase * 1.4 + t * 3.2 + j * .18;
           const wave = .66 * sin(u + .7 * sin(drift)) + .28 * sin(phase * 5.6 + t * 4 + j * .38) + .18 * sin(phase * 8 - t * 6 - j * .52);
           const envelope = sin(x * Math.PI) ** 1.6 * (.86 + .14 * sin(drift));
-          ctx.lineTo((i / steps) * W, mid + wave * envelope * amp);
+          ctx.lineTo(i * 3, 57 + wave * envelope * (still.matches ? 30 : 9 + 44 * volume));
         }
         ctx.stroke();
       }
@@ -77,15 +76,15 @@ export function VoiceWave({ compact = false, cls, level }: { compact?: boolean; 
       still.removeEventListener("change", restart);
       window.removeEventListener("themechange", restart);
     };
-  }, [compact, level]);
-  return <canvas ref={ref} class={cls} width={compact ? 240 : 720} height={compact ? 64 : 114} aria-hidden="true" />;
+  }, []);
+  return <canvas ref={ref} width="720" height="114" aria-hidden="true" />;
 }
 
 export function VoiceBar({ v }: { v: VoiceState }) {
   return (
     <Sprout open={v.on} id="dictation-wrap" cls="voice-sprout" kind="dictation">
       <div class="vn-meter" role="group" aria-label="Dictation">
-        {v.status ? <span role="status">{v.status}</span> : <VoiceWave />}
+        {v.status ? <span role="status">{v.status}</span> : <Meter />}
         <button class="vn-x" type="button" aria-label="Cancel dictation" title="Cancel dictation (Esc)" onClick={cancelVoice}>
           <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-linecap="round" stroke-width="1.6" aria-hidden="true"><path d="M2 2L10 10M2 10L10 2" /></svg>
         </button>
