@@ -85,6 +85,17 @@ fn worktree_swarm_uses_separate_owned_branches_from_the_lead_and_replays() {
     let pending = ok(&call(&a, "worktree_swarm", poll.clone()));
     assert_eq!(pending["timedOut"], true);
     assert_eq!(pending["done"], false);
+    let cancelled = crate::app_mcp::call_tool(
+        &scope(&a),
+        "worktree_swarm",
+        wait.clone(),
+        &std::sync::atomic::AtomicBool::new(true),
+        crate::app_mcp::exposure::Mode::Full,
+    ).unwrap();
+    assert_eq!(err(&cancelled).0, "cancelled");
+    assert_eq!(cancelled["structuredContent"]["done"], true);
+    assert!(fast.worker_pending());
+
     assert_eq!(
         agents::purge_stale_helpers(agents::helpers_of(&a.id), f64::MAX, 0.0, 0.0),
         0
@@ -236,5 +247,28 @@ fn worktree_swarm_from_an_agent_without_a_project_requires_a_real_target() {
     assert_ne!(path, dir);
     assert!(git_in(root, &["worktree", "remove", "--force", path]).0);
     agents::purge_helper(w["chatId"].as_str().unwrap());
+    drop_chat(&a);
+}
+
+#[test]
+fn swarm_wait_error_ends_polling_and_stale_retries_do_not_touch_the_chat() {
+    let _s = serial();
+    let a = caller(true);
+    let wait = json!({"action":"wait","swarmId":"missing"});
+    let missing = call(&a, "worktree_swarm", wait.clone());
+    assert_eq!(a.log_snapshot().last().unwrap()["status"], "failed");
+    a.set_running_for_test(false);
+    let before = a.log_snapshot().len();
+    for _ in 0..8 {
+        let reply = call(&a, "worktree_swarm", wait.clone());
+        assert_eq!(err(&reply).0, "parent_not_active");
+        let failure: serde_json::Value =
+            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(failure["done"], true);
+        assert_eq!(failure["timedOut"], false);
+    }
+    assert_eq!(a.log_snapshot().len(), before);
+    assert_eq!(err(&missing).0, "run_not_found");
+    assert_eq!(missing["structuredContent"]["done"], true);
     drop_chat(&a);
 }

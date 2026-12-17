@@ -20,7 +20,7 @@ pub(super) fn definition() -> ToolDef {
     tool_def(
         "worktree_swarm",
         "Run isolated workers",
-        "Run parallel coding tasks on independent Git branches copied from your current project checkout. Start with tasks and a unique clientRequestId (reuse only for retries). Wait with swarmId until done, check each status and report, inspect the folders, integrate selected changes and test. No automatic merge. Stop cancels unfinished workers and keeps edits.",
+        "Run parallel coding tasks on independent Git branches copied from your current project checkout. Start with tasks and a unique clientRequestId (reuse only for retries). Wait with swarmId. Repeat only on a successful timeout (done=false, timedOut=true). Stop polling on errors. Check each status and report, inspect the folders, integrate selected changes and test. No automatic merge. Stop cancels unfinished workers and keeps edits.",
         schema,
         Hints::WRITE,
         starts_threads,
@@ -105,7 +105,7 @@ fn run(call: &Call, args: &Args) -> Outcome {
         })
         .collect();
     if workers.is_empty() {
-        return Err(fail("not_found", "No such swarm under this chat."));
+        return Err(fail("run_not_found", "No such swarm under this chat."));
     }
     if action == "stop" {
         for w in &workers {
@@ -117,16 +117,20 @@ fn run(call: &Call, args: &Args) -> Outcome {
     let timeout = Duration::from_millis(
         chats::wait_ms(args.get("timeoutMs").and_then(Value::as_i64)).min(60000),
     );
-    let now = Instant::now();
-    while action == "wait"
-        && workers.iter().any(|w| w.worker_pending())
-        && !call.cancelled.load(Ordering::Acquire)
-    {
-        let left = timeout.saturating_sub(now.elapsed());
-        if left.is_zero() {
-            break;
+    if action == "wait" {
+        let turn = lead.turn_started();
+        let now = Instant::now();
+        loop {
+            access::writing_caller(call.scope)?;
+            if call.cancelled.load(Ordering::Acquire) || lead.turn_started() != turn {
+                return Err(fail("cancelled", "The swarm wait ended with its calling turn."));
+            }
+            let left = timeout.saturating_sub(now.elapsed());
+            if left.is_zero() || !workers.iter().any(|w| w.worker_pending()) {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
         }
-        std::thread::sleep(left.min(Duration::from_millis(100)));
     }
     Ok(report(call, id, &workers, action == "wait"))
 }

@@ -167,8 +167,21 @@ pub const CODES: [&str; 18] = [
 /// A tool's answer: both forms, since clients differ in which they read.
 pub fn ok_result(v: &Value) -> Value { json!({"isError": false, "structuredContent": v, "content": [{"type": "text", "text": v.to_string()}]}) }
 pub fn fail_result(f: &Failure) -> Value {
-    let text = json!({"_tag": "FridaeToolFailure", "code": f.code, "message": f.message}).to_string();
-    json!({"isError": true, "content": [{"type": "text", "text": text}]})
+    tool_failure(f, false)
+}
+
+fn tool_failure(f: &Failure, swarm_poll: bool) -> Value {
+    let mut body = json!({"_tag": "FridaeToolFailure", "code": f.code, "message": f.message});
+    if swarm_poll {
+        // Older pollers only test !reply.done. End the loop even for those callers,
+        // while preserving the MCP error and its reason in both representations.
+        body["done"] = json!(true);
+        body["timedOut"] = json!(false);
+        let mut result = ok_result(&body);
+        result["isError"] = json!(true);
+        return result;
+    }
+    json!({"isError": true, "content": [{"type": "text", "text": body.to_string()}]})
 }
 /// A handler that panicked (the cause is never shown to the agent).
 pub fn crash_result() -> Value { json!({"isError": true, "content": [{"type": "text", "text": "Tool execution failed due to an internal server error."}]}) }
@@ -327,6 +340,17 @@ impl Drop for ReplayGuard {
 }
 
 fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cancelled: &AtomicBool, exposure: exposure::Mode) -> (Value, bool) {
+    let allowed = match (def.access)(args) {
+        Access::Reads | Access::ReadsAsCaller => access::read_caller(scope).map(|_| ()),
+        Access::WritesThreads | Access::StartsThreads | Access::WritesEnvironment => access::writing_caller(scope).map(|_| ()),
+    };
+    let refused = allowed.is_err();
+    let swarm_poll = def.name == "worktree_swarm" && matches!(tools::text(args, "action"), Some("wait" | "status"));
+    // A background poll can outlive its lead. Never append activity to an inactive
+    // chat, even if a stale client ignores the terminal response and retries.
+    if swarm_poll && let Err(f) = &allowed {
+        return (tool_failure(f, true), false);
+    }
     let call_id = crate::remote_common::random_hex(8);
     let (labels, summary) = (def.labels)(args);
     let row_to = crate::agents::get(&scope.chat).filter(|_| def.name != "tool_call");
@@ -338,11 +362,6 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cance
     };
     row("running", format!("{} {}", labels.running, labels.detail), vec![]);
     let call = Call::new(scope, cancelled, exposure);
-    let allowed = match (def.access)(args) {
-        Access::Reads | Access::ReadsAsCaller => access::read_caller(scope).map(|_| ()),
-        Access::WritesThreads | Access::StartsThreads | Access::WritesEnvironment => access::writing_caller(scope).map(|_| ()),
-    };
-    let refused = allowed.is_err();
     let outcome = match allowed {
         Err(f) => Some(Err(f)),
         Ok(()) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (def.handler)(&call, args))).ok(),
@@ -353,7 +372,7 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cance
         Some(Err(f)) => {
             let (status, word) = if f.code == "declined" { ("declined", "Declined") } else { ("failed", "Failed") };
             row(status, format!("{word} to {} {}", lower_first(labels.action), labels.detail), links);
-            (fail_result(&f), !refused)
+            (tool_failure(&f, swarm_poll), !refused)
         }
         None => { row("failed", format!("Failed to {} {}", lower_first(labels.action), labels.detail), links); (crash_result(), false) }
     }

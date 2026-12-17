@@ -687,6 +687,11 @@ pub fn turn(
                 // Notification
                 let Some(method) = method else { continue };
                 let params = &msg["params"];
+                // Native helpers share this process. Filter before a child's turn/started
+                // can replace the lead's steer target or its completion can end our turn.
+                if params["threadId"].as_str().is_some_and(|id| id != thread_id) {
+                    continue;
+                }
                 if method == "turn/started" {
                     if let Some(tid) = params["turn"]["id"].as_str().filter(|s| !s.is_empty()) {
                         active_turn = Some(tid.to_string());
@@ -909,6 +914,10 @@ while IFS= read -r line; do
           ;;
         *)
           printf '{"id":%s,"result":{"turnId":"tu-1"}}\n' "$id"
+          # A native helper shares this app-server, but has a different thread.
+          printf '{"method":"turn/started","params":{"threadId":"child","turn":{"id":"child-turn","status":"inProgress"}}}\n'
+          printf '{"method":"item/agentMessage/delta","params":{"threadId":"child","turnId":"child-turn","itemId":"child-msg","delta":"helper reply"}}\n'
+          printf '{"method":"turn/completed","params":{"threadId":"child","turn":{"id":"child-turn","status":"completed"}}}\n'
           printf '{"method":"item/agentMessage/delta","params":{"threadId":"th-1","turnId":"tu-1","itemId":"m1","delta":"steered ok"}}\n'
           printf '{"method":"item/completed","params":{"threadId":"th-1","turnId":"tu-1","item":{"id":"m1","type":"agentMessage","text":"steered ok"}}}\n'
           printf '{"method":"turn/completed","params":{"threadId":"th-1","turn":{"id":"tu-1","status":"completed"}}}\n'
@@ -941,6 +950,7 @@ done
         assert!(steer_thread.join().unwrap(), "mid-turn steer succeeded");
         assert!(!end.ended && end.rejected_steers.is_empty());
         assert!(host.outs.iter().any(|o| matches!(o, Out::Conversation(id) if id == "th-1")));
+        assert!(!host.outs.iter().any(|o| matches!(o, Out::Text(t) if t == "helper reply")));
         assert!(host.outs.iter().any(|o| matches!(o, Out::Text(t) if t == "steered ok")));
 
         // Turn 2 (warm process, no re-init): steer rejected by race -> returned in rejected_steers

@@ -8,7 +8,7 @@ Ordinary coding tasks need no Fridae tools.
 
 - The `fridae` tools run the Fridae app itself: chats, projects, AIs and models, settings and the theme. Use them when the user asks you to do something with the app.
 - Call `fridae_capabilities` once per chat, before you pick an AI or model. Again only after an error or a user-named AI change. AI or model unavailable: say so. Never switch unasked.
-- When asked to swarm on separate worktrees, use worktree_swarm with one task per worker. Outside a project, pass the named project’s projectId from project_list. Wait for their reports, inspect each returned folder, then integrate and test the selected changes in your own checkout. Never substitute shared-folder workers when isolation fails.
+- When asked to swarm on separate worktrees, use worktree_swarm with one task per worker. Outside a project, pass the named project’s projectId from project_list. Repeat a wait only after a successful timeout (done=false, timedOut=true). Stop polling on any error. Check their reports, inspect each returned folder, then integrate and test the selected changes in your own checkout. Never substitute shared-folder workers when isolation fails.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.";
 
 const SECTION_TWO: &str = "- `chat_launch` makes a new top-level chat, only when the user asks for a new chat. \"Subagent\", \"delegate\", and \"parallel\" never mean one.
