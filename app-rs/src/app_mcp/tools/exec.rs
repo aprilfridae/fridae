@@ -305,8 +305,9 @@ fn build_python_command(port: u16, token: &str, cwd: &PathBuf, use_cli_fallback:
     paths::strip_secret_env(&mut cmd);
     cmd.env_remove("FRIDAE_MCP_AUTHORIZATION")
         .env_remove("FRIDAE_MCP_ENDPOINT")
-        .env_remove("FRIDAE_WEB_TOKEN")
-        .env("FRIDAE_EXEC_PORT", port.to_string())
+        .env_remove("FRIDAE_WEB_TOKEN");
+    crate::shared_env::apply_all(&mut cmd);
+    cmd.env("FRIDAE_EXEC_PORT", port.to_string())
         .env("FRIDAE_EXEC_TOKEN", token)
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8");

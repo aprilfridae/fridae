@@ -79,6 +79,7 @@ mod search;
 mod server;
 mod server_agents;
 mod server_hooks;
+mod shared_env;
 mod skill_marketplace;
 #[cfg(feature = "window")]
 mod splash;
@@ -260,6 +261,7 @@ fn main() {
         println!("Fridae {VERSION}");
         return;
     }
+    let _ = shared_env::ensure();
     if !cfg!(feature = "window") || args.iter().any(|a| a == "--headless") {
         std::process::exit(headless::run(VERSION, &args[1..]));
     }

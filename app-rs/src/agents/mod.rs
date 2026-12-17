@@ -2760,6 +2760,7 @@ impl Kept for CodexLaunch {
             self.toolbox.as_ref(),
             &self.images,
         );
+        configure_child_cmd(&mut cmd, "chatgpt");
         if let Some(dir) = &self.codex_home {
             crate::accounts::codex_home(&mut cmd, dir);
         }
@@ -3096,6 +3097,8 @@ impl Kept for GeminiLaunch {
         let mut cmd = Command::new(&self.exe);
         cmd.args(&self.first).args(antigravity::turn_args_allowing(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref(), s.rules.full, &self.allowed));
         cmd.current_dir(&s.cwd);
+        configure_child_cmd(&mut cmd, "gemini");
+        sanitize_gemini_shell(&mut cmd);
         for (k, v) in antigravity::env_of_chat(&servers) {
             cmd.env(k, v);
         }
@@ -5582,6 +5585,7 @@ impl Agent {
         }
         prompt += &about_you_part(&PATHS.home);
         prompt += &house_rules(&PATHS.home, project);
+        prompt += &crate::shared_env::prompt_note();
         if let Some(obj) = servers.as_object()
             && !crate::server_hooks::extra_mcp_servers_for_chat(&self.id).is_empty()
         {

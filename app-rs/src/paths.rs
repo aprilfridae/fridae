@@ -699,6 +699,7 @@ pub fn child_env(cmd: &mut Command, ai: &str) {
 pub fn child_env_with(cmd: &mut Command, ai: &str, keys_switch: bool) {
     let keep = if keys_switch && ai != "opencode" { plan_keys(ai) } else { &[] };
     strip_secret_env_except(cmd, keep);
+    crate::shared_env::apply_for_ai(cmd, ai, keys_switch);
     if ai == "gemini" {
         cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
         if !cfg!(test) {
@@ -784,6 +785,7 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
     };
     push(config_file(), false);
     push(guard_copy(), false);
+    push(crate::shared_env::path(), false);
     push(private_dir(), true);
     for f in ["processes.json", "usage.jsonl", "limits.json"] {
         push(w.join(f), false);
