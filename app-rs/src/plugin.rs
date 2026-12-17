@@ -429,7 +429,7 @@ pub fn start() {
             let secret = token();
             let url = req.url().to_string();
             let path = url.split('?').next().unwrap_or("");
-            let allowed = is_local(&req) && secret.len() >= 32 && head(&req, "X-Fridae") == secret
+            let allowed = is_local(&req) && secret.len() >= 32 && crate::remote_common::same(&head(&req, "X-Fridae"), &secret)
                 && *req.method() == Method::Post && path == "/plugin/sync";
             let resp = if allowed {
                 let body = body_json(&mut req, BODY_MOST);

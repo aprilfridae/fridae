@@ -4348,6 +4348,9 @@ mod tests {
         let mut r = permissions(true, "c1", &[], &f, &[]);
         deny_secrets(&mut r, &secrets, f.location);
         assert_eq!(decides(&r, "read", &format!("{}/token", as_pattern(&crate::github::folder()))), "deny");
+        for a in ["read", "grep"] {
+            assert_eq!(decides(&r, a, &as_pattern(&paths::private_dir().join("server-hooks.json"))), "deny", "{a}: server-hooks.json");
+        }
         // OpenCode's own sign-in is, its data folder around it is not: it saves cut-off tool output there for the
         // agent to read and search (a deny rule would beat every mode). Checked for both raw and canonicalized store
         // paths (on Windows CI, `%TEMP%` carries an 8.3 short component `RUNNER~1` while `USERPROFILE` uses `runneradmin`).

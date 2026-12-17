@@ -605,19 +605,57 @@ pub fn plan_keys(ai: &str) -> &'static [&'static str] {
     }
 }
 
+/// Common non-provider tokens stripped from child processes (AI subprocesses, `execute_code`, task-queue shells).
+pub const COMMON_SECRET_ENV_VARS: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "FRIDAE_TOKEN"];
+
+/// Static `/bin/sh` startup env vars stripped from child processes (in addition to dynamic `BASH_FUNC_*`).
+pub const SHELL_INJECTED_VARS: [&str; 8] = ["BASH_ENV", "ENV", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE"];
+
+/// Every provider API key across all configured AIs (deduplicated).
+pub fn all_provider_keys() -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for ai in AIS {
+        for &k in plan_keys(ai) {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    }
+    out
+}
+
 /// Setup switch "Use API keys from my environment" (off by default).
 pub fn env_keys_on() -> bool {
     setting_with("use_env_keys", |v| v.and_then(Value::as_bool).unwrap_or(false))
 }
 
+/// Whether `key` is a known provider API key, common secret token, host session var, or shell-injected startup var.
+pub fn is_secret_or_shell_env(key: &str) -> bool {
+    shell_injected(key)
+        || CLAUDE_SESSION_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
+        || COMMON_SECRET_ENV_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
+        || AIS.iter().any(|ai| plan_keys(ai).iter().any(|pk| key.eq_ignore_ascii_case(pk)))
+        || key.to_ascii_uppercase().starts_with("OPENCODE_")
+}
+
 /// Whether `key` is stripped from `ai`'s environment (OpenCode always drops provider keys).
 pub fn env_dropped(key: &str, ai: &str) -> bool {
-    CLAUDE_SESSION_VARS.contains(&key) || (plan_keys(ai).contains(&key) && (ai == "opencode" || !env_keys_on()))
+    env_dropped_with(key, ai, env_keys_on())
+}
+
+fn env_dropped_with(key: &str, ai: &str, keys_switch: bool) -> bool {
+    if keys_switch && ai != "opencode" && plan_keys(ai).iter().any(|pk| key.eq_ignore_ascii_case(pk)) {
+        return false;
+    }
+    shell_injected(key)
+        || CLAUDE_SESSION_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
+        || COMMON_SECRET_ENV_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
+        || AIS.iter().any(|a| plan_keys(a).iter().any(|pk| key.eq_ignore_ascii_case(pk)))
 }
 
 /// Env vars that `/bin/sh` acts on at startup; never forwarded to app-approved shells.
 pub fn shell_injected(key: &str) -> bool {
-    key.starts_with("BASH_FUNC_") || ["BASH_ENV", "ENV", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE"].contains(&key)
+    key.starts_with("BASH_FUNC_") || SHELL_INJECTED_VARS.contains(&key)
 }
 
 /// Names of `ai`'s provider API keys currently set in the app's environment.
@@ -625,15 +663,42 @@ pub fn env_keys_present(ai: &str) -> Vec<&'static str> {
     plan_keys(ai).iter().copied().filter(|k| env::var_os(k).is_some_and(|v| !v.is_empty())).collect()
 }
 
+/// Strips host session vars, shell-injected vars, all provider API keys, and common secret tokens from `cmd`.
+pub fn strip_secret_env(cmd: &mut Command) {
+    strip_secret_env_except(cmd, &[]);
+}
+
+fn strip_secret_env_except(cmd: &mut Command, keep: &[&str]) {
+    let kept = |k: &str| keep.iter().any(|pk| k.eq_ignore_ascii_case(pk));
+    for &k in CLAUDE_SESSION_VARS
+        .iter()
+        .chain(SHELL_INJECTED_VARS.iter())
+        .chain(COMMON_SECRET_ENV_VARS.iter())
+    {
+        if !kept(k) {
+            cmd.env_remove(k);
+        }
+    }
+    for k in all_provider_keys() {
+        if !kept(k) {
+            cmd.env_remove(k);
+        }
+    }
+    for (k, _) in env::vars_os() {
+        let ks = k.to_string_lossy();
+        if !kept(&ks) && is_secret_or_shell_env(&ks) {
+            cmd.env_remove(&k);
+        }
+    }
+}
+
 pub fn child_env(cmd: &mut Command, ai: &str) {
     child_env_with(cmd, ai, env_keys_on());
 }
 
 pub fn child_env_with(cmd: &mut Command, ai: &str, keys_switch: bool) {
-    let keys_on = keys_switch && ai != "opencode";
-    for k in CLAUDE_SESSION_VARS.iter().chain(plan_keys(ai).iter().filter(|_| !keys_on)) {
-        cmd.env_remove(k);
-    }
+    let keep = if keys_switch && ai != "opencode" { plan_keys(ai) } else { &[] };
+    strip_secret_env_except(cmd, keep);
     if ai == "gemini" {
         cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
         if !cfg!(test) {
@@ -711,16 +776,24 @@ pub fn config_file() -> PathBuf {
 pub fn app_protected() -> Vec<(PathBuf, bool)> {
     let w = &PATHS.work;
     let know = crate::categories::knowledge(&PATHS.home);
-    let mut out = vec![(config_file(), false), (guard_copy(), false)];
+    let mut out = Vec::new();
+    let mut push = |p: PathBuf, is_dir: bool| {
+        if !out.iter().any(|(existing, _)| existing == &p) {
+            out.push((p, is_dir));
+        }
+    };
+    push(config_file(), false);
+    push(guard_copy(), false);
+    push(private_dir(), true);
     for f in ["processes.json", "usage.jsonl", "limits.json"] {
-        out.push((w.join(f), false));
+        push(w.join(f), false);
     }
     for d in [
         "steer", "processes", "chats", "texture-requests",
         "agent-tools", "before-undo", "tool-pictures", "tool-jobs",
         "antigravity", ".agents", "routines", "promo-cards", "no-browser", "chat-index",
     ] {
-        out.push((w.join(d), true));
+        push(w.join(d), true);
     }
     for d in [
         crate::accounts::base(),
@@ -736,24 +809,39 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
         know.join(".fridae-learning"),
         know.join(".fridae-vault"),
     ] {
-        out.push((d, true));
+        push(d, true);
     }
     out
 }
 
-/// Paths no agent may read in any mode (settings, sign-in tokens, keys, Website Logins vault).
+/// Paths no agent may read in any mode (settings, sign-in tokens, keys, private app data, Website Logins vault).
 pub fn app_secrets() -> Vec<PathBuf> {
-    [
-        config_file(),
-        guard_copy(),
-        crate::github::folder(),
-        crate::remote_common::folder(),
-        private_dir().join("site-credentials.json"),
-    ]
-    .into_iter()
-    .chain(crate::accounts::sign_in_files())
-    .chain(crate::opencode::sign_in_files())
-    .collect()
+    let mut out = Vec::new();
+    let mut push = |p: PathBuf| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    push(config_file());
+    push(guard_copy());
+    if cfg!(target_os = "macos") {
+        // On macOS the private dir is ~/Library/Application Support/Fridae Studios, which also holds OpenCode's
+        // store (and its spilled tool output the model is told to read) and added-account state. Deny the private
+        // secrets there one by one instead of the whole folder, so OpenCode can still read its own data folder.
+        for name in ["server-hooks.json", "server-agents.json", "task-queue.json", "chat-relay"] {
+            push(private_dir().join(name));
+        }
+        push(crate::memory::store_dir());
+    } else {
+        push(private_dir());
+    }
+    push(crate::github::folder());
+    push(crate::remote_common::folder());
+    push(private_dir().join("site-credentials.json"));
+    for p in crate::accounts::sign_in_files().into_iter().chain(crate::opencode::sign_in_files()) {
+        push(p);
+    }
+    out
 }
 
 /// One place no AI's file tools may write (OpenCode permissions + Gemini ACP gate).
@@ -4206,25 +4294,84 @@ mod tests {
     #[test]
     fn ai_processes_lose_the_parent_claude_session_and_ambient_api_keys() {
         // (the switch is given, not read: another test turns the shared setting on for a moment)
-        let removed = |ai: &str| {
+        let removed = |ai: &str, keys_switch: bool| {
             let mut c = Command::new("true");
-            child_env_with(&mut c, ai, false);
+            child_env_with(&mut c, ai, keys_switch);
             let mut gone: Vec<String> = c.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_string_lossy().into_owned()).collect();
             gone.sort();
             let set: Vec<(String, String)> = c.get_envs().filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))).collect();
             (gone, set)
         };
-        let (claude, set) = removed("claude");
-        for k in CLAUDE_SESSION_VARS.iter().chain(&["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) {
-            assert!(claude.contains(&k.to_string()), "{k}");
+        let (claude_off, set) = removed("claude", false);
+        for k in CLAUDE_SESSION_VARS
+            .iter()
+            .chain(SHELL_INJECTED_VARS.iter())
+            .chain(COMMON_SECRET_ENV_VARS.iter())
+            .chain(&["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CURSOR_API_KEY", "GEMINI_API_KEY"])
+        {
+            assert!(claude_off.contains(&k.to_string()), "claude(off) missing {k}");
         }
-        assert!(!claude.contains(&"CLAUDE_CODE_OAUTH_TOKEN".to_string()), "the plan's own token stays");
+        assert!(!claude_off.contains(&"CLAUDE_CODE_OAUTH_TOKEN".to_string()), "the plan's own token stays");
         assert!(set.is_empty());
-        let (gemini, set) = removed("gemini");
-        assert!(!gemini.iter().any(|k| k.contains("GEMINI") || k.contains("GOOGLE")), "textures read the Gemini key");
-        assert_eq!(set, [("AGY_CLI_DISABLE_AUTO_UPDATE".to_string(), "1".to_string())]);
-        assert!(removed("cursor").0.contains(&"CURSOR_API_KEY".to_string()));
-        assert!(removed("opencode").0.contains(&"OPENAI_API_KEY".to_string()) && removed("opencode").0.contains(&"GEMINI_API_KEY".to_string()));
+
+        let (claude_on, set) = removed("claude", true);
+        assert!(!claude_on.contains(&"ANTHROPIC_API_KEY".to_string()), "claude(on) preserves own key");
+        assert!(!claude_on.contains(&"ANTHROPIC_AUTH_TOKEN".to_string()), "claude(on) preserves own auth token");
+        for k in ["OPENAI_API_KEY", "CODEX_API_KEY", "CURSOR_API_KEY", "GEMINI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "FRIDAE_TOKEN", "CLAUDECODE", "BASH_ENV"] {
+            assert!(claude_on.contains(&k.to_string()), "claude(on) still strips {k}");
+        }
+        assert!(set.is_empty());
+
+        for keys_switch in [false, true] {
+            let (gemini, set) = removed("gemini", keys_switch);
+            for k in ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "CURSOR_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "FRIDAE_TOKEN", "CLAUDECODE", "BASH_ENV"] {
+                assert!(gemini.contains(&k.to_string()), "gemini({keys_switch}) missing {k}");
+            }
+            assert_eq!(set, [("AGY_CLI_DISABLE_AUTO_UPDATE".to_string(), "1".to_string())]);
+        }
+
+        let (chatgpt_off, _) = removed("chatgpt", false);
+        for k in ["OPENAI_API_KEY", "CODEX_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "CURSOR_API_KEY", "GH_TOKEN", "CLAUDECODE"] {
+            assert!(chatgpt_off.contains(&k.to_string()), "chatgpt(off) missing {k}");
+        }
+        let (chatgpt_on, _) = removed("chatgpt", true);
+        assert!(!chatgpt_on.contains(&"OPENAI_API_KEY".to_string()) && !chatgpt_on.contains(&"CODEX_API_KEY".to_string()));
+        for k in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GEMINI_API_KEY", "CURSOR_API_KEY", "GH_TOKEN", "CLAUDECODE"] {
+            assert!(chatgpt_on.contains(&k.to_string()), "chatgpt(on) still strips {k}");
+        }
+
+        assert!(removed("cursor", false).0.contains(&"CURSOR_API_KEY".to_string()));
+        assert!(!removed("cursor", true).0.contains(&"CURSOR_API_KEY".to_string()));
+        assert!(removed("cursor", true).0.contains(&"ANTHROPIC_API_KEY".to_string()));
+
+        for keys_switch in [false, true] {
+            let (oc, _) = removed("opencode", keys_switch);
+            for k in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "CODEX_API_KEY", "GH_TOKEN"] {
+                assert!(oc.contains(&k.to_string()), "opencode({keys_switch}) missing {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn private_dir_is_both_secret_and_protected_without_duplicates() {
+        let priv_dir = private_dir();
+        let secrets = app_secrets();
+        let protected = app_protected();
+        let hook_file = priv_dir.join("server-hooks.json");
+        assert!(secrets.iter().any(|s| hook_file.starts_with(s)), "server-hooks.json must be covered by app_secrets()");
+        if cfg!(target_os = "macos") {
+            assert!(secrets.contains(&hook_file), "macOS names the private secret files individually (OpenCode's data folder stays readable)");
+            assert!(!secrets.contains(&priv_dir), "macOS must not deny the whole private dir, which holds OpenCode's own data folder");
+            assert!(secrets.contains(&crate::memory::store_dir()));
+        } else {
+            assert!(secrets.contains(&priv_dir), "app_secrets must include private_dir()");
+        }
+        assert!(protected.contains(&(priv_dir.clone(), true)), "app_protected must include (private_dir(), true)");
+        assert!(never_written(Path::new("/h"), &[]).contains(&NoWrite::Place(priv_dir.clone())));
+        let uniq_secrets: std::collections::HashSet<&PathBuf> = secrets.iter().collect();
+        assert_eq!(uniq_secrets.len(), secrets.len(), "app_secrets should be deduplicated");
+        let uniq_protected: std::collections::HashSet<&PathBuf> = protected.iter().map(|(p, _)| p).collect();
+        assert_eq!(uniq_protected.len(), protected.len(), "app_protected should be deduplicated");
     }
 
     // ---- one behaviour on Windows, macOS and Linux (the pure parts; each system's own run is in CI)

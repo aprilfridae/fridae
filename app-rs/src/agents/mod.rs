@@ -9551,6 +9551,13 @@ fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, rol
             "FRIDAE_RAG_FILE": crate::rag::endpoint_file().display().to_string(),
         }}
     });
+    // Tool processes (not the AI's own shell) still need the user's Gemini key for rbx_image/texture generation.
+    // Pass it explicitly through the rbxkit MCP env while child_env_with keeps it out of AI process environments.
+    for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+        if let Some(v) = std::env::var(k).ok().filter(|v| !v.is_empty()) {
+            servers["rbxkit"]["env"][k] = json!(v);
+        }
+    }
     if let Some(p) = project.filter(|p| !p.is_empty()) {
         servers["rbxkit"]["env"]["FRIDAE_CODEMAP"] = json!(crate::codemap::dir(p).display().to_string());
         crate::codemap::refresh(p, true);

@@ -1284,11 +1284,7 @@ pub(crate) fn run_shell_captured(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0");
-    for (k, _) in std::env::vars_os() {
-        if is_secret_or_shell_env(&k.to_string_lossy()) {
-            command.env_remove(&k);
-        }
-    }
+    paths::strip_secret_env(&mut command);
     paths::quiet(&mut command);
     paths::own_group(&mut command);
 
@@ -1436,33 +1432,6 @@ fn read_tail<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
         }
     }
     ring.into_iter().collect()
-}
-
-fn is_secret_or_shell_env(key: &str) -> bool {
-    if paths::shell_injected(key) {
-        return true;
-    }
-    if paths::AIS.iter().any(|ai| paths::plan_keys(ai).iter().any(|pk| key.eq_ignore_ascii_case(pk))) {
-        return true;
-    }
-    let up = key.to_ascii_uppercase();
-    up.starts_with("OPENCODE_")
-        || matches!(
-            up.as_str(),
-            "GEMINI_API_KEY"
-                | "GOOGLE_API_KEY"
-                | "ANTHROPIC_API_KEY"
-                | "ANTHROPIC_AUTH_TOKEN"
-                | "OPENAI_API_KEY"
-                | "OPENROUTER_API_KEY"
-                | "CURSOR_API_KEY"
-                | "CODEX_API_KEY"
-                | "GH_TOKEN"
-                | "GITHUB_TOKEN"
-                | "AWS_BEARER_TOKEN_BEDROCK"
-                | "AZURE_OPENAI_API_KEY"
-                | "FRIDAE_TOKEN"
-        )
 }
 
 // ------------------------------------------------------------------ Worktree Diff / Merge / Discard Helpers

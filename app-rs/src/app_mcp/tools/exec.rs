@@ -301,8 +301,9 @@ fn build_python_command(port: u16, token: &str, cwd: &PathBuf, use_cli_fallback:
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .current_dir(cwd)
-        .env_remove("FRIDAE_MCP_AUTHORIZATION")
+        .current_dir(cwd);
+    paths::strip_secret_env(&mut cmd);
+    cmd.env_remove("FRIDAE_MCP_AUTHORIZATION")
         .env_remove("FRIDAE_MCP_ENDPOINT")
         .env_remove("FRIDAE_WEB_TOKEN")
         .env("FRIDAE_EXEC_PORT", port.to_string())
@@ -574,6 +575,42 @@ print(json.dumps({
         assert_eq!(parsed["no_mcp_auth"], true);
         assert_eq!(parsed["no_web_tok"], true);
         drop_chat(&a);
+    }
+
+    #[test]
+    fn build_python_command_strips_provider_keys_session_vars_and_tokens() {
+        let cwd = std::env::temp_dir();
+        let cmd = build_python_command(43210, "ephemeral-exec-token", &cwd, false);
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        let set: std::collections::HashMap<String, String> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
+            .collect();
+        for k in paths::CLAUDE_SESSION_VARS
+            .iter()
+            .chain(paths::SHELL_INJECTED_VARS.iter())
+            .chain(paths::COMMON_SECRET_ENV_VARS.iter())
+            .chain(&[
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "OPENAI_API_KEY",
+                "CODEX_API_KEY",
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "CURSOR_API_KEY",
+                "FRIDAE_MCP_AUTHORIZATION",
+                "FRIDAE_MCP_ENDPOINT",
+                "FRIDAE_WEB_TOKEN",
+            ])
+        {
+            assert!(removed.contains(&k.to_string()), "expected env_remove for {k}");
+        }
+        assert_eq!(set.get("FRIDAE_EXEC_PORT").map(String::as_str), Some("43210"));
+        assert_eq!(set.get("FRIDAE_EXEC_TOKEN").map(String::as_str), Some("ephemeral-exec-token"));
     }
 
     #[test]

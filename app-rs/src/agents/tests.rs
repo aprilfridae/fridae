@@ -954,6 +954,8 @@ fn claude_may_not_read_where_a_sign_in_or_a_key_is_kept() {
     for must in [crate::github::folder(), paths::config_file()] {
         assert!(paths::app_secrets().contains(&must), "{}", must.display());
     }
+    let hook = paths::private_dir().join("server-hooks.json");
+    assert!(paths::app_secrets().iter().any(|s| hook.starts_with(s)), "{} must be covered by app_secrets()", hook.display());
     assert_eq!(claude_rule("Read", r"C:\Users\a\AppData\Fridae Studios\github", true, true), "Read(//c/Users/a/AppData/Fridae Studios/github/**)");
     // and they reach Claude Code as deny rules (held in bypass mode too)
     let servers = json!({});
@@ -961,6 +963,10 @@ fn claude_may_not_read_where_a_sign_in_or_a_key_is_kept() {
     let args: Vec<String> = ClaudeLaunch::new(&s).args.iter().map(|a| a.to_string_lossy().to_string()).collect();
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
     assert!(args[at..].contains(&claude_rule("Read", &crate::github::folder().display().to_string(), true, cfg!(windows))));
+    let hook_rule = claude_rule("Read", &hook.display().to_string(), false, cfg!(windows));
+    let private_rule = claude_rule("Read", &paths::private_dir().display().to_string(), true, cfg!(windows));
+    assert!(args[at..].iter().any(|r| r == &hook_rule || r == &private_rule), "server-hooks read denied");
+    assert!(args[at..].contains(&claude_rule("Edit", &paths::private_dir().display().to_string(), true, cfg!(windows))));
 }
 
 #[test]
@@ -999,6 +1005,9 @@ fn a_second_account_reads_its_own_working_files_but_never_its_sign_in() {
         crate::github::folder().join("token"),
         paths::config_file(),
         paths::guard_copy(),
+        paths::private_dir().join("server-hooks.json"),
+        paths::private_dir().join("server-agents.json"),
+        paths::private_dir().join("task-queue.json"),
     ] {
         assert!(blocked(&secret), "{}", secret.display());
     }

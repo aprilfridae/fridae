@@ -1500,10 +1500,9 @@ pub fn render_webhook_prompt(template: &str, event: &str, raw_body: &[u8]) -> St
 
 fn extract_bearer(auth_header: &str) -> Option<&str> {
     let trimmed = auth_header.trim();
-    if trimmed.len() <= 7 { return None; }
-    let (prefix, rest) = trimmed.split_at(7);
-    if prefix.eq_ignore_ascii_case("bearer ") {
-        let tok = rest.trim();
+    let prefix = trimmed.as_bytes().get(..7)?;
+    if prefix.eq_ignore_ascii_case(b"bearer ") {
+        let tok = trimmed[7..].trim();
         (!tok.is_empty()).then_some(tok)
     } else {
         None
@@ -3674,6 +3673,26 @@ mod tests {
 
         let _ = store.handle_post(&json!({"action": "delete_cred", "id": cid}), 1_700_000_020);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn extract_bearer_and_verify_inbound_auth_handle_multibyte_utf8_without_panicking() {
+        for header in [
+            "éééé",
+            "🔐🔐secret",
+            "bearé token",
+            "Bearer",
+            "Bearer   ",
+            "Basic dXNlcjpwYXNz",
+            "áááááááá",
+        ] {
+            assert_eq!(extract_bearer(header), None, "{header:?}");
+            assert!(!verify_inbound_auth("top-secret-token", header, "", "", b"{}"), "{header:?}");
+        }
+        assert_eq!(extract_bearer("  BeArEr   top-secret-token  "), Some("top-secret-token"));
+        assert!(verify_inbound_auth("top-secret-token", "Bearer top-secret-token", "", "", b"{}"));
+        assert_eq!(extract_bearer("Bearer éé"), Some("éé"));
+        assert!(!verify_inbound_auth("top-secret-token", "Bearer éé", "", "", b"{}"));
     }
 }
 

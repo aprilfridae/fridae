@@ -956,7 +956,11 @@ mod tests {
         let now = rules_now(&json!({}));
         let deny: Vec<&str> = now["deny"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
         let github = as_pattern(&crate::github::folder());
+        let priv_dir = as_pattern(&paths::private_dir());
         assert!(deny.contains(&format!("Read({github}/**)").as_str()), "{deny:?}");
+        let hook = as_pattern(&paths::private_dir().join("server-hooks.json"));
+        assert!(deny.contains(&format!("Read({priv_dir}/**)").as_str()) || deny.contains(&format!("Read({hook})").as_str()), "{deny:?}");
+        assert!(deny.contains(&format!("Write({priv_dir}/**)").as_str()), "{deny:?}");
         assert!(paths::app_secrets().iter().all(|s| deny.contains(&format!("Read({})", as_pattern(s)).as_str())));
     }
 
