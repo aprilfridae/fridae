@@ -271,9 +271,6 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
 
         <div class="mem-bar">
           <SlideTabs cls="compact mem-kinds" label="Memory categories" value={kind} onChange={pickKind} items={categories} />
-          <select class="r-sel mem-kind-select" aria-label="Memory categories" value={kind} onChange={e => pickKind(e.currentTarget.value)}>
-            {categories.map(({ id, label, count }) => <option key={id} value={id}>{count ? label + " (" + count + ")" : label}</option>)}
-          </select>
           <span class="mem-sync-quiet" title={syncTitle}>
             <span class={"rt-dot " + (onServer ? "ok" : "idle")} aria-hidden="true"></span>
             {syncLabel}
@@ -287,10 +284,9 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
         <div class="wg-grow-in">
         <form class="mem-form" id="mem-editor" onSubmit={handleSave}>
           <div class="mem-form-row">
-            <select class="r-sel" aria-label="Memory kind" value={form.kind} disabled={!!form.editId}
-              onChange={(e) => setForm((f) => ({ ...f, kind: (e.target as HTMLSelectElement).value as MemoryKind }))}>
-              {FORM_KINDS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
-            </select>
+            <SlideTabs cls="compact" label="Memory kind" value={form.kind} disabled={!!form.editId}
+              onChange={(v) => setForm((f) => ({ ...f, kind: v as MemoryKind }))}
+              items={FORM_KINDS.map(([v, label]) => ({ id: v, label }))} />
             <input type="text" class="field" aria-label="Memory title" placeholder="Short title" value={form.title}
               onInput={(e) => setForm((f) => ({ ...f, title: (e.target as HTMLInputElement).value }))} />
           </div>

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import { api } from "../api";
 import { at } from "../remote/route";
 import { useStore } from "../store";
+import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { X } from "../ui/icons";
 import { ago } from "../util";
@@ -362,14 +363,8 @@ export function IntegrationsTab({ machine, agents, selectedAgentId, serverDefaul
 
       <div class="cn-top">
         <SearchBox value={query} onInput={setQuery} placeholder="Search apps (Discord, Telegram, Gmail, Figma, Blender…)" label="Search app connections" />
-        <div class="cn-cats" role="tablist" aria-label="Connection categories">
-          {CATS.map((c) => (
-            <button key={c.id} type="button" role="tab" aria-selected={cat === c.id ? "true" : "false"}
-              class={"mp-cat-pill" + (cat === c.id ? " on" : "")} onClick={() => setCat(c.id)}>
-              {c.label}
-            </button>
-          ))}
-        </div>
+        <Segmented cls="cn-cats" label="Connection categories" value={cat} onPick={setCat}
+          options={CATS.map((c) => ({ value: c.id, label: c.label }))} />
         {agents.length > 1 && (
           <div class="cn-bot-bar" role="tablist" aria-label="Filter connections by bot">
             <span class="cn-bot-bar-lbl">Bot:</span>

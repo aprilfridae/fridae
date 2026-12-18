@@ -77,38 +77,15 @@ function growAt(g: Grow, t: number) {
   return g.H + (g.h0 - g.H) * w * w * (1 + 2 * v) + g.A * 6.75 * v * w * w;
 }
 
-export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: string) {
+function useSlideCore(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: string) {
   const s = useRef({
     on: false, cg: { x0: 0, x1: 0, v0: 0, d: 0 } as Glide, ct: 0, hg: { h0: 0, H: 0, A: 0, d: 0 } as Grow, ht: 0,
     until: 0, raf: 0, lastO: "", lastL: "", lastW: "", lastT: "", lastH: "", lastAD: "", lastS: "",
   });
   useEffect(() => () => cancelAnimationFrame(s.current.raf), []);
-  const step = (now: number) => {
-    const h = s.current; h.raf = 0;
-    const el = pill.current, r = list.current?.querySelector<HTMLElement>(row);
-    if (!el) return;
-    if (!r || !r.offsetHeight) {
-      if (h.lastO !== "0") { el.style.opacity = "0"; el.style.height = "0px"; el.style.transform = "none"; }
-      h.lastO = "0"; h.lastL = h.lastW = h.lastT = h.lastH = ""; h.lastAD = h.lastS = ""; h.on = false; return;
-    }
-    const at = placeIn(r, el.offsetParent), H = r.offsetHeight, C = at.t + H / 2, rw = r.offsetWidth;
-    if (!h.on || still()) {
-      h.cg = { x0: C, x1: C, v0: 0, d: 0 }; h.hg = { h0: H, H, A: 0, d: 0 }; h.ct = h.ht = now; h.on = true;
-    } else {
-      const [c, cv] = glideAt(h.cg, now - h.ct), hh = growAt(h.hg, now - h.ht);
-      if (Math.abs(C - h.cg.x1) > 0.5) {
-        h.cg = launch(c, cv, C); h.ct = now;
-        // Stretch with the move (about 30% of the distance, capped), minus any stretch already there.
-        const A = Math.max(0, Math.min(0.3 * Math.abs(C - c), 2.5 * H, 120) - Math.max(0, hh - H));
-        h.hg = { h0: hh, H, A, d: h.cg.d * 0.62 }; h.ht = now;
-      } else h.cg.x1 = C; // sub-half-pixel drift: follow it without restarting the glide
-      if (Math.abs(H - h.hg.H) > 0.5) { h.hg = { h0: hh, H, A: 0, d: 220 }; h.ht = now; }
-      else h.hg.H = H;
-    }
-    const [c, cv] = glideAt(h.cg, now - h.ct), hh = growAt(h.hg, now - h.ht);
-    const moving = now - h.ct < h.cg.d || now - h.ht < h.hg.d;
-    // Write only what changed: during the tracking tail (until) the row is
-    // re-read every frame, and rewriting identical styles each frame churns
+  const writePill = (el: HTMLElement, r: HTMLElement, at: { t: number; l: number }, rw: number, c: number, hh: number, cv: number) => {
+    const h = s.current;
+    // Write only what changed: rewriting identical styles each frame churns
     // style recalc for no visible gain.
     if (h.lastO !== "1") { el.style.opacity = "1"; h.lastO = "1"; }
     const lf = at.l + "px"; if (h.lastL !== lf) { el.style.left = lf; h.lastL = lf; }
@@ -128,15 +105,76 @@ export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: st
     // Speed 0..1 (a long jump starts near 2000px/s): slide.css fades a faint glow in with it.
     const sp = Math.min(1, Math.abs(cv) / 1600).toFixed(2);
     if (h.lastS !== sp) { el.style.setProperty("--spd", sp); h.lastS = sp; }
+  };
+  const hidePill = (el: HTMLElement) => {
+    const h = s.current;
+    if (h.lastO !== "0") { el.style.opacity = "0"; el.style.height = "0px"; el.style.transform = "none"; }
+    h.lastO = "0"; h.lastL = h.lastW = h.lastT = h.lastH = ""; h.lastAD = h.lastS = ""; h.on = false;
+  };
+  const step = (now: number) => {
+    const h = s.current; h.raf = 0;
+    const el = pill.current, r = list.current?.querySelector<HTMLElement>(row);
+    if (!el) return;
+    if (!r || !r.offsetHeight) { hidePill(el); return; }
+    const at = placeIn(r, el.offsetParent), H = r.offsetHeight, C = at.t + H / 2, rw = r.offsetWidth;
+    if (!h.on || still()) {
+      h.cg = { x0: C, x1: C, v0: 0, d: 0 }; h.hg = { h0: H, H, A: 0, d: 0 }; h.ct = h.ht = now; h.on = true;
+    } else {
+      const [c, cv] = glideAt(h.cg, now - h.ct), hh = growAt(h.hg, now - h.ht);
+      if (Math.abs(C - h.cg.x1) > 0.5) {
+        h.cg = launch(c, cv, C); h.ct = now;
+        // Stretch with the move (about 30% of the distance, capped), minus any stretch already there.
+        const A = Math.max(0, Math.min(0.3 * Math.abs(C - c), 2.5 * H, 120) - Math.max(0, hh - H));
+        h.hg = { h0: hh, H, A, d: h.cg.d * 0.62 }; h.ht = now;
+      } else h.cg.x1 = C; // sub-half-pixel drift: follow it without restarting the glide
+      if (Math.abs(H - h.hg.H) > 0.5) { h.hg = { h0: hh, H, A: 0, d: 220 }; h.ht = now; }
+      else h.hg.H = H;
+    }
+    const [c, cv] = glideAt(h.cg, now - h.ct), hh = growAt(h.hg, now - h.ht);
+    const moving = now - h.ct < h.cg.d || now - h.ht < h.hg.d;
+    writePill(el, r, at, rw, c, hh, cv);
     if (moving || now < h.until) h.raf = requestAnimationFrame(step);
   };
+  /* Snap directly inside a ResizeObserver callback (when layout is already clean)
+     so resizing the sidebar never forces a synchronous layout or kicks off a
+     450ms polling rAF loop. */
+  const syncNow = (r: HTMLElement | null) => {
+    const h = s.current, el = pill.current;
+    if (!el) return;
+    if (!r || !r.offsetHeight) {
+      if (h.raf) { cancelAnimationFrame(h.raf); h.raf = 0; }
+      h.until = 0;
+      hidePill(el);
+      return;
+    }
+    const at = placeIn(r, el.offsetParent), H = r.offsetHeight, C = at.t + H / 2, rw = r.offsetWidth;
+    const now = performance.now();
+    const moving = h.on && (now - h.ct < h.cg.d || now - h.ht < h.hg.d);
+    if (moving) {
+      const lf = at.l + "px"; if (h.lastL !== lf) { el.style.left = lf; h.lastL = lf; }
+      const wd = rw + "px"; if (h.lastW !== wd) { el.style.width = wd; h.lastW = wd; }
+      return;
+    }
+    if (h.raf) { cancelAnimationFrame(h.raf); h.raf = 0; }
+    h.until = 0;
+    h.cg = { x0: C, x1: C, v0: 0, d: 0 };
+    h.hg = { h0: H, H, A: 0, d: 0 };
+    h.ct = h.ht = now;
+    h.on = true;
+    writePill(el, r, at, rw, C, H, 0);
+  };
   /* dir is no longer needed (the glide reads the direction from the move); kept for callers. */
-  return (fresh: boolean, _dir?: number) => {
+  const slide = (fresh: boolean, _dir?: number) => {
     const h = s.current;
-    if (fresh) h.on = false;
-    h.until = performance.now() + 450;
+    if (fresh) { h.on = false; h.until = 0; }
+    else h.until = performance.now() + 450;
     if (!h.raf) h.raf = requestAnimationFrame(step);
   };
+  return { slide, syncNow };
+}
+
+export function useSlide(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: string) {
+  return useSlideCore(list, pill, row).slide;
 }
 
 export function useSlideOn(list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: string, sel: number, items: unknown) {
@@ -153,7 +191,7 @@ export function useNavSlide(
   list: Ref<HTMLElement>, pill: Ref<HTMLElement>, row: string, activeKey?: string | null,
   opts?: { open?: boolean; freshKey?: unknown; track?: boolean | (() => boolean); onRow?: (el: HTMLElement | null) => void },
 ) {
-  const open = opts?.open ?? true, slide = useSlide(list, pill, row);
+  const open = opts?.open ?? true, { slide, syncNow } = useSlideCore(list, pill, row);
   const prev = useRef({ key: null as string | null, top: 0, h: 0, w: 0, fresh: opts?.freshKey });
 
   useEffect(() => {
@@ -161,28 +199,29 @@ export function useNavSlide(
     const el = list.current;
     if (!el) return;
     let lastW = el.clientWidth, lastH = el.scrollHeight, rafId = 0;
+    const applyResize = (force: boolean) => {
+      const cur = list.current;
+      if (!cur) return;
+      const cw = cur.clientWidth, ch = cur.scrollHeight;
+      if (!force && cw === lastW && ch === lastH) return;
+      lastW = cw;
+      lastH = ch;
+      const activeRow = cur.querySelector<HTMLElement>(row);
+      if (activeRow) {
+        prev.current.top = placeIn(activeRow, pill.current ? pill.current.offsetParent : cur).t;
+        prev.current.h = activeRow.offsetHeight;
+        prev.current.w = activeRow.offsetWidth;
+      }
+      syncNow(activeRow);
+    };
     const snap = () => {
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        const cur = list.current;
-        if (!cur) return;
-        lastW = cur.clientWidth;
-        lastH = cur.scrollHeight;
-        const activeRow = cur.querySelector<HTMLElement>(row);
-        if (activeRow) {
-          prev.current.top = placeIn(activeRow, pill.current ? pill.current.offsetParent : cur).t;
-          prev.current.h = activeRow.offsetHeight;
-          prev.current.w = activeRow.offsetWidth;
-        }
-        slide(true);
+        applyResize(true);
       });
     };
-    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
-      const cur = list.current;
-      if (!cur) return;
-      if (cur.clientWidth !== lastW || cur.scrollHeight !== lastH) snap();
-    }) : null;
+    const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => applyResize(false)) : null;
     ro?.observe(el);
     window.addEventListener("themechange", snap);
     window.addEventListener("usertheme", snap);

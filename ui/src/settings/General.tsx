@@ -32,11 +32,10 @@ export function General() {
   return (
     <>
       <Group id="set-chats-start" title="New chats">
-        <SettingsRow id="set-default-ai" title="Default AI" labelFor="ai-default"
-          ctl={<select id="ai-default" class="r-sel" disabled={pendingAi !== null}
-            value={pendingAi ?? defaultAi()} onChange={e => pickAi(e.currentTarget.value)}>
-            {ais.map(([id, name]) => <option value={id} key={id}>{name}</option>)}
-          </select>} />
+        <SettingsRow id="set-default-ai" title="Default AI"
+          ctl={<Segmented id="ai-default" label="Default AI" disabled={pendingAi !== null}
+            value={pendingAi ?? defaultAi()} onPick={pickAi}
+            options={ais.map(([id, name]) => ({ value: id, label: name }))} />} />
         <SettingsRow id="set-followup" title="When a chat is busy"
           ctl={<Segmented id="followup-seg" label="Follow-up behavior" pressed value={followUp} onPick={setFollowUp}
             options={[{ value: "queue", label: "Queue", title: "Wait until the current turn finishes" }, { value: "steer", label: "Steer", title: "Change direction during the current turn" }]} />} />

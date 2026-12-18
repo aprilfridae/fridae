@@ -54,6 +54,7 @@ const entries: Record<string, Entry[]> = {
     ["set-engine", "Shorts & Voice engine", "video renderer caramel 2 elevenlabs eleven labs tts speech tone chat replies"],
     ["set-agy-fast", "Antigravity accelerator", "agy fast cli health"],
     ["set-check", "Check everything", "external tools other apps diagnostics"],
+    ["set-connections", "Connections", "integrations apps discord telegram slack mcp webhooks"],
   ],
   about: [
     ["set-version", "Version and updates", "about upgrade release"],

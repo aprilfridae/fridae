@@ -14,6 +14,7 @@ import { openProjectDoc } from "./projectDoc";
 import { bare, machineOf } from "../remote/route";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { imageFileToIconDataUrl, PresetGlyph, PROJECT_COLORS, PROJECT_ICON_PRESETS, ProjectBadgeMark } from "../ui/projectIcon";
+import { Segmented } from "../ui/Segmented";
 import "./project.css";
 import "./panels.css";
 
@@ -424,37 +425,23 @@ export function ProjectStrip() {
       </div>
       <IconPicker pr={pr} initials={badge.initials} activeBg={badge.bg} />
       <div class="ps-settings">
-          <div class="ps-line">
+          <div class="ps-line" title="A Roblox game also gets Roblox Studio tools, guides, and Promos.">
             <span>Project type</span>
-            <div
-              class="pd-seg"
+            <Segmented
               id="pd-kind"
-              role="radiogroup"
-              aria-label="Project kind"
-              title="A Roblox game also gets Roblox Studio tools and guides."
-            >
-              {(
-                [
-                  ["plain", "Project"],
-                  ["game", "Roblox game"],
-                ] as const
-              ).map(([k, label]) => {
-                const on = k === (plain ? "plain" : "game");
-                return (
-                  <button
-                    type="button"
-                    role="radio"
-                    data-k={k}
-                    class={on ? "on" : ""}
-                    aria-checked={on ? "true" : "false"}
-                    title={k === "game" && found ? "Detected Roblox project files automatically" : undefined}
-                    onClick={() => void kind(k)}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
+              label="Project kind"
+              value={plain ? "plain" : "game"}
+              onPick={(k) => void kind(k)}
+              options={[
+                { value: "plain", label: "Project", data: { "data-k": "plain" } },
+                {
+                  value: "game",
+                  label: "Roblox game",
+                  data: { "data-k": "game" },
+                  title: found ? "Detected Roblox project files automatically" : "A Roblox game also gets Roblox Studio tools and guides.",
+                },
+              ]}
+            />
           </div>
           <div class="ps-line">
             <label for="pd-shorts">Shorts panel</label><span class="grow" />

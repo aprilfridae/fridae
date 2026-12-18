@@ -1,4 +1,5 @@
 /* Base styles extracted from index.html so esbuild minifies them into app.css in identical cascade order. */
+@property --side-live { syntax: "<length>"; inherits: false; initial-value: 260px; }
 /* motion */
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @keyframes arrive { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
@@ -96,6 +97,7 @@ button.g-row:hover .go { color: var(--text); transform: translate(1px, -1px); }
 
 /* ---------- frame & chat ---------- */
 .app { height: 100%; display: grid; grid-template-columns: var(--side-col) minmax(0, 1fr); }
+.app.side-live, .modal.side-live { grid-template-columns: min(var(--side-live), 50vw) minmax(0, 1fr); }
 /* the fridae logo (top bar, a new chat's welcome) stays still: work already shows in the chat and its row */
 .nav .tab .n.strong { font-weight: 700; color: var(--text); }
 .body { position: relative; display: grid; min-height: 0; min-width: 0; }
@@ -401,10 +403,9 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 #np-git-row { gap: 10px 24px; flex-wrap: wrap; }
 .np-make { display: grid; gap: 4px; padding: 16px; border-radius: var(--r-l); background: var(--panel); border: 1px solid var(--outline); max-width: 640px; }
 .np-kind { margin: 0 0 8px; align-self: start; justify-self: start; }
-.np-kind button { height: 32px; padding: 0 16px; font-size: 14px; }
+.np-kind .wg-tab { height: 28px; padding: 0 14px; font-size: 13px; }
 .np-on { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 0 0 12px; }
 .np-on-l { font-size: 13px; color: var(--dim); }
-.np-on .seg button { height: 28px; padding: 0 12px; font-size: 13px; }
 .np-off { color: var(--faint); font-size: 12px; }
 .np-make .keyrow input { height: var(--h-l); font-size: 15px; border-radius: var(--r-m); padding: 0 16px; }
 .np-make .keyrow .pill { height: var(--h-l); padding: 0 24px; }
@@ -458,13 +459,14 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .rv-said { display: none; font-size: 14px; color: var(--dim); word-break: break-word; }
 
 /* ---------- modal screens, screen transitions & drawer ---------- */
-.veil { position: fixed; inset: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 64%, transparent); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 200ms ease, visibility 0s 200ms; }
-body.pd-open .veil { opacity: 1; pointer-events: auto; visibility: visible; transition: opacity 200ms ease; }
+.veil { position: fixed; inset: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 64%, transparent); opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 200ms ease, visibility 0s 200ms; }
+body.pd-open .veil { opacity: 1; pointer-events: auto; visibility: visible; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); transition: opacity 200ms ease; }
 .modal { position: fixed; z-index: 31; inset: 0; display: grid; grid-template-columns: var(--side-col) minmax(0, 1fr); min-height: 0; overflow: hidden; color: var(--text); pointer-events: none; visibility: hidden; }
 body.setup #sd, body.usage #ud, body.routines #rd { pointer-events: none; visibility: visible; }
 .modal > .st-nav { grid-column: 1; margin-bottom: var(--foot-h, 52px); }
 .modal > .st-main { grid-column: 2; background: transparent; }
 body:is(.setup, .usage, .routines) :is(.stage, .side-list, .pr-side, .side > .mark), body.promos-side .side-list { visibility: hidden; }
+body:is(.setup, .usage, .routines) :is(.stage, .side-list, .pr-side) { content-visibility: hidden; }
 /* what the chat forces visible on its own (the hover actions under a turn, an open menu or tip) stays hidden behind a modal screen too */
 body:is(.setup, .usage, .routines) .stage :is(.turn-acts, .you-acts, .menu.on, .saytip.on, .tick) { visibility: hidden; }
 html[data-slide="prep"] body:not(.setup):not(.usage):not(.routines) :is(.main > .scroll-frame, #allproj .o-graph > :not(.ov-fold), #allproj .ov-about-wrap, #promos, #newproj, .stage > .top > *, .headfold.out > .hf-in > *),
@@ -600,9 +602,16 @@ html[data-transparent="1"], html:not(.mac) ::-webkit-scrollbar-corner, .slide-ho
 html:not(.mac) ::-webkit-scrollbar-button, :is(.moreinfo, .pr-more) > summary::-webkit-details-marker, .sys-line:has(+ .sys-line), .ask.done :is(p, pre, .act, .wait), .send[disabled] .stars, .send.stop .stars, .send .i-stop, .send.stop .i-send, .pk-ais::-webkit-scrollbar, .fold-pills::-webkit-scrollbar, :is(#model-menu, .model-menu) .mfind input::-webkit-search-cancel-button, .bd-l.cont .bd-meta, body.promos .body, body.newproj .body, body.all .body, .eng-row.compact .act:has(.eng-install[hidden]), .eng-row.compact.ready, .rv-item.done > :not(.rv-said), :is(.notice, .chathead .meta, .hello-needs, .pk-models .notice, .bd-who, .bd-k, .eng-row .eng-error, .rv-err, #pd-changes, #pd-out, #pd-log):empty, body.all .stage > .top::before, body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::before, .hf-tab .tab-shape .s { display: none; }
 .send.stop .i-stop, .pk-m[aria-selected="true"] .tick, .bd-ac.on, body.promos #promos, body.newproj #newproj, body.all #allproj, .rv-item.done .rv-said { display: block; }
 
-@media (max-width: 980px) { :root { --side-col: min(var(--side-w, 232px), 40vw); } .nav .tab { padding: 0 8px; } }
+@media (max-width: 980px) {
+  :root { --side-col: min(var(--side-w, 232px), 40vw); }
+  .app.side-live, .modal.side-live { grid-template-columns: min(var(--side-live), 40vw) minmax(0, 1fr); }
+  html[data-transparent="1"] body.side-live { background: linear-gradient(to right, transparent 0, transparent min(var(--side-live), 40vw), var(--bg) min(var(--side-live), 40vw), var(--bg) 100%); }
+  .nav .tab { padding: 0 8px; }
+}
 @media (max-width: 760px) {
   :root { --side-col: 184px; }
+  .app.side-live, .modal.side-live { grid-template-columns: 184px minmax(0, 1fr); }
+  html[data-transparent="1"] body.side-live { background: linear-gradient(to right, transparent 0, transparent 184px, var(--bg) 184px, var(--bg) 100%); }
   .picker, .picker.own { grid-template-columns: 44px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; height: min(420px, 72vh); }
   .pk-ais { grid-row: 1 / 3; }
   .pk-effort { grid-column: 2; border-left: 0; border-top: 1px solid var(--line); }

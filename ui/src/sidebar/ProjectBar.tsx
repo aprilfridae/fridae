@@ -73,6 +73,13 @@ export function resolveActiveScope(scope: string, groups: ProjectGroup[], navPro
   return groups[0]?.key || ALL_PROJECTS;
 }
 
+/** Decide whether clicking New chat starts a project, opens a chat directly, or shows the project picker. */
+export function newChatBehavior(projectCount: number, activeGroup: ProjectGroup | null, shiftKey = false): "new-project" | "direct" | "picker" {
+  if (!projectCount) return "new-project";
+  if (activeGroup || shiftKey) return "direct";
+  return "picker";
+}
+
 const FOLDER_PATH = "M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z";
 const FolderIcon = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={FOLDER_PATH} /></svg>;
 const ComposeIcon = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 2.5H3.8A1.5 1.5 0 0 0 2.3 4v8.2a1.5 1.5 0 0 0 1.5 1.5H12a1.5 1.5 0 0 0 1.5-1.5V8.5" /><path d="M11.6 2.1a1.2 1.2 0 0 1 1.7 1.7L7.8 9.3 5.7 9.8l.5-2.1z" /></svg>;
@@ -329,8 +336,9 @@ export function ProjectBar() {
   };
 
   const toggleNewChat = (ev: MouseEvent) => {
-    if (!projects.length) { closeSidebarTray(); host.showNewProject(); return; }
-    if (ev.shiftKey) { quickNewChat(); return; }
+    const mode = newChatBehavior(projects.length, activeGroup, ev.shiftKey);
+    if (mode === "new-project") { closeSidebarTray(); host.showNewProject(); return; }
+    if (mode === "direct") { quickNewChat(); return; }
     if (newOn) { closeSidebarTray(); return; }
     openSidebarTray("newchat");
   };
@@ -348,7 +356,7 @@ export function ProjectBar() {
     else await host.projectRenamed(path, clean);
   };
 
-  const newLabel = activeGroup ? `New chat in ${activeGroup.name} (Shift+click for instant)` : !projects.length ? "Create a project" : "New chat";
+  const newLabel = activeGroup ? `New chat in ${activeGroup.name}` : !projects.length ? "Create a project" : "New chat";
 
   // Render active tray body (kept mounted while closing until spring finishes)
   let trayBody: any = null;
@@ -582,10 +590,10 @@ export function ProjectBar() {
               </button>
               <button
                 type="button"
-                id="t3-new-chat" data-open-main={!projects.length ? "" : undefined}
+                id="t3-new-chat" data-open-main={!projects.length || !!activeGroup ? "" : undefined}
                 class={"sb-btn" + (newOn ? " on" : "")}
-                aria-expanded={newOn ? "true" : "false"}
-                aria-haspopup="dialog"
+                aria-expanded={activeGroup || !projects.length ? undefined : newOn ? "true" : "false"}
+                aria-haspopup={activeGroup || !projects.length ? undefined : "dialog"}
                 title={newLabel}
                 aria-label={newLabel}
                 onClick={toggleNewChat}

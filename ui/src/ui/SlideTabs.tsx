@@ -14,22 +14,34 @@ export function SlideTabs<T extends string = string>({
   label?: string; labelledBy?: string; busy?: boolean; disabled?: boolean; cls?: string;
 }) {
   const list = useRef<HTMLDivElement>(null), hi = useRef<HTMLSpanElement>(null);
-  const placed = useRef(false), prevVal = useRef<T | null>(value);
+  const placed = useRef(false), prevVal = useRef<T | null>(value), trRaf = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(trRaf.current), []);
 
   const place = (slide: boolean, scrollTab = false) => {
     const l = list.current, h = hi.current;
     if (!l || !h) return;
     const on = l.querySelector<HTMLElement>(".wg-tab.on");
     if (!on) { h.style.opacity = "0"; h.style.width = "0px"; return; }
-    // Skip the writes (and the snap path's forced reflow) when already placed:
-    // place() runs on every render and resize tick, usually to the same spot.
+    // Skip the writes when already placed: place() runs on every render and
+    // resize tick, usually to the same spot. When snapping on resize, clear
+    // transition on the next frame instead of forcing a synchronous reflow.
     const tw = on.offsetWidth + "px", tx = `translateX(${on.offsetLeft}px)`;
     if (h.style.width !== tw || h.style.transform !== tx) {
-      if (!slide) h.style.transition = "none";
+      if (!slide) {
+        h.style.transition = "none";
+        cancelAnimationFrame(trRaf.current);
+        trRaf.current = requestAnimationFrame(() => {
+          trRaf.current = 0;
+          if (hi.current) hi.current.style.transition = "";
+        });
+      } else if (trRaf.current) {
+        cancelAnimationFrame(trRaf.current);
+        trRaf.current = 0;
+        h.style.transition = "";
+      }
       h.style.opacity = "";
       h.style.width = tw;
       h.style.transform = tx;
-      if (!slide) { void h.offsetWidth; h.style.transition = ""; }
     }
     placed.current = true;
     if (scrollTab && l.scrollWidth > l.clientWidth + 1) {

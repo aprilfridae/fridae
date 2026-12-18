@@ -119,7 +119,7 @@ export function Appearance() {
             <button class="pill sm" id="sc-reset" disabled={scale === 100} onClick={() => host.setScale(100)}>Reset</button>
           </div>} />
         <SettingsRow id="set-side-width" find="sidebar width resize narrow wide projects list" title="Sidebar width"
-          ctl={<Segmented id="side-w-seg" label="Sidebar width" pressed value={sideW} onPick={(w) => setSideW(w, true)}
+          ctl={<Segmented id="side-w-seg" label="Sidebar width" pressed value={sideW} onPick={(w) => setSideW(w, true, true)}
             options={[{ value: MIN, label: "Narrow", data: { "data-w": String(MIN) } }, { value: BASE, label: "Default", data: { "data-w": String(BASE) } }, { value: 320, label: "Wide", data: { "data-w": "320" } }]} />} />
         <Fold id="set-rice" title="Custom themes and desktop">
           <div class="sg">

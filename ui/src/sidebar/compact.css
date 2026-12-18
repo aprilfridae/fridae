@@ -2,6 +2,8 @@
 html.compact-nav {
   --side-col: 0px;
   --nav-width: min(288px, 100% - 56px);
+  :is(.app, .modal).side-live { grid-template-columns: 0px minmax(0, 1fr); }
+  &[data-transparent="1"] body.side-live { background: var(--bg); }
   .side-grip { display: none; }
   .modal > .st-main { isolation: isolate; }
   /* The dock sits in #side below the modal layer. Keep that strip clear too. */

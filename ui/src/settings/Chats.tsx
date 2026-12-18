@@ -6,6 +6,7 @@ import { host } from "../host";
 import { aiName } from "../ai";
 import { ago, post } from "../util";
 import { Group } from "../ui/Group";
+import { Segmented } from "../ui/Segmented";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Field, ListRow } from "../ui/controls";
 import { closeSetup } from "../windows";
@@ -43,8 +44,9 @@ function LongChats() {
   };
   return (
     <Group id="set-compact" find="compact compaction context tokens summary idle cache long" title="Compaction">
-      <SettingsRow id="set-compact-idle" title="Compact idle chats" labelFor="compact-idle" desc="Applies to idle chats over 200,000 tokens."
-        ctl={<select class="r-sel" id="compact-idle" disabled={!known || busy} value={idle} onChange={(e) => save({ idle: (e.target as HTMLSelectElement).value })}>{IDLE.map(([id, name]) => <option value={id}>{name}</option>)}</select>} />
+      <SettingsRow id="set-compact-idle" title="Compact idle chats" desc="Applies to idle chats over 200,000 tokens."
+        ctl={<Segmented id="compact-idle" label="Compact idle chats" disabled={!known || busy} value={idle}
+          onPick={(v) => save({ idle: v })} options={IDLE.map(([id, name]) => ({ value: id, label: name }))} />} />
       <SettingsRow id="set-compact-after" title="Compact after" labelFor="compact-after" desc="Compact sooner to use fewer tokens on long chats. The AI keeps a summary of what came before, so it may forget small details."
         ctl={<input class="field ca-in" id="compact-after" type="text" inputMode="numeric" autocomplete="off" spellcheck={false} placeholder="AI's default" disabled={!known} title="Use 100,000 to 1,000,000 tokens. Leave blank for the AI’s default." value={text}
           onInput={(e) => { setText((e.target as HTMLInputElement).value); if (note) setNote(""); }}

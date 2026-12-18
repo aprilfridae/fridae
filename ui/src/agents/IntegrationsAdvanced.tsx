@@ -1,5 +1,6 @@
 /* Collapsible Advanced section for IntegrationsTab: Custom MCP servers & Inbound Webhooks. */
 import { useState } from "preact/hooks";
+import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { priorityLabel, type ServerAgent, type TaskPriority } from "./agents";
 import { ConnectedRow, valOf, type InboundWebhook, type McpTransport } from "./integrationsCatalog";
@@ -24,6 +25,7 @@ export function IntegrationsAdvanced({
   onNotice,
   onReload,
 }: IntegrationsAdvancedProps) {
+  const [advOpen, setAdvOpen] = useState(false);
   const [customMcp, setCustomMcp] = useState({ name: "", transport: "stdio" as McpTransport, cmd: "npx", args: "", env: "", url: "" });
   const [customErr, setCustomErr] = useState("");
   const [customSaving, setCustomSaving] = useState(false);
@@ -93,17 +95,26 @@ export function IntegrationsAdvanced({
   };
 
   return (
-    <details class="st-adv cn-adv">
-      <summary>Advanced (Custom MCP &amp; Inbound Webhooks)</summary>
+    <div class={"st-adv cn-adv" + (advOpen ? " open" : "")}>
+      <button type="button" class="st-adv-head" aria-expanded={advOpen ? "true" : "false"} onClick={() => setAdvOpen((v) => !v)}>
+        <span>Advanced (Custom MCP &amp; Inbound Webhooks)</span>
+        <span class="st-adv-toggle">{advOpen ? "Hide" : "Show"}</span>
+      </button>
+      <div class={"wg-grow st-adv-grow" + (advOpen ? " open" : "")} {...({ inert: !advOpen } as any)}>
+        <div class="wg-grow-in">
       <div class="st-adv-body">
         <form class="sg hk-form-card" onSubmit={submitCustomMcp}>
           <div class="tq-form-head">
             <h3>Custom MCP server</h3>
-            <div class="ag-chips">
-              {([["stdio", "Command (stdio)"], ["http", "Remote URL (http)"]] as [McpTransport, string][]).map(([tr, lbl]) => (
-                <button key={tr} type="button" class={"ag-chip" + (customMcp.transport === tr ? " on" : "")} onClick={() => setCustomMcp((c) => ({ ...c, transport: tr }))}>{lbl}</button>
-              ))}
-            </div>
+            <Segmented
+              label="MCP transport"
+              value={customMcp.transport}
+              onPick={(tr) => setCustomMcp((c) => ({ ...c, transport: tr }))}
+              options={[
+                { value: "stdio" as McpTransport, label: "Command (stdio)" },
+                { value: "http" as McpTransport, label: "Remote URL (http)" },
+              ]}
+            />
           </div>
           {customErr && <div class="ag-err-banner">{customErr}</div>}
           <div class="tq-form-grid">
@@ -151,9 +162,9 @@ export function IntegrationsAdvanced({
               </select>
             </FormField>}
             <FormField id="cn-wh-prio" label="Priority">
-              <select id="cn-wh-prio" class="r-sel" value={whForm.priority} onChange={(e) => setWhForm((w) => ({ ...w, priority: valOf(e) as TaskPriority }))}>
-                {(["urgent", "high", "normal", "low"] as TaskPriority[]).map((p) => <option key={p} value={p}>{priorityLabel(p)}</option>)}
-              </select>
+              <Segmented id="cn-wh-prio" label="Priority" value={whForm.priority}
+                onPick={(p) => setWhForm((w) => ({ ...w, priority: p }))}
+                options={(["urgent", "high", "normal", "low"] as TaskPriority[]).map((p) => ({ value: p, label: priorityLabel(p) }))} />
             </FormField>
             {machineProjects.length > 0 && (
               <FormField id="cn-wh-proj" label="Project">
@@ -199,6 +210,8 @@ export function IntegrationsAdvanced({
           </div>
         )}
       </div>
-    </details>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -4,7 +4,9 @@
 .side-grip.drag::after { opacity: 0.6; transition-delay: 0s; }
 .side-grip:focus-visible::after { background: var(--focus); opacity: 1; transition-delay: 0s; }
 .modal > .st-nav > .side-grip { right: -5px; bottom: calc(-1 * var(--foot-h, 52px)); }
-body.side-drag, body.side-drag * { cursor: col-resize !important; -webkit-user-select: none !important; user-select: none !important; }
+body.side-drag { cursor: col-resize !important; -webkit-user-select: none !important; user-select: none !important; }
+body.side-drag .app, body.side-drag .modal { pointer-events: none; }
+body.side-drag .side-grip { pointer-events: auto; }
 .side { position: relative; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--side-line); background: var(--side-bg); color: var(--side-ink); }
 .mark { flex: none; height: 48px; }
 .brand { display: flex; align-items: center; gap: 8px; height: 100%; padding: 0 16px; font-weight: 600; font-size: 14px; white-space: nowrap; color: var(--side-ink); }
@@ -90,7 +92,7 @@ html[data-slide="on"] .side-list > .slide-hi { animation: scr-fade 300ms cubic-b
   transition: background-color var(--t-mid) ease, color var(--t-mid) ease, flex-grow 240ms var(--ease), flex-basis 240ms var(--ease), margin 240ms var(--ease), opacity 180ms ease; }
 .foot-seg button svg { display: block; flex: none; }
 .foot-seg button.gone { flex: 0 0 0; width: 0; min-width: 0; margin-left: -2px; opacity: 0; pointer-events: none; visibility: hidden; transition-property: flex-grow, flex-basis, margin, opacity, visibility; transition-duration: 240ms, 240ms, 240ms, 180ms, 0s; transition-delay: 0s, 0s, 0s, 0s, 240ms; }
-body.side-drag .foot-seg .slide-mark { transition: none; }
+body:is(.side-drag, .side-anim) .foot-seg .slide-mark { transition: none; }
 .upd { height: var(--h-m); padding: 0 16px; border-radius: 999px; font-size: 13px; background: var(--text); color: var(--ink); font-weight: 500; }
 .upd.busy { background: var(--press); color: var(--dim); }
 .conn { flex: none; width: var(--h-m); height: var(--h-m); display: grid; place-items: center; border-radius: var(--r-s); transition: background-color 140ms ease; }
@@ -258,7 +260,8 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
 .side-top { position: relative; isolation: isolate; display: flex; align-items: center; justify-content: center; gap: 4px; height: 100%; padding: 0 10px; min-width: 0; }
 .side-top .brand { padding: 0 6px; min-width: 0; }
 .side-top .brand span { overflow: hidden; text-overflow: ellipsis; }
-/* The panels' column has no right border, the sidebar has 1px: keep the logo on the same pixel in both. */
+/* The panels' column has no right border, the sidebar has 1px: keep the logo on the same pixel in both,
+   and stop the sky 1px short of the right edge so it does not paint over the sidebar's divider underneath. */
 .side-head > .side-top { padding-right: 11px; }
 .side-top > .sky { position: absolute; z-index: -1; inset: 0 0 1px; overflow: hidden; pointer-events: none;
   --sky-a: color-mix(in oklab, var(--accent) 50%, var(--side-bg)); --sky-b: var(--sky-a); --sky-star: var(--side-ink);
@@ -268,6 +271,7 @@ body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
     linear-gradient(100deg, color-mix(in oklab, var(--sky-a) 50%, var(--side-bg)), color-mix(in oklab, var(--sky-b) 50%, var(--side-bg)));
   -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 55%, transparent 100%);
   mask-image: linear-gradient(to bottom, #000 0, #000 55%, transparent 100%); }
+html:not(.compact-nav) .side-head > .side-top > .sky { right: 1px; }
 :root[data-appearance="light"] .side-top > .sky { --sky-star: var(--accent); }
 @supports (color: oklch(from red l c calc(h + 1))) {
   /* Lightness follows how colourful the accent is, so a grey theme gets a quiet charcoal sky, not a milky band. */
@@ -367,8 +371,8 @@ body.settle-drag, body.settle-drag * { cursor: ns-resize !important; -webkit-use
 .menu.ctx button.menu-ok:hover, .menu.ctx button.menu-ok:focus-visible { background: var(--text); opacity: 0.9; }
 
 /* "Settled 2 chats · Undo" */
-.side-undo { position: absolute; z-index: 8; left: 10px; right: 10px; bottom: 8px; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 12px; border-radius: var(--r-m); border: 1px solid var(--outline); background: var(--lg-sheen), color-mix(in srgb, var(--raised) 92%, transparent); -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); box-shadow: 0 10px 28px -12px rgb(0 0 0 / 0.5); font-size: 12.5px; color: var(--side-ink); opacity: 0; transform: translateY(6px); pointer-events: none; transition: opacity 120ms ease, transform 160ms var(--ease); }
-.side-undo.on { opacity: 1; transform: none; pointer-events: auto; transition: opacity 160ms ease, transform 220ms var(--ease); }
+.side-undo { position: absolute; z-index: 8; left: 10px; right: 10px; bottom: 8px; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 12px; border-radius: var(--r-m); border: 1px solid var(--outline); background: var(--lg-sheen), color-mix(in srgb, var(--raised) 92%, transparent); box-shadow: 0 10px 28px -12px rgb(0 0 0 / 0.5); font-size: 12.5px; color: var(--side-ink); opacity: 0; transform: translateY(6px); pointer-events: none; transition: opacity 120ms ease, transform 160ms var(--ease); }
+.side-undo.on { opacity: 1; transform: none; pointer-events: auto; -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); transition: opacity 160ms ease, transform 220ms var(--ease); }
 .side-undo-t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* a line with no Undo can take two lines, with room around it */
 .side-undo.note { padding: 9px 14px; }

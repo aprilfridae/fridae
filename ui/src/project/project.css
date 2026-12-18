@@ -11,7 +11,6 @@
   --pd-git-r: #6d7bd6;
   --pd-git-r-bg: rgba(109, 123, 214, 0.14);
   --pd-card-bg: color-mix(in srgb, var(--raised) 56%, transparent);
-  --pd-seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 :root[data-appearance="light"] {
   --pd-git-a: #15803d;
@@ -23,7 +22,6 @@
   --pd-git-r: #4f46e5;
   --pd-git-r-bg: rgba(79, 70, 229, 0.11);
   --pd-card-bg: var(--card);
-  --pd-seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 /* Sticky frosted header */
@@ -93,37 +91,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.pd-seg {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  gap: 2px;
-  height: 30px;
-  border-radius: var(--r-s);
-  border: 1px solid var(--outline);
-  background: var(--muted-bg);
-  flex: none;
-}
-.pd-seg button {
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1;
-  color: var(--dim);
-  white-space: nowrap;
-  border: 1px solid transparent;
-  transition: background-color var(--t-fast) ease, color var(--t-fast) ease, border-color var(--t-fast) ease;
-}
-.pd-seg button:hover { color: var(--text); }
-.pd-seg button.on {
-  background: var(--card);
-  color: var(--text);
-  border-color: var(--outline);
-  box-shadow: var(--pd-seg-shadow);
 }
 
 .pd-close-btn {

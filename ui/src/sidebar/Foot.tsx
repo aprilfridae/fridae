@@ -64,7 +64,14 @@ export function Foot() {
   useEffect(() => {
     const el = foot.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => document.documentElement.style.setProperty("--foot-h", el.offsetHeight + "px"));
+    let lastH = -1;
+    const ro = new ResizeObserver((entries) => {
+      const h = Math.round(entries[0]?.borderBoxSize?.[0]?.blockSize ?? el.offsetHeight);
+      if (h > 0 && h !== lastH) {
+        lastH = h;
+        document.documentElement.style.setProperty("--foot-h", h + "px");
+      }
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);

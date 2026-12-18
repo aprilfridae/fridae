@@ -539,9 +539,13 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
       }
     } catch {}
     // Rewrap the draft when the mic, other actions or viewport change the available width.
-    let lastWidth = 0, fitFrame = 0;
-    const d = dock.current!, ro = new ResizeObserver(() => {
-      const width = field.clientWidth;
+    let lastWidth = 0, lastDockH = -1, fitFrame = 0;
+    const d = dock.current!, ro = new ResizeObserver((entries) => {
+      let width = lastWidth, dh = lastDockH;
+      for (const e of entries) {
+        if (e.target === field) width = Math.round(e.contentRect.width);
+        else if (e.target === d) dh = Math.round(e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height);
+      }
       if (width !== lastWidth) {
         lastWidth = width;
         cancelAnimationFrame(fitFrame);
@@ -549,8 +553,11 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
           if (C.box === field && field.clientWidth) fit();
         });
       }
-      d.parentElement?.style.setProperty("--dock-h", d.offsetHeight + "px");
-      (relayoutRef?.current || relayout)();
+      if (dh > 0 && dh !== lastDockH) {
+        lastDockH = dh;
+        d.parentElement?.style.setProperty("--dock-h", dh + "px");
+        (relayoutRef?.current || relayout)();
+      }
     });
     ro.observe(d); ro.observe(field); fit();
     const out = (ev: MouseEvent) => { if (!ev.composedPath().some((n: any) => n.classList?.contains("pick") || n.id === "pop-wrap")) closePops(); };

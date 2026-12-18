@@ -45,9 +45,13 @@ async function decide(items: Pending[], action: "save" | "skip") {
 
 function ModelRow({ ai, chosen, dflt }: { ai: Ai; chosen: string; dflt: string }) {
   const models = ai.models || [], dn = models.find((m) => m[0] === dflt)?.[1] || dflt;
-  const all: [string, string][] = [["", dn ? `Its smaller model (${dn})` : "Its smaller model"], ...models, ...(chosen && !models.some((m) => m[0] === chosen) ? [[chosen, `${chosen} (not offered now)`] as [string, string]] : [])];
+  const all: [string, string, string?][] = [
+    ["", "Auto", dn ? `Its smaller model (${dn})` : "Its smaller model"],
+    ...models.map(([id, name]): [string, string, string?] => [id, name]),
+    ...(chosen && !models.some((m) => m[0] === chosen) ? [[chosen, `${chosen} (not offered now)`] as [string, string, string?]] : []),
+  ];
   const pick = (v: string) => { const now = { ...(ln.get().set?.learning_models || {}) }; if (v) now[ai.id] = v; else delete now[ai.id]; save({ learning_models: now }); };
-  return <div class="ln-model"><label for={"ln-m-" + ai.id}>{ai.name}</label><select class="r-sel" id={"ln-m-" + ai.id} value={chosen} onChange={(e) => pick((e.target as HTMLSelectElement).value)}>{all.map(([id, name]) => <option value={id}>{name}</option>)}</select></div>;
+  return <div class="ln-model"><label id={"ln-m-l-" + ai.id}>{ai.name}</label><Segmented id={"ln-m-" + ai.id} labelledBy={"ln-m-l-" + ai.id} value={chosen} onPick={pick} options={all.map(([id, name, title]) => ({ value: id, label: name, title }))} /></div>;
 }
 
 async function runSynthesis() {

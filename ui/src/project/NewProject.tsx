@@ -7,6 +7,7 @@ import { useStore } from "../store";
 import { at, nameOf, online, withM } from "../remote/route";
 import { nameKey } from "../sidebar/model";
 import { setProjectScope } from "../sidebar/scope";
+import { Segmented } from "../ui/Segmented";
 
 export const KIND_NOTE: Record<string, string> = {
   plain: "Any project: an app, a site, a tool, or anything else.",
@@ -82,18 +83,29 @@ export function NewProject() {
   return (
     <div class="r-col">
       <div class="np-make">
-        <div class="seg np-kind" id="np-kind" role="radiogroup" aria-label="What kind of project">
-          {KINDS.map(([k, label]) => <button role="radio" data-k={k} class={k === kind ? "on" : ""} aria-checked={k === kind ? "true" : "false"} onClick={() => { if (k !== kind) setShorts(k === "game"); setKind(k); name().focus(); }}>{label}</button>)}
-        </div>
+        <Segmented
+          id="np-kind"
+          cls="np-kind"
+          label="What kind of project"
+          value={kind}
+          onPick={(k) => { if (k !== kind) setShorts(k === "game"); setKind(k); name().focus(); }}
+          options={KINDS.map(([k, label]) => ({ value: k, label, data: { "data-k": k } }))}
+        />
         <p class="sub kind-note" id="np-kind-note">{KIND_NOTE[kind]}</p>
         {live.length > 0 && (
           <div class="np-on"><span class="np-on-l" id="np-on-l">Make it on</span>
-            <div class="seg" id="np-machine" role="radiogroup" aria-labelledby="np-on-l">
-              {[["", nameOf("")], ...live.map((x) => [x.id, x.name])].map(([id, label]) => (
-                <button role="radio" data-m={id} class={id === m ? "on" : ""} aria-checked={id === m ? "true" : "false"} title={id && !online(id) ? label + " is offline" : undefined}
-                  onClick={() => { setM(id); name().focus(); }}>{label}{id && !online(id) ? <small class="np-off"> offline</small> : null}</button>
-              ))}
-            </div>
+            <Segmented
+              id="np-machine"
+              labelledBy="np-on-l"
+              value={m}
+              onPick={(id) => { setM(id); name().focus(); }}
+              options={[["", nameOf("")], ...live.map((x) => [x.id, x.name])].map(([id, label]) => ({
+                value: id,
+                label: <>{label}{id && !online(id) ? <small class="np-off"> offline</small> : null}</>,
+                title: id && !online(id) ? label + " is offline" : undefined,
+                data: { "data-m": id },
+              }))}
+            />
           </div>
         )}
         <div class="keyrow"><input type="text" id="np-name" placeholder="Name of the project" autocomplete="off" aria-label="Name of the project" onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); create(); } }} /><button class="pill main" id="np-create" disabled={busy} onClick={create}>Create</button></div>

@@ -48,10 +48,10 @@ export function isSecondaryQuotaWindow(aiId: string, w: Win): boolean {
   }
   return false;
 }
-export function primaryWindows(aiId: string, windows: Win[]): Win[] {
-  const own = windows.filter((w) => !isSecondaryQuotaWindow(aiId, w));
-  return own.length ? own : windows;
+export function headlineWindows(aiId: string, windows: Win[]): Win[] {
+  return aiId === "gemini" ? windows.filter((w) => !isSecondaryQuotaWindow(aiId, w)) : windows;
 }
+export const primaryWindows = headlineWindows;
 function orderWindows(aiId: string, windows: Win[]): Win[] {
   if (!windows.some((w) => isSecondaryQuotaWindow(aiId, w))) return windows;
   return [
@@ -151,8 +151,10 @@ export function mergeLimitAccounts(sources: LimitSource[]): MergedAccount[] {
 
 export function overallLeft(accounts: Account[], id: string, idOf: (ai: string) => string = (ai) => ai): number | null {
   const each = accounts
-    .filter((a) => idOf(a.ai) === id && a.windows.length)
-    .map((a) => Math.min(...primaryWindows(id, a.windows).map(remainingPercent)));
+    .filter((a) => idOf(a.ai) === id)
+    .map((a) => headlineWindows(id, a.windows))
+    .filter((ws) => ws.length > 0)
+    .map((ws) => Math.min(...ws.map(remainingPercent)));
   return each.length ? Math.round(each.reduce((x, y) => x + y, 0) / each.length) : null;
 }
 const elapsedShare = (w: Win, now: number) => (!w.resets || !(w.length > 0) ? null : clamp01((w.length - (w.resets - now)) / w.length));

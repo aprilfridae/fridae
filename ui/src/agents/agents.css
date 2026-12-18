@@ -114,7 +114,7 @@
 
 /* ---------- App Connections (.cn-*) ---------- */
 .cn-top .mp-search-box { flex: none; width: 100%; }
-.cn-cats { display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.cn-cats { align-self: flex-start; max-width: 100%; }
 .cn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 8px; }
 .cn-app { display: flex; align-items: center; gap: 12px; padding: 12px 14px; min-width: 0; }
 .cn-app.is-on{ border-color: color-mix(in srgb, var(--ok) 38%, var(--line)); }

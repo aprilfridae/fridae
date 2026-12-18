@@ -452,8 +452,16 @@ export class Space {
     }
   }
 
+  private lastW = 0;
+  private lastH = 0;
+  private lastPr = 0;
+
   private resize() {
-    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight), pr = Math.min(2, this.hooks.density());
+    const cw = this.host.clientWidth, ch = this.host.clientHeight;
+    if (!cw || !ch) return;
+    const w = Math.max(1, cw), h = Math.max(1, ch), pr = Math.min(2, this.hooks.density());
+    if (w === this.lastW && h === this.lastH && pr === this.lastPr) return;
+    this.lastW = w; this.lastH = h; this.lastPr = pr;
     this.renderer.setPixelRatio(pr); this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h; this.view();
     const scale = h * pr / (2 * Math.tan(this.camera.fov * Math.PI / 360));

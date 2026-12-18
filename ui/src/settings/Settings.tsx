@@ -50,8 +50,11 @@ const LazyComputersToolsPage = lazyPage(async () => {
   ]);
   return function ComputersToolsPage() {
     const { primary } = useHeadlessServers();
-    return <><Remote /><Tools />{primary && <Group title="Server"><Fold title="App integrations">
-      <IntegrationsTab machine={primary.id} agents={[]} /></Fold></Group>}</>;
+    return <><Remote /><Tools />{primary && <Group id="set-connections" title="Integrations">
+      <Fold id="set-connections-fold" title="App integrations" hint={primary.name}>
+        <IntegrationsTab machine={primary.id} agents={[]} />
+      </Fold>
+    </Group>}</>;
   };
 });
 
@@ -92,15 +95,24 @@ const VIEWS: Record<string, ComponentType<{ onReady?: () => void }>> = {
 function reveal(body: HTMLElement, id: string) {
   const item = document.getElementById(id);
   if (!item || !body.contains(item)) return;
+  let opened = false;
   for (let el: HTMLElement | null = item; el && el !== body; el = el.parentElement) {
-    if (el instanceof HTMLDetailsElement) el.open = true;
+    if (el instanceof HTMLDetailsElement) { el.open = true; opened = true; }
+    else if (el.classList.contains("sf-fold") && el.getAttribute("data-open") !== "true") {
+      el.dispatchEvent(new CustomEvent("sf-open"));
+      opened = true;
+    }
   }
-  item.tabIndex = -1;
-  item.focus({ preventScroll: true });
-  item.scrollIntoView({ block: "nearest", inline: "nearest" });
-  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    item.animate([{ background: "var(--press)" }, { background: "transparent" }], { duration: 750, easing: "ease-out" });
-  }
+  const focusNow = () => {
+    item.tabIndex = -1;
+    item.focus({ preventScroll: true });
+    item.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      item.animate([{ background: "var(--press)" }, { background: "transparent" }], { duration: 750, easing: "ease-out" });
+    }
+  };
+  if (opened) requestAnimationFrame(focusNow);
+  else focusNow();
 }
 
 export function Settings() {
