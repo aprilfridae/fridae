@@ -20,7 +20,7 @@
   lookup    search the knowledge for several questions at once (JSON in and out; the app's Librarian)
   upkeep    check the user's notes and write a report to <notes>/upkeep/YYYY-MM-DD.md
 """
-import argparse, glob, importlib, json, os, shutil, subprocess, sys, tempfile
+import argparse, importlib, json, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rbxpaths
@@ -73,6 +73,7 @@ def _registry_blender():
     return found
 
 def find_blender(required=True):
+    import glob, shutil
     env = os.environ.get("RBXKIT_BLENDER")
     if env and os.path.exists(env):
         return env
@@ -101,6 +102,7 @@ def model_file(name):
     return os.path.join(WORK, "models", name, name + ".blend")
 
 def cmd_blender(a):
+    import subprocess, tempfile
     blend = os.path.abspath(a.file or model_file(a.model)) if (a.file or a.model) else None
     code = sys.stdin.read() if a.script == "-" else a.code
     opts = {"file": blend, "code": code, "script": None if a.script == "-" else a.script, "nosave": a.nosave, "work": WORK}
@@ -155,6 +157,7 @@ def cmd_lookup(a):
     sys.stdout.write(json.dumps({"parts": rbxvault.lookup(queries, req.get("k") or rbxvault.LOOKUP_K)}, ensure_ascii=False))
 
 def cmd_doctor(a):
+    import subprocess, tempfile
     ok, lines = True, []
 
     def row(good, name, detail, fix=None):
@@ -237,22 +240,68 @@ def main(argv=None):
     b.set_defaults(fn=cmd_blender)
     sub.add_parser("where", help="print kit paths").set_defaults(fn=cmd_where)
     sub.add_parser("lookup", help="search the knowledge for several questions at once (JSON on stdin and stdout)").set_defaults(fn=cmd_lookup)
-    names = {"rbxtex": "tex", "rbximg": "icon", "rbxvideo": "video", "rbxpack": "package", "rbxgen": "gen", "rbximage": "image",
-             "rbxstudio": "studio", "rbxproject": "project", "rbxeconomy": "economy", "rbxmarket": "market", "rbxresearch": "research",
-             "rbxpromo.cli": "promo", "rbxrag.cli": "rag", "rbxupkeep": "upkeep", "rbxskills": "skills", "rbxcodemap": "codemap", "rbxlearn": "learn",
-             "rbxstt": "stt"}
+    names = {
+        "rbxtex": "tex",
+        "rbximg": "icon",
+        "rbxvideo": "video",
+        "rbxpack": "package",
+        "rbxgen": "gen",
+        "rbximage": "image",
+        "rbxstudio": "studio",
+        "rbxproject": "project",
+        "rbxeconomy": "economy",
+        "rbxmarket": "market",
+        "rbxresearch": "research",
+        "rbxpromo.cli": "promo",
+        "rbxrag.cli": "rag",
+        "rbxupkeep": "upkeep",
+        "rbxskills": "skills",
+        "rbxcodemap": "codemap",
+        "rbxlearn": "learn",
+        "rbxstt": "stt",
+        "rbxtts": "tts",
+    }
+    helps = {
+        "tex": "draw VFX textures and flipbooks (white on transparent)",
+        "sheet": "check PNGs and tile them on a dark background",
+        "icon": "cut a transparent icon out of an icon-booth screenshot",
+        "video": "video metadata and frame contact sheets",
+        "anim": "turn a baked animation into a Roblox .rbxmx",
+        "package": "build the VFX modules for local loading in Studio",
+        "gen": "generate a texture with Gemini (needs a Gemini API key)",
+        "image": "generate or keep images in the project folder",
+        "studio": "run Luau in the open Roblox Studio and print the result",
+        "project": "export the place's scripts to the project folder, checkpoint and restore them",
+        "economy": "simulate progression numbers or a drop table from a JSON file",
+        "market": "look up live Roblox experiences (public data)",
+        "research": "research tools",
+        "promo": "vertical shorts & promo videos: probe clips, render, style guides, schedule",
+        "rag": "the knowledge index: its local search service, setup steps and check",
+        "upkeep": "check the user's notes and write an upkeep report",
+        "skills": "the user's skills, for every AI: catalog, list, load, read, import, pending, decide, index",
+        "codemap": "build and query the project code map",
+        "learn": "learning loop history and review",
+        "stt": "speech-to-text transcription",
+        "tts": "Caramel-2 and ElevenLabs text-to-speech voice synthesis",
+    }
+    by_name = {n: mod for mod, n in names.items()}
+    by_name["sheet"] = "rbxtex"
+    by_name["anim"] = "rbxpack"
     builtins = {"doctor", "blender", "where", "lookup"}
     raw_args = list(sys.argv[1:] if argv is None else argv)
     cmd_arg = next((x for x in raw_args if not x.startswith("-")), None)
-    to_load = (list(names.items()) if cmd_arg is None or (cmd_arg not in builtins and cmd_arg not in names.values())
-               else [] if cmd_arg in builtins else [(m, n) for m, n in names.items() if n == cmd_arg])
-    for mod, name in to_load:
+    if cmd_arg in by_name:
+        mod = by_name[cmd_arg]
         try:
             importlib.import_module(mod).register(sub)
         except ImportError as e:
-            missing = sub.add_parser(name, help="unavailable: %s (run: rbx doctor)" % e)
+            missing = sub.add_parser(cmd_arg, help="unavailable: %s (run: rbx doctor)" % e)
             missing.add_argument("rest", nargs="*")
             missing.set_defaults(fn=lambda a, e=e: sys.exit("This command needs a missing library: %s\nRun: rbx doctor" % e))
+    elif cmd_arg not in builtins:
+        # Register lightweight stub help entries without eagerly importing heavy optional modules (numpy, PIL, cv2).
+        for name in by_name:
+            sub.add_parser(name, help=helps.get(name, ""))
     if sys.stdout is not None:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     a = ap.parse_args(argv)

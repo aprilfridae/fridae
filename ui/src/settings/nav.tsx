@@ -1,4 +1,4 @@
-/* The 7 consolidated pages of Settings: General, Appearance, AIs, Memory, Skills, Computers & Tools, About. */
+/* Settings pages and navigation groups. */
 import type { JSX } from "preact";
 export type Page = { id: string; name: string; icon: JSX.Element; lede?: string };
 const svg = (d: JSX.Element) => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d}</svg>;
@@ -13,6 +13,7 @@ export const NAV: { title: string; pages: Page[] }[] = [
     { id: "skills", name: "Skills", icon: svg(<><path d="M8 2l6 3-6 3-6-3z" /><path d="M2 8l6 3 6-3M2 11l6 3 6-3" /></>), lede: "One library of skills that every AI here uses: fridae's own, shipped, and local." },
   ] },
   { title: "System", pages: [
+    { id: "connections", name: "Connections", icon: svg(<path d="M6 10l4-4M5 6L3 8a3.5 3.5 0 0 0 5 5l2-2M11 10l2-2a3.5 3.5 0 0 0-5-5L6 5" />) },
     { id: "computers", name: "Computers & Tools", icon: svg(<><rect x="1.5" y="3" width="8.5" height="6" rx="1" /><path d="M4 12h3.5M5.75 9v3" /><rect x="11.5" y="5.5" width="3" height="7" rx="0.8" /></>), lede: "Paired headless servers and computers, plus Studio, Blender, GitHub, and external tools." },
     { id: "about", name: "About", icon: svg(<><circle cx="8" cy="8" r="5.5" /><path d="M8 7.500V11M8 5v.100" /></>), lede: "Version, updates, troubleshooting diagnostics, and quick-start examples." },
   ] },

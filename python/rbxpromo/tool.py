@@ -62,7 +62,16 @@ def do_voice(args, on_progress=None):
     text = _need(args, "text", "the words to speak")
     out = _out(args, os.path.join(scratch_dir("voice"), "voice.wav"))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    return audio.voice(text, out, **({"voice": args["voice"]} if args.get("voice") else {}))
+    kw = {}
+    if args.get("voice"):
+        kw["voice"] = args["voice"]
+    if args.get("tone"):
+        kw["tone"] = args["tone"]
+    if args.get("seed") is not None:
+        kw["seed"] = int(args["seed"])
+    if args.get("best_of") is not None:
+        kw["best_of"] = int(args["best_of"])
+    return audio.voice(text, out, **kw)
 
 def do_transcribe(args, on_progress=None):
     from rbxpromo import audio
@@ -91,8 +100,77 @@ def do_check(args, on_progress=None):
         lay = json.load(f)
     return check.check(video, lay, load_recipe(recipe))
 
-ACTIONS = {"status": do_status, "probe": do_probe, "reference": do_reference, "styles": do_styles, "voice": do_voice,
-           "transcribe": do_transcribe, "render": do_render, "check": do_check}
+def do_guide_list(args, on_progress=None):
+    from rbxpromo import guides
+    return {"guides": guides.list_guides()}
+
+def do_guide_create(args, on_progress=None):
+    from rbxpromo import guides
+    return {"guide": guides.create_from_references(
+        name=args.get("name") or "",
+        prompt=args.get("prompt") or args.get("text") or "",
+        references=args.get("references") or [],
+        auto_learn=bool(args.get("auto_learn", True)),
+    )}
+
+def do_guide_learn(args, on_progress=None):
+    from rbxpromo import guides
+    gid = _need(args, "guide_id", "the style guide id to refine")
+    out = guides.learn_from_short(
+        gid,
+        lesson=args.get("lesson") or args.get("text") or "",
+        rules_patch=args.get("rules") if isinstance(args.get("rules"), dict) else None,
+        source_title=args.get("title") or "",
+        references=args.get("references") or [],
+    )
+    if not out:
+        raise ValueError("No style guide called %r." % gid)
+    return {"guide": out}
+
+def do_guide_delete(args, on_progress=None):
+    from rbxpromo import guides
+    gid = _need(args, "guide_id", "the style guide id to remove")
+    return {"deleted": guides.delete_guide(gid), "id": gid}
+
+def do_connections(args, on_progress=None):
+    from rbxpromo import publish
+    return {"connections": publish.list_connections()}
+
+def do_schedule(args, on_progress=None):
+    from rbxpromo import publish
+    item = publish.schedule_short(
+        platform=_need(args, "platform", "youtube, instagram, or tiktok"),
+        publish_at=_need(args, "publish_at", "ISO-8601 publish timestamp (e.g. 2026-12-18T17:00:00Z)"),
+        short_id=args.get("short_id") or "",
+        video_path=args.get("path") or "",
+        title=args.get("title") or "",
+        caption=args.get("caption") or "",
+        chat_id=args.get("chat_id") or os.environ.get("RBXKIT_AGENT_ID", ""),
+        video_url=args.get("video_url") or "",
+        tiktok_mode=args.get("tiktok_mode") or "inbox",
+    )
+    return {"scheduled": item}
+
+def do_scheduled_list(args, on_progress=None):
+    from rbxpromo import publish
+    return {"items": publish.list_scheduled(args.get("chat_id") or "")}
+
+def do_schedule_cancel(args, on_progress=None):
+    from rbxpromo import publish
+    sid = _need(args, "id", "the scheduled upload id to cancel")
+    return {"cancelled": publish.cancel_scheduled(sid), "id": sid}
+
+def do_run_due(args, on_progress=None):
+    from rbxpromo import publish
+    return publish.run_due_schedules()
+
+ACTIONS = {
+    "status": do_status, "probe": do_probe, "reference": do_reference, "styles": do_styles, "voice": do_voice,
+    "transcribe": do_transcribe, "render": do_render, "check": do_check,
+    "guide_list": do_guide_list, "guide_create": do_guide_create, "guide_learn": do_guide_learn, "guide_delete": do_guide_delete,
+    "connections": do_connections, "schedule": do_schedule, "scheduled_list": do_scheduled_list,
+    "schedule_cancel": do_schedule_cancel, "run_due": do_run_due,
+}
 
 def problems_text(e):
     from rbxpromo.recipe import RecipeError

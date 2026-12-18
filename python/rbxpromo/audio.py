@@ -1,10 +1,45 @@
-"""Local voiceover (Kokoro) and word timing (Whisper) for the promo maker, cached in engine_dir()/cache/."""
+"""Local voiceover (Caramel-2 / Kokoro) and word timing (Whisper) for Shorts & promos, cached in engine_dir()/cache/."""
 import hashlib, json, os, re, subprocess, tempfile
 
 import rbxpaths
 from rbxpromo import engine
 
-_CACHE_VERSION, _TIMEOUT = "1", 900
+_CACHE_VERSION, _TIMEOUT = "2", 900
+CARAMEL_VOICES = ("caramel-2-female", "caramel-2-male")
+
+
+def is_caramel_voice(name):
+    return isinstance(name, str) and name.strip().lower().startswith("caramel-2")
+
+
+def is_elevenlabs_voice(name):
+    return isinstance(name, str) and name.strip().startswith("elevenlabs:") and len(name.strip()) > len("elevenlabs:")
+
+
+def default_voice():
+    """Prefer configured voice (Caramel-2 when installed, ElevenLabs when connected, else Kokoro af_heart)."""
+    try:
+        cfg = rbxpaths.read_json(rbxpaths.CONFIG) or {}
+        want = str(cfg.get("tts_voice") or "").strip()
+        if is_caramel_voice(want):
+            import rbxtts
+            if rbxtts.check(rbxtts.default_data_dir())["model"]:
+                return want
+        elif is_elevenlabs_voice(want):
+            import rbxtts
+            if rbxtts.elevenlabs_config()["connected"]:
+                return want
+        elif want and want != "browser":
+            return want
+    except Exception:
+        pass
+    try:
+        import rbxtts
+        if rbxtts.check(rbxtts.default_data_dir())["model"]:
+            return "caramel-2-female"
+    except Exception:
+        pass
+    return "af_heart"
 
 def _cache_dir():
     d = os.path.join(engine.engine_dir(), "cache")
@@ -72,8 +107,12 @@ def transcribe(path, lang="en"):
 def _norm(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
+def _strip_pause_tags(text):
+    return re.sub(r"\s+", " ", re.sub(r"<p:(?:200|500|900)>", " ", str(text or ""))).strip()
+
 def align_to_script(text, words):
-    tokens = [t for t in str(text).split() if _norm(t)]
+    clean = _strip_pause_tags(text)
+    tokens = [t for t in clean.split() if _norm(t)]
     if not words or "".join(_norm(t) for t in tokens) != "".join(_norm(w["text"]) for w in words):
         return words
     times = [(w["start"] + (w["end"] - w["start"]) * i / n, w["start"] + (w["end"] - w["start"]) * (i + 1) / n)
@@ -85,17 +124,22 @@ def align_to_script(text, words):
         pos += m
     return out
 
-def voice(text, out_wav, voice="af_heart"):
+def voice(text, out_wav, voice=None, tone="normal", seed=697, best_of=4, steps=16):
     if not str(text).strip():
         raise ValueError("There is no text to speak.")
+    chosen = (str(voice).strip() if voice else "") or default_voice()
+    if is_caramel_voice(chosen):
+        return _voice_caramel(str(text), out_wav, chosen, tone=tone or "normal", seed=seed, best_of=best_of, steps=steps)
+    if is_elevenlabs_voice(chosen):
+        return _voice_elevenlabs(str(text), out_wav, chosen)
     engine.require_ready()
-    cached_wav = os.path.join(_cache_dir(), "voice-" + _key("voice", text, voice) + ".wav")
+    cached_wav = os.path.join(_cache_dir(), "voice-" + _key("voice", text, chosen) + ".wav")
     if not os.path.isfile(cached_wav):
         with tempfile.TemporaryDirectory() as tmp:
             txt, raw, wav = (os.path.join(tmp, n) for n in ("text.txt", "raw.wav", "voice.wav"))
             with open(txt, "w", encoding="utf-8") as f:
                 f.write(str(text))
-            _run_node("voice.mjs", txt, raw, voice)
+            _run_node("voice.mjs", txt, raw, chosen)
             if not os.path.isfile(raw):
                 raise engine.EngineError("The voice model finished without writing a sound file.")
             _to_pcm16(raw, wav)
@@ -107,4 +151,85 @@ def voice(text, out_wav, voice="af_heart"):
         raise engine.EngineError(f"The voice covered only part of the script ({heard} of {wanted} letters were "
                                  "recognised). Shorten the text or try again.")
     rbxpaths.copy_atomic(cached_wav, out_wav)
-    return {"file": out_wav, "duration": words["duration"], "words": align_to_script(text, words["words"])}
+    return {"file": out_wav, "duration": words["duration"], "words": align_to_script(text, words["words"]),
+            "voice": chosen, "engine": "kokoro"}
+
+
+def _voice_caramel(text, out_wav, voice_name, tone="normal", seed=697, best_of=4, steps=16):
+    import rbxtts
+    data_dir = rbxtts.default_data_dir()
+    engine_ready = engine.status().get("ready", False)
+    ff = engine.ffmpeg() if engine_ready else None
+    cached_wav = os.path.join(_cache_dir(), "caramel-" + _key("caramel", text, voice_name, tone, seed, best_of, steps) + ".wav")
+    duration = None
+    if not os.path.isfile(cached_wav):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = os.path.join(tmp, "raw.wav")
+            wav = os.path.join(tmp, "voice.wav")
+            try:
+                res = rbxtts.synthesize(
+                    data_dir, text, raw, voice=voice_name, tone=tone,
+                    seed=int(seed), steps=int(steps), best_of=int(best_of), ffmpeg_path=ff,
+                )
+            except rbxtts.TtsError as exc:
+                raise engine.EngineError(str(exc))
+            duration = res.get("duration")
+            if not os.path.isfile(raw):
+                raise engine.EngineError("Caramel-2 finished without writing a sound file.")
+            if engine_ready:
+                _to_pcm16(raw, wav)
+                rbxpaths.copy_atomic(wav, cached_wav)
+            else:
+                rbxpaths.copy_atomic(raw, cached_wav)
+    if engine_ready:
+        words = transcribe(cached_wav)
+        clean_script = _strip_pause_tags(text)
+        heard = sum(len(_norm(w["text"])) for w in words["words"])
+        wanted = sum(len(_norm(t)) for t in clean_script.split())
+        if wanted and heard < 0.8 * wanted:
+            raise engine.EngineError(f"The voice covered only part of the script ({heard} of {wanted} letters were "
+                                     "recognised). Shorten the text or try again.")
+        rbxpaths.copy_atomic(cached_wav, out_wav)
+        return {"file": out_wav, "duration": words["duration"], "words": align_to_script(clean_script, words["words"]),
+                "voice": voice_name, "tone": tone, "engine": "caramel-2"}
+    rbxpaths.copy_atomic(cached_wav, out_wav)
+    if duration is None:
+        duration = rbxtts._wav_duration(out_wav)
+    return {"file": out_wav, "duration": round(float(duration or 0.0), 3), "words": [],
+            "voice": voice_name, "tone": tone, "engine": "caramel-2"}
+
+
+def _voice_elevenlabs(text, out_wav, voice_name):
+    import rbxtts
+    data_dir = rbxtts.default_data_dir()
+    engine_ready = engine.status().get("ready", False)
+    ff = engine.ffmpeg() if engine_ready else None
+    cached_wav = os.path.join(_cache_dir(), "elevenlabs-" + _key("elevenlabs", text, voice_name) + ".wav")
+    duration = None
+    if not os.path.isfile(cached_wav):
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = os.path.join(tmp, "raw.wav")
+            wav = os.path.join(tmp, "voice.wav")
+            try:
+                res = rbxtts.synthesize_elevenlabs(data_dir, text, raw, voice=voice_name, ffmpeg_path=ff)
+            except rbxtts.TtsError as exc:
+                raise engine.EngineError(str(exc))
+            duration = res.get("duration")
+            if not os.path.isfile(raw):
+                raise engine.EngineError("ElevenLabs finished without writing an audio file.")
+            if engine_ready:
+                _to_pcm16(raw, wav)
+                rbxpaths.copy_atomic(wav, cached_wav)
+            else:
+                rbxpaths.copy_atomic(raw, cached_wav)
+    if engine_ready:
+        words = transcribe(cached_wav)
+        clean_script = _strip_pause_tags(text)
+        rbxpaths.copy_atomic(cached_wav, out_wav)
+        return {"file": out_wav, "duration": words["duration"], "words": align_to_script(clean_script, words["words"]),
+                "voice": voice_name, "engine": "elevenlabs"}
+    rbxpaths.copy_atomic(cached_wav, out_wav)
+    if duration is None:
+        duration = rbxtts._wav_duration(out_wav)
+    return {"file": out_wav, "duration": round(float(duration or 0.0), 3), "words": [],
+            "voice": voice_name, "engine": "elevenlabs"}

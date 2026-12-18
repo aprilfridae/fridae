@@ -158,3 +158,32 @@ test("interleaved thinking_meta / thinking_delta / images / tool never duplicate
     assert.deepEqual(proseTexts(p), ["Same reply."]);
   }
 });
+
+test("only speak new completed replies in the active chat when Caramel is enabled", async () => {
+  const { tts, stopVoice } = await import("../src/promos/voice");
+  const original = globalThis.fetch, calls: any[] = [];
+  const settings = { voice: "caramel-2-female", tone: "thinking", best_of: 4, speak_replies: true };
+  try {
+    globalThis.fetch = async (_, init) => {
+      calls.push(JSON.parse(init.body as string));
+      return Response.json({ ok: false });
+    };
+    const send = (id: string, replay: boolean) => {
+      const p = setupPane(id);
+      p.replay = replay;
+      event(p, {id: 1, agent:id, kind:"text", text:"Done with the edit."});
+      event(p, {id: 2, agent:id, kind:"done"});
+    };
+    tts.set({ model: true, running: false, settings: {...settings, speak_replies:false} });
+    send("off", false);
+    tts.set({ model: true, running: false, settings });
+    send("old",true);
+    send("live",false);
+    assert.equal(calls.length,1);
+    assert.deepEqual(calls[0], {text:"Done with the edit.",voice:settings.voice,tone:"thinking",best_of:4});
+  } finally {
+    globalThis.fetch = original;
+    stopVoice();
+    tts.set(null);
+  }
+});

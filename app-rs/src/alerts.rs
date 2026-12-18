@@ -43,7 +43,7 @@ fn ask_window(what: WindowAsk) {
 
 /// The Settings switch "Alerts when a chat finishes or needs you": on unless the user turned it off.
 pub fn on() -> bool {
-    paths::load_config().get(KEY).and_then(Value::as_bool).unwrap_or(true)
+    paths::load_config_arc().get(KEY).and_then(Value::as_bool).unwrap_or(true)
 }
 
 /// POST /api/alerts {on}: the switch. Answers with the setting as it now is.

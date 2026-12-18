@@ -104,7 +104,15 @@ browser games, which it does not install.
   and song lyrics.
 - **kokoro-js** (Apache-2.0, https://github.com/hexgrad/kokoro) with the **Kokoro-82M** voice model
   (Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M; the ONNX build `onnx-community/Kokoro-82M-v1.0-ONNX`):
-  the local voice-over.
+  lightweight local voice-over fallback.
+
+## Caramel-2 voice model (`python/rbxcaramel.py`, `python/rbxtts.py`, `app-rs/src/tts.rs`)
+
+- **Caramel-2** by Cloudy Softwares Inc. (https://cloudy.so, https://github.com/naklecha/caramel-2, weights at
+  https://huggingface.co/naklecha/caramel-2), licensed Apache-2.0 (`licenses/caramel-2-NOTICE.txt`). Distilled
+  from **VoxCPM2** by OpenBMB (Apache-2.0). `python/rbxcaramel.py` adapts Caramel-2's MLX inference code and
+  adds a PyTorch backend (CUDA/MPS/CPU) reading the same safetensors weights downloaded on demand into
+  `<app_data>/tts/caramel-2/` (not bundled in installers).
 
 ## Knowledge index (`rbxrag/`)
 

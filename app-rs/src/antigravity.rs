@@ -14,6 +14,10 @@ static MODELS: Mutex<Option<Lists>> = Mutex::new(None);
 static LISTS: Mutex<Option<HashMap<PathBuf, Option<Vec<u8>>>>> = Mutex::new(None);
 
 const WHO_LOGS: usize = 40;
+const LOG_STAT_CAP: usize = 64;
+type WhoCacheKey = (usize, String, crate::store_util::FileSig);
+type WhoCacheMap = HashMap<PathBuf, (WhoCacheKey, Option<String>)>;
+static WHO_CACHE: Mutex<Option<WhoCacheMap>> = Mutex::new(None);
 const TOOLBOX_TIMEOUT_SECONDS: u64 = 3900;
 const READ_ANY: &str = "read_file(*)";
 const COMMANDS_REFUSED: &str = "command(*)";
@@ -88,24 +92,81 @@ pub fn ask_models_of(account: Option<&str>) -> Option<(String, String, bool, Opt
     Some((stdout, stderr, ok, who))
 }
 
-fn cli_logs(home: &Path, since: Option<SystemTime>) -> Vec<(SystemTime, PathBuf)> {
+fn cli_log_names(home: &Path) -> Vec<(String, PathBuf)> {
     let dir = home.join(".gemini").join("antigravity-cli").join("log");
-    fs::read_dir(&dir).into_iter().flatten().flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with("cli-"))
+    fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
         .filter_map(|e| {
-            let mtime = e.metadata().and_then(|m| m.modified()).ok()?;
-            since.is_none_or(|s| mtime >= s).then(|| (mtime, e.path()))
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("cli-").then(|| (name, e.path()))
+        })
+        .collect()
+}
+
+fn cli_logs(home: &Path, since: Option<SystemTime>) -> Vec<(SystemTime, PathBuf)> {
+    let mut entries = cli_log_names(home);
+    // Real agy log folders accumulate thousands of timestamp-named `cli-YYYYMMDD_HHMMSS.log` files.
+    // Narrow to the lexicographically newest window before calling `metadata()` to avoid thousands of stats.
+    if entries.len() > LOG_STAT_CAP {
+        let keep = LOG_STAT_CAP;
+        entries.select_nth_unstable_by(keep, |a, b| b.0.cmp(&a.0));
+        entries.truncate(keep);
+    }
+    entries
+        .into_iter()
+        .filter_map(|(_, path)| {
+            let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+            since.is_none_or(|s| mtime >= s).then_some((mtime, path))
         })
         .collect()
 }
 
 fn who_in(home: &Path, this_run: &[String]) -> Option<String> {
     if let Some(who) = this_run.iter().rev().find_map(|t| signed_in_as(t)) {
+        if cfg!(not(test)) {
+            if let Some(m) = lock(&WHO_CACHE).as_mut() {
+                m.remove(home);
+            }
+        }
         return Some(who);
     }
-    let mut found = cli_logs(home, None);
-    found.sort_by(|a, b| b.0.cmp(&a.0));
-    found.into_iter().take(WHO_LOGS).find_map(|(_, p)| signed_in_as(&fs::read_to_string(p).ok()?))
+    let mut entries = cli_log_names(home);
+    if entries.is_empty() {
+        return None;
+    }
+    let count = entries.len();
+    let newest = entries.iter().max_by(|a, b| a.0.cmp(&b.0)).cloned();
+    let cache_key = newest.map(|(n, p)| (count, n, crate::store_util::FileSig::of(&p)));
+    if cfg!(not(test))
+        && let Some(ref key) = cache_key
+        && let Some(cached) = lock(&WHO_CACHE).as_ref().and_then(|m| m.get(home)).filter(|(k, _)| k == key).map(|(_, w)| w.clone())
+    {
+        return cached;
+    }
+    if entries.len() > LOG_STAT_CAP {
+        let keep = LOG_STAT_CAP;
+        entries.select_nth_unstable_by(keep, |a, b| b.0.cmp(&a.0));
+        entries.truncate(keep);
+    }
+    let mut found: Vec<(SystemTime, PathBuf)> = entries
+        .into_iter()
+        .filter_map(|(_, p)| Some((fs::metadata(&p).and_then(|m| m.modified()).ok()?, p)))
+        .collect();
+    found.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    let who = found.into_iter().take(WHO_LOGS).find_map(|(_, p)| signed_in_as(&fs::read_to_string(p).ok()?));
+    if cfg!(not(test))
+        && let Some(key) = cache_key
+    {
+        let mut cache = lock(&WHO_CACHE);
+        let map = cache.get_or_insert_with(HashMap::new);
+        if map.len() > 32 {
+            map.clear();
+        }
+        map.insert(home.to_path_buf(), (key, who.clone()));
+    }
+    who
 }
 
 fn run_logs(home: &Path, began: SystemTime) -> Vec<String> {
@@ -175,14 +236,26 @@ fn start_account() -> Option<String> {
     (n >= 2).then(|| list.get(n as usize - 2).cloned()).flatten()
 }
 
+/// Model lists keyed by account slot (`"1"`, `"2"`, ...), plus the starting account's list in one lock pass.
+pub fn models_and_places() -> (Vec<(String, String)>, Value) {
+    let list = crate::accounts::list("gemini");
+    let n = crate::accounts::pick(&crate::accounts::slots("gemini", &list, paths::now_secs()));
+    let start = (n >= 2).then(|| list.get(n as usize - 2).map(String::as_str)).flatten();
+    with_lists(|lists| {
+        let primary_menu = menu_list(lists, start);
+        let mut out = Map::with_capacity(list.len() + 1);
+        out.insert("1".into(), json!(menu_list(lists, None)));
+        for (i, name) in list.iter().enumerate() {
+            out.insert((i + 2).to_string(), json!(menu_list(lists, Some(name))));
+        }
+        (primary_menu, Value::Object(out))
+    })
+}
+
 /// Model lists keyed by account slot (`"1"`, `"2"`, ...).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn models_by_place() -> Value {
-    let mut out = Map::new();
-    out.insert("1".into(), json!(models_of(None)));
-    for (i, name) in crate::accounts::list("gemini").iter().enumerate() {
-        out.insert((i + 2).to_string(), json!(models_of(Some(name))));
-    }
-    Value::Object(out)
+    models_and_places().1
 }
 
 pub(crate) fn default_model_in(list: &[(String, String)]) -> Option<String> {

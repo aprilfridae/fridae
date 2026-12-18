@@ -44,7 +44,7 @@ export const GUIDE: [string, Row[]][] = [
     ["Balance the numbers", "Simulates prices, rewards and drop rates, and shows where progress stalls.", "Simulate our upgrade prices and tell me where progression stalls"],
     ["Look at the market", "Live player counts and ratings for similar Roblox games.", "Find the most played games like ours and what they do well"],
     ["Sound", "Finds sounds and measures them, so the loud part lands on the action.", "Add sounds to the sword swing and line them up with the hit"],
-    ["Promo videos", "Promos, the last button in the switch at the bottom left while a game is open, cuts a TikTok, Short or Reel from your gameplay clips.", "@promos", "An agent cuts it in a chat of its own, checks it, and keeps every promo in the tab's library. Your clips are used where they are, and nothing is posted anywhere."],
+    ["Shorts", "Turn on Shorts in General or project settings to cut a TikTok, Short or Reel from clips and reference links.", "@promos", "Create a style guide, preview a voiceover and schedule posts from the Shorts panel."],
     ["Undo a turn", "The link under a finished turn takes back what it changed in Studio.", "", "Scripts included. It needs the Studio plugin (Settings › Computers & Tools)."],
   ]],
 ];
@@ -60,7 +60,7 @@ export const CONTROLS: [string, Row[]][] = [
   ]],
   ["Projects and chats", [
     ["Projects, on the left", "A number means that many things wait for you; a pulsing dot means agents are working.", "", "Press the number to see what waits, at the end of the project's chat. Right-click a project (or press the button that shows on its row, or Shift+F10) to rename it, open its folder or delete it. Renaming changes the name fridae shows, not the folder. Deleting asks first: remove it from fridae and keep its files, or move its folder to the Recycle Bin or Trash. New project makes a folder for any project; mark it a Roblox game to add Roblox Studio and the Roblox tools. Chats that belong to no project sit under No project."],
-    ["Chat, Promos", "A project's tabs: talk to its agent. A Roblox game also has Promos (promo videos)."],
+    ["Chat, Shorts", "Use Chat for project work. Turn on Shorts for any project from its settings."],
     ["Rename a chat", "Open the project name at the top and choose Project settings. Select the title beside Current chat.", "", "Enter saves the name. Escape cancels. For chats outside a project, open Chat settings."],
     ["Project details", "Use the pull tab to open the project folder, PROJECT.md and project settings. Git history is in Changes."],
     ["The + in the message box", "Adds images, documents or video clips. Pasting or dropping them does the same."],

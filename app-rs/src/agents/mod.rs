@@ -8130,7 +8130,32 @@ fn read_chat_json(chat_id: &str) -> Option<Value> {
 /// Reopen the chats that were open last time.
 pub fn restore_open() -> usize {
     let listed = crate::chat_db::ChatDb::shared().load_open_ids();
-    let count = listed.iter().filter(|id| open_chat(id).is_some()).count();
+    let mut warmed_projects: HashSet<Option<String>> = HashSet::new();
+    let mut warmed_opencode = false;
+    let mut warmed_gemini = false;
+    let mut count = 0usize;
+    for id in &listed {
+        if let Some(agent) = open_chat_inner(id, true) {
+            count += 1;
+            if agent.role().is_none() {
+                let proj = agent.project();
+                if warmed_projects.insert(proj.clone()) {
+                    crate::skills::warm(proj.as_deref());
+                }
+                let ai = agent.ai();
+                if ai == "opencode" && !warmed_opencode {
+                    warmed_opencode = true;
+                    opencode::warm_on_select(Some("opencode"));
+                } else if ai == "gemini" && !warmed_gemini && cfg!(not(test)) {
+                    warmed_gemini = true;
+                    thread::spawn(warm_gemini_standby);
+                }
+            }
+        }
+    }
+    if count < listed.len() {
+        remember_open();
+    }
     if count > 0 {
         paths::return_freed_memory();
     }
@@ -8148,9 +8173,16 @@ pub fn history() -> Vec<Value> {
 }
 
 /// Both non-archived (`listed`) and archived (`archived`) saved chats from SQLite.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn listed_and_archived() -> (Vec<Value>, Vec<Value>) {
     let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
     crate::chat_db::ChatDb::shared().list_split_summaries(&open)
+}
+
+/// Fetches non-archived, archived, and deleted saved chat summaries in a single SQLite lock.
+pub fn history_bundle() -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+    let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
+    crate::chat_db::ChatDb::shared().list_history_bundle(&open)
 }
 
 /// Chats pinned to the top of their project in the sidebar (open and saved).
@@ -8343,6 +8375,7 @@ pub fn unarchive_chat(chat_id: &str) -> bool {
 fn deleted_dir() -> PathBuf { paths::work("chats").join("deleted") }
 
 /// Chats that were deleted and can still be put back, newest first.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn deleted() -> Vec<Value> { crate::chat_db::ChatDb::shared().list_summaries("deleted", &[], None) }
 
 #[cfg(test)]
@@ -8559,6 +8592,10 @@ fn restored_event(id: &str, name: &str, d: &Value) -> Value {
 
 /// Reopen a saved chat: its messages come back, and the agent picks up where it left off.
 pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
+    open_chat_inner(chat_id, false)
+}
+
+fn open_chat_inner(chat_id: &str, restoring: bool) -> Option<Arc<Agent>> {
     let chat_id = paths::base_name(chat_id);
     if let Some(a) = get(&chat_id) {
         return Some(a);
@@ -8655,26 +8692,28 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
         push_with_agent(&mut batch, "queued", q);
     }
     BUS.put_batch(batch);
-    if agent.role().is_none() {
-        crate::skills::warm(agent.project().as_deref());
-        opencode::warm_on_select(d["ai"].as_str());
-        if d["ai"].as_str() == Some("gemini") && cfg!(not(test)) {
-            thread::spawn(warm_gemini_standby);
+    if !restoring {
+        if agent.role().is_none() {
+            crate::skills::warm(agent.project().as_deref());
+            opencode::warm_on_select(d["ai"].as_str());
+            if d["ai"].as_str() == Some("gemini") && cfg!(not(test)) {
+                thread::spawn(warm_gemini_standby);
+            }
         }
-    }
-    if (agent.has_messages() || agent.is_persistent()) && !is_helper(&agent.lock()) {
-        remember_open();
-    }
-    let placeholders: Vec<Arc<Agent>> = agents()
-        .into_iter()
-        .filter(|o| o.id != agent.id && !o.busy() && {
-            let st = o.lock();
-            st.log.is_empty() && !st.named && !st.persistent && !is_helper(&st)
-        })
-        .collect();
-    for other in placeholders {
-        AGENTS.lock().unwrap().retain(|a| a.id != other.id);
-        BUS.put("agent_removed", json!({"agent": other.id}));
+        if (agent.has_messages() || agent.is_persistent()) && !is_helper(&agent.lock()) {
+            remember_open();
+        }
+        let placeholders: Vec<Arc<Agent>> = agents()
+            .into_iter()
+            .filter(|o| o.id != agent.id && !o.busy() && {
+                let st = o.lock();
+                st.log.is_empty() && !st.named && !st.persistent && !is_helper(&st)
+            })
+            .collect();
+        for other in placeholders {
+            AGENTS.lock().unwrap().retain(|a| a.id != other.id);
+            BUS.put("agent_removed", json!({"agent": other.id}));
+        }
     }
     Some(agent)
 }
@@ -9367,6 +9406,7 @@ pub fn shut_down() {
     crate::limits::wake_watch();
     crate::plugin::wake_sync();
     crate::promo::stop_install();
+    crate::tts::stop();
     crate::rag::shut_down();
     let all = agents_and_closing();
     let turns: Vec<Arc<TurnProc>> = all.iter().filter_map(|a| a.stop_turn()).collect();
@@ -9543,24 +9583,31 @@ pub(crate) fn gemini_env_print(guarded: &serde_json::Map<String, Value>) -> Stri
 fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>, no_studio: bool, roblox: bool) -> Value {
     let cmd = paths::mcp_command();
     let flag = |b: bool| if b { "1" } else { "0" };
+    let shorts = paths::shorts_panel_on() || project.is_some_and(crate::projects::has_shorts);
     let mut servers = json!({
         "rbxkit": {"type": "stdio", "command": cmd[0], "args": cmd[1..], "env": {
             "RBXKIT_AGENT_ID": agent_id, "RBXKIT_AGENT_NAME": agent_name,
             "RBXKIT_PROJECT": project.unwrap_or(""), "RBXKIT_AGENT_ROLE": role.unwrap_or(""),
             "RBXKIT_ROBLOX": flag(roblox),
+            "RBXKIT_SHORTS": flag(shorts),
             "FRIDAE_SETTINGS_FROM_APP": "1",
             "FRIDAE_GEMINI_USE_API": flag(paths::gemini_api_on()),
             "FRIDAE_GEMINI_IMAGES": flag(paths::gemini_images_on()),
             "RBXKIT_BLENDER": if roblox { paths::find_blender().map(|p| p.display().to_string()).unwrap_or_default() } else { String::new() },
             "FRIDAE_RAG_FILE": crate::rag::endpoint_file().display().to_string(),
+            "FRIDAE_SHORTS_CONNECTIONS_FILE": crate::shorts_publish::connections_file().display().to_string(),
+            "FRIDAE_ELEVENLABS_FILE": crate::tts::elevenlabs_file().display().to_string(),
         }}
     });
-    // Tool processes (not the AI's own shell) still need the user's Gemini key for rbx_image/texture generation.
-    // Pass it explicitly through the rbxkit MCP env while child_env_with keeps it out of AI process environments.
-    for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+    // Tool processes (not the AI's own shell) still need the user's Gemini/ElevenLabs keys for media generation.
+    // Pass them explicitly through the rbxkit MCP env while child_env_with keeps provider keys out of AI process environments.
+    for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY", "ELEVENLABS_API_KEY"] {
         if let Some(v) = std::env::var(k).ok().filter(|v| !v.is_empty()) {
             servers["rbxkit"]["env"][k] = json!(v);
         }
+    }
+    if let Some(el_key) = crate::tts::elevenlabs_api_key() {
+        servers["rbxkit"]["env"]["ELEVENLABS_API_KEY"] = json!(el_key);
     }
     if let Some(p) = project.filter(|p| !p.is_empty()) {
         servers["rbxkit"]["env"]["FRIDAE_CODEMAP"] = json!(crate::codemap::dir(p).display().to_string());

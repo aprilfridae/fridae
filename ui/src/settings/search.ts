@@ -3,6 +3,7 @@ export type Hit = { page: string; target: string; title: string };
 type Entry = [id: string, title: string, keywords: string];
 const entries: Record<string, Entry[]> = {
   general: [
+    ["set-panels", "Shorts panel", "optional panels dock video"],
     ["set-default-ai", "Default AI", "new chats start general assistant"],
     ["set-followup", "When a chat is busy", "follow up steer queue interrupt"],
     ["set-suggest", "Suggest the next message", "predict autocomplete prompt tab ghost"],
@@ -40,13 +41,17 @@ const entries: Record<string, Entry[]> = {
     ["set-import", "Import skills", "library scan"],
     ["set-sk-notes", "Check notes", "duplicate conflicts"],
   ],
+  connections: [
+    ["set-publishing", "Publishing accounts", "connections youtube instagram tiktok reels shorts schedule"],
+    ["set-elevenlabs", "ElevenLabs", "elevenlabs eleven labs voice tts api key speech narration audio"],
+  ],
   computers: [
     ["set-computers", "Computers & Tools", "devices network"],
     ["set-remote-pair-with", "Pair another computer", "network tools connection laptop other computers tailscale address remote"],
     ["set-remote-host", "This computer", "devices name rename allow connections pairing code"],
     ["set-github", "GitHub", "git repository push"],
     ["set-studio", "Roblox Studio and Blender", "plugin 3d mcp tools"],
-    ["set-engine", "Promo videos", "video engine"],
+    ["set-engine", "Shorts & Voice engine", "video renderer caramel 2 elevenlabs eleven labs tts speech tone chat replies"],
     ["set-agy-fast", "Antigravity accelerator", "agy fast cli health"],
     ["set-check", "Check everything", "external tools other apps diagnostics"],
   ],

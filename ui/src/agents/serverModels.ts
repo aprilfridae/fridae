@@ -123,7 +123,7 @@ export function serverAiNotice(ai: string, cat: ServerAiCatalog | null): Line | 
   if (login.state === "waiting") {
     return login.link
       ? { text: linkLine(ai, login), buttons: waitingButtons(login.url) }
-      : { text: "Sign in on the page that opened in your browser. If none opened, cancel and try again.", buttons: [["Cancel", "cancel"]] };
+      : { text: "Sign in on the page that opened in your browser. If none opened, cancel and try again.", buttons: waitingButtons(login.url) };
   }
   if (s.verify) {
     return { text: "Google wants this account verified before Gemini will work on it. Sign in at accounts.google.com and finish Google's check.", buttons: [] };

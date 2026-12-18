@@ -27,8 +27,13 @@ const HEADER: &str = "# Fridae shared credentials for every AI agent and project
 # The managed block at the top is refreshed by Fridae; lines below it are kept and override matching keys.\n\
 # This file is private to your account: never commit it or paste its values into a project.\n";
 
-/// The shared credentials file path. `FRIDAE_SHARED_ENV` overrides the default for custom setups/tests.
+/// The shared credentials file path. `FRIDAE_SHARED_ENV` overrides the default for custom setups.
+/// Unit tests always stay inside the isolated test `PATHS.home` so running `cargo test` inside a
+/// Fridae-spawned agent never reads or rewrites the host's live `shared.env`.
 pub fn path() -> PathBuf {
+    #[cfg(test)]
+    return paths::PATHS.home.join(FILE_NAME);
+    #[cfg(not(test))]
     env::var_os(ENV_VAR)
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -158,6 +163,7 @@ pub fn ensure_at(path: &Path) -> std::io::Result<PathBuf> {
         fs::create_dir_all(parent)?;
     }
     paths::write_atomic_file(path, content.as_bytes(), true)?;
+    *SHARED_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
     Ok(path.to_path_buf())
 }
 
@@ -219,6 +225,9 @@ fn discover() -> Vec<(String, String)> {
     if !gemini.is_empty() {
         set("GEMINI_API_KEY", gemini.clone());
         set("GOOGLE_API_KEY", gemini);
+    }
+    if let Some(el_key) = crate::tts::elevenlabs_api_key() {
+        set("ELEVENLABS_API_KEY", el_key);
     }
     for (k, v) in mcp_envs() {
         set(&k, v);
@@ -312,12 +321,16 @@ fn mcp_env(key: &str) -> Option<String> {
     mcp_envs().into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
 /// True when `key` may be passed from the shared file to this child process.
 fn allowed_key(key: &str, ai: Option<&str>, keys_switch: bool) -> bool {
     if !valid_name(key) || paths::shell_injected(key) {
         return false;
     }
-    let blocked = [
+    const BLOCKED: [&str; 18] = [
         "HOME",
         "USERPROFILE",
         "PATH",
@@ -337,16 +350,16 @@ fn allowed_key(key: &str, ai: Option<&str>, keys_switch: bool) -> bool {
         "CURSOR_CONFIG_DIR",
         "CURSOR_DATA_DIR",
     ];
-    if blocked.iter().any(|k| key.eq_ignore_ascii_case(k))
-        || key.to_ascii_uppercase().starts_with("FRIDAE_")
-        || key.to_ascii_uppercase().starts_with("OPENCODE_")
-        || key.to_ascii_uppercase().starts_with("GIT_CONFIG_")
-        || key.to_ascii_uppercase().starts_with("BASH_FUNC_")
+    if BLOCKED.iter().any(|k| key.eq_ignore_ascii_case(k))
+        || starts_with_ignore_ascii_case(key, "FRIDAE_")
+        || starts_with_ignore_ascii_case(key, "OPENCODE_")
+        || starts_with_ignore_ascii_case(key, "GIT_CONFIG_")
+        || starts_with_ignore_ascii_case(key, "BASH_FUNC_")
         || paths::CLAUDE_SESSION_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
     {
         return false;
     }
-    let is_provider = paths::all_provider_keys().iter().any(|pk| key.eq_ignore_ascii_case(pk));
+    let is_provider = paths::all_provider_keys_slice().iter().any(|pk| key.eq_ignore_ascii_case(pk));
     if is_provider {
         return match ai {
             None => true,
@@ -381,28 +394,89 @@ fn apply_pairs(cmd: &mut Command, pairs: &[(String, String)], ai: Option<&str>, 
     token
 }
 
+struct SharedEnvCache {
+    path: PathBuf,
+    file_sig: crate::store_util::FileSig,
+    config_sig: crate::store_util::FileSig,
+    hooks_sig: crate::store_util::FileSig,
+    gh_token_sig: crate::store_util::FileSig,
+    gh_hosts_sigs: Vec<crate::store_util::FileSig>,
+    pairs: std::sync::Arc<Vec<(String, String)>>,
+}
+
+static SHARED_CACHE: std::sync::RwLock<Option<SharedEnvCache>> = std::sync::RwLock::new(None);
+
+type SourceSigs = (
+    crate::store_util::FileSig,
+    crate::store_util::FileSig,
+    crate::store_util::FileSig,
+    crate::store_util::FileSig,
+    Vec<crate::store_util::FileSig>,
+);
+
+fn source_sigs(path: &Path) -> SourceSigs {
+    let file_sig = crate::store_util::FileSig::of(path);
+    let config_sig = crate::store_util::FileSig::of(&paths::config_file());
+    let hooks_sig = crate::store_util::FileSig::of(&paths::private_dir().join("server-hooks.json"));
+    let gh_token_sig = crate::store_util::FileSig::of(&crate::github::folder().join("token.json"));
+    let gh_hosts_sigs = gh_config_dirs().into_iter().map(|d| crate::store_util::FileSig::of(&d.join("hosts.yml"))).collect();
+    (file_sig, config_sig, hooks_sig, gh_token_sig, gh_hosts_sigs)
+}
+
+/// Load parsed shared.env pairs using an in-memory signature-validated cache so hot spawns avoid
+/// redundant disk reads/writes while newly connected logins/keys still propagate immediately.
+fn load_cached_pairs() -> Option<(PathBuf, std::sync::Arc<Vec<(String, String)>>)> {
+    let p = path();
+    let (file_sig, config_sig, hooks_sig, gh_token_sig, gh_hosts_sigs) = source_sigs(&p);
+    if !file_sig.exists {
+        *SHARED_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
+        return None;
+    }
+    {
+        let g = SHARED_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = g.as_ref()
+            && c.path == p
+            && c.file_sig == file_sig
+            && c.config_sig == config_sig
+            && c.hooks_sig == hooks_sig
+            && c.gh_token_sig == gh_token_sig
+            && c.gh_hosts_sigs == gh_hosts_sigs
+            && !(cfg!(test) && file_sig.coarse_and_recent())
+        {
+            return Some((p, std::sync::Arc::clone(&c.pairs)));
+        }
+    }
+    let _ = ensure_at(&p);
+    let Ok(text) = fs::read_to_string(&p) else { return None };
+    if text.len() > 256 * 1024 {
+        return None;
+    }
+    let pairs = std::sync::Arc::new(parse(&text));
+    let (new_file_sig, config_sig, hooks_sig, gh_token_sig, gh_hosts_sigs) = source_sigs(&p);
+    *SHARED_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(SharedEnvCache {
+        path: p.clone(),
+        file_sig: new_file_sig,
+        config_sig,
+        hooks_sig,
+        gh_token_sig,
+        gh_hosts_sigs,
+        pairs: std::sync::Arc::clone(&pairs),
+    });
+    Some((p, pairs))
+}
+
 /// Apply the shared file to an AI child process, respecting the API-key switch and OpenCode's no-key rule.
 pub fn apply_for_ai(cmd: &mut Command, ai: &str, keys_switch: bool) {
-    let path = path();
-    let Ok(text) = fs::read_to_string(&path) else { return };
-    if text.len() > 256 * 1024 {
-        return;
-    }
-    let pairs = parse(&text);
+    let Some((p, pairs)) = load_cached_pairs() else { return };
     apply_pairs(cmd, &pairs, Some(ai), keys_switch);
-    cmd.env(ENV_VAR, &path);
+    cmd.env(ENV_VAR, &p);
 }
 
 /// Apply the shared file to a non-AI helper child (for example `execute_code` Python).
 pub fn apply_all(cmd: &mut Command) {
-    let path = path();
-    let Ok(text) = fs::read_to_string(&path) else { return };
-    if text.len() > 256 * 1024 {
-        return;
-    }
-    let pairs = parse(&text);
+    let Some((p, pairs)) = load_cached_pairs() else { return };
     apply_pairs(cmd, &pairs, None, false);
-    cmd.env(ENV_VAR, &path);
+    cmd.env(ENV_VAR, &p);
 }
 
 /// Prompt note telling every AI where the shared credentials are and how to use them safely.
@@ -473,9 +547,10 @@ mod tests {
         assert_eq!(get("GH_TOKEN").as_deref(), Some("ghp_test"));
         assert!(get("PATH").is_none() && get("HOME").is_none() && get("OPENCODE_PASSWORD").is_none() && get("FRIDAE_TOKEN").is_none());
         assert!(get("ANTHROPIC_API_KEY").is_none() && get("OPENAI_API_KEY").is_none() && get("GEMINI_API_KEY").is_none(), "plan mode strips keys");
-        assert_eq!(get("GIT_CONFIG_COUNT").as_deref(), Some("2"));
-        assert_eq!(get("GIT_CONFIG_KEY_0").as_deref(), Some("credential.https://github.com.helper"));
-        assert_eq!(get("GIT_CONFIG_VALUE_0").as_deref(), Some("!gh auth git-credential"));
+        let base = env::var("GIT_CONFIG_COUNT").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        assert_eq!(get("GIT_CONFIG_COUNT").as_deref(), Some((base + 2).to_string().as_str()));
+        assert_eq!(get(&format!("GIT_CONFIG_KEY_{base}")).as_deref(), Some("credential.https://github.com.helper"));
+        assert_eq!(get(&format!("GIT_CONFIG_VALUE_{base}")).as_deref(), Some("!gh auth git-credential"));
 
         let mut with_keys = Command::new("claude");
         apply_pairs(&mut with_keys, &pairs, Some("claude"), true);

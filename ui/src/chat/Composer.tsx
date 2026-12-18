@@ -729,8 +729,8 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
             </span>
             <span class="pick">
               <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode" ? "true" : "false"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
-                title={`Full auto: Never asks, and keeps going until done.${extras.length ? ` Also on: ${extras.join(", ")}.` : ""} Press for turn options.`}>
-                <span id="mode-name">Full auto</span>{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}
+                aria-label="Turn options" title={extras.length ? extras.join(", ") : "Turn options"}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2 5h6m3 0h3M2 11h2m3 0h7"/><circle cx="9.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg>{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}
               </button>
             </span>
           </span>

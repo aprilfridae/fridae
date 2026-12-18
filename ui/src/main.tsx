@@ -31,7 +31,8 @@ import "./ui/window.css";
 import "./ui/slide.css";
 import { ChatMain, TopBar, chat } from "./chat/index";
 import { onEngine } from "./promos/engine";
-import { addPaths, loadPromos, prNote, promoPick, promoProj, upsert } from "./promos/lib";
+import { addPaths, promoPick, promoProj, upsert } from "./promos/lib";
+import { attach } from "./promos/files";
 import { ProjectPanel, project } from "./project/Project";
 import { WindowBar, setUpFrame } from "./ui/WindowBar";
 import { api } from "./api";
@@ -97,9 +98,13 @@ const screens: Record<string, ComponentType<any>> = {
 };
 
 const promosProxy = {
-  open: () => import("./promos/Promos").then((m) => m.promos.open()), load: () => loadPromos(), add: upsert, addPaths, onEngine,
-  note: (text: string) => { promoPick.set("new"); prNote(text); },
-  dragIn: () => { if (promoPick.get() !== "new") promoPick.set("new"); },
+  open: () => import("./promos/Promos").then((m) => m.promos.open()), add: upsert, addPaths, onEngine,
+  drop(files: File[]) {
+    const guide = promoPick.get() === "guides" && !!document.getElementById("pr-form");
+    if (!guide) promoPick.set("new");
+    return attach(files, guide);
+  },
+  dragIn: () => { if (!document.getElementById("pr-form")) promoPick.set("new"); },
   show(id: string, agent?: string) {
     void import("./promos/Promos").then((m) => m.promos.show(id, agent)).catch(() => {
       const k = promoProj(agent), cur = store.get().nav.proj;

@@ -1,3 +1,6 @@
+import { connections, guides, schedule } from "../promos/data";
+import { loadVoice } from "../promos/voice";
+import { shortsEnabled } from "../promos/model";
 import {
   ONCE, OPEN_MENU, SHOW, STAGE_NAMES, SW, aiName, allowed, app, bdName, boxAis, boxStatus, caps,
   chatAi, chatKnown, docEl, fridaeApp, hooks, isChat, isGameProj, isHelper, isHome, isPage, leadsRun,
@@ -32,11 +35,11 @@ function overviewNote(e: any) {
 function onPromo(e: any) {
   const c = e.card || {}; fridaeApp().promos.add(c);
   const p = e.agent && app.agents.get(e.agent);
-  if (!p || !c.id) return;
+  if (!p || !c.id || !shortsEnabled(app.status, app.projects.projects?.find(x => x.path === p.project?.path))) return;
   const prev = (p.promoSeen ||= {})[c.id];
   if (prev !== undefined && prev >= (c.mtime || 0)) return;
   p.promoSeen[c.id] = c.mtime || 0;
-  fridaeApp().chat.line(p, `${prev === undefined ? "Promo ready: " : "Promo updated: "}${c.folder ? prName(c.folder) : c.id} —`, "Open in Promos", () => fridaeApp().promos.show(c.id, e.agent));
+  fridaeApp().chat.line(p, `${prev === undefined ? "Short ready: " : "Short updated: "}${c.folder ? prName(c.folder) : c.id} —`, "Open in Shorts", () => fridaeApp().promos.show(c.id, e.agent), true);
 }
 
 function onReviewItem(e: any) {
@@ -106,6 +109,10 @@ function flushBatch(b: BatchEffects) {
 
 const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects) => void> = {
   setup: (e) => fridaeApp().store.set({ setupOut: e.text }),
+  tts: (e, live) => { if (live && (e.done || e.failed || e.removed)) void loadVoice(); },
+  shorts_connections: (_, live) => { if (live) connections.refresh(); },
+  shorts_schedule: (_, live) => { if (live) schedule.refresh(); },
+  shorts_guides: (_, live) => { if (live) guides.refresh(); },
   promo_engine: (e) => fridaeApp().promos.onEngine(e),
   rag_setup: () => fridaeApp().settings.rag(),
   mode: (e, live) => { if (live || app.bootMark === Infinity) fridaeApp().chat.setGemini(e.gemini); },
@@ -118,10 +125,11 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   routines_changed: (_e, live) => { if (live) { fridaeApp().routines.soon(); refreshAgents(); } },
   server_agents_changed: (_e, live) => { if (live) refreshAgents(); },
   tasks_changed: (_e, live) => { if (live) refreshAgents(); },
+  vault_sync: (_e, live) => { if (live) window.dispatchEvent(new Event("vault_sync")); },
   server_hooks_changed: (_e, live) => { if (live) refreshAgents(); },
   projects_changed: (_e, live) => { if (live) loadProjects(); },
   history_changed: (_e, live, batch) => { if (live) { if (batch) batch.needHistory = true; else loadHistory(); } },
-  settings_changed: (_e, live, batch) => { if (live) { if (batch) batch.needRefresh = true; else refresh(); } },
+  settings_changed: (_e, live, batch) => { if (live) { if (_e.what === "tts") void loadVoice(); if (batch) batch.needRefresh = true; else refresh(); } },
   accounts_changed: (e, live, batch) => { if (e.machine) void readStatus(e.machine, true); else if (live) { if (batch) batch.needRefresh = true; else refresh(); } },
   user_css: (e, live) => { if (live) applyUserCss(e); },
   ui_updated: (e, live) => {
@@ -325,7 +333,7 @@ export function bootApp() {
 
   Promise.all([refresh().catch(() => {}), loadProjects().then(() => loadReview())]).then(() => poll());
   f.api("/api/user-theme").then((r: any) => { if (r?.ok) applyUserCss(r); }, () => {});
-  f.promos.load(); loadHistory();
+  loadHistory(); void loadVoice();
 
   let stTick = 0, rvTicks = 0;
   if (!ONCE) {

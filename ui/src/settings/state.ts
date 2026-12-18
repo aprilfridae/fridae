@@ -3,14 +3,14 @@ import { store } from "../store";
 import { PAGES } from "./nav";
 
 const LEGACY: Record<string, string> = {
-  connections: "ais", experts: "ais", permissions: "ais", images: "ais",
-  github: "computers", profile: "memory", learning: "memory",
+  experts: "ais", permissions: "ais", images: "ais",
+  github: "computers", voice: "computers", profile: "memory", learning: "memory",
   knowledge: "memory", chats: "memory", remote: "computers", tools: "computers", guide: "about",
 };
 const TARGETS: Record<string, string> = {
-  github: "set-github", profile: "set-about-you", learning: "set-learning",
+  github: "set-github", voice: "set-engine", profile: "set-about-you", learning: "set-learning",
   images: "set-ai-images", remote: "set-remote-pair-with", tools: "set-studio",
-  guide: "set-guide", chats: "set-saved", knowledge: "st-memories", connections: "set-ais",
+  guide: "set-guide", chats: "set-saved", knowledge: "st-memories",
 };
 export const resolvePage = (id: string) => LEGACY[id] || id;
 

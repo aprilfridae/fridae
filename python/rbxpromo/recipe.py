@@ -17,6 +17,7 @@ def _style_names():
 STYLES = _style_names()
 CAPTION_SOURCES = ("voice", "music", "none", "words")
 HIGHLIGHTS = ("auto", "numbers", "off")
+VOICE_TONES = ("normal", "thinking", "happy", "excited", "serious", "shout")
 
 
 class RecipeError(Exception):
@@ -128,8 +129,24 @@ def validate(recipe, base_dir, durations=None):
         problems.append("audio 'voice_text' must be non-empty text to speak.")
     if vt is not None and audio.get("voice") is not None:
         problems.append("Set either audio 'voice' (a file) or 'voice_text' (text to speak), not both.")
+    vm = audio.get("voice_model") if audio.get("voice_model") is not None else audio.get("voice_name")
+    if vm is not None and (not isinstance(vm, str) or not vm.strip()):
+        problems.append("audio 'voice_model' must be a non-empty voice name (e.g. caramel-2-female, caramel-2-male, elevenlabs:<voice_id>, af_heart).")
+    vtone = audio.get("voice_tone")
+    if vtone is not None and vtone not in VOICE_TONES:
+        problems.append("audio 'voice_tone' must be one of: %s." % ", ".join(VOICE_TONES))
+    vbo = audio.get("voice_best_of")
+    if vbo is not None and (isinstance(vbo, bool) or not isinstance(vbo, int) or not 1 <= vbo <= 4):
+        problems.append("audio 'voice_best_of' must be an integer between 1 and 4.")
+    vseed = audio.get("voice_seed")
+    if vseed is not None and (isinstance(vseed, bool) or not isinstance(vseed, int)):
+        problems.append("audio 'voice_seed' must be an integer.")
     if recipe.get("project") is not None and not isinstance(recipe["project"], str):
         problems.append("'project' must be text (the folder name for the outputs).")
+    if recipe.get("guide_id") is not None and not isinstance(recipe["guide_id"], str):
+        problems.append("'guide_id' must be text (a learned style guide id).")
+    if recipe.get("learned_lesson") is not None and not isinstance(recipe["learned_lesson"], str):
+        problems.append("'learned_lesson' must be text.")
     total = _tolerant_total(scenes)
     for key in ("music", "voice"):
         p = audio.get(key)

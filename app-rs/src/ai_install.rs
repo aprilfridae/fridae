@@ -260,7 +260,7 @@ fn last_line(text: &str) -> String {
             plain.push(c);
         }
     }
-    plain.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").chars().take(200).collect()
+    plain.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect()
 }
 
 #[cfg(test)]

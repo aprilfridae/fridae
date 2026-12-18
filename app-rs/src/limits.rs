@@ -205,11 +205,11 @@ pub fn gemini_windows(line: &Value) -> Vec<Value> {
     for g in line["command"]["data"]["groups"].as_array().into_iter().flatten() {
         let buckets: Vec<&Value> = g["buckets"].as_array().into_iter().flatten().collect();
         let resets = |b: &Value| b["reset_time"].as_str().and_then(iso_secs).filter(|t| *t > 0.0).unwrap_or(0.0);
-        if buckets.iter().all(|b| b["remaining_fraction"].as_f64().is_none_or(|r| r >= 1.0) && resets(b) == 0.0) {
+        let name = g["name"].as_str().unwrap_or("").trim();
+        let gemini = name.eq_ignore_ascii_case("gemini models") || name.eq_ignore_ascii_case("gemini");
+        if !gemini && buckets.iter().all(|b| b["remaining_fraction"].as_f64().is_none_or(|r| r >= 1.0) && resets(b) == 0.0) {
             continue;
         }
-        let name = g["name"].as_str().unwrap_or("").trim();
-        let gemini = name.eq_ignore_ascii_case("gemini models");
         let short = name.strip_suffix(" models").or_else(|| name.strip_suffix(" Models")).unwrap_or(name).trim();
         for b in buckets {
             let Some(left) = b["remaining_fraction"].as_f64().filter(|r| r.is_finite()) else { continue };
@@ -263,7 +263,8 @@ pub fn apply(store: &mut Map<String, Value>, ai: &str, account: &str, said: Said
     }
 }
 
-static STORE_CACHE: Mutex<Option<(PathBuf, crate::store_util::FileSig, Map<String, Value>)>> = Mutex::new(None);
+static STORE_CACHE: Mutex<Option<(PathBuf, crate::store_util::FileSig, Arc<Map<String, Value>>)>> = Mutex::new(None);
+static EMPTY_STORE: std::sync::LazyLock<Arc<Map<String, Value>>> = std::sync::LazyLock::new(|| Arc::new(Map::new()));
 static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 static WATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WATCH_FORCE: AtomicBool = AtomicBool::new(false);
@@ -338,7 +339,7 @@ pub fn account_spent_in(store: &Map<String, Value>, ai: &str, account: &str, mod
 }
 
 pub fn account_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) -> bool {
-    account_spent_in(&read(), ai, account.unwrap_or(OWN), model, now)
+    account_spent_in(&read_arc(), ai, account.unwrap_or(OWN), model, now)
 }
 
 pub fn max_used_in(store: &Map<String, Value>, ai: &str, account: &str, model: Option<&str>, now: f64) -> Option<f64> {
@@ -349,7 +350,7 @@ pub fn max_used_in(store: &Map<String, Value>, ai: &str, account: &str, model: O
 }
 
 pub fn max_used(ai: &str, account: Option<&str>, model: Option<&str>, now: f64) -> Option<f64> {
-    max_used_in(&read(), ai, account.unwrap_or(OWN), model, now)
+    max_used_in(&read_arc(), ai, account.unwrap_or(OWN), model, now)
 }
 
 pub fn mark_exhausted(ai: &str, account: Option<&str>, model: Option<&str>, resets: f64) {
@@ -392,11 +393,11 @@ pub fn gemini_spent_in(store: &Map<String, Value>, account: &str, now: f64) -> b
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn gemini_spent(account: Option<&str>, now: f64) -> bool {
-    gemini_spent_in(&read(), account.unwrap_or(OWN), now)
+    gemini_spent_in(&read_arc(), account.unwrap_or(OWN), now)
 }
 
 pub fn recently_reset_at(ai: &str, account: Option<&str>, now: f64) -> f64 {
-    let store = read();
+    let store = read_arc();
     let Some(ws) = store.get(&key(ai, account.unwrap_or(OWN))).and_then(|e| e["windows"].as_array()) else { return 0.0 };
     if ws.iter().any(|w| is_spent(w) && active_window(w, now)) { return 0.0; }
     ws.iter()
@@ -405,12 +406,12 @@ pub fn recently_reset_at(ai: &str, account: Option<&str>, now: f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
-fn read() -> Map<String, Value> {
+fn read_arc() -> Arc<Map<String, Value>> {
     let path = file();
     let sig = crate::store_util::FileSig::of(&path);
     if !sig.exists {
         *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        return Map::new();
+        return EMPTY_STORE.clone();
     }
     if !(cfg!(test) && sig.coarse_and_recent()) {
         let guard = STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -418,18 +419,24 @@ fn read() -> Map<String, Value> {
             return hit.2.clone();
         }
     }
-    let map = std::fs::read(&path).ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["accounts"].as_object().cloned())
-        .unwrap_or_default();
+    let map = Arc::new(
+        std::fs::read(&path).ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .and_then(|v| v["accounts"].as_object().cloned())
+            .unwrap_or_default(),
+    );
     *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, sig, map.clone()));
     map
+}
+
+fn read() -> Map<String, Value> {
+    (*read_arc()).clone()
 }
 
 fn write(store: &Map<String, Value>) {
     let path = file();
     let _ = crate::store_util::atomic_write_json_fast(&path, &json!({"accounts": store}), false);
-    *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), crate::store_util::FileSig::of(&path), store.clone()));
+    *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), crate::store_util::FileSig::of(&path), Arc::new(store.clone())));
 }
 
 fn mutate_store<R>(f: impl FnOnce(&mut Map<String, Value>) -> (bool, R)) -> R {
@@ -475,7 +482,7 @@ pub fn record(event: &Value, account: Option<&str>) {
 }
 
 pub fn near(ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
-    near_in(&read(), ai, account, share, now)
+    near_in(&read_arc(), ai, account, share, now)
 }
 
 pub fn near_in(store: &Map<String, Value>, ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
@@ -515,8 +522,7 @@ pub fn shape(store: &Map<String, Value>, now: f64, place: &dyn Fn(&str, &str) ->
 }
 
 pub fn state() -> Value {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    shape(&read(), paths::now_secs(), &place)
+    shape(&read_arc(), paths::now_secs(), &place)
 }
 
 pub(crate) fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) -> bool, limit: Duration, what: &str) -> Result<Value, (String, String)> {
@@ -1018,6 +1024,17 @@ mod tests {
         let other = w.iter().find(|w| w["label"] == "Weekly · Claude and GPT").unwrap();
         assert_eq!((other["id"].as_str(), other["used"].as_f64(), other["resets"].as_f64()), (Some("seven_day_claude_and_gpt"), Some(0.25), Some(0.0)));
         assert!(w.iter().any(|w| w["label"] == "Session · Claude and GPT" && w["used"] == 0.0));
+        // Primary Gemini models stay present at 100% left even when Claude and GPT is used, so the GPT pool never replaces Gemini's weekly window.
+        let mut fresh_gemini = line.clone();
+        for b in fresh_gemini["command"]["data"]["groups"][0]["buckets"].as_array_mut().unwrap() {
+            b["remaining_fraction"] = json!(1.0);
+            b["reset_time"] = json!("1970-01-01T00:00:00Z");
+        }
+        fresh_gemini["command"]["data"]["groups"][1]["buckets"][0]["remaining_fraction"] = json!(0.2);
+        let w = gemini_windows(&fresh_gemini);
+        let gem_week = w.iter().find(|x| x["id"] == "seven_day").expect("primary Gemini weekly window kept at 100%");
+        assert_eq!((gem_week["label"].as_str(), gem_week["used"].as_f64()), (Some("Weekly"), Some(0.0)));
+        assert!(w.iter().any(|x| x["id"] == "seven_day_claude_and_gpt" && (x["used"].as_f64().unwrap() - 0.8).abs() < 1e-9));
         assert!(gemini_windows(&json!({"event": "result"})).is_empty());
         // agy's words when it cannot answer
         assert!(matches!(gemini_failed("Error: Please sign in to continue"), Some(Said::None)));

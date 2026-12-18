@@ -1,9 +1,20 @@
-/* Promos state: finished promo library, in-progress promo chats, form state, and sidebar selection. */
+/* Shorts library, in-progress chats and composition drafts. */
 import { api, TOKEN } from "../api";
 import { cell, store, type Chat } from "../store";
 import { baseName } from "../project/kind";
+import { inScope, type Scope, type Voice } from "./model";
 
-export type Card = { id: string; agent?: string; folder?: string; style?: string; duration?: number; created?: string; mtime?: number; caption_text?: string; check?: any };
+type Quality = { passed?: boolean; ok?: boolean; notes?: string[]; problems?: string[] };
+export type Card = {
+  id: string; project?: string; title?: string; guide_name?: string; guide_id?: string;
+  video?: string; learned_note?: string; caption?: string; checks?: Quality;
+  voice_model?: string; voice_tone?: string; agent?: string; folder?: string; style?: string;
+  duration?: number; created?: string; mtime?: number; caption_text?: string; check?: Quality;
+};
+export function qualityPassed(c: Card): boolean {
+  const check = c.check || c.checks;
+  return check?.passed ?? check?.ok ?? false;
+}
 export const lib = cell(new Map<string, Card>());
 export function upsert(card: Card | null | undefined) {
   if (!card?.id) return false;
@@ -12,9 +23,20 @@ export function upsert(card: Card | null | undefined) {
   lib.get().set(card.id, card); lib.poke();
   return true;
 }
-export async function loadPromos() { try { const r = await api("/api/promos"); (r.cards || []).forEach(upsert); } catch {} }
+export const libraryError = cell(""), libraryLoading = cell(false);
+export async function loadPromos() {
+  if (libraryLoading.get()) return;
+  libraryLoading.set(true);
+  try {
+    const r = await api("/api/shorts");
+    if (!Array.isArray(r.cards)) throw Error("Could not load shorts.");
+    r.cards.forEach(upsert);
+    libraryError.set("");
+  } catch { libraryError.set("Could not load shorts."); }
+  finally { libraryLoading.set(false); }
+}
 
-type PromoChat = { agent: string; title: string; at: number };
+type PromoChat = { agent: string; title: string; at: number; project?: string; previous?: string[] };
 let first: PromoChat[] = [];
 try { first = JSON.parse(localStorage.getItem("promo-chats") || "[]").filter((x: any) => typeof x?.agent === "string"); } catch {}
 export const prChats = cell(first);
@@ -27,7 +49,8 @@ export function promoProj(agent?: string): string | null {
   const c = (s.saved.chats || []).find((x: any) => x.id === agent);
   return c ? c.project || "" : null;
 }
-const promoHere = (agent?: string) => { const k = promoProj(agent); return k === null || k === "" || k === (store.get().nav.proj || ""); };
+export const scope = cell<Scope>("all");
+const visible = (x: {agent?: string; project?: string}) => inScope(scope.get(), store.get().nav, x.agent, x.project || promoProj(x.agent));
 export const chatKnown = (id?: string) => promoProj(id) !== null;
 
 export const styleName = (s?: string) => { const t = String(s || "").replace(/-/g, " "); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; };
@@ -36,12 +59,22 @@ export const promoWhen = (c: Card) => Date.parse(c.created || "") || (c.mtime ||
 
 const VIDEO = ["mp4", "mov", "mkv", "webm"], AUDIO = ["mp3", "wav", "m4a", "ogg"];
 const ext = (p: string) => (/\.([A-Za-z0-9]+)$/.exec(p) || ["", ""])[1].toLowerCase();
-export const form = cell({ clips: [] as string[], music: "", reference: "", style: "", length: 30, project: null as string | null, forProj: null as string | null, brief: "", voice: "", mute: false, msg: "", msgUntil: 0 });
+export const form = cell({
+  clips: [] as string[], music: "", references: [] as string[], guide: "", learn: true, length: 30,
+  target: null as string | null, options: null as Voice | null, brief: "", voice: "", mute: false, msg: "", msgUntil: 0,
+});
 export const setForm = (patch: Partial<ReturnType<typeof form.get>>) => form.set({ ...form.get(), ...patch });
 export function prNote(text: string) { setForm({ msg: text, msgUntil: Date.now() + 5000 }); setTimeout(() => form.poke(), 5100); }
 
-export function addPaths(paths: string[]) {
-  if (paths.length) promoPick.set("new");
+export const guideDraft = cell({ text: "", references: [] as string[], name: "", learn: true });
+export function addPaths(paths: string[], source?: "new") {
+  if (!source && promoPick.get() === "guides" && document.getElementById("pr-form")) {
+    const draft = guideDraft.get();
+    guideDraft.set({ ...draft, references: [...new Set([...draft.references, ...paths.filter(p => VIDEO.includes(ext(p)))])] });
+    document.getElementById("pr-form")?.classList.remove("drop");
+    return;
+  }
+  if (!source && paths.length) promoPick.set("new");
   const f = form.get(), clips = f.clips.slice(); let music = f.music, skipped = 0;
   document.getElementById("pr-form")?.classList.remove("drop");
   for (const p of paths) {
@@ -55,7 +88,7 @@ export function addPaths(paths: string[]) {
 }
 
 export const promoPick = cell("");
-export const herePromos = (): Card[] => [...lib.get().values()].filter((c) => promoHere(c.agent)).sort((a, b) => promoWhen(b) - promoWhen(a) || (b.mtime || 0) - (a.mtime || 0));
+export const herePromos = (): Card[] => [...lib.get().values()].filter(visible).sort((a, b) => promoWhen(b) - promoWhen(a) || (b.mtime || 0) - (a.mtime || 0));
 
 export function dayGroups(cards: Card[], now: number): [string, Card[]][] {
   const day = (t: number) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); }, today = day(now), groups: [string, Card[]][] = [];
@@ -68,30 +101,35 @@ export function dayGroups(cards: Card[], now: number): [string, Card[]][] {
   }
   return groups;
 }
+export const completed = (x: PromoChat) => [...lib.get().values()].find(c => c.agent === x.agent && !x.previous?.includes(c.id));
 export function makingNow(): PromoChat[] {
-  const madeBy = new Set([...lib.get().values()].map((c) => c.agent).filter(Boolean));
-  return prChats.get().filter((x) => !madeBy.has(x.agent) && promoHere(x.agent)).reverse();
+  return prChats.get().filter(x => !completed(x) && visible(x)).reverse();
 }
-export function chatState(p?: Chat) {
+export function chatState(p: Chat | undefined, at: number) {
+  // The start response can arrive before the chat's first live event. An existing
+  // target can still have last turn's "Done" or "Stopped" status here.
+  if (!p?.busy && Date.now() - at < 10000) return "Starting";
   if (!p) return "Closed";
   if (p.busy) return "Working" + (p.now ? " · " + p.now : "");
-  return p.last === "Needs you" || p.last === "Needs attention" || p.last === "Stopped" ? p.last : p.started ? "Finished without a promo" : "Starting";
+  return p.last === "Needs you" || p.last === "Needs attention" || p.last === "Stopped" ? p.last : p.started ? "Waiting" : "Starting";
 }
 export function pickNow(): string {
   const k = promoPick.get();
-  if (k === "new" || (k.startsWith("chat:") && makingNow().some((x) => "chat:" + x.agent === k))) return k;
+  if (k === "guides" || k === "publish" || k === "new" || (k.startsWith("chat:") && makingNow().some((x) => "chat:" + x.agent === k))) return k;
   const cards = herePromos();
-  return k && cards.some((c) => c.id === k) ? k : cards.length ? cards[0].id : "new";
+  return k && cards.some((c) => c.id === k) ? k : "new";
 }
-export const promoName = (c: Card) => (c.folder ? baseName(c.folder) : c.id || "Promo");
+export const promoName = (c: Card) => c.title || (c.folder ? baseName(c.folder) : c.id || "Short");
 export function promoTitle(): string {
   const k = pickNow();
-  if (k === "new") return "New promo";
+  if (k === "new") return "New short";
+  if (k === "guides") return "Style guides";
+  if (k === "publish") return "Publish & schedule";
   if (k.startsWith("chat:")) {
     const id = k.slice(5);
-    return store.get().chats.find((c) => c.id === id)?.name || prChats.get().find((y) => y.agent === id)?.title || "Promo";
+    return store.get().chats.find((c) => c.id === id)?.name || prChats.get().find((y) => y.agent === id)?.title || "Short";
   }
   const c = lib.get().get(k);
-  return c ? promoName(c) : "Promo";
+  return c ? promoName(c) : "Short";
 }
 export const promoSrc = (c: Card, what: string) => `/media/promo/${encodeURIComponent(c.id || "")}/${what}?t=${TOKEN}&v=${encodeURIComponent(String(c.mtime || c.created || ""))}`;

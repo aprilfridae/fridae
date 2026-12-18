@@ -32,6 +32,33 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Resolve optional release signing key
+        id: signing
+        shell: pwsh
+        env:
+          FRIDAE_UPDATE_SIGNING_KEY: ${{ secrets.FRIDAE_UPDATE_SIGNING_KEY }}
+          FRIDAE_UPDATE_PUBKEY_VAR: ${{ vars.FRIDAE_UPDATE_PUBKEY }}
+        run: |
+          $enabled = "false"
+          $keyPath = ""
+          if ($env:FRIDAE_UPDATE_SIGNING_KEY) {
+            $keyPath = Join-Path $env:RUNNER_TEMP "fridae-release.pem"
+            [System.IO.File]::WriteAllText($keyPath, $env:FRIDAE_UPDATE_SIGNING_KEY.TrimEnd() + "`n")
+            $pub = ""
+            try {
+              $pub = (& python -c "import pathlib,sys; sys.path.insert(0,'packaging'); import sign_release; print(sign_release.pubkey_hex_from_pem(pathlib.Path(sys.argv[1])))" $keyPath 2>$null | Out-String).Trim()
+              if ($LASTEXITCODE -ne 0) { $pub = "" }
+            } catch { $pub = "" }
+            if (-not $pub) { $pub = $env:FRIDAE_UPDATE_PUBKEY_VAR }
+            if (-not $pub) { Write-Error "could not derive FRIDAE_UPDATE_PUBKEY from FRIDAE_UPDATE_SIGNING_KEY"; exit 1 }
+            "FRIDAE_UPDATE_PUBKEY=$pub" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            $enabled = "true"
+          } else {
+            Write-Output "Release signing key not configured; building unsigned."
+          }
+          "enabled=$enabled" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "key_path=$keyPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - uses: actions/cache@v4
         with:
           path: ~\AppData\Local\pip\Cache
@@ -70,6 +97,31 @@ jobs:
           $version = (Select-String -Path python/rbxpaths.py -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
           ./packaging/windows/test-installer.ps1 -Setup build-out/Fridae-Setup.exe -Version $version
 
+      - name: Sign release archives (Ed25519)
+        if: ${{ steps.signing.outputs.enabled == 'true' }}
+        shell: pwsh
+        env:
+          SIGNING_KEY_PATH: ${{ steps.signing.outputs.key_path }}
+        run: |
+          $version = (Select-String -Path python/rbxpaths.py -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
+          $files = @("build-out/Fridae.zip", "build-out/Fridae-Setup.exe")
+          python packaging/sign_release.py sign --key $env:SIGNING_KEY_PATH --version $version @files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/sign_release.py verify --pubkey $env:FRIDAE_UPDATE_PUBKEY --version $version @files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($f in $files) {
+            if (-not (Test-Path -LiteralPath "$f.sig")) { Write-Error "missing signature for $f"; exit 1 }
+            if ((Get-Item -LiteralPath "$f.sig").Length -le 0) { Write-Error "empty signature for $f"; exit 1 }
+          }
+
+      - name: Remove temporary signing key
+        if: ${{ always() && steps.signing.outputs.enabled == 'true' }}
+        shell: pwsh
+        env:
+          SIGNING_KEY_PATH: ${{ steps.signing.outputs.key_path }}
+        run: |
+          if (Test-Path -LiteralPath $env:SIGNING_KEY_PATH) { Remove-Item -Force -LiteralPath $env:SIGNING_KEY_PATH }
+
       - name: The installer's logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
@@ -97,6 +149,7 @@ jobs:
           path: |
             build-out/Fridae.zip
             build-out/Fridae-Setup.exe
+            build-out/*.sig
 
   release:
     needs: windows
@@ -117,4 +170,8 @@ jobs:
         run: |
           case "$RELEASE_TAG" in *[!A-Za-z0-9._-]*) echo "::error::the release tag has characters a tag does not use"; exit 1 ;; esac
           case "$RELEASE_TAG" in -*|"") echo "::error::the release tag is empty or starts with a dash"; exit 1 ;; esac
-          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" build-out/Fridae.zip build-out/Fridae-Setup.exe
+          files=(build-out/Fridae.zip build-out/Fridae-Setup.exe)
+          shopt -s nullglob
+          sigs=(build-out/*.sig)
+          if [ "${#sigs[@]}" -gt 0 ]; then files+=("${sigs[@]}"); fi
+          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" "${files[@]}"

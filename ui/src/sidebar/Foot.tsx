@@ -4,7 +4,7 @@ import { api } from "../api";
 import { store, useStore } from "../store";
 import { H } from "../chat/host";
 import { host } from "../host";
-import { isGameProj } from "../project/kind";
+import { shortsEnabled } from "../promos/model";
 import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
 import { goScreen } from "../screen";
 import { AgentIcon, KnowledgeIcon } from "../ui/icons";
@@ -51,7 +51,7 @@ export function Foot() {
   const welcome = useStore((s) => !!(s.status as any)?.first_run);
   const off = useStore((s) => s.notConnected), usage = useStore((s) => s.usageOpen);
   const setup = useStore((s) => s.settings.open), routines = useStore((s) => s.routinesOpen);
-  const view = useStore((s) => s.nav.view), game = useStore((s) => isGameProj(s.nav.proj ?? s.nav.home));
+  const view = useStore((s) => s.nav.view), shorts = useStore(s => shortsEnabled(s.status, s.projects.find(p => p.path === (s.nav.proj ?? s.nav.home))));
   const said = off ? `Not connected: ${off.join(", ")}. Press to see how to fix it.` : undefined;
   const foot = useRef<HTMLDivElement>(null), seg = useRef<HTMLElement>(null);
   const here = setup ? "setup" : usage ? "usage" : routines ? "routines" : view === "promos" ? "promos" : view === "all" ? "all" : "chat";
@@ -60,7 +60,7 @@ export function Foot() {
     requestAnimationFrame(() => H.slideMark(seg.current));
     const t = setTimeout(() => H.slideMark(seg.current), 260);
     return () => clearTimeout(t);
-  }, [here, game]);
+  }, [here, shorts]);
   useEffect(() => {
     const el = foot.current;
     if (!el) return;
@@ -79,9 +79,9 @@ export function Foot() {
           <NavBtn id="b-ov" label="Knowledge" title="Knowledge: 3D map of projects, knowledge graph & what fridae knows" active={here === "all"} onClick={() => host.showAll()}>{KnowledgeIcon}</NavBtn>
           <NavBtn id="b-use" label="Usage" title="Usage" active={here === "usage"} onClick={() => (here === "usage" ? closeUsage() : openUsage())}>{UsageIcon}</NavBtn>
           <NavBtn id="b-setup" label="Settings" title="Settings" active={here === "setup"} onClick={() => (here === "setup" ? closeSetup() : openSetup())}>{SetupIcon}</NavBtn>
-          <NavBtn id="b-promos" label="Promos" title="Promos: promo videos made from your gameplay clips" active={here === "promos"} show={game} onClick={() => toPage("promos")}>{PromosIcon}</NavBtn>
+          <NavBtn id="b-promos" label="Shorts" title="Shorts" active={here === "promos"} show={shorts} onClick={() => toPage("promos")}>{PromosIcon}</NavBtn>
         </nav>
-        <button class="conn" id="b-conn" hidden={welcome || !off?.length} title={said} aria-label={said} onClick={() => openSetup(off?.every((x) => x === "Roblox Studio" || x === "Blender") ? "tools" : "connections")}>
+        <button class="conn" id="b-conn" hidden={welcome || !off?.length} title={said} aria-label={said} onClick={() => openSetup(off?.every((x) => x === "Roblox Studio" || x === "Blender") ? "tools" : "ais")}>
           <span class="dot miss" />
         </button>
       </div>

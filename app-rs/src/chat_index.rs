@@ -1022,7 +1022,7 @@ fn snippet_of_clean_pred(flat: &str, has_term: impl Fn(&str) -> bool) -> (String
         let mut start = if total <= SNIPPET_CHARS { 0 } else { first.saturating_sub(60).min(total - SNIPPET_CHARS) };
         if start > 0 && start < first
             && let Some(off) = (start..first.min(start + 18)).position(|i| is_sp(i))
-            && start + off + 1 <= first
+            && start + off < first
         { start += off + 1; }
         let avail = SNIPPET_CHARS - usize::from(start > 0);
         let mut end = (start + avail).min(total);

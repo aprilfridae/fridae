@@ -26,6 +26,9 @@ const KEYCHAIN_LIST_FILE: &str = "com.apple.security.plist";
 const SECURITY_LIMIT: Duration = Duration::from_secs(5);
 const SIGN_IN_PLACES: [&str; 8] = ["config", "data", ".credentials.json", ".claude.json", ".gemini", "Library", KEYCHAIN_KEY, "auth.json"];
 const CLAUDE_LINKED: [&str; 9] = ["settings.json", "skills", "plugins", "agents", "commands", "CLAUDE.md", "rules", "output-styles", "keybindings.json"];
+#[cfg(not(windows))]
+const GEMINI_LINKED: [&str; 2] = [".gitconfig", ".config/gh"];
+#[cfg(windows)]
 const GEMINI_LINKED: [&str; 1] = [".gitconfig"];
 const CODEX_LINKED: [&str; 1] = ["skills"];
 const CODEX_FILE_STORE_CONFIG: &str = "cli_auth_credentials_store = \"file\"\n";
@@ -72,8 +75,9 @@ pub fn base() -> PathBuf {
 
 pub fn name_ok(ai: &str, name: &str) -> bool {
     AIS.contains(&ai)
-        && name.strip_prefix(&format!("{ai}-2-"))
-            .is_some_and(|rest| (4..=16).contains(&rest.len()) && rest.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+        && name.strip_prefix(ai)
+            .and_then(|r| r.strip_prefix("-2-"))
+            .is_some_and(|rest| (4..=16).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
 }
 
 fn names_in(ai: &str, entry: &Value) -> Vec<String> {
@@ -108,6 +112,18 @@ pub fn list(ai: &str) -> Vec<String> {
         return if AIS.contains(&ai) { tags.iter().map(|tag| format!("{ai}-2-{tag}")).collect() } else { Vec::new() };
     }
     paths::setting_with(SETTING, |v| v.map(|m| names_in(ai, &m[ai])).unwrap_or_default())
+}
+
+/// Snapshot secondary-account names for all 5 AIs in a single settings lock.
+pub(crate) fn all_lists() -> [Vec<String>; 5] {
+    #[cfg(test)]
+    if STAND_IN.with(|s| s.borrow().is_some()) {
+        return std::array::from_fn(|i| list(AIS[i]));
+    }
+    paths::setting_with(SETTING, |v| {
+        let Some(m) = v else { return Default::default() };
+        std::array::from_fn(|i| names_in(AIS[i], &m[AIS[i]]))
+    })
 }
 
 pub fn any(ai: &str) -> bool { !list(ai).is_empty() }
@@ -234,9 +250,11 @@ pub fn add(ai: &str) -> Result<String, String> {
     let name = format!("{ai}-2-{}", paths::hex(&bytes));
     debug_assert!(name_ok(ai, &name));
     change_list(ai, |names| names.push(name.clone()));
+    invalidate_usable_cache();
     note_left(ai, None);
     if prepare_of(ai, &name).is_none() { return Err("Fridae could not make the account's folder.".to_string()); }
     let res = ready_of(ai, &name).map(|_| name).ok_or_else(|| "Fridae could not make a keychain for the account.".to_string());
+    invalidate_usable_cache();
     if res.is_ok() { crate::limits::wake_watch(); }
     res
 }
@@ -281,6 +299,7 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
     }
     let dir = dir.filter(|d| d.parent() == Some(base().as_path()) && real_folder(&base()))?;
     let gone = remove_folder(&dir);
+    invalidate_usable_cache();
     note_left(ai, (!gone).then(|| dir.clone()));
     crate::limits::wake_watch();
     if cfg!(not(test)) {
@@ -450,7 +469,7 @@ pub fn prepare_of(ai: &str, name: &str) -> Option<PathBuf> {
         "gemini" => prepare_in(&dir, &paths::home_dir(), &GEMINI_LINKED)
             .filter(|d| gemini_data_its_own(d) && !keychain_changed_in(d) && (!keychain_used() || list_its_own(d))),
         "chatgpt" => prepare_in(&dir, &users_codex(), &CODEX_LINKED).filter(|d| ensure_codex_file_store(d)),
-        "cursor" | "opencode" => prepare_in(&dir, &dir, &[]).filter(|_| usable_of(ai, name)),
+        "cursor" | "opencode" => prepare_in(&dir, &dir, &[]).filter(|d| usable_of_dir_uncached(ai, d)),
         "claude" => prepare_in(&dir, &users_claude(), &CLAUDE_LINKED),
         _ => None,
     }
@@ -488,12 +507,40 @@ pub fn ready_of_until(ai: &str, name: &str, stop: &dyn Fn() -> bool) -> Option<P
     (ai != "gemini" || keychain_open(&dir, stop)).then_some(dir)
 }
 
-fn usable_of(ai: &str, name: &str) -> bool {
-    let Some(dir) = folder_of(ai, name).filter(|d| in_accounts(d)) else { return false };
+type UsableCacheMap = HashMap<(String, String), (std::time::Instant, bool)>;
+static USABLE_CACHE: LazyLock<Mutex<UsableCacheMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn invalidate_usable_cache() {
+    USABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn usable_of_dir(ai: &str, name: &str, dir: &Path) -> bool {
+    if KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == dir)
+        || (ai == "gemini" && KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == dir))
+    {
+        return false;
+    }
+    if cfg!(not(test)) {
+        let guard = USABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, ok)) = guard.get(&(ai.to_string(), name.to_string()))
+            && at.elapsed() < Duration::from_secs(2)
+        {
+            return *ok;
+        }
+    }
+    let ok = usable_of_dir_uncached(ai, dir);
+    if cfg!(not(test)) {
+        USABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert((ai.to_string(), name.to_string()), (std::time::Instant::now(), ok));
+    }
+    ok
+}
+
+fn usable_of_dir_uncached(ai: &str, dir: &Path) -> bool {
+    if !in_accounts(dir) { return false; }
     let Some(base) = dir.parent() else { return false };
     if fs::symlink_metadata(base).is_ok() && !real_folder(base) { return false; }
-    let dir_exists = fs::symlink_metadata(&dir).is_ok();
-    if dir_exists && !real_folder(&dir) { return false; }
+    let dir_exists = fs::symlink_metadata(dir).is_ok();
+    if dir_exists && !real_folder(dir) { return false; }
     if matches!(ai, "cursor" | "opencode") && dir_exists {
         for sub in ["config", "data", "data/opencode", "state", "cache", "tmp"] {
             let path = dir.join(sub);
@@ -501,17 +548,22 @@ fn usable_of(ai: &str, name: &str) -> bool {
         }
     }
     if ai == "gemini" && dir_exists {
-        if !gemini_data_its_own(&dir) || keychain_changed_in(&dir) { return false; }
+        if !gemini_data_its_own(dir) || keychain_changed_in(dir) { return false; }
         if keychain_used() {
             let library = dir.join("Library");
             if [&library, &library.join("Keychains"), &library.join("Preferences")].iter().any(|s| fs::symlink_metadata(s).is_ok() && !real_folder(s))
-                || list_file(&dir) == ListFile::Changed
+                || list_file(dir) == ListFile::Changed
             {
                 return false;
             }
         }
     }
-    !KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).contains(&dir)
+    !KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == dir)
+}
+
+fn usable_of(ai: &str, name: &str) -> bool {
+    let Some(dir) = folder_of(ai, name) else { return false };
+    usable_of_dir(ai, name, &dir)
 }
 
 pub fn keychain_changed(ai: &str, name: &str) -> bool {
@@ -524,7 +576,11 @@ fn keychain_changed_in(home: &Path) -> bool {
     let mut noted = KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner());
     if noted.iter().any(|h| h == home) { return true; }
     let changed = !keychain_its_own(home, &paths::home_dir()) || (keychain_used() && list_file(home) == ListFile::Changed);
-    if changed { noted.push(home.to_path_buf()); }
+    if changed {
+        noted.push(home.to_path_buf());
+        drop(noted);
+        invalidate_usable_cache();
+    }
     changed
 }
 
@@ -706,6 +762,8 @@ fn keychain_open(home: &Path, stop: &dyn Fn() -> bool) -> bool {
     let mut failed = KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner());
     failed.retain(|f| f != home);
     if !open && !stop() { failed.push(home.to_path_buf()); }
+    drop(failed);
+    invalidate_usable_cache();
     open
 }
 
@@ -755,7 +813,7 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
             if fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink()) && !to.exists() {
                 let _ = fs::remove_file(&to);
             }
-            if from.exists() && fs::symlink_metadata(&to).is_err() {
+            if from.exists() && fs::symlink_metadata(&to).is_err() && parent_its_own(dir, &to) {
                 let _ = std::os::unix::fs::symlink(&from, &to);
             }
         }
@@ -787,6 +845,29 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
     }
     #[cfg(not(any(unix, windows)))]
     let _ = (users, names);
+}
+
+/// Make the home folders leading to a nested link (for example `.config/gh`) without following links out of it.
+#[cfg(unix)]
+fn parent_its_own(dir: &Path, to: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(parent) = to.parent() else { return false };
+    let Ok(rel) = parent.strip_prefix(dir) else { return false };
+    let mut cur = dir.to_path_buf();
+    for part in rel.components() {
+        cur.push(part);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) => {
+                if is_link(&m) || !m.is_dir() { return false; }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if fs::create_dir(&cur).is_err() { return false; }
+                let _ = fs::set_permissions(&cur, fs::Permissions::from_mode(0o700));
+            }
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 #[cfg(windows)]
@@ -1307,16 +1388,24 @@ pub fn in_words(until: f64, now: f64) -> String {
 
 pub fn state() -> Value {
     let now = paths::now_secs();
-    let mut out = Map::new();
-    for ai in AIS {
-        let accounts: Vec<Value> = list(ai).iter().enumerate().map(|(i, name)| {
-            let usable = usable_of(ai, name);
+    let lists = all_lists();
+    let base_dir = base();
+    let has_used = with_stamp_map(&USED, false, |m| !m.is_empty()).1;
+    let has_left = LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| !m.is_empty());
+    let mut out = Map::with_capacity(AIS.len());
+    for (idx, ai) in AIS.iter().copied().enumerate() {
+        let accounts: Vec<Value> = lists[idx].iter().enumerate().map(|(i, name)| {
+            let dir = base_dir.join(name);
+            let changed = ai == "gemini" && in_accounts(&dir) && real_folder(&dir) && keychain_changed_in(&dir);
+            let usable = !changed && usable_of_dir(ai, name, &dir);
+            let used = if has_used { used_until_of(ai, Some(name), now) } else { None };
             json!({"n": place(i), "name": name, "id": id_of(ai, name), "broken": !usable,
-                   "ready": usable && signed_in_of(ai, name), "changed": keychain_changed(ai, name),
-                   "used": used_until_of(ai, Some(name), now)})
+                   "ready": usable && signed_in_of(ai, name), "changed": changed,
+                   "used": used})
         }).collect();
-        let left: Vec<String> = left(ai).iter().map(|d| d.display().to_string()).collect();
-        out.insert(ai.to_string(), json!({"offered": offered(ai), "why_not": not_offered_why(ai), "used": used_until_of(ai, None, now), "accounts": accounts, "left": left, "most": MOST}));
+        let left: Vec<String> = if has_left { left(ai).iter().map(|d| d.display().to_string()).collect() } else { Vec::new() };
+        let own_used = if has_used { used_until_of(ai, None, now) } else { None };
+        out.insert(ai.to_string(), json!({"offered": offered(ai), "why_not": not_offered_why(ai), "used": own_used, "accounts": accounts, "left": left, "most": MOST}));
     }
     Value::Object(out)
 }
@@ -1430,6 +1519,41 @@ mod tests {
         remove_folder(&second);
         assert!(!second.exists());
         assert!(users.join("skills").join("mine").join("SKILL.md").is_file() && users.join("plugins").is_dir() && users.join(".claude.json").is_file(), "the user's own setup is untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gemini_home_shares_the_hosts_github_login_but_keeps_its_own() {
+        let root = paths::test_dir("accounts-gh-link");
+        let _ = fs::remove_dir_all(&root);
+        let (users, base) = (root.join("users"), root.join("accounts"));
+        fs::create_dir_all(users.join(".config").join("gh")).unwrap();
+        fs::write(users.join(".config").join("gh").join("hosts.yml"), "github.com: {}\n").unwrap();
+        fs::create_dir_all(&base).unwrap();
+        let home = base.join("gemini-2-aaaaaa");
+        assert_eq!(prepare_in(&home, &users, &GEMINI_LINKED), Some(home.clone()));
+        let link = home.join(".config").join("gh");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the host's gh login is ready in the second home");
+        assert_eq!(fs::read_to_string(link.join("hosts.yml")).unwrap(), "github.com: {}\n");
+        // a gh config the account already has of its own is left alone
+        let own = base.join("gemini-2-bbbbbb");
+        fs::create_dir_all(own.join(".config").join("gh")).unwrap();
+        fs::write(own.join(".config").join("gh").join("hosts.yml"), "own\n").unwrap();
+        assert_eq!(prepare_in(&own, &users, &GEMINI_LINKED), Some(own.clone()));
+        assert!(fs::symlink_metadata(own.join(".config").join("gh")).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()));
+        assert_eq!(fs::read_to_string(own.join(".config").join("gh").join("hosts.yml")).unwrap(), "own\n");
+        // a nested link is never made through a linked folder in the second home
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let trapped = base.join("gemini-2-cccccc");
+        fs::create_dir_all(&trapped).unwrap();
+        std::os::unix::fs::symlink(&outside, trapped.join(".config")).unwrap();
+        link_into(&trapped, &users, &[".config/gh"]);
+        assert!(fs::symlink_metadata(outside.join("gh")).is_err(), "no link was made through the account's linked .config");
+        // removing the account leaves the user's own login alone
+        assert!(remove_folder(&home));
+        assert!(users.join(".config").join("gh").join("hosts.yml").is_file());
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A fake user's Claude folder (skills with a file in it, settings, memory) and an account's folder beside it.

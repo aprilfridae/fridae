@@ -46,7 +46,7 @@ def _install(a):
 def _action(name, **fixed):
     def run(a):
         from rbxpromo import tool
-        args = {**{k: getattr(a, k, None) for k in ("paths", "path", "recipe", "text", "voice", "out", "layout", "lang")}, **fixed}
+        args = {**{k: getattr(a, k, None) for k in ("paths", "path", "recipe", "text", "voice", "tone", "seed", "best_of", "out", "layout", "lang")}, **fixed}
         step = {"last": -1}
 
         def progress(x):
@@ -68,8 +68,12 @@ def register(sub):
          [(("paths",), {"nargs": "+"}), (("--out",), {"help": "folder for the frame sheets"})]),
         ("reference", "break a saved reference video into shots, words and beats", _action("reference"),
          [(("path",), {}), (("--out",), {"help": "folder for the sheet"})]),
-        ("voice", "speak text with the local voice", _action("voice"),
-         [(("text",), {}), (("--voice",), {"help": "voice name (default af_heart)"}), (("--out",), {"help": "wav file to write"})]),
+        ("voice", "speak text with the local voice (Caramel-2 or Kokoro)", _action("voice"),
+         [(("text",), {}), (("--voice",), {"help": "voice name (e.g. caramel-2-female, caramel-2-male, af_heart)"}),
+          (("--tone",), {"help": "Caramel-2 delivery tone (normal, thinking, happy, excited, serious, shout)"}),
+          (("--seed",), {"type": int, "help": "Caramel-2 random seed"}),
+          (("--best-of",), {"dest": "best_of", "type": int, "help": "Caramel-2 takes to pick from (1-4)"}),
+          (("--out",), {"help": "wav file to write"})]),
         ("transcribe", "word timings of a voice or song file", _action("transcribe"),
          [(("path",), {}), (("--lang",), {"default": "en"})]),
         ("render", "render a promo.json recipe, then check it", _action("render"),
@@ -79,6 +83,9 @@ def register(sub):
           (("--layout",), {"help": "default: layout.json beside the video"})]),
         ("styles", "list the styles with a still of each", _action("styles"),
          [(("--out",), {"help": "folder for the stills"})]),
+        ("run-due", "publish any scheduled Instagram/TikTok shorts that are now due", _action("run_due"), []),
+        ("guides", "list learned Shorts style guides", _action("guide_list"), []),
+        ("connections", "list connected YouTube/Instagram/TikTok accounts", _action("connections"), []),
     ):
         x = s.add_parser(cmd, help=help_text)
         for flags, kw in opts:

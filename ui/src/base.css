@@ -398,6 +398,7 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .r-sel option { background: var(--raised); color: var(--text); }
 .r-note { font-size: 13px; color: var(--dim); margin: 8px 0 0; min-height: 1.4em; }
 .r-note:empty { min-height: 0; margin: 0; }
+#np-git-row { gap: 10px 24px; flex-wrap: wrap; }
 .np-make { display: grid; gap: 4px; padding: 16px; border-radius: var(--r-l); background: var(--panel); border: 1px solid var(--outline); max-width: 640px; }
 .np-kind { margin: 0 0 8px; align-self: start; justify-self: start; }
 .np-kind button { height: 32px; padding: 0 16px; font-size: 14px; }
@@ -412,26 +413,15 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .eng-row.compact { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; padding: 8px 8px 8px 16px; border-radius: var(--r-m); border: 1px solid var(--outline); background: var(--panel); }
 .eng-row.compact .sub { margin: 0; flex: 1; min-width: 200px; }
 .eng-row.compact .eng-bar, .eng-row.compact .eng-error { flex-basis: 100%; margin: 0; }
-.pr-form { display: grid; gap: 16px; margin-top: 12px; padding: 16px; border-radius: var(--r-l); background: var(--panel); border: 1px solid var(--outline); transition: border-color 140ms ease; }
-.pr-form.off .pr-field, .pr-form.off .pr-more > div { pointer-events: none; }
-.pr-form.off :is(.pill, .pr-style, .pr-text, .seg, .r-sel, input, .pr-brief, .pr-attach) { opacity: 0.5; }
 .pr-label { display: block; font-size: 13px; font-weight: 600; margin: 0 0 8px; }
 .pr-label small { font-weight: 400; color: var(--faint); margin-left: 8px; }
 .pr-field .sub { margin: 8px 0 0; font-size: 13px; }
-.pr-files { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; }
-.pr-file { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: var(--h-s); padding: 0 4px 0 12px; border-radius: 999px; background: var(--hover); border: 1px solid var(--outline); font-size: 12px; }
-.pr-file button { flex: none; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: var(--dim); }
-.pr-styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
-.pr-style { display: flex; flex-direction: column; text-align: left; padding: 4px; min-width: 0; border-radius: var(--r-m); border: 1px solid var(--outline); background: var(--raised); transition: border-color 140ms ease, background-color 140ms ease; }
-.pr-style[aria-pressed="true"] { border-color: var(--text); background: var(--press); }
-.pr-style .still { display: grid; place-items: center; width: 100%; aspect-ratio: 9 / 16; border-radius: var(--r-s); background: #000; object-fit: cover; color: var(--faint); font-size: 12px; text-align: center; padding: 0 8px; box-sizing: border-box; }
-.pr-style b { font-size: 13px; font-weight: 600; margin: 8px 4px 0; }
-.pr-style small { font-size: 12px; color: var(--dim); line-height: 1.35; margin: 2px 4px 4px; }
-.pr-text { display: block; width: 100%; box-sizing: border-box; resize: vertical; padding: 8px 12px; border-radius: var(--r-s); border: 1px solid var(--outline); background: var(--raised); font: 14px/1.5 var(--sans); color: var(--text); outline: none; -webkit-user-select: text; user-select: text; }
-.pr-more > summary { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); cursor: pointer; list-style: none; border-radius: calc(var(--r-s) * 0.5); }
+.pr-text { display: block; width: 100%; box-sizing: border-box; resize: none; padding: 8px 12px; border-radius: var(--r-s); border: 1px solid var(--outline); background: var(--raised); font: 14px/1.5 var(--sans); color: var(--text); outline: none; -webkit-user-select: text; user-select: text; }
+.pr-more > summary { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; overflow-wrap: anywhere; font-size: 13px; color: var(--dim); cursor: pointer; list-style: none; border-radius: calc(var(--r-s) * 0.5); }
 .pr-more > summary svg { transition: transform 180ms var(--ease); }
 .pr-more[open] > summary svg { transform: rotate(90deg); }
-.pr-more > div { display: grid; gap: 16px; margin-top: 16px; }
+.pr-more:not([open]) > div { display: none; }
+.pr-more[open] > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 .pr-go { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .promo-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 8px 0 16px; font-size: 14px; }
 .top-run { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--faint); white-space: nowrap; }
@@ -593,21 +583,21 @@ body:not(.promos):not(.newproj) .stage:has(.headfold) > .top { border-bottom-col
 .ask .act, .np-make .keyrow, .eng-row.compact .act, .pr-field .act, .pr-field .act .sub, .pr-go .r-note, .modal .act { margin: 0; }
 .c-row :is(.act, .notice), .start .sub, .np-make .act { margin: 8px 0 0; }
 .steps.done, .prose p, .np-make .kind-note { margin: 0 0 8px; }
-.pk-m-t b, .pk-m-t small, .bd-m > span:not(.dot), .bd-to, .pr-file span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pk-m-t b, .pk-m-t small, .bd-m > span:not(.dot), .bd-to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-transparent="1"], html:not(.mac) ::-webkit-scrollbar-corner, .slide-host.marked > .on, .slide-host.marked > .on:hover, .xp-link.gone:hover { background: transparent; }
 .seg button:active:not(:disabled), .tab:active, .title:hover, .title[aria-expanded="true"], .xp-link:hover, .bd-m:hover, .bd-opt:hover, .bd-opt.sel { background: var(--hover); }
 .chip:active, .proj:active, .s-row:active, .opt:active:not(:disabled), .pk-ai:active, .xp-link:active, .bd-opt:active, .run-play:hover, .pk-ai[aria-checked="true"], :is(.pk-m, .pk-er):active, .k-merged .bd-k { background: var(--press); }
-.seg button.on, .tab.on, .pr-file button:hover { background: var(--press); color: var(--text); }
+.seg button.on, .tab.on { background: var(--press); color: var(--text); }
 .hf-tab:hover, .fp:hover { color: var(--text); background: none; }
 .ai-tag, .hello h1 span, :is(#now, .composer .c-now) :is(.now, .sel), .send[disabled], .slash span, .bd-l.mine .bd-text, .promo-line span { color: var(--dim); }
 .switch:hover, .switch[aria-checked="true"], .seg button:hover, .tab:hover, .tag .linkish:hover, .moreinfo summary:hover, .moreinfo[open] summary, .chathead .meta .linkish, .step.live, .fold:hover, .undo-turn:hover, .xp-link:hover .xp-go, .xp-link:focus-visible .xp-go, .start .warn, .sub.warn, .send.stop, .bd-head small .linkish:hover, .k-done .bd-k, .k-merged .bd-k, .bd-hint.bad, .pr-more > summary:hover, .top-run .linkish, .cp-list button:hover, .fp.live, .fp[aria-selected="true"] { color: var(--text); }
 #pd-out.warn { color: var(--bad-ink); }
 .keyrow input:focus, .field:focus, :is(#model-menu, .model-menu) .mfind:focus-within, .r-sel:focus-visible, .pr-text:focus, .modal .keyrow input:focus, .modal .field:focus { border-color: var(--focus); }
-.shot:hover, .pr-style:hover { border-color: var(--outline); }
+.shot:hover { border-color: var(--outline); }
 .light.on img, .menu.down.on, .headfold.out .hf-in > * { transform: none; }
 .att:hover button, .att button:focus-visible, .opt:disabled b, .pk-ai:hover .ai-logo, .pk-ai[aria-checked="true"] .ai-logo, .hf-tab.saying .hf-say { opacity: 1; }
 :is(body.setup #sd, body.usage #ud, body.routines #rd) > *, .hf-dim.on, .main > .dock > * { pointer-events: auto; }
-html:not(.mac) ::-webkit-scrollbar-button, :is(.moreinfo, .pr-more) > summary::-webkit-details-marker, .sys-line:has(+ .sys-line), .ask.done :is(p, pre, .act, .wait), .send[disabled] .stars, .send.stop .stars, .send .i-stop, .send.stop .i-send, .pk-ais::-webkit-scrollbar, .fold-pills::-webkit-scrollbar, :is(#model-menu, .model-menu) .mfind input::-webkit-search-cancel-button, .bd-l.cont .bd-meta, body.promos .body, body.newproj .body, body.all .body, .eng-row.compact .act:has(.eng-install[hidden]), .eng-row.compact.ready, .rv-item.done > :not(.rv-said), :is(.notice, .chathead .meta, .hello-needs, .pk-models .notice, .bd-who, .bd-k, .eng-row .eng-error, .pr-files, .rv-err, #pd-changes, #pd-out, #pd-log):empty, body.all .stage > .top::before, body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::before, .hf-tab .tab-shape .s { display: none; }
+html:not(.mac) ::-webkit-scrollbar-button, :is(.moreinfo, .pr-more) > summary::-webkit-details-marker, .sys-line:has(+ .sys-line), .ask.done :is(p, pre, .act, .wait), .send[disabled] .stars, .send.stop .stars, .send .i-stop, .send.stop .i-send, .pk-ais::-webkit-scrollbar, .fold-pills::-webkit-scrollbar, :is(#model-menu, .model-menu) .mfind input::-webkit-search-cancel-button, .bd-l.cont .bd-meta, body.promos .body, body.newproj .body, body.all .body, .eng-row.compact .act:has(.eng-install[hidden]), .eng-row.compact.ready, .rv-item.done > :not(.rv-said), :is(.notice, .chathead .meta, .hello-needs, .pk-models .notice, .bd-who, .bd-k, .eng-row .eng-error, .rv-err, #pd-changes, #pd-out, #pd-log):empty, body.all .stage > .top::before, body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::before, .hf-tab .tab-shape .s { display: none; }
 .send.stop .i-stop, .pk-m[aria-selected="true"] .tick, .bd-ac.on, body.promos #promos, body.newproj #newproj, body.all #allproj, .rv-item.done .rv-said { display: block; }
 
 @media (max-width: 980px) { :root { --side-col: min(var(--side-w, 232px), 40vw); } .nav .tab { padding: 0 8px; } }

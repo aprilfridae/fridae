@@ -22,9 +22,10 @@ INSTRUCTIONS = (
 ROBLOX_TOOLS = frozenset({
     "rbx_studio_snippet", "rbx_blender", "rbx_texture", "rbx_check_images", "rbx_icon", "rbx_animation",
     "rbx_studio_lock", "rbx_generate_texture", "rbx_vfx_package", "rbx_project", "rbx_economy",
-    "rbx_research", "rbx_market", "rbx_promo", "rbx_guide", "rbx_doctor",
+    "rbx_research", "rbx_market", "rbx_guide", "rbx_doctor",
 })
 PROJECT_TOOLS = frozenset({"rbx_codemap", "rbx_board"})
+SHORTS_TOOLS = frozenset({"rbx_promo"})
 PREFACE = (
     "> How to read this guide from an MCP client: tool names such as `execute_luau`, `screen_capture` or\n"
     "> `open_cloud_invoke` belong to the Roblox Studio MCP server. Where it says to run `rbx.py <command>`, you can\n"
@@ -50,11 +51,15 @@ def _general_instructions():
     proj = os.environ.get("RBXKIT_PROJECT", "").strip()
     extra = (" rbx_codemap maps project code before grep/reads; rbx_board tracks todo/doing/needs/done cards."
              if proj or "RBXKIT_PROJECT" not in os.environ else "")
+    shorts = " rbx_promo creates vertical Shorts and Caramel-2/Kokoro voiceovers." if shorts_on() else ""
     return ("rbxkit: Fridae tools. rbx_vault searches/saves persistent notes and profile; rbx_skill lists/loads skills; "
-            "rbx_image creates/crops images; rbx_video inspects video." + extra)
+            "rbx_image creates/crops images; rbx_video inspects video." + shorts + extra)
 
 def roblox_on():
     return os.environ.get("RBXKIT_ROBLOX", "1").strip() != "0"
+
+def shorts_on():
+    return os.environ.get("RBXKIT_SHORTS", "1").strip() != "0"
 
 def project_on():
     return "RBXKIT_PROJECT" not in os.environ or bool(os.environ.get("RBXKIT_PROJECT", "").strip())
@@ -63,6 +68,8 @@ def listed_tools():
     tools = TOOLS + _extra_tools()
     if not roblox_on():
         tools = [t for t in tools if t[0] not in ROBLOX_TOOLS]
+    if not shorts_on():
+        tools = [t for t in tools if t[0] not in SHORTS_TOOLS]
     return [t for t in tools if t[0] not in PROJECT_TOOLS] if not project_on() else tools
 
 def fill(text):
@@ -842,11 +849,17 @@ def t_promo(a):
     if fn is None:
         return result("Unknown action '%s'. Actions: %s, job." % (action, ", ".join(tool.ACTIONS)), False)
     if action in tool.NEEDS_ENGINE:
-        st = engine.status()
-        if not st["ready"]:
-            return result("The promo engine is not installed. Install the promo engine in Setup (about %s MB; it continues if "
-                          "interrupted). Missing parts: %s." % (st["download_mb"], ", ".join(st["missing"])), False)
-    args = {k: a.get(k) for k in ("paths", "path", "recipe", "text", "voice", "out", "layout", "lang")}
+        caramel_voice = action == "voice" and str(a.get("voice") or "").strip().lower().startswith("caramel-2")
+        if not caramel_voice:
+            st = engine.status()
+            if not st["ready"]:
+                return result("The promo engine is not installed. Install the promo engine in Setup (about %s MB; it continues if "
+                              "interrupted). Missing parts: %s." % (st["download_mb"], ", ".join(st["missing"])), False)
+    args = {k: a.get(k) for k in (
+        "paths", "path", "recipe", "text", "voice", "tone", "seed", "best_of", "out", "layout", "lang",
+        "name", "prompt", "references", "guide_id", "lesson", "rules", "auto_learn",
+        "platform", "publish_at", "short_id", "title", "caption", "chat_id", "video_url", "tiktok_mode", "id",
+    )}
     try:
         if action == "render":
             job = _start_promo_job(fn, args)
@@ -1523,15 +1536,27 @@ TOOLS = [
              "column": _e(["todo", "doing", "needs", "done"], "add (default doing) / move"),
              "id": _s("move/update: the card's id from list or add")}, ["action"]), t_board),
     ("rbx_promo",
-     "Make vertical promo videos for a game (TikTok, Shorts, Reels): probe clips, render a recipe, check it. "
-     "Read the guide first: rbx_guide topic `promo`. A long render returns a job id; poll it with action 'job'.",
-     schema({"action": _e(["status", "probe", "reference", "voice", "transcribe", "render", "check", "styles", "job"]),
-             "paths": _a("probe: clip files"), "path": _s("reference, transcribe: the media file; check: the rendered promo.mp4"),
-             "recipe": _s("render, check: path of promo.json"), "text": _s("voice: the words to speak"),
-             "voice": _s("voice: voice name, default af_heart"),
+     "Make vertical Shorts from any clips: probe, speak voiceovers (Caramel-2/Kokoro), learn style guides from TikToks, render, check, and schedule to YouTube/Instagram/TikTok. Read rbx_skill load promo (or rbx_guide topic promo). Poll slow renders with action 'job'.",
+     schema({"action": _e(["status", "probe", "reference", "voice", "transcribe", "render", "check", "styles", "job",
+                           "guide_list", "guide_create", "guide_learn", "guide_delete",
+                           "connections", "schedule", "scheduled_list", "schedule_cancel"]),
+             "paths": _a("probe: clip files"), "path": _s("reference, transcribe, check, schedule: media file"),
+             "recipe": _s("render, check: path of promo.json"), "text": _s("voice: words to speak (Caramel-2 supports <p:200>, <p:500>, <p:900> pauses)"),
+             "voice": _s("voice: caramel-2-female, caramel-2-male, or Kokoro voice (e.g. af_heart)"),
+             "tone": _e(["normal", "thinking", "happy", "excited", "serious", "shout"], "voice (Caramel-2): delivery tone, default normal"),
+             "seed": _i("voice (Caramel-2): random seed for another take"),
+             "best_of": _i("voice (Caramel-2): parallel takes to pick from (1-4, default 4)"),
              "out": _s("output folder (probe, reference, styles, render) or wav file (voice)"),
-             "layout": _s("check: path of layout.json (default: the one beside the video)"),
-             "lang": _s("transcribe: the spoken language, default en"), "id": _s("job: the id render returned")}, ["action"]), t_promo),
+             "layout": _s("check: path of layout.json"), "lang": _s("transcribe: language, default en"),
+             "id": _s("job / schedule_cancel: id"),
+             "name": _s("guide_create: style guide name"), "prompt": _s("guide_create: plain-English style description"),
+             "references": _a("guide_create / guide_learn: TikTok/Reel/Short URLs or local video paths"),
+             "guide_id": _s("guide_learn / guide_delete: style guide id"), "lesson": _s("guide_learn: learned rule or takeaway"),
+             "platform": _e(["youtube", "instagram", "tiktok"], "schedule: target platform"),
+             "publish_at": _s("schedule: ISO-8601 timestamp (e.g. 2026-12-18T17:00:00Z)"),
+             "short_id": _s("schedule: finished Short card id"), "title": _s("schedule / guide_learn: video title"),
+             "caption": _s("schedule: post caption & hashtags"), "video_url": _s("schedule (instagram): public HTTPS video URL"),
+             "tiktok_mode": _e(["inbox", "direct"], "schedule (tiktok): inbox draft or direct post")}, ["action"]), t_promo),
 ]
 HANDLERS = {name: fn for name, _, _, fn in TOOLS}
 
@@ -1553,6 +1578,8 @@ def handle(msg, began=None, placed=None):
         name = params.get("name")
         if name in ROBLOX_TOOLS and not roblox_on():
             raise KeyError("%s is for Roblox projects. This chat's project is not marked as one (the user can mark it in the project's settings)." % name)
+        if name in SHORTS_TOOLS and not shorts_on():
+            raise KeyError("%s is only available when the optional Shorts panel is enabled (Settings > General > Optional panels or project settings)." % name)
         if name in PROJECT_TOOLS and not project_on():
             raise KeyError("%s requires a project folder in this chat." % name)
         fn = _handler(name)

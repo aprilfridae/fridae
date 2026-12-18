@@ -31,6 +31,38 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Resolve optional release signing key
+        id: signing
+        shell: bash
+        env:
+          FRIDAE_UPDATE_SIGNING_KEY: ${{ secrets.FRIDAE_UPDATE_SIGNING_KEY }}
+          FRIDAE_UPDATE_PUBKEY_VAR: ${{ vars.FRIDAE_UPDATE_PUBKEY }}
+        run: |
+          enabled=false
+          key=""
+          if [ -n "$FRIDAE_UPDATE_SIGNING_KEY" ]; then
+            if command -v brew >/dev/null 2>&1; then
+              ossl="$(brew --prefix openssl@3 2>/dev/null || true)"
+              if [ -n "$ossl" ] && [ -x "$ossl/bin/openssl" ]; then
+                export PATH="$ossl/bin:$PATH"
+              fi
+            fi
+            key="$RUNNER_TEMP/fridae-release.pem"
+            (umask 077; printf '%s\n' "$FRIDAE_UPDATE_SIGNING_KEY" > "$key")
+            pub=""
+            if ! pub="$(python3 -c 'import pathlib,sys; sys.path.insert(0,"packaging"); import sign_release; print(sign_release.pubkey_hex_from_pem(pathlib.Path(sys.argv[1])))' "$key" 2>/dev/null)"; then
+              pub=""
+            fi
+            if [ -z "$pub" ]; then pub="$FRIDAE_UPDATE_PUBKEY_VAR"; fi
+            if [ -z "$pub" ]; then echo "::error::could not derive FRIDAE_UPDATE_PUBKEY from FRIDAE_UPDATE_SIGNING_KEY"; exit 1; fi
+            echo "FRIDAE_UPDATE_PUBKEY=$pub" >> "$GITHUB_ENV"
+            enabled=true
+          else
+            echo "Release signing key not configured; building unsigned."
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+          echo "key_path=$key" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache@v4
         with:
           path: ~/Library/Caches/pip
@@ -52,12 +84,41 @@ jobs:
       - name: Build the app and the .dmg
         run: python packaging/build_mac.py
 
+      - name: Sign release archives (Ed25519)
+        if: ${{ steps.signing.outputs.enabled == 'true' }}
+        shell: bash
+        env:
+          SIGNING_KEY_PATH: ${{ steps.signing.outputs.key_path }}
+        run: |
+          if command -v brew >/dev/null 2>&1; then
+            ossl="$(brew --prefix openssl@3 2>/dev/null || true)"
+            if [ -n "$ossl" ] && [ -x "$ossl/bin/openssl" ]; then
+              export PATH="$ossl/bin:$PATH"
+            fi
+          fi
+          version="$(python3 -c 'import sys; sys.path.insert(0,"python"); import rbxpaths; print(rbxpaths.VERSION)')"
+          shopt -s nullglob
+          files=(build-out/Fridae-macOS.dmg build-out/Fridae-macOS-*.tar.gz)
+          python3 packaging/sign_release.py sign --key "$SIGNING_KEY_PATH" --version "$version" "${files[@]}"
+          python3 packaging/sign_release.py verify --pubkey "$FRIDAE_UPDATE_PUBKEY" --version "$version" "${files[@]}"
+          for f in "${files[@]}"; do
+            test -s "$f.sig" || { echo "::error::missing signature for $f"; exit 1; }
+          done
+
+      - name: Remove temporary signing key
+        if: ${{ always() && steps.signing.outputs.enabled == 'true' }}
+        shell: bash
+        env:
+          SIGNING_KEY_PATH: ${{ steps.signing.outputs.key_path }}
+        run: rm -f -- "$SIGNING_KEY_PATH"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Fridae-macOS
           path: |
             build-out/Fridae-macOS.dmg
             build-out/Fridae-macOS-*.tar.gz
+            build-out/*.sig
 
       - name: Start the app and record where it is
         if: ${{ inputs.try_open }}
@@ -106,4 +167,6 @@ jobs:
         run: |
           case "$RELEASE_TAG" in *[!A-Za-z0-9._-]*) echo "::error::the release tag has characters a tag does not use"; exit 1 ;; esac
           case "$RELEASE_TAG" in -*|"") echo "::error::the release tag is empty or starts with a dash"; exit 1 ;; esac
-          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" build-out/Fridae-macOS.dmg build-out/Fridae-macOS-*.tar.gz
+          shopt -s nullglob
+          files=(build-out/Fridae-macOS.dmg build-out/Fridae-macOS-*.tar.gz build-out/*.sig)
+          gh release upload --clobber --repo "$REPO" -- "$RELEASE_TAG" "${files[@]}"

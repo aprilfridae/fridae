@@ -321,7 +321,9 @@ fn stem(w: &str) -> String {
 }
 
 fn surface_words(text: &str) -> Vec<String> {
-    let content = |w: &str| (w.len() > 2 || SHORT_WORDS.contains(&w)) && !STOP.contains(&w);
+    static STOP_SET: std::sync::LazyLock<HashSet<&'static str>> =
+        std::sync::LazyLock::new(|| STOP.iter().copied().collect());
+    let content = |w: &str| (w.len() > 2 || SHORT_WORDS.contains(&w)) && !STOP_SET.contains(w);
     text.to_lowercase()
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
         .map(|w| w.trim_matches('\''))
@@ -593,7 +595,7 @@ fn refusal(why: &str) -> Value { json!({"ok": false, "error": why}) }
 pub fn api_get() -> Value {
     let (skills, pending) = (cli_json(&["index", "--json"]), cli_json(&["pending", "--json"]));
     advise_open();
-    let sorted = paths::load_config().get(SORTED_KEY).cloned().unwrap_or(Value::Null);
+    let sorted = paths::load_config_arc().get(SORTED_KEY).cloned().unwrap_or(Value::Null);
     let left = crate::categories::left(&PATHS.home);
     match (skills, pending) {
         (Some(s), Some(p)) => json!({"skills": s, "pending": p, "sorted": sorted, "left": left}),
@@ -863,7 +865,7 @@ pub fn upkeep_watch() {
         std::thread::sleep(UPKEEP_LOOK);
         if crate::agents::shutting() { return; }
         if failed.is_some_and(|t| t.elapsed() < RETRY) { continue; }
-        let last = paths::load_config().get(UPKEEP_KEY).and_then(Value::as_f64);
+        let last = paths::load_config_arc().get(UPKEEP_KEY).and_then(Value::as_f64);
         let busy = crate::agents::agents().iter().any(|a| a.busy());
         if upkeep_due(last, paths::now_secs(), busy) {
             let out = check_notes();

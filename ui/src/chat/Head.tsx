@@ -14,7 +14,7 @@ import { FindBar, finder, findClose } from "./Find";
 import { ChangesSheet, changesShown, changesClose, changesToggle, changesPrefetch, sheet, peek, peekShown, SeeChanges } from "../changes/Changes";
 import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
-import { lib, promoPick, promoTitle } from "../promos/lib";
+import { lib, promoPick, promoTitle, scope } from "../promos/lib";
 import { Skyline } from "../project/Skyline";
 import { Chevron, ChangesIcon } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
@@ -76,6 +76,7 @@ const TopNote = ({ note }: { note: Note }) => <div class="top-note"><FeedbackTex
 export function TopBar() {
   useTick();
   promoPick.use();
+  scope.use();
   lib.use();
   const mode = ovMode.use(),
     actOpen = stripOpen.use(),
@@ -93,7 +94,7 @@ export function TopBar() {
     view === "all"
       ? ["3D Map", mode === "knowledge" ? "Knowledge" : mode === "about" ? "What fridae knows" : "Chats"]
       : view === "promos"
-        ? [name, "Promos", promoTitle()]
+        ? [name, "Shorts", promoTitle()]
         : null;
 
   return (

@@ -1,3 +1,4 @@
+import { VoiceEngine } from "./VoiceEngine";
 import { Fold } from "./Fold";
 /* Settings, Tools: GitHub, Roblox Studio + plugin + Blender, promo engine, agy-fast, and full check. */
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -76,11 +77,12 @@ function Engine() {
   const e = useStore((s) => s.engine) || { text: "Checking...", button: "", error: "", bar: -1, ready: false, running: false, title: undefined as string | undefined };
   const bar = useRef(-1); if (e.bar >= 0) bar.current = e.bar;
   return (
-    <Group id="set-engine" find="promo video" title="Promo videos">
-      <SettingsRow cls={"eng-row" + (e.ready ? " ready" : "")} title="Promo engine" desc={e.text} descCls="eng-state" descTitle={e.title} ctlCls="act"
+    <Group id="set-engine" find="shorts voice caramel" title="Shorts &amp; Voice engine">
+      <SettingsRow cls={"eng-row" + (e.ready ? " ready" : "")} title="Shorts renderer" desc={e.text} descCls="eng-state" descTitle={e.title} ctlCls="act"
         ctl={<button class="pill eng-install" hidden={!e.button} disabled={e.running} onClick={() => engineInstall()}>{e.button || "Install"}</button>}>
         <div class="eng-bar" hidden={e.bar < 0}><i style={bar.current >= 0 ? `width: ${bar.current}%` : undefined}></i></div><pre class="eng-error">{e.error}</pre>
       </SettingsRow>
+      <VoiceEngine />
     </Group>
   );
 }
@@ -149,7 +151,7 @@ export function Tools() {
   return <Group title="Tools">
     <Fold title="GitHub"><div class="sg" id="set-github"><GitHub /></div></Fold>
     <Fold title="Roblox Studio and Blender"><Studio /></Fold>
-    <Fold title="Promo videos"><Engine /></Fold>
+    <Fold title="Shorts &amp; Voice engine"><Engine /></Fold>
     <Fold title="Antigravity accelerator" onOpenChange={setCheckFast}><AgyFast open={checkFast} /></Fold>
     <Fold title="Check tools and connect apps"><Check /></Fold>
   </Group>;

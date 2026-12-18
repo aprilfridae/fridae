@@ -86,7 +86,7 @@ pub fn version() -> Option<String> {
 /// Defaults to off in `#[cfg(test)]` so existing prompt/MCP unit tests are unaffected unless explicitly enabled, and on
 /// by default in production when the bundled runtime + Node >= 20 are present (unless toggled off in Settings › Tools).
 pub fn enabled() -> bool {
-    let cfg = paths::load_config();
+    let cfg = paths::load_config_arc();
     if let Some(explicit) = cfg.get(SETTING_KEY).and_then(Value::as_bool) {
         return explicit;
     }

@@ -1,3 +1,5 @@
+import { replyText, speak, tts } from "../promos/voice";
+import { voiceReady } from "../promos/model";
 import { changesPeek } from "../changes/Changes";
 import { btwEvent } from "./Btw";
 import { useEffect, useLayoutEffect, useReducer } from "preact/hooks";
@@ -113,15 +115,24 @@ function calmSteps(t: Row | null) {
 }
 const STATUS_PREFIX = "STATUS:";
 const GOAL_PREFIX = "<!-- GOAL_";
+const GOAL_COMMENT_RE = /^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim;
+const STATUS_KNOWN_RE = /^[ \t]*(?:\*\*|__|[*_`])?[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*?)[ \t]*(?:\*\*|__|[*_`])?\.?[ \t]*$/i;
+const STATUS_ANY_RE = /^[ \t]*(?:\*\*|__|[*_`])?[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*?)?)[ \t]*(?:\*\*|__|[*_`])?\.?[ \t]*$/;
+
+function stripGoalComments(s: string): string {
+  return s.includes("<!--") ? s.replace(GOAL_COMMENT_RE, "") : s;
+}
 
 export function parseStatusText(raw: string): { text: string; plain: string; last: string } {
-  const cleaned = String(raw || "")
-    .replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "")
-    .trimEnd();
-  const said =
-    /(?:^|\n)[ \t]*(?:\*\*|__|[*_`])?[ \t]*STATUS:[ \t]*(CONTINUE|DONE|NEEDS YOU[^\n]*?)[ \t]*(?:\*\*|__|[*_`])?\.?[ \t]*$/i.exec(cleaned) ||
-    /(?:^|\n)[ \t]*(?:\*\*|__|[*_`])?[ \t]*STATUS:[ \t]*([A-Z][A-Z _-]*(?::[^\n]*?)?)[ \t]*(?:\*\*|__|[*_`])?\.?[ \t]*$/.exec(cleaned);
-  const text = said ? cleaned.slice(0, said.index).trimEnd() : cleaned;
+  const cleaned = stripGoalComments(String(raw || "")).trimEnd();
+  if (!cleaned) return { text: "", plain: "", last: "" };
+  const lastNl = cleaned.lastIndexOf("\n");
+  const lastLine = lastNl < 0 ? cleaned : cleaned.slice(lastNl + 1);
+  let said: RegExpExecArray | null = null;
+  if (lastLine.includes(":")) {
+    said = STATUS_KNOWN_RE.exec(lastLine) || STATUS_ANY_RE.exec(lastLine);
+  }
+  const text = said ? (lastNl < 0 ? "" : cleaned.slice(0, lastNl).trimEnd()) : cleaned;
   let plain = "", last = "";
   if (said) {
     const st = said[1].trim().replace(/(?:\*\*|__|[*_`])+$/, "").trim();
@@ -136,17 +147,25 @@ export function parseStatusText(raw: string): { text: string; plain: string; las
 }
 
 export function cleanStreamingText(raw: string): string {
-  const s = String(raw || "").replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "");
+  const s = stripGoalComments(String(raw || ""));
+  if (!s) return "";
   const trimmedEnd = s.trimEnd();
-  const parsed = parseStatusText(trimmedEnd);
-  if (parsed.last || parsed.plain || parsed.text !== trimmedEnd) return parsed.text;
+  const lastNl = trimmedEnd.lastIndexOf("\n");
+  const lastLine = lastNl < 0 ? trimmedEnd : trimmedEnd.slice(lastNl + 1);
+  if (lastLine.includes(":")) {
+    const parsed = parseStatusText(trimmedEnd);
+    if (parsed.last || parsed.plain || parsed.text !== trimmedEnd) return parsed.text;
+  }
   const nl = s.lastIndexOf("\n");
   const tail = nl < 0 ? s : s.slice(nl + 1);
   const lead = tail.replace(/^[ \t]*(?:\*\*|__|[*_`])?[ \t]*/, "");
   if (lead.length > 0) {
-    const isStatusStart = /^STATUS:/i.test(lead) || (lead.length < STATUS_PREFIX.length && STATUS_PREFIX.startsWith(lead));
-    const isGoalStart = /^<!--\s*GOAL_/i.test(lead) || (lead.length <= GOAL_PREFIX.length && GOAL_PREFIX.startsWith(lead.toUpperCase().replace(/\s+/g, " ")));
-    if (isStatusStart || isGoalStart) return (nl < 0 ? "" : s.slice(0, nl)).trimEnd();
+    const c0 = lead.charCodeAt(0);
+    if (c0 === 83 || c0 === 115 || c0 === 60) {
+      const isStatusStart = /^STATUS:/i.test(lead) || (lead.length < STATUS_PREFIX.length && STATUS_PREFIX.startsWith(lead));
+      const isGoalStart = /^<!--\s*GOAL_/i.test(lead) || (lead.length <= GOAL_PREFIX.length && GOAL_PREFIX.startsWith(lead.toUpperCase().replace(/\s+/g, " ")));
+      if (isStatusStart || isGoalStart) return (nl < 0 ? "" : s.slice(0, nl)).trimEnd();
+    }
   }
   return s;
 }
@@ -341,7 +360,7 @@ function paintQueue(p: any, items: any[], paused: boolean, kept: boolean) {
   Object.assign(p.q, { items, paused, kept, born: performance.now() });
   toEnd(tl, p.q); touch(p.q); changed(tl);
 }
-export const leadLine = (p: any, text: string, go: string, press: () => void) => add(p, part("line", { text, go, press }));
+export const leadLine = (p: any, text: string, go: string, press: () => void, shorts = false) => add(p, part("line", { text, go, press, shorts }));
 
 function resetPane(p: any) {
   Object.assign(p, {
@@ -415,7 +434,7 @@ function handleText(p: any, e: any) {
   closeStreaming(p, "thinking");
   p.lastCompacted = false;
   const raw = String(e.text || "");
-  const cleaned = raw.replace(/^[ \t]*<!--\s*GOAL_(?:COMPLETE|CANCELLED)\s*-->[ \t]*(?:\r?\n|$)/gim, "").trimEnd();
+  const cleaned = stripGoalComments(raw).trimEnd();
   const { text, plain, last: lastStatus } = parseStatusText(raw);
   if (lastStatus) p.last = lastStatus;
   const tcur = p.turn as Row | null, last = tcur?.parts[tcur.parts.length - 1];
@@ -712,6 +731,12 @@ export function event(p: any, e: any): string | void {
       }
       if (t) { const folded = foldAppTools(t.parts, part); if (folded.length !== t.parts.length) { t.parts = folded; t.steps = null; } }
       settle(p);
+      const voice = tts.get();
+      if (live && !p.replay && t && H.current === p.id && H.view === "chat" && voiceReady(voice, voice?.settings?.voice) &&
+          voice?.settings.speak_replies && !t.parts.some(x => x.k === "err")) {
+        const text = replyText(t.parts);
+        if (text) speak(t, text);
+      }
       if (t && !t.parts.length && !t.undo && !t.learned) { drop(tl, t); if (p.lastTurn === t) p.lastTurn = null; }
       Object.assign(p, { busy: false, now: "", turn: null, replyModel: null, appCalls: {}, compacting: false });
       if (t?.parts.length) touch(t);

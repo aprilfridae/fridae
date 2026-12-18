@@ -60,7 +60,7 @@ pub fn mask(text: &str) -> String { mask_with(text, &known_secrets()) }
 
 pub(crate) fn known_secrets() -> Vec<String> {
     let mut out = Vec::new();
-    let config = paths::load_config();
+    let config = paths::load_config_arc();
     for key in ["gemini_key", "plugin_token"] { out.extend(config.get(key).and_then(Value::as_str).map(str::to_string)); }
     if let Some(tok) = crate::github::read_token() { out.push(tok); }
     let named = ["claude", "cursor", "gemini", "chatgpt", "opencode"].iter()

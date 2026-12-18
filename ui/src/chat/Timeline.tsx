@@ -26,16 +26,22 @@ const RowView = keep(function RowView({ row }: { row: Row }) {
   return <RowBody row={row} />;
 }, (a, b) => a.row === b.row);
 
-/* how tall a row is: as last measured (to the top of the next row), else a guess from what is in it */
+/* how tall a row is: as last measured (to the top of the next row), else a cached guess from what is in it */
 function tall(row: Row): number {
   if (row.h !== undefined) return row.h;
-  if (row.k === "you") return 68 + 24 * Math.floor((row.text || "").length / 64) + (row.images ? 100 : 0);
-  if (row.k === "turn") {
+  if (row._estV === row.v && row._estH !== undefined) return row._estH;
+  let est: number;
+  if (row.k === "you") est = 68 + 24 * Math.floor((row.text || "").length / 64) + (row.images ? 100 : 0);
+  else if (row.k === "turn") {
     let n = 52;
     for (const pt of row.parts) {
       if (pt.k === "prose") {
         n += 34 + 0.34 * (pt.text || "").length;
-        if (pt.pics) n += 294 * Object.keys(pt.pics).length;
+        if (pt.pics) {
+          let picCount = 0;
+          for (const _ in pt.pics) picCount++;
+          n += 294 * picCount;
+        }
       } else if (pt.k === "shots") n += 212 * Math.ceil(pt.urls.length / 2);
       else if (pt.k === "steps") n += 0;
       else if (pt.k === "thinking") n += pt.streaming ? 72 : 0;
@@ -43,9 +49,11 @@ function tall(row: Row): number {
       else if (pt.k === "compact") n += 34;
       else n += 64;
     }
-    return n;
-  }
-  return row.k === "tag" || row.k === "night" ? 22 : row.k === "hello" ? 320 : row.k === "queue" ? 60 * row.items.length : 44;
+    est = n;
+  } else est = row.k === "tag" || row.k === "night" ? 22 : row.k === "hello" ? 320 : row.k === "queue" ? 60 * row.items.length : 44;
+  row._estV = row.v;
+  row._estH = est;
+  return est;
 }
 
 /* whether the reader is away from the end of the chat in front: the way back shows then */
@@ -319,8 +327,9 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       const pad = Math.max(REVEAL_DY, drawerReach() - sc.getBoundingClientRect().top + 16);
       sc.scrollTop = Math.max(0, wel.offsetTop - pad, wel.offsetTop + inner - Math.max(pad, sc.clientHeight / 3));
       ours.current = sc.scrollTop; last.current = sc.scrollTop;
-      tl.follow = false; tl.anchor = { row: wanted.row, dy: rowTop(wel, sc) - sc.scrollTop };
-      anchorRow.current = wanted.row; anchorTop.current = rowTop(wel, sc);
+      const wy = rowTop(wel, sc);
+      tl.follow = false; tl.anchor = { row: wanted.row, dy: wy - sc.scrollTop };
+      anchorRow.current = wanted.row; anchorTop.current = wy;
       seenColH.current = c.offsetHeight; seenScH.current = sc.clientHeight;
       seenMaxTop.current = Math.max(0, sc.scrollHeight - sc.clientHeight);
       if (--wanted.left <= 0) want.current = null;

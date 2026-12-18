@@ -1,3 +1,4 @@
+import type { ComponentType } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
@@ -15,50 +16,77 @@ import { changed, skillsWaiting } from "./skills-data";
 import { Group } from "../ui/Group";
 import { Fold } from "./Fold";
 import { General } from "./General";
-import { Appearance } from "./Appearance";
-import { Remote } from "./Remote";
-import { Connections } from "./Connections";
-import { Tools } from "./Tools";
-import { Skills } from "./Skills";
-import { AboutYou } from "./AboutYou";
-import { Learning } from "./Learning";
-import { SkillsCleanup } from "./SkillsCleanup";
-import { History } from "./History";
-import { Rag } from "./Rag";
-import { Chats } from "./Chats";
-import { About } from "./About";
-import { MemoryPanel } from "../routines/MemoryPanel";
 import { useHeadlessServers } from "../agents/servers";
 import "./sheet.css";
 
-import { IntegrationsTab } from "../agents/IntegrationsTab";
-function ComputersToolsPage() {
-  const { primary } = useHeadlessServers();
-  return <><Remote /><Tools />{primary && <details><summary>Connections</summary>
-    <IntegrationsTab machine={primary.id} agents={[]} /></details>}</>;
+function lazyPage(load: () => Promise<ComponentType<any>>): ComponentType<{ onReady?: () => void }> {
+  let Cached: ComponentType<any> | null = null, pending: Promise<ComponentType<any>> | null = null;
+  return function LazySettingsPage({ onReady }: { onReady?: () => void }) {
+    const [Comp, setComp] = useState<ComponentType<any> | null>(() => Cached);
+    const wasAsync = useRef(!Cached);
+    useEffect(() => {
+      if (Cached) return;
+      let alive = true;
+      pending = pending || load().then((c) => (Cached = c));
+      void pending.then((c) => { if (alive) setComp(() => c); }, () => { pending = null; });
+      return () => { alive = false; };
+    }, []);
+    useLayoutEffect(() => { if (Comp && wasAsync.current && onReady) { wasAsync.current = false; onReady(); } }, [Comp]);
+    return Comp ? <Comp /> : null;
+  };
 }
 
-function MemoryPage() {
-  changed.use();
-  const { primary } = useHeadlessServers(), machine = primary ? primary.id : "";
-  return <>
-    <Group title="What your AIs remember">
-      <Fold title="About you"><AboutYou machine={machine} /></Fold>
-      <Fold id="st-memories" title="Memories and rules" hint={primary?.name}><MemoryPanel machine={machine} serverName={primary?.name || ""} /></Fold>
-      <Fold title="Learning"><Learning /></Fold>
-    </Group>
-    <Group id="st-adv-memory" title="History and storage">
-      <Fold title="Memory and skill changes"><History /></Fold>
-      <Fold title="Saved chats and compaction"><Chats /></Fold>
-      <Fold title="Search index"><Rag /></Fold>
-      <Fold title="Skills cleanup" id="st-cleanup"><SkillsCleanup /></Fold>
-    </Group>
-  </>;
-}
+const LazyAppearance = lazyPage(() => import("./Appearance").then((m) => m.Appearance));
+const LazyConnections = lazyPage(() => import("./Connections").then((m) => m.Connections));
+const LazyPublishingConnections = lazyPage(() => import("./PublishingConnections").then((m) => m.PublishingConnections));
+const LazySkills = lazyPage(() => import("./Skills").then((m) => m.Skills));
+const LazyAbout = lazyPage(() => import("./About").then((m) => m.About));
 
-const VIEWS: Record<string, () => any> = {
-  general: General, appearance: Appearance, ais: Connections,
-  memory: MemoryPage, skills: Skills, computers: ComputersToolsPage, about: About,
+const LazyComputersToolsPage = lazyPage(async () => {
+  const [{ Remote }, { Tools }, { IntegrationsTab }] = await Promise.all([
+    import("./Remote"),
+    import("./Tools"),
+    import("../agents/IntegrationsTab"),
+  ]);
+  return function ComputersToolsPage() {
+    const { primary } = useHeadlessServers();
+    return <><Remote /><Tools />{primary && <Group title="Server"><Fold title="App integrations">
+      <IntegrationsTab machine={primary.id} agents={[]} /></Fold></Group>}</>;
+  };
+});
+
+const LazyMemoryPage = lazyPage(async () => {
+  const [{ AboutYou }, { Learning }, { SkillsCleanup }, { History }, { Rag }, { Chats }, { MemoryPanel }] = await Promise.all([
+    import("./AboutYou"),
+    import("./Learning"),
+    import("./SkillsCleanup"),
+    import("./History"),
+    import("./Rag"),
+    import("./Chats"),
+    import("../routines/MemoryPanel"),
+  ]);
+  return function MemoryPage() {
+    changed.use();
+    const { primary } = useHeadlessServers(), machine = primary ? primary.id : "";
+    return <>
+      <Group title="What your AIs remember">
+        <Fold title="About you"><AboutYou machine={machine} /></Fold>
+        <Fold id="st-memories" title="Memories and rules" hint={primary?.name}><MemoryPanel machine={machine} serverName={primary?.name || ""} /></Fold>
+        <Fold title="Learning"><Learning /></Fold>
+      </Group>
+      <Group id="st-adv-memory" title="History and storage">
+        <Fold title="Memory and skill changes"><History /></Fold>
+        <Fold title="Saved chats and compaction"><Chats /></Fold>
+        <Fold title="Search index"><Rag /></Fold>
+        <Fold title="Skills cleanup" id="st-cleanup"><SkillsCleanup /></Fold>
+      </Group>
+    </>;
+  };
+});
+
+const VIEWS: Record<string, ComponentType<{ onReady?: () => void }>> = {
+  general: General, appearance: LazyAppearance, ais: LazyConnections, connections: LazyPublishingConnections,
+  memory: LazyMemoryPage, skills: LazySkills, computers: LazyComputersToolsPage, about: LazyAbout,
 };
 
 function reveal(body: HTMLElement, id: string) {
@@ -191,7 +219,7 @@ export function Settings() {
       <div class="su-body sf-main" data-settings-page-scroll="" ref={body}>
         <section key={here.id} data-s={here.id} data-name={here.name} class="on">
           <div class="st-page">
-            <Page />
+            <Page onReady={s.target ? () => { if (body.current && s.target) reveal(body.current, s.target); } : undefined} />
           </div>
         </section>
       </div>

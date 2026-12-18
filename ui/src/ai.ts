@@ -28,7 +28,7 @@ export function signInLine(id: string): Line {
   const s = signInOf(id), login = s.login || {};
   if (!s.offered) return { text: "", buttons: [] };
   if (login.state === "waiting" && login.link) return { text: linkLine(id, login), buttons: (login.url ? [["Open the sign-in page", "open"]] as [string, string][] : []).concat([["Cancel", "cancel"]]) };
-  if (login.state === "waiting") return { text: "Sign in on the page that opened in your browser. If none opened, cancel and try again.", buttons: [["Cancel", "cancel"]] };
+  if (login.state === "waiting") return { text: "Sign in on the page that opened in your browser. If none opened, cancel and try again.", buttons: (login.url ? [["Open the sign-in page", "open"]] as [string, string][] : []).concat([["Cancel", "cancel"]]) };
   if (signInConfirm(id)) return { text: signInConfirm(id), buttons: [["Sign in anyway", "sure"]] };
   if (s.verify) return { text: "Google wants this account verified before Gemini will work on it. Sign in to it at accounts.google.com and finish Google's check. fridae looks again every few minutes.", buttons: [] };
   if (s.state === "in") return { text: "", buttons: [] };
@@ -49,7 +49,7 @@ export async function pressSignIn(id: string, action: string, fromChat?: boolean
   const asked = !!r?.confirm;
   sgConfirm[id] = asked ? { text: r.error, at: Date.now() } : null;
   sgError[id] = action === "cancel" || asked ? "" : !r ? "Could not reach the app. Try again." : r.ok === false ? (r.error || "The sign-in could not start.") + " Try again." : "";
-  if (action !== "cancel" && r?.login?.url) await openLink(r.login.url);
+  if (action !== "cancel" && r?.login?.link && r?.login?.url) await openLink(r.login.url);
   const said = asked ? r.error : sgError[id] || "Sign in on the page that opened in your browser, then send your message again.";
   if (fromChat) { host.refresh().then(watchSignIns); return said; }
   await host.refresh();
@@ -69,8 +69,12 @@ export function linkLine(id: string, login: any, codeBeside?: boolean): string {
 
 export async function openLink(url: string) {
   if (!url) return;
+  if (store.get().status?.web_mode && /^https:\/\//i.test(url)) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
   const r = await quiet("/api/open-link", { url });
-  if (r?.headless && /^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer");
+  if (r?.headless && /^https:\/\//i.test(url)) window.open(url, "_blank", "noopener,noreferrer");
 }
 
 export const elsewhereSaid = cell<Record<string, { text: string; confirm: boolean }>>({});
@@ -142,7 +146,7 @@ export async function pressAccount(id: string, action: string, name: string) {
   const r = await quiet("/api/accounts", { ai: id, action, name });
   if (r?.id) sgConfirm[r.id] = null;
   accError[id] = !r ? "Could not reach the app. Try again." : r.ok === false && action === "add" && !r.id ? (r.error || "The account could not be added.") + " Try again." : "";
-  if (action === "add" && r && r.ok !== false && r.login?.url) await openLink(r.login.url);
+  if (action === "add" && r && r.ok !== false && r.login?.link && r.login?.url) await openLink(r.login.url);
   try { await host.refresh(); } catch {}
   watchSignIns();
 }

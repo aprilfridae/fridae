@@ -1,4 +1,4 @@
-/* Promo engine install status and background installer progress. */
+/* Shorts renderer install status and background installer progress. */
 import { api } from "../api";
 import { store } from "../store";
 
@@ -7,7 +7,7 @@ const ORDER = Object.keys(STEPS);
 let engine: any = null, checkError = "", job: any = {};
 
 function paint() {
-  const label = (s: string) => STEPS[s] || "the promo engine";
+  const label = (s: string) => STEPS[s] || "the Shorts renderer";
   let text: string, short: string, button = "", error = "", bar = -1, ready = false;
   if (job.running) {
     const at = Math.max(0, ORDER.indexOf(job.step)), f = job.fraction || 0;
@@ -17,16 +17,16 @@ function paint() {
     text = short = `Could not install ${label(job.step)}. Retry continues where it stopped.`;
     error = job.error; button = "Retry";
   } else if (!engine) {
-    text = checkError ? "Could not check the promo engine." : "Checking...";
-    short = checkError ? text : "Checking the promo engine...";
+    text = checkError ? "Could not check the Shorts renderer." : "Checking...";
+    short = checkError ? text : "Checking the Shorts renderer...";
     error = checkError;
   } else if (engine.ready) {
-    text = "Ready. Promo videos are made on this computer.";
-    short = "Promo engine ready"; ready = true;
+    text = "Ready. Shorts are made on this computer.";
+    short = "Shorts renderer ready"; ready = true;
   } else {
     const all = engine.missing.length === ORDER.length;
-    text = `${all ? "Not installed" : `Partly installed (missing ${engine.missing.map(label).join(", ")})`}: about ${engine.download_mb} MB ${all ? "to download" : "left to download"}. Promos need it.`;
-    short = `Promo engine ${all ? "not installed" : "partly installed"} (about ${engine.download_mb} MB${all ? "" : " left"})`;
+    text = `${all ? "Not installed" : `Partly installed (missing ${engine.missing.map(label).join(", ")})`}: about ${engine.download_mb} MB ${all ? "to download" : "left to download"}. Shorts need it.`;
+    short = `Shorts renderer ${all ? "not installed" : "partly installed"} (about ${engine.download_mb} MB${all ? "" : " left"})`;
     button = all ? "Install" : "Continue install";
   }
   const title = engine?.folder ? `The engine's folder: ${engine.folder}. Nothing is installed system-wide.` : "";
@@ -34,7 +34,7 @@ function paint() {
 }
 
 export async function loadEngine() {
-  try { const r = await api("/api/promo-engine", { action: "status" }); engine = r.engine || null; checkError = r.error || ""; job = r.install || {}; } catch {}
+  try { const r = await api("/api/promo-engine", { action: "status" }); engine = r.engine || null; checkError = r.error || ""; job = r.install || {}; } catch { checkError = "Could not reach Fridae."; }
   paint();
 }
 export function onEngine(e: any) {

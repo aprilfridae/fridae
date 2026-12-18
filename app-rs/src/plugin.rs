@@ -95,11 +95,11 @@ fn read_plugin_version(path: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-fn installed_version() -> Option<String> {
-    let path = plugin_file()?;
+fn installed_version_at(path: Option<&Path>) -> Option<String> {
+    let path = path?;
     type Cache = (PathBuf, crate::store_util::FileSig, Option<String>);
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
-    let sig = crate::store_util::FileSig::of(&path);
+    let sig = crate::store_util::FileSig::of(path);
     if !sig.exists {
         return None;
     }
@@ -113,16 +113,24 @@ fn installed_version() -> Option<String> {
             return c.2.clone();
         }
     }
-    let ver = read_plugin_version(&path);
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, sig, ver.clone()));
+    let ver = read_plugin_version(path);
+    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), sig, ver.clone()));
     ver
 }
 
-pub fn connected() -> bool {
+fn live_connected(l: &Live, now: f64) -> bool {
+    l.poll_waiting > 0 || l.seen.get("Edit").is_some_and(|t| now - t < 6.0)
+}
+
+fn studio_allowed() -> bool {
     if std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) { return false; }
     #[cfg(test)]
     if !TEST_STUDIO.with(|s| s.get()) { return false; }
-    with(|l| l.poll_waiting > 0 || l.seen.get("Edit").is_some_and(|t| paths::now_secs() - t < 6.0))
+    true
+}
+
+pub fn connected() -> bool {
+    studio_allowed() && with(|l| live_connected(l, paths::now_secs()))
 }
 
 #[cfg(test)]
@@ -130,22 +138,24 @@ thread_local! {
     static TEST_STUDIO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub fn running_current() -> bool { connected() && with(|l| l.version == PLUGIN_VERSION) }
+pub fn running_current() -> bool { studio_allowed() && with(|l| live_connected(l, paths::now_secs()) && l.version == PLUGIN_VERSION) }
 
 pub fn status() -> Value {
-    let installed = installed_version();
-    let (listening, selection, place, running, errors) = with(|l| {
+    let pfile = plugin_file();
+    let here = paths::STUDIO_HERE || pfile.is_some();
+    let installed = installed_version_at(pfile.as_deref());
+    let allowed = studio_allowed();
+    let (listening, live, selection, place, running, errors) = with(|l| {
         let now = paths::now_secs();
+        let live = allowed && live_connected(l, now);
         let recent = l.logs.iter().filter(|e| e["level"] == "error" && now - e["t"].as_f64().unwrap_or(0.0) < 300.0).count();
-        (l.listening, l.selection.clone(), l.place.clone(), l.version.clone(), recent)
+        (l.listening, live, if live { l.selection.clone() } else { Value::Null }, if live { l.place.clone() } else { Value::Null }, if live { l.version.clone() } else { String::new() }, recent)
     });
-    let live = connected();
-    let here = studio_here();
     json!({
         "installed": installed.is_some(), "installed_version": installed,
         "current": installed.as_deref() == Some(PLUGIN_VERSION), "wanted_version": PLUGIN_VERSION,
-        "listening": listening, "connected": live, "running_version": if live { running } else { String::new() },
-        "place": if live { place } else { Value::Null }, "selection": if live { selection } else { Value::Null },
+        "listening": listening, "connected": live, "running_version": running,
+        "place": place, "selection": selection,
         "recent_errors": errors, "studio_running": !live && installed.is_some() && studio_running(),
         "studio_here": here, "studio_note": if here { "" } else { paths::NO_STUDIO_HERE },
     })

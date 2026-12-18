@@ -12,9 +12,33 @@ import { ProjectMenu } from "./ProjectMenu";
 import { RenameBox } from "./Rename";
 import "./sidebar.css";
 import { SideHead } from "./SideHead";
-import { PromoNav } from "../promos/PromoNav";
-import { OvNav } from "../overview/OvNav";
 import { SettleNotice } from "./SettleNotice";
+
+let PromoNavCached: ComponentType | null = null, promoNavPending: Promise<ComponentType> | null = null;
+function LazyPromoNav() {
+  const [Comp, setComp] = useState<ComponentType | null>(() => PromoNavCached);
+  useEffect(() => {
+    if (PromoNavCached) return;
+    let alive = true;
+    promoNavPending = promoNavPending || import("../promos/PromoNav").then((m) => (PromoNavCached = m.PromoNav));
+    void promoNavPending.then((c) => { if (alive) setComp(() => c); }, () => { promoNavPending = null; });
+    return () => { alive = false; };
+  }, []);
+  return Comp ? <Comp /> : null;
+}
+
+let OvNavCached: ComponentType | null = null, ovNavPending: Promise<ComponentType> | null = null;
+function LazyOvNav() {
+  const [Comp, setComp] = useState<ComponentType | null>(() => OvNavCached);
+  useEffect(() => {
+    if (OvNavCached) return;
+    let alive = true;
+    ovNavPending = ovNavPending || import("../overview/OvNav").then((m) => (OvNavCached = m.OvNav));
+    void ovNavPending.then((c) => { if (alive) setComp(() => c); }, () => { ovNavPending = null; });
+    return () => { alive = false; };
+  }, []);
+  return Comp ? <Comp /> : null;
+}
 
 let SetupCached: ComponentType | null = null, setupPending: Promise<ComponentType> | null = null;
 function LazySetupWizard() {
@@ -44,7 +68,7 @@ export function Sidebar() {
         <List />
         <SettleNotice />
       </div>
-      {sideAlt && <div class="pr-side">{promos ? <PromoNav /> : <OvNav />}</div>}
+      {sideAlt && <div class="pr-side">{promos ? <LazyPromoNav /> : <LazyOvNav />}</div>}
       <Foot />
       <RenameBox />
       <Grip id="side-grip" />

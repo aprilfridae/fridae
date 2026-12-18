@@ -206,6 +206,7 @@ impl ChatRecord {
     }
 
     /// Formats the compact sidebar/history summary matching `agents::SavedSummary`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn to_summary_json(&self) -> Value {
         let shown_name = if self.name.is_empty() { "Chat" } else { self.name.as_str() };
         let expert = if self.expert.is_some() {
@@ -486,6 +487,71 @@ const SELECT_CHAT_COLS: &str = "id, state, name, session, project, role, expert,
     agent_owner, updated, user_count, queued_json, extra_json,
     unread, snooze_until, chat_group, root, tree_json, tree_borrowed, tree_wanted";
 
+const SELECT_SUMMARY_COLS: &str = "id, name, project, ai, updated, user_count, pinned, archived, persistent,
+    agent_owner, role, parent, team, expert, unread, snooze_until, chat_group, root, tree_json";
+
+#[derive(serde::Deserialize)]
+struct TreeBranchOnly {
+    #[serde(default)]
+    branch: Option<Value>,
+}
+
+fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Value)> {
+    let id: String = row.get(0)?;
+    let name: String = row.get(1)?;
+    let project: Option<String> = row.get(2)?;
+    let ai: String = row.get(3)?;
+    let updated: f64 = row.get(4)?;
+    let user_count = row.get::<_, i64>(5)?.max(0) as usize;
+    let pinned = row.get::<_, i64>(6)? != 0;
+    let archived = row.get::<_, i64>(7)? != 0;
+    let persistent = row.get::<_, i64>(8)? != 0;
+    let agent_owner: Option<String> = row.get(9)?;
+    let role: Option<String> = row.get(10)?;
+    let parent: Option<String> = row.get(11)?;
+    let team: Option<String> = row.get(12)?;
+    let expert_col: Option<String> = row.get(13)?;
+    let unread = row.get::<_, i64>(14)? != 0;
+    let snooze_until: f64 = row.get(15)?;
+    let group: Option<String> = row.get(16)?;
+    let root: Option<String> = row.get(17)?;
+    let tree_json: Option<String> = row.get(18)?;
+
+    let shown_name = if name.is_empty() { "Chat" } else { name.as_str() };
+    let expert = if expert_col.is_some() {
+        json!(name.split(':').next().unwrap_or("").trim())
+    } else {
+        Value::Null
+    };
+    let branch = tree_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<TreeBranchOnly>(s).ok())
+        .and_then(|t| t.branch)
+        .unwrap_or(Value::Null);
+    let val = json!({
+        "id": id,
+        "name": shown_name,
+        "project": project,
+        "ai": if ai.is_empty() { "claude" } else { ai.as_str() },
+        "updated": updated,
+        "messages": user_count,
+        "pinned": pinned,
+        "archived": archived,
+        "persistent": persistent,
+        "agent_owner": agent_owner,
+        "role": role,
+        "parent": parent,
+        "team": team,
+        "expert": expert,
+        "unread": unread,
+        "snooze_until": snooze_until,
+        "group": group,
+        "root": root,
+        "branch": branch,
+    });
+    Ok((id, val))
+}
+
 fn fts_unit_for_event(ev: &Value) -> Option<(&'static str, String)> {
     match ev["kind"].as_str()? {
         "user" => {
@@ -758,14 +824,14 @@ fn query_summaries_locked(
     let limit = (200 + open_set.len()) as i64;
     let sql = match archived {
         Some(_) => format!(
-            "SELECT {SELECT_CHAT_COLS} FROM chats
+            "SELECT {SELECT_SUMMARY_COLS} FROM chats
              WHERE state = ?1 AND persistent = 0 AND (agent_owner IS NULL OR trim(agent_owner) = '')
                AND archived = ?2
              ORDER BY updated DESC
              LIMIT ?3"
         ),
         None => format!(
-            "SELECT {SELECT_CHAT_COLS} FROM chats
+            "SELECT {SELECT_SUMMARY_COLS} FROM chats
              WHERE state = ?1 AND persistent = 0 AND (agent_owner IS NULL OR trim(agent_owner) = '')
              ORDER BY updated DESC
              LIMIT ?2"
@@ -773,25 +839,25 @@ fn query_summaries_locked(
     };
     let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    let push_rec = |rec: ChatRecord, out: &mut Vec<Value>| {
-        if !open_set.contains(rec.id.as_str()) && out.len() < 200 {
-            out.push(rec.to_summary_json());
+    let push_row = |id: String, val: Value, out: &mut Vec<Value>| {
+        if !open_set.contains(id.as_str()) && out.len() < 200 {
+            out.push(val);
         }
     };
     if let Some(arch) = archived {
         let rows = stmt
-            .query_map(params![state, i64::from(arch), limit], row_to_record)
+            .query_map(params![state, i64::from(arch), limit], row_to_summary)
             .map_err(|e| e.to_string())?;
-        for rec in rows.flatten() {
-            push_rec(rec, &mut out);
+        for (id, val) in rows.flatten() {
+            push_row(id, val, &mut out);
             if out.len() >= 200 {
                 break;
             }
         }
     } else {
-        let rows = stmt.query_map(params![state, limit], row_to_record).map_err(|e| e.to_string())?;
-        for rec in rows.flatten() {
-            push_rec(rec, &mut out);
+        let rows = stmt.query_map(params![state, limit], row_to_summary).map_err(|e| e.to_string())?;
+        for (id, val) in rows.flatten() {
+            push_row(id, val, &mut out);
             if out.len() >= 200 {
                 break;
             }
@@ -1395,12 +1461,26 @@ impl ChatDb {
         .unwrap_or_default()
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn list_split_summaries(&self, open: &[String]) -> (Vec<Value>, Vec<Value>) {
         let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
         self.with_conn(false, true, |conn| {
             let active = query_summaries_locked(conn, "active", &open_set, Some(false))?;
             let archived = query_summaries_locked(conn, "active", &open_set, Some(true))?;
             Ok((active, archived))
+        })
+        .unwrap_or_default()
+    }
+
+    /// Fetches active, archived, and deleted chat summaries in a single SQLite connection lock.
+    pub fn list_history_bundle(&self, open: &[String]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
+        let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
+        let empty_set: HashSet<&str> = HashSet::new();
+        self.with_conn(false, true, |conn| {
+            let active = query_summaries_locked(conn, "active", &open_set, Some(false))?;
+            let archived = query_summaries_locked(conn, "active", &open_set, Some(true))?;
+            let deleted = query_summaries_locked(conn, "deleted", &empty_set, None)?;
+            Ok((active, archived, deleted))
         })
         .unwrap_or_default()
     }

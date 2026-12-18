@@ -537,6 +537,7 @@ pub struct StandIn {
     pub login: Option<String>,
     pub rest: Option<Answer>,
     pub logout: Option<String>,
+    pub agy_login: Option<bool>,
 }
 #[cfg(test)]
 pub static STAND_IN: Mutex<Option<StandIn>> = Mutex::new(None);
@@ -708,15 +709,58 @@ fn reason(line: &str) -> Option<String> {
 fn link_way(ai: &str, elsewhere: bool) -> bool { elsewhere || crate::remote_host::headless() || matches!(tool(ai), "chatgpt" | "opencode") }
 fn pastes(ai: &str) -> bool { matches!(tool(ai), "claude" | "gemini") }
 
-fn login_args(ai: &str, link: bool) -> &'static [&'static str] {
+/// Whether `exe` (`agy`) supports direct `agy login` / `agy login --no-browser` (agy 1.6+),
+/// which opens Google OAuth directly instead of `agy acp`'s embedded `http://127.0.0.1:<port>/onboarding` Hub SPA.
+/// Cached per `(exe_path, mtime)` on definitive probe outcomes so transient timeouts don't poison the cache.
+#[cfg_attr(all(test, not(unix)), allow(dead_code))]
+fn agy_supports_login_for(exe: &std::path::Path) -> bool {
+    static CACHE: Mutex<Option<(std::path::PathBuf, Option<std::time::SystemTime>, bool)>> = Mutex::new(None);
+    let mtime = std::fs::metadata(exe).and_then(|m| m.modified()).ok();
+    {
+        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((p, mt, ok)) = g.as_ref()
+            && p == exe
+            && *mt == mtime
+        {
+            return *ok;
+        }
+    }
+    let mut cmd = Command::new(exe);
+    cmd.args(["login", "--help"]);
+    paths::child_env(&mut cmd, "gemini");
+    match run_limited(cmd, Duration::from_secs(5)) {
+        Some((out, err, success)) => {
+            let ok = success && (out.contains("--no-browser") || err.contains("--no-browser"));
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((exe.to_path_buf(), mtime, ok));
+            ok
+        }
+        None => false,
+    }
+}
+
+fn agy_supports_login() -> bool {
+    #[cfg(test)]
+    return STAND_IN.lock().unwrap().as_ref().and_then(|s| s.agy_login).unwrap_or(true);
+    #[cfg(not(test))]
+    paths::find_antigravity().is_some_and(|exe| agy_supports_login_for(&exe))
+}
+
+fn login_args_with(ai: &str, link: bool, agy_login: bool) -> &'static [&'static str] {
     match (tool(ai), link) {
         ("claude", _) => &["auth", "login"],
         ("cursor", _) => &["login"],
         ("chatgpt", _) => &["login", "--device-auth"],
         ("opencode", _) => &["--standalone", "auth", "login", "opencode", "--method", "device"],
+        (_, true) if agy_login => &["login", "--no-browser"],
+        (_, false) if agy_login => &["login"],
         (_, true) => &["acp", "--login"],
         _ => &["acp"],
     }
+}
+
+#[cfg(test)]
+fn login_args(ai: &str, link: bool) -> &'static [&'static str] {
+    login_args_with(ai, link, true)
 }
 
 #[cfg(unix)]
@@ -781,19 +825,23 @@ fn ai_tool_command(ai: &str, args: &[&str], env_err: &str) -> Result<Command, St
     Ok(cmd)
 }
 
-fn login_command(ai: &str, link: bool) -> Result<Command, String> {
+fn login_command(ai: &str, link: bool, agy_login: bool) -> Result<Command, String> {
     #[cfg(test)]
     return match STAND_IN.lock().unwrap().as_ref().and_then(|s| s.login.clone()) {
         Some(script) => {
             let mut cmd = Command::new("/bin/sh");
-            cmd.arg("-c").arg(script).env("FRIDAE_SIGNIN_AI", ai).env("FRIDAE_SIGNIN_WAY", if link { "link" } else { "browser" });
+            cmd.arg("-c")
+                .arg(script)
+                .env("FRIDAE_SIGNIN_AI", ai)
+                .env("FRIDAE_SIGNIN_WAY", if link { "link" } else { "browser" })
+                .env("FRIDAE_SIGNIN_ARGS", login_args_with(ai, link, agy_login).join(" "));
             Ok(cmd)
         }
         None => Err("Tests start no sign-in.".to_string()),
     };
     #[cfg(not(test))]
     {
-        let mut cmd = ai_tool_command(ai, login_args(ai, link), "Fridae cannot use this account's folder as it is. Remove it in Setup and add it again.")?;
+        let mut cmd = ai_tool_command(ai, login_args_with(ai, link, agy_login), "Fridae cannot use this account's folder as it is. Remove it in Setup and add it again.")?;
         if link { no_browser(&mut cmd); }
         Ok(cmd)
     }
@@ -896,12 +944,14 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         }
     }
     let link = link_way(ai, elsewhere);
-    let acp = tool(ai) == "gemini" && !link;
+    let use_agy_login = tool(ai) == "gemini" && agy_supports_login();
+    let acp = tool(ai) == "gemini" && !link && !use_agy_login;
+    let capture_url = link || use_agy_login;
     let mut child = {
         let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
         let e = g.get_or_insert_with(HashMap::new).entry(ai).or_default();
         if e.login.state == "waiting" { drop(g); return login_state(ai); }
-        let mut cmd = match login_command(ai, link) { Ok(c) => c, Err(why) => return json!({"ok": false, "error": why}) };
+        let mut cmd = match login_command(ai, link, use_agy_login) { Ok(c) => c, Err(why) => return json!({"ok": false, "error": why}) };
         cmd.stdin(if acp || (link && pastes(ai)) { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         paths::quiet(&mut cmd);
         paths::own_group(&mut cmd);
@@ -920,7 +970,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         std::thread::spawn(move || {
             let mut last = String::new();
             for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if link { note_link(ai, pid, &line); }
+                if capture_url { note_link(ai, pid, &line); }
                 if let Some(r) = reason(&line) { last = r; }
             }
             let _ = said_tx.send(last);
@@ -937,7 +987,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         std::thread::spawn(move || {
             let mut last = String::new();
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                if link { note_link(ai, pid, &line); }
+                if capture_url { note_link(ai, pid, &line); }
                 if let Some(r) = reason(&line) { last = r; }
             }
             let _ = out_tx.send(last);
@@ -1091,6 +1141,8 @@ fn state_of(e: &Entry, offered: bool, kept_key: bool) -> Value {
         login["code"] = json!(e.login.code);
         login["paste"] = json!(e.login.input.is_some());
         login["pasted"] = json!(e.login.pasted);
+    } else if e.login.state == "waiting" && !e.login.url.is_empty() {
+        login["url"] = json!(e.login.url);
     }
     let mut out = json!({"offered": offered, "state": state, "who": who, "kept_key": kept_key, "verify": e.verify, "checked": checked, "login": login});
     if matches!(e.known, Known::In(_))
@@ -1126,8 +1178,91 @@ fn state_for(ai: &str) -> Value {
     v
 }
 
+fn entry_identity(e: &Entry) -> (Option<String>, Option<String>) {
+    let w = match &e.known {
+        Known::In(Some(w)) => {
+            let t = w.trim().to_lowercase();
+            (!t.is_empty()).then_some(t)
+        }
+        _ => None,
+    };
+    let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    (w, aid)
+}
+
+fn same_identity(a: &(Option<String>, Option<String>), b: &(Option<String>, Option<String>)) -> bool {
+    match (&a.1, &b.1) {
+        (Some(id_a), Some(id_b)) => id_a == id_b,
+        _ => matches!((&a.0, &b.0), (Some(wa), Some(wb)) if wa == wb),
+    }
+}
+
 pub fn state() -> Value {
-    Value::Object(ids().into_iter().map(|ai| (ai.to_string(), state_for(ai))).collect())
+    let env_on = paths::env_keys_on();
+    let has_env_key = [
+        !env_on && !paths::env_keys_present("claude").is_empty(),
+        !env_on && !paths::env_keys_present("cursor").is_empty(),
+        !env_on && !paths::env_keys_present("gemini").is_empty(),
+        !env_on && !paths::env_keys_present("chatgpt").is_empty(),
+    ];
+    let key_for = |t: &str| match t {
+        "claude" => has_env_key[0],
+        "cursor" => has_env_key[1],
+        "gemini" => has_env_key[2],
+        "chatgpt" => has_env_key[3],
+        _ => !env_on && !paths::env_keys_present(t).is_empty(),
+    };
+    let all_accounts = crate::accounts::all_lists();
+    let extra_ids: Vec<(usize, String, &'static str)> = crate::accounts::AIS
+        .iter()
+        .enumerate()
+        .flat_map(|(ai_idx, ai)| {
+            all_accounts[ai_idx].iter().filter_map(move |name| {
+                let id_str = crate::accounts::id_of(ai, name);
+                valid(&id_str).map(|k| (ai_idx, name.clone(), k))
+            })
+        })
+        .collect();
+    let ai_offered: [bool; 5] = std::array::from_fn(|i| crate::accounts::offered(crate::accounts::AIS[i]));
+
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    let mut out = serde_json::Map::with_capacity(AIS.len() + extra_ids.len());
+
+    for ai in AIS {
+        let e = map.entry(ai).or_default();
+        let mut v = state_of(e, true, key_for(ai));
+        v["sign_out"] = json!(signs_out(ai));
+        out.insert(ai.to_string(), v);
+    }
+
+    for (ai_idx, name, key) in extra_ids {
+        let ai = crate::accounts::AIS[ai_idx];
+        let is_offered = ai_offered[ai_idx];
+        let mut v = {
+            let e = map.entry(key).or_default();
+            let mut v = state_of(e, is_offered, is_offered && key_for(ai));
+            v["by_key"] = json!(e.by_key && matches!(e.known, Known::In(_)));
+            v
+        };
+        let mine = map.get(key).map(entry_identity).unwrap_or((None, None));
+        let same = if mine.0.is_none() && mine.1.is_none() {
+            false
+        } else {
+            let first = map.get(ai).map(entry_identity).unwrap_or((None, None));
+            same_identity(&first, &mine)
+                || all_accounts[ai_idx]
+                    .iter()
+                    .take_while(|n| n.as_str() != name.as_str())
+                    .any(|prev| {
+                        let pid = crate::accounts::id_of(ai, prev);
+                        map.get(pid.as_str()).is_some_and(|pe| same_identity(&entry_identity(pe), &mine))
+                    })
+        };
+        v["same"] = json!(same);
+        out.insert(key.to_string(), v);
+    }
+    Value::Object(out)
 }
 
 #[cfg(test)]
@@ -1445,7 +1580,7 @@ mod tests {
     /// A stand-in tool for the tests below, and the state as a fresh app has it.
     #[cfg(unix)]
     fn stand_in(status: Known, login: Option<&str>) {
-        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), ..Default::default() })).collect(), login: login.map(str::to_string), rest: None, logout: None });
+        *STAND_IN.lock().unwrap() = Some(StandIn { status: ids().into_iter().map(|a| (a, Answer { known: status.clone(), ..Default::default() })).collect(), login: login.map(str::to_string), rest: None, logout: None, agy_login: None });
         *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
@@ -1637,12 +1772,70 @@ mod tests {
         assert_eq!(login_args("claude", false), ["auth", "login"]);
         assert_eq!(login_args("claude:claude-2-x", true), ["auth", "login"]);
         assert_eq!(login_args("cursor", true), ["login"]);
-        assert_eq!(login_args("gemini", false), ["acp"]);
-        assert_eq!(login_args("gemini", true), ["acp", "--login"]);
+        // agy 1.6+ uses direct `agy login` / `agy login --no-browser` (bypassing `agy acp`'s local /onboarding SPA).
+        assert_eq!(login_args_with("gemini", false, true), ["login"]);
+        assert_eq!(login_args_with("gemini", true, true), ["login", "--no-browser"]);
+        // Legacy agy (<1.6) falls back cleanly to `acp` / `acp --login`.
+        assert_eq!(login_args_with("gemini", false, false), ["acp"]);
+        assert_eq!(login_args_with("gemini", true, false), ["acp", "--login"]);
         assert_eq!(login_args("chatgpt", false), ["login", "--device-auth"]);
         // the link way: started elsewhere, or here without a window; ChatGPT's always
         assert!(link_way("claude", true) && !link_way("claude", false) && link_way("chatgpt", false));
         assert!(pastes("claude") && pastes("gemini:gemini-2-x") && !pastes("cursor") && !pastes("chatgpt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn agy_login_capability_is_probed_and_direct_oauth_flow_extracts_url_and_skips_acp() {
+        use std::os::unix::fs::PermissionsExt;
+        let _one = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = paths::test_dir("signin-agy-login");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let fake_new = dir.join("agy-1-6");
+        std::fs::write(&fake_new, "#!/bin/sh\necho 'Usage: agy login [flags]\n  --no-browser  Print URL' >&2\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(agy_supports_login_for(&fake_new), "detects --no-browser even on stderr");
+
+        let fake_old = dir.join("agy-1-5");
+        std::fs::write(&fake_old, "#!/bin/sh\necho 'unknown subcommand: login' >&2\nexit 2\n").unwrap();
+        std::fs::set_permissions(&fake_old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!agy_supports_login_for(&fake_old), "legacy agy falls back to acp");
+
+        // Measured agy 1.6.0 `agy login` and `agy login --no-browser` output:
+        const AGY_LOGIN_OUT: [&str; 5] = [
+            "Opening your browser to sign in with Google...",
+            "If the browser doesn't open automatically, visit:",
+            "",
+            "  https://accounts.google.com/o/oauth2/auth?client_id=884354919052&redirect_uri=http%3A%2F%2Flocalhost%3A43803%2Fauth%2Fcallback&state=abc",
+            "Waiting for sign-in to complete...",
+        ];
+        assert_eq!(
+            printed("gemini", &AGY_LOGIN_OUT).0.as_deref(),
+            Some("https://accounts.google.com/o/oauth2/auth?client_id=884354919052&redirect_uri=http%3A%2F%2Flocalhost%3A43803%2Fauth%2Fcallback&state=abc")
+        );
+        for line in AGY_LOGIN_OUT {
+            assert_eq!(reason(line), None, "{line}");
+        }
+        assert!(reason("Error: login cancelled: no authorization code was entered").is_some());
+
+        // Local desktop sign-in with agy 1.6+: runs `login` (not `acp`), never sends JSON-RPC on stdin,
+        // and captures the direct Google OAuth URL for the fallback "Open the sign-in page" button.
+        let script = format!(
+            "[ \"$FRIDAE_SIGNIN_ARGS\" = 'login' ] || exit 4; printf '%s\\n' '{}'; sleep 60",
+            AGY_LOGIN_OUT[3]
+        );
+        stand_in(Known::Out, Some(&script));
+        let started = login_start("gemini", false, false);
+        assert_eq!((started["ok"].as_bool(), started["login"]["state"].as_str()), (Some(true), Some("waiting")), "{started}");
+        wait_for("local agy login captures direct Google URL", || {
+            login_state("gemini")["login"]["url"] == "https://accounts.google.com/o/oauth2/auth?client_id=884354919052&redirect_uri=http%3A%2F%2Flocalhost%3A43803%2Fauth%2Fcallback&state=abc"
+        });
+        assert!(login_state("gemini")["login"].get("link").is_none(), "local desktop sign-in is not link-paste mode");
+        login_cancel("gemini");
+        *STAND_IN.lock().unwrap() = None;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -67,8 +67,11 @@ mod project_scripts;
 mod projects;
 mod promo;
 mod promo_tab;
+mod shorts_guides;
+mod shorts_publish;
 mod rag;
 mod stt;
+mod tts;
 mod remote_client;
 mod remote_common;
 mod remote_host;
@@ -92,6 +95,7 @@ mod ui_sync;
 mod update;
 mod user_theme;
 mod usage;
+mod vault_sync;
 #[cfg(test)]
 mod bench_internal;
 mod web_ui;
@@ -204,6 +208,7 @@ fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, 
     thread::spawn(chat_relay::watch); // stream desktop chats to server & poll incoming cross-computer chat commands
     user_theme::start_watcher(); // live-reload ~/.config/fridae/{theme.css,custom.css,themes/*.css} (+ SIGUSR2)
     routines::start_watcher(); // scheduled routines & notepad watcher
+    vault_sync::start_watcher(); // background auto-updates for installed Fridae Vault
     task_queue::start_dispatcher();
     server_hooks::start_telegram_poller(); // optional inbound Telegram bot commands (active when configured)
     Ok((url, web))
@@ -216,22 +221,19 @@ fn main() {
         std::process::exit(code);
     }
     // run by an AI before its next step: what the user wrote to it while it worked (steer.rs). First, so it starts fast
-    {
-        let args: Vec<String> = env::args().collect();
-        if let Some(i) = args.iter().position(|a| a == "--board-hook") {
-            std::process::exit(steer::hook_main(&args[i + 1..]));
-        }
-        // run by an AI as its stdio tool server: Fridae's toolbox over stdio (app_mcp/bridge.rs). Before any startup work
-        if args.iter().any(|a| a == "--mcp-bridge") {
-            std::process::exit(app_mcp::bridge::main());
-        }
-    }
-    #[cfg(unix)]
-    widen_path();
-    // installing an update: this copy is the new version, run from the download folder (see splash.rs)
     let args: Vec<String> = env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--board-hook") {
+        std::process::exit(steer::hook_main(&args[i + 1..]));
+    }
+    // run by an AI as its stdio tool server: Fridae's toolbox over stdio (app_mcp/bridge.rs). Before any startup work
+    if args.iter().any(|a| a == "--mcp-bridge") {
+        std::process::exit(app_mcp::bridge::main());
+    }
+    // installing an update: this copy is the new version, run from the download folder (see splash.rs)
     #[cfg(feature = "window")]
     if let Some(i) = args.iter().position(|a| a == "--apply-update") {
+        #[cfg(unix)]
+        widen_path();
         return splash::run(&args[i + 1..]);
     }
     // a server's Fridae, with no window (headless.rs): `--pair` asks the running one for a pairing code
@@ -255,12 +257,14 @@ fn main() {
         std::process::exit(headless::enqueue_main(&args[1..]));
     }
     let _ = fs::create_dir_all(&PATHS.work);
-    if env::args().any(|a| a == "--version") {
+    if args.iter().any(|a| a == "--version") {
         let _ = fs::write(paths::work("version.txt"), VERSION);
         // (and said, for a terminal: a server's headless copy is run from one; Windows' app has no console to say it in)
         println!("Fridae {VERSION}");
         return;
     }
+    #[cfg(unix)]
+    widen_path();
     let _ = shared_env::ensure();
     if !cfg!(feature = "window") || args.iter().any(|a| a == "--headless") {
         std::process::exit(headless::run(VERSION, &args[1..]));

@@ -49,7 +49,7 @@ function AccountRow({ acc, showAi, expanded, onToggle, now }: { acc: MergedAccou
       <Grow open={expanded} cls="us-grow">
         <div class="us-detail">
           {acc.windows.length > 0 && <LimitWindows windows={acc.windows} now={now} compact />}
-          {acc.error && <div class="us-detail-err"><span>{acc.error}</span><button type="button" class="pill sm" onClick={() => openSetup("connections")}>Open Connections</button></div>}
+          {acc.error && <div class="us-detail-err"><span>{acc.error}</span><button type="button" class="pill sm" onClick={() => openSetup("ais")}>Open AIs</button></div>}
           {!acc.windows.length && !acc.error && <p class="us-note">Signed in. Quota windows appear after your next turn or limit refresh.</p>}
           {meta && <p class="us-detail-meta">{meta}</p>}
         </div>

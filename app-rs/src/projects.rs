@@ -32,7 +32,24 @@ const GIT_STATE_TTL: Duration = Duration::from_secs(2);
 pub const BIBLE: &str = "PROJECT.md";
 pub const OLD_BIBLE: &str = "GAME.md";
 
-pub fn git_installed() -> bool { paths::which("git").is_some() }
+pub fn git_installed() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static FOUND: AtomicBool = AtomicBool::new(false);
+    static LAST_MISS: Mutex<Option<Instant>> = Mutex::new(None);
+    if FOUND.load(Ordering::Relaxed) {
+        return true;
+    }
+    if LAST_MISS.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+        return false;
+    }
+    if paths::which("git").is_some() {
+        FOUND.store(true, Ordering::Relaxed);
+        true
+    } else {
+        *LAST_MISS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        false
+    }
+}
 
 fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
     let mut out = Vec::new();
@@ -325,6 +342,13 @@ pub fn is_game(path: &str) -> bool {
     }
 }
 
+pub fn has_shorts(path: &str) -> bool {
+    match saved().iter().find(|p| same(p["path"].as_str().unwrap_or(""), path)) {
+        Some(p) => p["shorts"].as_bool().unwrap_or_else(|| kind_of(p) == "game"),
+        None => looks_roblox(Path::new(path)),
+    }
+}
+
 pub fn same(a: &str, b: &str) -> bool {
     let blind = cfg!(windows) || paths::case_blind();
     let norm = |s: &str| {
@@ -366,6 +390,8 @@ fn describe_with(path: &str, saved_list: &[Value]) -> Value {
     let name = entry.and_then(|p| p["name"].as_str().map(str::to_string)).unwrap_or_else(|| paths::base_name(path));
     let set = entry.and_then(|p| kind_word(p["kind"].as_str()));
     let kind = set.unwrap_or_else(|| detected_kind(&dir));
+    let shorts_set = entry.and_then(|p| p["shorts"].as_bool());
+    let shorts = shorts_set.unwrap_or(kind == "game");
     let box_set = entry.and_then(|p| box_word(p["box"].as_str()));
     let place = box_set.unwrap_or_else(|| detected_box(&dir, kind));
     let icon = entry.and_then(|p| p["icon"].as_str()).filter(|s| !s.is_empty()).unwrap_or("");
@@ -373,7 +399,8 @@ fn describe_with(path: &str, saved_list: &[Value]) -> Value {
     let pid = crate::app_mcp::project_id(path);
     json!({
         "name": name, "path": path, "kind": kind, "type": kind, "roblox": kind == "game",
-        "kind_set": set.is_some(), "box": place, "box_set": box_set.is_some(),
+        "kind_set": set.is_some(), "shorts": shorts, "shorts_set": shorts_set.is_some(),
+        "box": place, "box_set": box_set.is_some(),
         "icon": icon, "icon_color": icon_color,
         "exists": dir.is_dir(), "git": dir.join(".git").exists(), "bible": bible_path(&dir).is_some(),
         "id": pid, "projectId": pid,
@@ -399,11 +426,13 @@ fn remember(name: &str, path: &str, kind: Option<&str>) { edit_ok(|l| remembered
 fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> Vec<Value> {
     let old = list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
     let (was, place) = (old.and_then(|p| kind_word(p["kind"].as_str())), old.and_then(|p| box_word(p["box"].as_str())));
+    let old_shorts = old.and_then(|p| p["shorts"].as_bool());
     let old_icon = old.and_then(|p| p["icon"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
     let old_color = old.and_then(|p| p["icon_color"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
     let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p["path"].as_str().unwrap_or(""), path)).collect();
     let mut entry = json!({"name": name, "path": path});
     if let Some(k) = kind_word(kind).or(was) { entry["kind"] = json!(k); }
+    if let Some(s) = old_shorts { entry["shorts"] = json!(s); }
     if let Some(b) = place { entry["box"] = json!(b); }
     if let Some(ic) = old_icon { entry["icon"] = json!(ic); }
     if let Some(col) = old_color { entry["icon_color"] = json!(col); }
@@ -433,6 +462,14 @@ fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value
 
 pub fn set_kind(path: &str, kind: &str) -> Result<Value, String> { set_saved_field(path, "kind", kind_word(Some(kind))) }
 pub fn set_box(path: &str, place: &str) -> Result<Value, String> { set_saved_field(path, "box", box_word(Some(place))) }
+pub fn set_shorts(path: &str, on: bool) -> Result<Value, String> {
+    if !known(path) { return Err("That is not one of your projects.".into()); }
+    edit_ok(|l| l.into_iter().map(|mut p| {
+        if same(p["path"].as_str().unwrap_or(""), path) { p["shorts"] = json!(on); }
+        p
+    }).collect());
+    Ok(describe(path))
+}
 
 const MAX_ICON_DATA_BYTES: usize = 131_072;
 
@@ -1256,6 +1293,22 @@ mod tests {
         assert_eq!((new[0]["kind"].as_str(), new.len()), (Some("plain"), 3));
         let fresh = remembered(list, "Other", "/p/Other", None);
         assert!(fresh[0].get("kind").is_none());
+    }
+
+    #[test]
+    fn remembering_and_describing_preserve_optional_shorts_flag() {
+        let list = vec![
+            json!({"name": "Motif", "path": "/p/Motif", "kind": "plain", "shorts": true}),
+            json!({"name": "Plain", "path": "/p/Plain", "kind": "plain"}),
+            json!({"name": "Obby", "path": "/g/Obby", "kind": "game"}),
+        ];
+        let touched = remembered(list.clone(), "Motif", "/p/Motif", None);
+        assert_eq!(touched[0]["shorts"], json!(true), "shorts toggle survives touch/remember");
+        assert_eq!(describe_with("/p/Motif", &list)["shorts"], json!(true));
+        assert_eq!(describe_with("/p/Motif", &list)["shorts_set"], json!(true));
+        assert_eq!(describe_with("/p/Plain", &list)["shorts"], json!(false), "plain projects default to shorts off");
+        assert_eq!(describe_with("/p/Plain", &list)["shorts_set"], json!(false));
+        assert_eq!(describe_with("/g/Obby", &list)["shorts"], json!(true), "game projects default to shorts on");
     }
 
     #[test]

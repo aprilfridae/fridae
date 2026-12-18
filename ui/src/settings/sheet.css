@@ -79,3 +79,11 @@
   #sd .sf-main > section.on > .st-page, .sf-fold[open] > .sf-fold-in { animation: none; }
   .sf-fold > summary > svg { transition: none; }
 }
+
+/* Keep account actions on the same trailing edge as settings controls. */
+@container settings (min-width: 520px) {
+  :is(#set-publishing, #set-elevenlabs) .c-row > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
+  :is(#set-publishing, #set-elevenlabs) .c-row small { grid-column: 1; overflow-wrap: anywhere; }
+  :is(#set-publishing, #set-elevenlabs) .c-row .act { grid-column: 2; grid-row: 1 / span 3; margin: 0; align-self: center; }
+  :is(#set-publishing, #set-elevenlabs) .c-row > div > :has(.pub-creds) { grid-column: 1 / -1; }
+}

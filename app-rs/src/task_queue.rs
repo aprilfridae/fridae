@@ -178,16 +178,39 @@ fn cap_opt_bytes(opt: Option<String>, max_bytes: usize) -> Option<String> {
 }
 
 #[cfg(unix)]
+static VERIFIED_DIRS_700: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+#[cfg(unix)]
 fn ensure_dir_700(parent: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
+    {
+        if VERIFIED_DIRS_700.lock().unwrap_or_else(|e| e.into_inner()).contains(parent) {
+            return Ok(());
+        }
+    }
     match fs::set_permissions(parent, fs::Permissions::from_mode(0o700)) {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            let mut set = VERIFIED_DIRS_700.lock().unwrap_or_else(|e| e.into_inner());
+            if set.len() > 256 { set.clear(); }
+            set.insert(parent.to_path_buf());
+            Ok(())
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir_all(parent).map_err(|e| format!("Could not create store directory: {e}"))?;
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            let mut set = VERIFIED_DIRS_700.lock().unwrap_or_else(|e| e.into_inner());
+            if set.len() > 256 { set.clear(); }
+            set.insert(parent.to_path_buf());
             Ok(())
         }
         Err(_) => Ok(()),
+    }
+}
+
+#[cfg(unix)]
+fn forget_dir_700(path: &Path) {
+    if let Some(parent) = path.parent() {
+        VERIFIED_DIRS_700.lock().unwrap_or_else(|e| e.into_inner()).remove(parent);
     }
 }
 
@@ -381,6 +404,7 @@ impl QueueStore {
         self.invalidate_json_cache();
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     fn ensure_json_cache(&self) -> &[Arc<Value>] {
         self.json_cache.json.get_or_init(|| self.tasks.iter().map(|t| Arc::new(t.to_json())).collect())
     }
@@ -480,7 +504,17 @@ impl QueueStore {
                 buf.extend_from_slice(entry.as_bytes());
             }
             buf.extend_from_slice(b"]}");
-            paths::write_atomic_fast_bytes(&self.path, &buf, true).map_err(|e| format!("Could not write JSON: {e}"))
+            match paths::write_atomic_fast_bytes(&self.path, &buf, true) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    #[cfg(unix)]
+                    forget_dir_700(&self.path);
+                    prepare_parent_700(&self.path)?;
+                    paths::write_atomic_fast_bytes(&self.path, &buf, true)
+                        .map_err(|e| format!("Could not write JSON: {e}"))
+                }
+                Err(e) => Err(format!("Could not write JSON: {e}")),
+            }
         })?;
         let sig = FileSig::of(&self.path);
         if sig.exists {
@@ -623,24 +657,29 @@ impl QueueStore {
             })
             .max_by_key(|&(idx, t)| (t.priority, std::cmp::Reverse(t.created_at), std::cmp::Reverse(idx)))
             .map(|(idx, _)| idx)?;
-        self.invalidate_json_cache();
-        let task = Arc::make_mut(&mut Arc::make_mut(&mut self.tasks)[idx]);
-        task.state = TaskState::Claimed;
-        if task.agent_id.is_none() && !agent_id.trim().is_empty() {
-            task.agent_id = Some(agent_id.trim().to_string());
+        let mut next = (*self.tasks[idx]).clone();
+        next.state = TaskState::Claimed;
+        if next.agent_id.is_none() && !agent_id.trim().is_empty() {
+            next.agent_id = Some(agent_id.trim().to_string());
         }
-        task.lease_until = Some(now.saturating_add(lease_secs.max(1)));
-        task.updated_at = now;
-        Some(task.clone())
+        next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
+        next.updated_at = now;
+        Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
+        self.update_json_cache_at(idx, &next);
+        Some(next)
     }
 
     /// Renews the lease on an active (`Claimed | Running | Verifying`) task.
     pub fn renew_lease(&mut self, task_id: &str, now: i64, lease_secs: i64) -> bool {
-        let Some(task) = self.get_mut(task_id).filter(|t| t.state.is_active()) else {
+        let Some(&idx) = self.id_index.get(task_id) else { return false };
+        if !self.tasks[idx].state.is_active() {
             return false;
-        };
-        task.lease_until = Some(now.saturating_add(lease_secs.max(1)));
-        task.updated_at = now;
+        }
+        let mut next = (*self.tasks[idx]).clone();
+        next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
+        next.updated_at = now;
+        Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
+        self.update_json_cache_at(idx, &next);
         true
     }
 
@@ -747,43 +786,52 @@ impl QueueStore {
         now: i64,
         lease_secs: i64,
     ) -> bool {
-        let Some(task) = self.get_mut(task_id) else { return false };
-        task.state = TaskState::Running;
-        if task.started_at.is_none() {
-            task.started_at = Some(now);
+        let Some(&idx) = self.id_index.get(task_id) else { return false };
+        let mut next = (*self.tasks[idx]).clone();
+        next.state = TaskState::Running;
+        if next.started_at.is_none() {
+            next.started_at = Some(now);
         }
         if let Some(c) = chat_id.map(str::trim).filter(|s| !s.is_empty()) {
-            task.chat_id = Some(c.to_string());
+            next.chat_id = Some(c.to_string());
         }
         if let Some(b) = worktree_branch.map(str::trim).filter(|s| !s.is_empty()) {
-            task.worktree_branch = Some(b.to_string());
+            next.worktree_branch = Some(b.to_string());
         }
         if let Some(p) = worktree_path.map(str::trim).filter(|s| !s.is_empty()) {
-            task.worktree_path = Some(p.to_string());
-            task.worktree_merged = false;
-            task.worktree_discarded = false;
+            next.worktree_path = Some(p.to_string());
+            next.worktree_merged = false;
+            next.worktree_discarded = false;
         }
-        task.lease_until = Some(now.saturating_add(lease_secs.max(1)));
-        task.error = None;
-        task.updated_at = now;
+        next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
+        next.error = None;
+        next.updated_at = now;
+        Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
+        self.update_json_cache_at(idx, &next);
         true
     }
 
     pub fn mark_verifying(&mut self, task_id: &str, attempt: u32, now: i64, lease_secs: i64) -> bool {
-        let Some(task) = self.get_mut(task_id) else { return false };
-        task.state = TaskState::Verifying;
-        task.verify_attempts = attempt;
-        task.lease_until = Some(now.saturating_add(lease_secs.max(1)));
-        task.updated_at = now;
+        let Some(&idx) = self.id_index.get(task_id) else { return false };
+        let mut next = (*self.tasks[idx]).clone();
+        next.state = TaskState::Verifying;
+        next.verify_attempts = attempt;
+        next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
+        next.updated_at = now;
+        Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
+        self.update_json_cache_at(idx, &next);
         true
     }
 
     #[cfg_attr(test, allow(dead_code))]
     pub fn record_verify_result(&mut self, task_id: &str, attempt: u32, output: &str, now: i64) -> bool {
-        let Some(task) = self.get_mut(task_id) else { return false };
-        task.verify_attempts = attempt;
-        task.last_verify_output = (!output.is_empty()).then(|| tail_utf8_bytes(output, MAX_VERIFY_OUTPUT_BYTES));
-        task.updated_at = now;
+        let Some(&idx) = self.id_index.get(task_id) else { return false };
+        let mut next = (*self.tasks[idx]).clone();
+        next.verify_attempts = attempt;
+        next.last_verify_output = (!output.is_empty()).then(|| tail_utf8_bytes(output, MAX_VERIFY_OUTPUT_BYTES));
+        next.updated_at = now;
+        Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
+        self.update_json_cache_at(idx, &next);
         true
     }
 
@@ -887,6 +935,7 @@ impl QueueStore {
         Ok(removed)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn list_json(&self, agent_filter: Option<&str>, state_filter: Option<&str>, project_filter: Option<&str>) -> Value {
         fn clean_s(o: Option<&str>) -> Option<&str> { o.map(str::trim).filter(|s| !s.is_empty()) }
         let (agent_f, state_f, project_f) = (clean_s(agent_filter), clean_s(state_filter), clean_s(project_filter));
@@ -925,6 +974,67 @@ impl QueueStore {
                 "blocked": counts[2], "done": counts[3], "failed": counts[4], "cancelled": counts[5],
             }
         })
+    }
+
+    /// Assembles the `/api/tasks` JSON payload straight from the pre-serialized per-task raw cache
+    /// with zero `serde_json::Value` clones or re-serialization.
+    pub fn list_json_bytes(
+        &self,
+        agent_filter: Option<&str>,
+        state_filter: Option<&str>,
+        project_filter: Option<&str>,
+        include_capable: bool,
+    ) -> Vec<u8> {
+        use std::io::Write;
+        fn clean_s(o: Option<&str>) -> Option<&str> { o.map(str::trim).filter(|s| !s.is_empty()) }
+        let (agent_f, state_f, project_f) = (clean_s(agent_filter), clean_s(state_filter), clean_s(project_filter));
+        let raw = self.ensure_raw_cache();
+        let mut counts = [0usize; 6];
+        let mut total = 0usize;
+        let est_bytes = 128 + if agent_f.is_none() && state_f.is_none() && project_f.is_none() {
+            raw.iter().map(|s| s.len() + 1).sum::<usize>()
+        } else {
+            256
+        };
+        let mut out = Vec::with_capacity(est_bytes);
+        if include_capable {
+            out.extend_from_slice(b"{\"ok\":true,\"capable\":true,\"tasks\":[");
+        } else {
+            out.extend_from_slice(b"{\"ok\":true,\"tasks\":[");
+        }
+        for (idx, task) in self.tasks.iter().enumerate() {
+            if let Some(af) = agent_f {
+                let matched = if af.eq_ignore_ascii_case("unassigned") { task.agent_id.is_none() } else { task.agent_id.as_deref() == Some(af) };
+                if !matched {
+                    continue;
+                }
+            }
+            if state_f.is_some_and(|sf| !task.state.as_str().eq_ignore_ascii_case(sf))
+                || project_f.is_some_and(|pf| !task.project.as_deref().is_some_and(|p| paths_equal(p, pf)))
+            {
+                continue;
+            }
+            let bucket = match task.state {
+                TaskState::Queued => 0,
+                TaskState::Claimed | TaskState::Running | TaskState::Verifying => 1,
+                TaskState::Blocked => 2,
+                TaskState::Done => 3,
+                TaskState::Failed => 4,
+                TaskState::Cancelled => 5,
+            };
+            counts[bucket] += 1;
+            if total > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(raw[idx].as_bytes());
+            total += 1;
+        }
+        let _ = write!(
+            out,
+            "],\"counts\":{{\"total\":{total},\"queued\":{},\"active\":{},\"blocked\":{},\"done\":{},\"failed\":{},\"cancelled\":{}}}}}",
+            counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]
+        );
+        out
     }
 
     fn worktree_target(&self, id: &str, verb: &str) -> Result<(String, String, String), String> {
@@ -1170,12 +1280,18 @@ pub fn dependency_summaries(task: &TaskItem) -> Vec<(String, String)> {
 }
 
 /// HTTP `GET /api/tasks` handler.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn list_json(agent_filter: Option<&str>, state_filter: Option<&str>, project_filter: Option<&str>) -> Value {
     let mut out = with_store(|s| s.list_json(agent_filter, state_filter, project_filter));
     if let Some(obj) = out.as_object_mut() {
         obj.insert("capable".into(), json!(true));
     }
     out
+}
+
+/// Zero-clone HTTP `GET /api/tasks` JSON bytes builder.
+pub fn list_json_bytes(agent_filter: Option<&str>, state_filter: Option<&str>, project_filter: Option<&str>) -> Vec<u8> {
+    with_store(|s| s.list_json_bytes(agent_filter, state_filter, project_filter, true))
 }
 
 /// HTTP `POST /api/tasks` handler.

@@ -10,7 +10,7 @@ which app.js fetches the first time a 3D view opens.
     python ui/build.py            one build
     python ui/build.py --watch    rebuild whenever a file under ui/src changes
 """
-import hashlib, json, os, shutil, subprocess, sys, time
+import hashlib, json, os, re, shutil, subprocess, sys, time
 
 UI = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.dirname(UI)
@@ -71,23 +71,72 @@ def bundle(watch=False):
         finally:
             side.terminate()
         return
-    for one in (cmd, three):
-        if subprocess.run(one + tail, cwd=KIT).returncode:
-            sys.exit("The front end did not bundle (ui/src): see the errors above")
-    chunks = []
-    if os.path.isdir(CHUNKS_DIR):
-        for fname in sorted(os.listdir(CHUNKS_DIR)):
-            if fname.endswith(".css"):
-                os.remove(os.path.join(CHUNKS_DIR, fname))
-            elif fname.endswith(".js"):
-                full = os.path.join(CHUNKS_DIR, fname)
-                if os.path.getsize(full) == 0:
-                    with open(full, "wb") as fh:
-                        fh.write(b"\n")
-                chunks.append(fname)
+    meta_path = os.path.join(UI, ".esbuild-meta.json")
+    try:
+        for one in (cmd + ["--metafile=" + meta_path], three):
+            if subprocess.run(one + tail, cwd=KIT).returncode:
+                sys.exit("The front end did not bundle (ui/src): see the errors above")
+        chunks = []
+        if os.path.isdir(CHUNKS_DIR):
+            for fname in sorted(os.listdir(CHUNKS_DIR)):
+                if fname.endswith(".css"):
+                    os.remove(os.path.join(CHUNKS_DIR, fname))
+                elif fname.endswith(".js"):
+                    full = os.path.join(CHUNKS_DIR, fname)
+                    if os.path.getsize(full) == 0:
+                        with open(full, "wb") as fh:
+                            fh.write(b"\n")
+                    chunks.append(fname)
+        update_boot_preloads(meta_path)
+    finally:
+        if os.path.exists(meta_path):
+            os.remove(meta_path)
     write_manifest()
     print("Bundled ui/app.js (%.1f KB, %d chunks), ui/app.css (%.1f KB) and ui/graph3d.js (%.1f KB)."
           % (os.path.getsize(OUT_JS) / 1024, len(chunks), os.path.getsize(OUT_CSS) / 1024, os.path.getsize(OUT_3D) / 1024))
+
+
+def update_boot_preloads(meta_path):
+    """Inject `<link rel="modulepreload">` tags for app.js's exact static chunk graph from esbuild's metafile."""
+    idx_path = os.path.join(UI, "index.html")
+    if not os.path.isfile(idx_path) or not os.path.isfile(meta_path):
+        return
+    start_mark, end_mark = "<!-- PRELOAD_CHUNKS:START -->", "<!-- PRELOAD_CHUNKS:END -->"
+    with open(idx_path, "r", encoding="utf-8") as fh:
+        html = fh.read()
+    a, b = html.find(start_mark), html.find(end_mark)
+    if a < 0 or b < a:
+        return
+    with open(meta_path, "r", encoding="utf-8") as fh:
+        meta = json.load(fh)
+    outputs = meta.get("outputs", {})
+    norm = lambda p: p.replace("\\", "/")
+    by_rel = {norm(k): v for k, v in outputs.items()}
+    entry_key = next((k for k in by_rel if k == "ui/app.js" or k.endswith("/ui/app.js")), None)
+    seen, order, queue = set(), [], [entry_key] if entry_key else []
+    while queue:
+        cur = queue.pop(0)
+        info = by_rel.get(cur) or {}
+        for imp in info.get("imports", []):
+            if imp.get("kind") != "import-statement":
+                continue
+            target = norm(imp.get("path", ""))
+            if not target.endswith(".js") or "/chunks/" not in target and not target.startswith("chunks/"):
+                continue
+            name = os.path.basename(target)
+            if name in seen:
+                continue
+            full = os.path.join(CHUNKS_DIR, name)
+            if os.path.isfile(full) and os.path.getsize(full) > 2:
+                seen.add(name)
+                order.append(name)
+                queue.append(target)
+    tags = "\n".join(f'<link rel="modulepreload" href="chunks/{name}">' for name in order)
+    block = f"{start_mark}\n{tags}\n{end_mark}" if tags else f"{start_mark}{end_mark}"
+    updated = html[:a] + block + html[b + len(end_mark):]
+    if updated != html:
+        with open(idx_path, "w", encoding="utf-8") as fh:
+            fh.write(updated)
 
 
 def write_manifest():

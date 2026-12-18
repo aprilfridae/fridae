@@ -1,3 +1,4 @@
+import { Switch } from "../ui/Switch";
 /* New project screen: kind, machine, folder/name, git init, or add existing folder / chat without project. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
@@ -9,7 +10,7 @@ import { setProjectScope } from "../sidebar/scope";
 
 export const KIND_NOTE: Record<string, string> = {
   plain: "Any project: an app, a site, a tool, or anything else.",
-  game: "A Roblox game: also gets Roblox Studio, the Roblox tools and guides, and Promos.",
+  game: "A Roblox game: also gets Roblox Studio, Roblox tools and guides.",
 };
 const KINDS: [string, string][] = [["plain", "Project"], ["game", "Roblox game"]];
 
@@ -23,6 +24,7 @@ export function NewProject() {
   const here = useStore((s) => s.projReply), machines = useStore((s) => s.machines), st = useStore((s) => s.status) || {};
   const webMode = !!st.web_mode;
   useStore((s) => s.here);
+  const [shorts, setShorts] = useState(false);
   const [kind, setKind] = useState("plain"), [parent, setParent] = useState(""), [git, setGit] = useState(true), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
   const [webPick, setWebPick] = useState<"" | "add" | "parent">(""), [webPath, setWebPath] = useState("");
   const [m, setM] = useState(""), [there, setThere] = useState<any>(null);
@@ -46,7 +48,7 @@ export function NewProject() {
     if (m && !online(m)) { setNote(`${nameOf(m)} is offline. Make it on this computer, or once ${nameOf(m)} is back.`); return; }
     setBusy(true); setNote("");
     let r: any = null;
-    try { r = await api(at(m, "/api/project"), { action: "create", name: n, parent: parent || null, git: git && !!reply.git, kind }); } catch {}
+    try { r = await api(at(m, "/api/project"), { action: "create", name: n, parent: parent || null, git: git && !!reply.git, shorts, kind }); } catch {}
     setBusy(false);
     if (!r?.ok) { setNote(r?.error || (m ? `${nameOf(m)} did not answer. Check that it is on and try again.` : "Could not make the folder.")); return; }
     name().value = "";
@@ -81,7 +83,7 @@ export function NewProject() {
     <div class="r-col">
       <div class="np-make">
         <div class="seg np-kind" id="np-kind" role="radiogroup" aria-label="What kind of project">
-          {KINDS.map(([k, label]) => <button role="radio" data-k={k} class={k === kind ? "on" : ""} aria-checked={k === kind ? "true" : "false"} onClick={() => { setKind(k); name().focus(); }}>{label}</button>)}
+          {KINDS.map(([k, label]) => <button role="radio" data-k={k} class={k === kind ? "on" : ""} aria-checked={k === kind ? "true" : "false"} onClick={() => { if (k !== kind) setShorts(k === "game"); setKind(k); name().focus(); }}>{label}</button>)}
         </div>
         <p class="sub kind-note" id="np-kind-note">{KIND_NOTE[kind]}</p>
         {live.length > 0 && (
@@ -103,7 +105,10 @@ export function NewProject() {
             <button type="button" class="pill" disabled={busy} onClick={submitWebPath}>{webPick === "parent" ? "Set folder" : "Add folder"}</button>
           </div>
         )}
-        <div class="act" id="np-git-row" hidden={!reply.git}><button class="switch" id="np-git" role="switch" aria-checked={git ? "true" : "false"} onClick={() => setGit(!git)}><span class="track"><span class="knob" /></span><span class="swl">Start a git repository</span></button></div>
+        <div class="act" id="np-git-row">
+          {reply.git && <Switch id="np-git" label="Start a git repository" on={git} onChange={setGit} />}
+          <Switch id="np-shorts" label="Include Shorts panel" on={shorts} onChange={setShorts} />
+        </div>
         <p class="sub warn" id="np-note" hidden={!note}>{note}</p>
       </div>
       <p class="np-other">{!m && <button class="linkish" id="np-add" onClick={add}>Add a folder you already have</button>}<button class="linkish" id="np-chat" onClick={() => host.showProject(withM(m, ""), "chat")}>{m ? `Just chat on ${nameOf(m)}, without a project` : "Just chat, without a project"}</button></p>

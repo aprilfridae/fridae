@@ -43,7 +43,7 @@ MERGE_KEEPS = ("applies", "examples", "core", "source", "licence", "owner")
 KEEP_APP_WHY = "Fridae's own skill is kept, as it always is; the other copy is set aside in skills/.replaced, where it can be found again."
 INDEX_FIELDS = ("id", "name", "description", "examples", "applies", "core", "owner", "source", "licence",
                 "supersedes", "updated", "credit", "dir", "origin", "category")
-_SKILL_FM_CACHE, _BASE_CACHE, _RECORD_CACHE = {}, {}, {}
+_SKILL_FM_CACHE, _BASE_CACHE, _RECORD_CACHE, _REALPATH_CACHE = {}, {}, {}, {}
 _SKILLS_LOCK = threading.Lock()
 _SKILL_FM_MAX = 512
 _FM_KEY_RE = re.compile(r"^([A-Za-z_][\w.-]*):[ \t]*(.*)$")
@@ -62,6 +62,7 @@ def _invalidate_skills_cache(path=None):
     with _SKILLS_LOCK:
         _BASE_CACHE.clear()
         _RECORD_CACHE.clear()
+        _REALPATH_CACHE.clear()
         if path is None:
             _SKILL_FM_CACHE.clear()
             return
@@ -177,7 +178,7 @@ def _mtime(path):
     except OSError:
         return 0.0
 
-def _roots(project=None):
+def _roots(project=None, claude_only=False, acct=None):
     out = [("project", "", os.path.join(project, sub, "skills"), "", "") for sub in (".claude", ".agents")] if project else []
     cd = claude_dir()
     out.append(("claude", "", os.path.join(cd, "skills"), "", ""))
@@ -187,16 +188,23 @@ def _roots(project=None):
             for inst in installs if isinstance(installs, list) else []:
                 if root := (inst or {}).get("installPath") or "":
                     out.append(("claude-plugin", _plugin_name(root, key.split("@")[0]), os.path.join(root, "skills"), root, ""))
-    synced = [(_mtime(p), ("synced-plugin", _plugin_name(p, os.path.basename(p)), os.path.join(p, "skills"), p, os.path.basename(a)))
-              for a in _subdirs(os.path.join(cd, "plugins", "synced")) for p in _subdirs(a)]
-    synced += [(_mtime(a), ("synced", "", a, "", os.path.basename(a))) for a in _subdirs(os.path.join(cd, "skills", "synced"))]
-    out += [r for _, r in sorted(synced, key=lambda x: -x[0])]
-    out += [("other", "", os.path.join(HOME, *rel.split("/")), "", "")
-            for rel in (".agents/skills", ".codex/skills", ".cursor/skills", ".config/opencode/skills", ".config/opencode/skill", ".gemini/skills")]
+    if not claude_only or acct:
+        suffix = ("_" + acct) if (claude_only and acct) else None
+        synced = [(_mtime(p), ("synced-plugin", _plugin_name(p, os.path.basename(p)), os.path.join(p, "skills"), p, os.path.basename(a)))
+                  for a in _subdirs(os.path.join(cd, "plugins", "synced"))
+                  if not suffix or os.path.basename(a).endswith(suffix)
+                  for p in _subdirs(a)]
+        synced += [(_mtime(a), ("synced", "", a, "", os.path.basename(a)))
+                   for a in _subdirs(os.path.join(cd, "skills", "synced"))
+                   if not suffix or os.path.basename(a).endswith(suffix)]
+        out += [r for _, r in sorted(synced, key=lambda x: -x[0])]
+    if not claude_only:
+        out += [("other", "", os.path.join(HOME, *rel.split("/")), "", "")
+                for rel in (".agents/skills", ".codex/skills", ".cursor/skills", ".config/opencode/skills", ".config/opencode/skill", ".gemini/skills")]
     return out
 
-def _copies(project=None):
-    for origin, plugin, root, plugin_root, bucket in _roots(project):
+def _copies(project=None, claude_only=False, acct=None):
+    for origin, plugin, root, plugin_root, bucket in _roots(project, claude_only=claude_only, acct=acct):
         for d in _skill_dirs(root):
             fm = _cached_front(d)
             name = _fm_name(fm, d)
@@ -259,12 +267,27 @@ def user_skill_dirs(_vault_dirs=None, _udir=None):
     return [d for d in rbxcategories.skill_dirs(user_dir() if _udir is None else _udir)
             if not d.endswith(UPDATE_SUFFIX) and os.path.normcase(os.path.realpath(d)) not in vault]
 
+def _norm_real(p):
+    with _SKILLS_LOCK:
+        hit = _REALPATH_CACHE.get(p)
+    if hit is not None:
+        return hit
+    val = os.path.normcase(os.path.realpath(p))
+    with _SKILLS_LOCK:
+        if len(_REALPATH_CACHE) > 256:
+            _REALPATH_CACHE.clear()
+        _REALPATH_CACHE[p] = val
+    return val
+
 def category_of_skill(d):
     parent = os.path.dirname(d.rstrip("/\\"))
     if os.path.basename(parent) != "Skills":
         return ""
     cat = os.path.dirname(parent)
-    return "" if os.path.normcase(os.path.realpath(cat)) == os.path.normcase(os.path.realpath(rbxpaths.knowledge_dir())) else os.path.basename(cat)
+    know = rbxpaths.knowledge_dir()
+    if cat == know:
+        return ""
+    return "" if _norm_real(cat) == _norm_real(know) else os.path.basename(cat)
 
 def skill_home(root, name, description="", near=None, category=None):
     import rbxcategories
@@ -459,7 +482,7 @@ def catalog(ai="", project=None, config=None, kind="", do_import=True):
     claude, every = ai == "claude", skills(project)
     if not every:
         return ""
-    native = native_ids(project, config) if claude else set()
+    native = native_ids(project, config, _lib=every) if claude else set()
     items = [s for s in every if pinned(s) and _fits(s, kind) and s["id"].casefold() not in native]
     intro = (
         "Besides the skills your Skill tool lists, these skills are installed. They are not in your Skill "
@@ -1324,9 +1347,9 @@ def advise(id, rec):
         return dec
 
 # ---- Claude native & index
-def native_ids(project=None, config=None):
+def native_ids(project=None, config=None, _lib=None):
     acct, keys, fridae, guides = claude_account(config), set(), None, set()
-    for c in _copies(project):
+    for c in _copies(project, claude_only=True, acct=acct):
         if c["origin"] in CLAUDE_NATIVE or (acct and c["bucket"].endswith("_" + acct)):
             keys.add(_key(c))
             if c["origin"] == "claude":
@@ -1334,7 +1357,7 @@ def native_ids(project=None, config=None):
                 if g := fridae.guide(c["dir"], folder_hash(c["dir"])):
                     guides.add(g.casefold())
     out = set()
-    for s in library(project):
+    for s in (library(project) if _lib is None else _lib):
         sid = s["id"].casefold()
         if s["origin"] == "project" or (s["origin"] in ("app", "shipped") and sid in guides):
             out.add(sid)
@@ -1344,9 +1367,10 @@ def native_ids(project=None, config=None):
 
 def index(project=None, config=None):
     maybe_import()
-    native = native_ids(project, config)
+    every = library(project)
+    native = native_ids(project, config, _lib=every)
     return [dict({k: s[k] for k in INDEX_FIELDS}, claude_native=s["id"].casefold() in native, pinned=pinned(s))
-            for s in library(project)]
+            for s in every]
 
 # ------------------------------------------------------------------ CLI
 def register(sub):

@@ -295,7 +295,23 @@ pub fn end_group_soon(group: u32) {
 }
 
 /// Whether a process group has any member other than its leader.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+fn group_has_members(group: u32) -> bool {
+    let Ok(dir) = fs::read_dir("/proc") else { return false };
+    dir.flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok().map(|pid| (pid, e.path())))
+        .any(|(pid, path)| {
+            pid != group
+                && fs::read_to_string(path.join("stat"))
+                    .ok()
+                    .as_deref()
+                    .and_then(stat_state_group)
+                    .is_some_and(|(s, g)| g == group && s != 'Z' && s != 'X')
+        })
+}
+
+/// Whether a process group has any member other than its leader.
+#[cfg(all(unix, not(target_os = "linux")))]
 fn group_has_members(group: u32) -> bool {
     let out = Command::new("ps").args(["-A", "-o", "pid=,pgid="]).run_output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     out.lines().any(|l| {
@@ -511,10 +527,22 @@ impl Start for Command {
     }
 }
 
+/// Build OS opener commands for `what`. On macOS, pass clean `http://` / `https://` URLs straight to
+/// `/usr/bin/open <url>` without `--` (URLs never start with `-`), avoiding macOS `open --` quirks on URLs.
+fn opener_commands(what: &std::ffi::OsStr) -> Vec<Command> {
+    #[cfg(target_os = "macos")]
+    if what.to_str().is_some_and(|s| s.starts_with("https://") || s.starts_with("http://")) {
+        let mut cmd = Command::new("/usr/bin/open");
+        cmd.arg(what);
+        return vec![cmd];
+    }
+    open::commands(what)
+}
+
 /// Open a file, folder, or URL with the OS opener (via `Start`).
 pub fn open_that(what: impl AsRef<std::ffi::OsStr>) -> std::io::Result<()> {
     let mut last = std::io::Error::other("nothing on this system opens it");
-    for mut cmd in open::commands(what) {
+    for mut cmd in opener_commands(what.as_ref()) {
         match cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).run_status() {
             Ok(s) if s.success() => return Ok(()),
             Ok(s) => last = std::io::Error::other(format!("the opener ended with {s}")),
@@ -611,17 +639,25 @@ pub const COMMON_SECRET_ENV_VARS: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "FRID
 /// Static `/bin/sh` startup env vars stripped from child processes (in addition to dynamic `BASH_FUNC_*`).
 pub const SHELL_INJECTED_VARS: [&str; 8] = ["BASH_ENV", "ENV", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE"];
 
-/// Every provider API key across all configured AIs (deduplicated).
-pub fn all_provider_keys() -> Vec<&'static str> {
-    let mut out = Vec::new();
-    for ai in AIS {
-        for &k in plan_keys(ai) {
-            if !out.contains(&k) {
-                out.push(k);
+/// Cached deduplicated list of every provider API key across all configured AIs.
+pub fn all_provider_keys_slice() -> &'static [&'static str] {
+    static KEYS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
+        let mut out = Vec::new();
+        for ai in AIS {
+            for &k in plan_keys(ai) {
+                if !out.contains(&k) {
+                    out.push(k);
+                }
             }
         }
-    }
-    out
+        out
+    });
+    &KEYS
+}
+
+/// Every provider API key across all configured AIs (deduplicated).
+pub fn all_provider_keys() -> Vec<&'static str> {
+    all_provider_keys_slice().to_vec()
 }
 
 /// Setup switch "Use API keys from my environment" (off by default).
@@ -634,8 +670,8 @@ pub fn is_secret_or_shell_env(key: &str) -> bool {
     shell_injected(key)
         || CLAUDE_SESSION_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
         || COMMON_SECRET_ENV_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
-        || AIS.iter().any(|ai| plan_keys(ai).iter().any(|pk| key.eq_ignore_ascii_case(pk)))
-        || key.to_ascii_uppercase().starts_with("OPENCODE_")
+        || all_provider_keys_slice().iter().any(|pk| key.eq_ignore_ascii_case(pk))
+        || (key.len() >= 9 && key.as_bytes()[..9].eq_ignore_ascii_case(b"OPENCODE_"))
 }
 
 /// Whether `key` is stripped from `ai`'s environment (OpenCode always drops provider keys).
@@ -679,7 +715,7 @@ fn strip_secret_env_except(cmd: &mut Command, keep: &[&str]) {
             cmd.env_remove(k);
         }
     }
-    for k in all_provider_keys() {
+    for &k in all_provider_keys_slice() {
         if !kept(k) {
             cmd.env_remove(k);
         }
@@ -793,7 +829,7 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
     for d in [
         "steer", "processes", "chats", "texture-requests",
         "agent-tools", "before-undo", "tool-pictures", "tool-jobs",
-        "antigravity", ".agents", "routines", "promo-cards", "no-browser", "chat-index",
+        "antigravity", ".agents", "routines", "promo-cards", "shorts", "no-browser", "chat-index",
     ] {
         push(w.join(d), true);
     }
@@ -830,7 +866,7 @@ pub fn app_secrets() -> Vec<PathBuf> {
         // On macOS the private dir is ~/Library/Application Support/Fridae Studios, which also holds OpenCode's
         // store (and its spilled tool output the model is told to read) and added-account state. Deny the private
         // secrets there one by one instead of the whole folder, so OpenCode can still read its own data folder.
-        for name in ["server-hooks.json", "server-agents.json", "task-queue.json", "chat-relay"] {
+        for name in ["server-hooks.json", "server-agents.json", "task-queue.json", "chat-relay", "shorts-connections.json", "elevenlabs.json"] {
             push(private_dir().join(name));
         }
         push(crate::memory::store_dir());
@@ -840,6 +876,8 @@ pub fn app_secrets() -> Vec<PathBuf> {
     push(crate::github::folder());
     push(crate::remote_common::folder());
     push(private_dir().join("site-credentials.json"));
+    push(private_dir().join("shorts-connections.json"));
+    push(private_dir().join("elevenlabs.json"));
     for p in crate::accounts::sign_in_files().into_iter().chain(crate::opencode::sign_in_files()) {
         push(p);
     }
@@ -1423,7 +1461,7 @@ pub(crate) fn status_guarded() -> StatusGuarded {
     debug_assert!(GUARDED.contains(&"gemini_images"));
     debug_assert!(GUARDED.contains(&"use_env_keys"));
     debug_assert!(GUARDED.contains(&"allowed_commands"));
-    let env_gemini = ["GEMINI_API_KEY", "GOOGLE_API_KEY"].into_iter().any(|k| env::var(k).ok().is_some_and(|v| !v.is_empty()));
+    let env_gemini = ["GEMINI_API_KEY", "GOOGLE_API_KEY"].into_iter().any(|k| env::var_os(k).is_some_and(|v| !v.is_empty()));
     ensure_guard();
     let g = lock(&GUARD);
     let known = g.as_ref().map(|x| &x.known);
@@ -1608,6 +1646,11 @@ where
     let opened = match open.open(&tmp) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir_all(dir)?;
+            #[cfg(unix)]
+            if private {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            }
             open.open(&tmp)
         }
         r => r,
@@ -1840,7 +1883,7 @@ pub fn capture_login_env() -> Vec<(String, String)> {
             }
             buf
         });
-        if !poll_until(Duration::from_millis(3500), Duration::from_millis(20), || matches!(child.try_wait(), Ok(Some(_)))) {
+        if !poll_until(Duration::from_millis(3500), Duration::from_millis(5), || matches!(child.try_wait(), Ok(Some(_)))) {
             signal_group(pgid, "-KILL");
             let _ = child.kill();
             let _ = child.wait();
@@ -2976,6 +3019,25 @@ pub fn set_prompt_suggestions(body: &Value) -> Value {
         update_config(|cfg| cfg.insert(PROMPT_SUGGESTIONS_KEY.into(), json!(on)));
     }
     json!({"ok": true, "prompt_suggestions": prompt_suggestions_on()})
+}
+
+pub const SHORTS_PANEL_KEY: &str = "shorts_panel";
+
+/// Whether the optional Shorts panel and Shorts MCP tools are enabled globally (Settings, General). Off by default.
+pub(crate) fn shorts_panel_on_in(cfg: &Map<String, Value>) -> bool {
+    cfg_bool_in(cfg, SHORTS_PANEL_KEY, false)
+}
+
+pub fn shorts_panel_on() -> bool {
+    shorts_panel_on_in(&load_config_arc())
+}
+
+pub fn set_shorts_panel(body: &Value) -> Value {
+    if let Some(on) = body["on"].as_bool() {
+        update_config(|cfg| cfg.insert(SHORTS_PANEL_KEY.into(), json!(on)));
+    }
+    let on = shorts_panel_on();
+    json!({"ok": true, "shorts_panel": on, "on": on})
 }
 
 pub const AUTONOMOUS_AGENTS_KEY: &str = "autonomous_agents";

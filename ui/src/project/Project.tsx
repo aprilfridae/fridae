@@ -1,3 +1,4 @@
+import { Switch } from "../ui/Switch";
 /* Project strip in the chat pull bar. The sidebar can also open an icon chooser for another project. */
 import type { ComponentType } from "preact";
 import { useEffect, useRef, useState, useLayoutEffect } from "preact/hooks";
@@ -286,6 +287,7 @@ function ProjectTitle({ path, name }: { path: string; name: string }) {
 
 export function ProjectStrip() {
   const p = pd.use();
+  const [savingShorts, setSavingShorts] = useState(false);
   const [showIssues, setShowIssues] = useState(false);
   const openWith = apps.use();
   const projectsList = useStore((s) => s.projects);
@@ -429,7 +431,7 @@ export function ProjectStrip() {
               id="pd-kind"
               role="radiogroup"
               aria-label="Project kind"
-              title="A Roblox game also gets Roblox Studio tools, guides, and Promos."
+              title="A Roblox game also gets Roblox Studio tools and guides."
             >
               {(
                 [
@@ -453,7 +455,18 @@ export function ProjectStrip() {
                 );
               })}
             </div>
-
+          </div>
+          <div class="ps-line">
+            <label for="pd-shorts">Shorts panel</label><span class="grow" />
+            <Switch id="pd-shorts" on={!!pr.shorts} disabled={savingShorts} onChange={async on => {
+              setSavingShorts(true);
+              try {
+                const r = await api("/api/project", { action: "shorts", path: p.path, on });
+                if (!r.ok) set({ out: r.error || "Could not update Shorts." });
+                else await host.loadProjects();
+              } catch { set({ out: "Could not update Shorts." }); }
+              finally { setSavingShorts(false); }
+            }} />
           </div>
       </div>
       <div class="ps-settings"><div class="ps-line"><span class="ps-label">Issue tracking</span><span class="grow" /><button class="pd-btn sm" id="project-issues" onClick={() => setShowIssues(true)}>Issues ›</button></div></div>

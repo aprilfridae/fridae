@@ -101,8 +101,22 @@ def _prepare(recipe, folder, report):
     if text and not audio.get("voice"):
         report(0.02)
         wav = os.path.join(folder, "voice.wav")
-        v = audio_mod.voice(text, wav)
+        v_kw = {}
+        vm = audio.get("voice_model") or audio.get("voice_name")
+        if vm:
+            v_kw["voice"] = vm
+        if audio.get("voice_tone"):
+            v_kw["tone"] = audio["voice_tone"]
+        if audio.get("voice_seed") is not None:
+            v_kw["seed"] = int(audio["voice_seed"])
+        if audio.get("voice_best_of") is not None:
+            v_kw["best_of"] = int(audio["voice_best_of"])
+        v = audio_mod.voice(text, wav, **v_kw)
         audio["voice"], words = wav, v["words"]
+        if v.get("voice"):
+            audio["voice_model"] = v["voice"]
+        if v.get("tone"):
+            audio["voice_tone"] = v["tone"]
         checked = copy.deepcopy(recipe)
         checked["audio"].pop("voice_text")
         problems = validate(checked, folder, durations={wav: v["duration"]})
@@ -247,8 +261,26 @@ def render(recipe_path, out_dir=None, on_progress=None):
     duration, pid = float(done.get("duration", duration)), card_id(folder)
     cards = os.path.join(rbxpaths.WORK, "promo-cards")
     os.makedirs(cards, exist_ok=True)
+    audio_info = recipe.get("audio") or {}
+    guide_id = str(recipe.get("guide_id") or "").strip()
+    guide_name = ""
+    if guide_id:
+        try:
+            from rbxpromo import guides as guides_mod
+            lesson = str(recipe.get("learned_lesson") or "").strip() or (
+                f"Rendered {duration:.0f}s short ({audio_info.get('voice_model') or 'no voice'}, {audio_info.get('voice_tone') or 'normal'})"
+            )
+            updated_guide = guides_mod.learn_from_short(guide_id, lesson=lesson, source_title=first_title)
+            if updated_guide:
+                guide_name = updated_guide.get("name") or ""
+        except Exception:
+            pass
     card = {"id": pid, "agent": agent, "folder": folder, "video": p["promo.mp4"], "cover": p["cover.jpg"],
             "caption_text": text, "style": recipe["style"], "duration": duration, "check": result,
+            "voice_model": audio_info.get("voice_model") or audio_info.get("voice_name") or "",
+            "voice_tone": audio_info.get("voice_tone") or "",
+            "guide_id": guide_id, "guide_name": guide_name,
+            "project": recipe.get("project") or "",
             "created": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
     rbxpaths.write_json(os.path.join(cards, pid + ".json"), card, indent=2, ensure_ascii=False)
     report(1.0)

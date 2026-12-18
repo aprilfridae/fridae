@@ -164,7 +164,18 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
     let scriptable = sandbox && rc::is_scriptable_type(ctype);
     let effective_ctype = if scriptable { "text/plain; charset=utf-8" } else { ctype };
     let Some(meta) = fs::metadata(&path).ok().filter(|m| m.is_file()) else { return media::missing() };
-    let (len, tag, last_mod) = (meta.len(), media::file_etag(&meta), meta.modified().ok().map(media::http_date));
+    let len = meta.len();
+    let mtime_ns = meta.modified().ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0u128, |d| d.as_nanos());
+    let compressible = len >= 1024 && is_compressible_type(effective_ctype);
+    let want_gzip = !head_only && compressible && accepts_gzip(accept_encoding);
+    let cacheable = len <= STATIC_CACHE_MAX_SRC_BYTES;
+    let cached_meta = if cacheable { static_cache_meta(&path, len, mtime_ns) } else { None };
+    let (tag, last_mod) = match cached_meta {
+        Some((t, lm)) => (t, lm),
+        None => (media::file_etag(&meta), meta.modified().ok().map(media::http_date)),
+    };
 
     let mut headers = vec![header("ETag", &tag), header("Cache-Control", cache_ctl), header("X-Content-Type-Options", "nosniff")];
     if let Some(ref lm) = last_mod {
@@ -202,7 +213,34 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
         };
     }
 
-/// Zero-copy `Read` adapter over a shared `Arc<Vec<u8>>` for cached pre-gzipped static assets.
+    if compressible {
+        headers.push(header("Vary", "Accept-Encoding"));
+    }
+    if head_only {
+        stream_resp(200, headers, Box::new(std::io::empty()), Some(len as usize))
+    } else if want_gzip {
+        headers.push(header("Content-Encoding", "gzip"));
+        if cacheable
+            && let Some(gz) = cached_static_bytes(&path, len, mtime_ns, &tag, &last_mod, true)
+        {
+            let gz_len = gz.len();
+            return stream_resp(200, headers, Box::new(ArcBytesReader { data: gz, pos: 0 }), Some(gz_len));
+        }
+        let Ok(file) = fs::File::open(&path) else { return media::missing() };
+        stream_resp(200, headers, Box::new(flate2::read::GzEncoder::new(file, flate2::Compression::new(6))), None)
+    } else {
+        if cacheable && !sandbox
+            && let Some(raw) = cached_static_bytes(&path, len, mtime_ns, &tag, &last_mod, false)
+        {
+            let raw_len = raw.len();
+            return stream_resp(200, headers, Box::new(ArcBytesReader { data: raw, pos: 0 }), Some(raw_len));
+        }
+        let Ok(file) = fs::File::open(&path) else { return media::missing() };
+        stream_resp(200, headers, Box::new(file), Some(len as usize))
+    }
+}
+
+/// Zero-copy `Read` adapter over a shared `Arc<Vec<u8>>` for cached static assets (raw or pre-gzipped).
 struct ArcBytesReader {
     data: Arc<Vec<u8>>,
     pos: usize,
@@ -218,54 +256,89 @@ impl Read for ArcBytesReader {
     }
 }
 
-const GZIP_CACHE_MAX_FILES: usize = 96;
-const GZIP_CACHE_MAX_SRC_BYTES: u64 = 1024 * 1024;
-static GZIP_CACHE: std::sync::LazyLock<Mutex<HashMap<PathBuf, (String, Arc<Vec<u8>>)>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn cached_gzip(path: &Path, tag: &str, src_len: u64) -> Option<Arc<Vec<u8>>> {
-    {
-        let cache = GZIP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((cached_tag, bytes)) = cache.get(path)
-            && cached_tag == tag
-        {
-            return Some(bytes.clone());
-        }
-    }
-    let mut file = fs::File::open(path).ok()?;
-    let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity((src_len as usize / 3).max(512)), flate2::Compression::new(6));
-    std::io::copy(&mut file, &mut enc).ok()?;
-    let mut raw = enc.finish().ok()?;
-    raw.shrink_to_fit();
-    let gz = Arc::new(raw);
-    let mut cache = GZIP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.len() >= GZIP_CACHE_MAX_FILES && !cache.contains_key(path) {
-        cache.clear();
-    }
-    cache.insert(path.to_path_buf(), (tag.to_string(), gz.clone()));
-    Some(gz)
+struct CachedStatic {
+    len: u64,
+    mtime_ns: u128,
+    tag: String,
+    last_mod: Option<String>,
+    raw: Option<Arc<Vec<u8>>>,
+    gz: Option<Arc<Vec<u8>>>,
 }
 
-    let compressible = len >= 1024 && is_compressible_type(effective_ctype);
-    if compressible {
-        headers.push(header("Vary", "Accept-Encoding"));
-    }
-    if head_only {
-        stream_resp(200, headers, Box::new(std::io::empty()), Some(len as usize))
-    } else if compressible && accepts_gzip(accept_encoding) {
-        headers.push(header("Content-Encoding", "gzip"));
-        if len <= GZIP_CACHE_MAX_SRC_BYTES
-            && let Some(gz) = cached_gzip(&path, &tag, len)
+const STATIC_CACHE_MAX_FILES: usize = 128;
+const STATIC_CACHE_MAX_SRC_BYTES: u64 = 1024 * 1024;
+static STATIC_CACHE: std::sync::LazyLock<std::sync::RwLock<HashMap<PathBuf, CachedStatic>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
+
+fn static_cache_meta(path: &Path, len: u64, mtime_ns: u128) -> Option<(String, Option<String>)> {
+    let cache = STATIC_CACHE.read().unwrap_or_else(|e| e.into_inner());
+    let entry = cache.get(path)?;
+    (entry.len == len && entry.mtime_ns == mtime_ns).then(|| (entry.tag.clone(), entry.last_mod.clone()))
+}
+
+fn cached_static_bytes(path: &Path, len: u64, mtime_ns: u128, tag: &str, last_mod: &Option<String>, gzip: bool) -> Option<Arc<Vec<u8>>> {
+    {
+        let cache = STATIC_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.get(path)
+            && entry.len == len
+            && entry.mtime_ns == mtime_ns
+            && entry.tag == tag
         {
-            let gz_len = gz.len();
-            return stream_resp(200, headers, Box::new(ArcBytesReader { data: gz, pos: 0 }), Some(gz_len));
+            if let Some(bytes) = if gzip { entry.gz.as_ref() } else { entry.raw.as_ref() } {
+                return Some(bytes.clone());
+            }
         }
-        let Ok(file) = fs::File::open(&path) else { return media::missing() };
-        stream_resp(200, headers, Box::new(flate2::read::GzEncoder::new(file, flate2::Compression::new(6))), None)
-    } else {
-        let Ok(file) = fs::File::open(&path) else { return media::missing() };
-        stream_resp(200, headers, Box::new(file), Some(len as usize))
     }
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let cur_len = meta.len();
+    let cur_mtime = meta.modified().ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0u128, |d| d.as_nanos());
+    if !meta.is_file() || cur_len > STATIC_CACHE_MAX_SRC_BYTES || cur_len != len || cur_mtime != mtime_ns {
+        return None;
+    }
+    let mut raw_bytes = Vec::with_capacity(cur_len as usize);
+    if file.take(STATIC_CACHE_MAX_SRC_BYTES + 1).read_to_end(&mut raw_bytes).is_err()
+        || raw_bytes.len() as u64 != len
+    {
+        return None;
+    }
+    let bytes = if gzip {
+        let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity((raw_bytes.len() / 3).max(512)), flate2::Compression::new(6));
+        std::io::Write::write_all(&mut enc, &raw_bytes).ok()?;
+        let mut out = enc.finish().ok()?;
+        out.shrink_to_fit();
+        Arc::new(out)
+    } else {
+        Arc::new(raw_bytes)
+    };
+    let mut cache = STATIC_CACHE.write().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= STATIC_CACHE_MAX_FILES && !cache.contains_key(path) {
+        cache.clear();
+    }
+    let entry = cache.entry(path.to_path_buf()).or_insert_with(|| CachedStatic {
+        len,
+        mtime_ns,
+        tag: tag.to_string(),
+        last_mod: last_mod.clone(),
+        raw: None,
+        gz: None,
+    });
+    if entry.len != len || entry.mtime_ns != mtime_ns || entry.tag != tag {
+        entry.len = len;
+        entry.mtime_ns = mtime_ns;
+        entry.tag = tag.to_string();
+        entry.last_mod = last_mod.clone();
+        entry.raw = None;
+        entry.gz = None;
+    }
+    if gzip {
+        entry.gz = Some(bytes.clone());
+    } else {
+        entry.raw = Some(bytes.clone());
+    }
+    Some(bytes)
 }
 
 /// Resolve static UI / image / attachment routes to `(path, cache_control, sandbox, as_attachment)`.
@@ -375,7 +448,7 @@ pub(crate) fn status() -> Value {
     let pairs_owned = |ms: Vec<(String, String)>| -> Vec<Value> {
         ms.into_iter().map(|(id, name)| Value::Array(vec![Value::String(id), Value::String(name)])).collect()
     };
-    let gem_models = antigravity::models();
+    let (gem_models, gem_places) = antigravity::models_and_places();
     let gem_default = antigravity::default_model_in(&gem_models);
     let (any_busy, slots_used) = agents::busy_and_slots();
     json!({
@@ -391,7 +464,7 @@ pub(crate) fn status() -> Value {
             "accounts": crate::accounts::state(),
             "models": {"claude": pairs_owned(crate::claude_live::models()), "gemini": pairs_owned(gem_models), "chatgpt": pairs_owned(codex::models()), "cursor": pairs_owned(cursor::models()), "opencode": pairs_owned(opencode::models())},
             // a Gemini chat's menu is its own account's: Google offers a used-up account Hydrogen alone
-            "models_by_place": {"gemini": antigravity::models_by_place()},
+            "models_by_place": {"gemini": gem_places},
             "model_efforts": {"chatgpt": codex::model_efforts()},
             "default_models": {"claude": "opus", "gemini": gem_default, "chatgpt": codex::default_model(), "cursor": cursor::default_model(), "opencode": opencode::default_model()},
         },
@@ -401,6 +474,7 @@ pub(crate) fn status() -> Value {
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
         "prompt_suggestions": paths::prompt_suggestions_on_in(&cfg),
+        "shorts_panel": paths::shorts_panel_on_in(&cfg),
         "web_mode": web_mode,
         "always_on_capable": crate::web_ui::ENABLED_ON_THIS_BUILD,
         "local_agents_capable": true,
@@ -485,7 +559,10 @@ fn get(path: &str, url: &str) -> Reply {
     match path {
         "/api/status" => send_json(status()),
         "/api/user-theme" => send_json(crate::user_theme::snapshot()),
-        "/api/promos" => send_json(promo_tab::list()),
+        "/api/promos" | "/api/shorts" => send_json(promo_tab::list_filtered(&qp(url, "agent"))),
+        "/api/shorts/guides" => send_json(crate::shorts_guides::api_get()),
+        "/api/shorts/connections" => send_json(crate::shorts_publish::api_get_connections()),
+        "/api/shorts/schedule" => send_json(crate::shorts_publish::api_get_schedule(&qp(url, "chat"))),
         "/api/routines" => send_json(crate::routines::api_get()),
         "/api/agy-fast" => send_json(crate::agy_fast::status()),
         "/api/knowledge-graph" => send_json(crate::knowledge_graph::graph()),
@@ -510,8 +587,8 @@ fn get(path: &str, url: &str) -> Reply {
             Response::from_data(body).with_header(header("Content-Type", "application/json; charset=utf-8")).with_header(header("Cache-Control", "no-store"))
         }
         "/api/history" => {
-            let (chats, archived) = agents::listed_and_archived();
-            send_json(json!({"pinned": agents::pinned(&chats), "org": agents::org(&chats), "chats": chats, "deleted": agents::deleted(), "archived": archived}))
+            let (chats, archived, deleted) = agents::history_bundle();
+            send_json(json!({"pinned": agents::pinned(&chats), "org": agents::org(&chats), "chats": chats, "deleted": deleted, "archived": archived}))
         }
         "/api/search" => send_json(crate::search::search(&qplus(url, "q"))),
         "/api/changes" => {
@@ -538,8 +615,11 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/review" => send_json(needs_of(&qp(url, "path"))),
         "/api/rag/status" => send_json(crate::rag::status(rc::query_param(url, "mode"))),
         "/api/stt" => send_json(crate::stt::status()),
+        "/api/tts" => send_json(crate::tts::status()),
+        "/api/tts/elevenlabs" => send_json(crate::tts::elevenlabs_get()),
         "/api/ui-sync/manifest" => send_json(crate::ui_sync::manifest_api()),
         "/api/dev-releases/manifest" => send_json(update::dev_releases_manifest()),
+        "/api/vault-sync" => send_json(crate::vault_sync::status()),
         _ => learning_get(path, url).unwrap_or_else(not_found),
     }
 }
@@ -584,11 +664,16 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
             Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
             _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
         }),
-        "/api/tasks" => send_json(crate::task_queue::list_json(
-            rc::query_param(url, "agent_id"),
-            rc::query_param(url, "state"),
-            rc::query_param(url, "project"),
-        )),
+        "/api/tasks" => {
+            let body = crate::task_queue::list_json_bytes(
+                rc::query_param(url, "agent_id"),
+                rc::query_param(url, "state"),
+                rc::query_param(url, "project"),
+            );
+            Response::from_data(body)
+                .with_header(header("Content-Type", "application/json; charset=utf-8"))
+                .with_header(header("Cache-Control", "no-store"))
+        }
         "/api/hooks" => send_json(crate::server_hooks::list_json()),
         "/api/marketplace" => {
             let (q, cat) = (rc::query_param(url, "q").map(|s| rc::unescape_url(s, true)), rc::query_param(url, "category").map(|s| rc::unescape_url(s, true)));
@@ -811,6 +896,7 @@ fn synthesize_patterns(body: &Value) -> Reply {
 fn post(path: &str, body: Value) -> Reply {
     match path {
         "/api/issues" => return send_json(crate::issues::handle(&body)),
+        "/api/vault-sync" => return send_json(crate::vault_sync::handle(&body)),
         "/api/compact-settings" => return send_json(paths::set_compact_settings(&body)),
         "/api/theme-now" => return send_json(crate::app_mcp::events::report_theme(&body)),
         "/api/user-theme" => return send_json(crate::user_theme::handle_post(&body)),
@@ -819,17 +905,26 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/skills" => return send_json(crate::skills::api_post(&body)),
         "/api/promo" => return send_json(promo::act(&body)),
         "/api/promo-engine" => return send_json(promo::engine(&body)),
-        "/api/promo-start" => return send_json(promo_tab::start(&body)),
+        "/api/promo-start" | "/api/shorts/start" => return send_json(promo_tab::start(&body)),
+        "/api/shorts/guides" => return send_json(crate::shorts_guides::api_post(&body)),
+        "/api/shorts/connections" => return send_json(crate::shorts_publish::api_post_connections(&body)),
+        "/api/shorts/schedule" => return send_json(crate::shorts_publish::api_post_schedule(&body)),
         "/api/project-copy" => return send_json(crate::project_copy::api(&body)),
         "/api/alerts" => return send_json(crate::alerts::set(&body)),
         "/api/background-mode" => return send_json(paths::set_background_mode(&body)),
         "/api/prompt-suggestions" => return send_json(paths::set_prompt_suggestions(&body)),
+        "/api/shorts-panel" => return send_json(paths::set_shorts_panel(&body)),
         "/api/remote/host" => return send_json(crate::remote_host::api_post(&body)),
         "/api/remote/answer" => return send_json(crate::remote_host::answer_asker(&body)),
         "/api/rag/mode" => return send_json(crate::rag::choose(&body)),
         "/api/rag/setup" => return send_json(crate::rag::setup(&body)),
         "/api/stt/setup" => return send_json(crate::stt::setup()),
         "/api/transcribe" => return send_json(crate::stt::transcribe(&body["data"].as_str().unwrap_or(""))),
+        "/api/tts/setup" => return send_json(crate::tts::setup()),
+        "/api/tts/settings" => return send_json(crate::tts::set_settings(&body)),
+        "/api/tts/speak" => return send_json(crate::tts::speak(&body)),
+        "/api/tts/remove" => return send_json(crate::tts::remove()),
+        "/api/tts/elevenlabs" => return send_json(crate::tts::elevenlabs_post(&body)),
         "/api/rag/test" => return send_json(crate::rag::test_query(&body)),
         "/api/routines" => return send_json(crate::routines::api_post(&body)),
         "/api/marketplace" => return send_json(crate::skill_marketplace::handle_post(&body)),
@@ -976,9 +1071,19 @@ fn post(path: &str, body: Value) -> Reply {
                 Err(e) => json_err(e),
             };
             match text_of("action").as_str() {
-                "create" => done(projects::create(&text_of("name"), body["parent"].as_str(), flag("git"), body["kind"].as_str())),
+                "create" => done(projects::create(&text_of("name"), body["parent"].as_str(), flag("git"), body["kind"].as_str()).and_then(|mut p| {
+                    if let Some(on) = body["shorts"].as_bool()
+                        && let Some(made_path) = p["path"].as_str().map(str::to_string)
+                    {
+                        let note = p["note"].clone();
+                        p = projects::set_shorts(&made_path, on)?;
+                        p["note"] = note;
+                    }
+                    Ok(p)
+                })),
                 "add" | "use" => done(projects::add(&path, body["kind"].as_str())),
                 "kind" => done(projects::set_kind(&path, &text_of("kind"))),
+                "shorts" => done(projects::set_shorts(&path, flag("on"))),
                 "box" => done(projects::set_box(&path, &text_of("box"))),
                 "icon" => done(projects::set_icon(&path, body.get("icon").and_then(Value::as_str), body.get("color").and_then(Value::as_str))),
                 "rename" => done(projects::rename(&path, &text_of("name"))),
@@ -1518,10 +1623,13 @@ fn authorize_web(req: &mut Request, url: &str, path: &str, is_read: bool, x_toke
     }
 }
 
+static FRIDAE_LOG_PATH: std::sync::LazyLock<Option<PathBuf>> =
+    std::sync::LazyLock::new(|| std::env::var_os("FRIDAE_LOG").filter(|v| !v.is_empty()).map(PathBuf::from));
+
 fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::WebState>, allow_mcp: bool) {
     let url = req.url().to_string();
     let path = url.split('?').next().unwrap_or("/").to_string();
-    if let Ok(log) = std::env::var("FRIDAE_LOG") && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
+    if let Some(log) = FRIDAE_LOG_PATH.as_ref() && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log) {
         let _ = std::io::Write::write_fmt(&mut f, format_args!("{} {} {}\n", req.method(), path, head_str(&req, "User-Agent").contains("Edg")));
     }
     if path == "/mcp" {
@@ -1760,7 +1868,10 @@ impl HttpPool {
     }
 }
 
-static HTTP_POOL: std::sync::LazyLock<HttpPool> = std::sync::LazyLock::new(|| HttpPool::new(4));
+static HTTP_POOL: std::sync::LazyLock<HttpPool> = std::sync::LazyLock::new(|| {
+    let workers = std::thread::available_parallelism().map(|n| n.get().clamp(8, 16)).unwrap_or(8);
+    HttpPool::new(workers)
+});
 
 /// Routes that hold their thread for long: streams and long polls, and calls that wait on the network, a writer
 /// model or the user (git push/pull and AI-written commits, GitHub, the skill marketplace, pairing with another
@@ -1786,6 +1897,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/pick-files"
             | "/api/chat-tree"
             | "/api/issues"
+            | "/api/vault-sync"
     ) || path.starts_with("/m/")
         || path.starts_with("/api/github/")
 }
@@ -1848,13 +1960,14 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
     let url = format!("http://127.0.0.1:{local_port}/?t={token}");
     let watchers: &[fn()] = if cfg!(feature = "window") {
         &[
-            textures::watch, promo::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            textures::watch, promo::watch, crate::shorts_publish::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
         ]
     } else {
-        // Headless server skips desktop-only Roblox Studio & clipboard polling threads.
+        // Headless server skips desktop-only Roblox Studio & clipboard polling threads,
+        // while keeping promo/Shorts card watching active so LAN clients see rendered shorts live.
         &[
-            crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            promo::watch, crate::shorts_publish::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
         ]
     };

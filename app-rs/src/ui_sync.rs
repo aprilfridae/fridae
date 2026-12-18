@@ -46,7 +46,7 @@ pub fn bundled_dir() -> PathBuf {
 }
 
 pub fn enabled() -> bool {
-    paths::load_config().get(CFG_KEY).and_then(Value::as_bool).unwrap_or(true)
+    paths::load_config_arc().get(CFG_KEY).and_then(Value::as_bool).unwrap_or(true)
 }
 
 pub fn set_enabled(on: bool) {

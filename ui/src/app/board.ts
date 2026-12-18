@@ -543,8 +543,7 @@ export function bindBoardAndGlobalListeners() {
     e.preventDefault();
     if (overPage()) return;
     if (app.view === "promos") {
-      fridaeApp().promos.note([...e.dataTransfer.files].some((f) => /^(video|audio)\//.test(f.type || ""))
-        ? "Use Attach clips to choose videos: a video dropped here can't be used where it is." : "Only video and music files can be used here.");
+      void fridaeApp().promos.drop([...e.dataTransfer.files]);
       return;
     }
     if (takesFiles()) [...e.dataTransfer.files].forEach(addFile);

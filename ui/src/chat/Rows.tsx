@@ -1,3 +1,7 @@
+import { useStore } from "../store";
+import { shortsEnabled } from "../promos/model";
+import { Listen } from "../promos/VoiceControls";
+import { replyText } from "../promos/voice";
 import { createContext, type ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, withToken } from "../api";
@@ -256,6 +260,11 @@ function ThinkingBlock({ pt }: { pt: Part }) {
   );
 }
 
+function LeadLine({ pt }: { pt: Part }) {
+  const visible = useStore(s => !pt.shorts || shortsEnabled(s.status, s.projects.find(p => p.path === s.nav.proj)));
+  return visible ? <div class={"promo-line" + en(pt)}><span>{pt.text}</span><button class="linkish" onClick={pt.press}>{pt.go}</button></div> : null;
+}
+
 const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: number }) {
   const p = row.p;
   switch (pt.k) {
@@ -276,7 +285,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
       return <ChatError pt={pt} row={row} />;
     }
     case "compact": return <CompactLine c={pt} />;
-    case "line": return <div class={"promo-line" + en(pt)}><span>{pt.text}</span><button class="linkish" onClick={pt.press}>{pt.go}</button></div>;
+    case "line": return <LeadLine pt={pt} />;
   }
   return null;
 }, (a, b) => a.pt === b.pt && a.v === b.v);
@@ -350,13 +359,15 @@ const retryable = (row: Row): Row | null => { const p = row.p, you = p?.lastYou 
 function TurnActs({ row }: { row: Row }) {
   useChatStatusTick(row.p);
   const p = row.p;
-  if (!canRewind(p) || !p.lastYou) return null;
-  const isDir = !!(p.persistent), you = retryable(row);
-  if (!you && isDir) return null;
+  const rewind = canRewind(p) && p.lastYou, you = rewind && retryable(row);
+  const fork = rewind && !p.persistent;
+  const text = p.turn !== row && !row.parts.some((x: Part) => x.k === "err") ? replyText(row.parts) : "";
+  if (!you && !fork && !text) return null;
   return (
     <div class={"turn-acts" + (you && row.parts.some((x: Part) => x.k === "err" && x.text === "Stopped.") ? " shown" : "")}>
+      {text && <Listen text={text} reply={row} />}
       {you && <button class="linkish retry" title="Go back to your last message and send it again. The AI starts a fresh conversation with the chat up to there." onClick={() => { const y = retryable(row); if (y) void resendFrom(p, y.n, y.text, y.text); }}>Retry</button>}
-      {!isDir && <button class="linkish" title="Start a new chat with this conversation up to here. This chat stays as it is." onClick={() => void forkFrom(p, row.nUser)}>Fork chat from here</button>}
+      {fork && <button class="linkish" title="Start a new chat with this conversation up to here. This chat stays as it is." onClick={() => void forkFrom(p, row.nUser)}>Fork chat from here</button>}
     </div>
   );
 }

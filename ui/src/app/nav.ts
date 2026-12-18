@@ -1,5 +1,6 @@
+import { shortsEnabled } from "../promos/model";
 import {
-  ALL_AIS, ONCE, VIEWS, aiName, api, app, chatAi, composerEl, defaultAi, docEl, el, fridaeApp, gameTab,
+  ALL_AIS, ONCE, VIEWS, aiName, api, app, chatAi, composerEl, defaultAi, docEl, el, fridaeApp,
   homeOf, isChat, isGameProj, isHelper, isHome, isPage, machineOf, pane, projKey, projectChats,
   samePath, stageName, stagesDone, startStep,
 } from "./state";
@@ -14,6 +15,7 @@ import { startTreeDraft, wantsTree } from "../chat/treePref";
 export const chatPoke = () => fridaeApp().chat.poke();
 export const closePops = () => fridaeApp().chat.closePops();
 const NO_PROJECTS: any[] = [];
+const canShowShorts = () => shortsEnabled(app.status, projList().find(p => p.path === app.curProj));
 export const projList = () => app.projects.projects || NO_PROJECTS;
 
 let statusJson = "", aisKey = "";
@@ -27,19 +29,35 @@ export function statusToStore(asked?: boolean) {
 }
 export const savedToStore = () => fridaeApp().store.set({ saved: app.saved });
 
-let sideKept = new Map<string, [string, any]>();
+let sideKept = new Map<string, any>();
+function chatEq(a: any, b: any): boolean {
+  if (a.id !== b.id || a.name !== b.name || a.project !== b.project || a.own !== b.own || a.want !== b.want
+      || a.parent !== b.parent || a.helper !== b.helper || a.started !== b.started || a.busy !== b.busy
+      || a.now !== b.now || a.last !== b.last || a.ai !== b.ai || a.runsOn !== b.runsOn || a.expert !== b.expert
+      || a.replay !== b.replay || a.persistent !== b.persistent || a.agentOwner !== b.agentOwner
+      || a.asking !== b.asking || a.when !== b.when || a.branch !== b.branch) return false;
+  const ax = a.xps, bx = b.xps;
+  if (ax.length !== bx.length) return false;
+  for (let i = 0; i < ax.length; i++) {
+    const p = ax[i], q = bx[i];
+    if (p.id !== q.id || p.name !== q.name || p.expert !== q.expert || p.runsOn !== q.runsOn || p.at !== q.at) return false;
+  }
+  return true;
+}
 export function sideToStore() {
-  const was = fridaeApp().store.get(), chats: any[] = [], keep = new Map<string, [string, any]>();
+  const was = fridaeApp().store.get(), chats: any[] = [], keep = new Map<string, any>();
   for (const p of app.agents.values()) {
+    const rawXps = p.xps ? Object.values(p.xps) : [];
+    const xps = rawXps.length ? rawXps.map((x: any) => ({ id: x.id, name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at })) : NO_PROJECTS;
     const c = {
       id: p.id, name: p.name || "", project: projKey(p), own: !!p.project, want: !!app.wantProj[p.id],
       parent: p.parent || "", helper: isHelper(p), started: !!p.started, busy: !!p.busy, now: p.now || "",
       last: p.last || "", ai: p.ai || "", runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay,
       persistent: !!p.persistent, agentOwner: p.agentOwner || "", asking: !!p.asking, when: app.xpWhen.get(p.id) || 0, branch: p.tree?.tree?.branch || "",
-      xps: Object.values(p.xps || {}).map((x: any) => ({ id: x.id, name: x.name, expert: x.expert, runsOn: x.runsOn, at: x.at })),
+      xps,
     };
-    const text = JSON.stringify(c), had = sideKept.get(p.id), use = had && had[0] === text ? had[1] : c;
-    keep.set(p.id, [text, use]); chats.push(use);
+    const had = sideKept.get(p.id), use = had && chatEq(had, c) ? had : c;
+    keep.set(p.id, use); chats.push(use);
   }
   sideKept = keep;
   const same = was.chats.length === chats.length && chats.every((c: any, i: number) => c === was.chats[i]);
@@ -68,7 +86,7 @@ export function savePlace() {
 }
 
 export function paintView() {
-  if (gameTab(app.view) && app.curProj !== null && !isGameProj(app.curProj)) { setView("chat"); return; }
+  if (app.view === "promos" && app.curProj !== null && !canShowShorts()) { setView("chat"); return; }
   for (const v of ["promos", "newproj", "all"]) document.body.classList.toggle(v, app.view === v);
   chatPoke();
 }
@@ -122,7 +140,7 @@ export const setView = (v: string) => (window.goScreen ? window.goScreen(() => s
 function setViewNow(v: string) {
   if (!VIEWS.includes(v)) v = "chat";
   if (app.curProj === null && !isPage(v)) { showProject(app.homeProj ?? projList()[0]?.path ?? "", v); return; }
-  if (gameTab(v) && !isGameProj(app.curProj)) v = "chat";
+  if (v === "promos" && !canShowShorts()) v = "chat";
   app.view = v;
   savePlace(); paintView(); sideToStore(); paintBoard();
   const f = fridaeApp();
@@ -435,6 +453,7 @@ async function refreshOnce() {
     if (Array.isArray(offered)) app.AIS = ALL_AIS.filter((a) => offered.includes(a[0]));
     statusToStore(true);
     if (same) return;
+    if (app.view === "promos" && !canShowShorts()) setView("chat");
     sideToStore(); paintSettingsNote(); paintNeeds(); fridaeApp().chat.refreshed();
   } catch {}
 }

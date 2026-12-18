@@ -394,7 +394,7 @@ pub fn dev_release_file(name: &str) -> Option<PathBuf> {
 }
 
 pub fn channel() -> String {
-    match paths::load_config().get("update_channel").and_then(Value::as_str) {
+    match paths::load_config_arc().get("update_channel").and_then(Value::as_str) {
         Some("dev") => "dev".into(),
         _ => "stable".into(),
     }
@@ -872,7 +872,7 @@ static LAST_GH_DEV_CHECK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 fn with_state<T>(f: impl FnOnce(&mut Value) -> T) -> T {
     let mut guard = STATE.lock().unwrap();
     let state = guard.get_or_insert_with(|| {
-        let cfg = paths::load_config();
+        let cfg = paths::load_config_arc();
         let auto = cfg.get("auto_update").and_then(Value::as_bool).unwrap_or(true);
         let ch = match cfg.get("update_channel").and_then(Value::as_str) {
             Some("dev") => "dev",

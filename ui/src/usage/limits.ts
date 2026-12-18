@@ -42,6 +42,23 @@ function limitAccounts(status: any): Account[] {
 }
 
 export const remainingPercent = (w: Win) => Math.round(100 - clamp01(w.used) * 100);
+export function isSecondaryQuotaWindow(aiId: string, w: Win): boolean {
+  if (aiId === "gemini") {
+    return /(?:^|_)(?:claude|gpt)(?:$|_)/i.test(w.id) || /\b(?:claude|gpt)\b/i.test(w.label);
+  }
+  return false;
+}
+export function primaryWindows(aiId: string, windows: Win[]): Win[] {
+  const own = windows.filter((w) => !isSecondaryQuotaWindow(aiId, w));
+  return own.length ? own : windows;
+}
+function orderWindows(aiId: string, windows: Win[]): Win[] {
+  if (!windows.some((w) => isSecondaryQuotaWindow(aiId, w))) return windows;
+  return [
+    ...windows.filter((w) => !isSecondaryQuotaWindow(aiId, w)),
+    ...windows.filter((w) => isSecondaryQuotaWindow(aiId, w)),
+  ];
+}
 function tightestWindow(windows: Win[]): Win | null {
   if (!windows.length) return null;
   return windows.reduce((best, w) => {
@@ -125,14 +142,17 @@ export function mergeLimitAccounts(sources: LimitSource[]): MergedAccount[] {
   list.sort((a, b) => aiRank(a.aiId) - aiRank(b.aiId) || healthRank(a) - healthRank(b) || a.seq - b.seq);
 
   return list.map((e, idx) => {
-    const tightest = tightestWindow(e.acc.windows);
-    const key = e.accountKey ? `${e.aiId}:id:${e.accountKey}` : e.realWho ? `${e.aiId}:${e.realWho.toLowerCase()}` : e.acc.windows.length ? `${e.aiId}:w:${[...resetKeys(e.acc.windows)].sort().join(",")}` : `${e.aiId}:slot:${idx}:${[...e.slotKeys][0]}`;
-    return { ...e.acc, key, aiId: e.aiId, who: e.displayWho, sources: [...e.sources], tightest, remaining: tightest ? remainingPercent(tightest) : null, pending: e.pending };
+    const ordered = orderWindows(e.aiId, e.acc.windows);
+    const tightest = tightestWindow(primaryWindows(e.aiId, ordered));
+    const key = e.accountKey ? `${e.aiId}:id:${e.accountKey}` : e.realWho ? `${e.aiId}:${e.realWho.toLowerCase()}` : ordered.length ? `${e.aiId}:w:${[...resetKeys(ordered)].sort().join(",")}` : `${e.aiId}:slot:${idx}:${[...e.slotKeys][0]}`;
+    return { ...e.acc, windows: ordered, key, aiId: e.aiId, who: e.displayWho, sources: [...e.sources], tightest, remaining: tightest ? remainingPercent(tightest) : null, pending: e.pending };
   });
 }
 
 export function overallLeft(accounts: Account[], id: string, idOf: (ai: string) => string = (ai) => ai): number | null {
-  const each = accounts.filter((a) => idOf(a.ai) === id && a.windows.length).map((a) => Math.min(...a.windows.map(remainingPercent)));
+  const each = accounts
+    .filter((a) => idOf(a.ai) === id && a.windows.length)
+    .map((a) => Math.min(...primaryWindows(id, a.windows).map(remainingPercent)));
   return each.length ? Math.round(each.reduce((x, y) => x + y, 0) / each.length) : null;
 }
 const elapsedShare = (w: Win, now: number) => (!w.resets || !(w.length > 0) ? null : clamp01((w.length - (w.resets - now)) / w.length));
