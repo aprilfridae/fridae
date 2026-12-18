@@ -743,15 +743,17 @@ impl Worker {
         let (answers, output) = mpsc::channel();
         thread::spawn(move || {
             for line in requests {
-                if writer.write_all(line.as_bytes()).and_then(|_| writer.write_all(b"\n")).and_then(|_| writer.flush()).is_err() {
-                    break;
-                }
+                let write_err = writer
+                    .write_all(line.as_bytes())
+                    .and_then(|_| writer.write_all(b"\n"))
+                    .and_then(|_| writer.flush())
+                    .is_err();
                 let mut reply_line = String::new();
                 if reader.read_line(&mut reply_line).is_err() || reply_line.is_empty() {
                     break;
                 }
                 let Ok(reply) = serde_json::from_str::<Value>(&reply_line) else { break };
-                if !reply["ok"].is_boolean() || answers.send(reply).is_err() {
+                if !reply["ok"].is_boolean() || answers.send(reply).is_err() || write_err {
                     break;
                 }
             }
@@ -775,7 +777,7 @@ impl Worker {
         }
         let detail = {
             let raw = lock(&self.stderr);
-            raw.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().chars().take(180).collect::<String>())
+            raw.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().chars().take(260).collect::<String>())
         };
         if let Some(line) = detail {
             return format!("Caramel-2 stopped unexpectedly: {line}");
@@ -919,14 +921,23 @@ pub fn speak(body: &Value) -> Value {
             Err(e) => {
                 *slot = None;
                 let _ = fs::remove_file(&out_wav);
-                return json!({"ok": false, "error": e});
+                let needs_install = e.contains("No Caramel-2 backend") || e.contains("not installed") || e.contains("needs repair");
+                if needs_install {
+                    invalidate_probe();
+                }
+                return json!({"ok": false, "needs_install": needs_install, "error": e});
             }
         }
     };
 
     if reply["ok"] != true {
         let _ = fs::remove_file(&out_wav);
-        return json!({"ok": false, "error": reply["error"].as_str().unwrap_or("Caramel-2 failed to generate speech.")});
+        let msg = reply["error"].as_str().unwrap_or("Caramel-2 failed to generate speech.");
+        let needs_install = msg.contains("No Caramel-2 backend") || msg.contains("not installed") || msg.contains("needs repair");
+        if needs_install {
+            invalidate_probe();
+        }
+        return json!({"ok": false, "needs_install": needs_install, "error": msg});
     }
 
     let bytes = match fs::read(&out_wav) {
@@ -1077,6 +1088,19 @@ for i, line in enumerate(sys.stdin):
         assert_eq!(reap_after(&mut slot, pid, now), Some(IDLE));
         assert_eq!(reap_after(&mut slot, pid, now + IDLE), None);
         assert!(slot.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_captures_startup_json_error_even_after_early_exit() {
+        let mut c = Command::new("python3");
+        c.args(["-c", r#"import json, sys; print(json.dumps({"ok": False, "error": "Caramel-2 runtime needs repair."}), flush=True); sys.exit(1)"#]);
+        let mut w = Worker::spawn(c).unwrap();
+        // Let the child print its startup error and exit before we write to stdin (triggers EPIPE on write_all).
+        thread::sleep(Duration::from_millis(120));
+        let r = w.call(&json!({"text": "hello"}), Duration::from_secs(5)).unwrap();
+        assert_eq!(r["ok"], false);
+        assert!(r["error"].as_str().unwrap_or("").contains("needs repair"), "{r}");
     }
 
     #[test]

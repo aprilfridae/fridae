@@ -99,13 +99,75 @@ def venv_python(data: str) -> str:
     return os.path.join(venv_dir(data), sub)
 
 
+def _clean_subprocess_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Return an isolated subprocess env free of PyInstaller bundle paths and library overrides."""
+    env = dict(os.environ)
+    frozen = bool(getattr(sys, "frozen", False))
+    meipass = getattr(sys, "_MEIPASS", None)
+    strip_dirs = set()
+    for p in (meipass, rbxpaths.KIT if frozen else None, os.path.dirname(os.path.abspath(__file__))):
+        if p:
+            strip_dirs.add(os.path.normcase(os.path.normpath(os.path.abspath(str(p)))))
+
+    for var in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+        orig_key = f"{var}_ORIG"
+        if orig_key in env:
+            orig = env.pop(orig_key)
+            if orig:
+                env[var] = orig
+            else:
+                env.pop(var, None)
+        elif frozen and var in env:
+            kept = [
+                part for part in env[var].split(os.pathsep)
+                if part and os.path.normcase(os.path.normpath(os.path.abspath(part))) not in strip_dirs
+            ]
+            if kept:
+                env[var] = os.pathsep.join(kept)
+            else:
+                env.pop(var, None)
+
+    if frozen:
+        env.pop("PYTHONHOME", None)
+
+    if "PYTHONPATH" in env:
+        kept_py = [
+            part for part in env["PYTHONPATH"].split(os.pathsep)
+            if part and os.path.normcase(os.path.normpath(os.path.abspath(part))) not in strip_dirs
+        ]
+        if kept_py:
+            env["PYTHONPATH"] = os.pathsep.join(kept_py)
+        else:
+            env.pop("PYTHONPATH", None)
+
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _nvidia_cuda_major() -> int:
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return 0
+    try:
+        r = subprocess.run([smi], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=5, env=_clean_subprocess_env(), creationflags=rbxpaths.no_window())
+        if r.returncode == 0:
+            m = re.search(r"CUDA Version:\s*(\d+)\.", r.stdout or "")
+            if m:
+                return int(m.group(1))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return 0
+
+
 def _has_nvidia_gpu() -> bool:
     smi = shutil.which("nvidia-smi")
     if not smi:
         return False
     try:
         r = subprocess.run([smi, "-L"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           timeout=5, creationflags=rbxpaths.no_window())
+                           timeout=5, env=_clean_subprocess_env(), creationflags=rbxpaths.no_window())
         return r.returncode == 0 and "GPU " in (r.stdout or "")
     except (OSError, subprocess.SubprocessError):
         return False
@@ -131,21 +193,41 @@ def weights_present(data: str) -> bool:
 
 
 def _probe_python(py: str) -> str | None:
-    """Return 'mlx' or 'torch' if `py` can run Caramel-2, else None."""
+    """Return 'mlx:...' or 'torch:...' if `py` can actually run Caramel-2, else None."""
     if not py or not os.path.isfile(py):
         return None
     code = (
-        "import tokenizers, numpy, scipy\n"
+        "import platform, sys, tokenizers, numpy, scipy, soundfile, pyloudnorm\n"
         "try:\n"
-        "    import mlx.core as mx\n"
-        "    print('mlx')\n"
+        "    import mlx.core as mx, mlx.nn\n"
+        "    metal = False\n"
+        "    cuda = False\n"
+        "    try:\n"
+        "        metal = hasattr(mx, 'metal') and bool(mx.metal.is_available())\n"
+        "    except Exception:\n"
+        "        pass\n"
+        "    if not metal:\n"
+        "        try:\n"
+        "            cuda = hasattr(mx, 'cuda') and bool(mx.cuda.is_available())\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "    if metal:\n"
+        "        print('mlx:metal')\n"
+        "        sys.exit(0)\n"
+        "    if cuda:\n"
+        "        print('mlx:cuda')\n"
+        "        sys.exit(0)\n"
+        "    if sys.platform == 'darwin' and platform.machine().lower() in ('arm64', 'aarch64'):\n"
+        "        print('mlx')\n"
+        "        sys.exit(0)\n"
         "except Exception:\n"
-        "    import torch, safetensors\n"
-        "    print('torch:' + ('cuda' if torch.cuda.is_available() else 'mps' if hasattr(torch.backends, 'mps') and torch.backends.mps.is_available() else 'cpu'))\n"
+        "    pass\n"
+        "import torch, safetensors.torch\n"
+        "print('torch:' + ('cuda' if torch.cuda.is_available() else 'mps' if hasattr(torch.backends, 'mps') and torch.backends.mps.is_available() else 'cpu'))\n"
     )
     try:
         r = subprocess.run([py, "-c", code], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           timeout=20, creationflags=rbxpaths.no_window())
+                           timeout=20, env=_clean_subprocess_env(), creationflags=rbxpaths.no_window())
         if r.returncode == 0:
             line = (r.stdout or "").strip().splitlines()[-1].strip()
             if line.startswith(("mlx", "torch")):
@@ -254,7 +336,7 @@ def _run_cmd(cmd: list[str], what: str, timeout: int = 1200) -> str:
     try:
         r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                           creationflags=rbxpaths.no_window())
+                           env=_clean_subprocess_env(), creationflags=rbxpaths.no_window())
     except subprocess.TimeoutExpired:
         raise TtsError(f"{what} timed out after {timeout}s. Try again.")
     except OSError as exc:
@@ -272,6 +354,15 @@ def _pip_install(uv: str | None, py: str, packages: list[str], what: str, extra_
     else:
         cmd = [py, "-m", "pip", "install", "--no-input"] + extra + packages
     _run_cmd(cmd, what)
+
+
+def _install_torch_with_deps(uv: str | None, vp: str, label: str, index_url: str | None = None) -> None:
+    """Install PyTorch from its dedicated wheel index (avoiding uv PyPI CPU/CUDA shadowing), then common deps."""
+    if index_url:
+        _pip_install(uv, vp, ["torch"], label, extra_args=["--index-url", index_url])
+        _pip_install(uv, vp, list(_COMMON_DEPS), "Installing Caramel-2 audio dependencies")
+    else:
+        _pip_install(uv, vp, ["torch"] + _COMMON_DEPS, label)
 
 
 def setup_runtime(data: str, progress=lambda frac: None) -> str:
@@ -299,21 +390,52 @@ def setup_runtime(data: str, progress=lambda frac: None) -> str:
     hw = detect_hardware()
     pref = hw["preferred_backend"]
     if pref == "mlx":
-        _pip_install(uv, vp, ["mlx==0.32.5"] + _COMMON_DEPS, "Installing Caramel-2 (Apple Silicon MLX)")
-    elif pref == "mlx-cuda":
         try:
-            _pip_install(uv, vp, ["mlx[cuda]==0.32.5"] + _COMMON_DEPS, "Installing Caramel-2 (NVIDIA MLX-CUDA)")
+            _pip_install(uv, vp, ["mlx==0.32.5"] + _COMMON_DEPS, "Installing Caramel-2 (Apple Silicon MLX)")
         except TtsError:
-            _pip_install(uv, vp, ["torch"] + _COMMON_DEPS, "Installing Caramel-2 (NVIDIA PyTorch)")
+            pass
+        if not _probe_python(vp):
+            _install_torch_with_deps(uv, vp, "Installing Caramel-2 (PyTorch fallback)")
+    elif pref == "mlx-cuda":
+        cuda_major = _nvidia_cuda_major()
+        mlx_pkgs = (
+            ["mlx[cuda13]==0.32.5"]
+            if cuda_major >= 13
+            else ["mlx[cuda]==0.32.5", "nvidia-cuda-runtime-cu12"]
+        )
+        try:
+            _pip_install(uv, vp, mlx_pkgs + _COMMON_DEPS, "Installing Caramel-2 (NVIDIA MLX-CUDA)")
+        except TtsError:
+            pass
+        if not _probe_python(vp):
+            # MLX-CUDA failed or CUDA isn't visible to MLX on this driver: fall back to PyTorch CUDA (bundles runtime).
+            _install_torch_with_deps(uv, vp, "Installing Caramel-2 (NVIDIA PyTorch)")
     elif pref == "torch-cuda":
-        _pip_install(uv, vp, ["torch"] + _COMMON_DEPS, "Installing Caramel-2 (PyTorch CUDA)",
-                     extra_args=["--index-url", "https://download.pytorch.org/whl/cu124",
-                                 "--extra-index-url", "https://pypi.org/simple"])
+        installed_cuda = False
+        cuda_indexes = ("cu130", "cu128", "cu126", "cu124") if _nvidia_cuda_major() >= 13 else ("cu128", "cu126", "cu124")
+        for cu in cuda_indexes:
+            try:
+                _install_torch_with_deps(
+                    uv, vp, f"Installing Caramel-2 (PyTorch {cu.upper()})",
+                    index_url=f"https://download.pytorch.org/whl/{cu}",
+                )
+                if _probe_python(vp):
+                    installed_cuda = True
+                    break
+            except TtsError:
+                continue
+        if not installed_cuda:
+            _install_torch_with_deps(
+                uv, vp, "Installing Caramel-2 (PyTorch CPU fallback)",
+                index_url="https://download.pytorch.org/whl/cpu",
+            )
     else:
-        extra = (["--index-url", "https://download.pytorch.org/whl/cpu",
-                  "--extra-index-url", "https://pypi.org/simple"]
-                 if sys.platform.startswith("linux") or sys.platform == "win32" else [])
-        _pip_install(uv, vp, ["torch"] + _COMMON_DEPS, "Installing Caramel-2 (PyTorch CPU)", extra_args=extra)
+        cpu_idx = (
+            "https://download.pytorch.org/whl/cpu"
+            if sys.platform.startswith("linux") or sys.platform == "win32"
+            else None
+        )
+        _install_torch_with_deps(uv, vp, "Installing Caramel-2 (PyTorch CPU)", index_url=cpu_idx)
 
     progress(0.95)
     if not _probe_python(vp):
@@ -401,10 +523,8 @@ def _script_path() -> str:
 
 
 def _worker_env() -> dict:
-    env = dict(os.environ)
-    py_dir = os.path.dirname(os.path.abspath(__file__))
-    env["PYTHONPATH"] = py_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-    return env
+    # rbxcaramel.py is standalone; never prepend PyInstaller's _internal dir to PYTHONPATH.
+    return _clean_subprocess_env()
 
 
 def synthesize_elevenlabs(data: str, text: str, out_wav: str, voice: str,
@@ -581,7 +701,13 @@ def serve(data: str) -> int:
     """Proxy warm stdin/stdout JSON-line synthesis to rbxcaramel.py inside the Caramel-2 runtime."""
     py, _ = runtime_info(data)
     if not py or not weights_present(data):
-        print(json.dumps({"ok": False, "error": "Caramel-2 is not installed yet."}), flush=True)
+        msg = (
+            "Caramel-2 runtime needs repair. Click Repair in Settings -> Computers & Tools -> Voice."
+            if weights_present(data)
+            else "Caramel-2 is not installed yet."
+        )
+        print(msg, file=sys.stderr, flush=True)
+        print(json.dumps({"ok": False, "error": msg}), flush=True)
         return 1
     cmd = [py, _script_path(), "--weights", weights_dir(data), "--serve"]
     proc = subprocess.Popen(cmd, env=_worker_env(), stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,

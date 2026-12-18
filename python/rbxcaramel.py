@@ -365,21 +365,49 @@ def write_wav(path: Path | str, samples: np.ndarray, rate: int = SAMPLE_RATE, su
         w.writeframes(pcm.tobytes())
 
 
-def detect_backend() -> Optional[str]:
-    """Return 'mlx' when MLX is usable on this host, 'torch' when PyTorch is usable, else None."""
+def detect_backend_detail() -> Tuple[Optional[str], str]:
+    """Return ('mlx'|'torch'|None, detail) for the best usable Caramel-2 backend on this host."""
+    reasons: List[str] = []
     try:
         import mlx.core as mx
-        metal = hasattr(mx, "metal") and mx.metal.is_available()
-        cuda = hasattr(mx, "cuda") and mx.cuda.is_available()
-        if metal or cuda or (sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64")):
-            return "mlx"
-    except Exception:
-        pass
+        import mlx.nn as _nn  # noqa: F401
+        metal = False
+        cuda = False
+        try:
+            metal = hasattr(mx, "metal") and bool(mx.metal.is_available())
+        except Exception as exc:
+            reasons.append(f"mlx.metal: {exc}")
+        if not metal:
+            try:
+                cuda = hasattr(mx, "cuda") and bool(mx.cuda.is_available())
+            except Exception as exc:
+                reasons.append(f"mlx.cuda: {exc}")
+        is_apple_silicon = sys.platform == "darwin" and platform.machine().lower() in ("arm64", "aarch64")
+        if metal:
+            return "mlx", "mlx:metal"
+        if cuda:
+            return "mlx", "mlx:cuda"
+        if is_apple_silicon:
+            return "mlx", "mlx"
+        reasons.append("mlx: installed but neither Metal nor CUDA is available")
+    except Exception as exc:
+        reasons.append(f"mlx: {exc}")
     try:
         import torch  # noqa: F401
-        return "torch"
-    except Exception:
-        return None
+        import safetensors.torch  # noqa: F401
+        dev = "cuda" if torch.cuda.is_available() else (
+            "mps" if hasattr(torch.backends, "mps") and torch.backends.mps.is_available() else "cpu"
+        )
+        return "torch", f"torch:{dev}"
+    except Exception as exc:
+        reasons.append(f"torch: {exc}")
+    return None, "; ".join(reasons)
+
+
+def detect_backend() -> Optional[str]:
+    """Return 'mlx' when MLX is usable on this host, 'torch' when PyTorch is usable, else None."""
+    backend, _ = detect_backend_detail()
+    return backend
 
 
 # ---------------------------------------------------------------------------
@@ -699,8 +727,10 @@ def _build_mlx_engine(weights_dir: Path):
 
         def __init__(self, wdir: Path):
             if sys.platform == "darwin":
-                mx.set_memory_limit(6 * 1024**3)
-                mx.set_cache_limit(256 * 1024**2)
+                if hasattr(mx, "set_memory_limit"):
+                    mx.set_memory_limit(6 * 1024**3)
+                if hasattr(mx, "set_cache_limit"):
+                    mx.set_cache_limit(256 * 1024**2)
             self.cfg = json.loads((wdir / "config.json").read_text(encoding="utf-8"))
             self.patch_size = int(self.cfg["patch_size"])
             self.feat_dim = int(self.cfg["feat_dim"])
@@ -1482,13 +1512,17 @@ class CaramelEngine:
         for fname in WEIGHT_FILES:
             if not (self.weights_dir / fname).is_file():
                 raise FileNotFoundError(f"Caramel-2 weight file missing: {self.weights_dir / fname}")
-        chosen = detect_backend() if backend == "auto" else backend
+        if backend == "auto":
+            chosen, detail = detect_backend_detail()
+        else:
+            chosen, detail = backend, ""
         if chosen == "mlx":
             self._impl = _build_mlx_engine(self.weights_dir)
         elif chosen == "torch":
             self._impl = _build_torch_engine(self.weights_dir, device_name=device)
         else:
-            raise RuntimeError("No Caramel-2 backend available. Install MLX (Apple Silicon) or PyTorch.")
+            suffix = f" ({detail})" if detail else ""
+            raise RuntimeError(f"No Caramel-2 backend available. Install MLX (Apple Silicon) or PyTorch.{suffix}")
         self.backend = self._impl.backend_name
 
     def _validate(self, text: str, voice: str, style: str, schedule: str, steps: int):

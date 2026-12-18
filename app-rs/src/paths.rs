@@ -3558,9 +3558,9 @@ mod tests {
         assert_eq!(super::ai_choice(Some("gemini")), "gemini");
         assert_eq!(super::ai_choice(Some("antigravity")), "gemini");
         assert_eq!(super::ai_choice(None), "claude");
-        // Cursor is not offered on Windows yet: a saved choice of it reads as Claude there
-        assert_eq!(super::ai_choice(Some("cursor")), if cfg!(windows) { "claude" } else { "cursor" });
-        assert_eq!(super::AIS.contains(&"cursor"), !cfg!(windows));
+        // Cursor is offered on all platforms now (matching AIS)
+        assert_eq!(super::ai_choice(Some("cursor")), "cursor");
+        assert!(super::AIS.contains(&"cursor"));
         let root = std::path::Path::new("Local");
         assert!(super::windows_candidates(root, "cursor").contains(&root.join("cursor-agent/cursor-agent.exe")));
         assert!(super::windows_candidates(root, "codex").contains(&root.join("Programs/OpenAI/Codex/bin/codex.exe")));

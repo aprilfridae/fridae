@@ -3,7 +3,8 @@ import { cell } from "../store";
 import { splitSpeech, voiceOptions, voiceReady, type ElevenLabsStatus, type Voice, type VoiceItem } from "./model";
 
 export type Tts = {
-  model: boolean; running: boolean; step?: string; fraction?: number; error?: string;
+  model: boolean; runtime?: boolean; weights?: boolean; backend?: string;
+  running: boolean; step?: string; fraction?: number; error?: string;
   voices?: VoiceItem[];
   elevenlabs?: ElevenLabsStatus;
   settings: Voice & { speak_replies: boolean };
@@ -57,6 +58,7 @@ export function speak(owner: object, text: string, options?: Voice) {
     try {
       const r = await api("/api/tts/speak", { text: part, ...voiceOptions(options || tts.get()?.settings) });
       if (playback.get() !== pending) return;
+      if (r.needs_install) void loadVoice();
       if (!r.ok || !r.audio_base64) return fail(r.error);
       const mime = typeof r.mime === "string" && r.mime.startsWith("audio/") ? r.mime : "audio/wav";
       const player = audio = new Audio(`data:${mime};base64,${r.audio_base64}`);

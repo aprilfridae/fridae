@@ -5,6 +5,7 @@ import os
 import shutil
 import struct
 import tempfile
+import types
 import unittest
 import wave
 from contextlib import redirect_stderr, redirect_stdout
@@ -182,6 +183,131 @@ class RbxTtsManagerTests(unittest.TestCase):
                 rbx.main(argv)
             data = json.loads(buf.getvalue())
             self.assertTrue(check_fn(data), data)
+
+    def test_worker_env_strips_pyinstaller_internal_and_restores_library_paths(self):
+        fake_meipass = os.path.join(self.here, "_internal")
+        os.makedirs(fake_meipass, exist_ok=True)
+        fake_env = {
+            "PATH": os.environ.get("PATH", ""),
+            "PYTHONPATH": fake_meipass + os.pathsep + "/keep/me",
+            "PYTHONHOME": fake_meipass,
+            "LD_LIBRARY_PATH": fake_meipass + os.pathsep + "/usr/lib",
+            "LD_LIBRARY_PATH_ORIG": "/orig/lib",
+            "DYLD_LIBRARY_PATH": fake_meipass,
+            "DYLD_LIBRARY_PATH_ORIG": "",
+        }
+        with mock.patch.dict(os.environ, fake_env, clear=True), \
+                mock.patch.object(rbxtts.sys, "frozen", True, create=True), \
+                mock.patch.object(rbxtts.sys, "_MEIPASS", fake_meipass, create=True):
+            env = rbxtts._worker_env()
+        self.assertNotIn(fake_meipass, env.get("PYTHONPATH", ""))
+        self.assertEqual(env.get("PYTHONPATH"), "/keep/me")
+        self.assertNotIn("PYTHONHOME", env)
+        self.assertEqual(env.get("LD_LIBRARY_PATH"), "/orig/lib")
+        self.assertNotIn("LD_LIBRARY_PATH_ORIG", env)
+        self.assertNotIn("DYLD_LIBRARY_PATH", env)
+        self.assertNotIn("DYLD_LIBRARY_PATH_ORIG", env)
+
+    def test_probe_python_requires_real_mlx_accelerator_and_matches_detect_backend(self):
+        # Simulate a non-macOS venv where mlx.core imports cleanly but neither Metal nor CUDA is available
+        # and torch is not installed: _probe_python MUST return None, matching detect_backend().
+        fake_site = os.path.join(self.here, "fake-site")
+        os.makedirs(os.path.join(fake_site, "mlx"), exist_ok=True)
+        for mod in ("tokenizers", "numpy", "scipy", "soundfile", "pyloudnorm"):
+            with open(os.path.join(fake_site, f"{mod}.py"), "w", encoding="utf-8") as f:
+                f.write("# stub\n")
+        with open(os.path.join(fake_site, "mlx", "__init__.py"), "w", encoding="utf-8") as f:
+            f.write("")
+        with open(os.path.join(fake_site, "mlx", "nn.py"), "w", encoding="utf-8") as f:
+            f.write("")
+        with open(os.path.join(fake_site, "mlx", "core.py"), "w", encoding="utf-8") as f:
+            f.write(
+                "class metal:\n"
+                "    @staticmethod\n"
+                "    def is_available(): return False\n"
+                "class cuda:\n"
+                "    @staticmethod\n"
+                "    def is_available(): return False\n"
+            )
+        # Ensure torch cannot be imported in the stubbed child even if host has torch
+        with open(os.path.join(fake_site, "torch.py"), "w", encoding="utf-8") as f:
+            f.write("raise ImportError('no torch')\n")
+        with mock.patch.dict(os.environ, {"PYTHONPATH": fake_site}, clear=False):
+            import sys as _sys
+            self.assertIsNone(rbxtts._probe_python(_sys.executable))
+
+    def test_detect_backend_detail_preserves_error_reasons_and_isolates_metal_from_cuda_error(self):
+        class _FakeMetal:
+            @staticmethod
+            def is_available():
+                return True
+
+        class _BrokenCuda:
+            @staticmethod
+            def is_available():
+                raise RuntimeError("cuda probe exploded")
+
+        fake_mx = types.SimpleNamespace(metal=_FakeMetal, cuda=_BrokenCuda)
+        fake_mlx = types.SimpleNamespace(core=fake_mx, nn=types.SimpleNamespace())
+        with mock.patch.dict("sys.modules", {"mlx": fake_mlx, "mlx.core": fake_mx, "mlx.nn": fake_mlx.nn}):
+            backend, detail = rbxcaramel.detect_backend_detail()
+        self.assertEqual(backend, "mlx")
+        self.assertIn("metal", detail)
+
+        # When neither MLX nor Torch works, detect_backend_detail returns an actionable reason
+        fake_mx_off = types.SimpleNamespace(
+            metal=types.SimpleNamespace(is_available=lambda: False),
+            cuda=types.SimpleNamespace(is_available=lambda: False),
+        )
+        fake_mlx_off = types.SimpleNamespace(core=fake_mx_off, nn=types.SimpleNamespace())
+        with mock.patch.dict("sys.modules", {"mlx": fake_mlx_off, "mlx.core": fake_mx_off, "mlx.nn": fake_mlx_off.nn, "torch": None}), \
+                mock.patch.object(rbxcaramel.sys, "platform", "linux"):
+            backend, detail = rbxcaramel.detect_backend_detail()
+        self.assertIsNone(backend)
+        self.assertIn("mlx:", detail)
+        self.assertIn("torch:", detail)
+
+    def test_setup_runtime_mlx_cuda_falls_back_to_torch_when_mlx_probe_fails(self):
+        vp = rbxtts.venv_python(self.here)
+        os.makedirs(os.path.dirname(vp), exist_ok=True)
+        with open(vp, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n")
+        installed = []
+        probe_results = iter([None, "torch:cuda"])
+
+        def fake_pip(uv, py, pkgs, what, extra_args=None):
+            installed.append(list(pkgs))
+
+        with mock.patch.object(rbxtts, "runtime_info", return_value=(None, None)), \
+                mock.patch.object(rbxtts, "detect_hardware", return_value={"kind": "nvidia-linux", "label": "NVIDIA", "preferred_backend": "mlx-cuda"}), \
+                mock.patch.object(rbxtts, "_nvidia_cuda_major", return_value=12), \
+                mock.patch.object(rbxtts, "_pip_install", side_effect=fake_pip), \
+                mock.patch.object(rbxtts, "_probe_python", side_effect=lambda _: next(probe_results)):
+            got = rbxtts.setup_runtime(self.here)
+        self.assertEqual(got, vp)
+        self.assertTrue(any(any(p.startswith("mlx[cuda") for p in call) for call in installed), installed)
+        self.assertTrue(any("nvidia-cuda-runtime-cu12" in call for call in installed), installed)
+        self.assertTrue(any("torch" in call for call in installed), installed)
+
+    def test_setup_runtime_mlx_cuda13_selects_cuda13_extra(self):
+        vp = rbxtts.venv_python(self.here)
+        os.makedirs(os.path.dirname(vp), exist_ok=True)
+        with open(vp, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n")
+        installed = []
+
+        def fake_pip(uv, py, pkgs, what, extra_args=None):
+            installed.append(list(pkgs))
+
+        with mock.patch.object(rbxtts, "runtime_info", return_value=(None, None)), \
+                mock.patch.object(rbxtts, "detect_hardware", return_value={"kind": "nvidia-linux", "label": "NVIDIA", "preferred_backend": "mlx-cuda"}), \
+                mock.patch.object(rbxtts, "_nvidia_cuda_major", return_value=13), \
+                mock.patch.object(rbxtts, "_pip_install", side_effect=fake_pip), \
+                mock.patch.object(rbxtts, "_probe_python", return_value="mlx:cuda"):
+            got = rbxtts.setup_runtime(self.here)
+        self.assertEqual(got, vp)
+        self.assertEqual(len(installed), 1)
+        self.assertIn("mlx[cuda13]==0.32.5", installed[0])
 
 
 class UniversalShortsAudioAndRecipeTests(unittest.TestCase):
