@@ -159,7 +159,7 @@ fn open_item(a: &Agent) -> Value {
     json!({"chatId": a.id, "projectId": a.project().map(|p| project_id(&p)), "title": title, "link": chat_link(&a.id, &title),
            "status": status_of(a), "latestRunId": run_id(a.turn_started()), "ai": a.ai(), "model": a.model(),
            "runtimeMode": access::limits_of(a).runtime.as_str(), "interactionMode": "default", "parentChatId": a.parent_id(),
-           "subagent": a.is_subagent(), "itemCount": a.log_snapshot().len(), "updatedAt": a.last_activity()})
+           "subagent": a.is_subagent(), "itemCount": a.log_len(), "updatedAt": a.last_activity()})
 }
 
 fn saved_item(c: &Value, items: Option<usize>) -> Value {

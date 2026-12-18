@@ -224,14 +224,43 @@ function bootView() {
 
 async function poll() {
   const f = fridaeApp();
-  const applyBatch = (r: any): boolean => {
+  let replay: { agent: string; until: number } | null = null;
+  let resync = false, stream: AbortController | undefined;
+  const applyBatch = (r: any, replace = false): boolean => {
+    if (resync && !replace) return true;
     if (!r || !Array.isArray(r.events)) return true;
     if (r.boot !== undefined) { if (app.appBoot !== null && r.boot !== app.appBoot) { location.reload(); return false; } app.appBoot = r.boot; }
     const first = !app.booted; app.booted = true;
+    // A lost portion of the event ring can return either a tail or a full
+    // snapshot with synthetic IDs. Neither is safe to append as a live delta.
+    if (!first && !replace && r.events.length && r.events.some((e: any, i: number) =>
+        e.id !== app.after + i + 1 || (e.kind === "agent_new" && e.restored && !e.replay_count && app.agents.get(e.agent)?.started))) {
+      resync = true;
+      stream?.abort();
+      return true;
+    }
+    if (replace) {
+      replay = null;
+      app.after = 0;
+      app.bootMark = r.events.at(-1)?.id || 0;
+      resync = false;
+    }
     const batch = newBatch();
     for (const e of r.events) {
-      if (typeof e.id === "number" && e.id > 0 && e.id <= app.after) continue;
+      if (replace && e.kind === "agent_new") {
+        const existing = app.agents.get(e.agent);
+        if (existing) f.chat.event(existing, { kind: "rewound", id: 0, agent: e.agent });
+      }
+      if (!first && !replace && typeof e.id === "number" && e.id > 0 && e.id <= app.after) continue;
       if (typeof e.id === "number" && e.id > app.after) app.after = e.id;
+      // An open-chat response can beat the same atomic batch over SSE.
+      // Bound the skip by bus ID so even a connection gap cannot hide a live reply.
+      if (replay && e.id > replay.until) replay = null;
+      if (replay && e.agent === replay.agent) continue;
+      if (!first && !replace && e.kind === "agent_new" && e.restored && e.replay_count > 0 && app.agents.get(e.agent)?.started) {
+        replay = { agent: e.agent, until: e.id + e.replay_count };
+        continue;
+      }
       onEvent(e, batch); overviewNote(e);
     }
     if (first) {
@@ -246,7 +275,7 @@ async function poll() {
     return true;
   };
   if (ONCE) {
-    const r = await f.api("/api/events?after=0&wait=0");
+    const r = await f.api("/api/events?after=0&wait=0&recent=1");
     for (const e of r.events) { onEvent(e); overviewNote(e); }
     if (SHOW) select(SHOW);
     f.chat.toLatest(); swarmPrime();
@@ -256,8 +285,16 @@ async function poll() {
   let sseFallback = false;
   for (;;) {
     try {
-      if (!app.booted || sseFallback) { if (!applyBatch(await f.api("/api/events?after=" + app.after + (app.booted ? "" : "&wait=0")))) return; }
-      else { if ((await streamSse("/api/events/stream?after=" + app.after, applyBatch)) === "unsupported") sseFallback = true; else await new Promise((ok) => setTimeout(ok, 200)); }
+      if (resync) {
+        if (!applyBatch(await f.api("/api/events?after=0&wait=0&recent=1"), true)) return;
+        continue;
+      }
+      if (!app.booted || sseFallback) { if (!applyBatch(await f.api("/api/events?after=" + app.after + (app.booted ? "" : "&wait=0&recent=1")))) return; }
+      else {
+        stream = new AbortController();
+        if ((await streamSse("/api/events/stream?after=" + app.after, applyBatch, stream.signal)) === "unsupported") sseFallback = true;
+        else if (!resync) await new Promise((ok) => setTimeout(ok, 200));
+      }
     } catch { await new Promise((ok) => setTimeout(ok, sseFallback ? 800 : 500)); }
   }
 }
@@ -267,14 +304,16 @@ function hydrateSnapshot(id: string, snapshot: any) {
   if (!id || !events.length) return;
   const f = fridaeApp(), existing = app.agents.get(id);
   if (existing && (existing.started || existing.busy || f.chat.rows(id) > 1)) return;
-  const m = machineOf(id); pane(id);
+  const m = machineOf(id), batch = newBatch(); pane(id);
   for (const raw of events) {
     const ev = m ? eventFrom(m, raw, false) : { ...raw, id: 0 };
     if (!ev) continue;
     if (!ev.agent) ev.agent = id;
-    onEvent(ev); overviewNote(ev);
+    onEvent(ev, batch); overviewNote(ev);
   }
-  sideToStore(); if (app.current === id) f.chat.toLatest();
+  batch.syncSide = true;
+  flushBatch(batch);
+  f.chat.calm(); if (app.current === id) f.chat.toLatest();
 }
 
 const MOUNTS: [string, string][] = [

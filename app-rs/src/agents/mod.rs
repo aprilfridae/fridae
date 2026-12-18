@@ -794,6 +794,7 @@ static TEXTURE_COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)^/(
 static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").unwrap());
 
 mod bus;
+mod history_window;
 pub use bus::*;
 #[cfg(test)]
 use bus::{BUS_CAP, BusState, events_after_with};
@@ -3625,7 +3626,12 @@ impl Agent {
         out.push(json!({"agent": self.id, "kind": "starting", "phase": start_phase}));
     }
 
+    #[cfg(test)]
     fn replay_events_with_bus_id(&self) -> (Vec<Value>, usize) {
+        self.replay_for_page(false)
+    }
+
+    fn replay_for_page(&self, recent: bool) -> (Vec<Value>, usize) {
         let mut out = Vec::new();
         let (name, ai, opt_fields, project, tree, model, account, account_pick, persistent, mut log, busy, queue, agent_bus_id, suggest, start_phase) = {
             let st = self.lock();
@@ -3650,7 +3656,7 @@ impl Agent {
                 st.account,
                 st.account_pick.clone(),
                 st.persistent,
-                st.log.clone(),
+                if recent { history_window::window(&st.log) } else { st.log.clone() },
                 working(&st) || st.phase == TurnPhase::Ending,
                 q,
                 st.last_bus_id,
@@ -3726,8 +3732,26 @@ impl Agent {
         (out, agent_bus_id)
     }
 
+    pub fn history_before(&self, end: usize, users: usize) -> Value {
+        let st = self.lock();
+        // Appends are safe. Reject an obsolete cursor after a rewind or clear.
+        if end == 0 || !st.log.get(end).is_some_and(history_window::boundary)
+            || st.log[..end].iter().filter(|e| e["kind"] == "user").count() != users
+        {
+            return json!({"ok":false});
+        }
+        let mut page = history_window::window(&st.log[..end]);
+        stop_open_rows(&mut page);
+        json!({"ok":true,"events":page})
+    }
+
+    #[cfg(test)]
     pub fn snapshot(&self) -> Value {
-        let (events, _) = self.replay_events_with_bus_id();
+        self.page_snapshot(false)
+    }
+
+    pub fn page_snapshot(&self, recent: bool) -> Value {
+        let (events, _) = self.replay_for_page(recent);
         let st = self.lock();
         json!({
             "id": self.id,
@@ -7834,6 +7858,7 @@ impl Agent {
     fn in_a_run(&self) -> bool {
         self.loops_on_its_own() || self.parent().and_then(|p| get(&p)).is_some_and(|l| l.loops_on_its_own())
     }
+    pub fn log_len(&self) -> usize { self.lock().log.len() }
     pub fn log_snapshot(&self) -> Vec<Value> { self.lock().log.clone() }
     pub fn queue_items(&self) -> Vec<(String, String)> {
         self.lock().queue.iter().map(|(qid, text, _)| (qid.clone(), text.clone())).collect()
@@ -8135,7 +8160,7 @@ pub fn restore_open() -> usize {
     let mut warmed_gemini = false;
     let mut count = 0usize;
     for id in &listed {
-        if let Some(agent) = open_chat_inner(id, true) {
+        if let Some(agent) = open_chat_inner(id, true, false) {
             count += 1;
             if agent.role().is_none() {
                 let proj = agent.project();
@@ -8592,10 +8617,14 @@ fn restored_event(id: &str, name: &str, d: &Value) -> Value {
 
 /// Reopen a saved chat: its messages come back, and the agent picks up where it left off.
 pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
-    open_chat_inner(chat_id, false)
+    open_chat_inner(chat_id, false, false)
 }
 
-fn open_chat_inner(chat_id: &str, restoring: bool) -> Option<Arc<Agent>> {
+pub fn open_chat_for_page(chat_id: &str, recent: bool) -> Option<Arc<Agent>> {
+    open_chat_inner(chat_id, false, recent)
+}
+
+fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<Agent>> {
     let chat_id = paths::base_name(chat_id);
     if let Some(a) = get(&chat_id) {
         return Some(a);
@@ -8650,7 +8679,7 @@ fn open_chat_inner(chat_id: &str, restoring: bool) -> Option<Arc<Agent>> {
         st.persisted_log_len = if cleaned == 0 { st.log.len() } else { 0 };
         let (items, kept) = queue_shown(&st);
         let q = (!items.is_empty()).then_some(json!({"items": items, "paused": false, "kept": kept}));
-        (st.log.clone(), q)
+        (if recent { history_window::window(&st.log) } else { st.log.clone() }, q)
     };
     {
         let mut all = AGENTS.lock().unwrap();
@@ -8691,6 +8720,8 @@ fn open_chat_inner(chat_id: &str, restoring: bool) -> Option<Arc<Agent>> {
     if let Some(q) = restored_q {
         push_with_agent(&mut batch, "queued", q);
     }
+    let replay_count = batch.len() - 1;
+    batch[0].1["replay_count"] = json!(replay_count);
     BUS.put_batch(batch);
     if !restoring {
         if agent.role().is_none() {

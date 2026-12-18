@@ -142,18 +142,22 @@ pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
 /// SSE & `/api/events` fetch: the hot in-window path clones only `BusEvent` `Arc<str>` handles (zero JSON
 /// serialization); the rare eviction fallback builds the hydration snapshot and serializes each replay event once.
 pub fn events_after_sse(after: usize, wait: f64) -> Vec<BusEvent> {
+    events_for_page(after, wait, false)
+}
+
+pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
     let live = {
         let state = BUS.state.lock().unwrap();
         let last_id = state.next_id.saturating_sub(1);
         let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
-        if in_window {
+        if in_window && !(recent && after == 0 && state.items.len() > super::history_window::PAGE) {
             drop(state);
             return BUS.after_events(after, wait);
         }
         drop(state);
         agents()
     };
-    events_after_with(&BUS, &live, after, wait)
+    replay_after(&BUS, &live, after, wait, recent)
         .into_iter()
         .map(|val| {
             let id = val["id"].as_u64().unwrap_or(0) as usize;
@@ -165,12 +169,17 @@ pub fn events_after_sse(after: usize, wait: f64) -> Vec<BusEvent> {
         .collect()
 }
 
+#[cfg(test)]
 pub(super) fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64) -> Vec<Value> {
+    replay_after(bus, live_agents, after, wait, false)
+}
+
+fn replay_after(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64, recent: bool) -> Vec<Value> {
     let (last_id, globals) = {
         let state = bus.state.lock().unwrap();
         let last_id = state.next_id.saturating_sub(1);
         let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
-        if in_window {
+        if in_window && !(recent && after == 0 && state.items.len() > super::history_window::PAGE) {
             drop(state);
             return bus.after(after, wait);
         }
@@ -185,7 +194,7 @@ pub(super) fn events_after_with(bus: &Bus, live_agents: &[Arc<Agent>], after: us
     let mut ceiling = last_id;
     let mut out: Vec<Value> = Vec::new();
     for agent in live_agents {
-        let (events, agent_bus_id) = agent.replay_events_with_bus_id();
+        let (events, agent_bus_id) = agent.replay_for_page(recent);
         ceiling = ceiling.max(agent_bus_id);
         out.extend(events);
     }

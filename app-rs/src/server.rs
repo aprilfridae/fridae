@@ -579,10 +579,16 @@ fn get(path: &str, url: &str) -> Reply {
             let chat = q_opt("chat");
             send_json(crate::project_scripts::api_get(&project, chat.as_deref()))
         }
+        "/api/chat-page" => {
+            let offset = |key| q_opt(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+            send_json(agents::get(&qp(url, "chat"))
+                .map(|a| a.history_before(offset("before"), offset("users")))
+                .unwrap_or_else(|| json!({"ok":false})))
+        }
         "/api/events" => {
             let after = rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
             let wait = rc::query_param(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
-            let evs = agents::events_after_sse(after, wait);
+            let evs = agents::events_for_page(after, wait, after == 0 && q_opt("recent").as_deref() == Some("1"));
             let body = events_json_bytes(&evs, &BOOT);
             Response::from_data(body).with_header(header("Content-Type", "application/json; charset=utf-8")).with_header(header("Cache-Control", "no-store"))
         }
@@ -1262,8 +1268,9 @@ fn post(path: &str, body: Value) -> Reply {
             send_json(json!({"ok": true, "ui_sync": crate::ui_sync::state()}))
         }
         "/api/open-chat" => {
-            let agent = agents::open_chat(&text_of("id"));
-            let snapshot = agent.as_ref().map(|a| a.snapshot());
+            let recent = body["recent"] == true;
+            let agent = agents::open_chat_for_page(&text_of("id"), recent);
+            let snapshot = agent.as_ref().map(|a| a.page_snapshot(recent));
             send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "snapshot": snapshot}))
         }
         "/api/delete-chat" => json_bool(text_of("confirm").trim().eq_ignore_ascii_case("delete") && agents::delete_chat(&text_of("id"))),

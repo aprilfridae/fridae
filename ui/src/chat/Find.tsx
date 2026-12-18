@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { cell } from "../store";
 import { H } from "./host";
-import { frontTl, tlOf, useTick, type Row } from "./chatStore";
+import { frontTl, loadOlder, tlOf, useTick, type Row } from "./chatStore";
 import { revealRow } from "./Timeline";
 import { changesClose } from "../changes/Changes";
 import { head } from "./Head";
@@ -94,12 +94,19 @@ export function FindBar({ chatId, onClose }: { chatId?: string; onClose?: () => 
   const tl = chatId ? (p ? tlOf(p) : null) : frontTl();
   const [q, setQ] = useState(f.q), [at, setAt] = useState(-1), [v, setV] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  // Search reaches the full transcript only when explicitly requested.
+  const earlier = f.open && q.trim() && tl?.rows.find((r) => r.k === "earlier");
+  useEffect(() => {
+    if (!earlier || earlier.failed) return;
+    const timer = setTimeout(() => { void loadOlder(earlier); }, 120);
+    return () => clearTimeout(timer);
+  }, [earlier, q]);
   const hits = f.open && tl ? hitsOf(tl.rows, q) : [], cur = at >= 0 && at < hits.length ? hits[at] : null;
 
   useEffect(() => { if (f.open) { setQ(f.q); setAt(-1); requestAnimationFrame(() => { input.current?.focus(); input.current?.select(); }); } }, [f.n]);
   useEffect(() => { if (!tl || !f.open) return; const on = () => setV((x) => x + 1); tl.subs.add(on); return () => { tl.subs.delete(on); }; }, [tl, f.open]);
   useEffect(() => {
-    if (!f.open || !tl || (f.want && f.want.chat !== id) || (at >= 0 && at < hits.length)) return;
+    if (!f.open || !tl || (earlier && !earlier.failed) || (f.want && f.want.chat !== id) || (at >= 0 && at < hits.length)) return;
     if (!hits.length) { setAt(-1); return; }
     let i = hits.length - 1;
     if (f.want) {
@@ -137,7 +144,7 @@ export function FindBar({ chatId, onClose }: { chatId?: string; onClose?: () => 
       <svg class="find-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
       <input ref={input} value={q} maxLength={200} placeholder={`Find in this chat  ·  ${labelOf("searchAll")} for every chat`} spellcheck={false} aria-label="Find in this chat"
         onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(-1); }} onKeyDown={key} />
-      <span class={"find-n" + (none ? " none" : "")} aria-live="polite">{!q.trim() ? "" : none ? "None" : `${at >= 0 ? at + 1 : 0} of ${hits.length}`}</span>
+      <span class={"find-n" + (none ? " none" : "")} aria-live="polite">{!q.trim() ? "" : earlier && !earlier.failed ? "Searching…" : none ? "None" : `${at >= 0 ? at + 1 : 0} of ${hits.length}`}</span>
       <button class="find-b" title={`Previous (${MAC ? "⇧↵" : "Shift+Enter"})`} aria-label="Previous match" disabled={!hits.length} onClick={() => step(-1)}>{UP}</button>
       <button class="find-b" title="Next (↵)" aria-label="Next match" disabled={!hits.length} onClick={() => step(1)}>{DN}</button>
       <button class="find-b" title={`Close (${label("esc")})`} aria-label="Close find" onClick={close}>{X}</button>

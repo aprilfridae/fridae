@@ -151,7 +151,7 @@ async function follow(m: string) {
 }
 
 async function resync(m: string, restarted: boolean) {
-  let r: any = null; try { r = await api(at(m, "/api/events?after=0&wait=0")); } catch {}
+  let r: any = null; try { r = await api(at(m, "/api/events?after=0&wait=0&recent=1")); } catch {}
   if (!Array.isArray(r?.events)) return false;
   const newest = r.events.reduce((n: number, e: any) => (typeof e.id === "number" && e.id > n ? e.id : n), 0), boot = typeof r.boot === "string" ? r.boot : "";
   if (restarted || boot !== (boots[m] || "") || newest < (cursor[m] || 0)) cursor[m] = newest;

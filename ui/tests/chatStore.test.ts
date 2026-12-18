@@ -7,8 +7,9 @@
 //   node --test /tmp/chatStore.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanStreamingText, event, parseStatusText, tlOf } from "../src/chat/chatStore.ts";
+import { cleanStreamingText, event, loadOlder, parseStatusText, tlOf } from "../src/chat/chatStore.ts";
 import { setChatHost } from "../src/chat/host.ts";
+import { store } from "../src/store.ts";
 
 function setupPane(id = "c-test") {
   const agents = new Map<string, any>();
@@ -185,5 +186,88 @@ test("only speak new completed replies in the active chat when Caramel is enable
     globalThis.fetch = original;
     stopVoice();
     tts.set(null);
+  }
+});
+
+test("a burst of identical app failures takes one part, even before done", () => {
+  const p = setupPane();
+  const send = (call: string, status: string, label = "Failed to run worktree swarm", links: any[] = []) =>
+    event(p, { kind: "apptool", tool: "worktree_swarm", agent: p.id, id: 0, call, status, label, links, summary: {verb:"ran", one:"swarm", many:"swarms"} });
+  for (let i = 0; i < 7005; i++) {
+    send(String(i), "running"); send(String(i), "failed");
+  }
+  assert.equal(p.turn.parts.length, 1);
+  assert.equal(p.turn.parts[0].repeat, 7005);
+  assert.ok(Object.keys(p.appCalls).length <= 1);
+  send("different", "failed", "different");
+  send("linked", "failed", "different", [{kind:"chat", id:"chat-1"}]);
+  assert.equal(p.turn.parts.length, 3);
+});
+
+test("a history cursor preserves absolute user and rewind indices", () => {
+  const p = setupPane();
+  event(p, {kind:"history_before", agent:p.id, id:0, before:9000, users:120});
+  event(p, {kind:"user", agent:p.id, id:0, text:"later"});
+  assert.equal(p.lastYou.n,120);
+  assert.equal(tlOf(p).rows[0].k, "earlier");
+});
+
+test("older history preserves an in-flight reply, its absolute index and its call handles", async () => {
+  const p = setupPane("server~chat");
+  const machines = store.get().machines;
+  store.set({ machines: [{ id: "server", online: true, name: "Test server" } as any] });
+  const original = globalThis.fetch;
+  try {
+    event(p, {kind:"history_before", id:0, agent:p.id, before:3, users:1});
+    event(p, {kind:"user", id:0, agent:p.id, text:"current"});
+    event(p, {kind:"apptool", id:1, agent:p.id, call:"working", status:"running", label:"Running"});
+    const t = p.turn, marker = tlOf(p).rows[0];
+    let finish!: () => void;
+    globalThis.fetch = async (path) => {
+      assert.equal(path, "/m/server/api/chat-page?chat=chat&before=3&users=1");
+      await new Promise<void>((resolve) => { finish = resolve; });
+      return Response.json({ok:true, events:[{kind:"user",text:"first"},{kind:"text",text:"old reply"},{kind:"done"}]});
+    };
+    const pending = loadOlder(marker);
+    event(p, {kind:"text_delta", id:2, agent:p.id, text:"Still streaming"});
+    finish();
+    await pending;
+    assert.deepEqual(tlOf(p).rows.filter(r => r.k === "you").map(r => [r.text,r.n]), [["first",0],["current",1]]);
+    assert.equal(p.turn,t);
+    assert.equal(p.userN,2);
+    assert.equal(p.appCalls.working.row,t);
+    assert.deepEqual(proseTexts(p),["old reply","Still streaming"]);
+  } finally {
+    store.set({ machines });
+    globalThis.fetch = original;
+  }
+});
+
+test("do not resurrect older messages after clearing the chat mid-request", async () => {
+  const p = setupPane(), original = globalThis.fetch;
+  try {
+    event(p, {kind:"history_before", id:0, agent:p.id, before:3, users:1});
+    globalThis.fetch = async () => Response.json({ok:true,events:[{kind:"user",text:"old"}]});
+    const pending = loadOlder(tlOf(p).rows[0]);
+    event(p, {kind:"rewound", id:1, agent:p.id});
+    await pending;
+    assert.equal(tlOf(p).rows.length,0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("an interrupted earlier reply stops streaming before insertion", async () => {
+  const p = setupPane(), original = globalThis.fetch;
+  try {
+    event(p, {kind:"history_before", id:0, agent:p.id, before:2, users:1});
+    globalThis.fetch = async () => Response.json({ok:true,events:[
+      {kind:"user",text:"before"}, {kind:"text_delta",text:"Interrupted"}
+    ]});
+    await loadOlder(tlOf(p).rows[0]);
+    const turn = tlOf(p).rows.find(r => r.k === "turn")!;
+    assert.equal(turn.parts[0].streaming, false);
+  } finally {
+    globalThis.fetch = original;
   }
 });

@@ -45,7 +45,7 @@ function tall(row: Row): number {
       } else if (pt.k === "shots") n += 212 * Math.ceil(pt.urls.length / 2);
       else if (pt.k === "steps") n += 0;
       else if (pt.k === "thinking") n += pt.streaming ? 72 : 0;
-      else if (pt.k === "app") n += 26;
+      else if (pt.k === "apptool" || pt.k === "appgroup") n += pt.status === "failed" ? 64 : 26;
       else if (pt.k === "compact") n += 34;
       else n += 64;
     }

@@ -1245,7 +1245,7 @@ fn follow_remote_machine(machine_id: String, stop: Arc<AtomicBool>) {
             zero_subs_since = None;
         }
         if !book().lock().iter().any(|m| m.id == machine_id) { break; }
-        let q = if behind || cursor.is_none() { "/api/events?after=0&wait=0".into() } else { format!("/api/events?after={}", cursor.unwrap_or(0)) };
+        let q = if behind || cursor.is_none() { "/api/events?after=0&wait=0&recent=1".into() } else { format!("/api/events?after={}", cursor.unwrap_or(0)) };
         let Some(r) = fetch_remote_json(&machine_id, &q, EVENTS_WAIT) else {
             if !behind && cursor.is_some() { behind = true; }
             mark_remote_offline(&machine_id, &mut down, &mut wait_ms);
@@ -1316,7 +1316,7 @@ fn ensure_remote_followers(sub_id: u64, hydrate_existing: bool, client_cursors: 
                         REMOTE_BUS.push(json!({"to_sub": sub_id, "machine": id, "online": true, "first": false, "boot": new_boot, "events": evs}));
                     } else {
                         let mut newest = evs.iter().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0);
-                        if newest == 0 && let Some(fresh) = fetch_remote_json(&id, "/api/events?after=0&wait=0", QUICK_WAIT) {
+                        if newest == 0 && let Some(fresh) = fetch_remote_json(&id, "/api/events?after=0&wait=0&recent=1", QUICK_WAIT) {
                             newest = fresh["events"].as_array().into_iter().flatten().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0);
                         }
                         REMOTE_BUS.push(json!({"to_sub": sub_id, "machine": id, "online": true, "resync": true, "boot": new_boot, "cursor": newest}));
@@ -1324,7 +1324,7 @@ fn ensure_remote_followers(sub_id: u64, hydrate_existing: bool, client_cursors: 
                 } else {
                     REMOTE_BUS.push(json!({"to_sub": sub_id, "machine": id, "online": false}));
                 }
-            } else if let Some(r) = fetch_remote_json(&id, "/api/events?after=0&wait=0", QUICK_WAIT) {
+            } else if let Some(r) = fetch_remote_json(&id, "/api/events?after=0&wait=0&recent=1", QUICK_WAIT) {
                 let boot = r["boot"].as_str().unwrap_or("").to_string();
                 let evs = r["events"].as_array().cloned().unwrap_or_default();
                 REMOTE_BUS.push(json!({"to_sub": sub_id, "machine": id, "online": true, "first": true, "boot": boot, "events": evs}));

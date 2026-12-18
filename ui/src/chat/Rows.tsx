@@ -9,7 +9,8 @@ import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
 import { caps, pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
-import { askNight, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
+import { revealRow } from "./Timeline";
+import { askNight, loadOlder, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { Coffee, errorCopy } from "../ui/Coffee";
 import { sendApp, togglePop } from "./compose";
 import { fileCard, md, voiceCard } from "./md";
@@ -139,7 +140,7 @@ function AppChip({ l, from }: { l: Link; from: string }) {
   return <a class="chip app-link" href={`fridae://${l.kind}/${l.id}`} {...data} onClick={(ev) => { ev.preventDefault(); openLink(l.kind, l.id, from); }}>{l.title}</a>;
 }
 function AppTool({ pt, from }: { pt: Part; from: string }) {
-  if (pt.status === "failed") return <Coffee icon="action" title="That action didn’t finish" body={pt.label} extra={en(pt)}>
+  if (pt.status === "failed") return <Coffee icon="action" title="That action didn’t finish" body={pt.repeat > 1 ? pt.label + " · " + pt.repeat.toLocaleString() + " times" : pt.label} extra={en(pt)}>
     {(pt.links || []).map((l: Link) => <AppChip l={l} from={from} />)}
   </Coffee>;
   if (pt.status === "done" && isPastChats(pt)) return <PastChats pt={pt} from={from} />;
@@ -491,6 +492,11 @@ function DirectorMentionRow({ row }: { row: Row }) {
 export function RowBody({ row }: { row: Row }) {
   const p = row.p;
   switch (row.k) {
+    case "earlier": return <span class="tag"><button class="linkish" disabled={row.loading} onClick={async (e) => {
+      const sc = e.currentTarget.closest("#scroll, #agent-scroll");
+      const next = await loadOlder(row);
+      if (sc && next) revealRow(sc.id, next);
+    }}>{row.loading ? "Loading…" : row.failed ? "Try loading earlier messages again" : "Show earlier messages"}</button></span>;
     case "turn": return <Turn row={row} />;
     case "you": return <You row={row} />;
     case "tag": return row.aiFrom

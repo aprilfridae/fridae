@@ -336,7 +336,7 @@ export function sayTop(text: string, more?: HTMLElement) {
 export function openChatById(id: string) { if (app.agents.has(id)) { select(id); setView("chat"); } else openSaved(id, "chat"); }
 export async function openSaved(id: string, tab?: string) {
   const mine = ++app.openSeq;
-  const r = await api("/api/open-chat", { id }).catch(() => ({ ok: false }));
+  const r = await api("/api/open-chat", { id, recent: true }).catch(() => ({ ok: false }));
   if (!r.ok) { sayTop("That chat could not be opened."); return; }
   if (r.snapshot) host.hydrateSnapshot(r.agent, r.snapshot);
   loadHistory();

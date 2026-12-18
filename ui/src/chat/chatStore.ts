@@ -5,7 +5,8 @@ import { btwEvent } from "./Btw";
 import { useEffect, useLayoutEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
 import { cap } from "./md";
-import { at as machinePath, machineOf } from "../remote/route";
+import { api } from "../api";
+import { at as machinePath, machineOf, eventFrom } from "../remote/route";
 import { C, composerId } from "./compose";
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
@@ -104,7 +105,11 @@ function newTurn(p: any) {
 }
 const turnOf = (p: any): Row => p.turn || newTurn(p);
 const part = (k: string, more?: Record<string, any>) => mk(k, more) as Part;
-function add(p: any, pt: Part) { closeStreaming(p, "prose"); const t = turnOf(p); t.parts.push(pt); t.steps = null; touch(t); return pt; }
+function add(p: any, pt: Part) {
+  // Consecutive tools have already closed any streaming prose.
+  if (p.turn?.parts.at(-1)?.k !== "apptool") closeStreaming(p, "prose");
+  const t = turnOf(p); t.parts.push(pt); t.steps = null; touch(t); return pt;
+}
 function steps(p: any): Part {
   const t = turnOf(p);
   if (!t.steps || t.parts[t.parts.length - 1] !== t.steps) t.parts.push(t.steps = part("steps", { list: [] as any[], live: false, done: false, open: false, userToggled: false }));
@@ -365,7 +370,7 @@ export const leadLine = (p: any, text: string, go: string, press: () => void, sh
 function resetPane(p: any) {
   Object.assign(p, {
     turn: null, lastTurn: null, userN: 0, lastYou: null, changes: [], compacts: {}, asks: {},
-    appCalls: {}, questions: {}, asking: false, q: null, ctx: null, xps: {},
+    appCalls: Object.create(null), questions: {}, asking: false, q: null, ctx: null, xps: {},
     keepHistory: false, compacting: false, lastCompacted: false, nightRow: null, undoRow: null,
   });
 }
@@ -409,7 +414,7 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
   if (e.auto) { if (e.agent === composerId()) poke(); return "auto"; }
   p.lastAsk = e.text || "";
   let you: Row | null = null;
-  for (let i = tl.rows.length - 1; i >= 0; i--) {
+  for (let i = p.historyOnly ? -1 : tl.rows.length - 1; i >= 0; i--) {
     const r = tl.rows[i];
     if (r.k === "you" && r.optimistic && ((r.text || "").trim() === (e.text || "").trim() || !you)) {
       you = r; if ((r.text || "").trim() === (e.text || "").trim()) break;
@@ -506,12 +511,48 @@ function providerNotice(tl: Timeline, from: string, to: string) {
   touch(row);
 }
 
+// Replay an older page in its own pane. The active turn, queue, composer and
+// live call handles must survive even when a response arrives during the fetch.
+export async function loadOlder(row: Row): Promise<Row | undefined> {
+  const p = row.p, tl = tlOf(p);
+  if (row.loading || !tl.rows.includes(row)) return;
+  row.loading = true; row.failed = false; touch(row);
+  try {
+    const r = await api("/api/chat-page?chat=" + encodeURIComponent(p.id) + "&before=" + row.before + "&users=" + row.users);
+    if (!r?.ok || !Array.isArray(r.events) || !r.events.length) throw new Error("No earlier messages");
+    const index = tl.rows.indexOf(row);
+    if (tlOf(p) !== tl || index < 0 || H.agents.get(p.id) !== p) return;
+    const past: any = { id: p.id, ai: p.ai, project: p.project, replay: true, historyOnly: true };
+    resetPane(past);
+    const m = machineOf(p.id);
+    for (const raw of r.events) {
+      const e = m ? eventFrom(m, raw, false) : raw;
+      if (e) event(past, { ...e, agent: p.id, id: 0 });
+    }
+    // A crash or a mid-turn switch can leave the final turn without a done event.
+    if (past.turn) event(past, { kind: "done", id: 0, agent: p.id });
+    const older = tlOf(past).rows, next = tl.rows[index + 1];
+    for (const item of older) if (item.p === past) item.p = p;
+    if (past.changes.length) p.changes = [...past.changes, ...(p.changes || [])];
+    tl.rows.splice(index, 1, ...older);
+    calm(); changed(tl); poke();
+    return next;
+  } catch {
+    row.failed = true; row.loading = false; touch(row); changed(tl);
+  }
+}
+
 export function event(p: any, e: any): string | void {
   const tl = tlOf(p), live = e.id > H.bootMark;
   let queueGrew = false;
   if (e.kind === "user") p.userN = (p.userN || 0) + 1;
 
   switch (e.kind) {
+    case "history_before":
+      drop(tl, tl.rows.find((r) => r.k === "hello"));
+      p.userN = e.users;
+      put(tl, mk("earlier", { p, before: e.before, users: e.users }));
+      break;
     case "agent_new":
       if (e.restored) p.replay = true;
       p.name = e.name;
@@ -545,7 +586,7 @@ export function event(p: any, e: any): string | void {
       }
       break;
     case "project":
-      p.project = e; p.projectId = e.projectId || ""; H.tied(p);
+      p.project = e; p.projectId = e.projectId || ""; if (!p.historyOnly) H.tied(p);
       if (p.start) { p.start.step = H.startStep(e) === "ready" ? "ready" : (p.start.step === "folder" || p.start.step === "new" ? "kind" : p.start.step); p.start.paint(); }
       break;
     case "model":
@@ -630,11 +671,25 @@ export function event(p: any, e: any): string | void {
       retouchCards(p); break;
     }
     case "apptool": {
-      p.appCalls ||= {};
-      const was = p.appCalls[e.call], more = { status: e.status, label: e.label || "", summary: e.summary || null, links: Array.isArray(e.links) ? e.links : [] };
-      if (was?.row?.parts.includes(was)) { Object.assign(was, more); partChanged(was.row, was); }
-      else { const pt = add(p, part("apptool", { call: e.call, ...more })); pt.row = p.turn; p.appCalls[e.call] = pt; }
-      if (e.status === "running") p.now = e.label || p.now;
+      const calls = p.appCalls ||= Object.create(null);
+      const was = Object.hasOwn(calls, e.call) ? calls[e.call] : null;
+      const more = { tool: e.tool, status: e.status, label: e.label || "", summary: e.summary || null, links: Array.isArray(e.links) ? e.links : [], repeat: e.repeat || 1 };
+      const pt = was || add(p, part("apptool", { call: e.call, ...more }));
+      if (was) { Object.assign(pt, more); partChanged(pt.row, pt); }
+      else pt.row = p.turn;
+      if (e.status === "running") {
+        calls[e.call] = pt; p.now = e.label || p.now;
+      } else {
+        delete calls[e.call];
+        const parts = pt.row.parts, prev = parts.at(-2);
+        if (e.status === "failed" && parts.at(-1) === pt && prev?.k === "apptool" &&
+            prev.status === "failed" && prev.tool === pt.tool && prev.label === pt.label &&
+            !prev.links.length && !pt.links.length && JSON.stringify(prev.summary) === JSON.stringify(pt.summary)) {
+          parts.pop();
+          prev.repeat = (prev.repeat || 1) + pt.repeat;
+          partChanged(pt.row, prev);
+        }
+      }
       break;
     }
     case "tool": {
@@ -738,12 +793,13 @@ export function event(p: any, e: any): string | void {
         if (text) speak(t, text);
       }
       if (t && !t.parts.length && !t.undo && !t.learned) { drop(tl, t); if (p.lastTurn === t) p.lastTurn = null; }
-      Object.assign(p, { busy: false, now: "", turn: null, replyModel: null, appCalls: {}, compacting: false });
+      Object.assign(p, { busy: false, now: "", turn: null, replyModel: null, appCalls: Object.create(null), compacting: false });
       if (t?.parts.length) touch(t);
       break;
     }
   }
 
+  if (p.historyOnly) return;
   if (p.q?.items.length && tl.rows[tl.rows.length - 1] !== p.q) toEnd(tl, p.q);
   if (H.isHelper(p)) paintExpert(p);
   if (p.nightRow) paintNightTag(p);

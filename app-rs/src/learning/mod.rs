@@ -170,7 +170,7 @@ pub fn after_turn(agent: &Arc<Agent>, end: &End) {
     let know = knowledge();
     if let Some(t) = source {
         let items = skills_made_since(&know, &agent.id, t);
-        let upto = agent.log_snapshot().len();
+        let upto = agent.log_len();
         agent.put("learned", json!({"review": paths::random_hex(1)[..10].to_string(), "items": items, "upto": upto, "asked": true, "source": true, "nothing": items.is_empty()}));
         RESETS.lock().unwrap_or_else(|e| e.into_inner()).insert(agent.id.clone(), (upto, paths::now_secs()));
         return;
