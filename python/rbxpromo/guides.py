@@ -1,8 +1,7 @@
-"""Open-ended Style Guides & auto-learning for Fridae Shorts (`<work>/shorts/style-guides/`).
+"""Explicit-save Style Guides for Fridae Shorts (`<work>/shorts/style-guides/`).
 
-Users describe what they want in plain English and drop/paste reference TikToks, Reels, Shorts, or
-local video clips. Fridae creates reusable Style Guides from those references and automatically
-learns and refines them every time a Short is rendered or re-cut.
+Style guides are saved only when the user explicitly asks to save a style guide after refining a
+short they like. Never auto-saves or auto-updates guides unless the user explicitly asks.
 """
 from __future__ import annotations
 
@@ -28,13 +27,25 @@ DEFAULT_RULES = {
     "hook": "Open with visual motion or clear focal subject in the first 0.6s",
     "pacing": "Beat-aligned 1.2s–2.0s shots with tight transitions",
     "captions": "Clean readable sans-serif captions inside the lower safe zone",
-    "voice": "Caramel-2 Female · normal tone · natural pauses",
+    "voice": "Supertonic 3 or natural clip audio matching the project pick",
     "audio": "-16 LUFS mastered voice over ducked music bed",
 }
 
 
 def guides_dir() -> str:
     d = os.path.join(rbxpaths.WORK, "shorts", "style-guides")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _trash_dir() -> str:
+    d = os.path.join(guides_dir(), ".trash")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _receipts_dir() -> str:
+    d = os.path.join(guides_dir(), ".receipts")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -153,21 +164,37 @@ def _guide_path(gid: str) -> str:
     return os.path.join(guides_dir(), f"{_safe_id(gid)}.json")
 
 
+def _emit_receipt(guide: dict) -> None:
+    agent_id = os.environ.get("RBXKIT_AGENT_ID", "").strip()
+    if not agent_id:
+        return
+    receipt = {
+        "agent": agent_id,
+        "id": guide["id"],
+        "name": guide["name"],
+        "summary": guide.get("description") or guide["name"],
+        "saved_from": guide.get("saved_from") or "",
+        "saved_at": guide.get("saved_at") or int(time.time()),
+    }
+    rbxpaths.write_json(os.path.join(_receipts_dir(), f"{guide['id']}.json"), receipt)
+
+
 def _write_index() -> None:
     items = list_guides()
-    lines = ["# Shorts Style Guides (Auto-Learned)", ""]
+    lines = ["# Shorts Style Guides", ""]
     if not items:
-        lines.append("No style guides saved yet. Send TikToks or describe a style in any chat.")
+        lines.append("No style guides saved yet. Refine a short until you like it, then ask the chat to save its style.")
     for g in items:
         lines.append(f"## {g['name']} (`{g['id']}`)")
         if g.get("description"):
             lines.append(g["description"])
-        lines.append(f"- Auto-learn: {'on' if g.get('auto_learn', True) else 'off'} · Learned from {g.get('learned_from_count', 0)} shorts")
+        if g.get("saved_from"):
+            lines.append(f"- Saved from: {g['saved_from']}")
         for rk, rv in (g.get("rules") or {}).items():
             if rv:
                 lines.append(f"- **{rk.title()}:** {rv}")
         for les in (g.get("recent_lessons") or [])[:5]:
-            lines.append(f"  - Lesson: {les}")
+            lines.append(f"  - Note: {les}")
         lines.append("")
     rbxpaths.write_atomic(os.path.join(guides_dir(), "INDEX.md"), "\n".join(lines).strip() + "\n")
 
@@ -195,8 +222,10 @@ def create_guide(
     description: str = "",
     references: list[Any] | None = None,
     rules: dict[str, str] | None = None,
-    auto_learn: bool = True,
+    auto_learn: bool = False,
     lessons: list[str] | None = None,
+    saved_from: str = "",
+    emit_receipt: bool = False,
 ) -> dict:
     clean_name = str(name or "").strip()[:80]
     if not clean_name:
@@ -208,20 +237,26 @@ def create_guide(
         if k in merged_rules and str(v or "").strip():
             merged_rules[k] = str(v).strip()[:300]
     clean_lessons = [str(x).strip()[:240] for x in (lessons or []) if str(x or "").strip()][:12]
-    guide = {
+    guide: dict[str, Any] = {
         "id": gid,
         "name": clean_name,
         "description": str(description or "").strip()[:400],
         "auto_learn": bool(auto_learn),
-        "learned_from_count": max(1, len(norm_refs)) if (norm_refs or clean_lessons) else 0,
+        "learned_from_count": max(1, len(norm_refs)) if (norm_refs or clean_lessons) else 1,
         "created_at": _now_iso(),
         "updated_at": _now_iso(),
+        "saved_at": int(time.time()),
         "references": norm_refs[:20],
         "rules": merged_rules,
         "recent_lessons": clean_lessons,
     }
+    clean_from = str(saved_from or "").strip()[:120]
+    if clean_from:
+        guide["saved_from"] = clean_from
     rbxpaths.write_json(_guide_path(gid), guide)
     _write_index()
+    if emit_receipt:
+        _emit_receipt(guide)
     return guide
 
 
@@ -229,16 +264,19 @@ def create_from_references(
     name: str = "",
     prompt: str = "",
     references: list[Any] | None = None,
-    auto_learn: bool = True,
+    rules: dict[str, str] | None = None,
+    auto_learn: bool = False,
     probe_network: bool = True,
+    saved_from: str = "",
+    emit_receipt: bool = False,
 ) -> dict:
-    """Create a Style Guide from plain-English guidance + TikTok/Reel/Short links or local clips."""
+    """Create a Style Guide explicitly requested by the user from a refined short, prompt, or references."""
     norm_refs = [r for r in (_normalize_ref(x) for x in (references or [])) if r]
     clean_prompt = str(prompt or "").strip()
-    if not norm_refs and not clean_prompt:
-        raise ValueError("Provide a plain-English description or at least one TikTok/clip reference.")
+    if not norm_refs and not clean_prompt and not str(name or "").strip():
+        raise ValueError("Provide a style name, plain-English description, or at least one reference.")
 
-    rules = dict(DEFAULT_RULES)
+    merged = dict(DEFAULT_RULES)
     lessons: list[str] = []
     medians: list[float] = []
     bpms: list[float] = []
@@ -262,11 +300,11 @@ def create_from_references(
     if medians:
         med = sum(medians) / len(medians)
         if med <= 1.1:
-            rules["pacing"] = f"Fast snappy cuts averaging {med:.1f}s per shot"
+            merged["pacing"] = f"Fast snappy cuts averaging {med:.1f}s per shot"
         elif med >= 2.2:
-            rules["pacing"] = f"Unhurried atmospheric shots averaging {med:.1f}s per shot"
+            merged["pacing"] = f"Unhurried atmospheric shots averaging {med:.1f}s per shot"
         else:
-            rules["pacing"] = f"Balanced rhythmic cuts averaging {med:.1f}s per shot"
+            merged["pacing"] = f"Balanced rhythmic cuts averaging {med:.1f}s per shot"
         lessons.append(f"Measured median shot length {med:.1f}s from reference footage")
     if bpms:
         bpm = sum(bpms) / len(bpms)
@@ -274,14 +312,18 @@ def create_from_references(
 
     low = clean_prompt.lower()
     if any(w in low for w in ("quiet", "calm", "moody", "cinematic", "atmospheric", "slow")):
-        rules["hook"] = "Hold establishing frame 0.8s–1.2s with subtle build before first cut"
-        rules["voice"] = "Caramel-2 Female · thinking tone · <p:500> breathing room"
+        merged["hook"] = "Hold establishing frame 0.8s–1.2s with subtle build before first cut"
+        merged["voice"] = "Caramel-2 Female · thinking tone · <p:500> breathing room"
     elif any(w in low for w in ("fast", "hype", "punchy", "energetic", "viral", "snappy")):
-        rules["hook"] = "Instant visual hook + punchy headline in the first 0.4s"
-        rules["voice"] = "Caramel-2 Male · excited tone · crisp cadence"
+        merged["hook"] = "Instant visual hook + punchy headline in the first 0.4s"
+        merged["voice"] = "Caramel-2 Male · excited tone · crisp cadence"
     elif any(w in low for w in ("devlog", "walkthrough", "demo", "tutorial", "clean")):
-        rules["hook"] = "Show the finished feature first in 0.5s with a concise title"
-        rules["captions"] = "Clean high-contrast sans-serif highlights in lower safe zone"
+        merged["hook"] = "Show the finished feature first in 0.5s with a concise title"
+        merged["captions"] = "Clean high-contrast sans-serif highlights in lower safe zone"
+
+    for k, v in (rules or {}).items():
+        if k in merged and str(v or "").strip():
+            merged[k] = str(v).strip()[:300]
 
     if clean_prompt:
         lessons.insert(0, f"Creator direction: {clean_prompt[:180]}")
@@ -294,15 +336,17 @@ def create_from_references(
         elif norm_refs:
             inferred_name = f"{norm_refs[0]['label'].split('·')[0].strip()} Style"
         else:
-            inferred_name = "Learned Shorts Style"
+            inferred_name = "Saved Shorts Style"
 
     return create_guide(
         name=inferred_name,
-        description=clean_prompt or f"Learned from {len(norm_refs)} reference(s).",
+        description=clean_prompt or f"Saved from {len(norm_refs)} reference(s).",
         references=norm_refs,
-        rules=rules,
+        rules=merged,
         auto_learn=auto_learn,
         lessons=lessons,
+        saved_from=saved_from,
+        emit_receipt=emit_receipt,
     )
 
 
@@ -314,6 +358,8 @@ def update_guide(gid: str, **patch: Any) -> dict:
         guide["name"] = str(patch["name"]).strip()[:80]
     if "description" in patch and patch["description"] is not None:
         guide["description"] = str(patch["description"]).strip()[:400]
+    if "saved_from" in patch and str(patch["saved_from"] or "").strip():
+        guide["saved_from"] = str(patch["saved_from"]).strip()[:120]
     if "auto_learn" in patch and patch["auto_learn"] is not None:
         guide["auto_learn"] = bool(patch["auto_learn"])
     if isinstance(patch.get("rules"), dict):
@@ -344,10 +390,11 @@ def learn_from_short(
     rules_patch: dict[str, str] | None = None,
     source_title: str = "",
     references: list[Any] | None = None,
+    explicit: bool = True,
 ) -> dict | None:
-    """Automatically refine a Style Guide after a Short is created or re-cut."""
+    """Update a Style Guide when explicitly requested by the user (or if auto_learn is enabled)."""
     guide = get_guide(gid)
-    if not guide or not guide.get("auto_learn", True):
+    if not guide or (not explicit and not guide.get("auto_learn", False)):
         return guide
     lessons = list(guide.get("recent_lessons") or [])
     clean = str(lesson or "").strip()[:220]
@@ -381,9 +428,25 @@ def learn_from_short(
 
 
 def delete_guide(gid: str) -> bool:
-    path = _guide_path(gid)
+    sid = _safe_id(gid)
+    path = _guide_path(sid)
     if not os.path.isfile(path):
         return False
+    shutil.copy2(path, os.path.join(_trash_dir(), f"{sid}.json"))
     os.remove(path)
     _write_index()
     return True
+
+
+def restore_guide(gid: str) -> dict | None:
+    sid = _safe_id(gid)
+    trashed = os.path.join(_trash_dir(), f"{sid}.json")
+    if not os.path.isfile(trashed):
+        return None
+    data = rbxpaths.read_json(trashed)
+    if not isinstance(data, dict) or not data.get("id"):
+        return None
+    rbxpaths.write_json(_guide_path(sid), data)
+    os.remove(trashed)
+    _write_index()
+    return data

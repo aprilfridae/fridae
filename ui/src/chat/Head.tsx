@@ -14,7 +14,10 @@ import { FindBar, finder, findClose } from "./Find";
 import { ChangesSheet, changesShown, changesClose, changesToggle, changesPrefetch, sheet, peek, peekShown, SeeChanges } from "../changes/Changes";
 import { ContextTop } from "./Context";
 import { ovMode } from "../overview/mode";
-import { lib, promoPick, promoTitle, scope } from "../promos/lib";
+import { lib } from "../promos/lib";
+import { connections } from "../promos/data";
+import { shortsAccount } from "../promos/library";
+import { shortsCrumb, ShortsTools } from "../promos/ShortsTools";
 import { Skyline } from "../project/Skyline";
 import { Chevron, ChangesIcon } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
@@ -75,8 +78,8 @@ const TopNote = ({ note }: { note: Note }) => <div class="top-note"><FeedbackTex
 
 export function TopBar() {
   useTick();
-  promoPick.use();
-  scope.use();
+  shortsAccount.use();
+  connections.watch();
   lib.use();
   const mode = ovMode.use(),
     actOpen = stripOpen.use(),
@@ -94,7 +97,7 @@ export function TopBar() {
     view === "all"
       ? ["3D Map", mode === "knowledge" ? "Knowledge" : mode === "about" ? "What fridae knows" : "Chats"]
       : view === "promos"
-        ? [name, "Shorts", promoTitle()]
+        ? shortsCrumb()
         : null;
 
   return (
@@ -136,6 +139,7 @@ export function TopBar() {
         </button>
       )}
       <span class="grow" />
+      {view === "promos" && <ShortsTools />}
 
       {view === "chat" && (cur || (curProj && !isHome(curProj))) && (
         <div class="ps-tools">

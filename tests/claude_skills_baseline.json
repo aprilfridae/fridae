@@ -112,9 +112,10 @@
  },
  "roblox-promo": {
   "files": {
-   "SKILL.md": "d957b1c74bc792c85b134951bccdad115429f901"
+   "SKILL.md": "f32b71b6c542667e37e9e0205ad9a553b0f6d244",
+   "references/wheel.json": "27d4265f550bc3b139fefc5983a3eefae9bb6ec3"
   },
-  "frontmatter": "name: roblox-promo\ndescription: \"Promo videos: making a TikTok/Shorts/Reels promo for a game with rbx_promo. Making a vertical promo video (TikTok, YouTube Shorts, Instagram Reels) for a Roblox game from the user's gameplay clips - what makes one work, picking moments with probe, writing the promo.json recipe, rendering with rbx_promo, checking the result, the post caption and hashtags, music and voiceover rules. Use for any promo, trailer, TikTok, Short, Reel or \\\"make a video of my game\\\" request.\"\nexamples:\n  - \"Make a TikTok promo for my game\"\n  - \"Cut a YouTube Short from my gameplay clips\"\n  - \"Write the caption and hashtags for the Reel\"\n  - \"Render a trailer with rbx_promo\"\napplies: game\nowner: app"
+  "frontmatter": "name: roblox-promo\ndescription: \"Original animated explainers without uploaded clips using rbx_promo action explainer, plus promo videos: making a TikTok/Shorts/Reels promo for a game with rbx_promo. Making a vertical promo video (TikTok, YouTube Shorts, Instagram Reels) for a Roblox game from the user's gameplay clips - what makes one work, picking moments with probe, writing the promo.json recipe, rendering with rbx_promo, checking the result, the post caption and hashtags, music and voiceover rules. Use for any promo, trailer, TikTok, Short, Reel or \\\"make a video of my game\\\" request.\"\nexamples:\n  - \"Make a TikTok promo for my game\"\n  - \"Cut a YouTube Short from my gameplay clips\"\n  - \"Write the caption and hashtags for the Reel\"\n  - \"Render a trailer with rbx_promo\"\napplies: both\nowner: app"
  },
  "roblox-sim-ui": {
   "files": {

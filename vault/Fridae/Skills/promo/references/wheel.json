@@ -1,0 +1,27 @@
+{
+  "schema": "explainer/1",
+  "title": "The wheel that spins backwards",
+  "audience": "Curious viewers, no physics background",
+  "hook": "How can two views of one wheel turn opposite ways?",
+  "answer": "A sampled repeating pattern can appear to move backwards.",
+  "ending": "The wheel speeds up and appears to stop, then moves forward.",
+  "claims": [
+    {"id":"spacing","support":"360 degrees / 8 identical spokes = 45 degrees per spoke"},
+    {"id":"reverse","support":"200 degrees per second / Camera at 5 Hz = 40 degrees. The nearest identical spoke is 40 - 45 = -5 degrees away."},
+    {"id":"freeze","support":"225 / 5 = 45 degrees = 1 spoke spacing"},
+    {"id":"forward","support":"250 / 5 = 50 degrees. 50 - 45 = 5 degrees forward."}
+  ],
+  "entities": [
+    {"id":"wheel","type":"dial","anchor":"upper","marker":true,"spokes":8,"label":"Continuous"},
+    {"id":"camera","type":"sampledCopy","anchor":"lower","marker":false,"source":"wheel","hz":5,"label":"Camera at 5 Hz"},
+    {"id":"arc","type":"angle","source":"camera"}
+  ],
+  "beats": [
+    {"id":"hook","claim":"reverse","question":"Which way is the wheel turning?","say":"One wheel. Two views. Why does the bottom one look like it's spinning backwards?","events":[{"target":"wheel","at":"start","speedDegPerSec":200},{"target":"arc","at":"start","visible":false}]},
+    {"id":"spacing","claim":"spacing","say":"The camera takes five snapshots a second. These eight identical spokes are forty five degrees apart.","events":[{"target":"camera","at":"start","highlight":true}],"sound":"shutter","cue":{"phrase":"spacing","word":"snapshots","occurrence":1}},
+    {"id":"step","claim":"reverse","say":"Between snapshots, each spoke moves forty degrees forward. But its neighbor lands just five degrees back.","cue":{"phrase":"step","word":"forty","occurrence":1},"events":[{"target":"arc","at":"start","visible":true},{"target":"camera","at":"start","highlight":false}],"pauseAfter":0.4},
+    {"id":"stop","claim":"freeze","say":"Speed it up to exactly one spoke per picture. What happens?","events":[{"target":"arc","at":"start","visible":false},{"target":"wheel","at":"cue","speedDegPerSec":225}],"cue":{"phrase":"stop","word":"exactly","occurrence":1},"pauseAfter":0.8},
+    {"id":"reveal","claim":"freeze","say":"Now the wheel appears frozen.","events":[{"target":"camera","at":"start","highlight":true}],"pauseAfter":0.45},
+    {"id":"go","claim":"forward","say":"Go a little faster, and now it moves forward.","events":[{"target":"camera","at":"start","highlight":false},{"target":"wheel","at":"cue","speedDegPerSec":250}],"cue":{"phrase":"go","word":"faster","occurrence":1},"pauseAfter":1.2}
+  ]
+}

@@ -184,17 +184,94 @@ fn write_card_caption(dir: &Path, id: &str, text: &str, seen: &mut HashMap<Strin
     true
 }
 
-/// POST /api/promo {action: "reveal" | "save" | "caption", id, extras?, text?}
+fn trash_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(".trash").join(format!("{id}.json"))
+}
+
+fn delete_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>, rows: Vec<Value>) -> Value {
+    let Some(card) = card_in(dir, id) else {
+        return json!({"ok": false, "error": "That short is no longer there."});
+    };
+    let trash = trash_path(dir, id);
+    if let Some(parent) = trash.parent()
+        && let Err(e) = fs::create_dir_all(parent)
+    {
+        return json!({"ok": false, "error": format!("Could not move short to trash: {e}")});
+    }
+    let Ok(bytes) = serde_json::to_vec_pretty(&json!({"card": card, "rows": rows})) else {
+        return json!({"ok": false, "error": "Could not prepare short backup."});
+    };
+    if !write_atomic(&trash, &bytes) {
+        return json!({"ok": false, "error": "Could not save short backup."});
+    }
+    if let Err(e) = fs::remove_file(dir.join(format!("{id}.json"))) {
+        let _ = fs::remove_file(&trash);
+        return json!({"ok": false, "error": format!("Could not delete the short: {e}")});
+    }
+    seen.remove(id);
+    json!({"ok": true})
+}
+
+fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>) -> Result<(Value, Vec<Value>), String> {
+    if !valid_id(id) {
+        return Err("That short cannot be brought back.".into());
+    }
+    let trash = trash_path(dir, id);
+    let raw = fs::read_to_string(&trash).map_err(|_| "That short cannot be brought back.".to_string())?;
+    let v: Value = serde_json::from_str(&raw).map_err(|_| "That short cannot be brought back.".to_string())?;
+    let card = v["card"].as_object().cloned().map(Value::Object).ok_or("That short cannot be brought back.")?;
+    let rows = v["rows"].as_array().cloned().unwrap_or_default();
+    let dst = dir.join(format!("{id}.json"));
+    let bytes = serde_json::to_vec_pretty(&card).map_err(|e| e.to_string())?;
+    if !write_atomic(&dst, &bytes) {
+        return Err("Could not restore the short.".into());
+    }
+    if let Some(m) = mtime(&dst) {
+        seen.insert(id.into(), m);
+    }
+    let _ = fs::remove_file(&trash);
+    let restored = mtime(&dst).and_then(|m| card_at(dir, id, m)).unwrap_or(card);
+    Ok((restored, rows))
+}
+
+/// POST /api/promo {action: "reveal" | "save" | "caption" | "delete" | "restore", id, extras?, text?}
 pub fn act(body: &Value) -> Value {
     let id = body["id"].as_str().unwrap_or("");
+    let action = body["action"].as_str().unwrap_or("");
+    if action == "delete" {
+        // Hold SEEN across card check -> cancel waiting rows -> trash write -> unlink so
+        // concurrent double-delete cannot race and resurrect cancelled schedule rows.
+        // Lock order is strictly SEEN -> SCHED_LOCK (shorts_publish never locks SEEN).
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let root = dir();
+        if !valid_id(id) || card_in(&root, id).is_none() {
+            return json!({"ok": false, "error": "That short is no longer there."});
+        }
+        let rows = crate::shorts_publish::cancel_waiting_for_short(id);
+        let res = delete_card_in(&root, id, &mut seen, rows.clone());
+        if res["ok"] != true && !rows.is_empty() {
+            crate::shorts_publish::restore_waiting_rows(rows);
+        }
+        return res;
+    }
+    if action == "restore" {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        return match restore_card_in(&dir(), id, &mut seen) {
+            Ok((card, rows)) => {
+                crate::shorts_publish::restore_waiting_rows(rows);
+                json!({"ok": true, "card": card})
+            }
+            Err(e) => json!({"ok": false, "error": e}),
+        };
+    }
     let Some(card) = card(id) else { return json!({"ok": false, "error": "That promo is gone."}) };
-    match body["action"].as_str().unwrap_or("") {
+    match action {
         "reveal" => json!({"ok": reveal(&card)}),
         "save" => save(&card, body["extras"].as_bool().unwrap_or(false)),
         "caption" => {
             let text = body["text"].as_str().unwrap_or("");
             let on_disk = write_caption(&card, text);
-            let in_card = write_card_caption(&dir(), id, text, &mut SEEN.lock().unwrap());
+            let in_card = write_card_caption(&dir(), id, text, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
             json!({"ok": on_disk && in_card})
         }
         _ => json!({"ok": false, "error": "Unknown action."}),
@@ -271,10 +348,11 @@ static SEEN: LazyLock<Mutex<HashMap<String, SystemTime>>> = LazyLock::new(|| Mut
 /// Watch `work/promo-cards/` for new or re-rendered promo cards and publish them to the UI bus.
 pub fn watch() {
     let dir = dir();
-    *SEEN.lock().unwrap() = snapshot(&dir);
+    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = snapshot(&dir);
     loop {
         thread::sleep(crate::agents::watch_nap());
-        let cards = changed_cards(&dir, &mut SEEN.lock().unwrap());
+        if !crate::extensions::enabled("shorts"){continue;}
+        let cards = changed_cards(&dir, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
         for card in cards { show(&card); }
     }
 }
@@ -576,6 +654,25 @@ mod tests {
         assert!(changed_cards(&d, &mut seen).is_empty());
         assert!(!write_card_caption(&d, "gone", "x", &mut seen));
         assert!(!write_card_caption(&d, "../p1", "x", &mut seen));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn delete_and_restore_card_preserves_schedule_rows_and_silences_watcher() {
+        let d = scratch("del-restore");
+        fs::write(d.join("s1.json"), json!({"id": "s1", "title": "Tide", "video": "/v.mp4"}).to_string()).unwrap();
+        let mut seen = HashMap::new();
+        changed_cards(&d, &mut seen);
+        let rows = vec![json!({"id": "sch-1", "short_id": "s1", "status": "scheduled"})];
+        let del = delete_card_in(&d, "s1", &mut seen, rows.clone());
+        assert_eq!(del["ok"], true, "{del}");
+        assert!(card_in(&d, "s1").is_none());
+        let (restored, back_rows) = restore_card_in(&d, "s1", &mut seen).unwrap();
+        assert_eq!(restored["title"], "Tide");
+        assert_eq!(back_rows, rows);
+        // restoring must not re-fire the new-card watcher
+        assert!(changed_cards(&d, &mut seen).is_empty());
+        assert!(restore_card_in(&d, "../s1", &mut seen).is_err());
         let _ = fs::remove_dir_all(&d);
     }
 

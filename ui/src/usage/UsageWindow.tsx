@@ -1,4 +1,5 @@
-/* Usage: unified across all computers — deduplicated Accounts quota bars + Activity chart. */
+/* Stats: AI usage (unified across all computers: deduplicated Accounts quota bars + Activity chart) and Socials
+   (how posted shorts did on each connected account, Socials.tsx) behind one rail. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
@@ -17,8 +18,16 @@ import { ago, fmtTokens } from "../util";
 import { aiColor, Days, LimitWindows, ShareBar, useNow } from "./Charts";
 import { checkedLine, formatResetsIn, mergeLimitAccounts, overallLeft, type LimitSource, type MergedAccount } from "./limits";
 import { emptySum, loadAllRemoteUsage, loadUsage, mergeUsageRecords, newTokens, remoteUsageCache, setUsageMetric, setUsageWindow, summarizeWindow, usageAis, usageId, usageMetric, usagePick, usageUnavailable, usageWindow, type UsageMetric, type WindowDays } from "./usage";
+import { installs } from "../settings/catalog";
+import { connections } from "../promos/data";
+import { loadPromos } from "../promos/lib";
+import { PLATFORMS, platformName } from "../promos/model";
+import { PlatformIcon } from "../promos/platforms";
+import { fmtCount, isSocialPick, loadSocialStats, pickPlatform, SOCIAL, socialPick, socialStats } from "./socialStats";
+import { socialChecked, socialNotes, SocialsBody } from "./Socials";
 
 const ALL_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13.5V9M8 13.5V3M13 13.5V6.5" /></svg>;
+const SOCIAL_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="4" cy="8" r="1.8" /><circle cx="12" cy="3.8" r="1.8" /><circle cx="12" cy="12.2" r="1.8" /><path d="M5.6 7.2l4.8-2.6M5.6 8.8l4.8 2.6" /></svg>;
 const ROW_CHEV = <svg class="us-chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2.5L7.8 6L4.2 9.5" /></svg>;
 const WIN_TABS = [{ id: "7", label: "7d" }, { id: "14", label: "14d" }, { id: "30", label: "30d" }];
 const METRIC_TABS: { id: UsageMetric; label: string }[] = [{ id: "new", label: "Tokens" }, { id: "turns", label: "Turns" }];
@@ -78,15 +87,27 @@ export function UsageWindow() {
   const mergedUsage = mergeUsageRecords([{ machineId: "", usage }, ...machines.map((m) => ({ machineId: m.id, usage: remCache[m.id]?.usage || null }))]);
   const offeredAll = [...ais.map((a) => a[0]), ...machines.flatMap((m) => { const o = remCache[m.id]?.status?.ai?.offered; return Array.isArray(o) ? (o as string[]) : []; })];
   const list = usageAis(offeredAll, mergedAccounts.map((a) => a.aiId), mergedUsage.days.flatMap((d) => Object.keys(d.by)));
-  const here = pick !== "all" && list.includes(pick) ? pick : "all";
+  const shorts = installs.use().shorts==="on";
+  const social = shorts && isSocialPick(pick) && (pick === SOCIAL || PLATFORMS.includes(pickPlatform(pick)));
+  const here = social ? pick : pick !== "all" && list.includes(pick) ? pick : "all";
+  const socialAccounts = connections.use(open && shorts).items; socialStats.use();
+  /* Socials loads with the panel, so its rail rows have their numbers before the first click. */
+  useEffect(() => { if (open && shorts) { void loadSocialStats(); void loadPromos(); } }, [open, shorts]);
 
   useNavSlide(navWrap, navPill, "button.on", here, { open, freshKey: list.join(",") });
   useEffect(() => { if (open) host.panelOpened(document.querySelector("#us-list button.on") as HTMLElement); }, [open]);
   if (!open) return null;
 
-  const again = async () => { setBusy(true); try { await Promise.all([host.refresh(), loadUsage(), loadAllRemoteUsage(machines)]); } finally { setBusy(false); } };
-  const row = (id: string, name: string, icon: any, note: string, low?: boolean) => (
-    <li key={id}><button type="button" data-u={id} class={here === id ? "on" : ""} aria-current={here === id ? "page" : undefined} onClick={() => usagePick.set(id)}>
+  const again = async () => {
+    setBusy(true);
+    try {
+      if (social) { await loadSocialStats(true); await connections.request(); }
+      else await Promise.all([host.refresh(), loadUsage(), loadAllRemoteUsage(machines)]);
+    } finally { setBusy(false); }
+  };
+  const views = socialNotes(socialAccounts, winDays);
+  const row = (id: string, name: string, icon: any, note: string, low?: boolean, tip?: string) => (
+    <li key={id}><button type="button" data-u={id} class={here === id ? "on" : ""} aria-current={here === id ? "page" : undefined} title={tip} onClick={() => usagePick.set(id)}>
       {icon}<span>{name}</span>{note && <small class={"us-left" + (low ? " low" : "")}>{note}</small>}
     </button></li>
   );
@@ -97,7 +118,9 @@ export function UsageWindow() {
   const accountsAside = visibleAccounts.length ? (errCount ? `${visibleAccounts.length} · ${errCount} need attention` : String(visibleAccounts.length)) : undefined;
   const syncedNames = [hereName, ...machines.filter((m) => m.online && remCache[m.id]).map((m) => m.name)];
   const offlineNames = machines.filter((m) => !m.online).map((m) => m.name);
-  const refreshTitle = "Check all accounts" + (syncedNames.length ? " · Synced: " + syncedNames.join(", ") : "") + (offlineNames.length ? " · Offline: " + offlineNames.join(", ") : "");
+  const refreshTitle = social ? "Check every social account again"
+    : "Check all accounts" + (syncedNames.length ? " · Synced: " + syncedNames.join(", ") : "") + (offlineNames.length ? " · Offline: " + offlineNames.join(", ") : "");
+  const title = here === "all" ? "All AIs" : here === SOCIAL ? "All socials" : social ? platformName(pickPlatform(here)) : aiName(here);
 
   const win = summarizeWindow(mergedUsage.records, winDays, projects, here);
   const hasUsage = !!usage || machines.some((m) => remCache[m.id]?.usage);
@@ -115,26 +138,32 @@ export function UsageWindow() {
 
   return (
     <>
-      <nav class="st-nav us-nav" aria-label="Usage by AI">
+      <nav class="st-nav us-nav" aria-label="Stats sections">
         <div class="side-head" data-drag><SideHead /></div>
         <div class="st-nav-in" id="us-list">
           <div class="us-nav-wrap" ref={navWrap} onKeyDown={navListKey(navWrap, "[data-u]")}>
             <span class="slide-hi" ref={navPill} aria-hidden="true" />
-            <ul class="st-menu">{row("all", "All accounts", ALL_ICON, "")}</ul>
-            <div class="st-group"><h3 id="us-g-ais">Your AIs</h3>
+            <div class="st-group"><h3 id="us-g-ais">AI usage</h3>
               <ul class="st-menu" role="group" aria-labelledby="us-g-ais">
-                {list.map((id) => { const left = overallLeft(mergedAccounts, id, usageId); return row(id, aiName(id), <span class="us-dot"><AiLogo ai={id} size={14} /></span>, left === null ? "" : left + "%", left !== null && left <= 20); })}
+                {row("all", "All AIs", ALL_ICON, "")}
+                {list.map((id) => { const left = overallLeft(mergedAccounts, id, usageId); return row(id, aiName(id), <span class="us-dot"><AiLogo ai={id} size={14} /></span>, left === null ? "" : left + "%", left !== null && left <= 20, left === null ? undefined : left + "% of the plan left"); })}
               </ul>
             </div>
+            {shorts && <div class="st-group"><h3 id="us-g-social">Socials</h3>
+              <ul class="st-menu" role="group" aria-labelledby="us-g-social">
+                {row(SOCIAL, "All socials", SOCIAL_ICON, "")}
+                {PLATFORMS.map((p) => row(socialPick(p), platformName(p), <span class="us-dot"><PlatformIcon id={p} size={14} /></span>, views[p] ? fmtCount(views[p]) : "", false, views[p] ? `${fmtCount(views[p])} views in the last ${winDays} days` : undefined))}
+              </ul>
+            </div>}
           </div>
         </div>
         <Grip />
       </nav>
       <div class="st-main us-main">
         <header class="st-head" data-drag>
-          <nav aria-label="Usage breadcrumb"><ol class="st-crumb"><li>Usage</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li aria-current="page">{here === "all" ? "All accounts" : aiName(here)}</li></ol></nav>
+          <nav aria-label="Stats breadcrumb"><ol class="st-crumb"><li>Stats</li><li aria-hidden="true" class="st-sep">{Chevron}</li><li aria-current="page">{title}</li></ol></nav>
           <div class="us-tools">
-            <span class="st-head-note" id="us-checked" title={syncedNames.length > 1 ? "Synced across " + syncedNames.join(", ") : undefined}>{newest ? "Checked " + ago(newest) : ""}</span>
+            <span class="st-head-note" id="us-checked" title={!social && syncedNames.length > 1 ? "Synced across " + syncedNames.join(", ") : undefined}>{social ? socialChecked() : newest ? "Checked " + ago(newest) : ""}</span>
             <span class="grow" />
             <SlideTabs<string> id="us-win-seg" cls="compact us-win-seg" label="Time window" value={String(winDays)} onChange={(v) => setUsageWindow(Number(v) as WindowDays)} items={WIN_TABS} />
             <button type="button" class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title={refreshTitle} onClick={again}>
@@ -143,6 +172,7 @@ export function UsageWindow() {
           </div>
         </header>
         <div class="su-body" id="us-body"><div class="st-page us-page">
+          {social ? <SocialsBody platform={pickPlatform(here)} winDays={winDays} /> : <>
           <Group id="us-sec-accts" title="Accounts" titleId="us-h-limits" act={accountsAside ? <span class="us-sec-aside">{accountsAside}</span> : undefined}>
             <MorphPane k={here} cls="us-accts-pane">
               {visibleAccounts.length > 0 ? visibleAccounts.map((acc) => (
@@ -172,6 +202,7 @@ export function UsageWindow() {
               </>}
             </div>
           </Group>
+          </>}
         </div></div>
       </div>
     </>

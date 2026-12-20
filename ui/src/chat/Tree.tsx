@@ -3,6 +3,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { store } from "../store";
+import { method } from "../settings/catalog";
+import { openSetup } from "../windows";
+import { workspaceFor } from "./treePref";
 import { C, closePops, togglePop } from "./compose";
 import { H } from "./host";
 import { poke } from "./chatStore";
@@ -20,16 +23,17 @@ const BRANCH = (
 
 
 /* Whether a project can give a chat a worktree (git there, a repository, a first commit), asked once a minute. */
-const able = new Map<string, { can: boolean; why: string; at: number }>();
+const able = new Map<string, { can: boolean; why: string; at: number; method?:string; gitError?:string; jjError?:string; localOnly?:boolean; pref?:string }>();
 function canOf(proj: string) {
   const c = able.get(proj);
-  if (!c || Date.now() - c.at > 60000) {
-    able.set(proj, { can: c?.can || false, why: c?.why || "", at: Date.now() });
+  if (!c || c.pref!==method.get() || Date.now() - c.at > 60000) {
+    const pref=method.get();
+    able.set(proj,{ ...c, pref, can:c?.can || false, why:c?.why || "", at:Date.now() });
     api("/api/chat-tree", { project: proj }).then((r) => {
       if (!r?.ok) return;
-      const was = able.get(proj);
-      able.set(proj, { can: !!r.can, why: r.why || "", at: Date.now() });
-      if (was?.can !== !!r.can) poke();
+      if(able.get(proj)?.pref!==pref)return;
+      able.set(proj,{localOnly:r.localOnly??!r.can,can:!!r.can,why:r.why||"",method:r.method || (r.can?"git":""),gitError:r.gitError===undefined?(r.can?"":r.why):r.gitError,jjError:r.jjError===undefined?"Update this host to use jj.":r.jjError,at:Date.now(),pref});
+      poke();
     }, () => {});
   }
   return able.get(proj)!;
@@ -37,7 +41,9 @@ function canOf(proj: string) {
 
 /** Whether this project can give a chat a worktree (cached; asks the app once a minute). */
 export function canTree(proj: string): boolean {
-  return proj ? canOf(proj).can : false;
+  if(!proj)return false;
+  const cap=canOf(proj),override=workspaceFor(proj);
+  return override==="git"?!cap.gitError:override==="jj"?!cap.jjError:cap.can;
 }
 registerTreeProbe(canTree);
 
@@ -54,26 +60,29 @@ function treeOf(p: any) {
   const proj = projOf(p), started = !!p?.started, made = p?.tree?.tree || null;
   if (!proj || (p && H.isHelper(p))) return null;
   if (made) return { proj, made, on: true, making: false };
-  if (started) return { proj, made: null, on: !!p.tree?.wanted, making: !!p.tree?.wanted };
-  if (!canOf(proj).can) return null;
+  if (started) return { proj, made: null, on: !!p.tree?.wanted, making: !!p.tree?.wanted && !!p.busy };
+  const cap=canOf(proj);
+  if (!cap.can && (!cap.why || cap.localOnly)) return null;
   return { proj, made: null, on: p ? !!p.tree?.wanted : wantsTree(proj), making: false };
 }
 
 export function TreeChip({ p }: { p: any }) {
+  method.use();
   const t = treeOf(p), open = C.pop === "tree";
   if (!t) return null;
+  const workspace=t.made?.method || p?.tree?.method || workspaceFor(t.proj) || canOf(t.proj).method || method.get();
   const multi = !p?.started ? multiTargets().length : 0;
-  const label = multi >= 2 ? `${multi} worktrees` : t.made ? leaf(t.made.branch) : t.on ? "New worktree" : "Project folder";
+  const label = multi >= 2 ? `${multi} workspaces` : t.made ? (workspace==="jj"?"jj workspace":leaf(t.made.branch)) : t.on ? (workspace==="jj"?"jj workspace":"Git worktree") : "Project folder";
   const title = multi >= 2
-    ? `Sends to ${multi} models, each in its own worktree on its own branch. Press to change.`
+    ? `Sends to ${multi} models, each in its own workspace. Press to change.`
     : t.made
-      ? `Works on its own branch, ${t.made.branch}, in a copy of the project. Press to open its pull request.`
+      ? workspace==="jj" ? "Inspect this Jujutsu workspace." : `Works on its own branch, ${t.made.branch}, in a copy of the project. Press to open its pull request.`
       : t.on
-        ? "Works on a branch of its own in a copy of the project, made when you send. Press to change."
+        ? "Works in a separate folder when you send. Press to change."
         : "Works in the project's own folder. Press to give this chat a worktree of its own.";
   return (
     <span class="pick">
-      <button class={"chip mc tree" + (t.made ? " made" : "")} id="tree" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}
+      <button class={"chip mc tree" + (t.made ? " made" : "")} id="tree" aria-label={label} aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}
         onClick={(ev) => { ev.stopPropagation(); togglePop("tree"); }}>
         {BRANCH}<span>{label}</span>
       </button>
@@ -84,8 +93,9 @@ export function TreeChip({ p }: { p: any }) {
 export function TreeMenu({ p }: { p: any }) {
   const t = treeOf(p);
   if (!t) return null;
-  if (t.making) return <div class="menu" id="tree-menu" role="menu" aria-label="Where this chat works"><p class="mc-q">Making this chat's worktree…</p></div>;
-  if (p?.started && !t.made) return <MoveMenu key={p.id} p={p} />;
+  if (t.making) return <div class="menu" id="tree-menu" role="menu" aria-label="Where this chat works"><p class="mc-q">Preparing this chat’s workspace…</p></div>;
+  if (p?.started && !t.made && !t.on) return <MoveMenu key={p.id} p={p} />;
+  if(t.made?.method==="jj")return <JjMenu p={p} made={t.made}/>;
   return t.made ? <BranchMenu p={p} proj={t.proj} made={t.made} /> : <ChooseMenu p={p} proj={t.proj} on={t.on} />;
 }
 
@@ -131,8 +141,8 @@ function MoveMenu({ p }: { p: any }) {
       {error && <div class="mc-note" role="alert"><p>{error}</p></div>}
       <button class="opt" role="menuitem" disabled={!!reason} onClick={move}>
         <span class="tick" />
-        <span class="mc-t"><b>Move to new worktree</b>
-          <small role="status">{reason || "Copies local edits from all chats, except ignored files and changes to known secret files."}</small>
+        <span class="mc-t"><b>Move to a workspace</b>
+          <small role="status">{reason || "Include local edits in a separate folder using the host’s workspace method."}</small>
         </span>
       </button>
     </div>
@@ -140,29 +150,51 @@ function MoveMenu({ p }: { p: any }) {
 }
 
 function ChooseMenu({ p, proj, on }: { p: any; proj: string; on: boolean }) {
-  const [said, setSaid] = useState("");
-  const pick = async (want: boolean) => {
-    if (p) {
-      const r = await api("/api/chat-tree", { agent: p.id, action: want ? "want" : "local" }).catch(() => null);
-      if (!r?.ok) { setSaid(r?.error || "Could not reach the app. Try again."); return; }
-      p.tree = r.state;
-    } else setTreePref(proj, want);
+  const cap=canOf(proj);
+  const defaultChoice=method.use();
+  const selected=p?.tree?.method || workspaceFor(proj) || cap.method || defaultChoice, current=on?selected:"local";
+  const [error,fail]=useState("");
+  const pick=async(mode:"git"|"jj"|"local")=>{
+    if(p){
+      const r=await api("/api/chat-tree",{agent:p.id,action:mode==="local"?"local":"want",method:mode}).catch(()=>null);
+      if(!r?.ok){fail(r?.error||"Could not select a workspace.");return;}
+      p.tree=r.state;
+    } else setTreePref(proj,mode!=="local",mode==="local"?undefined:mode);
     closePops();
+    poke();
     document.getElementById("tree")?.focus();
   };
-  const row = (want: boolean, name: string, line: string) => (
-    <button class="opt" role="menuitemradio" aria-checked={want === on ? "true" : "false"} onClick={() => pick(want)}>
-      {TICK}<span class="mc-t"><b>{name}</b><small>{line}</small></span>
+  const row=(mode:"git"|"jj"|"local",name:string,description:string,why?:string)=>(
+    <button class="opt" disabled={!!why} data-workspace={mode} role="menuitemradio" aria-checked={current===mode?"true":"false"} onClick={()=>void pick(mode)}>
+      {TICK}<span class="mc-t"><b>{name}</b><small>{why||description}</small></span>
+    </button>);
+  return <div class="menu" id="tree-menu" role="menu" aria-label="Where this chat works">
+    <p class="mc-q">Where this chat works</p>
+    {error && <p role="alert">{error}</p>}
+    {row("local","Project folder","Edit the project directly.")}
+    {row("git","Git worktree","Work on a branch in a separate folder.",cap.gitError)}
+    {row("jj","jj workspace","Work on a separate change in Jujutsu.",cap.jjError)}
+    <hr/>
+    <button class="opt" id="ws-settings" role="menuitem" onClick={()=>{closePops();openSetup("workspaces")}}>
+      <span class="tick"/><span class="mc-t">Workspace settings</span>
     </button>
-  );
-  return (
-    <div class="menu" id="tree-menu" role="menu" aria-label="Where this chat works">
-      {said && <div class="mc-note" role="status"><p>{said}</p></div>}
-      <p class="mc-q">A worktree is a copy of the project on a branch of its own, so other chats can change the project at the same time.</p>
-      {row(false, "Project folder", "Changes the project's files directly.")}
-      {row(true, "New worktree", "Made when you send. Its work becomes a pull request.")}
-    </div>
-  );
+  </div>;
+}
+
+function JjMenu({p,made}:{p:any;made:any}){
+  const [status,set]=useState<any>();
+  useEffect(()=>{
+    let active=true;
+    api("/api/chat-tree",{agent:p.id,action:"status"}).then(r=>{if(active)set(r?.status||{})},()=>{if(active)set({})});
+    return ()=>{active=false};
+  },[p.id]);
+  return <div class="menu" id="tree-menu" role="menu" aria-label="Jujutsu workspace">
+    <p class="mc-q">jj workspace · {made.base.slice(0,10)}</p>
+    <div class="mc-note" style={{overflowWrap:"anywhere",whiteSpace:"pre-wrap"}}>{made.folder}</div>
+    <p class="mc-q">{!status?"Checking changes…":!status.present?"Workspace unavailable":status.error || (status.changes+" changed files")}</p>
+    {status?.summary && <pre style={{maxHeight:"25vh",overflow:"auto"}}>{status.summary}</pre>}
+    <button class="opt" role="menuitem" onClick={()=>{closePops();openSetup("workspaces")}}>Workspace settings</button>
+  </div>
 }
 
 /* A pull request being opened or opened, per chat, for as long as the page is open. */

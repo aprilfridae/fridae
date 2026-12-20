@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "packages": {
+    "vault": {
+      "version": 1,
+      "hostApi": 1,
+      "name": "Fridae Vault",
+      "capabilities": [
+        "guides",
+        "skills",
+        "vault-sync"
+      ],
+      "settings": [
+        "guides",
+        "skills"
+      ],
+      "jobs": [
+        "vault-sync"
+      ]
+    },
+    "roblox": {
+      "version": 1,
+      "hostApi": 1,
+      "name": "Roblox",
+      "capabilities": [
+        "game",
+        "studio",
+        "roblox-tools",
+        "playtests"
+      ],
+      "settings": [
+        "studioLogs",
+        "studioPlay"
+      ],
+      "jobs": [
+        "studio-bridge"
+      ]
+    },
+    "shorts": {
+      "version": 1,
+      "hostApi": 1,
+      "name": "Shorts",
+      "capabilities": [
+        "shorts",
+        "library",
+        "render",
+        "publish",
+        "stats"
+      ],
+      "settings": [
+        "panel",
+        "accounts",
+        "voice",
+        "renderer"
+      ],
+      "jobs": [
+        "publish",
+        "guide-receipts"
+      ]
+    }
+  }
+}

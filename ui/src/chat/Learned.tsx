@@ -4,10 +4,11 @@ import { openSetup } from "../windows";
 import { touch, type Row } from "./chatStore";
 import { STIFF, DAMP, still, stepSpring } from "./PullBar";
 import { followScrollBottom, nudgeScrollBy, syncScrollIfFollowing } from "./Timeline";
+import { GuideIcon } from "./ShortsMenus";
 import "./learned.css";
 
 const DAMP_CLOSE = Math.ceil(2 * Math.sqrt(STIFF));
-type Item = { id: string; kind: string; title: string; summary: string; because?: string; status: string; entry?: string; undo?: string; path?: string; flag?: string; why?: string; busy?: boolean };
+type Item = { id: string; kind: string; title: string; summary: string; because?: string; status: string; entry?: string; undo?: string; path?: string; flag?: string; why?: string; busy?: boolean; review?: string };
 export type Learned = { review: string; items: Item[]; by?: string; ask?: boolean; asked?: boolean; nothing?: boolean; quiet?: boolean; error?: string; source?: boolean; open?: boolean };
 
 const svg = (d: any) => <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d}</svg>;
@@ -20,14 +21,20 @@ const MARKS: Record<string, any> = {
   profile: svg(<><circle cx="8" cy="5.5" r="2.5" /><path d="M3 13.5c1-2.6 2.9-3.9 5-3.9s4 1.3 5 3.9" /></>),
   skill_patch: svg(<><path d="M3 13l2.6-.6 7-7-2-2-7 7z" /><path d="M9.3 4.7l2 2" /></>),
   skill_new: SPARK,
+  style_guide: <GuideIcon size={14} />,
 };
-const KIND: Record<string, string> = { note: "Note", rule: "Rule", profile: "About you", skill_patch: "Skill updated", skill_new: "New skill" };
+const KIND: Record<string, string> = { note: "Note", rule: "Rule", profile: "About you", skill_patch: "Skill updated", skill_new: "New skill", style_guide: "Style guide" };
 const FLAG = svg(<path d="M4 14V3h7l-1.4 2.5L11 8H4" />);
 
 const waiting = (it: Item) => it.status === "pending";
 const things = (n: number) => `${n} ${n === 1 ? "thing" : "things"}`;
+/* A style guide is never learned: it is saved because a chat was asked to, and its receipt says so. */
+const isGuide = (it: Item) => it.kind === "style_guide";
+const guideOnly = (l: Learned) => l.items.length > 0 && l.items.every(isGuide);
+const guideWords = (l: Learned) => { const n = l.items.filter((it) => it.status === "saved").length; return n > 1 ? n + " style guides saved" : n ? "Style guide saved" : "Style guide removed"; };
 function chipWords(l: Learned): { text: string; warn: boolean } {
   const wait = l.items.filter(waiting).length, saved = l.items.filter((it) => it.status === "saved").length;
+  if (guideOnly(l) && !wait) return { text: guideWords(l), warn: false };
   return wait ? { text: things(wait) + " to learn", warn: true } : saved ? { text: "Learned " + things(saved), warn: false }
     : { text: l.items.some((it) => it.status === "undone") ? "Undone" : "Learned from this chat", warn: false };
 }
@@ -38,20 +45,43 @@ export function learnedEvent(p: any, e: any) {
   if (e.quiet) return;
   const row: Row | null = p.lastTurn || p.turn;
   if (!row) return;
+  const rev = String(e.review || "");
   const items: Item[] = (Array.isArray(e.items) ? e.items : []).map((x: any) => ({
     id: String(x.id || ""), kind: String(x.kind || ""), title: String(x.title || ""), summary: String(x.summary || x.title || ""),
     because: x.because ? String(x.because) : "", status: String(x.status || "saved"), entry: x.entry || undefined, path: x.path || undefined, flag: x.flag || undefined,
+    review: rev || undefined,
   }));
-  row.learned = { review: String(e.review || ""), items, by: e.by || "", ask: !!e.ask, asked: !!e.asked, nothing: !!e.nothing && !items.length, error: e.error || "", source: !!e.source, open: false } as Learned;
+  const prev = row.learned;
+  const incomingGuide = !!e.style_guide_receipt || (items.length > 0 && items.every(isGuide));
+  const prevGuide = !!prev && guideOnly(prev);
+  if (prev && prev.items.length > 0 && (incomingGuide || prevGuide)) {
+    const merged = prev.items.slice();
+    for (const it of items) {
+      const idx = merged.findIndex((m) => m.id === it.id && (m.review || prev.review) === (it.review || rev));
+      if (idx >= 0) merged[idx] = it;
+      else merged.push(it);
+    }
+    if (incomingGuide && !prevGuide) {
+      row.learned = { ...prev, items: merged, nothing: false, open: prev.open || !!e.open };
+    } else if (!incomingGuide && prevGuide) {
+      row.learned = items.length
+        ? { review: rev || prev.review, items: merged, by: e.by || prev.by || "", ask: !!e.ask, asked: !!e.asked, nothing: false, error: e.error || "", source: !!e.source, open: prev.open || !!e.open }
+        : { ...prev, open: prev.open || !!e.open };
+    } else {
+      row.learned = { ...prev, review: rev || prev.review, items: merged, by: e.by || prev.by || "", asked: prev.asked || !!e.asked, nothing: false, open: prev.open || !!e.open };
+    }
+  } else {
+    row.learned = { review: rev, items, by: e.by || "", ask: !!e.ask, asked: !!e.asked, nothing: !!e.nothing && !items.length, error: e.error || "", source: !!e.source, open: !!e.open } as Learned;
+  }
   touch(row);
 }
 
 export function learnedItem(p: any, e: any) {
   for (const row of [p.lastTurn, ...(p.tl?.rows || [])] as Row[]) {
     const l: Learned | undefined = row?.learned;
-    if (!l || l.review !== e.review) continue;
-    const it = l.items.find((x) => x.id === e.item);
-    if (!it) return;
+    if (!l) continue;
+    const it = l.items.find((x) => x.id === e.item && (x.review || l.review) === e.review);
+    if (!it) continue;
     it.status = e.status || it.status;
     if (e.entry) it.entry = e.entry; if (e.undo_entry) it.undo = e.undo_entry; if (e.path) it.path = e.path;
     it.why = ""; touch(row); return;
@@ -210,7 +240,7 @@ export function LearnedChip({ row }: { row: Row }) {
   const act = async (it: Item, what: "undo" | "redo" | "save" | "skip") => {
     if (it.busy) return;
     it.busy = true; it.why = ""; redraw((n) => n + 1);
-    const base = { chat: p?.id, review: l.review, item: it.id };
+    const base = { chat: p?.id, review: it.review || l.review, item: it.id };
     const r = await (what === "save" || what === "skip"
       ? api("/api/learning/decide", { ...base, id: it.id, action: what })
       : api("/api/learning/item-undo", { ...base, entry: what === "redo" ? it.undo : it.entry, redo: what === "redo" })).catch(() => null);
@@ -231,23 +261,26 @@ export function LearnedChip({ row }: { row: Row }) {
   const settings = () => openSetup("learning");
 
   const wait = l.items.some(waiting) || (l.ask && l.items.every((it) => it.status !== "saved" && it.status !== "undone")), showCard = !!l.open || closing;
+  /* a receipt for a style guide the chat was asked to save: what was saved and a way back, nothing about learning */
+  const guide = guideOnly(l) && !wait, mark = guide ? <GuideIcon size={14} /> : SPARK;
+  const head = guide ? guideWords(l) : wait ? "fridae wants to remember" : "Learned from this chat";
   return (
     <div class="learn" ref={wrap}>
       {/* Keep the label on one element so glyphs never swap layers at rest. */}
-      <button class="learn-chip" ref={chip} inert={showCard} aria-expanded={showCard} onClick={open} title={wait ? "See what fridae wants to remember from this chat" : "See what fridae learned from this chat"}>
-          {words.warn ? <span class="wait" aria-hidden="true" /> : SPARK}{words.text}{CHEV}
+      <button class="learn-chip" ref={chip} inert={showCard} aria-expanded={showCard} onClick={open} title={guide ? "See the style guide this chat saved" : wait ? "See what fridae wants to remember from this chat" : "See what fridae learned from this chat"}>
+          {words.warn ? <span class="wait" aria-hidden="true" /> : mark}{words.text}{CHEV}
       </button>
       {showCard && (
-        <div class={"learn-card" + (closing ? " closing" : "")} ref={card} tabIndex={closing ? undefined : -1} inert={closing} role="region" aria-label="Learned from this chat" onKeyDown={(e) => { if (e.key === "Escape" && !closing) { e.stopPropagation(); close(); } }}>
+        <div class={"learn-card" + (closing ? " closing" : "")} ref={card} tabIndex={closing ? undefined : -1} inert={closing} role="region" aria-label={guide ? head : "Learned from this chat"} onKeyDown={(e) => { if (e.key === "Escape" && !closing) { e.stopPropagation(); close(); } }}>
           <div class="lc-in">
-            <div class="lc-head"><h4>{SPARK}{wait ? "fridae wants to remember" : "Learned from this chat"}</h4><button class="lc-x" aria-label="Close" title="Close" onClick={close}>{CLOSE}</button></div>
+            <div class="lc-head"><h4>{mark}{head}</h4><button class="lc-x" aria-label="Close" title="Close" onClick={close}>{CLOSE}</button></div>
             <ul class="lc-items">
               {l.items.map((it) => (
-                <li class={"lc-item" + (it.status === "undone" || it.status === "rejected" ? " undone" : "")} key={it.id}>
-                  <span class="lc-kind" title={KIND[it.kind] || ""}>{MARKS[it.kind] || SPARK}</span>
+                <li class={"lc-item" + (guide ? " plain" : "") + (it.status === "undone" || it.status === "rejected" ? " undone" : "")} key={it.id}>
+                  {!guide && <span class="lc-kind" title={KIND[it.kind] || ""}>{MARKS[it.kind] || SPARK}</span>}
                   <div class="lc-text">
-                    <b><span class="k">{kindWord(it, p)}</span>{line(it)}</b>
-                    {it.because && <q>{it.because}</q>}
+                    {isGuide(it) ? <><b>{!guide && <span class="k">{KIND.style_guide}</span>}{it.title}</b>{it.summary && it.summary !== it.title && <span class="lc-sum">{it.summary}</span>}</>
+                      : <><b><span class="k">{kindWord(it, p)}</span>{line(it)}</b>{it.because && <q>{it.because}</q>}</>}
                     {it.flag && <span class="flag">{FLAG}{it.flag.replace(/^may contradict /, "May contradict “") + (it.flag.startsWith("may contradict ") ? "”" : "")}</span>}
                     {it.why && <span class="lc-why" role="status">{it.why}</span>}
                   </div>
@@ -260,7 +293,8 @@ export function LearnedChip({ row }: { row: Row }) {
                 </li>
               ))}
             </ul>
-            <div class="lc-foot"><span>{l.source ? "Saved from the source you gave" : `Reviewed by ${l.by || "the chat's AI"}${wait ? " · waits 30 days" : ""}`}</span><button class="linkish" onClick={settings}>Learning settings</button></div>
+            {guide ? <div class="lc-foot"><span>{l.asked ? "Saved because you asked" : `Saved by ${l.by || "the chat's AI"}`}</span></div>
+              : <div class="lc-foot"><span>{l.source ? "Saved from the source you gave" : `Reviewed by ${l.by || "the chat's AI"}${wait ? " · waits 30 days" : ""}`}</span><button class="linkish" onClick={settings}>Learning settings</button></div>}
           </div>
         </div>
       )}

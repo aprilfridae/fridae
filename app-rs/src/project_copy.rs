@@ -46,7 +46,13 @@ pub struct File {
 }
 
 /// Whether a path inside the project stays behind.
+/// jj workspace pointers, operation logs and the shared store belong to this machine.
+fn jj_metadata(rel: &str) -> bool {
+    rel.split('/').any(|part| part.eq_ignore_ascii_case(".jj"))
+}
+
 fn skipped(rel: &str, is_dir: bool, parent: &Path) -> bool {
+    if jj_metadata(rel) { return true; }
     let name = rel.rsplit('/').next().unwrap_or(rel);
     if is_dir {
         // Rust's build output, only where it is that
@@ -241,6 +247,7 @@ fn files_of(v: &Value) -> Vec<File> {
 pub fn wanted(from: &[File], to: &[File]) -> Vec<File> {
     let there: std::collections::HashMap<&str, &File> = to.iter().map(|f| (f.rel.as_str(), f)).collect();
     from.iter()
+        .filter(|f| !jj_metadata(&f.rel))
         .filter(|f| match there.get(f.rel.as_str()) {
             Some(_) if f.rel == ".git/config" => false,
             Some(t) => t.size != f.size || t.hash != f.hash,
@@ -678,4 +685,15 @@ mod tests {
         let v = on(&fresh("copy-overflow").display().to_string(), &json!({"action": "read", "pieces": [["a", 0, u64::MAX], ["b", 0, u64::MAX]]}));
         assert_eq!(v["ok"], false);
     }
+}
+
+#[test]
+fn jj_metadata_stays_on_each_computer() {
+    for rel in [".jj/repo/store", "sub/.JJ/working_copy/operation", ".jj"] {
+        assert!(skipped(rel, false, Path::new(".")), "{rel}");
+        assert!(inside(Path::new("."), rel).is_none());
+        let item = File { rel: rel.into(), size: 1, hash: "a".into() };
+        assert!(wanted(&[item], &[]).is_empty());
+    }
+    assert!(inside(Path::new("."), "app.jj").is_some());
 }

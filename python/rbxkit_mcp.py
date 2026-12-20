@@ -56,10 +56,10 @@ def _general_instructions():
             "rbx_image creates/crops images; rbx_video inspects video." + shorts + extra)
 
 def roblox_on():
-    return os.environ.get("RBXKIT_ROBLOX", "1").strip() != "0"
+    return rbxpaths.plugin_enabled("roblox") and os.environ.get("RBXKIT_ROBLOX", "1").strip() != "0"
 
 def shorts_on():
-    return os.environ.get("RBXKIT_SHORTS", "1").strip() != "0"
+    return rbxpaths.plugin_enabled("shorts") and os.environ.get("RBXKIT_SHORTS", "1").strip() != "0"
 
 def project_on():
     return "RBXKIT_PROJECT" not in os.environ or bool(os.environ.get("RBXKIT_PROJECT", "").strip())
@@ -70,6 +70,16 @@ def listed_tools():
         tools = [t for t in tools if t[0] not in ROBLOX_TOOLS]
     if not shorts_on():
         tools = [t for t in tools if t[0] not in SHORTS_TOOLS]
+    elif os.environ.get("RBXKIT_SHORTS_ORIGINALS", "1").strip() == "0":
+        for i, (name, _, spec, handler) in enumerate(tools):
+            if name == "rbx_promo":
+                props = dict(spec["properties"])
+                for field in ("storyboard","stage","requestId","production_id","revision","beat_id","restore","resume","patch","review"):
+                    props.pop(field, None)
+                props["action"] = _e([a for a in props["action"]["enum"] if a not in
+                                      ("explainer","production","production_cancel")])
+                tools[i] = (name, "Edit supplied footage and narrate Shorts. Load the promo skill.",
+                            dict(spec, properties=props), handler)
     return [t for t in tools if t[0] not in PROJECT_TOOLS] if not project_on() else tools
 
 def fill(text):
@@ -91,7 +101,7 @@ def images_in(text):
         with contextlib.suppress(OSError):
             if path not in found and os.path.isfile(path) and os.path.getsize(path) <= MAX_IMAGE:
                 found.append(path)
-    found.sort(key=lambda p: 0 if any(k in p for k in ("_check", "_preview", "shots", "sheet_")) else 1)
+    found.sort(key=lambda p: -1 if os.path.basename(p) == "sheet.jpg" else 0 if any(k in p for k in ("_check", "_preview", "shots", "sheet_")) else 1)
     return found[:MAX_IMAGES]
 
 def note_pictures(paths):
@@ -806,7 +816,7 @@ def _forget_old_jobs():
             if j["finished"] and now - (j["read"] or j["finished"]) > (PROMO_JOB_READ_TTL if j["read"] else PROMO_JOB_KEEP):
                 del _JOBS[jid]
 
-def _start_promo_job(fn, args):
+def _start_promo_job(fn, args, identity=None):
     job = {"id": uuid.uuid4().hex, "progress": 0.0, "result": None, "error": None, "finished": None, "read": None}
     def work():
         try:
@@ -818,8 +828,13 @@ def _start_promo_job(fn, args):
         job["finished"] = time.time()
     job["thread"] = threading.Thread(target=work, daemon=True)
     with _JOBS_LOCK:
+        if identity is not None:
+            for existing in _JOBS.values():
+                if existing.get("identity") == identity and existing["finished"] is None:
+                    return existing
+            job["identity"] = identity
         _JOBS[job["id"]] = job
-    job["thread"].start()
+        job["thread"].start()
     return job
 
 def _job_reply(job):
@@ -857,10 +872,19 @@ def t_promo(a):
                               "interrupted). Missing parts: %s." % (st["download_mb"], ", ".join(st["missing"])), False)
     args = {k: a.get(k) for k in (
         "paths", "path", "recipe", "text", "voice", "tone", "seed", "best_of", "out", "layout", "lang",
-        "name", "prompt", "references", "guide_id", "lesson", "rules", "auto_learn",
-        "platform", "publish_at", "short_id", "title", "caption", "chat_id", "video_url", "tiktok_mode", "id",
+        "name", "prompt", "references", "guide_id", "lesson", "rules", "saved_from",
+        "platform", "account", "accounts", "publish_at", "short_id", "title", "caption", "chat_id", "video_url", "tiktok_mode", "id",
     )}
     try:
+        if action in ("explainer", "production", "production_cancel"):
+            from rbxpromo import director
+            if action != "explainer":
+                return result(_promo_text(fn(a)))
+            request = director.prepare(a)
+            key = (request["production_id"], request["revision"], request["stage"])
+            job = _start_promo_job(director.execute, request, key)
+            return result(_promo_text(dict(request, job=job["id"], state="running",
+                        next="Poll action job with id. After restart use production with production_id and revision.")), True, False)
         if action == "render":
             job = _start_promo_job(fn, args)
             job["thread"].join(_promo_wait(PROMO_SYNC_SECONDS))
@@ -886,7 +910,7 @@ JOB_ENV, REAPER_ENV, STILL = "RBXKIT_JOB_CHILD", "RBXKIT_JOB_REAPER", "NOT FINIS
 OWN_LIMIT = {"rbx_doctor": 120, "rbx_texture": 600, "rbx_check_images": 600, "rbx_icon": 600, "rbx_video": 600,
              "rbx_animation": 600, "rbx_vfx_package": 600, "rbx_generate_texture": 720, "rbx_image": 600}
 INLINE = ("rbx_guide", "rbx_skill", "rbx_studio_snippet", "rbx_studio_lock", "rbx_board")
-PROMO_INLINE = (None, "", "job", "render", "install")
+PROMO_INLINE = (None, "", "job", "render", "install", "explainer", "production", "production_cancel")
 BESIDE = {"rbx_market": "reads Roblox's public web APIs and writes no file",
           "rbx_research": "reads the public charts and writes no file",
           "rbx_economy": "a calculation on its own arguments; writes no file",
@@ -1063,6 +1087,8 @@ def _end_jobs(jobs):
     return [j.name for j in jobs]
 
 def _drop_all():
+    from rbxpromo import studio_render
+    studio_render.shutdown()
     with _LONG_LOCK:
         jobs = list(_LONG.values())
     return _end_jobs(jobs)
@@ -1536,27 +1562,41 @@ TOOLS = [
              "column": _e(["todo", "doing", "needs", "done"], "add (default doing) / move"),
              "id": _s("move/update: the card's id from list or add")}, ["action"]), t_board),
     ("rbx_promo",
-     "Make vertical Shorts from any clips: probe, speak voiceovers (Caramel-2/Kokoro), learn style guides from TikToks, render, check, and schedule to YouTube/Instagram/TikTok. Read rbx_skill load promo (or rbx_guide topic promo). Poll slow renders with action 'job'.",
-     schema({"action": _e(["status", "probe", "reference", "voice", "transcribe", "render", "check", "styles", "job",
-                           "guide_list", "guide_create", "guide_learn", "guide_delete",
-                           "connections", "schedule", "scheduled_list", "schedule_cancel"]),
-             "paths": _a("probe: clip files"), "path": _s("reference, transcribe, check, schedule: media file"),
-             "recipe": _s("render, check: path of promo.json"), "text": _s("voice: words to speak (Caramel-2 supports <p:200>, <p:500>, <p:900> pauses)"),
-             "voice": _s("voice: caramel-2-female, caramel-2-male, or Kokoro voice (e.g. af_heart)"),
-             "tone": _e(["normal", "thinking", "happy", "excited", "serious", "shout"], "voice (Caramel-2): delivery tone, default normal"),
-             "seed": _i("voice (Caramel-2): random seed for another take"),
-             "best_of": _i("voice (Caramel-2): parallel takes to pick from (1-4, default 4)"),
-             "out": _s("output folder (probe, reference, styles, render) or wav file (voice)"),
-             "layout": _s("check: path of layout.json"), "lang": _s("transcribe: language, default en"),
-             "id": _s("job / schedule_cancel: id"),
-             "name": _s("guide_create: style guide name"), "prompt": _s("guide_create: plain-English style description"),
-             "references": _a("guide_create / guide_learn: TikTok/Reel/Short URLs or local video paths"),
-             "guide_id": _s("guide_learn / guide_delete: style guide id"), "lesson": _s("guide_learn: learned rule or takeaway"),
-             "platform": _e(["youtube", "instagram", "tiktok"], "schedule: target platform"),
-             "publish_at": _s("schedule: ISO-8601 timestamp (e.g. 2026-12-18T17:00:00Z)"),
-             "short_id": _s("schedule: finished Short card id"), "title": _s("schedule / guide_learn: video title"),
-             "caption": _s("schedule: post caption & hashtags"), "video_url": _s("schedule (instagram): public HTTPS video URL"),
-             "tiktok_mode": _e(["inbox", "direct"], "schedule (tiktok): inbox draft or direct post")}, ["action"]), t_promo),
+     "Make original Shorts (action explainer), edit footage, narrate, check and schedule Shorts. Only call guide_create when asked. Read rbx_skill load promo (or rbx_guide topic promo). Poll with action 'job'.",
+     schema({"action": _e(["explainer", "production", "production_cancel", "status", "probe", "reference", "voice", "transcribe", "render", "check", "styles", "job",
+                           "guide_list", "guide_create", "guide_learn", "guide_delete", "guide_restore",
+                           "connections", "schedule", "scheduled_list", "schedule_cancel", "refresh_stats"]),
+             "storyboard": _p("object", "explainer/1 visual plan"),
+             "stage": _e(["storyboard", "preview", "export"], "explainer stage"),
+             "requestId": _s("Unique id per request"),
+             "production_id": _s("Production ID"),
+             "revision": _i("Parent revision"),
+             "beat_id": _s("production: beat id"),
+             "restore": _i("Restore revision"),
+             "resume": _b("Resume cancelled"),
+             "patch": _p("object", "Entity/beat/claim patch"),
+             "review": _p("object", "Review notes"),
+             "paths": _a("probe: clips"), "path": _s("media file"),
+             "recipe": _s("promo.json path"), "text": _s("voice: speech text"),
+             "voice": _s("voice id"),
+             "tone": _e(["normal", "thinking", "happy", "excited", "serious", "shout"], "Caramel-2 tone"),
+             "seed": _i("voice seed"),
+             "best_of": _i("takes (1-4)"),
+             "out": _s("output path"),
+             "layout": _s("layout.json"), "lang": _s("language"),
+             "id": _s("job/schedule id"),
+             "name": _s("guide name"), "prompt": _s("guide summary"),
+             "saved_from": _s("source short title"),
+             "rules": _p("object", "guide rules"),
+             "references": _a("reference URLs/paths"),
+             "guide_id": _s("style guide id"), "lesson": _s("guide takeaway"),
+             "platform": _e(["youtube", "instagram", "tiktok"], "target platform"),
+             "account": _s("account id"),
+             "accounts": _a("account ids"),
+             "publish_at": _s("ISO-8601 time"),
+             "short_id": _s("Short card id"), "title": _s("video title"),
+             "caption": _s("post caption"), "chat_id": _s("chat id"), "video_url": _s("IG HTTPS video URL"),
+             "tiktok_mode": _e(["inbox", "direct"], "TikTok mode")}, ["action"]), t_promo),
 ]
 HANDLERS = {name: fn for name, _, _, fn in TOOLS}
 
@@ -1638,6 +1678,8 @@ def main():
         return _reaper_main()
     if os.environ.get(JOB_ENV):
         return _job_main()
+    from rbxpromo import studio_render
+    studio_render.track = _reaper_tell
     stdin, out, writing = sys.stdin.buffer, _redirect_stdout(), threading.Lock()
 
     def answer(msg, began=None, after=None, placed=None):
@@ -1684,6 +1726,8 @@ def main():
     finally:
         if budgeted:
             _drop_all()
+        else:
+            studio_render.shutdown()
 
 if __name__ == "__main__":
     main()

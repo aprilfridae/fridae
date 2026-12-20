@@ -224,7 +224,7 @@ fn validate_github_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
+pub(crate) fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
@@ -1072,7 +1072,7 @@ pub fn start_watcher() {
                 && let Ok(_guard) = OP_LOCK.try_lock()
             {
                 let st = load_state(&know);
-                if st.installed && st.auto_update && let Ok(checked) = check_updates_in(&know) {
+                if crate::extensions::job("vault", "vault-sync") && st.installed && st.auto_update && let Ok(checked) = check_updates_in(&know) {
                     let needs_update = checked.installed_sha.as_deref() != checked.latest_sha.as_deref();
                     if needs_update && let Some(latest_sha) = checked.latest_sha.clone() {
                         let _busy = BusyGuard::acquire();

@@ -84,7 +84,7 @@ def kb_dir():
     return KB if KB != _KB_AT_START else guides_dir()
 
 def has_guides():
-    return os.path.isdir(kb_dir())
+    return rbxpaths.plugin_enabled("vault", "guides") and os.path.isdir(kb_dir())
 
 def missing_text():
     return NOT_DOWNLOADED

@@ -110,7 +110,10 @@ def do_guide_create(args, on_progress=None):
         name=args.get("name") or "",
         prompt=args.get("prompt") or args.get("text") or "",
         references=args.get("references") or [],
-        auto_learn=bool(args.get("auto_learn", True)),
+        rules=args.get("rules") if isinstance(args.get("rules"), dict) else None,
+        auto_learn=bool(args.get("auto_learn", False)),
+        saved_from=args.get("saved_from") or args.get("title") or "",
+        emit_receipt=True,
     )}
 
 def do_guide_learn(args, on_progress=None):
@@ -132,15 +135,24 @@ def do_guide_delete(args, on_progress=None):
     gid = _need(args, "guide_id", "the style guide id to remove")
     return {"deleted": guides.delete_guide(gid), "id": gid}
 
+def do_guide_restore(args, on_progress=None):
+    from rbxpromo import guides
+    gid = _need(args, "guide_id", "the style guide id to restore")
+    out = guides.restore_guide(gid)
+    if not out:
+        raise ValueError("No deleted style guide called %r." % gid)
+    return {"guide": out}
+
 def do_connections(args, on_progress=None):
     from rbxpromo import publish
     return {"connections": publish.list_connections()}
 
 def do_schedule(args, on_progress=None):
     from rbxpromo import publish
-    item = publish.schedule_short(
-        platform=_need(args, "platform", "youtube, instagram, or tiktok"),
-        publish_at=_need(args, "publish_at", "ISO-8601 publish timestamp (e.g. 2026-12-18T17:00:00Z)"),
+    accts = args.get("accounts")
+    publish_at = _need(args, "publish_at", "ISO-8601 publish timestamp (e.g. 2026-12-18T17:00:00Z)")
+    common = dict(
+        publish_at=publish_at,
         short_id=args.get("short_id") or "",
         video_path=args.get("path") or "",
         title=args.get("title") or "",
@@ -149,6 +161,21 @@ def do_schedule(args, on_progress=None):
         video_url=args.get("video_url") or "",
         tiktok_mode=args.get("tiktok_mode") or "inbox",
     )
+    if isinstance(accts, list) and accts:
+        deduped = list(dict.fromkeys(str(a).strip() for a in accts if str(a or "").strip()))
+        if not deduped:
+            raise ValueError("Give at least one connected account id in 'accounts'.")
+        # Validate every target account upfront so an invalid later account never leaves partial uploads behind.
+        publish.parse_publish_at(publish_at)
+        for aid in deduped:
+            publish.validate_account(account=aid)
+        created = [publish.schedule_short(account=aid, **common) for aid in deduped]
+        return {"scheduled": created[0], "items": created}
+    account = args.get("account") or ""
+    platform = args.get("platform") or ""
+    if not account and not platform:
+        raise ValueError("Give 'account' / 'accounts' or 'platform' (youtube, instagram, or tiktok).")
+    item = publish.schedule_short(platform=platform, account=account, **common)
     return {"scheduled": item}
 
 def do_scheduled_list(args, on_progress=None):
@@ -164,15 +191,38 @@ def do_run_due(args, on_progress=None):
     from rbxpromo import publish
     return publish.run_due_schedules()
 
+def do_refresh_stats(args, on_progress=None):
+    from rbxpromo import publish
+    return publish.refresh_stats()
+
+def do_explainer(args, on_progress=None):
+    from rbxpromo import director
+    return director.execute(director.prepare(args), on_progress)
+
+
+def do_production(args, on_progress=None):
+    from rbxpromo import director
+    return director.inspect(args)
+
+
+def do_cancel(args, on_progress=None):
+    from rbxpromo import director
+    return director.cancel(args)
+
+
 ACTIONS = {
+    "explainer": do_explainer, "production": do_production, "production_cancel": do_cancel,
     "status": do_status, "probe": do_probe, "reference": do_reference, "styles": do_styles, "voice": do_voice,
     "transcribe": do_transcribe, "render": do_render, "check": do_check,
-    "guide_list": do_guide_list, "guide_create": do_guide_create, "guide_learn": do_guide_learn, "guide_delete": do_guide_delete,
+    "guide_list": do_guide_list, "guide_create": do_guide_create, "guide_learn": do_guide_learn, "guide_delete": do_guide_delete, "guide_restore": do_guide_restore,
     "connections": do_connections, "schedule": do_schedule, "scheduled_list": do_scheduled_list,
-    "schedule_cancel": do_schedule_cancel, "run_due": do_run_due,
+    "schedule_cancel": do_schedule_cancel, "run_due": do_run_due, "refresh_stats": do_refresh_stats,
 }
 
 def problems_text(e):
+    from rbxpromo.explainer import Invalid
+    if isinstance(e, Invalid):
+        return json.dumps({"field": e.field, "repair": e.repair})
     from rbxpromo.recipe import RecipeError
     if isinstance(e, RecipeError):
         return ("The recipe has %d problem%s:\n" % (len(e.problems), "" if len(e.problems) == 1 else "s")

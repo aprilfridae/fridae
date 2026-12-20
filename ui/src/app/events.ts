@@ -39,7 +39,7 @@ function onPromo(e: any) {
   const prev = (p.promoSeen ||= {})[c.id];
   if (prev !== undefined && prev >= (c.mtime || 0)) return;
   p.promoSeen[c.id] = c.mtime || 0;
-  fridaeApp().chat.line(p, `${prev === undefined ? "Short ready: " : "Short updated: "}${c.folder ? prName(c.folder) : c.id} —`, "Open in Shorts", () => fridaeApp().promos.show(c.id, e.agent), true);
+  fridaeApp().chat.line(p, `${prev === undefined ? "Short ready: " : "Short updated: "}${c.title || (c.folder ? prName(c.folder) : c.id)} —`, "Open in Shorts", () => fridaeApp().promos.show(c.id, e.agent), true);
 }
 
 function onReviewItem(e: any) {
@@ -116,7 +116,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   promo_engine: (e) => fridaeApp().promos.onEngine(e),
   rag_setup: () => fridaeApp().settings.rag(),
   mode: (e, live) => { if (live || app.bootMark === Infinity) fridaeApp().chat.setGemini(e.gemini); },
-  clips: (e, live) => { if (live) (app.view === "promos" ? fridaeApp().promos.addPaths : addClips)(e.paths || []); },
+  clips: (e, live) => { if (live) addClips(e.paths || []); },
   attached: (e, live) => { if (live) attachedHere(e); },
   promo: onPromo, review: onReviewItem,
   project_scripts: (e, live) => { if (live) onProjectScriptsEvent(e); },
@@ -125,6 +125,7 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   routines_changed: (_e, live) => { if (live) { fridaeApp().routines.soon(); refreshAgents(); } },
   server_agents_changed: (_e, live) => { if (live) refreshAgents(); },
   tasks_changed: (_e, live) => { if (live) refreshAgents(); },
+  official_plugins: (_,live) => { if(live) void refresh(); },
   vault_sync: (_e, live) => { if (live) window.dispatchEvent(new Event("vault_sync")); },
   server_hooks_changed: (_e, live) => { if (live) refreshAgents(); },
   projects_changed: (_e, live) => { if (live) loadProjects(); },

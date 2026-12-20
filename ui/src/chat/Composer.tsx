@@ -43,6 +43,7 @@ import { ComposerActions, DraftMic } from "./ComposerActions";
 import { V, cancelVoice } from "./voiceNote";
 import { openRoutines, openSetup } from "../windows";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
+import { ShortsChips, StyleMenu, VoiceMenu } from "./ShortsMenus";
 
 const byId = (id: string) => document.getElementById(id);
 export const effortWord = (id: string) => wayName(id);
@@ -685,6 +686,8 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
 
   const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); togglePop(name); };
   const chose = (btn: string) => { closePops(); byId(btn)?.focus(); };
+  /* the project this box writes to: a Shorts project adds its Voice and Style picks to the bar */
+  const shortsProj = projectOf(p);
   const popOn = !!C.pop && C.pop !== "account" && !hits.length;
   const btwActive = !!p?.btw?.open && !hits.length && !popOn;
   const btwText = !!text().trim();
@@ -698,6 +701,8 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
     if (which === "machine") return <MachineMenu p={p} />;
     if (which === "tree") return <TreeMenu p={p} />;
     if (which === "model") return <Picker p={p} agent={agent} />;
+    if (which === "sh-voice") return <VoiceMenu project={shortsProj} />;
+    if (which === "sh-style") return <StyleMenu project={shortsProj} />;
     if (which === "mode") return (
       <div class="menu" id="mode-menu" role="menu" aria-label="Turn options">
         <button class="switch" id="selftest" role="switch" aria-checked={C.selfTest ? "true" : "false"} title="It checks its work with screenshots and playtests and fixes what it finds, up to five rounds." onClick={() => setSelfTest(!C.selfTest)}><span class="track"><span class="knob" /></span><span><span class="swl">Self-test</span><small>Checks its own work and fixes it.</small></span></button>
@@ -734,6 +739,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
                 )}
               </button>
             </span>
+            {!agent && shortsProj && <ShortsChips project={shortsProj} />}
             <span class="pick">
               <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode" ? "true" : "false"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
                 aria-label="Turn options" title={extras.length ? extras.join(", ") : "Turn options"}>

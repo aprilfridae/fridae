@@ -823,7 +823,7 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
     push(guard_copy(), false);
     push(crate::shared_env::path(), false);
     push(private_dir(), true);
-    for f in ["processes.json", "usage.jsonl", "limits.json"] {
+    for f in ["processes.json", "usage.jsonl", "limits.json", "official-plugins.json"] {
         push(w.join(f), false);
     }
     for d in [

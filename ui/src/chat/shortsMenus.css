@@ -1,0 +1,64 @@
+/* The Voice and Style menus a Shorts project adds to the composer (ShortsMenus.tsx). They are built from the model
+   picker's own parts (.picker, .pk-er, .pk-m) and the plain menu's (.menu, .opt), so they sit and move the same way. */
+.composer .menu.picker.sv-picker { width: min(424px, calc(100cqw - 12px)); height: auto; max-height: min(346px, 72vh); grid-template-columns: 152px minmax(0, 1fr); }
+.sv-picker .sv-engines { border-left: 0; }
+.sv-picker .pk-er.at { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.sv-rule { flex: none; height: 1px; margin: 5px 8px; background: var(--line); }
+.sv-list { display: flex; flex-direction: column; gap: 2px; min-height: 0; padding: 8px 6px 8px 4px; overflow-y: auto; overscroll-behavior: contain; }
+.sv-row { display: flex; align-items: center; gap: 2px; }
+.sv-row .pk-m { flex: 1; min-width: 0; }
+.sv-play { flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin: 0 2px 0 3px; border-radius: 50%; background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--dim); transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
+.sv-play:hover, .sv-play:focus-visible, .sv-play.on { background: color-mix(in srgb, var(--text) 16%, transparent); color: var(--text); outline: 0; }
+.sv-play svg { margin-left: 1px; }
+.sv-play.on svg { margin-left: 0; }
+.sv-play .pr-spin { width: 10px; height: 10px; margin: 0; }
+.sv-none { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 6px 8px 4px; font-size: 13px; line-height: 1.45; color: var(--dim); }
+.sv-none p, .sv-fault { margin: 0; }
+.sv-fault { padding: 6px 8px 0; font-size: 12px; line-height: 1.4; color: var(--warn); }
+
+.composer .menu.gm-menu { display: flex; flex-direction: column; width: min(348px, calc(100cqw - 12px)); overflow: hidden; }
+.gm-menu > h5, .gm-menu > .gm-how { flex: none; }
+.gm-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+/* A guide's row is one surface: the pick and its ··· share the highlight. */
+.gm-line { display: flex; align-items: center; gap: 2px; padding-right: 3px; border-radius: calc(var(--r-s) * 0.5); transition: background-color var(--t-fast) ease; }
+.gm-menu .gm-line:has(> .opt[aria-checked="true"]) { background: color-mix(in srgb, var(--text) 6%, transparent); }
+.gm-menu .gm-line:has(> .opt:hover) { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.gm-menu .gm-line > .opt, .gm-menu .gm-line > .opt:hover, .gm-menu .gm-line > .opt[aria-checked="true"], .gm-menu .gm-line > .opt[aria-checked="true"]:hover { background: none; }
+.gm-line .opt { flex: 1; min-width: 0; }
+.gm-line .opt small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.gm-more { flex: none; width: 26px; height: 26px; border-radius: calc(var(--r-s) * 0.5); color: var(--dim); }
+.gm-more:hover, .gm-more.on { background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--text); }
+.gm-grow { transition: grid-template-rows 240ms cubic-bezier(.2, .8, .2, 1); }
+.gm-grow:not(.open) { transition: grid-template-rows 160ms cubic-bezier(.4, 0, 1, 1); }
+.gm-info { display: flex; flex-direction: column; gap: 9px; margin: 2px 4px 6px; padding: 10px 12px; border-radius: calc(var(--r-s) * 0.75); background: color-mix(in srgb, var(--text) 5%, transparent); }
+.gm-rules { display: grid; gap: 4px; margin: 0; }
+.gm-rules > div { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 8px; font-size: 12px; line-height: 1.45; }
+.gm-rules dt { color: var(--dim); text-transform: capitalize; }
+.gm-rules dd { margin: 0; color: var(--text); }
+.gm-from, .gm-err { margin: 0; font-size: 12px; line-height: 1.4; color: var(--dim); }
+.gm-err { color: var(--warn); }
+.gm-act { display: flex; align-items: center; gap: 6px; margin: 0; }
+.gm-act .field { flex: 1; min-width: 0; height: 26px; padding: 0 9px; font-size: 13px; }
+.gm-ask { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); }
+.gm-gone { display: flex; align-items: center; gap: 12px; margin: 0; padding: 7px 8px; font-size: 13px; color: var(--dim); }
+.gm-none { margin: 0; padding: 6px 8px; font-size: 13px; color: var(--dim); }
+.gm-none.warn { color: var(--warn); }
+.gm-how { margin: 4px 4px 0; padding: 9px 4px 4px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.45; color: var(--dim); text-wrap: pretty; }
+
+/* A Shorts chat has two more chips than any other. As the bar narrows their labels fold away, the least telling
+   first, so the bar stays one row down to a phone. Every chip keeps its name for screen readers and on hover. */
+@container composer (max-width: 660px) { .composer .c-picks:has(#sh-voice) .chip.mc > span:not(.mc-pct) { display: none; } }
+@container composer (max-width: 470px) {
+  .composer .c-picks:has(#sh-voice) { flex-wrap: nowrap; }
+  .composer .c-picks:has(#sh-voice) .chip.sv > span { display: none; }
+  .composer .c-picks:has(#sh-voice) > .pick:has(#model) { flex: 0 1 auto; }
+}
+@container composer (max-width: 520px) {
+  .composer .menu.picker.sv-picker { width: calc(100vw - 28px); height: auto; max-height: min(420px, calc(var(--window-h) - 196px)); grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .composer .sv-picker .sv-engines { max-height: none; border-bottom: 1px solid var(--line); }
+  .composer .sv-picker .pk-eh, .composer .sv-picker .sv-rule { display: none; }
+  .composer .sv-picker .pk-er-list { flex-wrap: nowrap; padding: 4px; }
+  .composer .sv-picker .pk-er-list .pk-er { flex: 1 1 auto; justify-content: center; height: 32px; padding-inline: 2px; font-size: 12px; white-space: nowrap; }
+  .composer .sv-picker .sv-list { padding: 8px; }
+}
+@media (prefers-reduced-motion: reduce) { .gm-grow, .gm-grow:not(.open) { transition: none; } }

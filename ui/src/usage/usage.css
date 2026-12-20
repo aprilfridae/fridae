@@ -2,7 +2,7 @@
 .stage { position: relative; display: grid; grid-template-rows: 48px minmax(0, 1fr); min-width: 0; min-height: 0; }
 .top { display: flex; align-items: center; gap: 12px; padding: 0 16px 0 24px; border-bottom: 1px solid var(--fold-line); min-width: 0; }
 .pname { min-width: 0; max-width: 50%; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 8px; margin-left: -8px; border-radius: var(--r-s); text-align: left; }
-button.pname:hover, .us-row:hover { background: var(--hover); }
+button.pname:hover, button.us-row:hover { background: var(--hover); }
 .nav { display: inline-flex; gap: 2px; }
 .nav .tab .n { margin-left: 8px; font-family: var(--mono); font-size: 12px; color: var(--dim); font-weight: 400; }
 .us-nav-wrap { position: relative; isolation: isolate; display: flex; flex-direction: column; gap: 8px; }
@@ -24,7 +24,7 @@ button.pname:hover, .us-row:hover { background: var(--hover); }
 .us-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 8px 16px; text-align: left; border-radius: 0; outline: none; transition: background-color var(--t-fast) ease; }
 .us-item:first-child .us-row { border-top-left-radius: calc(var(--r-m) - 1px); border-top-right-radius: calc(var(--r-m) - 1px); }
 .us-item:last-child:not(.open) .us-row { border-bottom-left-radius: calc(var(--r-m) - 1px); border-bottom-right-radius: calc(var(--r-m) - 1px); }
-.us-row:active { background: var(--press); }
+button.us-row:active { background: var(--press); }
 .us-row:focus-visible, .lw-bar:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
 .us-item.open > .us-row { background: color-mix(in srgb, var(--text) 3%, transparent); }
 .us-mark, .us-av { width: 28px; height: 28px; }
@@ -129,8 +129,28 @@ button.pname:hover, .us-row:hover { background: var(--hover); }
   .uc-frame { height: 148px; }
 }
 @container usage (max-width: 410px) {
-  .us-row .us-mark, .us-row .us-av { display: none; }
+  .us-row:not(.ss-connect) .us-mark, .us-row .us-av { display: none; }
   .us-stat-val { font-size: 16px; }
 }
 @media (prefers-reduced-motion: reduce) { .us-meter-fill, .us-chev, .us-grow, .us-grow:not(.open), .us-grow:not(.open) .wg-grow-in, .lw-fill { transition: none; } .uc-svg { animation: none; } #us-refresh.busy svg { animation: none; } }
 .us-main .us-page { padding-bottom: 20px; }
+/* Socials in Stats (Socials.tsx): the rows, chart and legend above, plus an account's figures and the top shorts. */
+.us-nav-wrap > .st-group + .st-group { margin-top: 4px; }
+.us-sec-link { padding: 2px 6px; margin: -2px -6px; border-radius: calc(var(--r-s) * 0.75); font-size: 12px; color: var(--dim); transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
+.us-sec-link:hover { background: var(--hover); color: var(--text); }
+.ss-connect .pill, .ss-meta .pill { flex: none; }
+.ss-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.ss-empty { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.ss-facts { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px 12px; margin: 0; }
+.ss-facts > div { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ss-facts dt { font-size: 11px; line-height: 15px; color: var(--dim); }
+.ss-facts dd { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ss-tops .wg-list { padding: 0; }
+.ss-short { min-height: 60px; }
+.ss-tops .us-row:first-child { border-top-left-radius: calc(var(--r-m) - 1px); border-top-right-radius: calc(var(--r-m) - 1px); }
+.ss-tops .us-row:last-child { border-bottom-left-radius: calc(var(--r-m) - 1px); border-bottom-right-radius: calc(var(--r-m) - 1px); }
+.ss-thumb { flex: none; width: 27px; aspect-ratio: 9 / 16; border-radius: 5px; overflow: hidden; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.ss-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ss-more { justify-content: center; min-height: 40px; font-size: 12.5px; color: var(--dim); }
+.ss-more:hover { color: var(--text); }
+@container usage (max-width: 520px) { .ss-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

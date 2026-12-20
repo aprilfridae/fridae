@@ -77,7 +77,10 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(cards[0], card["id"] + ".json")
         self.assertRegex(card["id"], "^" + os.path.basename(res["folder"]) + "-[0-9a-f]{8}$")
         self.assertEqual(set(card), {"id", "agent", "folder", "video", "cover", "caption_text", "style",
-                                     "duration", "check", "created"})
+                                     "duration", "check", "created", "project", "guide_id", "guide_name",
+                                     "voice_model", "voice_tone"})
+        for optional in ("project", "guide_id", "guide_name", "voice_model", "voice_tone"):
+            self.assertEqual(card[optional], "")
         self.assertEqual(card["agent"], "agent-7")
         self.assertEqual(card["style"], "hype")
         self.assertEqual(card["caption_text"], "New update is live\n#roblox #games")
@@ -97,7 +100,7 @@ class PipelineTests(unittest.TestCase):
             if os.sep + "promo-cards" + os.sep in path:
                 order.append("card")
             return real(path, *a, **k)
-        with mock.patch.object(mod, "_run_check", side_effect=fake_check), mock.patch.object(mod.rbxpaths, "write_json", spy):
+        with mock.patch.object(mod, "check", side_effect=fake_check), mock.patch.object(mod.rbxpaths, "write_json", spy):
             mod.render(self.recipe())
         self.assertEqual(order, ["check", "card"])
 
@@ -114,7 +117,7 @@ class PipelineTests(unittest.TestCase):
     def test_failed_check_is_reported_in_card(self):
         from rbxpromo import render as mod
         bad = {"passed": False, "problems": ["caption in a safe zone"]}
-        with mock.patch.object(mod, "_run_check", return_value=bad):
+        with mock.patch.object(mod, "check", return_value=bad):
             res = mod.render(self.recipe())
         self.assertEqual(res["check"], bad)
 
@@ -216,7 +219,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_check_failure_keeps_video_and_card(self):
         from rbxpromo import render as mod
-        with mock.patch.object(mod, "_run_check", side_effect=RuntimeError("check boom")):
+        with mock.patch.object(mod, "check", side_effect=RuntimeError("check boom")):
             res = mod.render(self.recipe())
         self.assertTrue(os.path.isfile(res["video"]))
         self.assertTrue(os.path.isfile(res["sheet"]))

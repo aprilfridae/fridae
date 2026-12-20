@@ -236,7 +236,7 @@ fn discover() -> Vec<(String, String)> {
     vars
 }
 
-fn host_github_token() -> Option<String> {
+pub(crate) fn host_github_token() -> Option<String> {
     for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Some(v) = env::var(key).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
             return Some(v);
@@ -280,9 +280,16 @@ fn gh_config_dirs() -> Vec<PathBuf> {
 }
 
 fn token_from_hosts(text: &str) -> Option<String> {
+    // GitHub CLI may store credentials for multiple unrelated enterprise hosts.
+    // A request to api.github.com must only use the github.com entry.
+    let mut github_com = false;
     let mut fallback = None;
     for line in text.lines() {
         let indent = line.len() - line.trim_start().len();
+        if indent == 0 && !line.is_empty() && !line.starts_with('#') {
+            github_com = line.trim_end() == "github.com:";
+        }
+        if !github_com { continue; }
         if let Some(rest) = line.trim().strip_prefix("oauth_token:") {
             let v = rest.trim().trim_matches('"').trim_matches('\'');
             if v.is_empty() {
@@ -522,6 +529,10 @@ mod tests {
 
     #[test]
     fn token_from_hosts_reads_oauth_token() {
+        let private = "enterprise.invalid:\n    oauth_token: fixture1\n";
+        assert!(token_from_hosts(private).is_none());
+        let both = format!("{private}github.com:\n    oauth_token: fixture2\n");
+        assert_eq!(token_from_hosts(&both).as_deref(), Some("fixture2"));
         let text = "github.com:\n    users:\n        me:\n            oauth_token: abc123\n    oauth_token: top-level-token\n";
         assert_eq!(token_from_hosts(text).as_deref(), Some("top-level-token"));
         assert_eq!(token_from_hosts("github.com:\n    oauth_token: \"quoted\"\n").as_deref(), Some("quoted"));

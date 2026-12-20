@@ -15,7 +15,7 @@ class AudioTests(unittest.TestCase):
         cls.audio = audio
         cls.tmp = tempfile.TemporaryDirectory()
         cls.wav = os.path.join(cls.tmp.name, "voice café.wav")  # a name with a space and a non-ASCII letter
-        cls.spoken = audio.voice("Hello world, play now", cls.wav)
+        cls.spoken = audio.voice("Hello world, play now", cls.wav, voice="af_heart")
 
     @classmethod
     def tearDownClass(cls):
@@ -51,7 +51,7 @@ class AudioTests(unittest.TestCase):
     def test_voice_cached(self):
         out = os.path.join(self.tmp.name, "again.wav")
         t = time.time()
-        r = self.audio.voice("Hello world, play now", out)
+        r = self.audio.voice("Hello world, play now", out, voice="af_heart")
         self.assertLess(time.time() - t, 1.0)
         self.assertTrue(os.path.isfile(out))
         self.assertEqual(r["words"], self.spoken["words"])

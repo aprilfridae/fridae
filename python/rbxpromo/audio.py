@@ -1,4 +1,4 @@
-"""Local voiceover (Caramel-2 / Kokoro) and word timing (Whisper) for Shorts & promos, cached in engine_dir()/cache/."""
+"""Local voiceover (Supertonic 3 / Caramel-2 / Kokoro) and word timing (Whisper) for Shorts & promos, cached in engine_dir()/cache/."""
 import hashlib, json, os, re, subprocess, tempfile
 
 import rbxpaths
@@ -8,6 +8,12 @@ _CACHE_VERSION, _TIMEOUT = "2", 900
 CARAMEL_VOICES = ("caramel-2-female", "caramel-2-male")
 
 
+SUPERTONIC_VOICES = tuple(f"supertonic-{i}" for i in range(10))
+
+def is_local_voice(name):
+    return isinstance(name, str) and (name in CARAMEL_VOICES or name in SUPERTONIC_VOICES
+                                      or bool(re.fullmatch(r"[a-z][fm]_[a-z0-9_]+", name)))
+
 def is_caramel_voice(name):
     return isinstance(name, str) and name.strip().lower().startswith("caramel-2")
 
@@ -16,11 +22,25 @@ def is_elevenlabs_voice(name):
     return isinstance(name, str) and name.strip().startswith("elevenlabs:") and len(name.strip()) > len("elevenlabs:")
 
 
+def supertonic_ready():
+    renderer = os.path.join(engine.engine_dir(), "renderer")
+    try:
+        manifest = rbxpaths.read_json(os.path.join(renderer, "scripts", "supertonic-pack.json"), {})
+        root = os.path.join(engine.engine_dir(), "voices", manifest["pack"])
+        return (os.path.isfile(os.path.join(renderer, "node_modules", "sherpa-onnx-node", "package.json"))
+                and bool(manifest["sizes"]) and all(os.path.getsize(os.path.join(root, name)) == size
+                                                   for name, size in manifest["sizes"].items()))
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def default_voice():
-    """Prefer configured voice (Caramel-2 when installed, ElevenLabs when connected, else Kokoro af_heart)."""
+    """Prefer a configured, available voice. Default to local Supertonic, then Kokoro."""
     try:
         cfg = rbxpaths.read_json(rbxpaths.CONFIG) or {}
         want = str(cfg.get("tts_voice") or "").strip()
+        if want.startswith("supertonic-"):
+            return want if want in SUPERTONIC_VOICES and supertonic_ready() else "af_heart"
         if is_caramel_voice(want):
             import rbxtts
             if rbxtts.check(rbxtts.default_data_dir())["model"]:
@@ -33,13 +53,8 @@ def default_voice():
             return want
     except Exception:
         pass
-    try:
-        import rbxtts
-        if rbxtts.check(rbxtts.default_data_dir())["model"]:
-            return "caramel-2-female"
-    except Exception:
-        pass
-    return "af_heart"
+    return "supertonic-0" if supertonic_ready() else "af_heart"
+
 
 def _cache_dir():
     d = os.path.join(engine.engine_dir(), "cache")
@@ -53,7 +68,7 @@ def _key(*parts):
     return h.hexdigest()
 
 def _run_node(script, *args):
-    engine.require_ready()
+    engine.require_ready({"node", "renderer"})
     cmd = engine.node_cmd(os.path.join("scripts", script), *args)
     try:
         r = subprocess.run(cmd, cwd=os.path.join(engine.engine_dir(), "renderer"), env=engine.node_env(),
@@ -91,7 +106,7 @@ def _to_pcm16(src, dst):
 def transcribe(path, lang="en"):
     if not os.path.isfile(path):
         raise ValueError(f"Audio file not found: {path}")
-    engine.require_ready()
+    engine.require_ready({"node", "renderer", "whisper"})
     cached = os.path.join(_cache_dir(), "words-" + _key("transcribe", engine.sha256_of(path)) + ".json")
     data = rbxpaths.read_json(cached)
     if isinstance(data, dict) and "words" in data and "duration" in data:
@@ -132,27 +147,30 @@ def voice(text, out_wav, voice=None, tone="normal", seed=697, best_of=4, steps=1
         return _voice_caramel(str(text), out_wav, chosen, tone=tone or "normal", seed=seed, best_of=best_of, steps=steps)
     if is_elevenlabs_voice(chosen):
         return _voice_elevenlabs(str(text), out_wav, chosen)
-    engine.require_ready()
+    supertonic = chosen in SUPERTONIC_VOICES
+    if chosen.startswith("supertonic-") and not supertonic:
+        raise ValueError("Unknown Supertonic speaker.")
+    engine.require_ready({"node", "renderer", "whisper"} if supertonic else None)
     cached_wav = os.path.join(_cache_dir(), "voice-" + _key("voice", text, chosen) + ".wav")
     if not os.path.isfile(cached_wav):
         with tempfile.TemporaryDirectory() as tmp:
             txt, raw, wav = (os.path.join(tmp, n) for n in ("text.txt", "raw.wav", "voice.wav"))
             with open(txt, "w", encoding="utf-8") as f:
                 f.write(str(text))
-            _run_node("voice.mjs", txt, raw, chosen)
+            _run_node("supertonic.mjs" if supertonic else "voice.mjs", txt, raw, chosen)
             if not os.path.isfile(raw):
                 raise engine.EngineError("The voice model finished without writing a sound file.")
             _to_pcm16(raw, wav)
             rbxpaths.copy_atomic(wav, cached_wav)
     words = transcribe(cached_wav)
     heard = sum(len(_norm(w["text"])) for w in words["words"])
-    wanted = sum(len(_norm(t)) for t in str(text).split())
+    wanted = sum(len(_norm(t)) for t in _strip_pause_tags(text).split())
     if wanted and heard < 0.8 * wanted:
         raise engine.EngineError(f"The voice covered only part of the script ({heard} of {wanted} letters were "
                                  "recognised). Shorten the text or try again.")
     rbxpaths.copy_atomic(cached_wav, out_wav)
     return {"file": out_wav, "duration": words["duration"], "words": align_to_script(text, words["words"]),
-            "voice": chosen, "engine": "kokoro"}
+            "voice": chosen, "engine": "supertonic-3" if supertonic else "kokoro"}
 
 
 def _voice_caramel(text, out_wav, voice_name, tone="normal", seed=697, best_of=4, steps=16):

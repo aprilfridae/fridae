@@ -1,9 +1,9 @@
 import { SearchBar } from "./SearchBar";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { useStore } from "../store";
 import { host } from "../host";
-import { still } from "../chat/PullBar";
+import { useTrayMotion } from "./useTrayMotion";
 import { projectBadge, type ProjectBadge } from "./badge";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { BOXES, boxOfProject, nameKey } from "./model";
@@ -17,7 +17,6 @@ import {
   setProjectScope,
   sidebarSearch,
   sidebarTray,
-  type SidebarTray,
 } from "./scope";
 import { askDelete } from "./DeleteProject";
 import { apps, loadApps, openIn } from "../project/apps";
@@ -92,8 +91,6 @@ const IconGlyph = <svg width="13" height="13" viewBox="0 0 16 16" fill="none" st
 const ExtIcon = <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5H3.8A1.3 1.3 0 0 0 2.5 4.8v7.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9.5" /><path d="M9.5 2.5h4v4M13.3 2.7 7.5 8.5" /></svg>;
 const TrashIcon = <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.5h10.4M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.2" /></svg>;
 
-const RATE_OPEN = 20, RATE_CLOSE = 24, RATE_OP = 26;
-
 async function moveProjectBox(path: string, box: string, label: string) {
   let r: any;
   try { r = await api("/api/project", { action: "box", path, box }); } catch { r = null; }
@@ -117,18 +114,15 @@ export function ProjectBar() {
   const popOpenCompat = projectSwitcherOpen.use();
 
   const [projFilter, setProjFilter] = useState("");
-  const [renderedTray, setRenderedTray] = useState<SidebarTray>("closed");
+  const { renderedTray, trayWrapRef, trayInnerRef, trayRef } = useTrayMotion(tray, (inner) => {
+    const body = inner.closest(".side-body-wrap");
+    return body ? Math.max(160, body.clientHeight - 58) : 440;
+  });
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState("");
 
-  const hostRef = useRef<HTMLDivElement>(null);
-  const trayWrapRef = useRef<HTMLDivElement>(null);
-  const trayInnerRef = useRef<HTMLDivElement>(null);
   const searchInpRef = useRef<HTMLInputElement>(null);
   const renameInpRef = useRef<HTMLInputElement>(null);
-  const animRef = useRef({ h: 0, op: 0, raf: 0, targetH: 0, targetOp: 0 });
-  const trayRef = useRef<SidebarTray>(tray);
-  trayRef.current = tray;
 
   // Keep external projectSwitcherOpen.set(false) calls synchronized with sidebarTray
   useEffect(() => {
@@ -180,86 +174,6 @@ export function ProjectBar() {
   useEffect(() => {
     if (tray === "closed") setProjFilter("");
   }, [tray]);
-
-  // Sync renderedTray immediately on open/switch; closing waits for spring settle
-  if (tray !== "closed" && renderedTray !== tray) {
-    setRenderedTray(tray);
-  }
-
-  // Smooth monotonic ease-out (zero overshoot by construction)
-  const animateTo = (targetH: number, targetOp: number) => {
-    const st = animRef.current;
-    const wrap = trayWrapRef.current;
-    st.targetH = targetH;
-    st.targetOp = targetOp;
-    if (!wrap) return;
-    if (still()) {
-      cancelAnimationFrame(st.raf);
-      st.raf = 0;
-      st.h = targetH; st.op = targetOp;
-      wrap.style.height = targetH > 0 ? targetH + "px" : "0px";
-      wrap.style.opacity = String(targetOp);
-      if (targetH === 0 && trayRef.current === "closed") setRenderedTray("closed");
-      return;
-    }
-    if (st.raf) return;
-    let last = performance.now();
-    const step = (now: number) => {
-      st.raf = 0;
-      const el = trayWrapRef.current;
-      if (!el) return;
-      const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
-      last = now;
-      const rateH = st.targetH === 0 ? RATE_CLOSE : RATE_OPEN;
-      st.h += (st.targetH - st.h) * (1 - Math.exp(-rateH * dt));
-      st.op += (st.targetOp - st.op) * (1 - Math.exp(-RATE_OP * dt));
-      const done = Math.abs(st.targetH - st.h) < 0.45 && Math.abs(st.targetOp - st.op) < 0.015;
-      if (done) {
-        st.h = st.targetH; st.op = st.targetOp;
-        el.style.height = st.targetH > 0 ? st.targetH + "px" : "0px";
-        el.style.opacity = String(st.targetOp);
-        if (st.targetH === 0 && trayRef.current === "closed") setRenderedTray("closed");
-        return;
-      }
-      el.style.height = Math.max(0, st.h).toFixed(2) + "px";
-      el.style.opacity = Math.max(0, Math.min(1, st.op)).toFixed(3);
-      st.raf = requestAnimationFrame(step);
-    };
-    st.raf = requestAnimationFrame(step);
-  };
-
-  const measureAndSpring = () => {
-    const inner = trayInnerRef.current;
-    const hostEl = hostRef.current;
-    if (trayRef.current === "closed") {
-      animateTo(0, 0);
-      return;
-    }
-    if (!inner) return;
-    const bodyWrap = hostEl?.closest(".side-body-wrap") as HTMLElement | null;
-    const maxH = bodyWrap ? Math.max(160, bodyWrap.clientHeight - 58) : 440;
-    const h = Math.min(maxH, Math.ceil(inner.scrollHeight));
-    animateTo(h, 1);
-  };
-
-  const measureRef = useRef(measureAndSpring);
-  measureRef.current = measureAndSpring;
-
-  useLayoutEffect(() => {
-    measureRef.current();
-  }, [tray, renderedTray, groups.length, filteredGroups.length, actionPath, renaming, openWith.length]);
-
-  useEffect(() => {
-    const inner = trayInnerRef.current;
-    if (!inner || renderedTray === "closed") return;
-    const ro = new ResizeObserver(() => measureRef.current());
-    ro.observe(inner);
-    const onResize = () => measureRef.current();
-    window.addEventListener("resize", onResize, { passive: true });
-    return () => { ro.disconnect(); window.removeEventListener("resize", onResize); };
-  }, [renderedTray]);
-
-  useEffect(() => () => { cancelAnimationFrame(animRef.current.raf); }, []);
 
   // Outside click & Escape handling
   useEffect(() => {
@@ -546,7 +460,7 @@ export function ProjectBar() {
   return (
     <>
       <div class={"sb-dim" + (open ? " on" : "")} aria-hidden="true" onMouseDown={() => closeSidebarTray()} />
-      <div class="sb-overlay-host" ref={hostRef}>
+      <div class="sb-overlay-host">
         <div id="sb-morph" class={"sb-morph" + (open ? " open" : "")}>
           <SearchBar
             inputRef={searchInpRef} id="t3-search" value={currentQuery}

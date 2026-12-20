@@ -1,1 +1,0 @@
-import{a}from"./chunk-X447VI6C.js";import"./chunk-LRID2BTD.js";import"./chunk-HRJRMNBM.js";import"./chunk-YXRHN74C.js";import"./chunk-EGE4EYOM.js";import"./chunk-UW26I5CS.js";import"./chunk-PBFG2VKA.js";import"./chunk-VRQ4WAWN.js";import"./chunk-MR2SPORM.js";export{a as AboutYou};

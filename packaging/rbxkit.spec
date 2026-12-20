@@ -33,6 +33,7 @@ for folder, dirs, files in os.walk(os.path.join(HERE, "promo")):
 hidden = ["rbx", "rbxtex", "rbximg", "rbximage", "rbxvideo", "rbxpack", "rbxgen", "rbxkit_mcp", "rbxpaths",
           "rbxstudio", "rbxproject", "rbxeconomy", "rbxmarket", "rbxresearch", "rbxboard", "rbxvault", "rbxnotes", "rbxupkeep", "rbxskills", "rbxlearn", "rbxcodemap", "rbxcategories", "rbxstt", "rbxtts", "rbxcaramel",
           "rbxpromo", "rbxpromo.cli", "rbxpromo.tool", "rbxpromo.engine", "rbxpromo.probe", "rbxpromo.reference",
+          "rbxpromo.director", "rbxpromo.production", "rbxpromo.takes", "rbxpromo.studio_render", "rbxpromo.explainer",
           "rbxpromo.audio", "rbxpromo.render", "rbxpromo.check", "rbxpromo.recipe", "rbxpromo.guides", "rbxpromo.publish",
           "rbxrag", "rbxrag.chunks", "rbxrag.engine", "rbxrag.stores", "rbxrag.models", "rbxrag.net", "rbxrag.setup",
           "rbxrag.serve", "rbxrag.cli"]

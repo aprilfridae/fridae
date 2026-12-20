@@ -1,9 +1,11 @@
 import { api } from "../api";
 import { cell } from "../store";
-import { splitSpeech, voiceOptions, voiceReady, type ElevenLabsStatus, type Voice, type VoiceItem } from "./model";
+import { defaultVoiceOptions, splitSpeech, voiceOptions, voiceReady, type ElevenLabsStatus, type Voice, type VoiceItem } from "./model";
 
 export type Tts = {
   model: boolean; runtime?: boolean; weights?: boolean; backend?: string;
+  supertonic?: boolean; supertonic_available?: boolean;
+  supertonic_install?: { running: boolean; step?: string; fraction?: number; error?: string };
   running: boolean; step?: string; fraction?: number; error?: string;
   voices?: VoiceItem[];
   elevenlabs?: ElevenLabsStatus;
@@ -22,7 +24,7 @@ export async function loadVoice() {
     voiceError.set("");
     if (!voiceReady(status) && playback.get()) stopVoice();
     tts.set(status);
-    if (status.running) timer = setTimeout(loadVoice, 1800);
+    if (status.running || status.supertonic_install?.running) timer = setTimeout(loadVoice, 1800);
   } catch { if (id === request) voiceError.set("Could not check voice engines."); }
 }
 
@@ -56,7 +58,7 @@ export function speak(owner: object, text: string, options?: Voice) {
       playback.set({ owner, error });
     };
     try {
-      const r = await api("/api/tts/speak", { text: part, ...voiceOptions(options || tts.get()?.settings) });
+      const r = await api("/api/tts/speak", { text: part, ...(options ? voiceOptions(options) : defaultVoiceOptions(tts.get())) });
       if (playback.get() !== pending) return;
       if (r.needs_install) void loadVoice();
       if (!r.ok || !r.audio_base64) return fail(r.error);

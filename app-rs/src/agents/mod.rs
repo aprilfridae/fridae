@@ -78,6 +78,7 @@ fn pr_title(name: &str, branch: &str) -> String {
 }
 
 fn tree_prompt(tree: &crate::chat_tree::ChatTree, project: &str) -> String {
+    if tree.is_jj(){return format!("\n\nThis chat works in its own Jujutsu workspace {} at {}. Its starting revision is {}. Work here only. Leave the original project and other workspaces untouched. Use jj diff for review. Do not push or merge unless asked.",tree.branch,tree.folder().display(),tree.base)}
     format!(
         "\n\nTHIS CHAT HAS ITS OWN GIT WORKTREE: a copy of the project's repository on a branch of its own, so other chats can change the project at the same time. Work only in {} (branch `{}`, made from `{}`); the project's own folder, {project}, belongs to other chats: leave it as it is. The user turns this chat's work into a pull request from the chat's branch menu, which commits what is not committed yet, so commit only when the user asks.",
         tree.folder().display(),
@@ -221,6 +222,8 @@ pub struct Ask {
     pub silent: bool,
     pub compact: Option<String>,
     pub steer: Option<bool>,
+    pub shorts_voice: Option<String>,
+    pub shorts_guide: Option<String>,
     pub from: Sender,
 }
 
@@ -428,6 +431,10 @@ struct SavedQueueItem {
     attachments: Vec<String>,
     #[serde(default)]
     from: Option<String>,
+    #[serde(default)]
+    shorts_voice: Option<String>,
+    #[serde(default)]
+    shorts_guide: Option<String>,
 }
 
 /// Persist only replay-safe user-typed queued messages; transient wakes/rollovers/compactions stay process-bound.
@@ -447,6 +454,8 @@ fn saved_queue(q: &[(String, String, Ask)]) -> Vec<Value> {
                 effort: a.effort.clone(),
                 attachments: a.attachments.clone(),
                 from: Some(a.from.as_str()),
+                shorts_voice: a.shorts_voice.clone(),
+                shorts_guide: a.shorts_guide.clone(),
             })
             .ok()
         })
@@ -469,6 +478,8 @@ fn load_queue(v: &Value) -> Vec<(String, String, Ask)> {
                 model: s.model,
                 effort: s.effort,
                 attachments: s.attachments,
+                shorts_voice: s.shorts_voice,
+                shorts_guide: s.shorts_guide,
                 from: sender_of(&json!({"kind": "user", "from": s.from})),
                 ..Default::default()
             };
@@ -878,6 +889,7 @@ struct State {
     tree_borrowed: bool,
     /// A worktree was asked for before the first message, which makes it.
     tree_wanted: bool,
+    workspace_method: Option<String>,
     keychain_warned: Option<String>,
     roll_hold: bool,
     /// This turn's hold on the Gemini account gate (`accounts::GEMINI_GATE`), released when the turn's AI process ends.
@@ -1942,7 +1954,7 @@ fn work_of(st: &State) -> Option<String> {
 
 /// What the page knows of a chat's worktree.
 fn tree_state(st: &State) -> Value {
-    json!({"wanted": st.tree_wanted, "tree": st.tree.as_ref().map(crate::chat_tree::ChatTree::json), "borrowed": st.tree_borrowed})
+    json!({"wanted": st.tree_wanted, "method":st.workspace_method, "tree": st.tree.as_ref().map(crate::chat_tree::ChatTree::json), "borrowed": st.tree_borrowed})
 }
 
 impl Writer {
@@ -3882,56 +3894,53 @@ impl Agent {
     /// Choose, before the chat's first message, whether it works in a git worktree of its own (`on`) or in the
     /// project's folder. The first message makes the worktree.
     pub fn want_tree(&self, on: bool) -> Result<(), String> {
+        self.want_workspace(on,None)
+    }
+    pub fn want_workspace(&self,on:bool, choice: Option<&str>) -> Result<(),String>{
+        let mut selected=None;
         const LATE: &str = "A chat's folder is chosen before its first message.";
         let project = {
             let st = self.lock();
             if is_helper(&st) {
                 return Err("A helper works where its lead does.".into());
             }
-            if st.tree.is_some() || st.session.is_some() || st.log.iter().any(is_user) || working(&st) {
+            if st.tree.is_some() || st.session.is_some() || (!st.tree_wanted && st.log.iter().any(is_user)) || working(&st) {
                 return Err(LATE.into());
             }
             st.project.clone().filter(|p| Path::new(p).is_dir())
         };
         if on {
             let Some(p) = &project else { return Err("Only a chat in a project can have a worktree.".into()) };
-            if let Some(why) = crate::chat_tree::refusal(Path::new(p)) {
-                return Err(why);
-            }
+            let method=choice.map(str::to_owned).unwrap_or_else(crate::extensions::method);
+            selected=Some(crate::jj::choose(Path::new(p),&method)?.to_string());
         }
         {
             let mut st = self.lock();
-            if st.tree.is_some() || st.log.iter().any(is_user) || working(&st) {
+            if st.tree.is_some() || st.session.is_some() || (!st.tree_wanted && st.log.iter().any(is_user)) || working(&st) || project!=st.project {
                 return Err(LATE.into());
             }
-            if st.tree_wanted == on {
+            if st.tree_wanted == on && st.workspace_method==selected {
                 return Ok(());
             }
             st.tree_wanted = on;
+            st.workspace_method=selected;
         }
         self.put_tree();
         self.save();
         Ok(())
     }
 
-    /// Before a turn: make the worktree asked for, or make it again from its branch when its folder is gone. When
-    /// git cannot, the chat works in the project's folder and says why.
-    pub(crate) fn ready_tree(&self, words: &str) {
-        let (project, tree, wanted) = {
+    /// Keep the requested isolation on failures. A retry never silently edits the project.
+    pub(crate) fn ready_tree(&self, words: &str) -> bool {
+        let (project, tree, wanted, method) = {
             let st = self.lock();
-            (st.project.clone().filter(|p| Path::new(p).is_dir()), st.tree.clone(), st.tree_wanted)
+            (st.project.clone().filter(|p| Path::new(p).is_dir()), st.tree.clone(), st.tree_wanted, st.workspace_method.clone().unwrap_or_else(crate::extensions::method))
         };
         let Some(project) = project else {
-            if wanted && tree.is_none() {
-                self.lock().tree_wanted = false;
-                self.put_tree();
-                self.put("tree_note", json!({"text": "No worktree could be made for this chat: its project's folder is gone."}));
-                self.save();
-            }
-            return;
+            return !wanted && tree.is_none();
         };
         let note = match tree {
-            None if wanted => match crate::chat_tree::create(Path::new(&project), words) {
+            None if wanted => match crate::chat_tree::create_using(Path::new(&project), words,&method) {
                 Ok(t) => {
                     {
                         let mut st = self.lock();
@@ -3945,34 +3954,26 @@ impl Agent {
                                 eprintln!("[chat_tree] a deleted chat's worktree stays: {e}");
                             }
                         });
-                        return;
+                        return false;
                     }
                     // project setup scripts (fridae.json / t3.json / local), sync ones finish before the AI starts
                     crate::project_scripts::on_worktree_created(Path::new(&project), &t.folder(), Some(&self.id), Some(&t.branch))
                 }
                 Err(why) => {
-                    self.lock().tree_wanted = false;
-                    Some(format!("No worktree could be made for this chat, so it works in the project's folder. {why}"))
+                    self.put("tree_note",json!({"text":why}));
+                    return false;
                 }
             },
-            // a helper's is its lead's: made again, it still stays the lead's to remove
             Some(t) if !t.present() => match crate::chat_tree::restore(Path::new(&project), &t) {
-                Ok(()) => None,
-                Err(why) => {
-                    {
-                        let mut st = self.lock();
-                        (st.tree, st.tree_borrowed) = (None, false);
-                    }
-                    Some(format!("This chat's worktree could not be made again, so it works in the project's folder from here. {why} Its work so far is on the branch {}.", t.branch))
-                }
+                Ok(())=>None,
+                Err(why)=>{self.put("tree_note",json!({"text":why}));return false;}
             },
-            _ => return,
+            _ => return true,
         };
         self.put_tree();
-        if let Some(text) = note {
-            self.put("tree_note", json!({"text": text}));
-        }
+        if let Some(text) = note {self.put("tree_note", json!({"text": text}));}
         self.save();
+        true
     }
 
     /// Move only an idle existing chat. Recheck after Git finishes so a concurrent send,
@@ -4027,8 +4028,11 @@ impl Agent {
     /// (commit what is not committed yet, send the branch to GitHub and open a pull request into the branch it was
     /// made from, as T3 Code's "Commit, push & PR").
     pub fn tree_api(&self, action: &str) -> Value {
+        self.workspace_api(action,None)
+    }
+    pub fn workspace_api(&self,action:&str,method:Option<&str>)->Value {
         match action {
-            "want" | "local" => match self.want_tree(action == "want") {
+            "want" | "local" => match self.want_workspace(action == "want",method) {
                 Ok(()) => self.tree_status(),
                 Err(e) => json!({"ok": false, "error": e}),
             },
@@ -4074,6 +4078,7 @@ impl Agent {
             (st.tree.clone(), st.project.clone().filter(|p| Path::new(p).is_dir()), st.name.clone(), st.tree_borrowed)
         };
         let Some(tree) = tree else { return fail("This chat works in the project's folder, not on a branch of its own.") };
+        if tree.is_jj(){return fail("Review this change in jj. This workspace has no Git branch.");}
         if borrowed {
             return fail("A helper's work goes into its lead's pull request.");
         }
@@ -4137,7 +4142,7 @@ impl Agent {
             // the worktree belongs to the project the chat leaves: its folder goes, its branch stays there
             let had_tree = st.tree.is_some() || st.tree_wanted;
             let gone_tree = st.tree.take().filter(|_| !st.tree_borrowed).zip(was.clone());
-            (st.tree_borrowed, st.tree_wanted) = (false, false);
+            (st.tree_borrowed, st.tree_wanted, st.workspace_method) = (false, false, None);
             let left = if st.session.is_some() || st.log.iter().any(is_user) {
                 let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
                 let all = st.log.len();
@@ -4257,8 +4262,28 @@ impl Agent {
         if !kept.iter().any(is_user) {
             return Err("There is nothing to fork yet.".into());
         }
-        let chat = new_agent(Some(&ai)).ok_or("Could not start a forked chat.")?;
         let named = format!("{} (fork)", name.trim_end_matches(" (fork)"));
+        // Do not announce a new chat until its independent checkout is ready.
+        let checkout = if let Some(from) = &tree {
+            let p = project.as_deref().ok_or("Cannot fork this workspace without its project.")?;
+            let t = crate::chat_tree::fork(Path::new(p), from, &named)
+                .map_err(|why| format!("Could not create an isolated fork. {why}"))?;
+            let note = if t.is_jj() {
+                format!(
+                    "[This fork has its own jj workspace in {}. It starts from the other chat's snapshot {}. Work only in this workspace. Earlier paths refer to the other chat.]\n\n",
+                    t.folder().display(), t.base
+                )
+            } else {
+                format!(
+                    "[This chat was forked from a chat that worked in its own git worktree. Work only in {} on branch `{}`. It starts at the last commit of `{}` and excludes uncommitted edits. Earlier paths refer to the other chat.]\n\n",
+                    t.folder().display(), t.branch, from.branch
+                )
+            };
+            Some((t, note))
+        } else {
+            None
+        };
+        let chat = new_agent(Some(&ai)).ok_or("Could not start a forked chat.")?;
         {
             let mut st = chat.lock();
             st.name = named.clone();
@@ -4272,21 +4297,11 @@ impl Agent {
         }
         if let Some(p) = &project {
             chat.set_project(p);
-            // a fork of a chat in a worktree gets one of its own, from where that chat's branch is now
-            if let Some(from) = &tree {
-                match crate::chat_tree::fork(Path::new(p), from, &named) {
-                    Ok(t) => {
-                        let note = format!(
-                            "[This chat was forked from a chat that worked in its own git worktree. This one has its own: {}, on the branch `{}`, made from that chat's branch `{}` as last committed, so changes that chat had not committed are not in it. Paths in the conversation above point to that chat's copy: work only in this one.]\n\n",
-                            t.folder().display(),
-                            t.branch,
-                            from.branch
-                        );
-                        let mut st = chat.lock();
-                        st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
-                        st.tree = Some(t);
-                    }
-                    Err(why) => chat.put("tree_note", json!({"text": format!("This fork works in the project's folder: no worktree could be made for it. {why}")})),
+            if let Some((t, note)) = checkout {
+                {
+                    let mut st = chat.lock();
+                    st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
+                    st.tree = Some(t);
                 }
                 chat.put_tree();
             }
@@ -4373,6 +4388,8 @@ impl Agent {
     }
 
     pub fn ai(&self) -> String { self.lock().ai.clone().unwrap_or_else(paths::default_ai) }
+
+    pub fn ai_display_name(&self) -> &'static str { ai_label(&self.ai()) }
 
     pub fn model(&self) -> Option<String> {
         let st = self.lock();
@@ -4884,7 +4901,7 @@ impl Agent {
                 updated: paths::now_secs(),
                 user_count,
                 queued_json,
-                extra_json: "{}".into(),
+                extra_json: st.workspace_method.as_ref().map(|m|json!({"workspace_method":m}).to_string()).unwrap_or_else(||"{}".into()),
             };
             let prefix = st.persisted_log_len.min(st.log.len());
             (rec, st.log[prefix..].to_vec(), prefix, st.log.len(), st.log_dirty_epoch, st.closed)
@@ -5218,13 +5235,26 @@ impl Agent {
     }
 
     fn try_steer_running(&self, st: &State, text: &str, ask: &Ask, hook_ready: bool) -> bool {
-        ask.attachments.is_empty()
-            && (try_steer_claude_live(st, text)
-                || try_steer_codex_live(st, text)
-                || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && match st.ai.as_deref() {
-                    Some("opencode") => opencode::steer(&self.id, text),
-                    _ => crate::steer::steer_now(&self.id, text, ask),
-                }))
+        if !ask.attachments.is_empty() {
+            return false;
+        }
+        let steered = if (ask.shorts_voice.is_some() || ask.shorts_guide.is_some())
+            && crate::promo_tab::access(st.project.as_deref()).enabled()
+        {
+            let guide = ask.shorts_guide.as_deref().filter(|g| !g.trim().is_empty()).and_then(crate::shorts_guides::get_guide);
+            match crate::promo_tab::turn_picks(ask.shorts_voice.as_deref(), ask.shorts_guide.as_deref(), guide.as_ref()) {
+                Some(line) => format!("{text}\n\n[{line}]"),
+                None => text.to_string(),
+            }
+        } else {
+            text.to_string()
+        };
+        try_steer_claude_live(st, &steered)
+            || try_steer_codex_live(st, &steered)
+            || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && match st.ai.as_deref() {
+                Some("opencode") => opencode::steer(&self.id, &steered),
+                _ => crate::steer::steer_now(&self.id, &steered, ask),
+            })
     }
 
     pub fn send_now(self: &Arc<Self>, qid: &str) -> bool {
@@ -5777,8 +5807,14 @@ impl Agent {
                 self.put_done();
                 return;
             }
-        } else if !resend && compacting.is_none() {
-            self.ready_tree(&raw);
+        } else if !self.ready_tree(&raw) {
+            let why="The requested workspace is unavailable. Nothing ran in the project folder. Check workspace settings and retry.";
+            if compacting.is_some(){return self.end_compact_turn(false,Some(why.into()));}
+            self.end_send();
+            self.org_turn_ended(true);
+            self.put_error(why);
+            self.put_done();
+            return;
         }
         let mut text = resent.as_ref().map(|(_, body)| body.clone()).unwrap_or_else(|| text.to_string());
         let (spoken, infos): (Vec<_>, Vec<_>) = infos.iter().partition(|i| i.kind == "voice");
@@ -5851,6 +5887,14 @@ impl Agent {
             let loaded = self.lock().loaded_skills.clone();
             if let Some(line) = crate::skills::suggest_for(&raw, sort, &self.ai(), &loaded, project.as_deref(), None) {
                 text += &format!("\n\n[{line}]");
+            }
+            if (ask.shorts_voice.is_some() || ask.shorts_guide.is_some())
+                && crate::promo_tab::access(project.as_deref()).enabled()
+            {
+                let guide = ask.shorts_guide.as_deref().filter(|g| !g.trim().is_empty()).and_then(crate::shorts_guides::get_guide);
+                if let Some(line) = crate::promo_tab::turn_picks(ask.shorts_voice.as_deref(), ask.shorts_guide.as_deref(), guide.as_ref()) {
+                    text += &format!("\n\n[{line}]");
+                }
             }
         }
         if compacting.is_some() {
@@ -5957,8 +6001,15 @@ impl Agent {
             return self.ended_early("The worker checkout changed while the AI was starting.", false);
         }
         // Project-writing tools must see the same checkout as the worker's shell.
-        let tool_folder = if role.as_deref() == Some(SWARM_ROLE) { here.as_deref() } else { project.as_deref() };
+        let tool_folder = if role.as_deref() == Some(SWARM_ROLE) || self.tree().is_some_and(|t|t.is_jj()) { here.as_deref() } else { project.as_deref() };
         let mut servers = mcp_servers(&self.id, &self.name(), tool_folder, role.as_deref());
+        // Use the chat's registered project for ownership and opt-in, even in a worker checkout.
+        let shorts = crate::promo_tab::access(project.as_deref());
+        configure_shorts(&mut servers, project.as_deref(), shorts);
+        let mut switches = switches + &shorts.instructions();
+        if project.as_deref().is_some_and(projects::is_game) {
+            switches.push_str(if crate::extensions::option("studioPlay") {"\nInclude screenshots with Studio playtest results when available."}else{"\nSkip automatic playtest screenshots unless requested."});
+        }
         let toolbox = self.toolbox_wire(&kind);
         crate::app_mcp::keys::global().touch(&self.id);
         let workspace = match (kind.as_str(), &here) {
@@ -8667,6 +8718,7 @@ fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<A
         st.tree = crate::chat_tree::ChatTree::read(&d["tree"]);
         st.tree_borrowed = st.tree.is_some() && b_or(&d, "tree_borrowed");
         st.tree_wanted = st.tree.is_none() && b_or(&d, "tree_wanted");
+        st.workspace_method = d["workspace_method"].as_str().map(str::to_owned);
         let mut loaded_events = d.get_mut("events").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
         loaded_events.retain(|e| e["kind"].is_string());
         loaded_events.shrink_to_fit();
@@ -9611,16 +9663,22 @@ pub(crate) fn gemini_env_print(guarded: &serde_json::Map<String, Value>) -> Stri
     sha256_json_obj(g)
 }
 
+fn configure_shorts(servers: &mut Value, project: Option<&str>, access: crate::promo_tab::Access) {
+    let env = &mut servers["rbxkit"]["env"];
+    env["RBXKIT_OWNER_PROJECT"] = json!(project.unwrap_or_default());
+    env["RBXKIT_SHORTS"] = json!(if access.enabled() { "1" } else { "0" });
+    env["RBXKIT_SHORTS_ORIGINALS"] = json!(if access.originals() { "1" } else { "0" });
+}
+
 fn mcp_servers_with(agent_id: &str, agent_name: &str, project: Option<&str>, role: Option<&str>, no_studio: bool, roblox: bool) -> Value {
     let cmd = paths::mcp_command();
     let flag = |b: bool| if b { "1" } else { "0" };
-    let shorts = paths::shorts_panel_on() || project.is_some_and(crate::projects::has_shorts);
     let mut servers = json!({
         "rbxkit": {"type": "stdio", "command": cmd[0], "args": cmd[1..], "env": {
             "RBXKIT_AGENT_ID": agent_id, "RBXKIT_AGENT_NAME": agent_name,
             "RBXKIT_PROJECT": project.unwrap_or(""), "RBXKIT_AGENT_ROLE": role.unwrap_or(""),
             "RBXKIT_ROBLOX": flag(roblox),
-            "RBXKIT_SHORTS": flag(shorts),
+            "RBXKIT_SHORTS": "0", "RBXKIT_SHORTS_ORIGINALS": "0",
             "FRIDAE_SETTINGS_FROM_APP": "1",
             "FRIDAE_GEMINI_USE_API": flag(paths::gemini_api_on()),
             "FRIDAE_GEMINI_IMAGES": flag(paths::gemini_images_on()),

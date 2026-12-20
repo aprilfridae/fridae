@@ -1,0 +1,19 @@
+{
+  "id": "roblox",
+  "version": 1,
+  "hostApi": 1,
+  "name": "Roblox",
+  "capabilities": [
+    "game",
+    "studio",
+    "roblox-tools",
+    "playtests"
+  ],
+  "settings": [
+    "studioLogs",
+    "studioPlay"
+  ],
+  "jobs": [
+    "studio-bridge"
+  ]
+}

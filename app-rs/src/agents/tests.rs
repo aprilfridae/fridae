@@ -653,6 +653,22 @@ fn studio_run_start_commit_says_studio() {
 }
 
 #[test]
+fn promo_tab_chat_identity_and_opt_in_reach_python() {
+    assert!(!SYSTEM_PROMPT.contains("rbx_promo"));
+    let mut servers = mcp_servers_with("c-1", "Chat", Some("/p/tree"), None, true, false);
+    for on in [false, true] {
+        let access = crate::promo_tab::Access::new(false, on, true);
+        configure_shorts(&mut servers, Some("/p/root"), access);
+        let env = &servers["rbxkit"]["env"];
+        assert_eq!(env["RBXKIT_AGENT_ID"], "c-1");
+        assert_eq!(env["RBXKIT_PROJECT"], "/p/tree");
+        assert_eq!(env["RBXKIT_OWNER_PROJECT"], "/p/root");
+        assert_eq!(env["RBXKIT_SHORTS"], if on { "1" } else { "0" });
+        assert_eq!(env["RBXKIT_SHORTS_ORIGINALS"], env["RBXKIT_SHORTS"]);
+    }
+}
+
+#[test]
 fn no_studio_keeps_the_studio_server_away() {
     let off = mcp_servers_with("c-1", "Chat", Some("/g/Lake"), None, true, true);
     assert!(off.get("Roblox_Studio").is_none());
@@ -4542,4 +4558,36 @@ fn purge_saved_helpers_in_clears_startup_and_expired_helpers_only() {
     assert!(dir.join("u-chat.json").exists());
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jj_fork_requires_a_separate_workspace_and_hands_over_the_snapshot() {
+    use crate::paths::Start;
+    let Some(jj) = paths::which("jj") else { return };
+    let dir = paths::test_dir("jj-chat-fork");
+    fs::create_dir_all(&dir).unwrap();
+    assert!(std::process::Command::new(jj).current_dir(&dir)
+        .args(["git","init","--no-colocate","."]).run_output().unwrap().status.success());
+    fs::write(dir.join("file"),"original").unwrap();
+    let one = crate::jj::make(&dir, "lead").unwrap();
+    fs::write(one.folder().join("file"),"edited").unwrap();
+    let a = new_agent(Some("claude")).unwrap();
+    {
+        let mut st = a.lock();
+        st.project = Some(dir.display().to_string());
+        st.log = two_turns();
+        st.tree = Some(one.clone());
+    }
+    let f = a.fork(99).unwrap();
+    let two = f.tree().unwrap();
+    assert!(two.is_jj() && two.path != one.path);
+    assert_eq!(fs::read_to_string(two.folder().join("file")).unwrap(), "edited");
+    let note = f.lock().handover.clone().unwrap();
+    remove_agent(&f.id);
+    crate::jj::discard(&dir, &one);
+    assert!(!one.present());
+    assert!(a.fork(99).is_err(), "a failed fork must never use the project folder");
+    assert!(note.contains("jj workspace") && !note.contains("git worktree"));
+    assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "original");
+    remove_agent(&a.id);
 }

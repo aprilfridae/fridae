@@ -389,7 +389,7 @@ class GuideToolTests(unittest.TestCase):
 
     def test_always_whole_and_small_guides(self):
         self.assertEqual(rbxkit_mcp.ALWAYS_WHOLE, ("workflow", "studio", "critic", "producer", "game-bible"))
-        for topic in rbxkit_mcp.ALWAYS_WHOLE + ("playtest", "promo"):
+        for topic in rbxkit_mcp.ALWAYS_WHOLE + ("playtest", "sound-design"):
             _, text = self.guide(topic=topic)
             self.assertNotIn("## Sections of this guide", text, topic)
             self.assertIn(rbxkit_mcp._one_guide(topic)[:500], text, topic)
@@ -412,6 +412,7 @@ class GuideToolTests(unittest.TestCase):
             "emil-design-eng": ["Never animate from scale(0)", "Buttons must feel responsive", "Performance Rules"],
             "roblox-blender-modeling": ["Pipeline (do every step)", "Known traps"],
             "motion-design": ["Quality while composing"],
+            "promo": ["Checklist before you show the user"],
         }
         import rbxvault
         for topic, heads in expected.items():

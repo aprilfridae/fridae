@@ -61,6 +61,10 @@ mod skills;
 mod skill_usage;
 mod paths;
 mod plugin;
+mod extensions;
+#[path = "../../official-plugins/registry.rs"]
+mod plugin_registry;
+mod jj;
 mod procs;
 mod project_copy;
 mod project_scripts;

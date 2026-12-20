@@ -6,14 +6,15 @@ import { aiName } from "../ai";
 import { at, bare } from "../remote/route";
 import { fmtTokens } from "../util";
 
+/* What the Stats panel shows: "all" or an AI's id for AI usage; "social" or "social:<platform>" for Socials (socialStats.ts). */
 export const usagePick = cell("all");
 export type WindowDays = 7 | 14 | 30;
 export type UsageMetric = "new" | "total" | "turns" | "cost";
 
-const readPref = <T extends string>(k: string, ok: readonly T[], def: T): T => {
+export const readPref = <T extends string>(k: string, ok: readonly T[], def: T): T => {
   try { const v = localStorage.getItem(k) as T | null; return v && ok.includes(v) ? v : def; } catch { return def; }
 };
-const keepPref = (k: string, v: string | number) => { try { localStorage.setItem(k, String(v)); } catch {} };
+export const keepPref = (k: string, v: string | number) => { try { localStorage.setItem(k, String(v)); } catch {} };
 
 export const usageWindow = cell<WindowDays>(Number(readPref("usage_days", ["7", "14", "30"], "14")) as WindowDays);
 export const usageMetric = cell<UsageMetric>(readPref("usage_metric", ["new", "turns"], "new"));
@@ -48,11 +49,11 @@ const said = (id: string, s: Sum) => [
 ].filter(Boolean).join(" · ");
 
 const todaySec = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime() / 1000; };
-const dayStarts = (n: number) => {
+export const dayStarts = (n: number) => {
   const day = new Date(); day.setHours(0, 0, 0, 0);
   return Array.from({ length: n }, (_, i) => { const d = new Date(day); d.setDate(d.getDate() - (n - 1 - i)); return d.getTime() / 1000; });
 };
-const dayIndex = (t: number, starts: number[]) => { let i = starts.length - 1; while (i > 0 && t < starts[i]) i--; return i; };
+export const dayIndex = (t: number, starts: number[]) => { let i = starts.length - 1; while (i > 0 && t < starts[i]) i--; return i; };
 function bucketDays(recs: any[], starts: number[]): UsageDay[] {
   const days: UsageDay[] = starts.map((atSec) => ({ at: atSec, by: {} }));
   for (const x of recs) { const id = usageId(String(x.ai || "")); if (id) addTo(days[dayIndex(x.t, starts)].by, id, x); }

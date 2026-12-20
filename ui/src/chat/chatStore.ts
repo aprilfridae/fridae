@@ -1,5 +1,5 @@
 import { replyText, speak, tts } from "../promos/voice";
-import { voiceReady } from "../promos/model";
+import { defaultVoiceOptions, voiceReady } from "../promos/model";
 import { changesPeek } from "../changes/Changes";
 import { btwEvent } from "./Btw";
 import { useEffect, useLayoutEffect, useReducer } from "preact/hooks";
@@ -614,7 +614,7 @@ export function event(p: any, e: any): string | void {
       break;
     }
     case "renamed": p.name = e.name; break;
-    case "tree": p.tree = { wanted: !!e.wanted, tree: e.tree || null, borrowed: !!e.borrowed }; if (e.agent === composerId()) poke(); break;
+    case "tree": p.tree = { wanted: !!e.wanted, method:e.method, tree: e.tree || null, borrowed: !!e.borrowed }; if (e.agent === composerId()) poke(); break;
     case "job_result": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); break;
     case "tree_note": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null; break;
     case "account":
@@ -787,7 +787,7 @@ export function event(p: any, e: any): string | void {
       if (t) { const folded = foldAppTools(t.parts, part); if (folded.length !== t.parts.length) { t.parts = folded; t.steps = null; } }
       settle(p);
       const voice = tts.get();
-      if (live && !p.replay && t && H.current === p.id && H.view === "chat" && voiceReady(voice, voice?.settings?.voice) &&
+      if (live && !p.replay && t && H.current === p.id && H.view === "chat" && voiceReady(voice, defaultVoiceOptions(voice).voice) &&
           voice?.settings.speak_replies && !t.parts.some(x => x.k === "err")) {
         const text = replyText(t.parts);
         if (text) speak(t, text);

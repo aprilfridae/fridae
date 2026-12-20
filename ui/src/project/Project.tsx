@@ -1,3 +1,4 @@
+import { installs } from "../settings/catalog";
 import { Switch } from "../ui/Switch";
 /* Project strip in the chat pull bar. The sidebar can also open an icon chooser for another project. */
 import type { ComponentType } from "preact";
@@ -291,12 +292,14 @@ export function ProjectStrip() {
   const [savingShorts, setSavingShorts] = useState(false);
   const [showIssues, setShowIssues] = useState(false);
   const openWith = apps.use();
+  const local = installs.use();
   const projectsList = useStore((s) => s.projects);
   const navChat = useStore((s) => s.nav.chat);
   const chats = useStore((s) => s.chats);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const pr: Project = projOf(p.path) || { path: p.path, name: p.name };
+  const plugins=pr.machine ? {shorts:pr.plugin_access?.shorts===false?"off":"on",roblox:pr.plugin_access?.roblox===false?"off":"on"} : local;
   const chatRow = navChat ? chats.find((c) => c.id === navChat) : null;
   const scriptChatId = chatRow && pr.path && (chatRow.project === pr.path || bare(chatRow.project) === bare(pr.path)) ? chatRow.id : undefined;
   const plain = !isGame(pr);
@@ -425,7 +428,7 @@ export function ProjectStrip() {
       </div>
       <IconPicker pr={pr} initials={badge.initials} activeBg={badge.bg} />
       <div class="ps-settings">
-          <div class="ps-line" title="A Roblox game also gets Roblox Studio tools, guides, and Promos.">
+          {plugins.roblox==="on" && <div class="ps-line" title="A Roblox game includes Roblox Studio tools and guides.">
             <span>Project type</span>
             <Segmented
               id="pd-kind"
@@ -442,8 +445,8 @@ export function ProjectStrip() {
                 },
               ]}
             />
-          </div>
-          <div class="ps-line">
+          </div>}
+          {plugins.shorts==="on" && <div class="ps-line">
             <label for="pd-shorts">Shorts panel</label><span class="grow" />
             <Switch id="pd-shorts" on={!!pr.shorts} disabled={savingShorts} onChange={async on => {
               setSavingShorts(true);
@@ -454,7 +457,7 @@ export function ProjectStrip() {
               } catch { set({ out: "Could not update Shorts." }); }
               finally { setSavingShorts(false); }
             }} />
-          </div>
+          </div>}
       </div>
       <div class="ps-settings"><div class="ps-line"><span class="ps-label">Issue tracking</span><span class="grow" /><button class="pd-btn sm" id="project-issues" onClick={() => setShowIssues(true)}>Issues ›</button></div></div>
       <LazyProjectScripts project={p.path} chatId={scriptChatId} />

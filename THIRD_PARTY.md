@@ -266,10 +266,11 @@ Both were checked against the npm registry's sha512 when they were added (2026-1
 
 ## Icons from the Noun Project
 
-Six icons in the sidebar's foot (`ui/src/sidebar/Foot.tsx`) and chat top bar (`ui/src/ui/icons.tsx`) are from the Noun Project (https://thenounproject.com),
+Seven icons in the sidebar's foot (`ui/src/sidebar/Foot.tsx`) and chat top bar (`ui/src/ui/icons.tsx`) are from the Noun Project (https://thenounproject.com),
 used under Creative Commons Attribution (CC BY 3.0), their makers' credit lines taken off the drawings and kept here:
 
 - Chat: "chat" by NAPISAH, from the Noun Project (icon 7131528)
+- Shorts: "Video" by Pandu Bramantyo, from the Noun Project (icon 8366835), cropped to the symbol and colored to match the theme
 - Changes: "change" by Adrien Coquet, from the Noun Project (icon 1766505)
 - 3D Overview / Knowledge: "Info" by Paul Jessop, from the Noun Project (icon 1929135)
 - Usage: "graph chart" by Saeful Muslim, from the Noun Project (icon 1258526)
@@ -289,3 +290,13 @@ working folder and another system's roots dropped, never left empty (`moved_root
 ## agy-fast
 
 `agy-fast/` (its built `dist/mcp-server.mjs`, `dist/session-start.mjs`, `rules/AGENTS.md`, `plugin.json`, `mcp_config.json`, `hooks.json`, and `LICENSE`) is from `agy-fast` 0.3.4 by INK-Q, https://github.com/INK-Q/agy-fast, licensed MIT (`agy-fast/LICENSE`). `agy-fast/fridae-guard.mjs` is Fridae's own stdio proxy around `dist/mcp-server.mjs` enforcing `paths::app_secrets()`, `paths::app_protected()`, and workspace boundaries.
+
+## Optional Supertonic 3 narration
+
+The Shorts engine uses [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4
+(Apache-2.0) and its native ONNX Runtime binding. The optional English voice
+path downloads the [Supertonic 3](https://huggingface.co/Supertone/supertonic-3)
+int8 pack from the sherpa-onnx tts-models release. Supertone distributes the
+model under the [OpenRAIL model licence](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE).
+The MIT notice inside the archive covers software. See the model licence for
+use restrictions. Weights are not included in this repository.

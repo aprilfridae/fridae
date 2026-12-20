@@ -83,8 +83,9 @@ def register(sub):
           (("--layout",), {"help": "default: layout.json beside the video"})]),
         ("styles", "list the styles with a still of each", _action("styles"),
          [(("--out",), {"help": "folder for the stills"})]),
-        ("run-due", "publish any scheduled Instagram/TikTok shorts that are now due", _action("run_due"), []),
-        ("guides", "list learned Shorts style guides", _action("guide_list"), []),
+        ("run-due", "publish any scheduled YouTube/Instagram/TikTok shorts that are now due", _action("run_due"), []),
+        ("refresh-stats", "fetch latest view/like/comment/share metrics for posted shorts", _action("refresh_stats"), []),
+        ("guides", "list saved Shorts style guides", _action("guide_list"), []),
         ("connections", "list connected YouTube/Instagram/TikTok accounts", _action("connections"), []),
     ):
         x = s.add_parser(cmd, help=help_text)

@@ -1,0 +1,18 @@
+{
+  "id": "vault",
+  "version": 1,
+  "hostApi": 1,
+  "name": "Fridae Vault",
+  "capabilities": [
+    "guides",
+    "skills",
+    "vault-sync"
+  ],
+  "settings": [
+    "guides",
+    "skills"
+  ],
+  "jobs": [
+    "vault-sync"
+  ]
+}

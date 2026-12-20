@@ -1,4 +1,4 @@
-// Render a promo recipe (rbxpromo/recipe.py, version 1) to a 1080x1920 H.264/AAC MP4.
+// Render a promo recipe (rbxpromo/recipe.py, versions 1 and 2) to a 1080x1920 H.264/AAC MP4.
 //
 //   node render.mjs <recipe.json> <out.mp4|-> [--layout <layout.json>] [--still <sec> <out.jpg>]
 //
@@ -36,6 +36,8 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--layout') o.layout = argv[++i] && path.resolve(argv[i]);
+    else if (a === '--preview') o.preview = true;
+    else if (a === '--storyboard') o.storyboard = true;
     else if (a === '--still') {
       o.still = {sec: Number(argv[++i]), file: argv[++i]};
       if (!Number.isFinite(o.still.sec) || !o.still.file) fail('--still needs a time in seconds and an output .jpg path.');
@@ -74,7 +76,7 @@ async function loadPlan(hash) {
   return import(pathToFileURL(file).href);
 }
 
-async function getBundle(hash, onProgress) {
+async function getBundle(hash, onProgress, localOnly) {
   const dir = path.join(os.tmpdir(), `fridae-promo-bundle-${hash}`);
   if (fs.existsSync(path.join(dir, 'index.html'))) return dir;
   const {bundle} = await import('@remotion/bundler');
@@ -85,6 +87,13 @@ async function getBundle(hash, onProgress) {
     outDir: tmp,
     onProgress: (p) => onProgress(p / 100),
   });
+  if (localOnly) {
+    const html = path.join(serveUrl, 'index.html');
+    const csp = "default-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; object-src 'none'";
+    const src = fs.readFileSync(html, 'utf8');
+    if (!src.includes('<head>')) throw new Error('Cannot restrict diagram bundle to local media.');
+    fs.writeFileSync(html, src.replace('<head>', `<head><meta http-equiv="Content-Security-Policy" content="${csp}">`));
+  }
   try {
     fs.renameSync(serveUrl, dir);
     return dir;
@@ -141,6 +150,10 @@ async function main() {
   }
   if (!recipe || typeof recipe !== 'object' || !Array.isArray(recipe.scenes) || !recipe.scenes.length) fail("The recipe needs a non-empty 'scenes' list.");
   if (recipe.fps !== 30 && recipe.fps !== 60) fail("'fps' must be 30 or 60.");
+  const diagram = recipe.version === 2;
+  if ((args.preview || args.storyboard) && !diagram) fail('Only original diagrams support preview and storyboard.');
+  if (diagram && (recipe.scenes.length !== 1 || !recipe.scenes[0]?.diagram || recipe.audio?.music || recipe.scenes[0].clip))
+    fail('Original explainers require a single local diagram and no external media.');
   const base = path.dirname(args.recipePath);
   const resolve = (p) => (path.isAbsolute(p) || path.win32.isAbsolute(p) ? path.resolve(p) : path.resolve(base, p));
 
@@ -156,7 +169,7 @@ async function main() {
   for (const key of ['music', 'voice']) if (recipe.audio?.[key] != null) need(recipe.audio[key], `audio ${key}`);
   const words = loadWords(recipe.captions, resolve);
 
-  const hash = hashDir([path.join(ROOT, 'src'), path.join(ROOT, 'public')]);
+  const hash = (diagram ? 'local-' : '') + hashDir([path.join(ROOT, 'src'), path.join(ROOT, 'public'), path.join(ROOT, 'scripts')]);
   const plan = await loadPlan(hash);
   // Remotion's bundle server gets a port chosen here, so the media server can allow exactly its origin
   const port = await freePort();
@@ -192,12 +205,29 @@ async function main() {
       }
     };
     progress(0);
-    const serveUrl = await getBundle(hash, (p) => progress(p * 0.1));
+    const serveUrl = await getBundle(hash, (p) => progress(p * 0.1), diagram);
+    const measurements = new Map();
+    const options = {};
+    if (diagram) {
+      // Pin the browser installed by Setup. Never download anything as a side effect of a render.
+      const browsers = path.join(ROOT, 'node_modules', '.remotion', 'chrome-headless-shell');
+      const exe = process.platform === 'win32' ? 'chrome-headless-shell.exe' : 'chrome-headless-shell';
+      const local = fs.readdirSync(browsers, {recursive: true}).find((f) => path.basename(f) === exe);
+      if (!local) throw new Error('Install the local Shorts browser in Setup.');
+      options.browserExecutable = path.join(browsers, local);
+      options.scale = args.preview ? 1 / 3 : 1;
+      options.onBrowserLog = ({text}) => {
+        const rows = plan.parseDiagramBounds(text);
+        for (const row of rows ?? []) measurements.set(row.from + '/' + row.id, row);
+      };
+    }
     const {selectComposition, renderMedia, renderStill} = await import('@remotion/renderer');
-    const composition = await selectComposition({serveUrl, id: 'Promo', inputProps: props, logLevel: 'error', port});
+    const composition = await selectComposition({browserExecutable: options.browserExecutable, serveUrl, id: 'Promo', inputProps: props, logLevel: 'error', port});
     if (args.video) {
       fs.mkdirSync(path.dirname(args.video), {recursive: true});
       await renderMedia({
+        ...options,
+        ...(diagram ? {concurrency: 1, offthreadVideoCacheSizeInBytes: 64 * 1024 * 1024} : {}),
         serveUrl,
         composition,
         inputProps: props,
@@ -217,7 +247,29 @@ async function main() {
       const file = args.still.file;
       fs.mkdirSync(path.dirname(file), {recursive: true});
       const frame = Math.min(composition.durationInFrames - 1, Math.max(0, Math.round(args.still.sec * props.fps)));
-      await renderStill({serveUrl, composition, inputProps: props, frame, output: file, imageFormat: 'jpeg', jpegQuality: 90, overwrite: true, logLevel: 'error', port});
+      const still = {...options, serveUrl, composition, inputProps: props, imageFormat: 'jpeg', jpegQuality: 90, overwrite: true, logLevel: 'error', port};
+      if (args.storyboard) {
+        const {openBrowser} = await import('@remotion/renderer');
+        const browser = await openBrowser('chrome', {browserExecutable: options.browserExecutable, logLevel: 'error'});
+        try {
+          const beats = recipe.scenes[0].diagram.beats;
+          for (const [i, b] of beats.entries()) {
+            await renderStill({...still, puppeteerInstance: browser, frame: b.cueFrame, output: path.join(path.dirname(file), 'beat-' + i + '.jpg')});
+            progress(.1 + .85 * (i + 1) / beats.length);
+          }
+          fs.copyFileSync(path.join(path.dirname(file), 'beat-0.jpg'), file);
+        } finally {
+          await browser.close({silent: true});
+        }
+      } else {
+        await renderStill({...still, frame, output: file});
+      }
+    }
+    if (diagram && args.layout) {
+      if (!measurements.size) throw new Error('No diagram measurements received. Check the SVG stage and fonts.');
+      layout.push(...measurements.values());
+      layout.sort((a,b) => a.from - b.from);
+      fs.writeFileSync(args.layout, JSON.stringify(layout));
     }
     progress(1);
     out({ok: true, duration: Math.round(duration * 1000) / 1000, video: args.video, still: args.still ? args.still.file : null, layout: args.layout});

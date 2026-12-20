@@ -336,6 +336,7 @@ fn has_luau(dir: &Path, depth: u32, seen: &mut u32) -> bool {
 }
 
 pub fn is_game(path: &str) -> bool {
+    if !crate::extensions::enabled("roblox"){return false}
     match saved().iter().find(|p| same(p["path"].as_str().unwrap_or(""), path)) {
         Some(p) => kind_of(p) == "game",
         None => looks_roblox(Path::new(path)),
@@ -343,6 +344,7 @@ pub fn is_game(path: &str) -> bool {
 }
 
 pub fn has_shorts(path: &str) -> bool {
+    if !crate::extensions::enabled("shorts"){return false}
     match saved().iter().find(|p| same(p["path"].as_str().unwrap_or(""), path)) {
         Some(p) => p["shorts"].as_bool().unwrap_or_else(|| kind_of(p) == "game"),
         None => looks_roblox(Path::new(path)),
@@ -399,6 +401,7 @@ fn describe_with(path: &str, saved_list: &[Value]) -> Value {
     let pid = crate::app_mcp::project_id(path);
     json!({
         "name": name, "path": path, "kind": kind, "type": kind, "roblox": kind == "game",
+        "plugin_access":{"roblox":crate::extensions::enabled("roblox"), "shorts":crate::extensions::enabled("shorts")},
         "kind_set": set.is_some(), "shorts": shorts, "shorts_set": shorts_set.is_some(),
         "box": place, "box_set": box_set.is_some(),
         "icon": icon, "icon_color": icon_color,
@@ -460,9 +463,19 @@ fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value
     Ok(describe(path))
 }
 
-pub fn set_kind(path: &str, kind: &str) -> Result<Value, String> { set_saved_field(path, "kind", kind_word(Some(kind))) }
+fn check_kind(kind: Option<&str>) -> Result<(),String> {
+    if kind_word(kind)==Some("game") && !crate::extensions::enabled("roblox") {
+        return Err("Install or enable Roblox in Settings → Plugins.".into())
+    }
+    Ok(())
+}
+pub fn set_kind(path: &str, kind: &str) -> Result<Value, String> {
+    check_kind(Some(kind))?;
+    set_saved_field(path, "kind", kind_word(Some(kind)))
+}
 pub fn set_box(path: &str, place: &str) -> Result<Value, String> { set_saved_field(path, "box", box_word(Some(place))) }
 pub fn set_shorts(path: &str, on: bool) -> Result<Value, String> {
+    if on && !crate::extensions::enabled("shorts"){return Err("Install or enable Shorts in Settings → Plugins.".into())}
     if !known(path) { return Err("That is not one of your projects.".into()); }
     edit_ok(|l| l.into_iter().map(|mut p| {
         if same(p["path"].as_str().unwrap_or(""), path) { p["shorts"] = json!(on); }
@@ -662,6 +675,7 @@ pub(crate) fn to_trash(_dir: &Path) -> Result<(), String> {
 }
 
 pub fn create(name: &str, parent: Option<&str>, git: bool, kind: Option<&str>) -> Result<Value, String> {
+    check_kind(kind)?;
     let asked = kind_word(kind);
     let kind = asked.unwrap_or("plain");
     let name = name.trim();
@@ -684,10 +698,15 @@ pub fn create(name: &str, parent: Option<&str>, git: bool, kind: Option<&str>) -
 }
 
 pub fn add(path: &str, kind: Option<&str>) -> Result<Value, String> {
+    add_with_git(path, kind, true)
+}
+
+pub fn add_with_git(path: &str, kind: Option<&str>, init_git: bool) -> Result<Value, String> {
+    check_kind(kind)?;
     let dir = PathBuf::from(path.trim());
     if !dir.is_dir() { return Err("That folder does not exist.".into()); }
     adopt_bible(&dir);
-    let note = start_repo(&dir, false);
+    let note = if init_git { start_repo(&dir, false) } else { String::new() };
     let path = dir.display().to_string();
     let name = describe(&path)["name"].as_str().map(str::to_string).unwrap_or_else(|| paths::base_name(&path));
     remember(&name, &path, kind);
@@ -703,7 +722,7 @@ pub fn add(path: &str, kind: Option<&str>) -> Result<Value, String> {
 /// Gives a line for the user when git failed; nothing when it worked or was not tried (no git, already in a
 /// repository, or a folder too wide for one, see `too_wide_for_git`).
 fn start_repo(dir: &Path, first_commit: bool) -> String {
-    if dir.join(".git").exists() || !git_installed() || run_git(dir, &["rev-parse", "--show-toplevel"]).0 || too_wide_for_git(dir) {
+    if dir.ancestors().any(|p|p.join(".jj").exists()) || dir.join(".git").exists() || !git_installed() || run_git(dir, &["rev-parse", "--show-toplevel"]).0 || too_wide_for_git(dir) {
         return String::new();
     }
     let (ok, text) = run_git(dir, &["init", "-q"]);

@@ -1,7 +1,7 @@
 """Paths, atomic file I/O, write-confinement, and lock-file helpers for rbxkit."""
 import contextlib, json, os, re, sys, time
 
-VERSION = "3.0.31"
+VERSION = "3.0.32"
 UPDATE_REPO = "aprilfridae/fridae"
 FORMER_REPO = "aprilfridae/fridae-studios"
 UPDATE_PUBKEY = ""
@@ -21,6 +21,21 @@ BIBLE, OLD_BIBLE = "PROJECT.md", "GAME.md"
 STUDIO_HERE = sys.platform in ("win32", "darwin")
 NO_STUDIO_HERE = ("Roblox Studio isn't available on Linux. Everything that doesn't need Studio "
                   "(projects, chats, Rojo files, Blender, textures, promos) still works.")
+
+def plugin_enabled(name, option=None):
+    """Read the host's atomic snapshot on each call, including in kept MCP workers."""
+    try:
+        with open(os.path.join(WORK, "official-plugins.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        if data.get("schema") != 1 or data["installs"].get(name) != "on":
+            return False
+        if option == "publishing":
+            return data.get("paused") is False
+        return option is None or data["options"].get(option) is True
+    except FileNotFoundError:
+        return True  # CLI with a pre-plugin host
+    except (ValueError, OSError, KeyError, AttributeError, TypeError):
+        return False
 
 def knowledge_dir():
     return KNOWLEDGE_DIR if KNOWLEDGE_DIR != _KNOWLEDGE_AT_START else os.path.join(HOME_DIR, "Knowledge")
@@ -170,7 +185,7 @@ def write_json(path, data, **options):
 
 # ------------------------------------------------------------------ write confinement
 CASE_BLIND = sys.platform in ("win32", "darwin")
-APP_FILES = ("processes.json", "usage.jsonl", "limits.json")
+APP_FILES = ("processes.json", "usage.jsonl", "limits.json", "official-plugins.json")
 APP_FOLDERS = (
     "steer", "processes", "chats", "texture-requests",
     "agent-tools", "before-undo", "tool-pictures", "tool-jobs", "antigravity", ".agents",

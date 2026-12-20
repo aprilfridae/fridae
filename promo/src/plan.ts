@@ -1,10 +1,12 @@
-// Turns a recipe (rbxpromo/recipe.py, version 1) into the composition's props and the layout of every text box.
+// Turns a recipe (rbxpromo/recipe.py, versions 1 and 2) into the composition's props and the layout of every text box.
 // Runs in Node (scripts/render.mjs bundles it with esbuild); the composition only draws what this decided, so
 // layout.json matches the video exactly.
 import metricsJson from './captions/metrics.json';
 import {CAPTION_STYLES, type CaptionPreset} from './captions/presets';
 import {layoutTitle, paginate, titleBox, type Box, type Highlight, type Metrics, type Page, type TextLayout, type Word} from './captions/paginate';
 import {PROMO_STYLES, TRANSITIONS, type PromoStyle} from './styles/index';
+import {validateDiagram, type Diagram} from './scenes/diagram';
+export {parseDiagramBounds} from './scenes/diagramBounds';
 
 const metrics = metricsJson as unknown as Metrics;
 export const WIDTH = 1080;
@@ -28,7 +30,8 @@ export type ClipScene = SceneBase & {
   volume: number;
 };
 export type TitleScene = SceneBase & {kind: 'title'; text: string; layout: TextLayout; style: PromoStyle};
-export type Scene = ClipScene | TitleScene;
+export type DiagramScene = SceneBase & {kind: 'diagram'; diagram: Diagram};
+export type Scene = ClipScene | TitleScene | DiagramScene;
 
 export type EndCard = {from: number; frames: number; title: TextLayout | null; cta: TextLayout | null; ctaBox: Box | null};
 export type MusicTrack = {src: string; trimBefore: number; segment: number; volume: number; duck: [number, number][]};
@@ -80,8 +83,29 @@ export function buildPlan(recipe: any, media: Record<string, MediaInfo>, resolve
   // scene timing: cumulative rounding keeps the total exact
   let t = 0;
   const raw = recipe.scenes as any[];
+  const diagram = raw.some(s => s.type === 'diagram' || 'diagram' in s);
+  if (recipe.version !== undefined && recipe.version !== 1 && recipe.version !== 2)
+    throw new PlanError('Unknown recipe version. Use 1 or 2.');
+  if (recipe.version === 2 && !diagram) throw new PlanError('Version 2 requires a diagram.');
+  if (diagram) {
+    const s = raw[0];
+    if (recipe.version !== 2 || raw.length !== 1 || s.type !== 'diagram' || 'clip' in s || 'title' in s)
+      throw new PlanError('Use one diagram scene in a version 2 recipe.');
+    if (Object.keys(s).some(k => !['type','duration','diagram'].includes(k)) || recipe.end_card)
+      throw new PlanError('Use only type, duration and diagram without an end card.');
+    if (recipe.size !== undefined && (!Array.isArray(recipe.size) || recipe.size.length !== 2 ||
+      recipe.size[0] !== WIDTH || recipe.size[1] !== HEIGHT)) throw new PlanError('Diagram size must be 1080 × 1920.');
+    if (fps !== 30) throw new PlanError('Diagrams require 30 fps.');
+    if (!Number.isFinite(s.duration) || s.duration < 1 / fps || s.duration > 45 || Math.abs(s.duration * fps - Math.round(s.duration * fps)) >= 1e-6)
+      throw new PlanError('Diagram duration must be positive and at most 45 seconds.');
+    try {
+      validateDiagram(s.diagram, Math.round(s.duration * fps));
+    } catch (err) {
+      throw new PlanError(err instanceof Error ? err.message : String(err));
+    }
+  }
   const bounds = raw.map((s) => {
-    const d = 'title' in s ? Number(s.duration) : (Number(s.out) - Number(s.in)) / Number(s.speed ?? 1);
+    const d = diagram || 'title' in s ? Number(s.duration) : (Number(s.out) - Number(s.in)) / Number(s.speed ?? 1);
     const a = Math.round(t * fps);
     t += d;
     return [a, Math.round(t * fps)];
@@ -97,6 +121,7 @@ export function buildPlan(recipe: any, media: Record<string, MediaInfo>, resolve
   const scenes: Scene[] = raw.map((s, i) => {
     const [a, b] = bounds[i];
     const base = {from: a, frames: Math.max(1, b - a), transIn: trans[i], transOut: trans[i + 1] ?? 'cut'};
+    if (diagram) return {...base, kind: 'diagram', diagram: s.diagram} as DiagramScene;
     if ('title' in s) {
       const st = (s.style && PROMO_STYLES[s.style]) || style;
       const tl = layoutTitle(String(s.title), st.title, metrics, WIDTH, HEIGHT, st.title.y, 3);
@@ -144,7 +169,9 @@ export function buildPlan(recipe: any, media: Record<string, MediaInfo>, resolve
   const caps = recipe.captions;
   if (caps && caps.source !== 'none' && words && words.length) {
     const name = caps.style ?? style.captions;
-    const preset = CAPTION_STYLES[name];
+    const original = CAPTION_STYLES[name];
+    // Keep the lower band (1240–1498) free for subtitles throughout the film.
+    const preset = diagram && original ? {...original, y: 0.715, size: Math.min(3.2, original.size), maxLines: Math.min(2, original.maxLines)} : original;
     if (!preset) throw new PlanError(`Unknown caption style '${name}'. Allowed: ${Object.keys(CAPTION_STYLES).join(', ')}.`);
     const cuts = bounds.slice(1).map(([a]) => a / fps);
     const pages = paginate(words, {style: preset, metrics, width: WIDTH, height: HEIGHT, cuts, highlight: (caps.highlight ?? 'auto') as Highlight, duration: (end ? end.from : frames) / fps});

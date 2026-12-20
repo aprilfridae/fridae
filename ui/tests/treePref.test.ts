@@ -18,3 +18,11 @@ test("Project folder only changes this draft, even for two chats in the same pro
   choice.setTreePref("/studio", true);
   assert.equal(choice.wantsTree("/studio"), true);
 });
+
+test("explicit workspace selection belongs only to this draft and project", () => {
+  choice.setTreePref("/demo", true, "jj");
+  assert.equal(choice.workspaceFor("/demo"), "jj");
+  assert.equal(choice.workspaceFor("/else"), undefined);
+  choice.startTreeDraft();
+  assert.equal(choice.workspaceFor("/demo"), undefined);
+});

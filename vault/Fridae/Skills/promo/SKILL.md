@@ -1,16 +1,46 @@
 ---
 name: promo
-description: "Promo videos: making a TikTok/Shorts/Reels promo for a game with rbx_promo. Making a vertical promo video (TikTok, YouTube Shorts, Instagram Reels) for a Roblox game from the user's gameplay clips - what makes one work, picking moments with probe, writing the promo.json recipe, rendering with rbx_promo, checking the result, the post caption and hashtags, music and voiceover rules. Use for any promo, trailer, TikTok, Short, Reel or \"make a video of my game\" request."
+description: "Original animated explainers without uploaded clips using rbx_promo action explainer, plus promo videos: making a TikTok/Shorts/Reels promo for a game with rbx_promo. Making a vertical promo video (TikTok, YouTube Shorts, Instagram Reels) for a Roblox game from the user's gameplay clips - what makes one work, picking moments with probe, writing the promo.json recipe, rendering with rbx_promo, checking the result, the post caption and hashtags, music and voiceover rules. Use for any promo, trailer, TikTok, Short, Reel or \"make a video of my game\" request."
 examples:
   - "Make a TikTok promo for my game"
   - "Cut a YouTube Short from my gameplay clips"
   - "Write the caption and hashtags for the Reel"
   - "Render a trailer with rbx_promo"
-applies: game
+applies: both
 owner: app
 ---
 
-# Roblox promo videos
+# Shorts
+
+**Hook in the first second.** Show the question in motion from frame one.
+
+Use the original explainer workflow below for explicit requests to make an illustrated video, even without any uploads. Answer ordinary factual questions in chat. For edits using real footage follow the gameplay or footage sections further down. Never claim that illustrations show real events, substitute generated footage for requested evidence, or publish on the user's behalf.
+
+## Original explainers
+
+Direct the whole production from the request. Pick an audience, a question the viewer can answer after watching, and the single change they should see. Verify each central claim from primary evidence or an explicit calculation. Keep research as data, with no imported art or footage. Correct a false premise or explain a missing real-world recording. If you cannot verify the central claim, stop before rendering. Keep evidence short, include units, state uncertainty and date time-sensitive claims. Check the project style guide using guide_list and apply its palette, pacing, narration and visual conventions. Pass guide_id to snapshot it.
+
+Use rbx_promo with action explainer. Start with stage storyboard, a unique requestId and the complete storyboard object. Reuse the same requestId only for a retry. Poll action job with the returned job id. Record the production_id and numeric revision. Use these two fields for subsequent stages. action production retrieves saved files and status after a restart. action production_cancel stops the revision. Resume with stage and resume true. Use local voices. Prefer supertonic-0 (Supertonic 3 ONNX, 44.1 kHz) if the optional pack is installed. Otherwise use af_heart (Kokoro ONNX, 24 kHz). No paid models or uploads.
+
+Read the complete working example with rbx_skill action read, name promo, path references/wheel.json. Use the structure to author your own topic.
+
+The storyboard schema is explainer/1. Use short unique IDs starting with a letter. Include title, audience, hook, answer, ending and optional #RRGGBB background and accent. Three arrays are required.
+
+- claims (up to 48). Each has id, statement and support. Supply a reproducible calculation in support or a source URL in source with the supporting evidence in support. Optional date and uncertainty. No URLs elsewhere.
+- entities (up to 64). Each has id, type, optional color and short label. Place one object at center or two at upper and lower using anchor. A dial takes spokes (3–32) and a boolean marker. A sampledCopy takes source (dial ID), integer hz (1–30) and marker false. An angle takes source (sampledCopy or dial ID) without an anchor. A fold takes folds (1–24). Animate its progress from 0 to 1. A plot takes values (2–128 finite numbers), optional axis and integer offset. A flow takes nodes (2–8 short strings) and optional unit. Set reading (0–1000000) or note in a flow event. Keep axis, note and unit within 18 characters. Label illustrative quantities honestly. Carry objects between beats. Avoid overlap, tiny type and crowding.
+- beats (up to 12). Each has id, claim (claim ID), say (one complete thought), question, before, after and nonempty events. Optional display for captions like 45°, pauseAfter (0–3 seconds), sound ("shutter") and cue {"phrase":"thisBeatId","word":"spoken word","occurrence":1}. Count occurrences from one. Use clear spoken forms. Total duration must measure 20–45 seconds. Rewrite long takes. There are at most 256 events. Each event has target (entity ID), at ("start", "cue" or "end") and one or more changes. Use speedDegPerSec on a dial, progress (0–1) to reveal a plot or traverse a network, visible or highlight (booleans), or zoom (0.5–1.5). Speed changes snap to exposures. Progress and zoom interpolate toward their keyframes. Use repeated values to hold. Start with visible action, demonstrate the reason, pause before the reveal and end on a visual prediction. Do not fill time with text or arbitrary motion.
+
+A fragment illustrating one beat
+
+    {"id":"double","claim":"doubling","say":"Double the input and the output doubles too.","cue":{"phrase":"double","word":"output","occurrence":1},"events":[{"target":"line","at":"start","progress":0.5},{"target":"line","at":"cue","progress":1}]}
+
+Inspect sheet.jpg and each cue. Continue with stage preview. Play promo.mp4 with audio if available, inspect the visual change without captions, compare every claim to the motion, check the actual voice against caption timing and read the warnings. Use action production with beat_id for a replay and bounds. A silent animatic requires voice repair. Never describe it as a narrated draft. If a problem appears make one targeted revision with a fresh requestId, production_id, revision and patch such as {"entities":{"line":{"label":"Distance"}}}. Reinspect both stages. Report remaining defects. Use restore with an older revision number to recover an earlier cut as a new version.
+
+Only after inspecting the preview call stage export. Include review with short visual, audio and factual notes only for checks you actually performed. Leave unavailable checks unreviewed. Verify the exported MP4 and duration, then share the finished local file. Keep independent review separate from mechanical checks.
+
+## Footage edits
+
+
 
 You make a vertical video (1080x1920, H.264 and AAC, `.mp4`) from clips the
 user has recorded, with the `rbx_promo` tool (CLI: `rbx promo ...`). You plan
@@ -212,3 +242,9 @@ it is in `caption.txt`.
 - `check.passed` is true after the last render.
 - Caption and hashtags written; voice claims confirmed with the user.
 - Told the user where the folder is.
+
+## Style guides & publishing
+
+- Follow `[Shorts composer picks for this turn — ...]` (voice and style guide) without asking again.
+- Save a style guide (`guide_create` with `saved_from`) only when the user explicitly asks after refining a short; never auto-save or auto-update guides.
+- Use `connections` for account IDs and `schedule` with `account`/`accounts` only when asked to schedule or post.

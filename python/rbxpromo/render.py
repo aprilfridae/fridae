@@ -209,6 +209,8 @@ def render(recipe_path, out_dir=None, on_progress=None):
             on_progress(round(x, 4))
 
     base, recipe = os.path.dirname(os.path.abspath(recipe_path)), load_recipe(recipe_path)
+    if recipe.get("version") == 2:
+        raise RecipeError(["Use action explainer for original work. It measures narration and checks the preview before export."])
     problems = _caption_problems(recipe)
     if problems:
         raise RecipeError(problems)
@@ -267,12 +269,10 @@ def render(recipe_path, out_dir=None, on_progress=None):
     if guide_id:
         try:
             from rbxpromo import guides as guides_mod
-            lesson = str(recipe.get("learned_lesson") or "").strip() or (
-                f"Rendered {duration:.0f}s short ({audio_info.get('voice_model') or 'no voice'}, {audio_info.get('voice_tone') or 'normal'})"
-            )
-            updated_guide = guides_mod.learn_from_short(guide_id, lesson=lesson, source_title=first_title)
-            if updated_guide:
-                guide_name = updated_guide.get("name") or ""
+            # Style guides are explicit-save-only: read the guide's name without auto-mutating it.
+            existing_guide = guides_mod.get_guide(guide_id)
+            if existing_guide:
+                guide_name = existing_guide.get("name") or ""
         except Exception:
             pass
     card = {"id": pid, "agent": agent, "folder": folder, "video": p["promo.mp4"], "cover": p["cover.jpg"],

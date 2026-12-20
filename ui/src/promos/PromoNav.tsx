@@ -1,70 +1,53 @@
-/* Shorts sections, work in progress and the library grouped by day. */
-import { useEffect, useRef } from "preact/hooks";
-import { useStore } from "../store";
+/* The Shorts panel's rail: search, All shorts, and one row per connected account. Picking an account shows what is
+   queued and posted there, the way picking a service does in Stats. */
+import { useRef } from "preact/hooks";
+import { SearchBar } from "../sidebar/SearchBar";
 import { navListKey, useNavSlide } from "../ui/slide";
-import { chatState, completed, scope, libraryError, libraryLoading, loadPromos, dayGroups, herePromos, lib, makingNow, pickNow, prChats, promoLen, promoName, promoPick, promoSrc, qualityPassed, setChats } from "./lib";
-import { Segmented } from "../ui/Segmented";
+import { connections, schedule } from "./data";
+import { useGallery } from "./lib";
+import { shortsAccount, shortsOpen, shortsQuery } from "./library";
+import { connectionId, connectionReady, platformName, PLATFORMS, type Connection } from "./model";
+import { PlatformIcon } from "./platforms";
 import "./promos.css";
+import "./shorts.css";
 
-const PLUS = <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>;
+const ALL_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2" width="4.6" height="7.4" rx="1.3" /><rect x="8.9" y="2" width="4.6" height="4.4" rx="1.3" /><rect x="8.9" y="8.6" width="4.6" height="5.4" rx="1.3" /><rect x="2.5" y="11.6" width="4.6" height="2.4" rx="1.1" /></svg>;
+export const handleOf = (a: Connection) => a.handle || a.account_name || a.name;
+export const byService = (list: Connection[]) => PLATFORMS.flatMap((p) => list.filter((a) => a.platform === p)).concat(list.filter((a) => !PLATFORMS.includes(a.platform)));
 
 export function PromoNav() {
-  const filter = scope.use(), error = libraryError.use(), loading = libraryLoading.use();
-  const cards = lib.use(), list = prChats.use(); promoPick.use();
-  const chats = useStore(s => s.chats), current = useStore(s => s.nav); useStore(s => s.saved);
-  useEffect(() => {
-    const active = list.find(x => promoPick.get() === "chat:" + x.agent);
-    const card = active && completed(active);
-    if (card) promoPick.set(card.id);
-    if (list.some(completed)) setChats(list.filter(x => !completed(x)));
-  }, [list, cards.size, pickNow()]);
-  useEffect(() => {
-    const delays = list.map(x => x.at + 10000 - Date.now()).filter(t => t > 0);
-    if (!delays.length) return;
-    const timer = setTimeout(() => prChats.poke(), Math.min(...delays) + 20);
-    return () => clearTimeout(timer);
-  });
-  const on = pickNow(), making = makingNow(), groups = dayGroups(herePromos(), Date.now());
+  const accounts = byService(connections.watch().items), items = schedule.watch().items;
+  const total = useGallery(items).size;
+  const account = shortsAccount.use(), query = shortsQuery.use();
+  const here = accounts.some((a) => connectionId(a) === account) ? account : "";
   const nav = useRef<HTMLElement>(null), pill = useRef<HTMLSpanElement>(null);
-  useNavSlide(nav, pill, ".st-menu button.on", on);
-  const row = (id: string, inner: any, label?: string) => (
-    <li key={id}><button data-short={id} class={on === id ? "on" : ""} aria-current={on === id ? "page" : undefined} aria-label={label} onClick={() => promoPick.set(id)}>{inner}</button></li>
+  useNavSlide(nav, pill, ".st-menu button.on", here, { freshKey: accounts.map(connectionId).join(",") });
+  const pick = (id: string) => { shortsAccount.set(id); shortsOpen.set(""); };
+  const row = (id: string, icon: any, name: string, note: any, tip?: string) => (
+    <li key={id || "all"}><button type="button" data-acct={id} class={here === id ? "on" : ""} aria-current={here === id ? "page" : undefined} title={tip} onClick={() => pick(id)}>
+      {icon}<span>{name}</span>{note}
+    </button></li>
   );
   return (
-    <nav class="st-nav-in pr-nav" ref={nav} aria-label="Shorts" onKeyDown={navListKey(nav, "[data-short]")}>
-      <span class="slide-hi" ref={pill} aria-hidden="true" />
-      <ul class="st-menu">
-        {row("new", [PLUS, <span>New short</span>])}
-        {row("guides", [<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M3 12V4a2 2 0 0 1 2-2h8v12H5a2 2 0 0 1 0-4h8M6 5h4"/></svg>, <span>Style guides</span>])}
-        {row("publish", [<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="2" y="3.5" width="12" height="10.5" rx="2"/><path d="M5 2v3m6-3v3M2 7h12"/></svg>, <span>Publish &amp; schedule</span>])}
-      </ul>
-      <div class="pr-scope">
-        <Segmented<typeof filter> cls="seg" label="Filter shorts" value={filter} options={[
-          {value:"chat", label:"This chat", off:!current.chat}, {value:"project", label:"This project", off:!current.proj}, {value:"all", label:"All"}
-        ]} onPick={value => { scope.set(value); if (pickNow() !== on) promoPick.set("new"); }} />
+    <>
+      <div class="sb-morph sf-search">
+        <SearchBar id="shorts-search" label="Search shorts" placeholder="Search shorts" value={query} onValue={(v) => shortsQuery.set(v)} />
       </div>
-      {error && !loading ? <p class="pr-empty" role="alert">{error} <button class="linkish" onClick={() => loadPromos()}>Retry</button></p>
-        : !groups.length && !making.length && <p class="pr-empty">{loading ? "Loading shorts…" : "No shorts here yet."}</p>}
-      {making.length > 0 && (
-        <div class="st-group"><h3 id="pr-g-making">Making now</h3>
-          <ul class="st-menu" role="group" aria-labelledby="pr-g-making">
-            {making.map((x) => {
-              const p = chats.find((c) => c.id === x.agent), state = chatState(p, x.at).split(" · ")[0], title = p?.name || x.title;
-              return row("chat:" + x.agent, [p?.busy ? <span class="pr-spin" aria-hidden="true" /> : <span class="pr-idle" aria-hidden="true" />, <span>{title}</span>, <small class="pr-n">{state}</small>], `${title}: ${state}`);
+      <nav class="st-nav-in pr-nav" ref={nav} aria-label="Shorts by account" onKeyDown={navListKey(nav, "[data-acct]")}>
+        <span class="slide-hi" ref={pill} aria-hidden="true" />
+        <ul class="st-menu">{row("", ALL_ICON, "All shorts", total ? <small class="pr-n">{total}</small> : null)}</ul>
+        {accounts.length > 0 && <div class="st-group"><h3 id="pr-g-accts">Accounts</h3>
+          <ul class="st-menu" role="group" aria-labelledby="pr-g-accts">
+            {accounts.map((a) => {
+              const id = connectionId(a), queued = items.filter((x) => x.account === id && (x.status === "scheduled" || x.status === "posting")).length;
+              const who = platformName(a.platform) + " " + handleOf(a);
+              return row(id, <span class="us-dot"><PlatformIcon id={a.platform} size={14} /></span>, handleOf(a),
+                !connectionReady(a) ? <small class="pr-n pr-warn">{a.expired ? "Expired" : "Off"}</small> : queued ? <small class="pr-n">{queued} queued</small> : null,
+                !connectionReady(a) ? `${who}: ${a.expired ? "sign-in expired" : "not connected"}` : queued ? `${who}: ${queued} queued` : who);
             })}
           </ul>
-        </div>
-      )}
-      {groups.map(([label, xs], g) => (
-        <div class="st-group"><h3 id={"pr-g-" + g}>{label}</h3>
-          <ul class="st-menu" role="group" aria-labelledby={"pr-g-" + g}>
-            {xs.map((c) => {
-              const ok = qualityPassed(c), name = promoName(c);
-              return row(c.id, [<img class="pr-thumb" src={promoSrc(c, "cover")} alt="" loading="lazy" />, <span>{name}</span>, ok ? <small class="pr-n">{promoLen(c.duration)}</small> : <small class="pr-n pr-warn">Check</small>], name + (ok ? "" : ": its check found something"));
-            })}
-          </ul>
-        </div>
-      ))}
-    </nav>
+        </div>}
+      </nav>
+    </>
   );
 }

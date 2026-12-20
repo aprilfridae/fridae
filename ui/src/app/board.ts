@@ -463,8 +463,9 @@ function bdOpen(on: boolean) {
 export const overPage = () => hasOpenModal() || !!document.querySelector(".dlg-wrap:not([hidden]), #light.on, .pal[aria-modal=true]");
 export const takesFiles = () => app.view === "chat" && !overPage();
 const addFile = (file: File) => fridaeApp().chat.addFile(file);
-const dropTarget = () => (app.view === "promos" ? (fridaeApp().promos.dragIn(), docEl("pr-form")) : composerEl());
-export const dropOff = () => { composerEl()?.classList.remove("drop"); docEl("pr-form")?.classList.remove("drop"); };
+/* Files go to a chat: the Shorts panel only shows what has been made, so nothing lands there. */
+const dropTarget = () => (app.view === "promos" ? null : composerEl());
+export const dropOff = () => { composerEl()?.classList.remove("drop"); };
 export const addClips = (paths: string[]) => { dropOff(); fridaeApp().chat.addClips(paths); };
 export const attachedHere = (e: any) => { dropOff(); fridaeApp().chat.attached(e); };
 
@@ -542,10 +543,6 @@ export function bindBoardAndGlobalListeners() {
     if (!e.dataTransfer?.files.length) return;
     e.preventDefault();
     if (overPage()) return;
-    if (app.view === "promos") {
-      void fridaeApp().promos.drop([...e.dataTransfer.files]);
-      return;
-    }
     if (takesFiles()) [...e.dataTransfer.files].forEach(addFile);
   });
 

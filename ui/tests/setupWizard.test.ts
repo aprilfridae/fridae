@@ -35,7 +35,7 @@ test("first run picks only a confirmed local chat provider, preserving a usable 
   assert.equal(firstDefault([], "claude", "chatgpt"), "");
 });
 test("settings search finds named rows inside folded sections without loading them", () => {
-  for(const [q,page] of [["CODEX","ais"],["new chat","general"],["LAN sync","about"],["Roblox studio","computers"],["history","memory"],["font size","appearance"],["skills","skills"]]) {
+  for(const [q,page] of [["CODEX","ais"],["new chat","general"],["LAN sync","about"],["Roblox studio","roblox"],["history","memory"],["font size","appearance"],["skills","skills"]]) {
     assert.equal(searchSettings(q)[0]?.page,page,q);
   }
   assert.ok(searchSettings("  api   keys ").some(x => x.target === "set-env-keys"));
@@ -61,4 +61,19 @@ test("AIs search excludes Studio mode roles and keeps image and API controls", (
   for (const query of ["lead AI", "expert models"]) assert.deepEqual(searchSettings(query), []);
   assert.equal(searchSettings("image generation")[0]?.target, "set-ai-images");
   assert.equal(searchSettings("API keys")[0]?.target, "set-env-keys");
+});
+
+test("settings search opens the marketplace, individual plugin pages and workspace method", () => {
+  for (const [query, page, target] of [
+    ["official plugins", "plugins", "plugin-catalog"],
+    ["Fridae Vault", "vault", "set-fridae-vault"],
+    ["playtest", "roblox", "set-studio"],
+    ["Shorts panel", "shorts", "set-panels"],
+    ["jj", "workspaces", "workspace-choice"],
+    ["git worktree", "workspaces", "workspace-choice"],
+  ]) {
+    const row = searchSettings(query)[0];
+    assert.equal(row?.page,page,query);
+    assert.equal(row?.target,target,query);
+  }
 });

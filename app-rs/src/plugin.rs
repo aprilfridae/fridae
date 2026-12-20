@@ -123,6 +123,7 @@ fn live_connected(l: &Live, now: f64) -> bool {
 }
 
 fn studio_allowed() -> bool {
+    if !crate::extensions::job("roblox", "studio-bridge"){return false}
     if std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) { return false; }
     #[cfg(test)]
     if !TEST_STUDIO.with(|s| s.get()) { return false; }
@@ -225,7 +226,7 @@ pub fn context_note(after: u64) -> (String, u64) {
             lines.push("Nothing is selected in Studio right now.".to_string());
         }
         let fresh: Vec<&Value> = l.logs.iter().filter(|e| e["seq"].as_u64().unwrap_or(0) > after).collect();
-        if !fresh.is_empty() {
+        if crate::extensions::option("studioLogs") && !fresh.is_empty() {
             lines.push(format!("New in Studio's output since your last turn ({} lines, newest last):", fresh.len()));
             for e in fresh.iter().rev().take(15).rev() {
                 lines.push(format!("- [{} {}] {}", e["dm"].as_str().unwrap_or(""), e["level"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or("")));
@@ -439,7 +440,7 @@ pub fn start() {
             let secret = token();
             let url = req.url().to_string();
             let path = url.split('?').next().unwrap_or("");
-            let allowed = is_local(&req) && secret.len() >= 32 && crate::remote_common::same(&head(&req, "X-Fridae"), &secret)
+            let allowed = studio_allowed() && is_local(&req) && secret.len() >= 32 && crate::remote_common::same(&head(&req, "X-Fridae"), &secret)
                 && *req.method() == Method::Post && path == "/plugin/sync";
             let resp = if allowed {
                 let body = body_json(&mut req, BODY_MOST);

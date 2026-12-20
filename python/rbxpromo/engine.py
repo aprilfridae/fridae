@@ -161,8 +161,13 @@ def status():
     return {"node": node, "renderer": has["renderer"], "browser": has["browser"], "whisper": has["whisper"],
             "voice": has["voice"], "ready": not missing, "missing": missing, "download_mb": sum(_SIZE_MB[s] for s in missing)}
 
-def require_ready():
+def require_ready(steps=None):
     st = status()
+    if steps is not None:
+        missing = [step for step in st["missing"] if step in steps]
+        if missing:
+            raise EngineError("Missing Shorts components: " + ", ".join(missing) + ". Run the Shorts engine installer to repair it.")
+        return
     if not st["ready"]:
         raise EngineError("The promo engine is not fully installed (missing: " + ", ".join(st["missing"])
                           + f"). Run `python3 -m rbxpromo.engine install` (about {st['download_mb']} MB left to download); "
@@ -198,7 +203,7 @@ def node_cmd(script, *args):
     return [node, script] + list(args)
 
 def _binary(name):
-    require_ready()
+    require_ready({"renderer"})
     folder = _compositor_dir()
     exe = os.path.join(folder, name + (".exe" if os.name == "nt" else "")) if folder else None
     if not exe or not os.path.isfile(exe):

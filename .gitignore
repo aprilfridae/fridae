@@ -13,7 +13,9 @@ build-out/
 .venv/
 .superpowers/
 engine/
-promo/node_modules/
+# Local dependencies may be directories or links into the installed engine.
+/node_modules
+/promo/node_modules
 vault/.obsidian/
 vault/.trash/
 # the user's notes and skill library when running from source (home is the repo folder then)

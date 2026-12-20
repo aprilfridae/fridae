@@ -1,0 +1,23 @@
+{
+  "id": "shorts",
+  "version": 1,
+  "hostApi": 1,
+  "name": "Shorts",
+  "capabilities": [
+    "shorts",
+    "library",
+    "render",
+    "publish",
+    "stats"
+  ],
+  "settings": [
+    "panel",
+    "accounts",
+    "voice",
+    "renderer"
+  ],
+  "jobs": [
+    "publish",
+    "guide-receipts"
+  ]
+}

@@ -79,10 +79,32 @@
   .sf-fold > .sf-fold-head > svg, .sf-fold-grow, .sf-fold-grow .wg-grow-in { transition: none; }
 }
 
+/* Publishing accounts: a section for each service, its accounts listed under it without rules between them. */
+.pub-name { display: inline-flex; align-items: center; gap: 8px; }
+.pub-name svg { flex: none; color: var(--dim); }
+#sd .pub-acct .sr-in { flex-wrap: nowrap; }
+.pub-acct .sr-ctl .danger { order: -1; }
+.pub-edit { padding-bottom: 12px; }
+.pub-edit .pub-creds { margin-top: 3px; }
+.pub-acct .sr-text > p { padding-left: 23px; overflow-wrap: anywhere; }
+.pub-acct .sr > .wg-grow { margin-top: 0; }
+.pub-acct .pub-action { overflow: hidden; }
+.pub-action > span { display: block; }
+.pub-handle { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; text-align: left; color: var(--dim); }
+.pub-handle > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pub-handle svg { flex: none; transition: transform var(--t-mid) var(--ease); }
+.pub-handle[aria-expanded=true] svg { transform: rotate(180deg); }
+.pub-handle:hover { color: var(--text); }
+.pub-handle .warn { color: var(--warn-ink); }
+.pub-edit .linkish { font-size: 12px; margin-top: 10px; }
+.pub-ask { color: var(--text); }
+.pub-gone { display: flex; align-items: center; gap: 8px; margin: 0 16px 12px; color: var(--dim); font-size: 12.5px; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .pub-handle svg { transition: none; } }
+
 /* Keep account actions on the same trailing edge as settings controls. */
 @container settings (min-width: 520px) {
-  :is(#set-publishing, #set-elevenlabs) .c-row > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
-  :is(#set-publishing, #set-elevenlabs) .c-row small { grid-column: 1; overflow-wrap: anywhere; }
-  :is(#set-publishing, #set-elevenlabs) .c-row .act { grid-column: 2; grid-row: 1 / span 3; margin: 0; align-self: center; }
-  :is(#set-publishing, #set-elevenlabs) .c-row > div > :has(.pub-creds) { grid-column: 1 / -1; }
+  #set-elevenlabs .c-row > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 16px; }
+  #set-elevenlabs .c-row small { grid-column: 1; overflow-wrap: anywhere; }
+  #set-elevenlabs .c-row .act { grid-column: 2; grid-row: 1 / span 3; margin: 0; align-self: center; }
+  #set-elevenlabs .c-row > div > :has(.pub-creds) { grid-column: 1 / -1; }
 }

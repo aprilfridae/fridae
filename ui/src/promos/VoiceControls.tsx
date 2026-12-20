@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "preact/hooks";
-import { isCaramelVoice, isElevenLabsVoice, tones, voiceList, voiceReady, type Voice } from "./model";
+import { defaultVoiceOptions, isCaramelVoice, tones, voiceList, voiceReady, type Voice } from "./model";
 import { playback, speak, stopVoice, tts } from "./voice";
 
 export function VoiceFields({ value, change, disabled, defaults }: {
@@ -8,18 +8,17 @@ export function VoiceFields({ value, change, disabled, defaults }: {
   const engine = tts.use();
   const list = voiceList(engine, defaults);
   const caramel = isCaramelVoice(value.voice);
-  const eleven = isElevenLabsVoice(value.voice);
   const hasSelected = list.some(([id]) => id === value.voice);
   return <div class="pr-voices">
     <select class="r-sel" aria-label="Voice" disabled={disabled} value={value.voice} onChange={e => change({ voice: e.currentTarget.value })}>
       {list.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       {!hasSelected && value.voice && <option value={value.voice}>{value.voice}</option>}
     </select>
-    {!eleven && <>
-      <select class="r-sel" aria-label="Tone" disabled={disabled || !caramel} value={value.tone} onChange={e => change({ tone: e.currentTarget.value })}>
+    {caramel && <>
+      <select class="r-sel" aria-label="Tone" disabled={disabled} value={value.tone} onChange={e => change({ tone: e.currentTarget.value })}>
         {tones.map(t => <option value={t}>{t[0].toUpperCase() + t.slice(1)}</option>)}
       </select>
-      <select class="r-sel" aria-label="Quality" disabled={disabled || !caramel} value={value.best_of} onChange={e => change({ best_of: Number(e.currentTarget.value) })}>
+      <select class="r-sel" aria-label="Quality" disabled={disabled} value={value.best_of} onChange={e => change({ best_of: Number(e.currentTarget.value) })}>
         {[2, 3].includes(value.best_of) && <option value={value.best_of}>Best of {value.best_of}</option>}
         <option value="4">Best of 4</option><option value="1">Fast (1 take)</option>
       </select>
@@ -31,7 +30,7 @@ export function Listen({ text, reply, options }: { text: string; reply?: object;
   const owner = useRef(reply || {}).current, state = playback.use(), engine = tts.use();
   const here = state?.owner === owner ? state : null, active = here && !here.error;
   useEffect(() => () => stopVoice(owner), [owner]);
-  const chosen = options?.voice || engine?.settings?.voice;
+  const chosen = options?.voice || defaultVoiceOptions(engine).voice;
   if (!voiceReady(engine, chosen)) return null;
   const title = active ? (here.loading ? "Cancel preview" : "Stop") : reply ? "Listen" : "Preview voice";
   return <>

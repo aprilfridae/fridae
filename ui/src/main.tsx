@@ -29,10 +29,12 @@ import "./project/issues.css";
 import "./project/projectScripts.css";
 import "./ui/window.css";
 import "./ui/slide.css";
+import "./promos/shorts.css";
+import "./chat/shortsMenus.css";
 import { ChatMain, TopBar, chat } from "./chat/index";
 import { onEngine } from "./promos/engine";
-import { addPaths, promoPick, promoProj, upsert } from "./promos/lib";
-import { attach } from "./promos/files";
+import { upsert } from "./promos/lib";
+import { openShort } from "./promos/library";
 import { ProjectPanel, project } from "./project/Project";
 import { WindowBar, setUpFrame } from "./ui/WindowBar";
 import { api } from "./api";
@@ -98,20 +100,9 @@ const screens: Record<string, ComponentType<any>> = {
 };
 
 const promosProxy = {
-  open: () => import("./promos/Promos").then((m) => m.promos.open()), add: upsert, addPaths, onEngine,
-  drop(files: File[]) {
-    const guide = promoPick.get() === "guides" && !!document.getElementById("pr-form");
-    if (!guide) promoPick.set("new");
-    return attach(files, guide);
-  },
-  dragIn: () => { if (!document.getElementById("pr-form")) promoPick.set("new"); },
-  show(id: string, agent?: string) {
-    void import("./promos/Promos").then((m) => m.promos.show(id, agent)).catch(() => {
-      const k = promoProj(agent), cur = store.get().nav.proj;
-      promoPick.set(id);
-      if (k && k !== cur) host.showProject(k, "promos"); else host.setView("promos");
-    });
-  },
+  open: () => import("./promos/Promos").then((m) => m.promos.open()), add: upsert, onEngine,
+  /* From a chat's "Open in Shorts": the panel opens on that short. */
+  show: (id: string) => openShort(id),
 };
 
 function mount(name: string, el: Element, props?: Record<string, unknown>) {

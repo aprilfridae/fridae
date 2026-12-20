@@ -37,8 +37,9 @@ pub struct ChatTree {
 }
 
 impl ChatTree {
+    pub fn is_jj(&self)->bool {self.branch.starts_with("jj/") && Path::new(&self.path).starts_with(root().join("jj"))}
     pub fn json(&self) -> Value {
-        json!({"path": self.path, "branch": self.branch, "base": self.base, "sub": self.sub, "folder": self.folder().display().to_string()})
+        json!({"method": if self.is_jj(){"jj"}else{"git"}, "path": self.path, "branch": self.branch, "base": self.base, "sub": self.sub, "folder": self.folder().display().to_string()})
     }
 
     /// A saved worktree, only where Fridae makes them: a chat file can never point a chat's AI at another folder.
@@ -57,7 +58,7 @@ impl ChatTree {
     }
 
     /// The worktree is there and checked out.
-    pub fn present(&self) -> bool { Path::new(&self.path).join(".git").exists() }
+    pub fn present(&self) -> bool { if self.is_jj(){return crate::jj::valid(self)} Path::new(&self.path).join(".git").exists() }
 }
 
 /// Where chats' worktrees go.
@@ -122,6 +123,9 @@ pub(crate) fn branch_exists(top: &Path, branch: &str) -> bool {
 
 /// Whether `project` can have chats in worktrees, and if not, why not (for the choice's note).
 pub fn refusal(project: &Path) -> Option<String> {
+    crate::jj::choose(project,&crate::extensions::method()).err()
+}
+pub fn git_refusal(project:&Path)->Option<String>{
     if !projects::git_installed() {
         return Some("Git is not installed on this computer.".into());
     }
@@ -146,7 +150,10 @@ fn sub_of(project: &Path, top: &Path) -> String {
 
 /// Make a chat's worktree: a new branch from the project's current branch, checked out in its own folder.
 pub fn create(project: &Path, words: &str) -> Result<ChatTree, String> {
-    if let Some(why) = refusal(project) { return Err(why); }
+    create_using(project,words,&crate::extensions::method())
+}
+pub fn create_using(project:&Path,words:&str,method:&str)->Result<ChatTree,String>{
+    if crate::jj::choose(project,method)?=="jj"{return crate::jj::make(project,words)}
     let (on_branch, name) = projects::git_in(project, &["symbolic-ref", "--short", "-q", "HEAD"]);
     let base = if on_branch && !name.trim().is_empty() {
         name.trim().to_string()
@@ -165,12 +172,16 @@ pub fn copy_for_chat(project: &Path, name: &str) -> Result<(ChatTree, String), S
 
 /// Fingerprint the copied edits so the lead cannot change between workers unnoticed.
 pub(crate) fn copy_for_worker(project: &Path, name: &str) -> Result<(ChatTree, String, [u8; 32]), String> {
+    copy_using(project,name,&crate::extensions::method())
+}
+pub(crate) fn copy_using(project:&Path,name:&str,method:&str)->Result<(ChatTree,String,[u8;32]),String>{
+    if crate::jj::choose(project,method)?=="jj"{let t=crate::jj::make(project,name)?;let base=t.base.clone();return Ok((t,base,[0;32]))}
     let top = top_of(project).ok_or("The project is not a Git repository.")?;
     let head = checked(&top, &["rev-parse", "--verify", "HEAD"])?;
     if !checked(project, &["ls-files", "--unmerged", "-z", "--", "."])?.is_empty() {
         return Err("Resolve the project's Git conflicts before moving this chat.".into());
     }
-    let tree = create(project, name)?;
+    let tree = create_using(project, name,"git")?;
     match copy_changes(project, &top, &tree, &head) {
         Ok(digest) => Ok((tree, head, digest)),
         Err(e) => {
@@ -187,6 +198,7 @@ fn checked(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 // Only called on a newly allocated worktree before it is exposed to a chat.
 pub fn discard_copy(project: &Path, tree: &ChatTree, head: &str) {
+    if tree.is_jj(){return crate::jj::discard(project,tree)}
     if tree.present() && under_root(Path::new(&tree.path)) && on_branch(tree)
         && projects::git_in(project, &["worktree", "remove", "--force", &tree.path]).0 {
         let _ = projects::git_in(project, &["update-ref", "-d", &format!("refs/heads/{}", tree.branch), head]);
@@ -318,6 +330,7 @@ fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Resu
 /// The worktree of a chat forked from a chat that has one: a branch of its own, started where `from`'s branch is now
 /// (its last commit), whose pull request goes where `from`'s would.
 pub fn fork(project: &Path, from: &ChatTree, words: &str) -> Result<ChatTree, String> {
+    if from.is_jj(){if !from.present(){return Err("The jj workspace is unavailable.".into())} return crate::jj::make(&from.folder(),words)}
     if !branch_exists(&top_of(project).ok_or("The project is not a git repository.")?, &from.branch) {
         return Err(format!("The chat's branch {} is gone.", from.branch));
     }
@@ -360,6 +373,7 @@ fn make(project: &Path, words: &str, start: &str, base: &str) -> Result<ChatTree
 /// The worktree again, from its branch, when its folder is gone (the chat was deleted and put back, or the folder
 /// was removed by hand).
 pub fn restore(project: &Path, tree: &ChatTree) -> Result<(), String> {
+    if tree.is_jj() && !tree.present(){return Err("Restore this jj workspace before continuing.".into())}
     if tree.present() { return Ok(()); }
     let path = Path::new(&tree.path);
     if !under_root(path) { return Err("The chat's worktree is outside Fridae's work folder.".into()); }
@@ -398,6 +412,8 @@ pub fn commit_all(tree: &ChatTree, message: &str) -> Result<bool, String> {
 
 /// The folder goes, the branch stays: leftovers are committed on it first.
 pub fn release(project: &Path, tree: &ChatTree, chat_name: &str) -> Result<(), String> {
+    // Preserve jj workspaces and unsnapshotted files for review after a chat closes.
+    if tree.is_jj(){return Ok(())}
     let path = Path::new(&tree.path);
     if !under_root(path) { return Err("The chat's worktree is outside Fridae's work folder.".into()); }
     if !tree.present() { return Ok(()); }
@@ -413,6 +429,7 @@ pub fn release(project: &Path, tree: &ChatTree, chat_name: &str) -> Result<(), S
 /// The worktree has the chat's own branch checked out (not a detached HEAD a stopped rebase or a checkout left, nor
 /// another branch): what is committed there is what its pull request sends.
 pub(crate) fn valid_worker(tree: &ChatTree) -> bool {
+    if tree.is_jj(){return crate::jj::valid(tree)}
     let root = Path::new(&tree.path);
     let folder = tree.folder();
     tree.present() && under_root(root) && folder.is_dir() && canon(&folder).starts_with(canon(root))
@@ -420,6 +437,7 @@ pub(crate) fn valid_worker(tree: &ChatTree) -> bool {
 }
 
 pub fn on_branch(tree: &ChatTree) -> bool {
+    if tree.is_jj(){return false}
     let (ok, head) = projects::git_in(Path::new(&tree.path), &["symbolic-ref", "-q", "HEAD"]);
     ok && head.trim() == format!("refs/heads/{}", tree.branch)
 }
@@ -452,8 +470,8 @@ fn keep_loose_head(tree: &ChatTree) -> Result<(), String> {
 
 /// Names that say a file holds secrets (besides `.env` and `.env.*`): keys, saved sign-ins, and the endings of keys
 /// and certificates.
-const SECRET_NAMES: [&str; 14] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials.json", "site-credentials.json", "secrets.json", "secrets.yml", "secrets.yaml", "service-account.json"];
-const SECRET_ENDS: [&str; 7] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".ppk"];
+pub(crate) const SECRET_NAMES: [&str; 14] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".npmrc", ".pypirc", ".netrc", ".git-credentials", "credentials.json", "site-credentials.json", "secrets.json", "secrets.yml", "secrets.yaml", "service-account.json"];
+pub(crate) const SECRET_ENDS: [&str; 7] = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks", ".ppk"];
 
 /// Files whose names say they hold secrets (`.env` files, keys and certificates, saved sign-ins, and the tool lists
 /// Fridae writes for an AI) in any commit the branch would send to GitHub: every commit on it no remote has yet,
@@ -479,7 +497,7 @@ pub fn secret_files(tree: &ChatTree) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
-fn looks_secret(path: &str) -> bool {
+pub(crate) fn looks_secret(path: &str) -> bool {
     let mut parts = path.rsplit('/');
     let (last, folder) = (parts.next().unwrap_or(path), parts.next());
     if folder == Some(".agents") && crate::antigravity::OWN_FILES.contains(&last) {
@@ -496,6 +514,7 @@ fn looks_secret(path: &str) -> bool {
 /// What the chat's worktree chip shows: its branch, how many commits it has that its base doesn't, and how many
 /// files have changes not committed yet.
 pub fn status(tree: &ChatTree) -> Value {
+    if tree.is_jj(){return crate::jj::status(tree)}
     let dir = Path::new(&tree.path);
     let present = tree.present();
     let changes = if present { projects::changed_count(dir) } else { 0 };

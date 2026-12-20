@@ -91,7 +91,8 @@ fn worktree_swarm_uses_separate_owned_branches_from_the_lead_and_replays() {
         wait.clone(),
         &std::sync::atomic::AtomicBool::new(true),
         crate::app_mcp::exposure::Mode::Full,
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(err(&cancelled).0, "cancelled");
     assert_eq!(cancelled["structuredContent"]["done"], true);
     assert!(fast.worker_pending());
@@ -270,5 +271,63 @@ fn swarm_wait_error_ends_polling_and_stale_retries_do_not_touch_the_chat() {
     assert_eq!(a.log_snapshot().len(), before);
     assert_eq!(err(&missing).0, "run_not_found");
     assert_eq!(missing["structuredContent"]["done"], true);
+    drop_chat(&a);
+}
+
+#[test]
+fn jj_swarm_uses_distinct_workspaces_and_preserves_the_project() {
+    use crate::paths::Start;
+    let Some(jj) = crate::paths::which("jj") else {
+        return;
+    };
+    let _s = serial();
+    let a = caller(true);
+    let dir = project_dir("swarm-jj");
+    let root = Path::new(&dir);
+    assert!(
+        std::process::Command::new(jj)
+            .current_dir(root)
+            .args(["git", "init", "--no-colocate", "."])
+            .run_output()
+            .unwrap()
+            .status
+            .success()
+    );
+    fs::write(root.join("a.txt"), "source").unwrap();
+    a.set_running_for_test(false);
+    assert!(a.set_project(&dir));
+    a.want_workspace(true, Some("jj")).unwrap();
+    assert!(a.ready_tree("lead"));
+    let lead = a.tree().unwrap();
+    assert!(lead.is_jj());
+    assert!(!root.join(".git").exists());
+    fs::write(lead.folder().join("a.txt"), "lead").unwrap();
+    a.set_running_for_test(true);
+    let r = ok(&call(
+        &a,
+        "worktree_swarm",
+        json!({"action":"start","tasks":[{"title":"One","message":"Test A"},{"title":"Two","message":"Test B"}]}),
+    ));
+    until("workers to settle", || {
+        agents::helpers_of(&a.id)
+            .iter()
+            .all(|w| !w.worker_pending())
+    });
+    let w = r["workers"].as_array().unwrap();
+    assert_eq!(w.len(), 2);
+    assert_eq!(w[0]["base"], w[1]["base"]);
+    assert_ne!(w[0]["folder"], w[1]["folder"]);
+    for row in w {
+        assert_eq!(row["method"], "jj");
+        let f = Path::new(row["folder"].as_str().unwrap()).join("a.txt");
+        assert_eq!(fs::read_to_string(&f).unwrap(), "lead");
+        fs::write(f, "worker").unwrap();
+        agents::purge_helper(row["chatId"].as_str().unwrap());
+    }
+    assert_eq!(
+        fs::read_to_string(lead.folder().join("a.txt")).unwrap(),
+        "lead"
+    );
+    assert_eq!(fs::read_to_string(root.join("a.txt")).unwrap(), "source");
     drop_chat(&a);
 }

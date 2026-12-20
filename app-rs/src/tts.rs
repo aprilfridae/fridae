@@ -1,4 +1,5 @@
-//! Local text-to-speech with Caramel-2 (https://github.com/naklecha/caramel-2, Apache 2.0 by Cloudy):
+//! Supertonic 3 runs offline on the Shorts engine’s Node + ONNX Runtime.
+//! Optional local text-to-speech with Caramel-2 (https://github.com/naklecha/caramel-2, Apache 2.0 by Cloudy):
 //! `rbx tts` runs Caramel-2 locally on Apple Silicon (MLX), NVIDIA GPU (MLX-CUDA / PyTorch), or CPU
 //! (PyTorch). Weights (~2.4 GB) and an isolated runtime live under `<app_data>/tts/caramel-2/` beside
 //! `stt/` and `rag/`, so nothing is installed system-wide and speech never leaves this computer.
@@ -22,7 +23,13 @@ pub const MODEL_NAME: &str = "Caramel-2";
 pub const MODEL_BYTES: u64 = 2_550_000_000;
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const VOICES: [&str; 2] = ["caramel-2-female", "caramel-2-male"];
-pub const ALL_VOICES: [&str; 7] = [
+const SUPERTONIC: [&str; 10] = [
+    "supertonic-0", "supertonic-1", "supertonic-2", "supertonic-3", "supertonic-4",
+    "supertonic-5", "supertonic-6", "supertonic-7", "supertonic-8", "supertonic-9",
+];
+pub const ALL_VOICES: [&str; 17] = [
+    SUPERTONIC[0], SUPERTONIC[1], SUPERTONIC[2], SUPERTONIC[3], SUPERTONIC[4],
+    SUPERTONIC[5], SUPERTONIC[6], SUPERTONIC[7], SUPERTONIC[8], SUPERTONIC[9],
     "caramel-2-female", "caramel-2-male", "af_heart", "af_bella", "am_adam", "am_michael", "browser",
 ];
 pub const TONES: [&str; 6] = ["normal", "thinking", "happy", "excited", "serious", "shout"];
@@ -43,7 +50,7 @@ pub fn is_elevenlabs_voice(v: &str) -> bool {
     })
 }
 
-fn is_valid_voice(v: &str) -> bool {
+pub(crate) fn is_valid_voice(v: &str) -> bool {
     ALL_VOICES.contains(&v) || is_elevenlabs_voice(v)
 }
 
@@ -479,19 +486,27 @@ pub fn set_settings(body: &Value) -> Value {
 
 struct Setup {
     running: bool,
+    stopping: bool,
     step: String,
     fraction: f64,
     error: String,
     child: Option<Child>,
 }
 
-static SETUP: Mutex<Setup> = Mutex::new(Setup {
+const EMPTY_SETUP: Setup = Setup {
     running: false,
+    stopping: false,
     step: String::new(),
     fraction: 0.0,
     error: String::new(),
     child: None,
-});
+};
+static SETUP: Mutex<Setup> = Mutex::new(EMPTY_SETUP);
+static SUPERTONIC_SETUP: Mutex<Setup> = Mutex::new(EMPTY_SETUP);
+
+fn setup_state(onnx: bool) -> &'static Mutex<Setup> {
+    if onnx { &SUPERTONIC_SETUP } else { &SETUP }
+}
 
 struct ProbeCache {
     at: Option<Instant>,
@@ -547,6 +562,10 @@ pub fn status() -> Value {
     let error = s.error.clone();
     drop(s);
 
+    let (st_running, supertonic_install) = {
+        let state = lock(&SUPERTONIC_SETUP);
+        (state.running, json!({"running":state.running, "step":state.step, "fraction":state.fraction, "error":state.error}))
+    };
     let probed = if running { None } else { probe_cli() };
     let weights = weights_present() && !running;
     let runtime = probed.as_ref().and_then(|v| v["runtime"].as_bool()).unwrap_or(false) && !running;
@@ -565,6 +584,12 @@ pub fn status() -> Value {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_else(|| voice_catalog().as_array().cloned().unwrap_or_default());
+    for (i, id) in SUPERTONIC.iter().enumerate() {
+        if !voices_arr.iter().any(|v| v["id"].as_str() == Some(*id)) {
+            voices_arr.push(json!({"id": id, "label": format!("Supertonic 3 · {}", i + 1),
+                                   "engine": "supertonic-3", "sample_rate": 44100}));
+        }
+    }
     if let Some(el_voices) = el.get("voices").and_then(Value::as_array) {
         for ev in el_voices {
             let eid = ev["id"].as_str().unwrap_or("");
@@ -577,6 +602,9 @@ pub fn status() -> Value {
     json!({
         "ok": true,
         "model": model,
+        "supertonic": !st_running && supertonic_ready(),
+        "supertonic_available": supertonic_command("--install").is_ok(),
+        "supertonic_install": supertonic_install,
         "runtime": runtime,
         "weights": weights,
         "backend": backend,
@@ -597,13 +625,14 @@ pub fn status() -> Value {
     })
 }
 
-fn begin_setup() -> bool {
-    let mut s = lock(&SETUP);
+fn begin_setup(onnx: bool) -> bool {
+    let mut s = lock(setup_state(onnx));
     if s.running {
         return false;
     }
     s.running = true;
-    s.step = "runtime".into();
+    s.stopping = false;
+    s.step = if onnx { "download" } else { "runtime" }.into();
     s.fraction = 0.0;
     s.error.clear();
     true
@@ -619,12 +648,19 @@ fn read_all<R: Read + Send + 'static>(r: Option<R>) -> thread::JoinHandle<String
     })
 }
 
-fn finish_setup(end: Result<(), String>) {
-    invalidate_probe();
+fn finish_setup(onnx: bool, end: Result<(), String>) {
+    if !onnx { invalidate_probe(); }
+    let engine = if onnx { "supertonic-3" } else { MODEL_ID };
     {
-        let mut s = lock(&SETUP);
+        let mut s = lock(setup_state(onnx));
+        let stopped = s.stopping;
         s.running = false;
+        s.stopping = false;
         s.child = None;
+        if stopped {
+            s.error.clear();
+            return;
+        }
         s.error = end.clone().err().unwrap_or_default();
         if end.is_ok() {
             s.step = "weights".into();
@@ -632,32 +668,172 @@ fn finish_setup(end: Result<(), String>) {
         }
     }
     match end {
-        Ok(()) => BUS.put("tts", json!({"done": true, "ready": true})),
-        Err(e) => BUS.put("tts", json!({"failed": true, "error": e})),
+        Ok(()) => BUS.put("tts", json!({"engine":engine,"done": true, "ready": true})),
+        Err(e) => BUS.put("tts", json!({"engine":engine,"failed": true, "error": e})),
     }
 }
 
-fn run_setup(mut cmd: Command) {
+static SUPERTONIC_PACK: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../promo/scripts/supertonic-pack.json")).expect("embedded voice manifest")
+});
+
+fn shorts_engine() -> PathBuf {
+    if !paths::packaged() {
+        return paths::PATHS.kit.join("engine");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        paths::home_dir().join("Library/Application Support/Fridae Studios/engine")
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| paths::home_dir().join("AppData").join("Local"))
+            .join("Fridae Studios")
+            .join("engine")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| paths::home_dir().join(".local/share"))
+            .join("Fridae Studios")
+            .join("engine")
+    }
+}
+
+fn supertonic_command(mode: &str) -> Result<Command, String> {
+    let root = shorts_engine();
+    let node = root.join(if cfg!(windows) { "node/node.exe" } else { "node/bin/node" });
+    let cwd = root.join("renderer");
+    let script = cwd.join("scripts/supertonic.mjs");
+    if !node.is_file() || !script.is_file() || !cwd.join("node_modules/sherpa-onnx-node/package.json").is_file() {
+        return Err("Install or update the Shorts engine first.".into());
+    }
+    let mut cmd = Command::new(node);
+    paths::quiet(&mut cmd);
+    cmd.current_dir(cwd).env("FRIDAE_VOICE_DIR", root.join("voices")).arg(script).arg(mode);
+    Ok(cmd)
+}
+
+fn supertonic_pack_name() -> Result<&'static str, String> {
+    let name = SUPERTONIC_PACK["pack"].as_str().unwrap_or("");
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) if !name.is_empty() => Ok(name),
+        _ => Err("Invalid Supertonic 3 pack name.".into()),
+    }
+}
+
+fn supertonic_pack_dir() -> Option<PathBuf> {
+    supertonic_pack_name().ok().map(|name| shorts_engine().join("voices").join(name))
+}
+
+fn supertonic_ready() -> bool {
+    let Some(root) = supertonic_pack_dir() else { return false };
+    supertonic_command("--serve").is_ok() && SUPERTONIC_PACK["sizes"].as_object().is_some_and(|files| {
+        !files.is_empty() && files.iter().all(|(name, n)| {
+            fs::metadata(root.join(name)).is_ok_and(|m| m.is_file() && Some(m.len()) == n.as_u64())
+        })
+    })
+}
+
+fn remove_supertonic_in(engine_root: &Path, pack_name: &str) -> Result<(), String> {
+    let mut comps = Path::new(pack_name).components();
+    if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) || pack_name.is_empty() {
+        return Err("Invalid Supertonic 3 pack name.".into());
+    }
+    let voices = engine_root.join("voices");
+    let Ok(v_meta) = fs::symlink_metadata(&voices) else {
+        return Ok(());
+    };
+    if v_meta.file_type().is_symlink() || !v_meta.is_dir() {
+        return Err("Refusing to remove Supertonic 3 files through an unexpected link.".into());
+    }
+    let target = voices.join(pack_name);
+    let Ok(t_meta) = fs::symlink_metadata(&target) else {
+        return Ok(());
+    };
+    if t_meta.file_type().is_symlink() || !t_meta.is_dir() {
+        return Err("Refusing to remove Supertonic 3 files through an unexpected link.".into());
+    }
+    let real_engine = engine_root.canonicalize().map_err(|e| format!("Could not resolve engine folder: {e}"))?;
+    let real_voices = voices.canonicalize().map_err(|e| format!("Could not resolve voices folder: {e}"))?;
+    let real_target = target.canonicalize().map_err(|e| format!("Could not resolve Supertonic 3 folder: {e}"))?;
+    if !real_voices.starts_with(&real_engine) || real_voices == real_engine
+        || !real_target.starts_with(&real_voices) || real_target == real_voices
+    {
+        return Err("Refusing to remove files outside the Shorts voice folder.".into());
+    }
+    fs::remove_dir_all(&real_target).map_err(|e| format!("Could not remove Supertonic 3 files: {e}"))
+}
+
+pub fn remove_supertonic() -> Value {
+    stop_engine(true);
+    let pack = match supertonic_pack_name() {
+        Ok(p) => p,
+        Err(e) => return json!({"ok": false, "error": e}),
+    };
+    if let Err(e) = remove_supertonic_in(&shorts_engine(), pack) {
+        return json!({"ok": false, "error": e});
+    }
+    if SUPERTONIC.contains(&settings().voice.as_str()) {
+        paths::update_config(|cfg| {
+            cfg.remove(KEY_VOICE);
+        });
+    }
+    BUS.put("tts", json!({"engine": "supertonic-3", "removed": true, "ready": false}));
+    status()
+}
+
+pub fn setup_supertonic() -> Value {
+    let mut cmd = match supertonic_command("--install") {
+        Ok(cmd) => cmd,
+        Err(e) => return json!({"ok":false, "error":e}),
+    };
+    if !supertonic_ready() && begin_setup(true) {
+        paths::own_group(&mut cmd);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        thread::spawn(move || run_setup(cmd, true));
+    }
+    json!({"ok":true, "running":lock(&SUPERTONIC_SETUP).running, "supertonic":supertonic_ready()})
+}
+
+fn run_setup(mut cmd: Command, onnx: bool) {
     let mut child = match cmd.start() {
         Ok(c) => c,
-        Err(e) => return finish_setup(Err(format!("Could not start Caramel-2 setup: {e}"))),
+        Err(e) => return finish_setup(onnx, Err(format!("Could not start voice setup: {e}"))),
     };
     let pid = child.id();
     procs::record("tts-setup", pid);
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    lock(&SETUP).child = Some(child);
+    {
+        let mut s = lock(setup_state(onnx));
+        if s.stopping {
+            crate::promo::kill_tree(&mut child);
+            let _ = child.wait();
+            procs::forget(pid);
+            s.running = false;
+            s.stopping = false;
+            return;
+        }
+        s.child = Some(child);
+    }
     let errs = read_all(stderr);
     let (mut last_step, mut shown, mut done) = (String::new(), -1.0_f64, None);
     for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
         match crate::rag::setup_line(&line) {
             Some((EngineLine::Progress(step, f), _)) => {
                 {
-                    let mut s = lock(&SETUP);
+                    let mut s = lock(setup_state(onnx));
                     s.step = step.clone();
                     s.fraction = f;
                 }
                 if step != last_step || f >= 1.0 || f - shown >= 0.01 {
-                    BUS.put("tts", json!({"step": step, "fraction": f}));
+                    BUS.put("tts", json!({"engine": if onnx { "supertonic-3" } else { MODEL_ID }, "step": step, "fraction": f}));
                     shown = f;
                     last_step = step;
                 }
@@ -670,10 +846,16 @@ fn run_setup(mut cmd: Command) {
         }
     }
     let err_text = errs.join().unwrap_or_default();
-    let child = lock(&SETUP).child.take();
+    let child = lock(setup_state(onnx)).child.take();
     let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
     procs::forget(pid);
-    finish_setup(match done {
+    if onnx {
+        return finish_setup(onnx, if code == Some(0) && supertonic_ready() { Ok(()) } else {
+            let tail = crate::promo::error_tail(&err_text);
+            Err(if tail.is_empty() { "Supertonic 3 install failed.".into() } else { format!("Supertonic 3 install failed. {tail}") })
+        });
+    }
+    finish_setup(onnx, match done {
         Some((true, _)) if code == Some(0) && weights_present() => Ok(()),
         Some((_, e)) if !e.trim().is_empty() => Err(e.trim().to_string()),
         _ => Err(match crate::promo::error_tail(&err_text) {
@@ -689,18 +871,19 @@ pub fn setup() -> Value {
         let st = status();
         st["model"] == true
     };
-    if !already_ready && begin_setup() {
+    if !already_ready && begin_setup(false) {
         let data = dir().display().to_string();
         let mut c = paths::cli(&["tts", "setup", "--data", &data, "--json-progress"]);
         paths::own_group(&mut c);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        thread::spawn(move || run_setup(c));
+        thread::spawn(move || run_setup(c, false));
     }
     status()
 }
 
 // ------------------------------------------------------------------ warm synthesis worker
 
+static ONNX_WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -818,20 +1001,24 @@ fn reap_after(slot: &mut Option<Worker>, pid: u32, now: Instant) -> Option<Durat
     Some(delay)
 }
 
-fn ready(slot: &mut Option<Worker>) -> Result<&mut Worker, String> {
+fn ready(slot: &mut Option<Worker>, onnx: bool) -> Result<&mut Worker, String> {
     if slot.as_mut().is_some_and(|w| matches!(w.child.try_wait(), Ok(None))) {
         let w = slot.as_mut().unwrap();
         w.last = Instant::now();
         return Ok(w);
     }
-    let cmd = paths::cli(&["tts", "serve", "--data", &dir().display().to_string()]);
+    let cmd = if onnx {
+        supertonic_command("--serve")?
+    } else {
+        paths::cli(&["tts", "serve", "--data", &dir().display().to_string()])
+    };
     let worker = Worker::spawn(cmd)?;
     let pid = worker.child.id();
     thread::spawn(move || {
         let mut delay = Some(IDLE);
         while let Some(wait) = delay {
             thread::sleep(wait);
-            delay = reap_after(&mut lock(&WORKER), pid, Instant::now());
+            delay = reap_after(&mut lock(if onnx { &ONNX_WORKER } else { &WORKER }), pid, Instant::now());
         }
     });
     Ok(slot.insert(worker))
@@ -856,14 +1043,14 @@ pub(crate) fn validate_speak(body: &Value, defaults: &TtsSettings) -> Result<Spe
     if text.chars().count() > MAX_TEXT_CHARS {
         return Err(format!("Text is too long (max {MAX_TEXT_CHARS} characters)."));
     }
-    let default_voice = if VOICES.contains(&defaults.voice.as_str()) || is_elevenlabs_voice(&defaults.voice) {
+    let default_voice = if SUPERTONIC.contains(&defaults.voice.as_str()) || VOICES.contains(&defaults.voice.as_str()) || is_elevenlabs_voice(&defaults.voice) {
         defaults.voice.as_str()
     } else {
         VOICES[0]
     };
     let voice = match body.get("voice").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        Some(v) if VOICES.contains(&v) || is_elevenlabs_voice(v) => v.to_string(),
-        Some(v) => return Err(format!("Unknown voice '{v}'. Choose from: {}, or an elevenlabs:<id> voice.", VOICES.join(", "))),
+        Some(v) if SUPERTONIC.contains(&v) || VOICES.contains(&v) || is_elevenlabs_voice(v) => v.to_string(),
+        Some(v) => return Err(format!("Unknown voice '{v}'. Choose from: supertonic-0..9, {}, or an elevenlabs:<id> voice.", VOICES.join(", "))),
         None => default_voice.to_string(),
     };
     let tone = match body.get("tone").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
@@ -886,13 +1073,21 @@ pub fn speak(body: &Value) -> Value {
     if is_elevenlabs_voice(&req.voice) {
         return speak_elevenlabs(&req);
     }
-    {
+    let onnx = SUPERTONIC.contains(&req.voice.as_str());
+    if onnx && !supertonic_ready() {
+        let s = lock(&SUPERTONIC_SETUP);
+        if s.running {
+            return json!({"ok":false,"downloading":true,"step":s.step,"fraction":s.fraction,"error":"Supertonic 3 is installing."});
+        }
+        return json!({"ok":false,"needs_install":true,"error":"Install the Shorts engine and Supertonic 3 voice pack."});
+    }
+    if !onnx {
         let s = lock(&SETUP);
         if s.running {
             return json!({"ok": false, "downloading": true, "step": s.step, "fraction": s.fraction, "error": "Caramel-2 is installing."});
         }
     }
-    if !weights_present() {
+    if !onnx && !weights_present() {
         return json!({
             "ok": false,
             "needs_install": true,
@@ -903,7 +1098,7 @@ pub fn speak(body: &Value) -> Value {
     let tmp_dir = paths::work("tts-tmp");
     let _ = fs::create_dir_all(&tmp_dir);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let out_wav = tmp_dir.join(format!("caramel-{}-{seq}.wav", std::process::id()));
+    let out_wav = tmp_dir.join(format!("speech-{}-{seq}.wav", std::process::id()));
     let payload = json!({
         "text": req.text,
         "voice": req.voice,
@@ -915,12 +1110,13 @@ pub fn speak(body: &Value) -> Value {
     });
 
     let reply = {
-        let mut slot = lock(&WORKER);
-        match ready(&mut slot).and_then(|w| w.call(&payload, SYNTH_WAIT)) {
+        let mut slot = lock(if onnx { &ONNX_WORKER } else { &WORKER });
+        match ready(&mut slot, onnx).and_then(|w| w.call(&payload, SYNTH_WAIT)) {
             Ok(v) => v,
             Err(e) => {
                 *slot = None;
                 let _ = fs::remove_file(&out_wav);
+                if onnx { return json!({"ok":false,"error":e.replace("Caramel-2","Supertonic 3")}); }
                 let needs_install = e.contains("No Caramel-2 backend") || e.contains("not installed") || e.contains("needs repair");
                 if needs_install {
                     invalidate_probe();
@@ -932,8 +1128,8 @@ pub fn speak(body: &Value) -> Value {
 
     if reply["ok"] != true {
         let _ = fs::remove_file(&out_wav);
-        let msg = reply["error"].as_str().unwrap_or("Caramel-2 failed to generate speech.");
-        let needs_install = msg.contains("No Caramel-2 backend") || msg.contains("not installed") || msg.contains("needs repair");
+        let msg = reply["error"].as_str().unwrap_or("The selected voice failed to generate speech.");
+        let needs_install = msg.contains("needs installation") || msg.contains("No Caramel-2 backend") || msg.contains("not installed") || msg.contains("needs repair");
         if needs_install {
             invalidate_probe();
         }
@@ -944,7 +1140,7 @@ pub fn speak(body: &Value) -> Value {
         Ok(b) if b.len() > 44 => b,
         _ => {
             let _ = fs::remove_file(&out_wav);
-            return json!({"ok": false, "error": "Caramel-2 finished without producing audio."});
+            return json!({"ok": false, "error": "The voice engine finished without producing audio."});
         }
     };
     let _ = fs::remove_file(&out_wav);
@@ -965,7 +1161,7 @@ pub fn speak(body: &Value) -> Value {
 
 /// POST /api/tts/remove — stop any Caramel-2 worker/setup and delete local weights + venv (~2.4 GB).
 pub fn remove() -> Value {
-    stop();
+    stop_engine(false);
     let target = dir().join(MODEL_ID);
     if target.exists()
         && let Err(e) = fs::remove_dir_all(&target)
@@ -977,16 +1173,25 @@ pub fn remove() -> Value {
     status()
 }
 
-/// Stop any running Caramel-2 setup or warm voice worker on app shutdown.
+/// Keep the two installers and their worker lifetimes independent.
 pub fn stop() {
+    stop_engine(false);
+    stop_engine(true);
+}
+
+fn stop_engine(onnx: bool) {
     {
-        let mut s = lock(&SETUP);
+        let mut s = lock(setup_state(onnx));
         if let Some(c) = s.child.as_mut() {
             crate::promo::kill_tree(c);
         }
+        s.stopping = s.running;
         s.running = false;
+        s.step.clear();
+        s.fraction = 0.0;
+        s.error.clear();
     }
-    *lock(&WORKER) = None;
+    *lock(if onnx { &ONNX_WORKER } else { &WORKER }) = None;
 }
 
 #[cfg(test)]
@@ -1029,6 +1234,72 @@ mod tests {
         assert_eq!(parsed.voice, "caramel-2-female");
         assert_eq!(parsed.tone, "normal");
         assert_eq!(parsed.best_of, 4);
+    }
+
+    #[test]
+    fn installers_are_independent() {
+        assert!(!std::ptr::eq(setup_state(true), setup_state(false)));
+        assert!(begin_setup(true));
+        assert!(!begin_setup(true));
+        assert!(begin_setup(false));
+        stop_engine(false);
+        assert!(lock(&SUPERTONIC_SETUP).running);
+        stop_engine(true);
+    }
+
+    #[test]
+    fn remove_supertonic_rejects_traversal_and_symlinks() {
+        let root = paths::test_dir("tts-rm-supertonic");
+        let _ = fs::remove_dir_all(&root);
+        let voices = root.join("voices");
+        let pack = voices.join("supertonic-pack");
+        let outside = root.join("outside");
+        fs::create_dir_all(&pack).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(pack.join("a.onnx"), b"1").unwrap();
+        fs::write(outside.join("keep.txt"), b"keep").unwrap();
+
+        assert!(remove_supertonic_in(&root, "../outside").is_err());
+        assert!(remove_supertonic_in(&root, "").is_err());
+        assert!(remove_supertonic_in(&root, "a/b").is_err());
+        remove_supertonic_in(&root, "supertonic-pack").unwrap();
+        assert!(!pack.exists());
+        assert!(outside.join("keep.txt").is_file());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, &pack).unwrap();
+            assert!(remove_supertonic_in(&root, "supertonic-pack").is_err());
+            assert!(outside.join("keep.txt").is_file());
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn supertonic_routes_only_known_speakers() {
+        let mut defaults = TtsSettings::default();
+        for voice in SUPERTONIC {
+            defaults.voice = voice.into();
+            assert_eq!(validate_speak(&json!({"text":"hello"}), &defaults).unwrap().voice, voice);
+            assert!(is_valid_voice(voice));
+        }
+        assert!(validate_speak(&json!({"text":"hi","voice":"supertonic-10"}), &defaults).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires installed Shorts engine and Supertonic 3 pack"]
+    fn supertonic_local_preview() {
+        assert!(supertonic_ready());
+        for voice in ["supertonic-0","supertonic-5"] {
+            let r = speak(&json!({"text":"Every sound has a shape. Let’s hear yours.", "voice":voice}));
+            assert_eq!(r["ok"], true, "{}", r["error"]);
+            assert_eq!(r["sample_rate"], 44100);
+            assert_eq!(r["backend"], "supertonic-3-onnx");
+            let wave = base64::engine::general_purpose::STANDARD.decode(r["audio_base64"].as_str().unwrap()).unwrap();
+            assert_eq!(&wave[..4],b"RIFF");
+            assert!(wave.len() > 88000);
+        }
+        stop();
     }
 
     #[test]

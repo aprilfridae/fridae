@@ -25,7 +25,6 @@ whenOpened(loadNotes);
 
 export function General() {
   const ais = useStore((s) => s.ais), n = notes.use(), st = useStore((s) => s.status) || {}, webMode = !!st.web_mode, followUp = useStore((s) => s.followUp);
-  const [saving, setSaving] = useState(false), [error, setError] = useState("");
   const [pendingAi, setPendingAi] = useState<string | null>(null);
   const pickAi = async (id: string) => { setPendingAi(id); try { await api("/api/ai", { choice: id }); await host.refresh(); } finally { setPendingAi(null); } };
   const toggle = (path: string) => async (on: boolean) => { await api(path, { on }); await host.refresh(); };
@@ -41,18 +40,6 @@ export function General() {
             options={[{ value: "queue", label: "Queue", title: "Wait until the current turn finishes" }, { value: "steer", label: "Steer", title: "Change direction during the current turn" }]} />} />
         <SettingsRow id="set-suggest" labelFor="suggest-on" title={<span title="Suggestions may use a small extra request on your plan. Tab accepts and Escape dismisses.">Suggest the next message</span>}
           ctl={<Switch id="suggest-on" on={st.prompt_suggestions !== false} onChange={toggle("/api/prompt-suggestions")} />} />
-      </Group>
-      <Group id="set-panels" title="Optional panels">
-        <SettingsRow title="Shorts panel" labelFor="shorts-panel" desc="Show Shorts in the dock for every chat. Projects can also turn it on individually."
-          ctl={<Switch id="shorts-panel" on={!!st.shorts_panel} disabled={saving} onChange={async on => {
-            setSaving(true); setError("");
-            try {
-              const r = await api("/api/shorts-panel", { on });
-              if (!r.ok) setError(r.error || "Could not update Shorts.");
-              else await host.refresh();
-            } catch { setError("Could not update Shorts."); }
-            finally { setSaving(false); }
-          }} />}>{error && <p role="alert">{error}</p>}</SettingsRow>
       </Group>
       <Group id={webMode ? "set-web" : "set-alerts"} title={webMode ? "Server" : "App"}>
         {!webMode ? <>
@@ -78,5 +65,24 @@ export function General() {
         </Fold>
       </Group>
     </>
+  );
+}
+
+export function ShortsPanel() {
+  const st = useStore(s => s.status) || {};
+  const [saving, setSaving] = useState(false), [error, setError] = useState("");
+  return (
+      <Group id="set-panels" title="Library">
+        <SettingsRow title="Shorts panel" labelFor="shorts-panel" desc="Show Shorts in the dock for every chat. Projects can also turn it on individually."
+          ctl={<Switch id="shorts-panel" on={!!st.shorts_panel} disabled={saving} onChange={async on => {
+            setSaving(true); setError("");
+            try {
+              const r = await api("/api/shorts-panel", { on });
+              if (!r.ok) setError(r.error || "Could not update Shorts.");
+              else await host.refresh();
+            } catch { setError("Could not update Shorts."); }
+            finally { setSaving(false); }
+          }} />}>{error && <p role="alert">{error}</p>}</SettingsRow>
+      </Group>
   );
 }

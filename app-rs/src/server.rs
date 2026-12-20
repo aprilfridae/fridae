@@ -378,6 +378,7 @@ fn send_file_with(path: PathBuf, if_none_match: &str, cache_ctl: &str, sandbox: 
 
 /// Streams `/media/promo/...`, `/media/promo-style/...`, or `/media/review/...` with byte ranges; `None` for other paths.
 fn serve_media(path: &str, range: &str, if_range: &str, head_only: bool) -> Option<media::Streamed> {
+    if path.starts_with("/media/promo") && !crate::extensions::enabled("shorts"){return None}
     let found = if let Some(rest) = path.strip_prefix("/media/promo/") {
         let (a, b) = rest.split_once('/').unwrap_or((rest, ""));
         promo::media(&rc::unescape_url(a, false), b)
@@ -474,7 +475,7 @@ pub(crate) fn status() -> Value {
         // a brand-new install: the empty start shows the welcome card (server/first_run.rs)
         "first_run": first_run_open,
         "prompt_suggestions": paths::prompt_suggestions_on_in(&cfg),
-        "shorts_panel": paths::shorts_panel_on_in(&cfg),
+        "official_plugins":crate::extensions::status(), "shorts_panel": crate::extensions::enabled("shorts") && paths::shorts_panel_on_in(&cfg),
         "web_mode": web_mode,
         "always_on_capable": crate::web_ui::ENABLED_ON_THIS_BUILD,
         "local_agents_capable": true,
@@ -555,6 +556,8 @@ fn events_json_bytes(evs: &[agents::BusEvent], boot: &str) -> Vec<u8> {
 }
 
 fn get(path: &str, url: &str) -> Reply {
+    if let Some(e)=crate::extensions::blocked(path,&Value::Null){return json_err(e)}
+    if path=="/api/official-plugins"{return send_json(crate::extensions::status())}
     let q_opt = |k: &str| rc::query_param(url, k).map(|v| rc::unescape_url(v, false));
     match path {
         "/api/status" => send_json(status()),
@@ -563,6 +566,10 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/shorts/guides" => send_json(crate::shorts_guides::api_get()),
         "/api/shorts/connections" => send_json(crate::shorts_publish::api_get_connections()),
         "/api/shorts/schedule" => send_json(crate::shorts_publish::api_get_schedule(&qp(url, "chat"))),
+        "/api/shorts/stats" => send_json(crate::shorts_publish::api_stats(&json!({
+            "since": rc::query_param(url, "since").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0),
+            "refresh": rc::query_param(url, "refresh").as_deref() == Some("1"),
+        }))),
         "/api/routines" => send_json(crate::routines::api_get()),
         "/api/agy-fast" => send_json(crate::agy_fast::status()),
         "/api/knowledge-graph" => send_json(crate::knowledge_graph::graph()),
@@ -602,7 +609,7 @@ fn get(path: &str, url: &str) -> Reply {
             let project = agents::get(&chat).and_then(|a| a.work_folder()).or_else(|| crate::turns::saved_project(&chat));
             send_json(crate::turns::api(project.as_deref(), rc::query_param(url, "before").unwrap_or(""), rc::query_param(url, "after").unwrap_or("")))
         }
-        "/api/projects" => send_json(json!({"projects": projects::list(), "default_parent": projects::default_parent().display().to_string(), "default_parent_plain": projects::default_parent_plain().display().to_string(), "git": projects::git_installed()})),
+        "/api/projects" => send_json(json!({"projects": projects::list(), "official_plugins":crate::extensions::status(), "default_parent": projects::default_parent().display().to_string(), "default_parent_plain": projects::default_parent_plain().display().to_string(), "git": projects::git_installed()})),
         "/api/codemap" => {
             let project = qp(url, "path");
             send_json(if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) { json!({"none": true, "ok": false, "error": "Unknown project."}) } else { crate::codemap::view(&project) })
@@ -814,6 +821,19 @@ fn learning_post(path: &str, body: &Value) -> Reply {
         }
         "/api/learning/item-undo" => {
             let entry = body["entry"].as_str().unwrap_or("");
+            if let Some(gid) = entry.strip_prefix("guide:") {
+                let redo = body["redo"] == true;
+                let out = crate::shorts_guides::undo_receipt_entry(gid, redo);
+                if out["ok"] == true {
+                    let (status, extra) = if redo {
+                        ("saved", json!({"entry": out["undo"]}))
+                    } else {
+                        ("undone", json!({"undo_entry": out["undo"]}))
+                    };
+                    learning_item_put(body, body["item"].as_str().unwrap_or(""), status, extra);
+                }
+                return send_json(out);
+            }
             let mut out = match learning_undo_cli(entry) {
                 Ok(v) => v,
                 Err(r) => return r,
@@ -868,6 +888,8 @@ fn build_ask(body: &Value) -> agents::Ask {
         app: flag("app"),
         silent: false,
         steer: body["steer"].as_bool(),
+        shorts_voice: str_opt("shorts_voice"),
+        shorts_guide: str_opt("shorts_guide"),
         // what the page sends is the user's (an app-marked one is logged as the app's, `agents::sender_for`)
         from: agents::Sender::You,
         ..Default::default()
@@ -900,6 +922,8 @@ fn synthesize_patterns(body: &Value) -> Reply {
 }
 
 fn post(path: &str, body: Value) -> Reply {
+    if let Some(e)=crate::extensions::blocked(path,&body){return json_err(e)}
+    if path=="/api/official-plugins"{return send_json(crate::extensions::handle(&body))}
     match path {
         "/api/issues" => return send_json(crate::issues::handle(&body)),
         "/api/vault-sync" => return send_json(crate::vault_sync::handle(&body)),
@@ -915,6 +939,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/shorts/guides" => return send_json(crate::shorts_guides::api_post(&body)),
         "/api/shorts/connections" => return send_json(crate::shorts_publish::api_post_connections(&body)),
         "/api/shorts/schedule" => return send_json(crate::shorts_publish::api_post_schedule(&body)),
+        "/api/shorts/stats" => return send_json(crate::shorts_publish::api_stats(&body)),
         "/api/project-copy" => return send_json(crate::project_copy::api(&body)),
         "/api/alerts" => return send_json(crate::alerts::set(&body)),
         "/api/background-mode" => return send_json(paths::set_background_mode(&body)),
@@ -926,10 +951,18 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/rag/setup" => return send_json(crate::rag::setup(&body)),
         "/api/stt/setup" => return send_json(crate::stt::setup()),
         "/api/transcribe" => return send_json(crate::stt::transcribe(&body["data"].as_str().unwrap_or(""))),
-        "/api/tts/setup" => return send_json(crate::tts::setup()),
+        "/api/tts/setup" => return send_json(match body["engine"].as_str() {
+            None | Some("") | Some("caramel-2") => crate::tts::setup(),
+            Some("supertonic-3") => crate::tts::setup_supertonic(),
+            Some(_) => json!({"ok": false, "error": "Unknown voice engine."}),
+        }),
         "/api/tts/settings" => return send_json(crate::tts::set_settings(&body)),
         "/api/tts/speak" => return send_json(crate::tts::speak(&body)),
-        "/api/tts/remove" => return send_json(crate::tts::remove()),
+        "/api/tts/remove" => return send_json(match body["engine"].as_str() {
+            None | Some("") | Some("caramel-2") => crate::tts::remove(),
+            Some("supertonic-3") => crate::tts::remove_supertonic(),
+            Some(_) => json!({"ok": false, "error": "Unknown voice engine."}),
+        }),
         "/api/tts/elevenlabs" => return send_json(crate::tts::elevenlabs_post(&body)),
         "/api/rag/test" => return send_json(crate::rag::test_query(&body)),
         "/api/routines" => return send_json(crate::routines::api_post(&body)),
@@ -997,11 +1030,10 @@ fn post(path: &str, body: Value) -> Reply {
             None => send_json(json!({"ok": false, "text": "That chat is gone."})),
         },
         "/api/chat-tree" => match (target, body["project"].as_str().filter(|p| !p.is_empty())) {
-            (Some(a), _) => send_json(a.tree_api(body["action"].as_str().unwrap_or(""))),
+            (Some(a), _) => send_json(a.workspace_api(body["action"].as_str().unwrap_or(""),body["method"].as_str())),
             // before a chat is made: whether its project can give it a worktree, and if not, why not
             (None, Some(p)) if projects::known(p) => {
-                let why = crate::chat_tree::refusal(Path::new(p));
-                send_json(json!({"ok": true, "can": why.is_none(), "why": why}))
+                send_json(crate::jj::probe(Path::new(p)))
             }
             _ => send_json(json!({"ok": false, "error": "That chat is gone."})),
         },
@@ -1022,18 +1054,30 @@ fn post(path: &str, body: Value) -> Reply {
             }))
         }
         "/api/new" => {
+            if body["tree"]==true {
+                let method=body["method"].as_str().map(str::to_owned).unwrap_or_else(crate::extensions::method);
+                if method!="auto" {
+                    let p=body["project"].as_str().unwrap_or("");
+                    if !projects::known(p){return json_err("Choose a registered project for the workspace.")}
+                    if let Err(e)=crate::jj::choose(Path::new(p),&method){return json_err(e)}
+                }
+            }
             let agent = agents::new_agent(body["ai"].as_str());
             let (mut proj_json, mut account_num, mut tree) = (None, None, None);
             if let Some(a) = &agent {
                 if let Some(proj) = body["project"].as_str().map(str::trim).filter(|p| !p.is_empty())
-                    && let Ok(p) = projects::add(proj, body["kind"].as_str())
+                    && let Ok(p) = {
+                        // Never silently run `git init` on an already-known project (e.g. a Shorts project created without git).
+                        let init_git = !projects::known(proj) && body["git"].as_bool().unwrap_or(true);
+                        projects::add_with_git(proj, body["kind"].as_str(), init_git)
+                    }
                 {
                     if let Some(pp) = p["path"].as_str() {
                         a.set_project(pp);
                     }
                     proj_json = Some(p);
                     if body["tree"] == true {
-                        tree = Some(match a.want_tree(true) {
+                        tree = Some(match a.want_workspace(true,body["method"].as_str()) {
                             Ok(()) => json!({"ok": true}),
                             Err(e) => json!({"ok": false, "error": e}),
                         });
@@ -1077,17 +1121,46 @@ fn post(path: &str, body: Value) -> Reply {
                 Err(e) => json_err(e),
             };
             match text_of("action").as_str() {
-                "create" => done(projects::create(&text_of("name"), body["parent"].as_str(), flag("git"), body["kind"].as_str()).and_then(|mut p| {
-                    if let Some(on) = body["shorts"].as_bool()
-                        && let Some(made_path) = p["path"].as_str().map(str::to_string)
-                    {
-                        let note = p["note"].clone();
-                        p = projects::set_shorts(&made_path, on)?;
-                        p["note"] = note;
-                    }
-                    Ok(p)
-                })),
-                "add" | "use" => done(projects::add(&path, body["kind"].as_str())),
+                "create" => {
+                    let raw_kind = body["kind"].as_str();
+                    let is_shorts_kind = raw_kind.is_some_and(|k| k.trim().eq_ignore_ascii_case("shorts"));
+                    let kind_arg = if is_shorts_kind { Some("plain") } else { raw_kind };
+                    let want_shorts = body["shorts"].as_bool().or(is_shorts_kind.then_some(true));
+                    done(projects::create(&text_of("name"), body["parent"].as_str(), flag("git"), kind_arg).and_then(|mut p| {
+                        if let Some(on) = want_shorts
+                            && let Some(made_path) = p["path"].as_str().map(str::to_string)
+                        {
+                            let note = p["note"].clone();
+                            p = projects::set_shorts(&made_path, on)?;
+                            p["note"] = note;
+                        }
+                        Ok(p)
+                    }))
+                }
+                "add" | "use" => {
+                    let act_name = text_of("action");
+                    let raw_kind = body["kind"].as_str();
+                    let is_shorts_kind = raw_kind.is_some_and(|k| k.trim().eq_ignore_ascii_case("shorts"));
+                    let kind_arg = if is_shorts_kind { Some("plain") } else { raw_kind };
+                    let want_shorts = body["shorts"].as_bool().or(is_shorts_kind.then_some(true));
+                    let already_known = projects::known(&path);
+                    let dedicated_shorts = is_shorts_kind || (kind_arg != Some("game") && want_shorts == Some(true));
+                    let init_git = if act_name == "use" || already_known {
+                        body["git"].as_bool().unwrap_or(false)
+                    } else {
+                        body["git"].as_bool().unwrap_or(!dedicated_shorts)
+                    };
+                    done(projects::add_with_git(&path, kind_arg, init_git).and_then(|mut p| {
+                        if let Some(on) = want_shorts
+                            && let Some(added_path) = p["path"].as_str().map(str::to_string)
+                        {
+                            let note = p["note"].clone();
+                            p = projects::set_shorts(&added_path, on)?;
+                            p["note"] = note;
+                        }
+                        Ok(p)
+                    }))
+                }
                 "kind" => done(projects::set_kind(&path, &text_of("kind"))),
                 "shorts" => done(projects::set_shorts(&path, flag("on"))),
                 "box" => done(projects::set_box(&path, &text_of("box"))),
@@ -1905,6 +1978,8 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/chat-tree"
             | "/api/issues"
             | "/api/vault-sync"
+            | "/api/official-plugins"
+            | "/api/shorts/stats"
     ) || path.starts_with("/m/")
         || path.starts_with("/api/github/")
 }
@@ -1944,6 +2019,7 @@ pub const PAGE_PORT: u16 = 47528;
 /// Start serving, optionally enabling the headless Linux web UI (`web_cfg`).
 /// Guarantees `127.0.0.1` stays reachable for `remote_host` and `/mcp` even when `--web-host` targets a specific LAN IP.
 pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) -> Result<(String, Option<Arc<crate::web_ui::WebState>>), String> {
+    crate::extensions::start();
     let loopback = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
     let (primary, extra_web, local_port, web_out) = if let Some(cfg) = web_cfg.filter(|c| c.enabled) {
         // Always isolate internal loopback (`remote_host` + `/mcp`) onto a dedicated `127.0.0.1:0` listener
@@ -1967,14 +2043,14 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
     let url = format!("http://127.0.0.1:{local_port}/?t={token}");
     let watchers: &[fn()] = if cfg!(feature = "window") {
         &[
-            textures::watch, promo::watch, crate::shorts_publish::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            textures::watch, promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
         ]
     } else {
         // Headless server skips desktop-only Roblox Studio & clipboard polling threads,
-        // while keeping promo/Shorts card watching active so LAN clients see rendered shorts live.
+        // while keeping promo/Shorts card & guide receipt watching active so LAN clients see updates live.
         &[
-            promo::watch, crate::shorts_publish::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
+            promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
             || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
         ]
     };

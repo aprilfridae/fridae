@@ -6,6 +6,7 @@ import {EndCard} from './EndCard';
 import {useFonts, type FontRef} from './fonts';
 import type {MusicTrack, PromoProps} from './plan';
 import {ClipScene} from './scenes/ClipScene';
+import {DiagramScene, diagramFont} from './scenes/DiagramScene';
 import {TitleScene} from './scenes/TitleScene';
 
 const DUCK = 0.25; // music level under the voice
@@ -41,6 +42,7 @@ export const Promo: React.FC<PromoProps> = (p) => {
   const fonts = useMemo(() => {
     const list: FontRef[] = [p.style.title];
     for (const s of p.scenes) if (s.kind === 'title') list.push(s.style.title);
+    if (p.scenes.some(s => s.kind === 'diagram')) list.push(diagramFont);
     if (p.captions) list.push(p.captions.preset);
     const seen = new Set<string>();
     return list.filter((f) => !seen.has(f.file) && !!seen.add(f.file)).map((f) => ({family: f.family, file: f.file, weight: f.weight}));
@@ -51,7 +53,8 @@ export const Promo: React.FC<PromoProps> = (p) => {
       <Series>
         {p.scenes.map((s, i) => (
           <Series.Sequence key={i} durationInFrames={s.frames}>
-            {s.kind === 'clip' ? <ClipScene s={s} style={p.style} /> : ready ? <TitleScene s={s} /> : null}
+            {s.kind === 'clip' ? <ClipScene s={s} style={p.style} /> : !ready ? null :
+              s.kind === 'diagram' ? <DiagramScene s={s} /> : <TitleScene s={s} />}
           </Series.Sequence>
         ))}
       </Series>

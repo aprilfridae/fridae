@@ -10,19 +10,20 @@ import { nameKey } from "../sidebar/model";
 import { setProjectScope } from "../sidebar/scope";
 import { boxStatus as remoteBoxStatus, clearDraftTarget, draftTargetFor, prepareDraftProject, readStatus } from "../remote/remote";
 import { bare } from "../remote/route";
-import { startTreeDraft, wantsTree } from "../chat/treePref";
+import {acceptPlugins,installs} from "../settings/catalog";
+import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const closePops = () => fridaeApp().chat.closePops();
 const NO_PROJECTS: any[] = [];
-const canShowShorts = () => shortsEnabled(app.status, projList().find(p => p.path === app.curProj));
+const canShowShorts = () => installs.get().shorts==="on" && shortsEnabled(app.status, projList().find(p => p.path === app.curProj));
 export const projList = () => app.projects.projects || NO_PROJECTS;
 
 let statusJson = "", aisKey = "";
 export function statusToStore(asked?: boolean) {
   const s = fridaeApp().store.get(), j = JSON.stringify(app.status), k = app.AIS.map((a) => a[0]).join(" ");
   const wasFirstRun = !!s.status?.first_run, patch: Record<string, any> = { polls: s.polls + (asked ? 1 : 0) };
-  if (j !== statusJson) { statusJson = j; patch.status = { ...app.status }; }
+  if (j !== statusJson) { acceptPlugins(app.status.official_plugins); statusJson = j; patch.status = { ...app.status }; }
   if (k !== aisKey) { aisKey = k; patch.ais = app.AIS.slice(); }
   fridaeApp().store.set(patch);
   if (!wasFirstRun && app.status?.first_run && app.booted && app.view === "newproj" && !projList().length) showProject("", "chat");
@@ -163,7 +164,7 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
   try {
     const dt = draftTargetFor(key);
     // Snapshot the choice before a project transfer can change the draft's path.
-    const wantTree = wantsTree(key);
+    const wantTree = wantsTree(key), workspace = workspaceFor(key);
     const preM = dt ? dt.to : machineOf(key);
     if (preM && !remoteBoxStatus()) await readStatus(preM);
     const wantAi = app.draftAi || defaultAi();
@@ -178,11 +179,21 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
     app.draftAi = null;
     const reuse = fresh ? null : [...app.agents.values()].find((x) => isChat(x) && !x.started && !x.busy && !x.project && !x.seed && machineOf(x.id) === m);
     // The receiving host validates Git and the first commit before accepting a worktree.
-    const tree = !!there && wantTree;
+    let tree = !!there && wantTree, selected=workspace;
+    if(tree) {
+      const cap=await api("/api/chat-tree",{project:there}).catch(()=>null);
+      if(!cap?.ok) {sayTop(cap?.error || "Could not check the project workspace. Try again.");return null;}
+      if(workspace==="jj" && cap.jjError===undefined) {sayTop("Update the computer running this project to use jj.");return null;}
+      const why=workspace==="git" ? cap.gitError : workspace==="jj" ? cap.jjError : cap.why;
+      if(!workspace && !cap.can && (cap.localOnly ?? true)) tree=false;
+      else if(why || (!workspace && !cap.can)) {sayTop(why || "Choose an available workspace.");return null;}
+      else selected=workspace || cap.method;
+    }
     let id = reuse?.id, createdProject: any = null, createdAccount: any = null;
     if (!id) {
-      const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: wantAi, project: there ? bare(there) : undefined, account: account || undefined, tree: tree || undefined });
+      const r = await api(m ? fridaeApp().remote.at(m, "/api/new") : "/api/new", { ai: wantAi, project: there ? bare(there) : undefined, account: account || undefined, tree: tree || undefined, method:tree ? selected : undefined });
       if (!r?.ok || !r.agent) { sayTop((r && r.error) || "Could not start a new chat. Try again."); return null; }
+      if (tree && !r.tree?.ok) {sayTop(r.tree?.error || "Could not create the requested workspace.");return null;}
       id = r.agent; createdProject = r.project || null; createdAccount = r.account || null;
     }
     if (there) app.wantProj[id] = targetKey;
@@ -211,7 +222,10 @@ export async function ensureChat(key: string, fresh?: boolean, account?: string)
       }, () => { projErr = "Could not open that project."; }));
 
       if (ops.length) await Promise.all(ops);
-      if (tree && !projErr) await api("/api/chat-tree", { agent: id, action: "want" }).catch(() => null);
+      if (tree && !projErr) {
+        const result=await api("/api/chat-tree",{agent:id,action:"want",method:selected}).catch(()=>null);
+        if(!result?.ok) projErr=result?.error || "Could not select the requested workspace.";
+      }
     }
     if (projErr) { sayTop(projErr); return null; }
     if (account !== undefined && (reuse || !createdAccount)) {

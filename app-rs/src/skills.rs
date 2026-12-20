@@ -162,7 +162,7 @@ fn print_of(project: Option<&str>) -> Print {
         if let Some((at, p)) = hit && at.elapsed() < Duration::from_secs(3) { return p; }
     }
     let p = (
-        fingerprint(&watched(canon.as_deref())),
+        {let mut watch=watched(canon.as_deref()); watch.push(paths::work("official-plugins.json")); fingerprint(&watch)},
         library_names(&PATHS.home.join("skills")).wrapping_mul(31).wrapping_add(knowledge_names(&PATHS.home.join("Knowledge"))),
     );
     if cfg!(not(test)) {

@@ -15,6 +15,8 @@ import { searchSettings } from "./search";
 import { changed, skillsWaiting } from "./skills-data";
 import { Group } from "../ui/Group";
 import { Fold } from "./Fold";
+import { catalog, installs } from "./catalog";
+import { Marketplace, PluginPage, Workspaces, PluginNotice } from "./Plugins";
 import { General } from "./General";
 import { useHeadlessServers } from "../agents/servers";
 import "./sheet.css";
@@ -38,7 +40,7 @@ function lazyPage(load: () => Promise<ComponentType<any>>): ComponentType<{ onRe
 
 const LazyAppearance = lazyPage(() => import("./Appearance").then((m) => m.Appearance));
 const LazyConnections = lazyPage(() => import("./Connections").then((m) => m.Connections));
-const LazyPublishingConnections = lazyPage(() => import("./PublishingConnections").then((m) => m.PublishingConnections));
+
 const LazySkills = lazyPage(() => import("./Skills").then((m) => m.Skills));
 const LazyAbout = lazyPage(() => import("./About").then((m) => m.About));
 
@@ -88,7 +90,8 @@ const LazyMemoryPage = lazyPage(async () => {
 });
 
 const VIEWS: Record<string, ComponentType<{ onReady?: () => void }>> = {
-  general: General, appearance: LazyAppearance, ais: LazyConnections, connections: LazyPublishingConnections,
+  general: General, appearance: LazyAppearance, ais: LazyConnections, plugins: Marketplace, workspaces: Workspaces,
+  ...Object.fromEntries(catalog.map(item => [item.id, PluginPage])),
   memory: LazyMemoryPage, skills: LazySkills, computers: LazyComputersToolsPage, about: LazyAbout,
 };
 
@@ -123,13 +126,16 @@ export function Settings() {
   const [query, setQuery] = useState(""), [index, setIndex] = useState(0);
   const searching = !!query.trim();
   const here = PAGES.find(p => p.id === resolvePage(s.page)) || PAGES[0];
+  const installed = installs.use();
+  const plugin = catalog.find(p => p.id === here.id);
+  const navId = plugin && !installed[plugin.id] ? "plugins" : here.id;
   const results = searchSettings(query, !!status.web_mode, !!(status.web_mode || status.always_on_capable));
   const selected = results[index];
   const go = (id: string, target?: string) => {
     setQuery(""); setIndex(0);
     showPage(id, target);
   };
-  useNavSlide(nav, navPill, "button.on", searching ? "hit-" + index : here.id, { open, freshKey: query });
+  useNavSlide(nav, navPill, "button.on", searching ? "hit-" + index : navId, { open, freshKey: query + Object.keys(installed).join() });
   useEffect(() => {
     if (!open) { setQuery(""); setIndex(0); return; }
     host.panelOpened(document.documentElement.classList.contains("compact-nav") ? document.getElementById("nav-toggle") : nav.current?.querySelector("button.on"));
@@ -204,8 +210,8 @@ export function Settings() {
           </div> : NAV.map(g => <div key={g.title} class="st-group">
             <h3>{g.title}</h3>
             <ul class="st-menu" aria-label={g.title}>
-              {g.pages.map(p => <li key={p.id}>
-                <button data-s={p.id} class={here.id === p.id ? "on" : ""} aria-current={here.id === p.id ? "page" : undefined} onClick={() => go(p.id)}>
+              {g.pages.filter(p => !catalog.some(item => item.id === p.id) || installed[p.id]).map(p => <li key={p.id}>
+                <button data-s={p.id} class={navId === p.id ? "on" : ""} aria-current={navId === p.id ? "page" : undefined} onClick={() => go(p.id)}>
                   {p.icon}<span>{p.name}</span>
                   {p.id === "skills" && !!waiting && <span class="su-n" id="sk-nav-n" title="Decisions waiting">{waiting}</span>}
                 </button>
@@ -220,7 +226,11 @@ export function Settings() {
       <header class="st-head" data-drag>
         <nav aria-label="Settings breadcrumb">
           <ol class="st-crumb">
-            <li>Settings</li>
+            <li class={plugin ? "pl-root" : ""}>Settings</li>
+            {(plugin || here.id === "plugins") && <>
+              <li aria-hidden="true" class="st-sep pl-root">{Chevron}</li>
+              <li>{plugin ? <button type="button" class="pl-back" data-back-plugins="" onClick={() => go("plugins")}>Plugins</button> : "Plugins"}</li>
+            </>}
             <li aria-hidden="true" class="st-sep">{Chevron}</li>
             <li id="st-here" aria-current="page">{here.name}</li>
           </ol>
@@ -231,6 +241,7 @@ export function Settings() {
       <div class="su-body sf-main" data-settings-page-scroll="" ref={body}>
         <section key={here.id} data-s={here.id} data-name={here.name} class="on">
           <div class="st-page">
+            {(plugin || ["plugins","workspaces"].includes(here.id)) && <PluginNotice/>}
             <Page onReady={s.target ? () => { if (body.current && s.target) reveal(body.current, s.target); } : undefined} />
           </div>
         </section>

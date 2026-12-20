@@ -10,7 +10,7 @@ use std::{collections::HashSet, path::Path, sync::Arc, thread};
 
 use serde_json::{Value, json};
 
-use crate::{agents, chat_tree, orchestrator::CommandReceipts, paths, projects};
+use crate::{agents, orchestrator::CommandReceipts, paths, projects};
 
 const MIN_TARGETS: usize = 2;
 const MAX_TARGETS: usize = 6;
@@ -38,6 +38,7 @@ pub(crate) struct Launch {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Plan {
+    pub method: String,
     pub project: String,
     pub text: String,
     pub attachments: Vec<String>,
@@ -140,9 +141,8 @@ pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
     if !Path::new(&project).is_dir() {
         return Err("That folder does not exist.".into());
     }
-    if let Some(why) = chat_tree::refusal(Path::new(&project)) {
-        return Err(why);
-    }
+    let choice=text_field(body,"method").unwrap_or_else(crate::extensions::method);
+    let method=crate::jj::choose(Path::new(&project),&choice)?.to_string();
 
     let raw_text = body["text"].as_str().unwrap_or("").trim().to_string();
     let attachments: Vec<String> = body["attachments"]
@@ -195,6 +195,7 @@ pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
         .collect();
 
     Ok(Plan {
+        method,
         project,
         text,
         attachments,
@@ -250,7 +251,7 @@ fn execute(plan: &Plan) -> Value {
             abort_created(&prepared);
             return err_json(format!("Could not open the project for {}.", ai_title(&target.ai)));
         }
-        if let Err(why) = agent.want_tree(true) {
+        if let Err(why) = agent.want_workspace(true,Some(&plan.method)) {
             agents::remove_agent(&agent.id);
             abort_created(&prepared);
             return err_json(why);

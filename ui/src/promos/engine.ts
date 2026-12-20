@@ -1,6 +1,7 @@
 /* Shorts renderer install status and background installer progress. */
 import { api } from "../api";
 import { store } from "../store";
+import { loadVoice } from "./voice";
 
 const STEPS: Record<string, string> = { node: "Node.js", renderer: "the Remotion renderer", browser: "the headless browser", whisper: "the speech recognition model", voice: "the voice model" };
 const ORDER = Object.keys(STEPS);
@@ -39,7 +40,7 @@ export async function loadEngine() {
 }
 export function onEngine(e: any) {
   if (e.failed) job = { running: false, step: e.step, error: e.error };
-  else if (e.done || e.stopped) { job = {}; loadEngine(); }
+  else if (e.done || e.stopped) { job = {}; void loadEngine(); if (e.done) void loadVoice(); }
   else job = { running: true, step: e.step, fraction: e.fraction };
   paint();
 }

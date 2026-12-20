@@ -217,16 +217,29 @@ pub(crate) fn apply_cli(propose: bool, input: &Value) -> Option<Value> {
     }
 }
 
+fn is_review_learned_event(e: &Value) -> bool {
+    if e["kind"] != "learned" || e["style_guide_receipt"] == true {
+        return false;
+    }
+    if let Some(items) = e["items"].as_array()
+        && !items.is_empty()
+        && items.iter().all(|it| it["kind"].as_str() == Some("style_guide"))
+    {
+        return false;
+    }
+    true
+}
+
 /// Log index where the last learning review left off (0 if never reviewed).
 pub fn since_of(log: &[Value]) -> usize {
-    match log.iter().enumerate().rev().find(|(_, e)| e["kind"] == "learned") {
+    match log.iter().enumerate().rev().find(|(_, e)| is_review_learned_event(e)) {
         Some((i, e)) => e["upto"].as_u64().map(|u| u as usize).filter(|u| *u <= log.len()).unwrap_or(i + 1),
         None => 0,
     }
 }
 
 fn last_dropped(log: &[Value]) -> String {
-    let Some(e) = log.iter().rev().find(|e| e["kind"] == "learned") else { return String::new() };
+    let Some(e) = log.iter().rev().find(|e| is_review_learned_event(e)) else { return String::new() };
     let lines: Vec<_> = e["dropped"].as_array().into_iter().flatten().take(5)
         .map(|d| format!("- {} \"{}\": {}", d["kind"].as_str().unwrap_or(""), d["what"].as_str().unwrap_or(""), d["why"].as_str().unwrap_or(""))).collect();
     if lines.is_empty() { String::new() } else { format!("Last review, these were not kept (do not propose them again as they were):\n{}", lines.join("\n")) }
@@ -797,5 +810,19 @@ mod tests {
         assert!(leaked.is_none(), "secret-bearing summary must be dropped");
 
         crate::agents::remove_agent(&a.id);
+    }
+
+    #[test]
+    fn style_guide_receipt_events_do_not_advance_learning_watermarks() {
+        let log = vec![
+            json!({"kind": "user", "text": "Make a short"}),
+            json!({"kind": "learned", "review": "real-1", "upto": 2, "dropped": [{"kind": "note", "what": "old drop", "why": "duplicate"}], "items": [{"kind": "note", "id": "n1"}]}),
+            json!({"kind": "user", "text": "Save that as a style guide"}),
+            json!({"kind": "learned", "review": "guide-1", "style_guide_receipt": true, "upto": 4, "items": [{"kind": "style_guide", "id": "g1"}]}),
+            // Legacy receipt shape without style_guide_receipt flag should also be ignored if all items are style_guide
+            json!({"kind": "learned", "review": "guide-2", "items": [{"kind": "style_guide", "id": "g2"}]}),
+        ];
+        assert_eq!(since_of(&log), 2);
+        assert!(last_dropped(&log).contains("old drop"));
     }
 }

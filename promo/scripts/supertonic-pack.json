@@ -1,0 +1,14 @@
+{
+  "pack": "sherpa-onnx-supertonic-3-tts-int8-2026-05-11",
+  "bytes": 128774318,
+  "sha256": "82fa96f91c4ef8abaae3a14a3f4153facf88bed821d1f7331cec2700f432c427",
+  "sizes": {
+    "duration_predictor.int8.onnx": 3700147,
+    "text_encoder.int8.onnx": 36416150,
+    "tts.json": 8253,
+    "unicode_indexer.bin": 262144,
+    "vector_estimator.int8.onnx": 78400833,
+    "vocoder.int8.onnx": 25991073,
+    "voice.bin": 517168
+  }
+}

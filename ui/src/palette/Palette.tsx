@@ -83,7 +83,7 @@ function actions(): Item[] {
     chat && H.agents.get(H.current)?.started ? { key: "a:export", group: "Actions", title: "Export this chat as Markdown", icon: I.download, also: "save download md markdown file share bug report handoff", sub: "Saved in your Downloads folder", go: exportCurrent } : null,
     a("searchAll", "Search every chat", I.quote, "messages words find"),
     a("overview", "Overview", I.overview, "graph all projects"),
-    a("usage", "Usage", I.usage, "tokens limits cost"),
+    a("usage", "Stats", I.usage, "usage tokens limits cost socials views likes youtube instagram tiktok"),
     a("routines", "Scheduled jobs", I.routines, "schedule cron recurring automation reminders"),
     a("settings", "Settings", I.gear, "preferences options"),
     a("keys", "Keyboard shortcuts", I.keys, "keys hotkeys"),

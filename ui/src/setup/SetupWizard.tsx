@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { host } from "../host";
+import { installs } from "../settings/catalog";
 import { store, useStore } from "../store";
 import { closeRoutines, openSetup } from "../windows";
 import { useHeadlessServers } from "../agents/servers";
@@ -21,6 +22,7 @@ const Back = ({ back, busy }: { back: () => void; busy?: boolean }) =>
 
 function Workspace({ next, back }: Move) {
   const st = useStore(s => s.status), { primary } = useHeadlessServers();
+  const roblox = installs.use().roblox;
   const headless = !!(st.web_mode || st.always_on_capable);
   return <>
     <div class="ob-body" id="ob-step-workspace">
@@ -31,14 +33,19 @@ function Workspace({ next, back }: Move) {
         <button class="pill" id="ob-srv-pair" onClick={() => openSetup("remote")}>{headless || primary ? "Computers" : "Pair server"}{Chevron}</button>
       </div>}
       <h2>Optional tools</h2>
+      {roblox !== "on" ? <div class="ob-row">
+        <div class="ob-grow">Roblox<small>Add Roblox projects, Studio and Blender tools.</small></div>
+        <button class="pill" onClick={() => openSetup("roblox")}>{roblox ? "Manage" : "View plugin"}{Chevron}</button>
+      </div> : <>
       <div class="ob-row">
         <div class="ob-grow">Roblox Studio<small>{st.studio ? "Connected" : "Build and test Roblox games."}</small></div>
-        <button class="pill" onClick={() => openSetup("tools")}>{st.studio ? "Manage" : "Set up"}{Chevron}</button>
+        <button class="pill" onClick={() => openSetup("roblox")}>{st.studio ? "Manage" : "Set up"}{Chevron}</button>
       </div>
       <div class="ob-row">
         <div class="ob-grow">Blender<small>{st.blender ? "Found on this computer" : "Create 3D models and animations."}</small></div>
-        <button class="pill" onClick={() => openSetup("tools")}>{st.blender ? "Manage" : "Check"}{Chevron}</button>
+        <button class="pill" onClick={() => openSetup("roblox")}>{st.blender ? "Manage" : "Check"}{Chevron}</button>
       </div>
+      </>}
     </div>
     <footer><Back back={back} /><button id="ob-srv-next" class="pill main" onClick={next}>Continue{Chevron}</button></footer>
   </>;
@@ -53,7 +60,9 @@ function ProjectStep({ back, complete, draft, patch, busy, setBusy }: {
   busy: boolean; setBusy: (on: boolean) => void;
 }) {
   const web = useStore(s => !!s.status.web_mode), reply = useStore(s => s.projReply);
-  const { kind, name, folder, git, existing, path } = draft;
+  const roblox = installs.use().roblox === "on";
+  const { name, folder, git, existing, path } = draft;
+  const kind = roblox ? draft.kind : "plain";
   const [error, setError] = useState("");
   const field = useRef<HTMLInputElement>(null);
   const usual = (kind === "plain" ? reply.default_parent_plain : reply.default_parent) || "Default projects folder";
@@ -86,11 +95,11 @@ function ProjectStep({ back, complete, draft, patch, busy, setBusy }: {
     <div class="ob-body" id="ob-step-project">
       <h1 id="ob-title" tabIndex={-1}>Start a project</h1>
       <p>{existing ? "Use a folder you already have." : "Give your project a name and choose where to save it."}</p>
-      <div class="ob-row">
+      {roblox && <div class="ob-row">
         <span class="ob-grow">Project type</span>
         <Segmented label="Project type" value={kind} disabled={busy} onPick={kind => patch({ kind })}
           options={[{ value: "plain", label: "General" }, { value: "game", label: "Roblox game" }]} />
-      </div>
+      </div>}
       {existing ? <>
         <h2><label for="ob-path">{web ? "Project folder on this server" : "Project folder"}</label></h2>
         <div class="ob-paste">

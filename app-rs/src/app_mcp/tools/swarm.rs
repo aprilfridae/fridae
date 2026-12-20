@@ -20,7 +20,7 @@ pub(super) fn definition() -> ToolDef {
     tool_def(
         "worktree_swarm",
         "Run isolated workers",
-        "Run parallel coding tasks on independent Git branches copied from your current project checkout. Start with tasks and a unique clientRequestId (reuse only for retries). Wait with swarmId. Repeat only on a successful timeout (done=false, timedOut=true). Stop polling on errors. Check each status and report, inspect the folders, integrate selected changes and test. No automatic merge. Stop cancels unfinished workers and keeps edits.",
+        "Run parallel coding tasks in independent Git worktrees or jj workspaces copied from your current checkout. Start with tasks and a unique clientRequestId (reuse only for retries). Wait with swarmId. Repeat only on a successful timeout (done=false, timedOut=true). Stop polling on errors. Check each status and report, inspect the folders, integrate selected changes and test. No automatic merge. Stop cancels unfinished workers and keeps edits.",
         schema,
         Hints::WRITE,
         starts_threads,
@@ -160,6 +160,7 @@ fn report(call: &Call, id: &str, workers: &[Arc<Agent>], wait: bool) -> Value {
         let tree = w.tree();
         rows.push(json!({
             "chatId":w.id, "title":w.name(), "ai":w.ai(), "model":w.model(),
+            "method":tree.as_ref().map(|t|if t.is_jj(){"jj"}else{"git"}),
             "branch":tree.as_ref().map(|t|&t.branch),
             "base":tree.as_ref().map(|t|&t.base),
             "folder":tree.as_ref().map(|t|t.folder()),
@@ -252,9 +253,8 @@ fn start(call: &Call, lead: &Agent, args: &Args) -> Outcome {
         project.clone()
     };
     let source = Path::new(&folder);
-    if let Some(why) = chat_tree::refusal(source) {
-        return Err(invalid(format!("Git worktrees unavailable. {why}")));
-    }
+    let method=if local {lead.tree().map(|t|if t.is_jj(){"jj".to_owned()}else{"git".to_owned()})}else{None}.unwrap_or_else(crate::extensions::method);
+    let selected=crate::jj::choose(source,&method).map_err(|e|invalid(format!("Git or jj workspace unavailable. {e}")))?;
     let id = uuid_v4();
     let turn = lead.turn_started();
     let mut copies = Vec::new();
@@ -277,7 +277,7 @@ fn start(call: &Call, lead: &Agent, args: &Args) -> Outcome {
     let prepared = (|| {
         for task in &tasks {
             check()?;
-            copies.push(chat_tree::copy_for_worker(source, task.title).map_err(invalid)?);
+            copies.push(chat_tree::copy_using(source, task.title,selected).map_err(invalid)?);
         }
         for (task, (tree, head, digest)) in tasks.iter().zip(&copies) {
             if !chat_tree::valid_worker(tree)
@@ -316,7 +316,7 @@ fn start(call: &Call, lead: &Agent, args: &Args) -> Outcome {
     }
     for ((w, task), (tree, _, _)) in workers.iter().zip(tasks).zip(&copies) {
         let msg = format!(
-            "Work only in your assigned checkout {} on branch {}. It includes the lead's existing edits. Preserve them. Do not switch branches, merge, commit or push. Report files changed, tests and any blockers.\n\n{}",
+            "Work only in your assigned checkout {} ({}). It includes the lead's existing edits. Preserve them. Do not switch branches, merge, commit or push. Report files changed, tests and any blockers.\n\n{}",
             tree.folder().display(),
             tree.branch,
             task.message

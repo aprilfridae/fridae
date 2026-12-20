@@ -32,7 +32,7 @@ def _resolve(path, base_dir):
     return path if os.path.isabs(path) or ntpath.isabs(path) else os.path.join(base_dir, path)
 
 def scene_duration(scene):
-    return float(scene.get("duration", 0)) if "title" in scene else (float(scene["out"]) - float(scene["in"])) / float(scene.get("speed", 1))
+    return float(scene.get("duration", 0)) if "title" in scene or "diagram" in scene else (float(scene["out"]) - float(scene["in"])) / float(scene.get("speed", 1))
 
 def recipe_duration(recipe):
     return sum(scene_duration(s) for s in recipe.get("scenes", []))
@@ -99,8 +99,9 @@ def validate(recipe, base_dir, durations=None):
     if not isinstance(recipe, dict):
         return ["The recipe must be a JSON object."]
     problems = []
-    if recipe.get("version") != 1:
-        problems.append("'version' must be 1.")
+    version = recipe.get("version")
+    if type(version) is not int or version not in (1, 2):
+        problems.append("'version' must be 1 (clips) or 2 (original diagram).")
     if recipe.get("size") != [1080, 1920]:
         problems.append("'size' must be [1080, 1920] (vertical).")
     if recipe.get("fps") not in (30, 60):
@@ -111,8 +112,21 @@ def validate(recipe, base_dir, durations=None):
     if not isinstance(scenes, list) or not scenes:
         problems.append("'scenes' must be a non-empty list.")
         scenes = []
-    for i, s in enumerate(scenes):
-        _check_scene(i, s, base_dir, problems)
+    if version == 2:
+        from rbxpromo.explainer import validate_scene, Invalid
+        if len(scenes) != 1 or recipe.get("fps") != 30 or recipe.get("end_card"):
+            problems.append("Version 2 needs one continuous diagram at 30 fps without an end card.")
+        elif scenes:
+            try:
+                validate_scene(scenes[0])
+            except Invalid as error:
+                problems.append(str(error))
+    else:
+        for i, s in enumerate(scenes):
+            if isinstance(s, dict) and ("diagram" in s or s.get("type") == "diagram"):
+                problems.append("Use version 2 for original diagrams.")
+            else:
+                _check_scene(i, s, base_dir, problems)
     audio = recipe.get("audio") or {}
     if not isinstance(audio, dict):
         problems.append("'audio' must be an object.")

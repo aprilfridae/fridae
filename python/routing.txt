@@ -39,6 +39,7 @@ sections. Load a guide whole only when the task is centrally about it. Guides th
 - Any design decision, new feature or system: `game-design`; add `economy-design` when prices, rewards, drop rates or
   progression numbers are involved.
 - Sounds and music: `sound-design`.
+- An original illustrated explainer video, even with no uploads: `promo` (rbx_promo action explainer).
 - A promo, trailer, TikTok, Short or Reel for a game, editing gameplay clips into a vertical video: `promo` (then use `rbx_promo`).
 - Judging whether something is fun, clear or ready: `player-testing`, with `playtest`.
 - Studio mode is on (you are the Lead of a Studio run): load `studio` and `producer` in full.

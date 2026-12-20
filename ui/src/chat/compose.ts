@@ -1,3 +1,4 @@
+import { workspaceFor } from "./treePref";
 import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
@@ -13,6 +14,7 @@ import { clearQuotes, formatQuotesForMessage, quotesOf, restoreQuotes, setQuoteC
 import { openRoutines, openSetup } from "../windows";
 import { onComposerSentOrCleared } from "./voice";
 import { canMultiModel, clearMultiTargets, multiTargets, setCompareMode } from "./multiModel";
+import { shortsSendOpts } from "./shortsPicks";
 
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
 const EFFORTS: [string, string][] = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"], ["max", "Max"]];
@@ -450,7 +452,9 @@ export const sendOpts = (p: any, overrides?: Record<string, unknown>) => {
   const agent = C.agent && p?.id === C.agent.chatId ? C.agent : null;
   const model = (agent ? agent.model : modelOf(p)) || null, effort = agent ? agent.effort : effortOf(p);
   if (!agent) holdChatPick(p, model, effort);
-  return { selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model, effort, ...overrides };
+  /* a Shorts project's chat also says which voice and style guide its shorts use */
+  const shorts = shortsSendOpts(projectOf(p));
+  return { selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model, effort, ...shorts, ...overrides };
 };
 
 export function kickoffChat(p: any, kind: string) {
@@ -550,7 +554,7 @@ async function sendMultiFromDraft(p?: any) {
   const finalText = quotes.length ? formatQuotesForMessage(quotes, raw) : raw;
   const machine = boxMachine();
   const r = await api(at(machine, "/api/multi-send"), {
-    project: bare(String(H.curProj)),
+    project: bare(String(H.curProj)), method:workspaceFor(String(H.curProj)),
     text: finalText,
     attachments: ready.map((a) => a.name),
     targets: targets.map((t) => ({ ai: t.ai, model: t.model, effort: t.effort || "", account: t.account || "", label: t.label })),

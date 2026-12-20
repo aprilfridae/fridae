@@ -55,6 +55,7 @@ export function Grow({ open, cls, children }: { open?: boolean; cls?: string; ch
   const has = open !== undefined ? open : children !== null && children !== undefined && children !== false;
   const kept = useRef<any>(null), [, redo] = useState(0);
   if (has) kept.current = children;
+  else if (kept.current && reduced()) kept.current = null; // No transitionend will clear a folded form.
   const shut = (e: Event) => { if (e.target === e.currentTarget && !has && kept.current) { kept.current = null; redo((n) => n + 1); } };
   return (
     <div class={"wg-grow" + (cls ? " " + cls : "") + (has ? " open" : "")} onTransitionEnd={shut}>

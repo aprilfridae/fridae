@@ -1,6 +1,9 @@
 //! The Promos tab: the library of finished promos, starting a new promo in a chat of its own, and the
 //! style previews for its form. The cards themselves, their media and buttons are in promo.rs.
 
+mod intent;
+pub(crate) use intent::{Access, turn_picks};
+
 use crate::paths::Start as _;
 use std::{
     fs,
@@ -19,7 +22,8 @@ use crate::{
 
 /// The styles the promo tool knows (rbxpromo.recipe.STYLES).
 pub const STYLES: [&str; 8] = ["hype", "cinematic", "meme", "countdown", "update-log", "lyric", "showcase", "pov"];
-const LENGTHS: [u64; 3] = [15, 30, 60];
+const MIN_LENGTH: u64 = 10;
+const MAX_LENGTH: u64 = 60;
 const MAX_CLIPS: usize = 60;
 const MAX_TEXT: usize = 4000;
 
@@ -106,6 +110,22 @@ pub struct Start {
     pub mute_game_sound: bool,
 }
 
+impl Start {
+    fn original(&self) -> bool {
+        self.clips.is_empty() && self.reference.is_empty() && self.references.is_empty()
+    }
+}
+
+pub(crate) fn access(project: Option<&str>) -> Access {
+    if !crate::extensions::enabled("shorts"){return Access::Off}
+    let cfg = paths::load_config_arc();
+    Access::new(
+        paths::shorts_panel_on_in(&cfg),
+        project.is_some_and(projects::has_shorts),
+        paths::cfg_bool_in(&cfg, "shorts_originals", true),
+    )
+}
+
 /// A file the user chose: it must be there, be a file, and have one of `exts`. Paths go into the message as
 /// lines, so one with a line break or other control character is refused.
 fn check_file(path: &str, exts: &[&str], what: &str) -> Result<String, String> {
@@ -130,24 +150,49 @@ fn text(body: &Value, key: &str) -> String {
 
 /// POST /api/promo-start's body, checked. `known_project` says whether a path is one of the user's projects.
 pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<Start, String> {
-    let clips: Vec<&Value> = body["clips"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
-    let references: Vec<String> = body["references"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|v| {
-            let s = v.as_str().or_else(|| v["url"].as_str()).or_else(|| v["path"].as_str())?.trim();
-            (!s.is_empty() && !s.chars().any(char::is_control)).then(|| s.chars().take(500).collect())
-        })
-        .take(12)
-        .collect();
-    if clips.is_empty() && references.is_empty() {
-        return Err("Add at least one clip or reference TikTok.".into());
+    for key in ["music", "reference", "project", "agent"] {
+        if !body[key].is_null() && !body[key].is_string() {
+            return Err(format!("Invalid {key}."));
+        }
+    }
+    if !body["in_chat"].is_null() && !body["in_chat"].is_boolean() {
+        return Err("Invalid chat selection.".into());
+    }
+    let list = |key: &str| match &body[key] {
+        Value::Null => Ok(&[][..]),
+        Value::Array(items) => Ok(items.as_slice()),
+        _ => Err(format!("Expected a list of {key}.")),
+    };
+    let clips = list("clips")?;
+    let refs = list("references")?;
+    if refs.len() > 12 {
+        return Err("Use at most 12 references.".into());
+    }
+    let mut references = Vec::new();
+    for item in refs {
+        let raw = item
+            .as_str()
+            .or_else(|| item["url"].as_str())
+            .or_else(|| item["path"].as_str())
+            .ok_or("Choose a reference video or paste a link.")?;
+        let value = raw.trim();
+        if value.is_empty() || raw.chars().any(char::is_control) {
+            return Err("Invalid reference video or link.".into());
+        }
+        let lower = value.to_ascii_lowercase();
+        if lower.starts_with("https://") || lower.starts_with("http://") {
+            references.push(crate::server_hooks::validate_http_url(value)?);
+        } else {
+            references.push(check_file(value, &VIDEO_EXT, "reference video")?);
+        }
     }
     if clips.len() > MAX_CLIPS {
         return Err(format!("Use at most {MAX_CLIPS} clips."));
     }
-    let clips = clips.into_iter().map(|c| check_file(c.as_str().unwrap_or(""), &VIDEO_EXT, "clip")).collect::<Result<Vec<_>, _>>()?;
+    let clips = clips
+        .iter()
+        .map(|c| check_file(c.as_str().unwrap_or(""), &VIDEO_EXT, "clip"))
+        .collect::<Result<Vec<_>, _>>()?;
     let optional = |key: &str, exts: &[&str], what: &str| match text(body, key) {
         p if p.is_empty() => Ok(String::new()),
         p => check_file(&p, exts, what),
@@ -156,12 +201,19 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
     let reference = optional("reference", &VIDEO_EXT, "reference video")?;
     let guide_id = text(body, "guide_id");
     let guide_name = text(body, "guide_name");
-    let auto_learn = body.get("auto_learn").and_then(Value::as_bool).unwrap_or(true);
+    let auto_learn = body.get("auto_learn").and_then(Value::as_bool).unwrap_or(false);
     let style = text(body, "style");
     if !style.is_empty() && style != "custom" && !STYLES.contains(&style.as_str()) {
         return Err(format!("Unknown style {style}."));
     }
-    let length = body["length"].as_u64().filter(|l| LENGTHS.contains(l)).ok_or("The length must be 15, 30 or 60 seconds.")?;
+    let length = match body.get("length") {
+        None | Some(Value::Null) => 0,
+        Some(v) => match v.as_u64() {
+            Some(0) => 0,
+            Some(n) if (MIN_LENGTH..=MAX_LENGTH).contains(&n) => n,
+            _ => return Err("The length must be Auto or between 10 and 60 seconds.".into()),
+        },
+    };
     let brief = text(body, "brief");
     if brief.is_empty() {
         return Err("Say what the short should show.".into());
@@ -171,7 +223,7 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
         return Err("That text is too long.".into());
     }
     let voice_model = text(body, "voice_model");
-    if !voice_model.is_empty() && !crate::tts::ALL_VOICES.contains(&voice_model.as_str()) {
+    if !voice_model.is_empty() && voice_model != "none" && !crate::tts::is_valid_voice(&voice_model) {
         return Err(format!("Unknown voice {voice_model}."));
     }
     let voice_tone = text(body, "voice_tone");
@@ -207,8 +259,12 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
 pub fn compose(s: &Start) -> String {
     let mut lines = vec![format!("Make a vertical short video. What it should show: {}", s.brief), String::new()];
     lines.extend(s.clips.iter().map(|c| format!("[clip: {c}]")));
-    lines.push(if s.music.is_empty() { "Music: none (no music track; keep the original clip audio).".into() } else { format!("Music: {}", s.music) });
-    if s.mute_game_sound {
+    if !s.music.is_empty() {
+        lines.push(format!("Music: {}", s.music));
+    } else if !s.clips.is_empty() {
+        lines.push("Music: none (no music track; keep the original clip audio).".into());
+    }
+    if !s.clips.is_empty() && s.mute_game_sound {
         lines.push("Mute the clip audio (audio clip_volume 0): I'll add a TikTok sound.".into());
     }
     if !s.reference.is_empty() {
@@ -224,27 +280,38 @@ pub fn compose(s: &Start) -> String {
         let lbl = if s.guide_name.is_empty() { s.guide_id.as_str() } else { s.guide_name.as_str() };
         lines.push(format!("Style guide: {lbl} ({})", s.guide_id));
     }
-    if s.auto_learn {
-        lines.push("Auto-learn: after creating or refining this short, save any new pacing/caption/voice takeaways to the Style Guide with rbx_promo action 'guide_learn' (or 'guide_create' if new).".into());
-    }
     if !s.style.is_empty() && s.style != "custom" {
         lines.push(format!("Style: {}", s.style));
     }
-    lines.push(format!("Length: {} seconds", s.length));
-    if !s.voice_text.is_empty() {
-        lines.push(format!("Voiceover script: {}", s.voice_text));
-        if !s.voice_model.is_empty() {
-            lines.push(format!("Voice model: {}", s.voice_model));
+    if s.length > 0 {
+        lines.push(format!("Length: {} seconds", s.length));
+    } else {
+        lines.push("Length: auto (fit the pacing of the clips or idea, typically 15–60 seconds)".into());
+    }
+    if s.voice_model == "none" {
+        lines.push("Voiceover: none (no narration; use clip audio, sound effects, or music).".into());
+    } else {
+        if !s.voice_text.is_empty() {
+            lines.push(format!("Voiceover script: {}", s.voice_text));
         }
-        if !s.voice_tone.is_empty() {
-            lines.push(format!("Voice tone: {}", s.voice_tone));
-        }
-        if let Some(b) = s.voice_best_of {
-            lines.push(format!("Voice takes (best_of): {b}"));
+        if s.original() || !s.voice_text.is_empty() || !s.voice_model.is_empty() {
+            if !s.voice_model.is_empty() {
+                lines.push(format!("Voice model: {}", s.voice_model));
+            }
+            if !s.voice_tone.is_empty() {
+                lines.push(format!("Voice tone: {}", s.voice_tone));
+            }
+            if let Some(b) = s.voice_best_of {
+                lines.push(format!("Voice takes (best_of): {b}"));
+            }
         }
     }
     lines.push(String::new());
-    lines.push("Follow the promo skill (rbx_skill load promo).".into());
+    if s.original() {
+        lines.push(intent::ORIGINAL.into());
+    } else {
+        lines.push("Follow the promo skill (rbx_skill load promo).".into());
+    }
     lines.join("\n")
 }
 
@@ -261,27 +328,75 @@ pub fn start(body: &Value) -> Value {
         Ok(s) => s,
         Err(e) => return json!({"ok": false, "error": e}),
     };
-    if let Some(p) = &s.project {
-        projects::touch(p);
-    }
-    let text = compose(&s);
-    if s.in_chat
-        && let Some(ref chat_id) = s.agent
-        && let Some(agent) = agents::get(chat_id)
-    {
-        if let Some(why) = agent.refuses_messages() {
-            return json!({"ok": false, "error": why});
-        }
-        let id = agent.id.clone();
-        thread::spawn(move || agent.ask(&text, &Ask::default()));
-        return json!({"ok": true, "agent": id, "in_chat": true});
-    }
-    let Some(agent) = agents::new_background_chat(&title(&s.brief), s.project.clone()) else {
-        return json!({"ok": false, "error": "Could not start the short chat. Try again."});
+    let target = if s.in_chat {
+        let Some(agent) = s.agent.as_deref().and_then(agents::get) else {
+            return json!({"ok": false, "error": "The selected chat is no longer available."});
+        };
+        Some(agent)
+    } else {
+        None
     };
-    let id = agent.id.clone();
-    thread::spawn(move || agent.send(&text, &Ask::default()));
-    json!({"ok": true, "agent": id, "in_chat": false})
+    let project = match &target {
+        Some(agent) => agent.project(),
+        None => s.project.clone(),
+    };
+    if let Some(requested) = s.project.as_deref()
+        && !project
+            .as_deref()
+            .is_some_and(|p| projects::same(p, requested))
+    {
+        return json!({"ok": false, "error": "The selected chat belongs to a different project."});
+    }
+    start_once(
+        body,
+        &s,
+        access(project.as_deref()),
+        &crate::orchestrator::RECEIPTS,
+        || {
+            if let Some(p) = &project {
+                projects::touch(p);
+            }
+            let text = compose(&s);
+            if let Some(agent) = target {
+                if let Err(why) = agent.start_ask(&text, &Ask::default()) {
+                    return json!({"ok": false, "error": why});
+                }
+                return json!({"ok": true, "agent": agent.id, "in_chat": true});
+            }
+            let Some(agent) = agents::new_background_chat(&title(&s.brief), project) else {
+                return json!({"ok": false, "error": "Could not start the short chat. Try again."});
+            };
+            let id = agent.id.clone();
+            thread::spawn(move || agent.send(&text, &Ask::default()));
+            json!({"ok": true, "agent": id, "in_chat": false})
+        },
+    )
+}
+
+fn start_once(
+    body: &Value,
+    s: &Start,
+    access: Access,
+    receipts: &crate::orchestrator::CommandReceipts,
+    launch: impl FnOnce() -> Value,
+) -> Value {
+    use sha2::{Digest, Sha256};
+
+    if let Err(error) = access.check_start(s.original()) {
+        return json!({"ok": false, "error": error});
+    }
+    let Some(id) = body
+        .get("requestId")
+        .or_else(|| body.get("client_request_id"))
+    else {
+        return launch();
+    };
+    let Some(id) = id.as_str().map(str::trim).filter(|id| !id.is_empty()) else {
+        return json!({"ok": false, "error": "Invalid request id."});
+    };
+    // Bind the receipt to the whole request so changed inputs cannot replay a different production.
+    let scope = paths::hex(&Sha256::digest(body.to_string().as_bytes()));
+    receipts.check_or_record(Some(id), &scope, "shorts-start", launch)
 }
 
 fn styles_dir() -> PathBuf {
@@ -418,7 +533,7 @@ mod tests {
         assert!(text.contains(&format!("Reference video: {reference}")), "{text}");
         assert!(text.contains("tiktok.com/@analog.frames"), "{text}");
         assert!(text.contains("Style guide: Motif Moody Teasers (sg-motif-moody)"), "{text}");
-        assert!(text.contains("Auto-learn:"), "{text}");
+        assert!(!text.contains("Auto-learn:"), "{text}");
         assert!(text.contains("Style: hype"), "{text}");
         assert!(text.contains("Length: 15 seconds"), "{text}");
         assert!(text.contains("Voiceover script: This drop is unreal."), "{text}");
@@ -465,7 +580,7 @@ mod tests {
             }
             validate(&b, known).unwrap_err()
         };
-        bad(json!({"clips": []}));
+        bad(json!({"clips": "not a list"}));
         bad(json!({"clips": [d.join("missing.mp4").display().to_string()]}));
         bad(json!({"clips": [d.display().to_string()]})); // a folder, not a file
         bad(json!({"clips": [song.clone()]})); // music is not a clip
@@ -473,7 +588,8 @@ mod tests {
         bad(json!({"music": d.join("gone.mp3").display().to_string()}));
         bad(json!({"reference": song.clone()}));
         bad(json!({"brief": "   "}));
-        bad(json!({"length": 45}));
+        bad(json!({"length": 5}));
+        bad(json!({"length": 90}));
         bad(json!({"length": "30"}));
         bad(json!({"style": "vaporwave"}));
         bad(json!({"voice_model": "unknown-voice"}));
@@ -481,6 +597,83 @@ mod tests {
         bad(json!({"voice_best_of": 5}));
         bad(json!({"project": "/somewhere/else"}));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn original_brief_needs_no_media_or_voice_script() {
+        let brief = json!({
+            "brief": "  Midnight lobby episode 1  ", "mute_game_sound": true,
+            "voice_model": "supertonic-0", "guide_id": "stories"
+        });
+        let s = validate(&brief, |_| false).unwrap();
+        assert!(s.original());
+        assert_eq!(s.length, 0);
+        let text = compose(&s);
+        assert!(text.contains("Midnight lobby episode 1"));
+        assert!(text.contains(intent::ORIGINAL));
+        assert!(text.contains("Voice model: supertonic-0"));
+        assert!(text.contains("Style guide: stories"));
+        assert!(text.contains("Length: auto"));
+        for word in ["gameplay", "clip audio", "clip_volume", "[clip:"] {
+            assert!(!text.contains(word), "{text}");
+        }
+        let silent = validate(&json!({"brief": "Moody teaser", "voice_model": "none", "length": 15}), |_| false).unwrap();
+        let silent_text = compose(&silent);
+        assert!(silent_text.contains("Voiceover: none"));
+        assert!(!silent_text.contains("Voice model:"));
+        let el = validate(&json!({"brief": "Narrated story", "voice_model": "elevenlabs:21m00Tcm4TlvDq8ikWAM", "length": 45}), |_| false).unwrap();
+        assert_eq!(el.voice_model, "elevenlabs:21m00Tcm4TlvDq8ikWAM");
+        for bad in [
+            json!({"brief":" "}),
+            json!({"brief":"x","length":9}),
+            json!({"brief":"x","length":61}),
+            json!({"brief":"x","length":"30"}),
+            json!({"brief":"x","music":"gone.mp3"}),
+            json!({"brief":"x","clips":["gone.mp4"]}),
+            json!({"brief":"x","reference":"gone.mp4"}),
+            json!({"brief":"x","references":[{"path":"gone.mp4"}]}),
+            json!({"brief":"x","length":30,"references":["https://"]}),
+            json!({"brief":"x","reference":42}),
+            json!({"brief":"x","agent":false}),
+            json!({"brief":"x","project":[]}),
+            json!({"brief":"x","references":["bad\nlink"]}),
+        ] {
+            assert!(validate(&bad, |_| false).is_err(), "{bad}");
+        }
+        for length in [0, 15, 20, 30, 45, 60] {
+            let request = json!({"brief":"x", "length":length});
+            assert_eq!(validate(&request, |_| false).unwrap().length, length);
+        }
+        let reference =
+            json!({"brief":"x","references":[{"url":"https://example.org/watch"}],"length":15});
+        assert!(!validate(&reference, |_| false).unwrap().original());
+    }
+
+    #[test]
+    fn retries_replay_once_and_cannot_redirect_to_another_chat() {
+        let receipts = crate::orchestrator::CommandReceipts::new();
+        let access = intent::Access::new(false, true, true);
+        let mut body = json!({"brief":"wheel","requestId":"retry","agent":"one"});
+        let run = |body: &Value, access, should_launch: bool| {
+            let s = validate(body, |_| false).unwrap();
+            start_once(body, &s, access, &receipts, || {
+                assert!(should_launch);
+                json!({"ok":true,"agent":"one"})
+            })
+        };
+        assert_eq!(
+            run(&body, intent::Access::new(false, false, true), false)["ok"],
+            false
+        );
+        assert_eq!(run(&body, access, true)["ok"], true);
+        assert_eq!(run(&body, access, false)["deduplicated"], true);
+        body["brief"] = json!("different");
+        assert_eq!(run(&body, access, false)["conflict"], true);
+        body["brief"] = json!("wheel");
+        body["agent"] = json!("two");
+        assert_eq!(run(&body, access, false)["conflict"], true);
+        body["requestId"] = json!(42);
+        assert_eq!(run(&body, access, false)["ok"], false);
     }
 
     #[test]

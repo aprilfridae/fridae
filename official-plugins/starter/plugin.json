@@ -1,0 +1,9 @@
+{
+  "id": "hello-world",
+  "name": "Hello World",
+  "hostApi": 1,
+  "version": 1,
+  "settings": ["compact"],
+  "capabilities": [],
+  "jobs": []
+}

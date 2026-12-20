@@ -117,7 +117,7 @@ type VaultStatus = {
   categories: { name: string; count: number }[]; skill_count: number; update_available: boolean; busy: boolean; error?: string | null;
 };
 
-function FridaeVault() {
+export function VaultLibrary() {
   const [st, setSt] = useState<VaultStatus | null>(null);
   const [error, setError] = useState("");
   const [action, setAction] = useState(""), [failure, setFailure] = useState("");
@@ -163,14 +163,14 @@ function FridaeVault() {
     finally { await request(); setAction(""); }
   };
   const update = st?.update_available;
-  return <Group id="set-fridae-vault" title="Fridae Vault">
-    <SettingsRow title="Fridae Vault" desc={!st ? (error ? "" : "Loading…") : st.installed
+  return <Group id="set-fridae-vault" title="Library updates">
+    <SettingsRow title="Managed skills" desc={!st ? (error ? "" : "Loading…") : st.installed
       ? `${st.skill_count} skills across ${st.categories.length} categories · ${st.installed_short} · ${update ? "Update available (" + st.latest_short + ")" : "Up to date"}`
-      : "Install the shared curated Fridae skills vault (aprilfridae/fridae-vault) with one click. Your personal notes and custom skills are never overwritten."}
+      : "Download the official skill library. Personal notes and custom skills stay separate."}
       ctl={!st ? error && <button class="pill sm" onClick={() => request()}>Retry</button> : !st.installed
-        ? <button class="pill main" disabled={busy} onClick={() => run("install")}>{busy ? "Installing…" : "Install Fridae Vault"}</button>
+        ? <button class="pill main" disabled={busy} onClick={() => run("install")}>{busy ? "Installing…" : "Download skills"}</button>
         : removing ? <>
-          <button class="pill sm danger" disabled={busy} onClick={() => run("uninstall")}>Confirm remove</button>
+          <button class="pill sm danger" disabled={busy} onClick={() => run("uninstall")}>Remove managed skills</button>
           <button class="pill sm" onClick={() => setRemoving(false)}>Cancel</button>
         </> : <>
           <button class={update ? "pill main" : "pill sm"} disabled={busy} onClick={() => run(update ? "update" : "check")}>
@@ -191,7 +191,6 @@ export function Skills() {
   useEffect(() => { if (sk.sorted && shown("skills")) skSortedShown(); });
   return (
     <>
-      <FridaeVault />
       {sk.sorted && <div class="notice sk-sorted" id="sk-sorted" role="status"><span style={{ flex: 1 }}>{sk.sorted}</span><button class="pill sm" onClick={skSortedClose}>Got it</button></div>}
       {sk.left.length > 0 && (
         <div class="notice sk-left" id="sk-left" role="status">

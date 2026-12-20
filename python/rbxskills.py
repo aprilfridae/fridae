@@ -389,6 +389,10 @@ def library(project=None):
     u_entries = [_entry(d, "user", "user") for d in udirs]
     p_entries = [_entry(d, o, "user") for r, o in roots[::-1] for d in _skill_dirs(r)]
 
+    if not rbxpaths.plugin_enabled("vault", "skills"):
+        v_entries = []
+        kit_list = [e for e in kit_list if e["origin"] == "app" or os.path.normpath(e["dir"]).startswith(os.path.normpath(os.path.join(KIT, "vault", "Fridae")) + os.sep)]
+        u_entries = [e for e in u_entries if not os.path.isfile(os.path.join(e["dir"], ".fridae-vault-managed.json"))]
     found = sorted(kit_list, key=lambda e: e["origin"] != "app") + v_entries + u_entries + p_entries
     out = {}
     for e in found:
