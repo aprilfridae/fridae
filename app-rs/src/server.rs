@@ -937,6 +937,7 @@ fn post(path: &str, body: Value) -> Reply {
         "/api/promo-engine" => return send_json(promo::engine(&body)),
         "/api/promo-start" | "/api/shorts/start" => return send_json(promo_tab::start(&body)),
         "/api/shorts/guides" => return send_json(crate::shorts_guides::api_post(&body)),
+        "/api/shorts/login" => return send_json(crate::shorts_login::api(&body)),
         "/api/shorts/connections" => return send_json(crate::shorts_publish::api_post_connections(&body)),
         "/api/shorts/schedule" => return send_json(crate::shorts_publish::api_post_schedule(&body)),
         "/api/shorts/stats" => return send_json(crate::shorts_publish::api_stats(&body)),
@@ -1716,6 +1717,18 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
         if !allow_mcp || !is_local(&req) || !peer_is_loopback(&req) { let _ = req.respond(forbidden()); return; }
         return crate::app_mcp::http::serve(req);
     }
+    if *req.method()==Method::Get && path=="/.well-known/fridae-elevenlabs.json" {
+        let _=req.respond(crate::shorts_login::metadata().map(send_json).unwrap_or_else(not_found));
+        return;
+    }
+    if *req.method()==Method::Get && path=="/shorts/callback" {
+        let code=if qp(&url,"error").is_empty(){qp(&url,"code")}else{String::new()};
+        let ok=crate::shorts_login::callback(&qp(&url,"state"),&code);
+        let msg=if ok{"Connected to Fridae. You can close this page."}else{"Sign-in did not finish. Return to Fridae to try again."};
+        let _=req.respond(reply(if ok{200}else{400},msg.as_bytes().to_vec(),"text/plain; charset=utf-8")
+            .with_header(header("Referrer-Policy","no-referrer")).with_header(header("Content-Security-Policy","default-src 'none'")));
+        return;
+    }
     if *req.method() == Method::Post && let Some(hook_id) = path.strip_prefix("/api/hooks/in/") {
         let resp = handle_webhook(&mut req, hook_id, web);
         let _ = req.respond(resp);
@@ -1980,6 +1993,8 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/vault-sync"
             | "/api/official-plugins"
             | "/api/shorts/stats"
+            | "/api/shorts/login"
+            | "/shorts/callback"
     ) || path.starts_with("/m/")
         || path.starts_with("/api/github/")
 }

@@ -872,7 +872,7 @@ def t_promo(a):
                               "interrupted). Missing parts: %s." % (st["download_mb"], ", ".join(st["missing"])), False)
     args = {k: a.get(k) for k in (
         "paths", "path", "recipe", "text", "voice", "tone", "seed", "best_of", "out", "layout", "lang",
-        "name", "prompt", "references", "guide_id", "lesson", "rules", "saved_from",
+        "name", "prompt", "duration_seconds", "references", "guide_id", "lesson", "rules", "saved_from",
         "platform", "account", "accounts", "publish_at", "short_id", "title", "caption", "chat_id", "video_url", "tiktok_mode", "id",
     )}
     try:
@@ -885,12 +885,12 @@ def t_promo(a):
             job = _start_promo_job(director.execute, request, key)
             return result(_promo_text(dict(request, job=job["id"], state="running",
                         next="Poll action job with id. After restart use production with production_id and revision.")), True, False)
-        if action == "render":
+        if action in ("render","music","sound_effect"):
             job = _start_promo_job(fn, args)
             job["thread"].join(_promo_wait(PROMO_SYNC_SECONDS))
             if job["finished"] is None:
                 return result(_promo_text({"job": job["id"], "state": "running", "progress": round(job["progress"], 3),
-                                           "next": "This render is still running. Call rbx_promo with action 'job' and this id to see progress and, when done, the result."}), True, False)
+                                           "next": "This job is still running. Call rbx_promo with action 'job' and this id to see progress and, when done, the result."}), True, False)
             return _job_reply(job)
         data = fn(args, None)
         if action == "styles":
@@ -910,7 +910,7 @@ JOB_ENV, REAPER_ENV, STILL = "RBXKIT_JOB_CHILD", "RBXKIT_JOB_REAPER", "NOT FINIS
 OWN_LIMIT = {"rbx_doctor": 120, "rbx_texture": 600, "rbx_check_images": 600, "rbx_icon": 600, "rbx_video": 600,
              "rbx_animation": 600, "rbx_vfx_package": 600, "rbx_generate_texture": 720, "rbx_image": 600}
 INLINE = ("rbx_guide", "rbx_skill", "rbx_studio_snippet", "rbx_studio_lock", "rbx_board")
-PROMO_INLINE = (None, "", "job", "render", "install", "explainer", "production", "production_cancel")
+PROMO_INLINE = (None, "", "job", "render", "music", "sound_effect", "install", "explainer", "production", "production_cancel")
 BESIDE = {"rbx_market": "reads Roblox's public web APIs and writes no file",
           "rbx_research": "reads the public charts and writes no file",
           "rbx_economy": "a calculation on its own arguments; writes no file",
@@ -1562,11 +1562,11 @@ TOOLS = [
              "column": _e(["todo", "doing", "needs", "done"], "add (default doing) / move"),
              "id": _s("move/update: the card's id from list or add")}, ["action"]), t_board),
     ("rbx_promo",
-     "Make original Shorts (action explainer), edit footage, narrate, check and schedule Shorts. Only call guide_create when asked. Read rbx_skill load promo (or rbx_guide topic promo). Poll with action 'job'.",
-     schema({"action": _e(["explainer", "production", "production_cancel", "status", "probe", "reference", "voice", "transcribe", "render", "check", "styles", "job",
+     "Make, edit, narrate, check and schedule Shorts. Read rbx_guide topic promo. For requested ElevenLabs music or sound_effect, pass prompt, duration_seconds (costs credits). Use audio.music or audio.effects [{path,start,volume}]. Only guide_create when asked. Poll job.",
+     schema({"action": _e(["explainer", "production", "production_cancel", "status", "probe", "reference", "voice", "music", "sound_effect", "transcribe", "render", "check", "styles", "job",
                            "guide_list", "guide_create", "guide_learn", "guide_delete", "guide_restore",
                            "connections", "schedule", "scheduled_list", "schedule_cancel", "refresh_stats"]),
-             "storyboard": _p("object", "explainer/1 visual plan"),
+             "storyboard": _p("object", "explainer/1 visual plan. Optional audio.music and audio.effects [{path,start,volume}] use saved music and sound_effect files."),
              "stage": _e(["storyboard", "preview", "export"], "explainer stage"),
              "requestId": _s("Unique id per request"),
              "production_id": _s("Production ID"),
@@ -1577,6 +1577,7 @@ TOOLS = [
              "patch": _p("object", "Entity/beat/claim patch"),
              "review": _p("object", "Review notes"),
              "paths": _a("probe: clips"), "path": _s("media file"),
+             "duration_seconds": _n("ElevenLabs music 3-180s or sound_effect 0.5-30s. Provide prompt. Each new take costs credits."),
              "recipe": _s("promo.json path"), "text": _s("voice: speech text"),
              "voice": _s("voice id"),
              "tone": _e(["normal", "thinking", "happy", "excited", "serious", "shout"], "Caramel-2 tone"),

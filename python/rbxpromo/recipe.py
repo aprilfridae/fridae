@@ -162,6 +162,18 @@ def validate(recipe, base_dir, durations=None):
     if recipe.get("learned_lesson") is not None and not isinstance(recipe["learned_lesson"], str):
         problems.append("'learned_lesson' must be text.")
     total = _tolerant_total(scenes)
+    effects = audio.get("effects", [])
+    if not isinstance(effects, list) or len(effects)>32:
+        problems.append("audio.effects must be an array of at most 32 cues.")
+    else:
+        for cue in effects:
+            if not isinstance(cue,dict) or not isinstance(cue.get("path"),str) or not os.path.isfile(_resolve(cue["path"],base_dir)):
+                problems.append("Each audio effect needs a local path.")
+                continue
+            if not _num(cue.get("start")) or not 0 <= cue["start"] < total:
+                problems.append("Each effect needs a start time in seconds inside the video.")
+            if not _num(cue.get("volume",0.6)) or not 0 <= cue.get("volume",0.6) <= 1:
+                problems.append("Effect volume must be between 0 and 1.")
     for key in ("music", "voice"):
         p = audio.get(key)
         if p is None:

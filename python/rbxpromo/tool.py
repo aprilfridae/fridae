@@ -210,7 +210,16 @@ def do_cancel(args, on_progress=None):
     return director.cancel(args)
 
 
+def do_music(args,on_progress=None):
+    from rbxpromo import soundtrack
+    return soundtrack.generate("music",args)
+
+def do_effect(args,on_progress=None):
+    from rbxpromo import soundtrack
+    return soundtrack.generate("sound_effect",args)
+
 ACTIONS = {
+    "music": do_music, "sound_effect": do_effect,
     "explainer": do_explainer, "production": do_production, "production_cancel": do_cancel,
     "status": do_status, "probe": do_probe, "reference": do_reference, "styles": do_styles, "voice": do_voice,
     "transcribe": do_transcribe, "render": do_render, "check": do_check,

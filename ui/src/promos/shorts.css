@@ -229,3 +229,6 @@
 .sh-toast:empty { display: none; }
 .sh-focus .sh-toast, html.compact-nav .sh .sh-toast { width: max-content; left: 50%; max-width: min(520px, calc(100% - 24px)); }
 @media (prefers-reduced-motion: reduce) { .sh-toast, .sh-toast.on, .sh-grow, .sh-grow:not(.open) { transition: none; } }
+
+.sh-loading { position: absolute; inset: 0; display: grid; place-items: center; font-size: 13px; padding: 12px; text-align: center; color: var(--dim); }
+.sh-meta > span:first-child, .sh-name { max-width: 100%; }

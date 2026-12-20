@@ -60,6 +60,8 @@ def _action(name, **fixed):
 def register(sub):
     p = sub.add_parser("promo", help="vertical promo videos for a game: probe clips, render, check")
     s = p.add_subparsers(dest="promo_cmd", required=True)
+    from rbxpromo import signin
+    s.add_parser("account-login",help="Internal sign-in bridge, reads one request from stdin").set_defaults(fn=signin.run)
     for cmd, help_text, fn, opts in (
         ("status", "is the promo engine installed", _guarded(_status), [(("--json",), {"action": "store_true"})]),
         ("install", "download and install the promo engine (resumes where it stopped)", _guarded(_install),

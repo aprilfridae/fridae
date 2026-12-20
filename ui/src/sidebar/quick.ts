@@ -1,17 +1,5 @@
-/* The two quick actions on a chat's row: Snooze (opens the snooze menu under the button) and Settle (press to settle
-   this chat; press and drag over the rows below or above to settle the whole run). */
+/* Press to settle one chat, or drag through several rows to settle them together. */
 import { settleChats } from "./org";
-import { menu, closeMenu } from "./ProjectMenu";
-import { host } from "../host";
-import { store } from "../store";
-
-export function openSnooze(id: string, el: HTMLElement) {
-  const m = menu.get();
-  if (m.on && m.kind === "z" && m.path === id) { closeMenu(false); return; }
-  closeMenu(false); host.closePops();
-  const name = store.get().chats.find((c) => c.id === id)?.name || "Chat";
-  menu.set({ kind: "z", path: id, name, at: el, on: true, n: m.n + 1, end: true });
-}
 
 const rowsNow = () => [...document.querySelectorAll<HTMLElement>("#proj-list .t3-card.can-act")];
 const idOf = (row: HTMLElement) => (row.dataset.k || "").slice(2);

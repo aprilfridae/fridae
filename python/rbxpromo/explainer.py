@@ -153,7 +153,26 @@ def _events(beat, entities, resolved):
 
 def validate_board(data):
     _budget(data)
-    _object(data, "storyboard", "schema entities beats claims", "title audience hook answer ending accent background")
+    _object(data, "storyboard", "schema entities beats claims", "title audience hook answer ending accent background audio")
+    if "audio" in data:
+        from pathlib import Path
+        import rbxpaths
+        root=(Path(rbxpaths.WORK)/"shorts"/"audio").resolve()
+        def generated(value,kind):
+            _text(value,"audio",4096)
+            path=Path(value)
+            _require(path.is_absolute() and path.parent.resolve()==root and not path.is_symlink()
+                     and re.fullmatch(kind+r"-[0-9a-f]{32}\.mp3",path.name) and path.is_file(),
+                     "audio", "Use the saved "+kind+" file returned by the Shorts tool.")
+        tracks=data["audio"]
+        _object(tracks, "audio", "", "music effects")
+        if "music" in tracks:
+            generated(tracks["music"],"music")
+        for cue in _list(tracks.get("effects",[]),"audio.effects",32,0):
+            _object(cue,"audio.effects","path start","volume")
+            generated(cue["path"],"sound_effect")
+            _number(cue["start"],"start",0,45)
+            _number(cue.get("volume",0.6),"volume",0,1)
     _require(data["schema"] == "explainer/1", "schema", "Use explainer/1.")
     for key in ("title", "audience", "hook", "answer", "ending"):
         if key in data:
@@ -257,6 +276,7 @@ def compile_recipe(data, timing, words_path=None):
     audio, captions = {}, {"source": "none"}
     if timing.get("audio"):
         _require(words_path and timing.get("words"), "words", "Supply measured caption timings.")
+        audio.update(data.get("audio",{}))
         audio["voice"] = str(timing["audio"])
         captions = dict(source="words", words=str(words_path), highlight="off")
     return dict(version=2, size=[1080, 1920], fps=FPS, style="showcase", scenes=[scene],

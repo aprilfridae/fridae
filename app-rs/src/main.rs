@@ -73,6 +73,7 @@ mod promo;
 mod promo_tab;
 mod shorts_guides;
 mod shorts_publish;
+mod shorts_login;
 mod rag;
 mod stt;
 mod tts;

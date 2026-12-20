@@ -85,7 +85,7 @@
 #sd .pub-acct .sr-in { flex-wrap: nowrap; }
 .pub-acct .sr-ctl .danger { order: -1; }
 .pub-edit { padding-bottom: 12px; }
-.pub-edit .pub-creds { margin-top: 3px; }
+.pub-edit.pub-creds { margin-top: 3px; }
 .pub-acct .sr-text > p { padding-left: 23px; overflow-wrap: anywhere; }
 .pub-acct .sr > .wg-grow { margin-top: 0; }
 .pub-acct .pub-action { overflow: hidden; }
@@ -96,7 +96,7 @@
 .pub-handle[aria-expanded=true] svg { transform: rotate(180deg); }
 .pub-handle:hover { color: var(--text); }
 .pub-handle .warn { color: var(--warn-ink); }
-.pub-edit .linkish { font-size: 12px; margin-top: 10px; }
+.pub-notice { margin: 0; padding: 10px 16px 12px; color: var(--dim); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .pub-ask { color: var(--text); }
 .pub-gone { display: flex; align-items: center; gap: 8px; margin: 0 16px 12px; color: var(--dim); font-size: 12.5px; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) { .pub-handle svg { transition: none; } }

@@ -331,44 +331,34 @@ body:is(.promos, .newproj) .stage > .top::after, .stage:not(:has(.headfold)) > .
 .t3-wake { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; line-height: 15px; color: var(--faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .t3-wake svg { width: 12px; height: 12px; }
 
-/* Snooze and Settle take the place of the time while the row is hovered or holds the focus. They sit over the row's
-   top-right corner (where the time was, centred on the title's first line) and take no room from the title, so
-   hovering never re-wraps a title or changes a card's height; the end of the title's first line fades out under them. */
+/* Overlay Settle so the title keeps its line breaks and the row stays still on hover. */
 .s-chat > .s-row.t3-card.can-act { position: relative; }
-.t3-acts { position: absolute; top: 7px; right: 6px; display: inline-flex; gap: 2px; opacity: 0; visibility: hidden; }
-.t3-act { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; color: var(--side-dim); cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
+.t3-act { position: absolute; top: 7px; right: 6px; opacity: 0; visibility: hidden; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 6px; color: var(--side-dim); cursor: pointer; transition: background-color 120ms ease, color 120ms ease; }
 .t3-act:hover, .t3-act:focus-visible { background: var(--press); color: var(--side-ink); outline: 0; }
 .t3-meta { transition: opacity 120ms ease; }
 @media (hover: hover) {
-  .t3-card.can-act:is(:hover, :focus-visible, :focus-within) .t3-acts { opacity: 1; visibility: visible; transition: opacity 120ms ease; }
+  .t3-card.can-act:is(:hover, :focus-visible, :focus-within) .t3-act { opacity: 1; visibility: visible; transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease; }
   .t3-card.can-act:is(:hover, :focus-visible, :focus-within) .t3-meta { opacity: 0; transition: none; }
-  /* the buttons cover the last 41px of the title's line: clear 44px, then a 14px fade; lines below stay whole */
+  /* Fade only the end of the first line under the checkmark. */
   .t3-card.can-act:is(:hover, :focus-visible, :focus-within) .t3-top {
-    -webkit-mask: linear-gradient(to left, transparent 44px, #000 58px) 0 0 / 100% 18px no-repeat, linear-gradient(#000 0 0) 0 18px / 100% 100% no-repeat;
-    mask: linear-gradient(to left, transparent 44px, #000 58px) 0 0 / 100% 18px no-repeat, linear-gradient(#000 0 0) 0 18px / 100% 100% no-repeat;
+    -webkit-mask: linear-gradient(to left, transparent 20px, #000 34px) 0 0 / 100% 18px no-repeat, linear-gradient(#000 0 0) 0 18px / 100% 100% no-repeat;
+    mask: linear-gradient(to left, transparent 20px, #000 34px) 0 0 / 100% 18px no-repeat, linear-gradient(#000 0 0) 0 18px / 100% 100% no-repeat;
   }
 }
-@media (prefers-reduced-motion: reduce) { .t3-meta, .t3-card.can-act .t3-acts { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { .t3-meta, .t3-card.can-act .t3-act { transition: none !important; } }
 body.settle-drag, body.settle-drag * { cursor: ns-resize !important; -webkit-user-select: none !important; user-select: none !important; }
 .s-chat > .s-row.t3-card.settle-mark { background: var(--side-hover); border-color: var(--line-strong); }
 .t3-card.settle-mark .t3-title { color: var(--side-ink); }
 
 /* the chat menu's panels */
-.menu.ctx.end { transform-origin: top right; }
-.menu.ctx button.menu-go, .menu.ctx button.menu-when { justify-content: space-between; gap: 8px; }
+.menu.ctx button.menu-go { justify-content: space-between; gap: 8px; }
 .menu.ctx button.menu-go svg { flex: none; color: var(--faint); }
-.menu.ctx button.menu-when small { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .menu.ctx button[aria-checked="true"] { font-weight: 500; }
 .menu.ctx button[aria-checked="true"]::after { content: ""; margin-left: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--text); }
-.menu.ctx .menu-note { padding: 4px 8px 5px; font-size: 11.5px; color: var(--faint); }
 .menu.ctx .menu-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 0 0 2px; }
-.menu.ctx label.menu-sub { display: block; }
 .menu.ctx .menu-in { box-sizing: border-box; min-width: 0; width: calc(100% - 8px); height: var(--h-m); margin: 2px 4px; padding: 0 8px; border-radius: var(--r-s); border: 1px solid var(--outline); background: transparent; color: var(--text); font: inherit; font-size: 13px; outline: 0; color-scheme: light dark; }
 .menu.ctx .menu-in:focus { border-color: var(--focus); }
 .menu.ctx .menu-in::placeholder { color: var(--faint); }
-.menu.ctx .menu-in[type="datetime-local"] { padding: 0 6px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
-.menu.ctx button.menu-ok { box-sizing: border-box; justify-content: center; width: calc(100% - 8px); margin: 2px 4px; background: var(--text); color: var(--ink); font-weight: 500; }
-.menu.ctx button.menu-ok:hover, .menu.ctx button.menu-ok:focus-visible { background: var(--text); opacity: 0.9; }
 
 /* "Settled 2 chats · Undo" */
 .side-undo { position: absolute; z-index: 8; left: 10px; right: 10px; bottom: 8px; min-height: 38px; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 12px; border-radius: var(--r-m); border: 1px solid var(--outline); background: var(--lg-sheen), color-mix(in srgb, var(--raised) 92%, transparent); box-shadow: 0 10px 28px -12px rgb(0 0 0 / 0.5); font-size: 12.5px; color: var(--side-ink); opacity: 0; transform: translateY(6px); pointer-events: none; transition: opacity 120ms ease, transform 160ms var(--ease); }

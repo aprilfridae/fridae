@@ -47,8 +47,8 @@ const entries: Record<string, Entry[]> = {
   shorts: [
     ["set-panels", "Shorts panel", "plugins optional dock video projects"],
     ["set-engine", "Renderer and voice", "shorts video renderer supertonic onnx caramel eleven labs tts speech tone chat replies"],
-    ["set-publishing", "Publishing accounts", "connections youtube instagram tiktok reels shorts schedule"],
-    ["set-elevenlabs", "ElevenLabs", "elevenlabs eleven labs voice tts api key speech narration audio"],
+    ["set-publishing", "Publishing accounts", "connections sign in google meta youtube instagram tiktok reels shorts schedule"],
+    ["set-elevenlabs", "ElevenLabs", "elevenlabs eleven labs voice tts api key speech narration audio music soundtrack sound effects sfx elevencreative sign in"],
   ],
   computers: [
     ["set-computers", "Computers & Tools", "devices network"],

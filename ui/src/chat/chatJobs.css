@@ -19,7 +19,6 @@
 }
 .chat-jobs form { gap: 12px; }
 .cj-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.cj-actions strong { margin-right: auto; }
 .chat-jobs input, .chat-jobs textarea, .chat-jobs .cj-actions button {
   font: inherit;
   color: var(--text);
@@ -36,5 +35,5 @@
 .cj-history { max-height: 160px; overflow: auto; margin-top: 6px; gap: 10px; }
 .chat-settings:has(.chat-jobs) { padding: 8px var(--inset, 20px) 20px; overflow-y: auto; max-height: calc(100dvh - 78px); }
 .chat-jobs { margin-top: 8px; }
-.chat-jobs > .cj-actions > strong { font-size: 18px; letter-spacing: -.02em; }
+.chat-jobs > strong { font-size: 18px; letter-spacing: -.02em; }
 .chat-jobs form .cj-actions { justify-content: flex-end; }

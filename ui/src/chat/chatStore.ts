@@ -1,3 +1,5 @@
+import { backfill, indexDeliveries, rememberEarlier } from "../promos/drafts";
+import { syncDrafts } from "../promos/lib";
 import { replyText, speak, tts } from "../promos/voice";
 import { defaultVoiceOptions, voiceReady } from "../promos/model";
 import { changesPeek } from "../changes/Changes";
@@ -444,6 +446,7 @@ function handleText(p: any, e: any) {
   if (lastStatus) p.last = lastStatus;
   const tcur = p.turn as Row | null, last = tcur?.parts[tcur.parts.length - 1];
   const pics = e.pics && typeof e.pics === "object" ? e.pics : null;
+  if (pics && indexDeliveries(p.project, p.id, pics, p.historyOnly)) syncDrafts();
   if (last?.k === "prose" && last.streaming) {
     if (text) { Object.assign(last, { text, rawText: undefined, pics, html: "", streaming: false, unfinalized: false, wasStreaming: true, v: (last.v || 0) + 1 }); touch(tcur!); }
     else { tcur!.parts.pop(); touch(tcur!); }
@@ -549,6 +552,10 @@ export function event(p: any, e: any): string | void {
 
   switch (e.kind) {
     case "history_before":
+      if (!p.historyOnly) {
+        rememberEarlier(p.project, p.id, e);
+        if (H.view === "promos") void backfill(syncDrafts);
+      }
       drop(tl, tl.rows.find((r) => r.k === "hello"));
       p.userN = e.users;
       put(tl, mk("earlier", { p, before: e.before, users: e.users }));

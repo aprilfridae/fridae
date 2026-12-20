@@ -396,7 +396,14 @@ def execute(args, on_progress=None):
                         if mode == "export":
                             meta["review"] = args.get("review", {})
                         return meta
-                    key = cache_key([mode, plan, take["metadata"]], dependencies=take["files"], engine=version)
+                    deps = take["files"]
+                    if plan.get("audio"):
+                        tracks=plan["audio"]
+                        assets=[cue["path"] for cue in tracks.get("effects",[])]
+                        if tracks.get("music"):
+                            assets.append(tracks["music"])
+                        deps=[deps,[production._digest(Path(asset)) for asset in assets]]
+                    key = cache_key([mode, plan, take["metadata"]], dependencies=deps, engine=version)
                     # Never replace the inspected preview while exporting, even on retry.
                     if mode == "preview" and stage == "export" and key != job["stages"]["preview"]["key"]:
                         raise ValueError("The preview changed. Render and inspect a new preview before export.")

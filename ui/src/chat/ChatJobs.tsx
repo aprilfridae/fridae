@@ -16,17 +16,14 @@ const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefi
 
 export function ChatJobs({ p }: { p: any }) {
   const machine = machineOf(p?.id) || p?.machine || "";
-  return p?.id && !p.draft ? <Jobs key={machine + "/" + p.id} p={p} machine={machine} />
+  return p?.id && !p.draft ? <Jobs key={machine + "/" + p.id} owner={bare(p.id)} machine={machine} />
     : <div class="chat-jobs">Send a message before scheduling jobs.</div>;
 }
 
-function Jobs({ p, machine }: { p: any; machine: string }) {
+function Jobs({ owner, machine }: { owner: string; machine: string }) {
   const path = at(machine, "/api/routines");
-  const owner = bare(p.id);
-  const [allJobs, setJobs] = useState<Job[]>();
-  const [scope, setScope] = useState("chat");
-  const jobs = scope === "all" ? allJobs : allJobs?.filter(job => job.chat_id === owner);
-  const [editing, edit] = useState<Job | "new" | null>(null);
+  const [jobs, setJobs] = useState<Job[]>();
+  const [editing, edit] = useState<Job | null>(null);
   const [deleting, confirmDelete] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -35,7 +32,9 @@ function Jobs({ p, machine }: { p: any; machine: string }) {
 
   function apply(result: any) {
     if (!result?.ok || !Array.isArray(result.routines)) throw new Error(result?.error || "Couldn’t load jobs.");
-    setJobs(result.routines);
+    const owned = result.routines.filter((job: Job) => job.chat_id === owner);
+    setJobs(owned);
+    edit(current => current && owned.some((job: Job) => job.id === current.id) ? current : null);
     setLoadError("");
   }
 
@@ -74,22 +73,16 @@ function Jobs({ p, machine }: { p: any; machine: string }) {
     }
   }
 
-  function open(job: Job | "new" | null) {
+  function open(job: Job | null) {
     setError("");
     confirmDelete("");
     edit(job);
   }
 
   return <section class="chat-jobs" aria-label="Scheduled jobs">
-    <div class="cj-actions"><strong>Scheduled jobs</strong>
-      {!editing && <button type="button" disabled={busy || !jobs} onClick={() => open("new")}>Add job</button>}
-    </div>
-    {!editing && <Segmented label="Show jobs" value={scope} onPick={setScope} disabled={busy}
-      options={[{value:"chat", label:"This chat"}, {value:"all", label:"All jobs"}]} />}
+    <strong>Scheduled jobs</strong>
     {(error || loadError) && <div role="alert">{error || loadError}</div>}
-    {editing ? <Editor job={editing === "new" ? null : editing} busy={busy} cancel={() => open(null)}
-      save={fields => change(editing !== "new" ? fields : { ...fields, chat_id: owner, project: bare(typeof p.project === "string" ? p.project : p.project?.path || "") || null,
-        ai: p.ai || null, model: p.model || null, full_auto: true })} />
+    {editing ? <Editor job={editing} busy={busy} cancel={() => open(null)} save={change} />
       : !jobs ? !loadError && "Loading jobs…" : !jobs.length ? "No scheduled jobs." :
       jobs.map(job => {
         const running = job.last_status === "running";
@@ -121,13 +114,13 @@ function Jobs({ p, machine }: { p: any; machine: string }) {
 }
 
 function Editor({ job, busy, save, cancel }: {
-  job: Job | null; busy: boolean; save(fields: Record<string, unknown>): void; cancel(): void;
+  job: Job; busy: boolean; save(fields: Record<string, unknown>): void; cancel(): void;
 }) {
-  const [name, setName] = useState(job?.name || "");
-  const [prompt, setPrompt] = useState(job?.prompt || "");
-  const [kind, setKind] = useState(job?.schedule.kind || "interval");
-  const [minutes, setMinutes] = useState(String(job?.schedule.every_minutes || 60));
-  const [cron, setCron] = useState(job?.schedule.expr || "0 9 * * 1-5");
+  const [name, setName] = useState(job.name || "");
+  const [prompt, setPrompt] = useState(job.prompt || "");
+  const [kind, setKind] = useState(job.schedule.kind || "interval");
+  const [minutes, setMinutes] = useState(String(job.schedule.every_minutes || 60));
+  const [cron, setCron] = useState(job.schedule.expr || "0 9 * * 1-5");
   const valid = kind === "cron" ? cron.trim().split(/\s+/).length === 5
     : Number.isInteger(+minutes) && +minutes >= 1 && +minutes <= 43200;
 
@@ -136,8 +129,8 @@ function Editor({ job, busy, save, cancel }: {
     e.stopPropagation();
     if (!valid || !name.trim() || !prompt.trim()) return;
     const schedule = kind === "cron" ? { kind, expr: cron.trim() } :
-      kind === "interval" ? { kind, every_minutes: +minutes } : job?.schedule;
-    save({ action: job ? "update" : "create", id: job?.id, name: name.trim(), prompt: prompt.trim(), schedule });
+      kind === "interval" ? { kind, every_minutes: +minutes } : job.schedule;
+    save({ action: "update", id: job.id, name: name.trim(), prompt: prompt.trim(), schedule });
   }}>
     <label>Job name<input required maxLength={120} disabled={busy} value={name} onInput={e => setName(e.currentTarget.value)} /></label>
     <label>Prompt<textarea required rows={3} disabled={busy} value={prompt} onInput={e => setPrompt(e.currentTarget.value)} /></label>
@@ -148,11 +141,11 @@ function Editor({ job, busy, save, cancel }: {
       Minute · Hour · Day · Month · Weekday
     </label> : kind === "interval" ? <label>Every (minutes)
       <input type="number" min={1} max={43200} required disabled={busy} value={minutes} onInput={e => setMinutes(e.currentTarget.value)} />
-    </label> : job?.schedule_label}
+    </label> : job.schedule_label}
     {!valid && <div role="alert">{kind === "cron" ? "Enter five cron fields." : "Use 1 to 43,200 whole minutes."}</div>}
     <div class="cj-actions">
       <button type="button" disabled={busy} onClick={cancel}>Cancel</button>
-      <button type="submit" disabled={busy || !valid || !name.trim() || !prompt.trim()}>{job ? "Save changes" : "Create job"}</button>
+      <button type="submit" disabled={busy || !valid || !name.trim() || !prompt.trim()}>Save changes</button>
     </div>
   </form>;
 }

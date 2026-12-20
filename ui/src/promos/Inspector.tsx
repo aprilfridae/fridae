@@ -1,6 +1,8 @@
 /* The Shorts panel's inspector: the open short's player, where it has been sent and how it did there, and the form
    that sends it somewhere new. */
 import { useEffect, useRef, useState } from "preact/hooks";
+import { useMovie } from "./Delivery";
+import { nameOf } from "../remote/route";
 import { api } from "../api";
 import { host } from "../host";
 import { useTrayMotion } from "../sidebar/useTrayMotion";
@@ -37,6 +39,9 @@ const IcoBack = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stro
 
 /* The clip: tap to play, a scrubber, and sound on or off. */
 function Player({ c }: { c: Card }) {
+  const movie=useMovie(c);
+  const [badMedia, setBadMedia] = useState(false);
+  useEffect(()=>setBadMedia(false), [movie.url]);
   const [playing, setPlaying] = useState(false), [muted, setMuted] = useState(false);
   const [cur, setCur] = useState(0), [dur, setDur] = useState(Number(c.duration) || 0);
   const video = useRef<HTMLVideoElement>(null), track = useRef<HTMLDivElement>(null), scrubbing = useRef(false);
@@ -56,10 +61,11 @@ function Player({ c }: { c: Card }) {
   const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
   return (
     <div class="movie sh-movie">
-      <video ref={video} key={c.id} playsInline loop preload="metadata" src={promoSrc(c, "video")} poster={promoSrc(c, "cover")} muted={muted}
-        onClick={toggle} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+      <video ref={video} key={c.id} playsInline loop preload="metadata" src={movie.url || undefined} poster={promoSrc(c, "cover") || undefined} muted={muted}
+        onError={()=>setBadMedia(true)} onClick={toggle} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
         onTimeUpdate={(e) => setCur(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => { if (Number.isFinite(e.currentTarget.duration)) setDur(e.currentTarget.duration); }} />
+      {(!movie.url || movie.error || badMedia) && <span class="sh-loading">{badMedia ? "Can’t play this video here. Use Download in the menu." : movie.error || <span class="pr-spin" aria-label="Loading video"/>}</span>}
       <div class="movie-scrim" aria-hidden="true" />
       <div class="transport">
         <button type="button" class="tr-btn" aria-label={playing ? "Pause" : "Play"} onClick={toggle}>{playing ? IcoPause : IcoPlay}</button>
@@ -166,8 +172,15 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
 
   const name = promoName(c), state = posts.state, list = rows(posts);
   const live = postTotals(posts.posted), tot = { ...live, posts: posts.posted.length };
+  const readOnly=!!(c.delivery || c.remote);
+  const toChat=()=>{ closeMenu(false); shortsOpen.set(""); if (c.agent) host.openChatById(c.agent); };
   const download = async () => {
     closeMenu(); setNote("");
+    if (readOnly) {
+      const link=document.createElement("a");
+      link.href=promoSrc(c,"video"); link.download=c.delivery?.relative.split("/").pop() || name+".mp4";
+      document.body.append(link); link.click(); link.remove(); return;
+    }
     const r = await api("/api/promo", { action: "save", id: c.id }).catch(() => null);
     if (r?.ok) say(r.path ? "Saved to " + r.path : "Saved"); else if (!r?.cancelled) setNote(r?.error || "Could not save the short.");
   };
@@ -177,6 +190,13 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
     if (deleting) return;
     setDeleting(true);
     closeMenu(false);
+    if (readOnly) {
+      setDeleting(false);
+      if (!hideLocal(c,true)) {setNote("Could not remove this video on this device.");return;}
+      shortsOpen.set("");
+      say("Removed “"+name+"” from this device",()=>{if(hideLocal(c,false)) shortsOpen.set(c.id);});
+      return;
+    }
     const r = await api("/api/promo", { action: "delete", id: c.id }).catch(() => null);
     if (r?.ok === false && r.error === "Unknown action.") {
       const current = await schedule.request();
@@ -210,7 +230,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
   const heading = state === "ready" ? "Schedule & post" : state === "posted" ? "Performance" : "Schedule";
   /* one line for where the short stands; the counts live in the list below it */
   const waiting = posts.scheduled.length + posts.posting.length;
-  const status = state === "ready" ? "Ready to post"
+  const status = c.delivery ? "Draft" : c.remote ? nameOf(c.remote.machine) : state === "ready" ? "Ready to post"
     : state === "posted" ? "Posted" + (posts.failed.length ? ` · ${posts.failed.length} failed` : waiting ? ` · ${waiting} to come` : "")
     : posts.posting.length ? "Posting now" : posts.failed.length && !posts.scheduled.length ? "Could not post"
     : "Scheduled" + (posts.failed.length ? ` · ${posts.failed.length} failed` : "");
@@ -222,7 +242,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
         <div class={"sb-morph sh-capsule" + (menu ? " open" : "")}>
           <div class="sh-caption">
             <button type="button" class="icon sh-return" inert={!details} hidden={!details} aria-label="Back to player" title="Back to player" onClick={() => showDetails(false)}>
-              {IcoBack}<img class="sh-mini" src={promoSrc(c, "cover")} alt="" />
+              {IcoBack}{!readOnly && <img class="sh-mini" src={promoSrc(c, "cover")} alt="" />}
             </button>
             <div class="sh-ins-title">
               <h2 id="sh-title" title={name}>{name}</h2>
@@ -239,20 +259,20 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
             <div id="sh-menu" class="sb-tray-inner sh-menu" ref={trayInnerRef}>
               {renderedTray !== "closed" && (sure ?
                 <div class="sb-view sh-sure" key="confirm" role="alertdialog" aria-labelledby="sh-question">
-                  <p id="sh-question">Delete “{name}”? {posts.scheduled.length ? "Its scheduled posts are cancelled. " : ""}{posts.posted.length ? "Posts already live stay on their accounts." : ""}</p>
+                  <p id="sh-question">{readOnly ? "Remove “"+name+"” from Shorts on this device?" : "Delete “"+name+"”?"} {posts.scheduled.length ? "Its scheduled posts are cancelled. " : ""}{posts.posted.length ? "Posts already live stay on their accounts." : ""}</p>
                   <div class="act">
                     <button type="button" class="pill sm sh-keep" disabled={deleting} onClick={() => setTray("actions")}>Keep</button>
-                    <button type="button" class="pill sm danger" disabled={deleting} onClick={() => void remove()}>Delete</button>
+                    <button type="button" class="pill sm danger" disabled={deleting} onClick={() => void remove()}>{readOnly ? "Remove" : "Delete"}</button>
                   </div>
                 </div> :
                 <div class="sb-view" key="actions" role="menu" aria-label={"Actions for " + name}>
                   <div class="pm-top-row">
                     <button type="button" class="pm-add-pill" role="menuitem" onClick={() => void download()}>{IcoDown}<span>Download</span></button>
-                    <button type="button" class="pm-all-btn" role="menuitem" onClick={() => void reveal()}>{IcoFolder}<span>Show in folder</span></button>
+                    {!readOnly && <button type="button" class="pm-all-btn" role="menuitem" onClick={() => void reveal()}>{IcoFolder}<span>Show in folder</span></button>}
                   </div>
-                  {chatKnown(c.agent) && <button type="button" class="pa-act" role="menuitem" onClick={() => { closeMenu(false); shortsOpen.set(""); if (c.agent) host.openChatById(c.agent); }}>{IcoChat}<span>Open chat</span></button>}
-                  {state !== "ready" && <button type="button" class="pa-act" role="menuitem" disabled={!others} title={others ? undefined : "It is on every connected account"} onClick={another}>{IcoSend}<span>Post to another account</span></button>}
-                  <button type="button" class="pa-act danger sh-danger" role="menuitem" onClick={() => setTray("confirm")}>{IcoBin}<span>Delete…</span></button>
+                  {!readOnly && chatKnown(c.agent) && <button type="button" class="pa-act" role="menuitem" onClick={toChat}>{IcoChat}<span>Open chat</span></button>}
+                  {!readOnly && state !== "ready" && <button type="button" class="pa-act" role="menuitem" disabled={!others} title={others ? undefined : "It is on every connected account"} onClick={another}>{IcoSend}<span>Post to another account</span></button>}
+                  <button type="button" class="pa-act danger sh-danger" role="menuitem" onClick={() => setTray("confirm")}>{IcoBin}<span>{readOnly ? "Remove…" : "Delete…"}</span></button>
                 </div>)}
             </div>
           </div>
@@ -261,13 +281,15 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
       <div class="sh-ins-body" key={c.id}>
         <div class="sh-watch" hidden={details} inert={details}>
           <Player c={c} />
-          <button type="button" class={"pill sh-action" + (state === "ready" ? " main" : "")} onClick={() => showDetails(true)}>
+          {readOnly ? <button type="button" class="pill sh-action" onClick={chatKnown(c.agent) ? toChat : download}>
+            {chatKnown(c.agent) ? <>{IcoChat}Open chat</> : <>{IcoDown}Download</>}
+          </button> : <button type="button" class={"pill sh-action" + (state === "ready" ? " main" : "")} onClick={() => showDetails(true)}>
             {state === "posted" ? IcoPerformance : IcoCalendar}
             {state === "ready" ? "Schedule & post" : state === "posted" ? "View performance" : "View schedule"}
-          </button>
+          </button>}
         </div>
         {note && <p class="r-note warn" role="alert">{note}</p>}
-        <section class="sh-sec sh-info" hidden={!details} inert={!details}>
+        {!readOnly && <section class="sh-sec sh-info" hidden={!details} inert={!details}>
           <div class="st-sec-head"><h2>{heading}</h2>
             {state === "posted" && <div class="st-sec-act"><button type="button" class="us-sec-link" onClick={toStats}>Open in Stats</button></div>}
           </div>
@@ -298,7 +320,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
             <span>{c.guide_name || "Freeform"}</span>
             {made > 0 && <span>Made {ago(made / 1000)}</span>}
           </div>
-        </section>
+        </section>}
       </div>
     </aside>
   );

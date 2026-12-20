@@ -5,7 +5,7 @@ import { setXpOpen, xpOld } from "./fold";
 import type { ExpertRow, FewRow, MoreRow, SecRow, ThreadCardRow } from "./model";
 import { redraw } from "./fold";
 import { setSecOpen, settledAll } from "./org";
-import { openSnooze, settlePress } from "./quick";
+import { settlePress } from "./quick";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { Stars } from "../chat/Twinkle";
@@ -71,11 +71,8 @@ export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "ke
   );
 });
 
-const act = (ev: Event, run: (el: HTMLElement) => void) => { ev.stopPropagation(); ev.preventDefault(); run(ev.currentTarget as HTMLElement); };
-const actKey = (run: (el: HTMLElement) => void) => (ev: KeyboardEvent) => { if (ev.key === "Enter" || ev.key === " ") act(ev, run); };
-
 export const ThreadCardRowView = memo(function ThreadCardRowView({
-  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, wake, sec, act: canAct, snooze, branch,
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, wake, sec, act: canAct, branch,
 }: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned">) {
   const many = count === 1 ? "expert" : count + " experts";
   const toggleExperts = (ev: Event) => {
@@ -98,19 +95,15 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
             {wake ? <span class="t3-wake">{CLOCK}<span>{wake}</span></span> : age && !asking && <span class="t3-age">{age}</span>}
           </span>
         </div>
-        {/* over the top-right corner, not in the title's line: showing them on hover never re-wraps the title */}
         {canAct && (
-          <span class="t3-acts">
-            {snooze && <span
-              class="t3-act" role="button" tabIndex={-1} aria-haspopup="menu" title={wake ? "Snoozed until " + wake : "Snooze: hide it until later"} aria-label={`Snooze ${name}`}
-              onClick={(ev) => act(ev, (el) => openSnooze(id, el))} onKeyDown={actKey((el) => openSnooze(id, el))}
-            >{CLOCK}</span>}
-            <span
-              class="t3-act" role="button" tabIndex={-1} title={live ? "Stop and settle. Drag down to settle several." : "Settle. Drag down to settle several."} aria-label={`Settle ${name}`}
-              onPointerDown={(ev) => settlePress(ev, id)} onClick={(ev) => { ev.stopPropagation(); ev.preventDefault(); }}
-              onKeyDown={actKey(() => settlePress(null, id))}
-            >{CHECK}</span>
-          </span>
+          <span
+            class="t3-act" role="button" tabIndex={-1} title={live ? "Stop and settle. Drag down to settle several." : "Settle. Drag down to settle several."} aria-label={`Settle ${name}`}
+            onPointerDown={(ev) => settlePress(ev, id)} onClick={(ev) => { ev.stopPropagation(); ev.preventDefault(); }}
+            onKeyDown={(ev) => {
+              if (ev.key !== "Enter" && ev.key !== " ") return;
+              ev.stopPropagation(); ev.preventDefault(); settlePress(null, id);
+            }}
+          >{CHECK}</span>
         )}
         <div class="t3-bot">
           <span class="t3-context">

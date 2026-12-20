@@ -158,6 +158,14 @@ def render(recipe, folder, mode, cancelled, progress=None):
         raise RecipeError(problems)
     src = folder / "promo.json"
     rbxpaths.write_json(str(src), recipe, indent=2, ensure_ascii=False)
+    # The original diagram renderer accepts narration only. Mix the approved
+    # generated assets locally after rendering, before quality checks.
+    audio=recipe.get("audio",{})
+    effects,music=audio.get("effects"),audio.get("music")
+    if effects or music:
+        src=folder/"render.json"
+        stripped={k:v for k,v in audio.items() if k not in ("music","effects")}
+        rbxpaths.write_json(str(src),dict(recipe,audio=stripped),indent=2,ensure_ascii=False)
     script = os.path.join(engine.engine_dir(), "renderer", "scripts", "render.mjs")
     args = [str(src), "-" if mode == "storyboard" else str(folder / "promo.mp4"),
             "--layout", str(folder / "layout.json"), "--still", "0.5", str(folder / "cover.jpg")]
@@ -166,4 +174,8 @@ def render(recipe, folder, mode, cancelled, progress=None):
     if mode == "storyboard":
         args.append("--storyboard")
     result = run(engine.node_cmd("--max-old-space-size=1024", script, *args), cancelled=cancelled, progress=progress)
+    if (effects or music) and mode!="storyboard":
+        from rbxpromo.soundtrack import mix_effects
+        from rbxpromo.recipe import recipe_duration
+        mix_effects(folder/"promo.mp4",effects or [],recipe_duration(recipe),music)
     return {k: result[k] for k in ("duration", "renderSeconds", "peakMemoryMB") if k in result}

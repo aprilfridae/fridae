@@ -7,9 +7,12 @@ import { openSetup } from "../windows";
 import { fmtCount } from "../usage/socialStats";
 import { connections, schedule } from "./data";
 import { loadEngine } from "./engine";
+import { DeliveryCover } from "./Delivery";
+import { backfill, restoreDrafts } from "./drafts";
+import { nameOf } from "../remote/route";
 import { Inspector } from "./Inspector";
 import { Focus } from "./Focus";
-import { checkMissing, libraryError, libraryLoading, loadPromos, promoLen, promoName, promoSrc, promoWhen, useGallery } from "./lib";
+import { checkMissing, libraryError, libraryLoading, loadPaired, loadPromos, syncDrafts, promoLen, promoName, promoSrc, promoWhen, useGallery } from "./lib";
 import { dayTime, dayTimeShort, hush, notice, postsOf, postTotals, shelf, shortsAccount, shortsOpen, shortsQuery, shortsSeek, whenOf, type Entry, type ShortState } from "./library";
 import { PLATFORMS } from "./model";
 import { PlatformIcon } from "./platforms";
@@ -18,12 +21,14 @@ import { ago } from "../util";
 import "./promos.css";
 import "./shorts.css";
 
-const WORD: Record<ShortState, string> = { ready: "Ready", scheduled: "Scheduled", posted: "Posted" };
-const STATES: ShortState[] = ["ready", "scheduled", "posted"];
+const WORD: Record<ShortState, string> = { drafts: "Drafts", paired:"On other devices", ready: "Ready", scheduled: "Scheduled", posted: "Posted" };
+const STATES: ShortState[] = ["drafts", "ready", "scheduled", "posted", "paired"];
 
 /* What a tile says under its name (and in full on hover), and the flag on its cover when something needs a look. */
 function tileLine(e: Entry): [string, string?] {
   const p = e.posts;
+  if (e.card.delivery) return [e.card.delivery.machine ? nameOf(e.card.delivery.machine) : "From chat"];
+  if (e.card.remote) return [nameOf(e.card.remote.machine)];
   if (p.state === "posted") return [fmtCount(postTotals(p.posted).views) + " views"];
   if (p.state === "scheduled") {
     if (p.posting.length) return ["Posting now"];
@@ -48,9 +53,10 @@ function Tile({ e, on, pick }: { e: Entry; on: boolean; pick: (id: string) => vo
   return (
     <button type="button" class={"sh-tile" + (on ? " on" : "")} data-id={c.id} data-state={e.posts.state} aria-haspopup="dialog" aria-expanded={on ? "true" : "false"} onClick={() => pick(c.id)}>
       <span class="sh-cover">
-        <img src={promoSrc(c, "cover")} onError={() => { if (e.posts.state === "ready") void checkMissing(c); }} alt="" loading="lazy" draggable={false} />
+        {c.delivery ? <DeliveryCover key={c.delivery.url} c={c}/> :
+          <img src={promoSrc(c, "cover")} onError={() => { if (c.remote || e.posts.state === "ready") void checkMissing(c); }} alt="" loading="lazy" draggable={false} />}
         {flag && <span class={"sh-flag " + flag.tone}>{flag.text}</span>}
-        <span class="sh-len">{promoLen(c.duration)}</span>
+        {!!c.duration && <span class="sh-len">{promoLen(c.duration)}</span>}
       </span>
       <span class="sh-name" title={promoName(c)}>{promoName(c)}</span>
       <span class="sh-meta"><span title={full}>{e.posts.posting.length > 0 && <span class="pr-spin" aria-hidden="true" />}{line}</span>{marks.length > 0 && <span class="sh-marks" aria-hidden="true">{marks.map((m) => <PlatformIcon key={m} id={m} size={12} />)}</span>}</span>
@@ -75,9 +81,12 @@ export function Promos() {
   const seek = shortsSeek.use(), account = shortsAccount.use(), query = shortsQuery.use(), openId = shortsOpen.use();
   const libLoading = libraryLoading.use(), libError = libraryError.use();
   const projects = useStore((s) => s.projects), here = useStore((s) => s.nav.proj);
+  const devices=useStore(s=>s.machines.filter(m=>m.online).map(m=>m.id).sort().join(","));
+  useEffect(()=>{restoreDrafts(projects);syncDrafts();void backfill(syncDrafts);},[projects]);
+  useEffect(()=>{void loadPaired();void backfill(syncDrafts);},[devices]);
   const root = useRef<HTMLDivElement>(null);
   const s = shelf(cards, items, account, query);
-  const shown = s.all, inOrder = [...s.ready, ...s.scheduled, ...s.posted];
+  const shown = s.all, inOrder = STATES.flatMap(k=>s[k]);
   const open = openId ? shown.find((e) => e.card.id === openId) : undefined;
   useEffect(() => {
     if (!seek || !shown.length) return;
@@ -87,7 +96,7 @@ export function Promos() {
   const pick = (id: string) => shortsOpen.set(id);
   const index = inOrder.findIndex(e => e === open);
   const step = (offset: number) => pick(inOrder[(index + offset + inOrder.length) % inOrder.length].card.id);
-  const paired = s.ready.length > 0 && s.scheduled.length > 0 && s.ready.length + s.scheduled.length <= 6;
+  const paired = !s.drafts.length && !s.paired.length && s.ready.length > 0 && s.scheduled.length > 0 && s.ready.length + s.scheduled.length <= 6;
   const readyColumns = Math.min(6 - s.scheduled.length, Math.max(3, s.ready.length));
   const grid = (list: Entry[]) => <div class="sh-grid">{list.map((e) => <Tile key={e.card.id} e={e} on={e.card.id === openId} pick={pick} />)}</div>;
   const home = projects.find((p) => p.path === here && p.shorts) || projects.find((p) => p.shorts);
@@ -97,11 +106,11 @@ export function Promos() {
   return (
     <div class="sh" ref={root}>
       <div class={"sh-lib" + (paired ? " paired" : "")} style={paired ? { "--ready-columns": String(readyColumns), "--scheduled-columns": String(6 - readyColumns) } : undefined}>
-        {libError && !libLoading ? <p class="sh-empty" role="alert">{libError} <button type="button" class="linkish" onClick={() => void loadPromos()}>Retry</button></p>
+        {libError && !libLoading && !cards.size ? <p class="sh-empty" role="alert">{libError} <button type="button" class="linkish" onClick={() => void loadPromos()}>Retry</button></p>
           : !shown.length ? <div class="sh-empty">
             <p>{(libLoading || loading) && !cards.size ? "Loading shorts…" : empty}</p>
             {!cards.size && !libLoading && <>
-              <p class="sub">Shorts are made in the chats of a Shorts project. Each one you finish appears here, ready to schedule and post.</p>
+              <p class="sub">Shorts are made in the chats of a Shorts project. Videos shared by your assistant appear here as drafts. Finished Shorts exports are ready to schedule.</p>
               <div class="act">{home ? <button type="button" class="pill" onClick={() => host.newChat(home.path)}>New chat in {home.name}</button>
                 : <button type="button" class="pill" onClick={() => host.showNewProject()}>New Shorts project</button>}
                 {!accounts.length && <button type="button" class="pill" onClick={() => openSetup("connections")}>Connect accounts</button>}</div>

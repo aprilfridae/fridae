@@ -8,7 +8,7 @@ import { noteWhen, pageStart, shrink, xpOld, xpOpen, xpTab, xpWhen } from "./fol
 import { projectBadge, shortAgo, type ProjectBadge } from "./badge";
 import { ALL_PROJECTS } from "./scope";
 import { groupProjects, projectBadgeFor, resolveActiveScope } from "./ProjectBar";
-import { SECTIONS, SETTLED_FIRST, orgOf, orgReady, secOpen, settledAll, settling, snoozedNow, wakeLabel, type SecId } from "./org";
+import { SECTIONS, SETTLED_FIRST, orgOf, secOpen, settledAll, settling, snoozedNow, wakeLabel, type SecId } from "./org";
 
 export const BOXES: [string, string][] = [["game", "Games"], ["program", "Programs"], ["website", "Websites"]];
 export const boxOfProject = (x: { box?: string; kind?: string; type?: string }) =>
@@ -93,8 +93,7 @@ export type ThreadCardRow = {
   /** finished while you were elsewhere */ unread: boolean;
   /** when a snoozed chat comes back, as words; else "" */ wake: string;
   sec: SecId;
-  /** Snooze and Settle are offered: an open chat on this computer */ act: boolean;
-  /** this computer's Fridae can snooze (an older one can only settle) */ snooze: boolean;
+  /** Settle is available for open chats on this computer */ act: boolean;
   /** the chat's own worktree branch, when it works in one; else "" */ branch: string;
 };
 /** A section's or a group's heading: folds what is under it. */
@@ -229,7 +228,7 @@ export function rowsOf(s: Slice): Row[] {
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
       hostName: item.hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
-      unread, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, snooze: orgReady(s.saved), branch: item.branch,
+      unread, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, branch: item.branch,
     });
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {

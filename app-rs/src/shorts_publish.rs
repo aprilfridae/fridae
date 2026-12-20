@@ -23,6 +23,28 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+// A removed account should leave no refresh credentials on disk. Retain the
+// one undo opportunity per store in memory for the same interval as the UI.
+struct Undo {
+    path: PathBuf,
+    removed_at: std::time::Instant,
+    entry: Value,
+}
+static RECENT: Mutex<Vec<Undo>> = Mutex::new(Vec::new());
+const UNDO_TTL: Duration = Duration::from_secs(8);
+
+fn remember_removed(path: &Path, entry: Value) {
+    let removed_at = std::time::Instant::now();
+    let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    recent.retain(|item| item.path != path && item.removed_at.elapsed() < UNDO_TTL);
+    recent.push(Undo { path: path.into(), removed_at, entry });
+    thread::spawn(|| {
+        thread::sleep(UNDO_TTL);
+        RECENT.lock().unwrap_or_else(|e| e.into_inner())
+            .retain(|item| item.removed_at.elapsed() < UNDO_TTL);
+    });
+}
+
 static CONN_LOCK: Mutex<()> = Mutex::new(());
 static SCHED_LOCK: Mutex<()> = Mutex::new(());
 static DUE_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -367,21 +389,28 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             if id.is_empty() {
                 return json!({"ok": false, "error": "Give an account id to restore."});
             }
-            let Some(pos) = store.deleted.iter().position(|d| d["id"].as_str() == Some(id)) else {
+            let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(pos) = recent.iter().position(|d| d.path == path && d.removed_at.elapsed() < UNDO_TTL
+                && d.entry["id"].as_str() == Some(id)) else {
                 return json!({"ok": false, "error": "That account cannot be restored."});
             };
-            let entry = store.deleted.remove(pos);
+            let entry = &recent[pos].entry;
             let at = entry["at"].as_u64().unwrap_or(store.accounts.len() as u64) as usize;
             let Some(acct) = entry["account"].as_object().cloned() else {
                 return json!({"ok": false, "error": "That account cannot be restored."});
             };
             let restored_id = acct.get("id").and_then(Value::as_str).unwrap_or(id).to_string();
-            store.accounts.retain(|a| a.get("id").and_then(Value::as_str) != Some(restored_id.as_str()));
+            if store.accounts.iter().any(|a| a.get("id") == acct.get("id")
+                || (a.contains_key("provider_id") && a.get("platform") == acct.get("platform")
+                    && a.get("provider_id") == acct.get("provider_id"))) {
+                return json!({"ok":false,"error":"That account has already been added."});
+            }
             let insert_at = at.min(store.accounts.len());
             store.accounts.insert(insert_at, acct);
             if let Err(e) = write_conn_store(path, &store) {
                 return json!({"ok": false, "error": e});
             }
+            recent.remove(pos);
             changed_id = Some(restored_id);
         }
         "add" => {
@@ -406,6 +435,9 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
         "connect" | "update" => {
             if let Some(idx) = find_account_idx(&store.accounts, id, &plat) {
                 let rec = &mut store.accounts[idx];
+                if rec.contains_key("provider_id") {
+                    return json!({"ok":false,"error":"Sign in again to change this account."});
+                }
                 apply_account_fields(rec, body, false);
                 changed_id = rec.get("id").and_then(Value::as_str).map(str::to_string);
             } else {
@@ -450,11 +482,11 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             let removed = store.accounts.remove(idx);
             let rid = removed.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             store.deleted.retain(|d| d["id"].as_str() != Some(rid.as_str()));
-            store.deleted.insert(0, json!({"id": rid, "at": idx, "account": Value::Object(removed)}));
-            store.deleted.truncate(20);
+
             if let Err(e) = write_conn_store(path, &store) {
                 return json!({"ok": false, "error": e});
             }
+            remember_removed(path, json!({"id": rid, "at": idx, "account": Value::Object(removed)}));
             changed_id = None;
         }
         "test" => {
@@ -1113,6 +1145,19 @@ mod tests {
         assert_eq!(back["connections"][0]["id"], id1);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn undo_keeps_grants_only_in_memory() {
+        let cf = paths::test_dir("sc-grants").join("shorts-connections.json");
+        fs::create_dir_all(cf.parent().unwrap()).unwrap();
+        let data = json!({"accounts":[{"id":"yt","platform":"youtube","provider_id":"my-yt","access_token":"test-grant","refresh_token":"test-refresh","connected":true}]});
+        fs::write(&cf, data.to_string()).unwrap();
+        assert_eq!(post_connections_in(&cf,&json!({"action":"remove","id":"yt"}))["ok"],true);
+        let disk = fs::read_to_string(&cf).unwrap();
+        assert!(!disk.contains("test-grant") && !disk.contains("test-refresh"));
+        assert_eq!(post_connections_in(&cf,&json!({"action":"restore","id":"yt"}))["ok"],true);
+        assert_eq!(read_conn_store(&cf).accounts[0]["refresh_token"], "test-refresh");
     }
 
     #[test]

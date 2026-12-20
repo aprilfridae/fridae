@@ -419,7 +419,7 @@ def upload_instagram(video_url: str, caption: str, ig_user_id: str, access_token
     """Publish a Reel via Instagram Graph API using Bearer auth.
 
     Supports both a public HTTPS `video_url` and direct local-file resumable upload
-    (`upload_type=resumable` -> `rupload.facebook.com/ig-api-upload/v21.0/<id>`) so users never
+    (`upload_type=resumable` -> `rupload.facebook.com/ig-api-upload/v27.0/<id>`) so users never
     need to manually host or paste a public video URL.
     """
     if not access_token or not ig_user_id:
@@ -440,7 +440,7 @@ def upload_instagram(video_url: str, caption: str, ig_user_id: str, access_token
         payload["upload_type"] = "resumable"
 
     _, _, created = _http_json(
-        f"https://graph.facebook.com/v21.0/{ig_user_id}/media",
+        f"https://graph.facebook.com/v27.0/{ig_user_id}/media",
         data=payload,
         headers=auth_hdr,
         method="POST",
@@ -450,7 +450,7 @@ def upload_instagram(video_url: str, caption: str, ig_user_id: str, access_token
         raise RuntimeError("Instagram did not return a Reel container id.")
 
     if not has_url:
-        upload_uri = str(created.get("uri") or f"https://rupload.facebook.com/ig-api-upload/v21.0/{creation_id}")
+        upload_uri = str(created.get("uri") or f"https://rupload.facebook.com/ig-api-upload/v27.0/{creation_id}")
         with open(video_path, "rb") as f:
             video_bytes = f.read()
         _http_json(
@@ -469,7 +469,7 @@ def upload_instagram(video_url: str, caption: str, ig_user_id: str, access_token
     for _ in range(20):
         status_qs = urllib.parse.urlencode({"fields": "status_code"})
         _, _, st = _http_json(
-            f"https://graph.facebook.com/v21.0/{creation_id}?{status_qs}",
+            f"https://graph.facebook.com/v27.0/{creation_id}?{status_qs}",
             headers=auth_hdr,
             method="GET",
         )
@@ -481,7 +481,7 @@ def upload_instagram(video_url: str, caption: str, ig_user_id: str, access_token
         time.sleep(3)
 
     _, _, pub = _http_json(
-        f"https://graph.facebook.com/v21.0/{ig_user_id}/media_publish",
+        f"https://graph.facebook.com/v27.0/{ig_user_id}/media_publish",
         data={"creation_id": creation_id},
         headers=auth_hdr,
         method="POST",
@@ -574,11 +574,11 @@ def fetch_instagram_stats(media_ids: list[str], access_token: str) -> dict[str, 
     out: dict[str, dict[str, int]] = {}
     for mid in media_ids:
         qs = urllib.parse.urlencode({"fields": "like_count,comments_count"})
-        _, _, base = _http_json(f"https://graph.facebook.com/v21.0/{mid}?{qs}", headers=auth_hdr, method="GET")
+        _, _, base = _http_json(f"https://graph.facebook.com/v27.0/{mid}?{qs}", headers=auth_hdr, method="GET")
         views, shares = 0, 0
         try:
             iqs = urllib.parse.urlencode({"metric": "plays,shares"})
-            _, _, ins = _http_json(f"https://graph.facebook.com/v21.0/{mid}/insights?{iqs}", headers=auth_hdr, method="GET")
+            _, _, ins = _http_json(f"https://graph.facebook.com/v27.0/{mid}/insights?{iqs}", headers=auth_hdr, method="GET")
             for row in ins.get("data") or []:
                 val = ((row.get("values") or [{}])[0]).get("value") or 0
                 if row.get("name") == "plays":
@@ -721,6 +721,8 @@ def schedule_short(
     if not rbxpaths.plugin_enabled("shorts", "publishing"):
         raise ValueError("Posting is paused. Review the schedule and resume in Settings -> Shorts.")
     if plat == "youtube" and execute_native_now and conn.get("access_token"):
+        from rbxpromo.signin import fresh
+        conn = fresh(conn)
         res = upload_youtube(resolved_video, item["short_title"], item["caption"], conn["access_token"], publish_at_utc=utc_iso)
         item["status"] = "scheduled"
         item["remote_id"] = res["remote_id"]
@@ -803,6 +805,8 @@ def run_due_schedules(now_utc: datetime | None = None) -> dict:
             if not conn.get("connected") or conn.get("expired") or not conn.get("access_token"):
                 handle = conn.get("handle") or item.get("handle") or plat
                 raise _AuthExpiredError(f"{PLATFORM_META.get(plat, {}).get('name', plat)} sign-in expired. Reconnect {handle} and post again.")
+            from rbxpromo.signin import fresh
+            conn = fresh(conn)
             video_path, _ = _resolve_video(item.get("short_id", ""), item.get("video_path", ""))
             if due_future_yt:
                 res = upload_youtube(
@@ -905,6 +909,8 @@ def refresh_stats() -> dict:
             continue
         ids = [str(x["remote_id"]) for x in acct_items]
         try:
+            from rbxpromo.signin import fresh
+            conn = fresh(conn)
             if plat == "youtube":
                 fetched = fetch_youtube_stats(ids, conn["access_token"])
             elif plat == "instagram":

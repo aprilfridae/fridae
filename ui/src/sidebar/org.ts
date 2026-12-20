@@ -67,7 +67,7 @@ async function call(endpoint: string, body: any, fail: string): Promise<boolean>
 let keptUnread: string | null = null;
 export const setUnread = (id: string, on: boolean) => { keptUnread = on ? id : null; return call("/api/chat-unread", { id, on }, "Could not change that chat."); };
 export const setGroup = (id: string, group: string | null) => call("/api/chat-group", { id, group }, "Could not change the chat's group.");
-export const snoozeChat = (id: string, until: number) => call("/api/chat-snooze", { id, until }, until ? "Could not snooze the chat." : "Could not wake the chat.");
+export const wakeChat = (id: string) => call("/api/chat-snooze", { id, until: 0 }, "Could not wake the chat.");
 
 /* Reading a chat clears its unread mark: when it is the one in front and the window is showing. */
 const reading = new Set<string>();
@@ -79,21 +79,10 @@ export function markRead(id: string | null) {
   void api("/api/chat-unread", { id, on: false }).then(() => host.reloadSaved(), () => {}).then(() => reading.delete(id));
 }
 
-/* Snooze times. */
+/* Wake times for chats already snoozed. */
 const at = (d: Date, h: number) => { d.setHours(h, 0, 0, 0); return d; };
 const clock = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-export function snoozeChoices(now = new Date()): { label: string; when: string; until: number }[] {
-  const soon = new Date(now.getTime() + 3 * 3600e3);
-  const tomorrow = at(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1), 9);
-  const toMonday = ((8 - now.getDay()) % 7) || 7;
-  const monday = at(new Date(now.getFullYear(), now.getMonth(), now.getDate() + toMonday), 9);
-  return [
-    { label: "In 3 hours", when: clock(soon), until: soon.getTime() / 1000 },
-    { label: "Tomorrow", when: clock(tomorrow), until: tomorrow.getTime() / 1000 },
-    { label: "Next week", when: DAY[monday.getDay()] + " " + clock(monday), until: monday.getTime() / 1000 },
-  ];
-}
 /** "5:10 PM" today, "Tomorrow 9:00", "Mon 9:00", else "Dec 28". */
 export function wakeLabel(until: number, now = new Date()): string {
   const d = new Date(until * 1000), days = Math.round((at(new Date(d), 0).getTime() - at(new Date(now), 0).getTime()) / 864e5);

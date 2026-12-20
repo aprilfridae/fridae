@@ -73,6 +73,8 @@ def _absolute(recipe, base_dir):
         if "clip" in s:
             s["clip"] = _resolve(s["clip"], base_dir)
     audio = r.get("audio") or {}
+    for cue in audio.get("effects",[]):
+        cue["path"] = _resolve(cue["path"],base_dir)
     for k in ("music", "voice"):
         if audio.get(k):
             audio[k] = _resolve(audio[k], base_dir)
@@ -228,9 +230,13 @@ def render(recipe_path, out_dir=None, on_progress=None):
         recipe = copy.deepcopy(recipe)
         _prepare(recipe, folder, report)
         duration = recipe_duration(recipe)
+        effects=(recipe.get("audio") or {}).pop("effects",[])
         rbxpaths.write_json(p["render.json"], recipe, indent=2, ensure_ascii=False)
         done = _run_renderer(p["render.json"], p["promo.mp4"], p["layout.json"], p["cover.jpg"],
                              _cover_time(recipe, duration), report)
+        if effects:
+            from rbxpromo.soundtrack import mix_effects
+            mix_effects(p["promo.mp4"],effects,duration)
     except Exception:
         if not existed:
             shutil.rmtree(folder, ignore_errors=True)

@@ -14,7 +14,7 @@ export const shortsSeek = cell<ShortState | "">("");  /* a section to bring into
 
 /* A short is in exactly one section. Live anywhere: Posted. Otherwise queued, sending or failed anywhere: Scheduled.
    Otherwise it has been sent nowhere yet: Ready. */
-export type ShortState = "ready" | "scheduled" | "posted";
+export type ShortState = "drafts" | "paired" | "ready" | "scheduled" | "posted";
 export type Posts = { all: Schedule[]; posted: Schedule[]; scheduled: Schedule[]; posting: Schedule[]; failed: Schedule[]; state: ShortState };
 export function postsOf(items: Schedule[], shortId: string): Posts {
   const all = items.filter((x) => x.short_id === shortId);
@@ -36,6 +36,10 @@ export function shelf(cards: Map<string, Card>, items: Schedule[], account: stri
   const newest = [...cards.values()].sort((a, b) => promoWhen(b) - promoWhen(a) || (b.mtime || 0) - (a.mtime || 0));
   for (const card of newest) {
     if (q && ![promoName(card), card.caption_text, card.guide_name].some((t) => (t || "").toLowerCase().includes(q))) continue;
+    if (card.delivery || card.remote) {
+      if (!account) all.push({card,posts:{...postsOf([],card.id),state:card.delivery?"drafts":"paired"}});
+      continue;
+    }
     const every = postsOf(items, card.id);
     if (!account || every.state === "ready") { all.push({ card, posts: every }); continue; }
     const here = postsOf(items.filter((x) => x.account === account), card.id);
@@ -45,6 +49,8 @@ export function shelf(cards: Map<string, Card>, items: Schedule[], account: stri
   const last = (e: Entry) => Math.max(...e.posts.posted.map(whenOf), 0);
   return {
     all,
+    drafts: all.filter(e => e.posts.state === "drafts"),
+    paired: all.filter(e => e.posts.state === "paired"),
     ready: all.filter((e) => e.posts.state === "ready"),
     scheduled: all.filter((e) => e.posts.state === "scheduled").sort((a, b) => next(a) - next(b)),
     posted: all.filter((e) => e.posts.state === "posted").sort((a, b) => last(b) - last(a)),

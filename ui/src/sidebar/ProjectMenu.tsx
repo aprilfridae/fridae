@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import { orgMap, groupNames, orgOf, orgReady, saySide, setGroup, setUnread, settleChats, snoozeChat, snoozeChoices, snoozedNow } from "./org";
+import { orgMap, groupNames, orgOf, orgReady, setGroup, setUnread, settleChats, snoozedNow, wakeChat } from "./org";
 import { api } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
@@ -15,10 +15,9 @@ import { openProject } from "../project/Project";
 import { moveChat, moveTargets } from "./moveChat";
 
 type At = Element | { x: number; y: number };
-/** "p" a project, "c" a chat, "x" an expert, "none" the no-project row; then a chat's panels: "z" snooze, "zt" pick a
-    snooze time, "g" its group, "mv" move to a project. `end` hangs the menu from the right edge of what opened it. */
-export type MenuKind = "p" | "c" | "x" | "none" | "z" | "zt" | "g" | "mv";
-export const menu = cell<{ kind: MenuKind; path: string; name: string; at: At; on: boolean; n: number; end?: boolean }>({
+/** Project, chat, expert or no project. A chat can open the group or move panel. */
+export type MenuKind = "p" | "c" | "x" | "none" | "g" | "mv";
+export const menu = cell<{ kind: MenuKind; path: string; name: string; at: At; on: boolean; n: number }>({
   kind: "p", path: "", name: "Project", at: { x: 0, y: 0 }, on: false, n: 0,
 });
 export const keyOf = (kind: MenuKind, path: string) => (kind === "none" ? (path ? "none:" + path.slice(0, -1) : "none") : (kind === "p" || kind === "x" ? kind : "c") + ":" + path);
@@ -97,14 +96,14 @@ export function ProjectMenu() {
     const el = ref.current;
     if (!el || !m.on) return;
     const z = cssZoom(), at = m.at as any, r = at.getBoundingClientRect ? at.getBoundingClientRect() : null;
-    const left = r ? (m.end ? r.right / z - el.offsetWidth : r.left / z) : at.x / z;
+    const left = r ? r.left / z : at.x / z;
     el.style.left = Math.max(8, Math.min(left, innerWidth / z - el.offsetWidth - 8)) + "px";
     el.style.top = Math.max(8, Math.min((r ? r.bottom + 4 : at.y) / z, innerHeight / z - el.offsetHeight - 8)) + "px";
     el.querySelector<HTMLElement>("[data-first], button")?.focus();
   }, [m.n]);
 
   useEffect(() => {
-    const away = (ev: MouseEvent) => { const t = ev.target as Element; if (menu.get().on && !t.closest("#proj-menu, .p-more, .t3-act")) closeMenu(false); };
+    const away = (ev: MouseEvent) => { const t = ev.target as Element; if (menu.get().on && !t.closest("#proj-menu, .p-more")) closeMenu(false); };
     const shut = () => closeMenu(false);
     document.addEventListener("mousedown", away);
     window.addEventListener("blur", shut);
@@ -115,9 +114,8 @@ export function ProjectMenu() {
   const keys = (ev: KeyboardEvent) => {
     const items = [...ref.current!.querySelectorAll<HTMLElement>("button, input")], i = items.indexOf(document.activeElement as HTMLElement);
     if (ev.key === "Escape" || ev.key === "Tab") { ev.preventDefault(); if (ev.key === "Escape") ev.stopPropagation(); closeMenu(true); return; }
-    /* typing stays in a field; Up and Down leave a text field for the items around it (a time field uses them itself) */
-    const field = (ev.target as Element).matches("input") ? (ev.target as HTMLInputElement) : null, arrow = ev.key === "ArrowDown" || ev.key === "ArrowUp";
-    if (field && !(arrow && field.type === "text")) { if (!arrow) ev.stopPropagation(); return; }
+    /* Let the group name field handle typing. Up and Down move to nearby items. */
+    if ((ev.target as Element).matches("input") && ev.key !== "ArrowDown" && ev.key !== "ArrowUp") { ev.stopPropagation(); return; }
     if (!items.length) return;
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); items[(i + (ev.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus(); }
     else if (ev.key === "Home" || ev.key === "End") { ev.preventDefault(); items[ev.key === "Home" ? 0 : items.length - 1].focus(); }
@@ -137,38 +135,7 @@ export function ProjectMenu() {
   const back = () => rowOf(keyOf(m.kind, path))?.focus();
 
   let body: any;
-  if (m.kind === "z" || m.kind === "zt") {
-    const o = orgOf(store.get().saved, path), asleep = snoozedNow(o);
-    const snooze = (until: number) => { closeMenu(false); void snoozeChat(path, until); back(); };
-    if (m.kind === "z") {
-      body = (
-        <>
-          {asleep && <>{item("Wake now", () => { void snoozeChat(path, 0); back(); })}<hr /></>}
-          {snoozeChoices().map((c) => (
-            <button role="menuitem" class="menu-when" tabIndex={-1} onClick={() => snooze(c.until)}><span>{c.label}</span><small>{c.when}</small></button>
-          ))}
-          <button role="menuitem" tabIndex={-1} onClick={() => menu.set({ ...menu.get(), kind: "zt", n: menu.get().n + 1 })}>Pick a time…</button>
-          <hr />
-          <div class="menu-note" role="presentation">Wakes early if it needs you.</div>
-        </>
-      );
-    } else {
-      const d = new Date(Date.now() + 864e5); d.setHours(9, 0, 0, 0);
-      const local = (x: Date) => new Date(x.getTime() - x.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
-      const take = (form: HTMLFormElement) => {
-        const v = (form.elements.namedItem("when") as HTMLInputElement).value, t = v ? new Date(v).getTime() / 1000 : 0;
-        if (!t || t <= Date.now() / 1000) { saySide("Pick a time that is still to come."); return; }
-        snooze(t);
-      };
-      body = (
-        <form class="menu-form" onSubmit={(ev) => { ev.preventDefault(); take(ev.currentTarget as HTMLFormElement); }}>
-          <label class="menu-sub" for="snooze-when">Snooze until</label>
-          <input id="snooze-when" name="when" class="menu-in" type="datetime-local" data-first min={local(new Date())} value={local(d)} />
-          <button type="submit" class="menu-ok">Snooze</button>
-        </form>
-      );
-    }
-  } else if (m.kind === "g") {
+  if (m.kind === "g") {
     const o = orgOf(store.get().saved, path), names = groupNames();
     /* the first chat of an automatic group has no root of its own: the chats it started name it as theirs */
     const family = !!o.root || Object.values(orgMap(store.get().saved)).some((x) => x.group == null && x.root === path);
@@ -200,7 +167,7 @@ export function ProjectMenu() {
     const chat = !isDir && !!c && m.kind === "c", here = chat && !machineOf(path), mine = here && c!.open;
     const pinned = mine && pinnedIds().includes(path);
     const o = orgOf(store.get().saved, path), unread = !!o.unread, asleep = snoozedNow(o);
-    /* unread, snooze and groups need this computer's Fridae to be 3.0.14 or later; Settle works on any */
+    /* unread, wake and groups need this computer's Fridae to be 3.0.14 or later; Settle works on any */
     const org = mine && orgReady(store.get().saved);
     const moves = chat && c!.open && !c!.busy ? moveTargets(path) : [];
     body = (
@@ -212,8 +179,7 @@ export function ProjectMenu() {
         {org && item(unread ? "Mark read" : "Mark unread", () => { void setUnread(path, !unread); back(); })}
         {(mine || (here && !c!.busy)) && <hr />}
         {mine && item(c!.busy ? "Stop and settle" : "Settle", () => settleChats([path]))}
-        {org && asleep && item("Wake now", () => { void snoozeChat(path, 0); back(); })}
-        {org && go("Snooze", "z")}
+        {org && asleep && item("Wake now", () => { void wakeChat(path); back(); })}
         {here && !c!.busy && item("Archive", () => void archiveChat(path, c!.name))}
         {(org || moves.length > 0) && <hr />}
         {org && go("Add to group…", "g")}
@@ -243,7 +209,7 @@ export function ProjectMenu() {
   }
 
   return (
-    <div class={"menu ctx" + (m.on ? " on" : "") + (m.end ? " end" : "")} id="proj-menu" ref={ref} role="menu" aria-label={m.name} onKeyDown={keys}>
+    <div class={"menu ctx" + (m.on ? " on" : "")} id="proj-menu" ref={ref} role="menu" aria-label={m.name} onKeyDown={keys}>
       {body}
     </div>
   );
