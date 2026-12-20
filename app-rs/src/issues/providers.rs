@@ -1490,6 +1490,12 @@ mod tests {
         caught: Arc<Mutex<Vec<Caught>>>,
         handler: Arc<dyn Fn(&Caught) -> (u16, String) + Send + Sync>,
     ) {
+        // macOS inherits nonblocking mode from the listener. The mock uses blocking
+        // reads and write_all, including responses larger than the socket buffer.
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
         let mut writer = match stream.try_clone() {
             Ok(s) => s,
