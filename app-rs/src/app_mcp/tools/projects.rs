@@ -69,6 +69,9 @@ fn found(args: &Map<String, Value>) -> Result<String, Failure> {
     path_of(id).ok_or_else(not_found)
 }
 
+/// The most saved chats `project_read` names, the newest. (An AI reads them all at once; `chat_list` has pages.)
+const SAVED_MOST: usize = 200;
+
 /// The chats in a project: open ones, then saved ones.
 fn chats_in(path: &str) -> Vec<Value> {
     let mut out: Vec<Value> = agents::agents()
@@ -76,11 +79,10 @@ fn chats_in(path: &str) -> Vec<Value> {
         .filter(|a| a.project().is_some_and(|p| projects::same(&p, path)))
         .map(|a| json!({"chatId": a.id, "title": a.name(), "link": chat_link(&a.id, &a.name()), "open": true}))
         .collect();
-    for c in agents::history() {
-        if c["project"].as_str().is_some_and(|p| projects::same(p, path)) {
-            let (id, title) = (c["id"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or("Chat"));
-            out.push(json!({"chatId": id, "title": title, "link": chat_link(id, title), "open": false}));
-        }
+    let saved = agents::history();
+    for c in saved.iter().filter(|c| c["project"].as_str().is_some_and(|p| projects::same(p, path))).take(SAVED_MOST) {
+        let (id, title) = (c["id"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or("Chat"));
+        out.push(json!({"chatId": id, "title": title, "link": chat_link(id, title), "open": false}));
     }
     out
 }
@@ -281,6 +283,24 @@ mod tests {
         assert_eq!(read["projectId"], id.as_str());
         assert_eq!(read["chats"], json!([]));
         assert_eq!(err(&call(&a, "project_read", json!({"projectId": "pnope"}))).0, "invalid_request");
+        crate::app_mcp::drop_chat(&a);
+        projects::forget(&path);
+    }
+
+    #[test]
+    fn project_read_names_the_newest_chats_of_a_long_list() {
+        let _serial = serial();
+        let (id, path) = registered("many-chats");
+        let a = caller(false);
+        let store = crate::chat_db::ChatDb::shared();
+        let ids: Vec<String> = (0..205).map(|i| format!("c{i}-many")).collect();
+        for (i, c) in ids.iter().enumerate() {
+            store.save_chat_json(c, "active", &json!({"id": c, "name": "Old", "project": path, "updated": i as f64 + 1.0, "events": []})).unwrap();
+        }
+        let read = ok(&call(&a, "project_read", json!({"projectId": id})));
+        let chats = read["chats"].as_array().unwrap();
+        assert_eq!((chats.len(), chats[0]["chatId"].as_str()), (200, Some("c204-many")));
+        ids.iter().for_each(|c| assert!(store.purge_chat(c)));
         crate::app_mcp::drop_chat(&a);
         projects::forget(&path);
     }

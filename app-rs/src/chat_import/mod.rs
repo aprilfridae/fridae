@@ -465,9 +465,15 @@ struct Ended;
 
 impl Drop for Ended {
     fn drop(&mut self) {
-        let mut j = job();
-        j.running = false;
-        j.now = String::new();
+        {
+            let mut j = job();
+            j.running = false;
+            j.now = String::new();
+        }
+        // The page that started it may be closed by now, and only it watched the job.
+        for kind in ["projects_changed", "history_changed"] {
+            agents::BUS.put(kind, json!({}));
+        }
     }
 }
 
@@ -502,12 +508,12 @@ fn start(source: &str, file: Option<PathBuf>, ids: Vec<String>, places: HashMap<
 fn run(source: &str, file: Option<&Path>, ids: Vec<String>, places: &HashMap<String, String>) -> Result<(), String> {
     let mut wanted: HashSet<String> = ids.into_iter().collect();
     let (mut ledger, mut here) = (read_ledger()?, chats_here());
-    let mut keep = |found: Found, events: Result<Vec<Value>, String>| {
+    let mut keep = |found: Found, events: &mut dyn FnMut() -> Result<Vec<Value>, String>| {
         job().now = found.name.clone();
         let taken = imported_as(&ledger, source, &found, &here);
         let result = match taken {
             Some(id) => Ok(id),
-            None => events.and_then(|events| store(&found, events, places)).and_then(|id| note(keys(source, &found), &id).map(|()| id)),
+            None => events().and_then(|events| store(source, &found, events, places, &note)),
         };
         if let Ok(id) = &result {
             ledger.extend(keys(source, &found).into_iter().map(|k| (k, id.clone())));
@@ -519,21 +525,32 @@ fn run(source: &str, file: Option<&Path>, ids: Vec<String>, places: &HashMap<Str
             Ok(id) => j.chats.push(json!({"id": found.id, "chat": id})),
             Err(e) => j.failed.push(json!({"name": found.name, "error": e})),
         }
-        if STOP.load(Ordering::SeqCst) {
-            j.stopped = true;
+    };
+    let stopped = || {
+        let stop = STOP.load(Ordering::SeqCst);
+        if stop {
+            job().stopped = true;
         }
-        !j.stopped
+        stop
     };
     if source == "export" {
         let file = file.ok_or("Choose the export file first.")?;
-        return web_export::each(file, true, &mut |t| !wanted.remove(&t.found.id) || keep(t.found, Ok(t.events)));
+        return web_export::each(file, &mut |found, events| {
+            if wanted.is_empty() || stopped() {
+                return false;
+            }
+            if wanted.remove(&found.id) {
+                keep(found, &mut || Ok(events()));
+            }
+            true
+        });
     }
     let roots = Roots::here();
     for found in roots.list(source)?.into_iter().filter(|f| wanted.contains(&f.id)) {
-        let events = roots.load(source, &found);
-        if !keep(found, events) {
+        if stopped() {
             break;
         }
+        keep(found.clone(), &mut || roots.load(source, &found));
     }
     Ok(())
 }
@@ -575,13 +592,19 @@ fn project_for(folder: Option<&str>, places: &HashMap<String, String>) -> Result
     }
 }
 
-fn store(found: &Found, events: Vec<Value>, places: &HashMap<String, String>) -> Result<String, String> {
+type Note<'a> = &'a dyn Fn(Vec<String>, &str) -> Result<(), String>;
+
+fn store(source: &str, found: &Found, events: Vec<Value>, places: &HashMap<String, String>, note: Note<'_>) -> Result<String, String> {
     if !events.iter().any(|e| e["kind"] == "user") {
         return Err("There are no messages in it.".into());
     }
     let project = project_for(found.project.as_deref(), places)?;
     let session = found.session.clone().filter(|s| s.file.is_some() && s.ai == found.ai);
+    let id = agents::next_chat_id();
+    // Noted first: a note about a chat that isn't here is passed over, but a chat without one would be added again.
+    note(keys(source, found), &id)?;
     agents::import_chat(agents::ImportedChat {
+        id: id.clone(),
         name: found.name.clone(),
         ai: found.ai.clone(),
         origin: found.origin.clone(),
@@ -589,7 +612,8 @@ fn store(found: &Found, events: Vec<Value>, places: &HashMap<String, String>) ->
         updated: found.updated,
         events,
         session: session.and_then(|s| s.file.map(|f| (s.id, f.display().to_string()))),
-    })
+    })?;
+    Ok(id)
 }
 
 pub fn status() -> Value {

@@ -175,7 +175,7 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .im-every select { flex: 0 1 280px; min-width: 0; }
 .im-tick { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--main); cursor: pointer; }
 .im-tick:disabled { cursor: default; opacity: 0.45; }
-.im-list { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-s); }
+.im-list { max-height: 460px; overflow: auto; border: 1px solid var(--outline); border-radius: var(--r-s); }
 .im-list > .sub { padding: 16px; margin: 0; }
 .im-folder + .im-folder { border-top: 1px solid var(--line); }
 .im-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--raised); }
@@ -196,7 +196,16 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .im-job ul { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--dim); max-height: 140px; overflow: auto; }
 .im-track { flex: 1 1 160px; height: 4px; border-radius: 999px; background: var(--line); overflow: hidden; }
 .im-track i { display: block; height: 100%; background: var(--main); transition: width var(--t-mid) ease; }
-@container (max-width: 560px) { .im-head { flex-wrap: wrap; } .im-place { flex-basis: 100%; } }
+@container settings-row (max-width: 560px) {
+  .im-bar .field { flex-basis: 100%; order: -1; }
+  .im-bar .pill.main { margin-left: auto; }
+  .im-every select, .im-place { flex: 1 1 100%; max-width: none; }
+  .im-head, .im-row { flex-wrap: wrap; }
+  .im-head { gap: 8px 12px; }
+  .im-row { gap: 0 12px; padding: 8px 12px; }
+  .im-name { flex-basis: calc(100% - 28px); }
+  .im-place, .im-row small { margin-left: 28px; }
+}
 
 /* Connections / SlideTabs / MorphPane */
 .wg { min-width: 0; container: settings-ais / inline-size; }

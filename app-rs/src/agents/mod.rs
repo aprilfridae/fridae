@@ -7996,7 +7996,7 @@ pub fn pretty_model(model_id: &str) -> String {
     if out.is_empty() { "Claude".into() } else { out }
 }
 
-fn next_chat_id() -> String {
+pub(crate) fn next_chat_id() -> String {
     let n = COUNT.fetch_add(1, Ordering::SeqCst) + 1;
     format!("c{}-{n}", (paths::now_secs() * 1000.0) as u64)
 }
@@ -9237,6 +9237,7 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
 }
 
 pub struct ImportedChat {
+    pub id: String,
     pub name: String,
     pub ai: String,
     pub origin: String,
@@ -9246,7 +9247,7 @@ pub struct ImportedChat {
     pub session: Option<(String, String)>,
 }
 
-pub fn import_chat(chat: ImportedChat) -> Result<String, String> {
+pub fn import_chat(chat: ImportedChat) -> Result<(), String> {
     let ai = if paths::find_ai(&chat.ai).is_some() { chat.ai.clone() } else { paths::default_ai() };
     let (session, source) = chat.session.unwrap_or_default();
     let mut st = State { log: chat.events, ..State::default() };
@@ -9257,7 +9258,7 @@ pub fn import_chat(chat: ImportedChat) -> Result<String, String> {
         st.log.push(json!({"kind": "ai", "from": chat.ai, "ai": ai}));
     }
     let note = format!("[This chat was imported into Fridae from {}. Before carrying on, look at the project as it is now, and don't redo work the chat already finished.]\n\n", chat.origin);
-    let id = next_chat_id();
+    let id = chat.id;
     let carry = CarryWaiting { ai: chat.ai, session, note, source: Some(source) };
     let data = json!({
         "id": id, "name": chat.name, "session": null, "project": chat.project, "ai": ai, "handover": handover,
@@ -9265,7 +9266,7 @@ pub fn import_chat(chat: ImportedChat) -> Result<String, String> {
     });
     crate::chat_db::ChatDb::shared().save_chat_json(&id, "active", &data).map_err(|_| "Fridae couldn't save the chat.".to_string())?;
     crate::chat_index::note_saved(&id);
-    Ok(id)
+    Ok(())
 }
 
 fn detach_chat_record<T, E>(open: Option<&Arc<Agent>>, id: &str, save_on_close: bool, op: impl FnOnce(&crate::chat_db::ChatDb) -> Result<T, E>) -> Result<(Option<String>, T), E> {

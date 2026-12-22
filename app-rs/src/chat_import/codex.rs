@@ -46,8 +46,10 @@ fn asked(p: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// A thread Codex started for itself. (`{"custom": name}` is a chat of the user's own, in an app built on Codex.)
 fn helper(meta: &Value) -> bool {
-    meta["source"].is_object() || matches!(meta["thread_source"].as_str(), Some("subagent" | "guardian_review"))
+    let source = &meta["source"];
+    !source["subagent"].is_null() || !source["internal"].is_null() || matches!(meta["thread_source"].as_str(), Some("subagent" | "guardian_review" | "memory_consolidation"))
 }
 
 fn origin(who: &str) -> &'static str {
@@ -253,7 +255,9 @@ fn chosen(mut all: Vec<(Style, Step)>, out: &mut Vec<Step>) {
     if let Some((_, Step::User(same))) = newer.first() {
         while let Some(i) = all.iter().rposition(|(_, s)| matches!(s, Step::User(t) if !t.is_empty()))
             && matches!(&all[i].1, Step::User(t) if t == same)
+            && !all[i..].iter().any(|(_, s)| matches!(s, Step::Text(_) | Step::Tool(..)))
         {
+            // (only the old-style copies of this message: the same words with an answer after them were said before)
             all.truncate(i);
         }
         if !all.iter().any(|(_, s)| matches!(s, Step::Text(_) | Step::Tool(..))) {

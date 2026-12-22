@@ -815,13 +815,16 @@ fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Res
     Ok(())
 }
 
+/// How many saved chats a list holds, the newest. Importing brings in years of them at once.
+const LISTED_MOST: usize = 2_000;
+
 fn query_summaries_locked(
     conn: &Connection,
     state: &str,
     open_set: &HashSet<&str>,
     archived: Option<bool>,
 ) -> Result<Vec<Value>, String> {
-    let limit = (200 + open_set.len()) as i64;
+    let limit = (LISTED_MOST + open_set.len()) as i64;
     let sql = match archived {
         Some(_) => format!(
             "SELECT {SELECT_SUMMARY_COLS} FROM chats
@@ -840,7 +843,7 @@ fn query_summaries_locked(
     let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     let push_row = |id: String, val: Value, out: &mut Vec<Value>| {
-        if !open_set.contains(id.as_str()) && out.len() < 200 {
+        if !open_set.contains(id.as_str()) && out.len() < LISTED_MOST {
             out.push(val);
         }
     };
@@ -850,7 +853,7 @@ fn query_summaries_locked(
             .map_err(|e| e.to_string())?;
         for (id, val) in rows.flatten() {
             push_row(id, val, &mut out);
-            if out.len() >= 200 {
+            if out.len() >= LISTED_MOST {
                 break;
             }
         }
@@ -858,7 +861,7 @@ fn query_summaries_locked(
         let rows = stmt.query_map(params![state, limit], row_to_summary).map_err(|e| e.to_string())?;
         for (id, val) in rows.flatten() {
             push_row(id, val, &mut out);
-            if out.len() >= 200 {
+            if out.len() >= LISTED_MOST {
                 break;
             }
         }
@@ -1931,6 +1934,22 @@ mod tests {
         let row = db.read_meta("c1-1").unwrap();
         assert!(!row.persistent && row.agent_owner.is_none());
         assert_eq!(db.read_chat_event_payloads("c1-1").unwrap(), before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sidebar_lists_every_chat_after_a_big_import() {
+        let dir = paths::test_dir("chat-db-many");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = ChatDb::for_dir(&dir);
+        for i in 0..450 {
+            let id = format!("c{i}-1");
+            store.save_chat_json(&id, "active", &json!({"id": id, "name": "Old chat", "updated": i as f64 + 1.0, "events": [{"kind": "user", "text": "hi"}]})).unwrap();
+        }
+        let listed = store.list_history_bundle(&["c7-1".to_string()]).0;
+        assert_eq!(listed.len(), 449, "all but the one that is open");
+        assert_eq!((listed[0]["id"].as_str(), listed[448]["id"].as_str()), (Some("c449-1"), Some("c0-1")), "newest first");
         let _ = fs::remove_dir_all(&dir);
     }
 

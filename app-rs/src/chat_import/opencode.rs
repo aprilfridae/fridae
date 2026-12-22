@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -93,12 +94,22 @@ fn undone_from(conn: &Connection, table: &str, id: &str) -> Option<String> {
 fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
     let mut log = Log::default();
     let end: Option<i64> = undone_from(conn, "session_v2", id).and_then(|m| conn.query_row("SELECT seq FROM session_message WHERE id = ?1", [m], |r| r.get(0)).ok());
-    let sql = format!("SELECT type, data FROM session_message WHERE session_id = ?1 AND seq < {} ORDER BY seq", end.unwrap_or(i64::MAX));
-    for (kind, d) in rows(conn, &sql, id)? {
+    // OpenCode 2.6 keeps what an answer is made of in a table of its own. As it does, those come before any kept inline.
+    let mut parts: HashMap<String, Vec<Value>> = HashMap::new();
+    if has_table(conn, "session_part") {
+        for (message, part) in rows(conn, "SELECT message_id, data FROM session_part WHERE session_id = ?1 ORDER BY ordinal", id)? {
+            parts.entry(message).or_default().push(part);
+        }
+    }
+    let sql = format!("SELECT id, type, data FROM session_message WHERE session_id = ?1 AND seq < {} ORDER BY seq", end.unwrap_or(i64::MAX));
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let messages = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(|e| e.to_string())?;
+    for (message, kind, d) in messages.filter_map(Result::ok) {
+        let Ok(d) = serde_json::from_str::<Value>(&d) else { continue };
         match kind.as_str() {
             "user" => log.user(d["text"].as_str().unwrap_or(""), pictures(&d["files"])),
             "assistant" => {
-                for c in d["content"].as_array().into_iter().flatten() {
+                for c in parts.get(&message).into_iter().chain(d["content"].as_array()).flatten() {
                     match c["type"].as_str() {
                         Some("text") => log.text(c["text"].as_str().unwrap_or("")),
                         Some("tool") => tool(&mut log, c["name"].as_str().unwrap_or("tool"), c["id"].as_str().unwrap_or(""), &c["state"]),

@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     fmt,
     fs::File,
@@ -8,7 +9,7 @@ use std::{
 };
 
 use regex::Regex;
-use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 
 use super::{Found, Log, Thread, by_id, name_or, time_of};
@@ -29,12 +30,11 @@ impl<'de> Visitor<'de> for Each<'_> {
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a list of conversations") }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        let mut going = true;
-        while going {
-            let Some(v) = seq.next_element::<Value>()? else { return Ok(()) };
-            going = (self.0)(v);
+        while let Some(v) = seq.next_element::<Value>()? {
+            if !(self.0)(v) {
+                return Err(A::Error::custom("stopped"));
+            }
         }
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
         Ok(())
     }
 
@@ -70,8 +70,8 @@ struct Pictures {
 }
 
 impl Pictures {
-    fn of(path: &Path, wanted: bool) -> Pictures {
-        let zip = wanted.then(|| File::open(path).ok()).flatten().and_then(|f| zip::ZipArchive::new(f).ok());
+    fn of(path: &Path) -> Pictures {
+        let zip = File::open(path).ok().and_then(|f| zip::ZipArchive::new(f).ok());
         let names = zip.as_ref().map(|z| z.file_names().filter_map(Result::ok).map(|n| n.to_string()).collect()).unwrap_or_default();
         Pictures { zip, names }
     }
@@ -89,18 +89,21 @@ impl Pictures {
     }
 }
 
-pub fn each(path: &Path, whole: bool, take: &mut dyn FnMut(Thread) -> bool) -> Result<(), String> {
-    let mut pictures = Pictures::of(path, whole);
-    let mut going = true;
+/// Goes through the chats in an export, one in memory at a time, until `take` returns false. `take` gets what the chat
+/// is, and a way to read what was said in it. That also saves its pictures, so it is only for a chat to keep.
+pub fn each(path: &Path, take: &mut dyn FnMut(Found, &mut dyn FnMut() -> Vec<Value>) -> bool) -> Result<(), String> {
+    let mut pictures = Pictures::of(path);
+    let going = Cell::new(true);
     let mut one = |v: Value| {
-        if let Some(t) = thread(&v, whole, &mut pictures) {
-            going = take(t);
+        if let Some(t) = thread(&v, false, &mut pictures) {
+            going.set(take(t.found, &mut || thread(&v, true, &mut pictures).map(|t| t.events).unwrap_or_default()));
         }
-        going
+        going.get()
     };
     let file = File::open(path).map_err(|e| format!("Couldn't open that file: {e}"))?;
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
-        return conversations(file, &mut one);
+        let read = conversations(file, &mut one);
+        return if going.get() { read } else { Ok(()) };
     }
     let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Couldn't open that zip: {e}"))?;
     let mut lists: Vec<String> = zip.file_names().filter_map(Result::ok).map(|n| n.to_string()).filter(|n| is_list(n)).collect();
@@ -109,15 +112,19 @@ pub fn each(path: &Path, whole: bool, take: &mut dyn FnMut(Thread) -> bool) -> R
         return Err("There are no conversations in that zip. Choose the export you got from ChatGPT or Claude.".into());
     }
     for name in lists {
-        conversations(zip.by_name(&name).map_err(|e| e.to_string())?, &mut one)?;
+        let read = conversations(zip.by_name(&name).map_err(|e| e.to_string())?, &mut one);
+        if !going.get() {
+            break;
+        }
+        read?;
     }
     Ok(())
 }
 
 pub fn list(path: &Path) -> Result<Vec<Found>, String> {
     let mut out = Vec::new();
-    each(path, false, &mut |t| {
-        out.push(t.found);
+    each(path, &mut |found, _| {
+        out.push(found);
         true
     })?;
     if out.is_empty() {

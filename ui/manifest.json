@@ -1,12 +1,12 @@
 {
-  "built_at": 1797929269,
+  "built_at": 1797929869,
   "files": {
     "app.css": {
-      "sha256": "0ae7279b99a967ab3b4db6058025be7df636b307be359a74cc7ae60aa7e1a9e9",
-      "size": 347292
+      "sha256": "25669272fc0ad1f6b856666094612a1bfff77de672da0cefea93fabf10363e34",
+      "size": 347559
     },
     "app.js": {
-      "sha256": "9cb78f6b037c6e0b90e650c008fa47668c5287f7080cf309aeab055a42f6a44b",
+      "sha256": "896c768e228a03d004617e8473bdb7c736c744fffb60b094215082c9a9fcffbd",
       "size": 112933
     },
     "chunks/About-UTVOAKAS.js": {
@@ -33,9 +33,9 @@
       "sha256": "e49c282bc0e83e53663c39c63d7346f1e8193ca7df0fa305e9ac910776c54826",
       "size": 3753
     },
-    "chunks/ImportChats-FAPE3CBW.js": {
-      "sha256": "d49482adee9c863cf7073a9352846f11e38f1de7d3f0ebe918642c373ce57fa5",
-      "size": 7936
+    "chunks/ImportChats-SQD6E2UP.js": {
+      "sha256": "900a697d70c237fe9ad8684136ad30dcdfa3ba1a2f8d4516755b47c34afd64b6",
+      "size": 8307
     },
     "chunks/IntegrationsTab-GN5QQSEQ.js": {
       "sha256": "e3e03c68384ecb917547a736d834d63ff3143aa8de9700c47be6f56debccdd5b",
@@ -97,8 +97,8 @@
       "sha256": "037d61cd54f082ff0a65ce9193f993ed19e697b660b72a739c7acd8dab28e14b",
       "size": 4591
     },
-    "chunks/Settings-JQ74MLFW.js": {
-      "sha256": "cb2dcd4c1625ff0100e4251f88cefb4e4623bc495e3df6f0881e8ee52506f096",
+    "chunks/Settings-2XAM7VZ5.js": {
+      "sha256": "0e0d461723b2297e5111ca3b124ff4e94337e56a3afaad58246ba555782d1d37",
       "size": 41673
     },
     "chunks/SetupWizard-4NJ4AFWQ.js": {
@@ -358,6 +358,6 @@
       "size": 21643
     }
   },
-  "hash": "cf211db270e12ea0ee319abee498e4cc43d954e272116f53a85289a77cdcf259",
+  "hash": "ca8634362442e1f831fb1f83b1a6a4186d70e5cb148a0baf05c66887b4a94249",
   "version": "3.0.33"
 }

@@ -1,8 +1,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use super::{Found, Log, by_id, from_fridae, in_parallel, modified, name_or, time_of};
@@ -21,29 +23,67 @@ pub fn any(root: &Path) -> bool {
     !files(root).is_empty()
 }
 
+/// A session as Gemini CLI reads it back: later rows of its file change, or take back, the messages before them.
 fn read(path: &Path) -> Option<Value> {
     let text = fs::read_to_string(path).ok()?;
     if path.extension().is_some_and(|e| e == "json") {
         return serde_json::from_str(&text).ok();
     }
-    let mut chat = json!({});
-    let mut messages: Vec<Value> = Vec::new();
+    let (mut chat, mut messages) = (json!({}), Vec::new());
     for row in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
-        if row["type"].is_string() && row["id"].is_string() {
-            match messages.iter_mut().find(|m| m["id"] == row["id"]) {
-                Some(m) => *m = row,
-                None => messages.push(row),
-            }
-        } else if let Some(o) = row["$set"].as_object().or(row.as_object()) {
-            for (k, v) in o {
+        replay(row, &mut chat, &mut messages);
+    }
+    chat["messages"] = json!(messages);
+    Some(chat)
+}
+
+fn replay(row: Value, chat: &mut Value, messages: &mut Vec<Value>) {
+    if let Some(id) = row["$rewindTo"].as_str() {
+        // (to a message that isn't there: back to the start)
+        messages.truncate(messages.iter().position(|m| m["id"] == id).unwrap_or(0));
+    } else if row["$patch"].is_object() {
+        patch(&row["$patch"], messages);
+    } else if row["id"].is_string() {
+        put(row, messages);
+    } else if let Some(o) = row["$set"].as_object().or(row.as_object()) {
+        for (k, v) in o {
+            let Some(all) = v.as_array().filter(|_| k == "messages") else {
                 chat[k.as_str()] = v.clone();
+                continue;
+            };
+            if row["$set"].is_object() {
+                messages.clear();
+            }
+            all.iter().for_each(|m| put(m.clone(), messages));
+        }
+    }
+}
+
+fn put(message: Value, messages: &mut Vec<Value>) {
+    match messages.iter_mut().find(|m| m["id"] == message["id"]) {
+        Some(m) => *m = message,
+        None => messages.push(message),
+    }
+}
+
+fn patch(p: &Value, messages: &mut Vec<Value>) {
+    for change in std::iter::once(p).chain(p["updates"].as_array().into_iter().flatten()).filter(|c| c["id"].is_string()) {
+        let Some(m) = messages.iter_mut().find(|m| m["id"] == change["id"]) else { continue };
+        if let Some(content) = change.get("content") {
+            m["content"] = content.clone();
+        }
+        for call in change["toolCalls"].as_array().into_iter().flatten() {
+            let had = m.get_mut("toolCalls").and_then(Value::as_array_mut).into_iter().flatten().find(|c| c["id"] == call["id"]);
+            if let (Some(had), Some(result)) = (had, call.get("result")) {
+                had["result"] = result.clone();
             }
         }
     }
-    if !messages.is_empty() {
-        chat["messages"] = json!(messages);
-    }
-    Some(chat)
+    let ids = |k: &str| p[k].as_array().cloned().unwrap_or_default();
+    let (gone, order) = (ids("removeIds"), ids("orderIds"));
+    messages.retain(|m| !gone.contains(&m["id"]));
+    // (the ones in `orderIds` go last, in that order)
+    messages.sort_by_key(|m| order.iter().position(|id| *id == m["id"]).map_or(0, |i| i + 1));
 }
 
 fn words(content: &Value) -> String {
@@ -54,9 +94,16 @@ fn words(content: &Value) -> String {
     }
 }
 
+/// What the user said. Gemini CLI also tells the model about the folder, and what hooks add, in user messages: in one of
+/// their own, or around the words that were typed.
+fn said(content: &Value) -> String {
+    static OWN: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?s)<session_context>.*?</session_context>|<hook_context>.*?</hook_context>").unwrap());
+    OWN.replace_all(&words(content), "").into_owned()
+}
+
 fn found(path: &Path) -> Option<Found> {
     let chat = read(path)?;
-    let first = chat["messages"].as_array()?.iter().filter(|m| m["type"] == "user").map(|m| words(&m["content"])).find(|t| !t.trim().is_empty())?;
+    let first = chat["messages"].as_array()?.iter().filter(|m| m["type"] == "user").map(|m| said(&m["content"])).find(|t| !t.trim().is_empty())?;
     if from_fridae(&first) || chat["kind"] == "subagent" {
         return None;
     }
@@ -83,7 +130,7 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
     for m in chat["messages"].as_array().into_iter().flatten() {
         let text = words(&m["content"]);
         match m["type"].as_str() {
-            Some("user") => log.user(&text, Vec::new()),
+            Some("user") => log.user(&said(&m["content"]), Vec::new()),
             Some("gemini") => {
                 log.text(&text);
                 for t in m["toolCalls"].as_array().into_iter().flatten() {

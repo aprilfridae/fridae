@@ -6,12 +6,11 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { closeSetup } from "../windows";
 import { machineOf } from "../remote/route";
+import { ended, opened, plural, type Job, type Source } from "./importJob";
 
-type Source = { id: string; name: string; there: boolean };
 type Row = { id: string; name: string; origin: string; ai: string; updated: number; folder: string; imported: string | null };
 type Folder = { path: string; name: string; there: boolean; project: string | null };
 type Listed = { source: string; threads: Row[]; folders: Folder[]; file?: string; file_name?: string };
-type Job = { running: boolean; source: string; total: number; done: number; now: string; chats: { id: string; chat: string }[]; failed: { name: string; error: string }[]; stopped: boolean };
 
 const ABOUT: Record<string, string> = {
   claude: "Chats from the Claude desktop app and Claude Code in the terminal.",
@@ -21,7 +20,6 @@ const ABOUT: Record<string, string> = {
   gemini: "Sessions from Gemini CLI.",
 };
 const FIRST = 8;
-const plural = (n: number, one: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : one + "s"}`;
 const importUrl = "/api/chat-import";
 
 function Tick({ on, some, disabled, label, onChange }: { on: boolean; some?: boolean; disabled?: boolean; label: string; onChange(on: boolean): void }) {
@@ -126,27 +124,26 @@ function Picker({ listed, busy, onImport }: { listed: Listed; busy: boolean; onI
 }
 
 function Progress({ job, onStop }: { job: Job; onStop(): void }) {
-  const added = job.chats.length;
   return (
     <div class="im-job" role="status">
       {job.running
         ? <><span class="im-track"><i style={{ width: `${job.total ? Math.round((100 * job.done) / job.total) : 0}%` }}></i></span>
           <p>{job.done} of {job.total} imported{job.now ? `. Now: ${job.now}` : ""}</p><button class="pill sm" onClick={onStop}>Stop</button></>
-        : <p>{added ? `${plural(added, "chat")} imported. ${added === 1 ? "It is" : "They are"} in the sidebar.` : "Nothing was imported."}{job.stopped ? " You stopped the rest." : ""}</p>}
+        : <p>{ended(job)}</p>}
       {job.failed.length > 0 && <ul>{job.failed.map((f, i) => <li key={i}><b>{f.name}</b>: {f.error}</li>)}</ul>}
     </div>
   );
 }
 
 export function ImportChats() {
-  const [sources, setSources] = useState<Source[]>([]), [job, setJob] = useState<Job | null>(null);
+  const [sources, setSources] = useState<Source[]>([]), [why, setWhy] = useState(""), [job, setJob] = useState<Job | null>(null);
   const [listed, setListed] = useState<Listed | null>(null), [looking, setLooking] = useState(""), [error, setError] = useState<{ at: string; text: string } | null>(null);
   const alive = useRef(true), asked = useRef(0);
   const running = !!job?.running, web = useStore((s) => !!s.status.web_mode);
   const take = (r: any) => { if (alive.current && r?.job && (r.job.running || r.job.total)) setJob(r.job); };
   useEffect(() => {
     alive.current = true;
-    post(importUrl, { action: "status" }).then((r) => { if (!alive.current) return; setSources(r?.sources || []); take(r); });
+    post(importUrl, { action: "status" }).then((r) => { if (!alive.current) return; const o = opened(r); setSources(o.sources); setWhy(o.why); take(r); });
     return () => { alive.current = false; };
   }, []);
   const look = async (source: string, body: any) => {
@@ -164,7 +161,7 @@ export function ImportChats() {
       const r = await post(importUrl, { action: "status" });
       if (!alive.current || !r?.job) return;
       setJob(r.job);
-      if (!r.job.running) { await host.loadProjects(); await host.reloadSaved(); if (alive.current && listed) again(listed); }
+      if (!r.job.running && listed) again(listed);
     }, 500);
     return () => clearInterval(t);
   }, [running, listed]);
@@ -185,6 +182,7 @@ export function ImportChats() {
       {looking === id ? "Looking…" : listed?.source === id ? "Close" : word}
     </button>
   );
+  if (why) return <Group id="set-import-chats" title="On this computer"><SettingsRow title="Import chats" desc={why} /></Group>;
   return (
     <>
     <Group id="set-import-chats" title="On this computer">

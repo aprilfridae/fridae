@@ -369,8 +369,8 @@ fn zip_of(path: &Path, name: &str, body: &str) {
 
 fn all(path: &Path) -> Vec<Thread> {
     let mut out = Vec::new();
-    web_export::each(path, true, &mut |t| {
-        out.push(t);
+    web_export::each(path, &mut |found, events| {
+        out.push(Thread { found, events: events() });
         true
     })
     .unwrap();
@@ -437,13 +437,13 @@ fn worktrees_belong_to_their_project_and_scratch_folders_to_none() {
 fn an_imported_chat_is_saved_with_what_came_before_and_opens_again() {
     let events = vec![json!({"kind": "user", "text": "Build the door"}), json!({"kind": "text", "text": "Built."}), json!({"kind": "done"})];
     let found = Found { id: "z".into(), name: "Door".into(), origin: "Claude".into(), ai: "claude".into(), updated: 1_796_119_200.0, ..Found::default() };
-    let id = store(&found, events, &HashMap::new()).unwrap();
+    let id = store("export", &found, events, &HashMap::new(), &note).unwrap();
     let saved = ChatDb::shared().read_chat_json(&id).unwrap();
     assert_eq!((saved["name"].as_str(), saved["updated"].as_f64(), saved["session"].as_str()), (Some("Door"), Some(1_796_119_200.0), None));
     let before = saved["handover"].as_str().unwrap();
     assert!(before.contains("User: Build the door") && before.contains("Built."));
     assert!(saved["carry"]["note"].as_str().unwrap().contains("imported into Fridae from Claude"));
-    assert!(store(&found, vec![json!({"kind": "text", "text": "alone"})], &HashMap::new()).is_err());
+    assert!(store("export", &found, vec![json!({"kind": "text", "text": "alone"})], &HashMap::new(), &note).is_err());
     ChatDb::shared().purge_chat(&id);
 }
 
@@ -542,6 +542,7 @@ fn the_list_of_imports_is_no_chat_and_hides_what_is_here_already() {
 
 #[test]
 fn a_chat_that_is_in_an_export_twice_is_imported_once() {
+    let _one = alone();
     let dir = folder("twice");
     let path = dir.join("export.zip");
     let mut z = zip::ZipWriter::new(fs::File::create(&path).unwrap());
@@ -557,4 +558,257 @@ fn a_chat_that_is_in_an_export_twice_is_imported_once() {
     assert_eq!(named, 1);
     ChatDb::shared().purge_chat(&id);
     let _ = fs::remove_dir_all(dir);
+}
+
+/// The import job, its Stop and its list are one for the whole app, so the tests that run an import take turns.
+static ONE_IMPORT: Mutex<()> = Mutex::new(());
+
+fn alone() -> std::sync::MutexGuard<'static, ()> {
+    let one = ONE_IMPORT.lock().unwrap_or_else(|e| e.into_inner());
+    *job() = Job::default();
+    one
+}
+
+fn chats_named(name: &str) -> usize {
+    chats_here().iter().filter(|id| ChatDb::shared().read_chat_json(id).is_some_and(|c| c["name"] == name)).count()
+}
+
+fn zip_with(path: &Path, files: &[(&str, &[u8])]) {
+    let mut z = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, body) in files {
+        z.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(body).unwrap();
+    }
+    z.finish().unwrap();
+}
+
+#[test]
+fn opencode_answers_kept_apart_from_their_message_are_read() {
+    let dir = folder("opencode-parts");
+    let c = Connection::open(dir.join("opencode.db")).unwrap();
+    c.execute_batch(
+        "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, title TEXT, directory TEXT, time_updated INTEGER, revert TEXT);
+         CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, data TEXT);
+         CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, call_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+         INSERT INTO session_v2 VALUES ('s', NULL, 'Door', '/a', 1796119200000, NULL);",
+    )
+    .unwrap();
+    let put = |id: &str, kind: &str, seq: i64, d: Value| c.execute("INSERT INTO session_message VALUES (?1, 's', ?2, ?3, ?4)", (id, kind, seq, d.to_string())).unwrap();
+    put("m1", "user", 1, json!({"text": "Build the door"}));
+    put("m2", "assistant", 2, json!({"content": []}));
+    put("m3", "user", 3, json!({"text": "And a window"}));
+    put("m4", "assistant", 4, json!({"content": [{"type": "text", "text": "Last words."}]}));
+    put("m5", "assistant", 5, json!({"content": [{"type": "text", "text": "From an older version."}]}));
+    let part = |m: &str, n: i64, d: Value| c.execute("INSERT INTO session_part VALUES (?1, 's', ?2, ?3, NULL, 0, 0, ?4)", (m, n, d["type"].as_str(), d.to_string())).unwrap();
+    // (not in order in the table: `ordinal` says what came first)
+    part("m2", 2, json!({"type": "text", "text": "Built."}));
+    part("m2", 0, json!({"type": "reasoning", "text": "hm"}));
+    part("m2", 1, json!({"type": "tool", "id": "k", "name": "shell", "state": {"status": "completed", "input": {"command": "make door"}, "content": [{"type": "text", "text": "ok"}]}}));
+    part("m4", 0, json!({"type": "text", "text": "First words."}));
+    drop(c);
+    let told = told(&opencode::load(&dir, "s").unwrap());
+    let first = [("user", "Build the door"), ("tool", "make door"), ("tool_out", "ok"), ("text", "Built."), ("done", "")];
+    let then = [("user", "And a window"), ("text", "First words."), ("text", "Last words."), ("text", "From an older version."), ("done", "")];
+    assert_eq!(told, pairs(&[first, then].concat()));
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn gemini_said(id: &str, kind: &str, text: &str) -> Value {
+    json!({"id": id, "timestamp": "2026-12-01T10:00:00Z", "type": kind, "content": text})
+}
+
+fn gemini_chat(dir: &Path, rows: &[Value]) -> Vec<(String, String)> {
+    let head = json!({"sessionId": "r", "projectHash": "abc", "startTime": "2026-12-01T10:00:00Z", "kind": "main"});
+    lines(&dir.join("tmp/abc/chats/session-2026-12-01T10-00-r.jsonl"), &[&[head], rows].concat());
+    told(&gemini_cli::load(dir, "r").unwrap())
+}
+
+#[test]
+fn gemini_cli_messages_taken_back_are_left_out() {
+    let dir = folder("gemini-rewind");
+    let shown = gemini_chat(
+        &dir,
+        &[
+            gemini_said("1", "user", "wrong turn"),
+            gemini_said("2", "gemini", "wrong answer"),
+            json!({"$set": {"lastUpdated": "2026-12-01T10:00:00Z"}}),
+            json!({"$rewindTo": "1"}),
+            gemini_said("3", "user", "right turn"),
+            gemini_said("4", "gemini", "right ans"),
+            gemini_said("4", "gemini", "right answer"),
+            gemini_said("5", "user", "dropped later"),
+            json!({"$patch": {"updates": [{"id": "3", "content": "right turn, edited"}], "removeIds": ["5"]}}),
+        ],
+    );
+    assert_eq!(shown, pairs(&[("user", "right turn, edited"), ("text", "right answer"), ("done", "")]));
+    assert_eq!(gemini_cli::list(&dir)[0].name, "right turn, edited");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_gemini_cli_checkpoint_replaces_what_came_before_it() {
+    let dir = folder("gemini-checkpoint");
+    let before = [gemini_said("1", "user", "old question"), gemini_said("2", "gemini", "old answer")];
+    let checkpoint = json!({"$set": {"messages": [gemini_said("7", "user", "kept question"), gemini_said("8", "gemini", "kept answer")]}});
+    let shown = gemini_chat(&dir, &[&before[..], &[checkpoint, gemini_said("9", "user", "next question")]].concat());
+    assert_eq!(shown, pairs(&[("user", "kept question"), ("text", "kept answer"), ("done", ""), ("user", "next question"), ("done", "")]));
+    // (a rewind to a message that isn't there takes everything back, as Gemini CLI reads it)
+    let shown = gemini_chat(&dir, &[&before[..], &[json!({"$rewindTo": "gone"}), gemini_said("9", "user", "fresh start")]].concat());
+    assert_eq!(shown, pairs(&[("user", "fresh start"), ("done", "")]));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn what_gemini_cli_tells_itself_is_no_message() {
+    let dir = folder("gemini-context");
+    let own = [gemini_said("0", "user", "<session_context>\nThis is the Gemini CLI.\n</session_context>"), gemini_said("1", "user", "<hook_context>x</hook_context>")];
+    // (a hook's words go before the first prompt, or after any prompt in a part of their own)
+    let asked = [gemini_said("3", "user", "<hook_context>x\ny</hook_context>\n\nBuild the door"), json!({"id": "5", "type": "user", "content": [{"text": "And a window"}, {"text": "<hook_context>z</hook_context>"}]})];
+    let shown = gemini_chat(&dir, &[&own[..], &asked[..1], &[gemini_said("4", "gemini", "Built.")], &asked[1..]].concat());
+    assert_eq!(shown, pairs(&[("user", "Build the door"), ("text", "Built."), ("done", ""), ("user", "And a window"), ("done", "")]));
+    assert_eq!(gemini_cli::list(&dir)[0].name, "Build the door");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_codex_message_sent_again_after_an_upgrade_keeps_the_first_answer() {
+    let dir = folder("codex-again");
+    let r = roots(&dir);
+    let said = |role: &str, text: &str| json!({"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}});
+    lines(
+        &rollout(&r.codex, S1),
+        &[
+            meta(S1, json!({})),
+            json!({"type": "event_msg", "payload": {"type": "user_message", "message": "continue"}}),
+            said("user", "continue"),
+            said("assistant", "The first answer"),
+            said("user", "continue"),
+            item(json!({"type": "UserMessage", "content": [{"type": "text", "text": "continue"}]})),
+            item(json!({"type": "AgentMessage", "content": [{"type": "Text", "text": "The second answer"}]})),
+        ],
+    );
+    let events = codex::load(&r.codex, &codex::list(&r.codex)[0]).unwrap();
+    assert_eq!(told(&events), pairs(&[("user", "continue"), ("text", "The first answer"), ("done", ""), ("user", "continue"), ("text", "The second answer"), ("done", "")]));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn codex_chats_from_an_app_with_its_own_name_are_offered() {
+    const S3: &str = "33333333-3333-4333-8333-333333333333";
+    let dir = folder("codex-custom");
+    let r = roots(&dir);
+    let ask = item(json!({"type": "UserMessage", "content": [{"type": "text", "text": "Hello"}]}));
+    for (id, source) in [(S1, json!({"custom": "atlas"})), (S2, json!({"subagent": "review"})), (S3, json!({"internal": "memory_consolidation"}))] {
+        lines(&rollout(&r.codex, id), &[meta(id, json!({"source": source, "thread_source": null})), ask.clone()]);
+    }
+    assert_eq!(codex::list(&r.codex).iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), [S1]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn t3_threads_in_a_worktree_belong_to_their_project() {
+    let dir = folder("t3-tree");
+    let r = roots(&dir);
+    fs::create_dir_all(r.t3.join("userdata")).unwrap();
+    let c = Connection::open(r.t3.join("userdata/statev2.sqlite")).unwrap();
+    c.execute_batch(
+        "CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT);
+         INSERT INTO projection_projects VALUES ('p', '/work/site');
+         CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, project_id TEXT, title TEXT, default_provider TEXT, active_provider_thread_id TEXT, updated_at TEXT, deleted_at TEXT, payload_json TEXT);
+         CREATE TABLE orchestration_v2_projection_messages (thread_id TEXT, role TEXT, created_at TEXT, payload_json TEXT);
+         INSERT INTO orchestration_v2_projection_threads VALUES
+           ('new', 'p', 'New', 'codex', NULL, '2026-12-01T10:00:03Z', NULL, '{\"worktreePath\":\"/home/me/.t3/worktrees/site/t3-1\"}'),
+           ('lost', 'gone', 'Lost', 'codex', NULL, '2026-12-01T10:00:02Z', NULL, '{\"worktreePath\":\"/home/me/.t3/worktrees/other/t3-2\"}');
+         INSERT INTO orchestration_v2_projection_messages VALUES ('new', 'user', '1', '{\"text\":\"Hi\"}'), ('lost', 'user', '1', '{\"text\":\"Hi\"}');
+         CREATE TABLE projection_threads (thread_id TEXT, project_id TEXT, title TEXT, worktree_path TEXT, updated_at TEXT, deleted_at TEXT);
+         CREATE TABLE projection_thread_messages (thread_id TEXT, message_id TEXT, role TEXT, text TEXT, created_at TEXT);
+         INSERT INTO projection_threads VALUES ('old', 'p', 'Old', '/home/me/.t3/worktrees/site/t3-3', '2026-12-01T10:00:01Z', NULL);
+         INSERT INTO projection_thread_messages VALUES ('old', 'm', 'user', 'Hi', '1');",
+    )
+    .unwrap();
+    drop(c);
+    let list = t3::list(&r.t3, &r).unwrap();
+    let filed: Vec<_> = list.iter().map(|f| (f.id.as_str(), f.project.as_deref().unwrap_or(""))).collect();
+    assert_eq!(filed, [("new", "/work/site"), ("lost", "/home/me/.t3/worktrees/other/t3-2"), ("old", "/work/site")]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn picture(w: u32, h: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(w, h).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn pictures_saved(w: u32, h: u32) -> usize {
+    let all = fs::read_dir(paths::work("chat-images")).into_iter().flatten().flatten();
+    all.filter(|e| image::image_dimensions(e.path()).is_ok_and(|d| d == (w, h))).count()
+}
+
+#[test]
+fn only_the_chosen_chats_pictures_are_saved_and_only_once() {
+    let _one = alone();
+    let dir = folder("pictures");
+    let path = dir.join("export.zip");
+    let chat = |id: &str, file: &str| json!({"title": id, "conversation_id": id, "update_time": 1_796_119_200.0, "current_node": "a", "mapping": {
+        "a": {"parent": null, "children": [], "message": {"author": {"role": "user"}, "content": {"content_type": "multimodal_text", "parts": [{"asset_pointer": format!("file-service://{file}")}, "Look"]}}},
+    }});
+    let list = json!([chat("picture-chosen", "file-chosen1"), chat("picture-left", "file-left01")]).to_string();
+    zip_with(&path, &[("conversations.json", list.as_bytes()), ("file-chosen1-cat.png", &picture(37, 5)), ("file-left01-dog.png", &picture(41, 5))]);
+    for _ in 0..2 {
+        run("export", Some(&path), vec!["picture-chosen".into()], &HashMap::new()).unwrap();
+        assert_eq!((pictures_saved(37, 5), pictures_saved(41, 5)), (1, 0));
+    }
+    assert_eq!((chats_named("picture-chosen"), chats_named("picture-left")), (1, 0));
+    ChatDb::shared().purge_chat(&read_ledger().unwrap()["chatgpt-web:picture-chosen"]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stop_ends_an_export_import_before_another_chat_is_added() {
+    let _one = alone();
+    let dir = folder("stop");
+    let path = dir.join("export.zip");
+    let list = |id: &str| chatgpt_export().to_string().replace("g1", id).replace("Trip", "Stopped trip");
+    let (a, b, c) = (list("stop-1"), list("stop-2"), list("stop-3"));
+    zip_with(&path, &[("conversations-000.json", a.as_bytes()), ("conversations-001.json", b.as_bytes()), ("conversations-002.json", c.as_bytes())]);
+    let mut seen = 0;
+    web_export::each(&path, &mut |_, _| {
+        seen += 1;
+        false
+    })
+    .unwrap();
+    assert_eq!(seen, 1, "no chat is looked at after the first one that said stop");
+    STOP.store(true, Ordering::SeqCst);
+    let ran = run("export", Some(&path), vec!["stop-1".into(), "stop-2".into(), "stop-3".into()], &HashMap::new());
+    STOP.store(false, Ordering::SeqCst);
+    assert_eq!((ran, job().stopped, chats_named("Stopped trip")), (Ok(()), true, 0));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_finished_import_tells_the_open_window() {
+    let _one = alone();
+    let dir = folder("told");
+    let path = dir.join("export.zip");
+    zip_of(&path, "conversations.json", &chatgpt_export().to_string().replace("g1", "told-1").replace("Trip", "Told trip"));
+    let n = agents::BUS.cursor();
+    assert_eq!(start("export", Some(path), vec!["told-1".into()], HashMap::new())["ok"], true);
+    let since = std::time::Instant::now();
+    let told = |kind: &str| agents::BUS.after(n, 0.0).iter().any(|e| e["kind"] == kind);
+    while !(told("history_changed") && told("projects_changed")) {
+        assert!(since.elapsed().as_secs() < 20, "the sidebar was never told");
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!job().running, "and the import is over by then");
+    ChatDb::shared().purge_chat(&read_ledger().unwrap()["chatgpt-web:told-1"]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_chat_that_cannot_be_noted_is_not_left_behind() {
+    let found = Found { id: "unnoted".into(), name: "Never noted".into(), origin: "Claude".into(), ai: "claude".into(), ..Found::default() };
+    let events = || vec![json!({"kind": "user", "text": "Hi"}), json!({"kind": "done"})];
+    let full = |_: Vec<String>, _: &str| Err("The disk is full.".to_string());
+    assert_eq!(store("export", &found, events(), &HashMap::new(), &full), Err("The disk is full.".into()));
+    assert_eq!(chats_named("Never noted"), 0, "or a second try would add it twice");
 }
