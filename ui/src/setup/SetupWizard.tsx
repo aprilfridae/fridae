@@ -3,7 +3,7 @@ import { api } from "../api";
 import { host } from "../host";
 import { installs } from "../settings/catalog";
 import { store, useStore } from "../store";
-import { closeRoutines, openSetup } from "../windows";
+import { openSetup } from "../windows";
 import { useHeadlessServers } from "../agents/servers";
 import { openCreatedProject } from "../project/NewProject";
 import { SkylineArt } from "../project/Skyline";
@@ -29,7 +29,7 @@ function Workspace({ next, back }: Move) {
       <h1 id="ob-title" tabIndex={-1}>Choose your workspace</h1>
       <p>You can change these options any time in Settings.</p>
       {<div class="ob-row">
-        <div class="ob-grow">{headless ? "This server" : primary ? primary.name : "Your server"}<small>{headless ? "Scheduled chats run on this server." : primary ? (primary.online ? "Connected" : "Offline") : "Pair a server now or come back later."}</small></div>
+        <div class="ob-grow">{headless ? "This server" : primary ? primary.name : "Your server"}<small>{headless ? "Scheduled chats run on this server." : primary ? "Connected" : "Pair a server now or come back later."}</small></div>
         <button class="pill" id="ob-srv-pair" onClick={() => openSetup("remote")}>{headless || primary ? "Computers" : "Pair server"}{Chevron}</button>
       </div>}
       <h2>Optional tools</h2>
@@ -131,7 +131,7 @@ function ProjectStep({ back, complete, draft, patch, busy, setBusy }: {
 // One surface for fresh installs and About → First setup. Keep the step mounted
 // while Settings is in front, including when a user is pairing another computer.
 function Wizard({ preview }: { preview: boolean }) {
-  const settings = useStore(s => s.settings.open || s.usageOpen || s.routinesOpen);
+  const settings = useStore(s => s.settings.open || s.usageOpen);
   const [step, go] = useState<Step>("ai"), [error, setError] = useState("");
   const [project, setProject] = useState(emptyProject);
   const [saving, setSaving] = useState(false), [leaving, setLeaving] = useState(false);

@@ -13,16 +13,16 @@ import { PAGES } from "../settings/nav";
 import { OLDER, SHORTCUTS, label, labelOf, type Cmd } from "./keys";
 import { pal, palView, closePalette, openPalette, type Mode } from "./state";
 import { exportCurrent, leaveWindows, run } from "./commands";
-import { findClose, findOpen } from "../chat/Find";
+import { findClose, findOpen } from "../chat/finder";
 import { head } from "../chat/Head";
-import { projectPath, chatHasChanges, changesClose } from "../changes/Changes";
+import { projectPath, chatHasChanges, changesClose } from "../changes/state";
 import { sayInTab } from "../chat/PullBar";
 import { isGame } from "../project/kind";
 import { ProjectIcon } from "../ui/projectIcon";
 import { unarchive } from "../settings/Chats";
 import { bare } from "../remote/route";
 import { groupProjects } from "../sidebar/ProjectBar";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 import "./palette.css";
 
 const fold = (s: string) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -55,7 +55,7 @@ function marks(text: string, typed: string): [number, number][] {
 type Item = { key: string; group: string; title: string; sub?: string; icon: JSX.Element; keys?: string; score: number; go(): void; said?: { who: string; text: string; more?: string }; say?: string };
 type Hit = { id: string; name: string; project: string; where: string; role: string; snippet: string; more?: string | null; updated: number };
 
-const svg = (d: JSX.Element) => line(16, 16, 1.5, d);
+const svg = (d: JSX.Element) => stroke(16, 16, 1.5, d);
 const I = {
   chat: svg(<path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z" />),
   plus: svg(<path d="M8 3v10M3 8h10" />),
@@ -93,7 +93,7 @@ function actions(): Item[] {
 
 function chats() {
   const s = store.get(), byBare = new Map<string, { id: string; name: string; project: string; busy: boolean; updated: number; open: boolean }>();
-  const isAgentOwned = (c: any) => !!c.persistent || !!c.agentOwner || !!c.agent_owner || s.directorChatIds.includes(c.id) || s.agentChatIds.includes(c.id);
+  const isAgentOwned = (c: any) => !!c.persistent || !!c.agentOwner || !!c.agent_owner;
   const openRank = (c: { id: string; busy: boolean }) => (c.id === H.current ? 4 : 0) + (c.busy ? 2 : 0);
   for (const c of s.chats) {
     if (c.helper || isAgentOwned(c) || !(c.started || c.busy)) continue;

@@ -382,10 +382,19 @@ fn resolve_static_file(path: &str) -> Option<(PathBuf, &'static str, bool, bool)
 
 /// GET /api/review?path=<project>: the project's board cards that wait on the user ("Needs you").
 fn needs_of(path: &str) -> Value {
-    let Some(project) = projects::list().iter().filter_map(|p| p["path"].as_str()).find(|p| projects::same(p, path)).map(str::to_string) else {
-        return err_json("That is not one of your projects.");
-    };
-    let needs: Vec<Value> = board::get(&project).items("cards").filter(|c| c["column"] == "needs").cloned().collect();
+    match projects::list().iter().filter_map(|p| p["path"].as_str()).find(|p| projects::same(p, path)) {
+        Some(project) => needs(project),
+        None => err_json("That is not one of your projects."),
+    }
+}
+
+/// GET /api/reviews: the same for every project at once.
+fn all_needs() -> Value {
+    json!({"ok": true, "reviews": projects::list().iter().filter_map(|p| p["path"].as_str()).map(needs).collect::<Vec<_>>()})
+}
+
+fn needs(project: &str) -> Value {
+    let needs: Vec<Value> = board::get(project).items("cards").filter(|c| c["column"] == "needs").cloned().collect();
     json!({"ok": true, "project": project, "run": null, "items": [], "needs": needs, "lead_live": false, "waiting": false, "lead_active": false, "experts": {}})
 }
 
@@ -648,6 +657,7 @@ fn get(path: &str, url: &str) -> Reply {
         "/api/github/status" => send_json(crate::github::status(q_opt("project").as_deref())),
         "/api/agy-swarm" => send_json(crate::agy_helpers::swarm_api(&qp(url, "chat"))),
         "/api/review" => send_json(needs_of(&qp(url, "path"))),
+        "/api/reviews" => send_json(all_needs()),
         "/api/rag/status" => send_json(crate::rag::status(rc::query_param(url, "mode"))),
         "/api/stt" => send_json(crate::stt::status()),
         "/api/tts" => send_json(crate::tts::status()),

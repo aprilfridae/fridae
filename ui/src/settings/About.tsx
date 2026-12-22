@@ -11,7 +11,7 @@ import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { More, Press } from "../ui/controls";
 import { Arrow } from "../ui/icons";
-import { copyText } from "../chat/compose";
+import { copyText } from "../util";
 import type { Row } from "./guide-data";
 
 declare const __FRIDAE_UI_VERSION__: string | undefined;

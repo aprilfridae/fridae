@@ -24,8 +24,7 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .st-head::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: color-mix(in srgb, var(--bg) var(--glass-opacity-bar, var(--glass-opacity-sheet, var(--glass-opacity))), transparent); -webkit-backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); backdrop-filter: var(--glass-filter, blur(var(--glass-blur)) saturate(var(--glass-saturation))); }
 .st-head::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--cm-line); pointer-events: none; -webkit-mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r)); mask: linear-gradient(to right, #000 var(--gap1l), transparent var(--gap1l) var(--gap1r), #000 var(--gap1r) var(--gap2l), transparent var(--gap2l) var(--gap2r), #000 var(--gap2r)); }
 .st-head > nav, .ln-text { min-width: 0; }
-.st-head > .sprout.down .sp-glass { background: color-mix(in srgb, var(--bg) var(--glass-opacity-bar, var(--glass-opacity)), transparent); }
-@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .st-head::before, .st-head > .sprout.down .sp-glass { background: var(--bg); } }
+@supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) { .st-head::before { background: var(--bg); } }
 .st-crumb { display: flex; align-items: center; gap: 12px; min-width: 0; margin: 0; padding: 0; list-style: none; font-size: 14px; line-height: 20px; font-weight: 500; }
 .st-crumb li { display: flex; flex: none; align-items: center; color: var(--dim); }
 .st-crumb li[aria-current] { flex: 0 1 auto; min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }

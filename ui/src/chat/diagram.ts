@@ -4,7 +4,7 @@ import "./diagram.css";
 import { zoom } from "../review/zoom";
 import { relayout } from "./Timeline";
 import { still } from "./PullBar";
-import { copyText } from "./compose";
+import { copyText } from "../util";
 
 type Pele = typeof import("pele");
 type Drawn = { node: SVGSVGElement; w: number; h: number } | { err: string };

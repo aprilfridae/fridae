@@ -2,7 +2,7 @@
    BrowserDocumentFrame (MIT, see THIRD_PARTY.md). */
 import "./htmlPreview.css";
 import { previewDocument, standaloneHtml, viewportLayout } from "./htmlDocument";
-import { copyText } from "./compose";
+import { copyText } from "../util";
 import { relayout } from "./Timeline";
 
 const limit = 4 * 1024 * 1024;

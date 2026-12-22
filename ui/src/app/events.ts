@@ -11,8 +11,7 @@ import { streamSse } from "../api";
 import { withOrgEvent } from "../sidebar/org";
 import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
-import { extractSnapshotEvents } from "../agents/servers";
-import { onProjectScriptsEvent } from "../project/ProjectScripts";
+import { onProjectScriptsEvent } from "../project/scripts";
 import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
@@ -50,7 +49,6 @@ function onReviewItem(e: any) {
   fridaeApp().chat.line(p, `Ready for you to look at: ${it.title || "Untitled"} —`, "Show it", () => openWaiting(e.project, it.id));
 }
 
-const refreshAgents = () => window.dispatchEvent(new Event("fridae-agents-refresh"));
 const applyUserCss = (e: any) => { if (typeof (window as any).__applyUserCss === "function") (window as any).__applyUserCss(e); };
 
 const LIVE_DRAFT_KEY = "fridae_live_draft";
@@ -58,7 +56,7 @@ function stashLiveDraft(persist: boolean) {
   const b = document.getElementById("box") as HTMLTextAreaElement | null;
   if (!b || !b.value) return;
   const payload = JSON.stringify({ v: b.value, s: b.selectionStart ?? b.value.length, e: b.selectionEnd ?? b.value.length, at: Date.now() });
-  try { (persist ? localStorage : sessionStorage).setItem(b.dataset.draftKey || LIVE_DRAFT_KEY, payload); } catch {}
+  try { (persist ? localStorage : sessionStorage).setItem(LIVE_DRAFT_KEY, payload); } catch {}
 }
 
 function hotSwapAppCss(hash: string) {
@@ -122,12 +120,8 @@ const GLOBAL_EVENTS: Record<string, (e: any, live: boolean, batch?: BatchEffects
   project_scripts: (e, live) => { if (live) onProjectScriptsEvent(e); },
   swarm: (e) => swarmSoon(e.lead),
   alert_open: (e, live) => { if (live && e.chat) { closeWindows(); openChatById(e.chat); } },
-  routines_changed: (_e, live) => { if (live) { fridaeApp().routines.soon(); refreshAgents(); } },
-  server_agents_changed: (_e, live) => { if (live) refreshAgents(); },
-  tasks_changed: (_e, live) => { if (live) refreshAgents(); },
   official_plugins: (_,live) => { if(live) void refresh(); },
   vault_sync: (_e, live) => { if (live) window.dispatchEvent(new Event("vault_sync")); },
-  server_hooks_changed: (_e, live) => { if (live) refreshAgents(); },
   projects_changed: (_e, live) => { if (live) loadProjects(); },
   history_changed: (_e, live, batch) => { if (live) { if (batch) batch.needHistory = true; else loadHistory(); } },
   settings_changed: (_e, live, batch) => { if (live) { if (_e.what === "tts") void loadVoice(); if (batch) batch.needRefresh = true; else refresh(); } },
@@ -301,7 +295,7 @@ async function poll() {
 }
 
 function hydrateSnapshot(id: string, snapshot: any) {
-  const events = extractSnapshotEvents(snapshot);
+  const events: any[] = Array.isArray(snapshot) ? snapshot : snapshot?.events || [];
   if (!id || !events.length) return;
   const f = fridaeApp(), existing = app.agents.get(id);
   if (existing && (existing.started || existing.busy || f.chat.rows(id) > 1)) return;

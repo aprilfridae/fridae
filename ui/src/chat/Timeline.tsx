@@ -79,7 +79,7 @@ const scrollCtls = new WeakMap<HTMLElement, ScrollCtl>();
 export function scrollFromBar(e: WheelEvent) {
   if (!e.deltaY || e.ctrlKey || e.metaKey || e.shiftKey || e.defaultPrevented || !(e.target instanceof Element)) return;
   if (e.target.closest("textarea,input,[contenteditable],.sprout,.menu")) return;
-  const pane = e.target.closest(".dir-chat-pane, .main") ?? e.target.closest(".stage")?.querySelector("#chat-main");
+  const pane = e.target.closest(".main") ?? e.target.closest(".stage")?.querySelector("#chat-main");
   const sc = pane?.querySelector<HTMLElement>(":scope > .scroll-frame > .scroll");
   const ctl = sc && scrollCtls.get(sc);
   if (!ctl || sc.scrollHeight <= sc.clientHeight || pane?.querySelector(".sprout.on:not(.feedback), .hf-dim.on")) return;

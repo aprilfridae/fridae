@@ -6,7 +6,7 @@ import "./projectDoc.css";
 import { api } from "../api";
 import { md } from "../chat/md";
 import { wireChips } from "../chat/appTools";
-import { copyText } from "../chat/compose";
+import { copyText } from "../util";
 
 let shown: HTMLDialogElement | null = null;
 

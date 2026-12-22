@@ -27,7 +27,6 @@ function applyLiveW(px: number) {
   if (b) {
     if (b.classList.contains("setup")) setLiveEl(document.getElementById("sd"), val);
     else if (b.classList.contains("usage")) setLiveEl(document.getElementById("ud"), val);
-    else if (b.classList.contains("routines")) setLiveEl(document.getElementById("rd"), val);
     if (document.documentElement.dataset.transparent === "1") setLiveEl(b, val);
   }
 }

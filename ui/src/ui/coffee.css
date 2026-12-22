@@ -85,8 +85,7 @@ body :is(
   }
 }
 .turn:has(.coffee-retry) .turn-acts .retry { display: none; }
-.app-tool.failed .at-label, .dm-dot.is-err { color: var(--dim); }
-.dm-dot.is-err { background: var(--dim); }
+.app-tool.failed .at-label { color: var(--dim); }
 @media(max-width: 600px) {
   .coffee { gap: 9px; padding-inline: 0; }
   .coffee-icon { width: 34px; height: 34px; }

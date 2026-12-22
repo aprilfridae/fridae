@@ -1,8 +1,8 @@
 import type { ComponentChildren } from "preact";
 import { useRef } from "preact/hooks";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 
-const SearchIcon = line(14, 16, 1.5, <><circle cx="7" cy="7" r="4.6" /><path d="M10.5 10.5 14 14" /></>);
+const SearchIcon = stroke(14, 16, 1.5, <><circle cx="7" cy="7" r="4.6" /><path d="M10.5 10.5 14 14" /></>);
 
 type Props = {
   id?: string; label: string; placeholder?: string; clearLabel?: string;

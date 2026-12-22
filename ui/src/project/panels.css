@@ -28,9 +28,6 @@
 .ps-line .pd-danger-bar { background:none; border:none; height:32px; font-size:13px; padding:0 10px }
 .ps-line .ps-danger,.ps-line .pd-danger-l { color:var(--dim) }
 .ps-line .ps-danger:hover,.ps-line .pd-danger-bar:hover .pd-danger-l { color:var(--bad-ink) }
-
-/* Changes sections share one sky and sliding tab bar. */
-.changes-panel .cd-x { margin-left:auto; align-self:flex-start; background:color-mix(in srgb,var(--bg) 76%,transparent); border-radius:50%; color:var(--text) }
 .changes-panel .wg-tabs { margin:0 var(--inset) 14px; border-radius:11px }
 .changes-panel .wg-tab { min-width:60px; flex:1 1 0; padding:0 5px }
 .changes-panel .cd-sheet,.repo-panel { padding:0; border-top:1px solid var(--line) }

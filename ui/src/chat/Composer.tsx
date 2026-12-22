@@ -3,8 +3,7 @@ import { CopyBtn } from "../ui/controls";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { noticeOf, pressOpenCode, pressSignIn } from "../ai";
-import { pressServerAiNotice, serverAiNotice } from "../agents/serverModels";
+import { noticeOf, openLink, pressOpenCode, pressSignIn, pressSignInAt } from "../ai";
 import { MAC } from "../palette/keys";
 import { store, useStore } from "../store";
 import { isChat } from "../sidebar/model";
@@ -12,10 +11,10 @@ import { H } from "./host";
 import { poke, useTick } from "./chatStore";
 import { keep } from "./keep";
 import {
-  C, drafts, EFFORT_NAMES, SLASH, effortChoiceFor, resolveRowPick, clampEffort, effortLevelsFor, type AgentComposer, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
+  C, EFFORT_NAMES, SLASH, resolveRowPick, clampEffort, effortLevelsFor, addClips, addFile, closePops, editNewestQueued, effortChoice, effortOf, fit, fuzzy,
   mentionAt, mentionsFor, modelOf, modelParts, modelRows, pickRow, pickerChat, projectOf, putChatLink, putMention, removeAtt, rowOf,
   note, send, setGeminiMode, setSelfTest, setText, skillsFor, steerOldestQueued, switchAi, tellPick, text, togglePop,
-  typed, wayName, type EffortChoice, type ModelRow,
+  typed, wayName, type ModelRow,
 } from "./compose";
 import { FileTile } from "./Rows";
 import { relayout, scrollFromBar } from "./Timeline";
@@ -44,7 +43,7 @@ import { V, cancelVoice } from "./voiceNote";
 import { openRoutines, openSetup } from "../windows";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 import { ShortsChips, StyleMenu, VoiceMenu } from "./ShortsMenus";
-import { line, solid } from "../ui/icons";
+import { solid, stroke } from "../ui/icons";
 
 const byId = (id: string) => document.getElementById(id);
 export const effortWord = (id: string) => wayName(id);
@@ -89,7 +88,7 @@ function slashHits(p: any): Hit[] {
   const v = text(), project = projectOf(p);
   if (SLASH.test(v)) {
     const q = v.slice(1).toLowerCase(), ai = H.chatAi(p), game = !!project && H.isGameProj(project);
-    const baseCmds = COMMANDS.filter(([cmd]) => cmd !== "/cron" || (p && !C.agent));
+    const baseCmds = COMMANDS.filter(([cmd]) => cmd !== "/cron" || p);
     const allCmds = game ? baseCmds.concat(GAME_COMMANDS) : baseCmds;
     const cmds: Hit[] = allCmds
       .filter((c) => c[0].startsWith(v.toLowerCase()) || (!!c[2] && v.length > 1 && c[2].startsWith(v.toLowerCase())))
@@ -123,7 +122,7 @@ function slashHits(p: any): Hit[] {
     .map(({ n }): Hit => ({ key: "n:" + n.path, code: n.title, what: n.category ? "Note in " + n.category : "Note", group: "Knowledge notes", note: true, tip: n.path, pick: () => putMention(at.from, n.path) }));
   // Other chats: picking one puts its link in the message, which the AI can open and read (chat_read).
   const st = store.get(), seen = new Set<string>([p?.id || ""]);
-  const chats = [...st.chats.filter((c) => isChat(c, st.directorChatIds, st.agentChatIds) && c.started).map((c) => ({ id: c.id, name: c.name, when: c.when || 0, project: c.project })),
+  const chats = [...st.chats.filter((c) => isChat(c) && c.started).map((c) => ({ id: c.id, name: c.name, when: c.when || 0, project: c.project })),
     ...((st.saved?.chats || []) as any[]).filter((c) => !c.parent && !c.persistent && !c.agent_owner).map((c) => ({ id: c.id as string, name: c.name as string, when: (c.updated || c.ts || 0) as number, project: (c.project || "") as string }))]
     .filter((c) => c.id && c.name && !seen.has(c.id) && !!seen.add(c.id));
   const chatHits = chats.map((c) => ({ c, s: q ? fuzzy(q, c.name) : (c.project === project ? 1 : 0) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s || b.c.when - a.c.when).slice(0, q ? 8 : 4)
@@ -154,46 +153,35 @@ function ExpertBar({ h }: { h: any }) {
 
 let presses = 0;
 function Notice({ ai }: { ai: string }) {
-  const m = boxMachine(), bs = m ? boxStatus() : null;
-  const rawAi = m ? bs?.ai : H.status?.ai;
-  const cat = m && bs?.ai ? { defaultAi: bs.ai.default || "claude", offered: bs.ai.offered || [], installed: bs.ai.installed || {}, defaultModels: bs.ai.default_models || {}, models: bs.ai.models || {}, effortSupported: {}, rawAi: bs.ai } : null;
-  const s = m ? serverAiNotice(ai, cat) : noticeOf(ai);
-  const login = ai === "opencode" ? rawAi?.opencode?.login : rawAi?.sign_in?.[ai]?.login;
+  const m = boxMachine(), status = m ? boxStatus()?.ai : H.status?.ai, s = status ? noticeOf(ai, m ? status : undefined) : null;
+  const login = ai === "opencode" ? status?.opencode?.login : status?.sign_in?.[ai]?.login;
   const code = login?.state === "waiting" && login?.code ? String(login.code) : "";
   const text = s && code ? "On the sign-in page, enter this code:" : s?.text || "";
-  return <div class="notice" id="model-notice">{s && <span class="nt" key={presses + s.text}><span>{text}</span>{code && <><span class="wg-code">{code}</span><CopyBtn text={code} label="Copy code" /></>}{s.buttons.map(([label, action]) => <NoticeButton machine={m} cat={cat} ai={ai} label={label} action={action} />)}</span>}</div>;
+  return <div class="notice" id="model-notice">{s && <span class="nt" key={presses + s.text}><span>{text}</span>{code && <><span class="wg-code">{code}</span><CopyBtn text={code} label="Copy code" /></>}{s.buttons.map(([label, action]) => <NoticeButton machine={m} url={login?.url} ai={ai} label={label} action={action} />)}</span>}</div>;
 }
-function NoticeButton({ machine, cat, ai, label, action }: { machine: string; cat: any; ai: string; label: string; action: string }) {
+function NoticeButton({ machine, url, ai, label, action }: { machine: string; url: string; ai: string; label: string; action: string }) {
   const [off, setOff] = useState(false);
   const press = async () => {
     setOff(true); presses++;
-    try { if (machine) { await pressServerAiNotice(machine, ai, action, cat); await readStatus(machine, true); } else if (ai === "opencode") await pressOpenCode(action); else await pressSignIn(ai, action); }
-    finally { setOff(false); }
+    try {
+      if (machine) { await (action === "open" ? openLink(url) : pressSignInAt(machine, ai, action)); await readStatus(machine, true); }
+      else await (ai === "opencode" ? pressOpenCode(action) : pressSignIn(ai, action));
+    } finally { setOff(false); }
   };
   return <button class="pill sm" disabled={off} onClick={press}>{label}</button>;
 }
 
-export type ModelPickerMulti = {
-  allowed: boolean;
-  active: boolean;
-  selected: MultiTarget[];
-  onToggleCompare: () => void;
-  onToggleTarget: (row: ModelRow) => void;
-  onClear: () => void;
-};
+function choiceFor(p: any) {
+  const ai = H.chatAi(p), chosen = modelOf(p), effort = effortOf(p);
+  return { ai, chosen, effort, eff: effortChoice(ai, chosen, effort) };
+}
 
-export type ModelPickerProps = {
-  ais: [string, string][]; ai: string; have: Record<string, boolean>; list: ModelRow[]; chosen: string;
-  eff: EffortChoice | null; aiStatus?: any; notice?: any; effortExtra?: any; disabled?: boolean; aiDisabled?: boolean;
-  onSwitchAi: (id: string) => void; onPickRow: (r: ModelRow) => void; onPickEffort?: (id: string) => void;
-  aiTitle?: (id: string, name: string, missing: boolean) => string;
-  ids?: { aiPick?: string; modelMenu?: string; effortWrap?: string; effort?: string };
-  multi?: ModelPickerMulti;
-};
-
-export function ModelPickerPanel({
-  ais, ai, have, list, chosen, eff, aiStatus, notice, effortExtra, disabled, aiDisabled, onSwitchAi, onPickRow, onPickEffort, aiTitle, ids, multi,
-}: ModelPickerProps) {
+export const Picker = keep(function PickerBody({ p }: { p: any }) {
+  p = pickerChat(p);
+  const { ai, chosen, effort, eff } = choiceFor(p);
+  const ais = H.AIS.map(([id, name]: [string, string]): [string, string] => [id, id === "gemini" ? "Antigravity" : name]);
+  const list = modelRows(ai), have = H.status.ai?.installed || {}, acct = accountChoice(p, ai);
+  const multi = canMultiModel(p), selected = multi ? multiTargets() : [], comparing = multi && compareMode();
   const [find, setFind] = useState({ ai: "", q: "" });
   const q = find.ai === ai ? find.q : "", words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = list.filter((r) => words.every((w) => (r.id + " " + r.name).toLowerCase().includes(w)));
@@ -216,145 +204,91 @@ export function ModelPickerPanel({
     observer.observe(active);
     return () => observer.disconnect();
   }, [ai, ais.length]);
-  const aiLabel = ais.find(([id]) => id === ai)?.[1] || H.aiName(ai);
-
-  return <>
-    <div ref={rail} class="pk-ais" id={ids?.aiPick} role="radiogroup" aria-label="Which AI this chat uses">
-      <span class="pk-slide" aria-hidden="true" />
-      {ais.map(([id, name]) => {
-        const picked = multi?.allowed ? multi.selected.filter((t) => t.ai === id).length : 0;
-        return (
-          <button type="button" key={id} class={"pk-ai" + (have[id] === false ? " missing" : "")} role="radio" aria-checked={id === ai ? "true" : "false"}
-            aria-label={name + (picked ? `, ${picked} selected to compare` : "") + (have[id] === false ? ", not installed" : "")} disabled={!!disabled || (!!aiDisabled && id !== ai)} onClick={() => onSwitchAi(id)}
-            title={aiTitle ? aiTitle(id, name, have[id] === false) : (id === ai ? `This chat uses ${name}.` : `Use ${name} for this chat.`)}>
-            <AiLogo ai={id} size={20} />
-            <span class="pk-provider">{name}</span>
-            {picked > 0 && <span class="pk-n" aria-hidden="true">{picked}</span>}
-          </button>
-        );
-      })}
-    </div>
-    <div class="pk-models">
-      {notice}
-      {multi?.allowed && (
-        <div class="pk-multi-bar" role="group" aria-label="Compare models">
-          <button type="button" class={"pk-cmp" + (multi.active ? " on" : "")} aria-pressed={multi.active ? "true" : "false"}
-            title="Pick several models to send one prompt to each, side by side in separate worktrees."
-            onClick={multi.onToggleCompare}>
-            {line(12, 12, 1.4, <><rect x="1.5" y="1.5" width="3.5" height="9" rx="1" /><rect x="7" y="1.5" width="3.5" height="9" rx="1" /></>)}
-            Compare models
-          </button>
-          {multi.selected.length >= 2 ? (
-            <span class="pk-multi-hint">{multi.selected.length} selected · <button type="button" class="linkish" onClick={multi.onClear}>Clear</button></span>
-          ) : (
-            <span class="pk-multi-hint">Shift+click models to run side-by-side in separate worktrees</span>
-          )}
-        </div>
-      )}
-      <div class="model-menu" id={ids?.modelMenu} role="listbox" aria-label="Model">
-        <label class="mfind">
-          {line(16, 16, 1.5, <><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></>)}
-          <input type="search" placeholder={"Search " + aiLabel + " models"} aria-label="Search models" value={q} onInput={(e) => setFind({ ai, q: e.currentTarget.value })} />
-        </label>
-        <div class="mlist" key={ai}>
-          {!list.length && <p class="m-empty">Its model list has not arrived yet.</p>}
-          {list.length > 0 && !shown.length && <p class="m-empty">No model matches.</p>}
-          {shown.map((r) => {
-            const { id, name, note } = r, single = r.levels ? Object.values(r.levels).includes(chosen) : id === chosen;
-            const [g, rest] = modelParts(ai, name, aiStatus), head = g && g !== group ? ((group = g), <p class="mgroup">{g}</p>) : null;
-            const inMulti = !!multi?.allowed && multi.selected.some((t) => t.ai === ai && (t.model === id || (!!r.levels && Object.values(r.levels).includes(t.model))));
-            const sel = !!multi?.allowed && multi.active ? inMulti : single || inMulti;
-            const comparing = !!multi?.allowed && (multi.active || inMulti);
-            return (
-              <Fragment key={id}>{head}
-                <button type="button" class={"pk-m" + (inMulti ? " multi-on" : "")} role="option" aria-selected={sel ? "true" : "false"} disabled={!!disabled}
-                  title={comparing ? `${rest} · Click to ${inMulti ? "remove" : "compare"}` : note && note !== id ? `${rest} · ${note}` : rest}
-                  onClick={(e) => {
-                    if (multi?.allowed && (e.shiftKey || multi.active)) { e.preventDefault(); multi.onToggleTarget(r); return; }
-                    onPickRow(r);
-                  }}>
-                  <AiLogo ai={ai} size={16} /><span class="pk-m-t"><b>{rest}</b>{TICK}{note && note !== id && <small>{note}</small>}</span>
-                </button>
-              </Fragment>
-            );
-          })}
-        </div>
-      </div>
-    </div>
-    <div class="pk-effort" id={ids?.effortWrap} hidden={!eff && !effortExtra}>
-      {effortExtra}
-      {eff && <>
-        <div class="pk-eh"><span>Effort</span><em>{effortWord(eff.on)}</em></div>
-        <div class="pk-er-list" id={ids?.effort} role="radiogroup" aria-label="Effort">
-          {eff.levels.map(([id, name]) => <button type="button" key={id} class="pk-er" role="radio" aria-checked={id === eff.on ? "true" : "false"} disabled={!!disabled} title={wayTip(id)} onClick={() => (onPickEffort ? onPickEffort(id) : eff.pick(id))}><span>{name}</span>{TICK}</button>)}
-        </div>
-      </>}
-    </div>
-  </>;
-}
-
-function choiceFor(p: any, agent?: AgentComposer) {
-  const ai = agent?.ai || H.chatAi(p);
-  const chosen = agent ? agent.model : modelOf(p), effort = agent?.effort || effortOf(p);
-  const eff = agent ? effortChoiceFor(ai, chosen, effort, undefined, (model, way) => {
-    const level = way.split("-").find((x) => x in EFFORT_NAMES);
-    agent.onPick({ model, effort: level || null });
-  }, (id) => agent.onPick({ effort: id })) : effortChoice(ai, chosen, effort);
-  return { ai, chosen, effort, eff };
-}
-
-const Picker = keep(function PickerBody({ p, agent }: { p: any; agent?: AgentComposer }) {
-  p = pickerChat(p);
-  const { ai, chosen, effort, eff } = choiceFor(p, agent);
-  const list = modelRows(ai), have = H.status.ai?.installed || {};
-  const acct = accountChoice(p, ai, undefined, agent?.machine, agent?.account);
-  const multiAllowed = canMultiModel(p, agent);
-  const draftAccount = () => (C.draftAccount?.ai === ai ? C.draftAccount.name || undefined : undefined);
-  const targetForRow = (row: ModelRow): MultiTarget => {
+  const target = (model: string, level: string | undefined, name: string): MultiTarget => ({
+    key: multiTargetKey(ai, model), ai, model, effort: level, account: C.draftAccount?.ai === ai ? C.draftAccount.name || undefined : undefined,
+    label: modelParts(ai, name)[1] || name,
+  });
+  const targetForRow = (row: ModelRow) => {
     const choice = resolveRowPick(row, effort, chosen);
-    const level = choice.effort || clampEffort(effort, effortLevelsFor(ai, choice.id));
-    const label = modelParts(ai, row.name)[1] || row.name || choice.id;
-    return { key: multiTargetKey(ai, choice.id), ai, model: choice.id, effort: level, account: draftAccount(), label };
+    return target(choice.id, choice.effort || clampEffort(effort, effortLevelsFor(ai, choice.id)), row.name || choice.id);
   };
-  const primaryTarget = (): MultiTarget | undefined => {
-    if (!chosen) return undefined;
-    const row = rowOf(ai, chosen);
-    const label = row ? modelParts(ai, row.name)[1] || row.name : modelParts(ai, chosen)[1] || chosen;
-    return { key: multiTargetKey(ai, chosen), ai, model: chosen, effort: eff?.on || effort, account: draftAccount(), label };
-  };
+  const primaryTarget = () => (chosen ? target(chosen, eff?.on || effort, rowOf(ai, chosen)?.name || chosen) : undefined);
+  const stopComparing = () => { clearMultiTargets(); setCompareMode(false); };
   const selectRow = (row: ModelRow) => {
-    if (multiAllowed && (multiTargets().length || compareMode())) { clearMultiTargets(); setCompareMode(false); }
-    if (!agent) { void Promise.resolve(pickRow(ai, row, effort, chosen)).then(() => tellPick(p)); return; }
-    const choice = resolveRowPick(row, effort, chosen);
-    agent.onPick({ model: choice.id, effort: choice.effort || clampEffort(effort, effortLevelsFor(ai, choice.id)) });
+    if (multi && (selected.length || comparing)) stopComparing();
+    void Promise.resolve(pickRow(ai, row, effort, chosen)).then(() => tellPick(p));
   };
   return (
     <div class={"menu picker" + (!eff && !acct ? " own" : "")} id="settings-panel" role="dialog" aria-label="AI and model">
-      <ModelPickerPanel
-        ais={H.AIS.map(([id,name]: [string,string]): [string,string] => [id,id==="gemini"?"Antigravity":name])} ai={ai} have={have} list={list} chosen={chosen} eff={eff}
-        disabled={agent?.saving} aiDisabled={!!agent && !!p?.busy}
-        notice={<Notice ai={ai} />} effortExtra={acct ? <AccountSection p={p} ai={ai} machine={agent?.machine} selectedName={agent?.account}
-          onPicked={agent ? (a) => agent.onPick({ account: a.name }) : undefined} /> : null}
-        ids={{ aiPick: "ai-pick", modelMenu: "model-menu", effortWrap: "effort-wrap", effort: "effort" }}
-        multi={multiAllowed ? {
-          allowed: true, active: compareMode(), selected: multiTargets(),
-          onToggleCompare: () => setCompareMode(!compareMode()),
-          onToggleTarget: (row) => toggleTarget(targetForRow(row), primaryTarget()),
-          onClear: () => { clearMultiTargets(); setCompareMode(false); },
-        } : undefined}
-        onSwitchAi={(id) => {
-          if (!agent) return switchAi(id, () => byId("model")?.focus());
-          if (ai !== id) agent.onPick({ ai: id, model: null, effort: null, account: null });
-        }}
-        onPickRow={selectRow}
-        onPickEffort={(id) => {
-          if (agent) { eff?.pick(id); return; }
-          if (eff) void Promise.resolve(eff.pick(id)).then(() => tellPick(p));
-        }}
-        aiTitle={(id, name, missing) => agent
-          ? (id === ai ? `${agent.name} uses ${name}.` : `Use ${name} for ${agent.name}.`) + (missing ? ` Not installed on ${agent.serverName}.` : "")
-          : (id === ai ? `This chat uses ${name}.` : p?.started ? `Carry on this chat with ${name}. It is handed the chat so far.` : `Use ${name} for this chat.`) + (missing ? ` ${name} is not set up on this computer yet: Settings, Connections says how.` : "")}
-      />
+      <div ref={rail} class="pk-ais" id="ai-pick" role="radiogroup" aria-label="Which AI this chat uses">
+        <span class="pk-slide" aria-hidden="true" />
+        {ais.map(([id, name]) => {
+          const picked = selected.filter((t) => t.ai === id).length, missing = have[id] === false;
+          return (
+            <button type="button" key={id} class={"pk-ai" + (missing ? " missing" : "")} role="radio" aria-checked={id === ai ? "true" : "false"}
+              aria-label={name + (picked ? `, ${picked} selected to compare` : "") + (missing ? ", not installed" : "")} onClick={() => switchAi(id, () => byId("model")?.focus())}
+              title={(id === ai ? `This chat uses ${name}.` : p?.started ? `Carry on this chat with ${name}. It is handed the chat so far.` : `Use ${name} for this chat.`) + (missing ? ` ${name} is not set up on this computer yet: Settings, Connections says how.` : "")}>
+              <AiLogo ai={id} size={20} />
+              <span class="pk-provider">{name}</span>
+              {picked > 0 && <span class="pk-n" aria-hidden="true">{picked}</span>}
+            </button>
+          );
+        })}
+      </div>
+      <div class="pk-models">
+        <Notice ai={ai} />
+        {multi && (
+          <div class="pk-multi-bar" role="group" aria-label="Compare models">
+            <button type="button" class={"pk-cmp" + (comparing ? " on" : "")} aria-pressed={comparing ? "true" : "false"}
+              title="Pick several models to send one prompt to each, side by side in separate worktrees."
+              onClick={() => setCompareMode(!compareMode())}>
+              {stroke(12, 12, 1.4, <><rect x="1.5" y="1.5" width="3.5" height="9" rx="1" /><rect x="7" y="1.5" width="3.5" height="9" rx="1" /></>)}
+              Compare models
+            </button>
+            {selected.length >= 2 ? (
+              <span class="pk-multi-hint">{selected.length} selected · <button type="button" class="linkish" onClick={stopComparing}>Clear</button></span>
+            ) : (
+              <span class="pk-multi-hint">Shift+click models to run side-by-side in separate worktrees</span>
+            )}
+          </div>
+        )}
+        <div class="model-menu" id="model-menu" role="listbox" aria-label="Model">
+          <label class="mfind">
+            {stroke(16, 16, 1.5, <><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></>)}
+            <input type="search" placeholder={"Search " + (ais.find(([id]) => id === ai)?.[1] || H.aiName(ai)) + " models"} aria-label="Search models" value={q} onInput={(e) => setFind({ ai, q: e.currentTarget.value })} />
+          </label>
+          <div class="mlist" key={ai}>
+            {!list.length && <p class="m-empty">Its model list has not arrived yet.</p>}
+            {list.length > 0 && !shown.length && <p class="m-empty">No model matches.</p>}
+            {shown.map((r) => {
+              const { id, name, note } = r, holds = (model: string) => (r.levels ? Object.values(r.levels).includes(model) : id === model);
+              const [g, rest] = modelParts(ai, name), head = g && g !== group ? ((group = g), <p class="mgroup">{g}</p>) : null;
+              const inMulti = selected.some((t) => t.ai === ai && (t.model === id || holds(t.model)));
+              return (
+                <Fragment key={id}>{head}
+                  <button type="button" class={"pk-m" + (inMulti ? " multi-on" : "")} role="option" aria-selected={inMulti || (!comparing && holds(chosen)) ? "true" : "false"}
+                    title={comparing || inMulti ? `${rest} · Click to ${inMulti ? "remove" : "compare"}` : note && note !== id ? `${rest} · ${note}` : rest}
+                    onClick={(e) => {
+                      if (multi && (e.shiftKey || comparing)) { e.preventDefault(); toggleTarget(targetForRow(r), primaryTarget()); return; }
+                      selectRow(r);
+                    }}>
+                    <AiLogo ai={ai} size={16} /><span class="pk-m-t"><b>{rest}</b>{TICK}{note && note !== id && <small>{note}</small>}</span>
+                  </button>
+                </Fragment>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+      <div class="pk-effort" id="effort-wrap" hidden={!eff && !acct}>
+        {acct && <AccountSection p={p} ai={ai} />}
+        {eff && <>
+          <div class="pk-eh"><span>Effort</span><em>{effortWord(eff.on)}</em></div>
+          <div class="pk-er-list" id="effort" role="radiogroup" aria-label="Effort">
+            {eff.levels.map(([id, name]) => <button type="button" key={id} class="pk-er" role="radio" aria-checked={id === eff.on ? "true" : "false"} title={wayTip(id)} onClick={() => void Promise.resolve(eff.pick(id)).then(() => tellPick(p))}><span>{name}</span>{TICK}</button>)}
+          </div>
+        </>}
+      </div>
     </div>
   );
 }, () => C.pop !== "model");
@@ -423,10 +357,10 @@ function QuoteChip({ q }: { q: ReplyQuote }) {
       <span class="cq-acts">
         <button type="button" class="cq-btn" aria-label={q.comment ? "Edit comment" : "Add comment"} title={q.comment ? "Edit comment" : "Add comment"} aria-pressed={editing ? "true" : "false"}
           onMouseDown={(e) => e.preventDefault()} onClick={() => { if (editing) cancel(); else startEdit(); }}>
-          {line(12, 16, 1.5, "M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L6 12.2l-2.8.6.6-2.8 7.5-7.3Z")}
+          {stroke(12, 16, 1.5, "M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L6 12.2l-2.8.6.6-2.8 7.5-7.3Z")}
         </button>
         <button type="button" class="cq-btn" aria-label="Remove quote" title="Remove quote" onMouseDown={(e) => e.preventDefault()} onClick={() => { removeQuote(q.id); poke(); }}>
-          {line(11, 10, 1.6, "M2 2l6 6M8 2 2 8")}
+          {stroke(11, 10, 1.6, "M2 2l6 6M8 2 2 8")}
         </button>
       </span>
     </div>
@@ -484,9 +418,9 @@ function QuotesTray({ quotes }: { quotes: ReplyQuote[] }) {
   );
 }
 
-export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRef?: { current: () => void } }) {
+export function Dock() {
   useTick();
-  const followUp = useStore((s) => s.followUp), p = H.agents.get(agent?.chatId ?? H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
+  const followUp = useStore((s) => s.followUp), p = H.agents.get(H.current), busy = !!p?.busy, helper = H.isHelper(p), st = H.status;
   const v = voice.use();
   const dock = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null);
   const inlinePaste = useRef(false);
@@ -523,20 +457,16 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
   }, [p?.id, busy, v.speak]);
 
   useLayoutEffect(() => {
-    const field = box.current!, release = drafts.mount(agent?.chatId || "", field);
-    C.agent = agent || null;
-    slash.on = slash.stash = false;
-    closePops();
-    const liveKey = field.dataset.draftKey || "fridae_live_draft";
+    const field = C.box = box.current!, liveKey = "fridae_live_draft";
     try {
       const raw = sessionStorage.getItem(liveKey) || localStorage.getItem(liveKey);
-      if (raw && box.current && !box.current.value) {
+      if (raw && !field.value) {
         sessionStorage.removeItem(liveKey);
         localStorage.removeItem(liveKey);
         const d = JSON.parse(raw);
         if (d && typeof d.v === "string" && (!d.at || Date.now() - d.at < 120_000)) {
-          box.current.value = d.v;
-          if (typeof d.s === "number" && typeof d.e === "number") box.current.setSelectionRange(d.s, d.e);
+          field.value = d.v;
+          if (typeof d.s === "number" && typeof d.e === "number") field.setSelectionRange(d.s, d.e);
         }
       }
     } catch {}
@@ -552,13 +482,13 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
         lastWidth = width;
         cancelAnimationFrame(fitFrame);
         if (width && field.value) fitFrame = requestAnimationFrame(() => {
-          if (C.box === field && field.clientWidth) fit();
+          if (field.clientWidth) fit();
         });
       }
       if (dh > 0 && dh !== lastDockH) {
         lastDockH = dh;
         d.parentElement?.style.setProperty("--dock-h", dh + "px");
-        (relayoutRef?.current || relayout)();
+        relayout();
       }
     });
     ro.observe(d); ro.observe(field); fit();
@@ -566,22 +496,19 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
     document.addEventListener("click", out);
     return () => {
       cancelAnimationFrame(fitFrame); ro.disconnect(); document.removeEventListener("click", out);
-      if (C.box === field) { closePops(); C.agent = null; }
-      release();
+      C.box = null;
     };
-  }, [agent?.chatId]);
-  useLayoutEffect(() => { if (box.current === C.box) C.agent = agent || null; }, [agent]);
+  }, []);
   useEffect(() => { const m = C.pop === "model" && byId("model-menu"); if (m) showRow(m.querySelector(".mlist"), m.querySelector('.mlist [aria-selected="true"]')); }, [C.pop]);
 
-  const { ai, chosen, eff } = choiceFor(p, agent), cur = rowOf(ai, chosen);
-  const multiOk = canMultiModel(p, agent);
-  const targets = multiOk ? multiTargets() : [];
+  const { ai, chosen, eff } = choiceFor(p), cur = rowOf(ai, chosen);
+  const targets = canMultiModel(p) ? multiTargets() : [];
   const multiActive = targets.length >= 2;
   useEffect(() => {
-    const proj = !agent && !p?.started && H.curProj ? String(H.curProj) : "";
+    const proj = !p?.started && H.curProj ? String(H.curProj) : "";
     const home = proj && (typeof H.isHome === "function" ? !!H.isHome(proj) : /~$/.test(proj));
-    syncMultiDraft(home ? "" : proj, !!agent || !!p?.started);
-  }, [agent?.chatId, p?.id, p?.started, H.current, H.curProj, H.draftOn, H.view]);
+    syncMultiDraft(home ? "" : proj, !!p?.started);
+  }, [p?.id, p?.started, H.current, H.curProj, H.draftOn, H.view]);
   const quotes = quotesOf();
   const something = !!text().trim() || quotes.length > 0 || C.pending.length > 0, stop = busy && !something, vn = V.use();
   const canDictate = !v.on && v.phase !== "transcribing";
@@ -600,7 +527,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
   useLayoutEffect(() => () => {
     cancelVoice();
     if (voice.get().on || voice.get().phase === "transcribing") stopVoice(true);
-  }, [agent?.chatId ?? H.current, H.curProj, H.view]);
+  }, [H.current, H.curProj, H.view]);
   useEffect(() => {
     window.addEventListener("pagehide", cancelVoice);
     return () => window.removeEventListener("pagehide", cancelVoice);
@@ -671,7 +598,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
     const pasted = cd.getData("text/plain");
     if (!pasted) return;
     const field = box.current;
-    if (!field || field !== C.box) return;
+    if (!field) return;
     const quoted = formatQuotesForMessage(quotesOf(), "");
     const extraChars = quoted ? codePointCount(quoted) + 2 : 0;
     const plan = planTextPaste({
@@ -686,7 +613,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
   };
 
   const pop = (name: string) => (ev: Event) => { ev.stopPropagation(); togglePop(name); };
-  const chose = (btn: string) => { closePops(); byId(btn)?.focus(); };
+  const chose = () => { closePops(); byId("add")?.focus(); };
   /* the project this box writes to: a Shorts project adds its Voice and Style picks to the bar */
   const shortsProj = projectOf(p);
   const popOn = !!C.pop && C.pop !== "account" && !hits.length;
@@ -695,13 +622,13 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
   const menu = (which: string) => {
     if (which === "add") return (
       <div class="menu" id="add-menu" role="menu" aria-label="Add files">
-        <button class="opt" id="attach" role="menuitem" onClick={() => { chose("add"); file.current!.click(); }}><span class="tick" /><span><b>Attach files</b></span></button>
-        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose("add"); const r = await api("/api/pick-files", { kind: "clips" }); if (C.box && box.current === C.box) addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
+        <button class="opt" id="attach" role="menuitem" onClick={() => { chose(); file.current!.click(); }}><span class="tick" /><span><b>Attach files</b></span></button>
+        <button class="opt" id="add-clips" role="menuitem" disabled={!!boxMachine()} onClick={async () => { chose(); const r = await api("/api/pick-files", { kind: "clips" }); if (C.box) addClips(r.paths || []); }}><span class="tick" /><span><b>Video clips</b><small>{boxMachine() ? `Only for chats on this ${HERE}.` : "Used where they are, not copied."}</small></span></button>
       </div>
     );
     if (which === "machine") return <MachineMenu p={p} />;
     if (which === "tree") return <TreeMenu p={p} />;
-    if (which === "model") return <Picker p={p} agent={agent} />;
+    if (which === "model") return <Picker p={p} />;
     if (which === "sh-voice") return <VoiceMenu project={shortsProj} />;
     if (which === "sh-style") return <StyleMenu project={shortsProj} />;
     if (which === "mode") return (
@@ -720,8 +647,8 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
         <div class="cm-glass" aria-hidden="true" />
         <div class="c-bar" onWheel={scrollFromBar}>
           <span class="c-picks">
-            <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{line(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
-            <MachineChip p={p} serverName={agent?.serverName} onServer={agent?.onMachine} />
+            <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{stroke(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
+            <MachineChip p={p} />
             <TreeChip p={p} />
             <span class="pick">
               <button class="chip" id="model" aria-haspopup="dialog" aria-expanded={C.pop === "model" ? "true" : "false"} aria-controls={C.pop === "model" ? "settings-panel" : undefined} onClick={pop("model")}
@@ -735,16 +662,16 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
                   </>
                 ) : (
                   <>
-                    <AiLogo ai={ai} size={16} /><span id="model-name">{cur ? modelParts(ai, cur.name)[1] : agent?.model || H.aiName(ai)}</span>{eff?.on && <span class="m-eff">{effortWord(eff.on)}</span>}
+                    <AiLogo ai={ai} size={16} /><span id="model-name">{cur ? modelParts(ai, cur.name)[1] : H.aiName(ai)}</span>{eff?.on && <span class="m-eff">{effortWord(eff.on)}</span>}
                   </>
                 )}
               </button>
             </span>
-            {!agent && shortsProj && <ShortsChips project={shortsProj} />}
+            {shortsProj && <ShortsChips project={shortsProj} />}
             <span class="pick">
               <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode" ? "true" : "false"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
                 aria-label="Turn options" title={extras.length ? extras.join(", ") : "Turn options"}>
-                {line(15, 16, 1.4, <><path d="M2 5h6m3 0h3M2 11h2m3 0h7"/><circle cx="9.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></>)}{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}
+                {stroke(15, 16, 1.4, <><path d="M2 5h6m3 0h3M2 11h2m3 0h7"/><circle cx="9.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></>)}{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}
               </button>
             </span>
           </span>
@@ -774,7 +701,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
                   <AiLogo ai={t.ai} size={13} />
                   <span>{t.label}</span>
                   <button type="button" aria-label={"Remove " + t.label} title={"Remove " + t.label} onClick={() => removeTarget(t.key)}>
-                    {line(10, 10, 1.5, "M2 2l6 6M8 2 2 8")}
+                    {stroke(10, 10, 1.5, "M2 2l6 6M8 2 2 8")}
                   </button>
                 </span>
               ))}
@@ -786,14 +713,13 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
         <QuotesTray quotes={quotes} />
         <div class={"c-write" + (vn.on ? " voice" : "")}>
           {vn.on && <VoiceDraft v={vn} />}
-          <textarea id="box" ref={box} rows={1} autofocus={!agent}
-            aria-label={btwActive ? "Ask a side question" : agent ? "Message " + agent.name : undefined}
-            data-draft-key={agent ? "fridae_live_draft:" + agent.chatId : undefined}
-            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : agent ? "Message " + agent.name : "Ask anything."}
+          <textarea id="box" ref={box} rows={1} autofocus
+            aria-label={btwActive ? "Ask a side question" : undefined}
+            placeholder={btwActive ? (p.btw.draftQuote ? "Ask about the highlighted text…" : "Ask a side question…") : sug ? "" : busy ? (followUp === "steer" ? `Steer it while it works (${modKey} to queue).` : `Add to it while it works (${modKey} to steer).`) : "Ask anything."}
             aria-description={!btwActive && sug ? `Suggested next message: ${sug}. Press Tab to use it.` : undefined}
-            onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(true); }}
-            onKeyUp={(e) => { if (e.key === "v" || e.key === "V") inlinePaste.current = false; if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(true); }}
-            onClick={() => { if (slash.on) typed(true); }}
+            onInput={() => { slash.on = true; slash.stash = false; slash.sel = 0; typed(); }}
+            onKeyUp={(e) => { if (e.key === "v" || e.key === "V") inlinePaste.current = false; if (slash.on && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) typed(); }}
+            onClick={() => { if (slash.on) typed(); }}
             onPaste={onPaste}
             onBlur={() => { inlinePaste.current = false; if (slash.on) { slash.on = false; slash.stash = false; poke(); } }}
             onKeyDown={onKey} />
@@ -810,7 +736,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
           <ComposerActions v={vn} mic={mic} stop={btwActive ? false : stop} steer={!btwActive && busy && followUp === "steer"}
             label={btwActive ? "Ask side question" : busy ? (followUp === "steer" ? "Steer now" : "Send when it finishes") : multiActive ? `Send to ${targets.length} models` : cs ? cs.label : "Send"}
             title={btwActive ? "Ask aside (Enter). Esc closes side questions." : busy ? (followUp === "steer" ? `Steer right now (Enter). ${modKey} queues instead.` : `Queue until it finishes (Enter). ${modKey} steers now.`) : multiActive ? `Send this prompt to ${targets.length} models, each in its own worktree (Enter).` : cs ? cs.tip : ""}
-            disabled={btwActive ? !btwText : uploading || copying || (!!agent?.saving && !stop) || (!busy && !something)} onSend={() => send()} />
+            disabled={btwActive ? !btwText : uploading || copying || (!busy && !something)} onSend={() => send()} />
         </div>
         <VoiceBar v={vn} />
         <BtwCard key={p?.id || ""} p={p} hide={hits.length > 0 || popOn} />

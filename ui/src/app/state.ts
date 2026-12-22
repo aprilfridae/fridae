@@ -9,7 +9,7 @@ export const docEl = (id: string) => document.getElementById(id) as any;
 export { ALL_AIS };
 
 export const VIEWS = ["chat", "promos", "newproj", "all"];
-export const MODAL_CLASSES = ["setup", "usage", "routines", "pd-open"];
+export const MODAL_CLASSES = ["setup", "usage", "pd-open"];
 export const STAGE_NAMES: [string, string][] = [
   ["idea", "Idea"], ["design", "Design"], ["build", "Build"],
   ["test", "Test"], ["launch", "Launch"], ["promote", "Promote"],

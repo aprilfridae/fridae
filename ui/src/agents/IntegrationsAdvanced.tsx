@@ -2,36 +2,30 @@
 import { useState } from "preact/hooks";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
-import { priorityLabel, type ServerAgent, type TaskPriority } from "./agents";
-import { ConnectedRow, valOf, type InboundWebhook, type McpTransport } from "./integrationsCatalog";
-import { AG_ICONS as I, copyText, FormField } from "./shared";
+import { stroke } from "../ui/icons";
+import { copyText } from "../util";
+import { ConnectedRow, valOf, type InboundWebhook, type McpTransport, type TaskPriority } from "./integrationsCatalog";
+import { FormField } from "./shared";
 
-export type IntegrationsAdvancedProps = {
+const PRIORITIES: Record<TaskPriority, string> = { urgent: "Urgent", high: "High", normal: "Normal", low: "Low" };
+const COPY = stroke(16, 16, 1.45, <><rect x="5.2" y="5.2" width="8" height="8" rx="1.4" /><path d="M10.5 5.2V3.3A1.3 1.3 0 0 0 9.2 2H3.3A1.3 1.3 0 0 0 2 3.3v5.9a1.3 1.3 0 0 0 1.3 1.3h1.9" /></>);
+const COPIED = stroke(16, 16, 1.45, "M3 8.2 6.3 11.5 13 4.5");
+
+export function IntegrationsAdvanced({ capable, machineProjects, inbound, postHook, onNotice, onReload }: {
   capable: boolean;
-  agents: ServerAgent[];
-  machineProjects: Array<{ name: string; path: string }>;
+  machineProjects: { name: string; path: string }[];
   inbound: InboundWebhook[];
   postHook: (payload: Record<string, unknown>) => Promise<any>;
   onNotice: (msg: string) => void;
   onReload: () => Promise<void>;
-};
-
-export function IntegrationsAdvanced({
-  capable,
-  agents,
-  machineProjects,
-  inbound,
-  postHook,
-  onNotice,
-  onReload,
-}: IntegrationsAdvancedProps) {
+}) {
   const [advOpen, setAdvOpen] = useState(false);
   const [customMcp, setCustomMcp] = useState({ name: "", transport: "stdio" as McpTransport, cmd: "npx", args: "", env: "", url: "" });
   const [customErr, setCustomErr] = useState("");
   const [customSaving, setCustomSaving] = useState(false);
 
   const [whForm, setWhForm] = useState({
-    name: "", priority: "normal" as TaskPriority, agentId: "", project: "", prompt: "Handle incoming webhook event:\n\n{{payload}}",
+    name: "", priority: "normal" as TaskPriority, project: "", prompt: "Handle incoming webhook event:\n\n{{payload}}",
   });
   const [whErr, setWhErr] = useState("");
   const [whSaving, setWhSaving] = useState(false);
@@ -76,7 +70,7 @@ export function IntegrationsAdvanced({
       const r = await postHook({
         action: "create_inbound",
         name: whForm.name.trim(),
-        agent_id: whForm.agentId || null,
+        agent_id: null,
         priority: whForm.priority,
         project: whForm.project || null,
         prompt_template: whForm.prompt.trim() || "{{payload}}",
@@ -155,16 +149,10 @@ export function IntegrationsAdvanced({
               <input id="cn-wh-name" class="field" placeholder="GitHub CI Failure" value={whForm.name}
                 onInput={(e) => setWhForm((w) => ({ ...w, name: valOf(e) }))} />
             </FormField>
-            {agents.length > 0 && <FormField id="cn-wh-agent" label="Agent">
-              <select id="cn-wh-agent" class="r-sel" value={whForm.agentId} onChange={(e) => setWhForm((w) => ({ ...w, agentId: valOf(e) }))}>
-                <option value="">Any agent</option>
-                {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-              </select>
-            </FormField>}
             <FormField id="cn-wh-prio" label="Priority">
               <Segmented id="cn-wh-prio" label="Priority" value={whForm.priority}
                 onPick={(p) => setWhForm((w) => ({ ...w, priority: p }))}
-                options={(["urgent", "high", "normal", "low"] as TaskPriority[]).map((p) => ({ value: p, label: priorityLabel(p) }))} />
+                options={(Object.keys(PRIORITIES) as TaskPriority[]).map((p) => ({ value: p, label: PRIORITIES[p] }))} />
             </FormField>
             {machineProjects.length > 0 && (
               <FormField id="cn-wh-proj" label="Project">
@@ -186,7 +174,7 @@ export function IntegrationsAdvanced({
             <span>Secret for <b>{oneTimeSecret.name}</b> (shown once): <code>{oneTimeSecret.secret}</code></span>
             <button type="button" class="pill sm quiet"
               onClick={() => void copyText(oneTimeSecret.secret).then((ok) => ok && setCopiedKey("sec"))}>
-              {copiedKey === "sec" ? I.check : I.copy}<span>{copiedKey === "sec" ? "Copied" : "Copy"}</span>
+              {copiedKey === "sec" ? COPIED : COPY}<span>{copiedKey === "sec" ? "Copied" : "Copy"}</span>
             </button>
           </div>
         )}
@@ -197,7 +185,7 @@ export function IntegrationsAdvanced({
               const ep = wh.endpoint_path || wh.endpoint || `/api/hooks/in/${wh.id}`;
               return (
                 <ConnectedRow key={wh.id} dot={wh.enabled ? "ok" : "paused"}
-                  title={`${wh.name} · ${priorityLabel(wh.priority || "normal")}`}
+                  title={`${wh.name} · ${PRIORITIES[wh.priority || "normal"]}`}
                   subtitle={`${ep} · ${wh.hits ?? wh.hit_count ?? 0} hits`}
                   acts={<>
                     <button type="button" class="pill sm quiet" onClick={() => void copyText(ep)}>Copy path</button>

@@ -244,13 +244,13 @@ export const closeProject = () => fridaeApp()?.project.close();
 export function closeWindows(withProject?: boolean) {
   const f = fridaeApp();
   if (!f) return;
-  f.windows.closeSetup(); f.windows.closeUsage(); f.windows.closeRoutines();
+  f.windows.closeSetup(); f.windows.closeUsage();
   if (withProject) f.project.close();
 }
 export function openProject() {
   if (isPage(app.view)) return;
   const f = fridaeApp();
-  f?.windows.closeUsage(); f?.windows.closeRoutines(); f.project.open();
+  f?.windows.closeUsage(); f.project.open();
 }
 export const paintProject = () => { if (!app.curProj) closeProject(); paintView(); chatPoke(); };
 
@@ -370,9 +370,11 @@ const rvJson: Record<string, string> = {};
 export async function loadReview(only?: string) {
   const started = Date.now(), all = projList(), list = only ? all.filter((x: any) => x.path === only) : all;
   let moved = false;
+  /* this computer's projects come in one answer; another computer's are asked for one by one */
+  const here: any[] = only ? [] : (await api("/api/reviews").catch(() => null))?.reviews || [];
   await Promise.all(list.map(async (x: any) => {
     try {
-      const r = await api("/api/review?path=" + encodeURIComponent(x.path));
+      const r = here.find((one) => one.project === x.path) || await api("/api/review?path=" + encodeURIComponent(x.path));
       if (r?.ok) {
         const j = JSON.stringify(r);
         if (rvJson[x.path] !== j) { rvJson[x.path] = j; app.rvAll[x.path] = r; moved = true; }

@@ -225,7 +225,6 @@ export function draftCopyLine(): string {
 }
 
 export function boxMachine(): string {
-  if (C.agent) return C.agent.machine;
   const p = H.agents?.get(H.current);
   if (p) return machineOf(p.id);
   if (H.draftOn) {

@@ -15,18 +15,13 @@ export const boxOfProject = (x: { box?: string; kind?: string; type?: string }) 
   BOXES.some((b) => b[0] === x.box) ? x.box! : (x.kind || x.type) === "game" ? "game" : "program";
 export const nameKey = (x: { name?: string; path: string }) => (x.name || "").trim().toLowerCase() || x.path;
 
-export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "reviewDone" | "saved" | "teams" | "ais" | "machines" | "directorChatIds" | "agentChatIds" | "here"> & {
+export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "reviewDone" | "saved" | "teams" | "ais" | "machines" | "here"> & {
   defaultAi: string;
   scope?: string;
   query?: string;
 };
 
-export const isChat = (p: Chat, directorIds?: string[], agentIds?: string[]) =>
-  !p.helper && !p.persistent && !p.agentOwner &&
-  !directorIds?.includes(p.id) && !agentIds?.includes(p.id);
-
-const isSavedAgentOwned = (c: any, directorIds: string[], agentIds?: string[]) =>
-  !!c.persistent || !!c.agent_owner || directorIds.includes(c.id) || !!agentIds?.includes(c.id);
+export const isChat = (p: Chat) => !p.helper && !p.persistent && !p.agentOwner;
 
 export function projState(s: Pick<State, "review" | "reviewDone" | "chats">, path: string) {
   const r = s.review[path];
@@ -175,7 +170,7 @@ export function rowsOf(s: Slice): Row[] {
   };
 
   for (const p of chats) {
-    if (!isChat(p, s.directorChatIds, s.agentChatIds)) continue;
+    if (!isChat(p)) continue;
     if (!(p.started || p.busy || p.id === front || (!p.own && p.want))) continue;
     const meta = metaFor(p.project || ""), rawId = bare(p.id);
     const savedMeta = savedById.get(p.id) || savedByBare.get(rawId);
@@ -190,7 +185,7 @@ export function rowsOf(s: Slice): Row[] {
   }
 
   for (const c of savedChats) {
-    if (!c?.id || c.parent || isSavedAgentOwned(c, s.directorChatIds, s.agentChatIds)) continue;
+    if (!c?.id || c.parent || c.persistent || c.agent_owner) continue;
     const meta = metaFor(c.project || ""), rawId = bare(c.id);
     const cand: CardItem = {
       id: c.id, name: c.name || "Untitled", projPath: c.project || "",

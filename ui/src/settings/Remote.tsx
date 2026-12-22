@@ -12,7 +12,6 @@ import { CopyBtn, ListRow, Press } from "../ui/controls";
 import { PairGroup, pairShown } from "../remote/Pair";
 import { loadMachines } from "../remote/remote";
 import { host as appHost } from "../host";
-import { closeRoutines } from "../windows";
 
 type Device = { id: string; name: string; paired_at: number; last_seen: number };
 type Host = { on: boolean; port: number | null; name: string; system_name?: string; devices: Device[]; code: { text: string; expires: number } | null; error: string | null };

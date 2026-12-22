@@ -17,23 +17,24 @@ export function defaultAi() {
 }
 export function caps(id: string) { return (ai().caps || {})[id] || {}; }
 
-export type Line = { text: string; buttons: [string, string][] };
+type Line = { text: string; buttons: [string, string][] };
 const sgError: Record<string, string> = {};
 const sgConfirm: Record<string, { text: string; at: number } | null> = {};
 
 export function signInOf(id: string) { return (ai().sign_in || {})[id] || {}; }
 export function signInConfirm(id: string) { const c = sgConfirm[id]; return c && Date.now() - c.at < 60000 ? c.text : ""; }
 
-export function signInLine(id: string): Line {
-  const s = signInOf(id), login = s.login || {};
+/* `from`: another computer's AI status, for its notice. What went wrong here is only said about this computer. */
+export function signInLine(id: string, from?: any): Line {
+  const s = (from || ai()).sign_in?.[id] || {}, login = s.login || {}, sure = from ? "" : signInConfirm(id);
   if (!s.offered) return { text: "", buttons: [] };
   if (login.state === "waiting" && login.link) return { text: linkLine(id, login), buttons: (login.url ? [["Open the sign-in page", "open"]] as [string, string][] : []).concat([["Cancel", "cancel"]]) };
   if (login.state === "waiting") return { text: "Sign in on the page that opened in your browser. If none opened, cancel and try again.", buttons: (login.url ? [["Open the sign-in page", "open"]] as [string, string][] : []).concat([["Cancel", "cancel"]]) };
-  if (signInConfirm(id)) return { text: signInConfirm(id), buttons: [["Sign in anyway", "sure"]] };
+  if (sure) return { text: sure, buttons: [["Sign in anyway", "sure"]] };
   if (s.verify) return { text: "Google wants this account verified before Gemini will work on it. Sign in to it at accounts.google.com and finish Google's check. fridae looks again every few minutes.", buttons: [] };
   if (s.state === "in") return { text: "", buttons: [] };
   const why = login.message ? `: ${login.message}${endDot(login.message)}` : ".";
-  const text = sgError[id]
+  const text = !from && sgError[id]
     ? sgError[id]
     : login.state === "failed" ? `The sign-in did not finish${why} Try again.`
     : s.state !== "out" ? ""
@@ -110,13 +111,13 @@ export async function pressAccountAt(m: string, id: string, action: string, name
 }
 
 let ocError = "";
-export function openCodeSignIn() {
-  const oc = ai().opencode || {}, login = oc.login || {}, signed: string[] = oc.signed_in || [], waiting = login.state === "waiting";
+export function openCodeSignIn(from?: any) {
+  const oc = (from || ai()).opencode || {}, login = oc.login || {}, signed: string[] = oc.signed_in || [], waiting = login.state === "waiting";
   const pending = !!oc.pending && !waiting;
   const text: string = waiting ? (login.code ? `On the page that opens, sign in and enter the code ${login.code}.` : "Starting the sign-in...")
     : pending ? "Signed in. Paid models start once running work has finished."
     : signed.length ? ""
-    : ocError ? ocError
+    : !from && ocError ? ocError
     : login.state === "failed" ? `The sign-in did not finish${login.message ? `: ${login.message}${endDot(login.message)}` : "."} Try again.`
     : oc.free_only ? "Free models only. Sign in to use a paid plan." : "";
   const buttons: [string, string][] = waiting ? (login.url ? [["Open the sign-in page", "open"]] as [string, string][] : []).concat([["Cancel", "cancel"]]) : pending || signed.length ? [] : [["Sign in", "login"]];
@@ -132,13 +133,12 @@ export async function pressOpenCode(action: string) {
   watchSignIns();
 }
 
-export function noticeOf(id: string): Line | null {
-  if (!ai().installed?.[id.split(":")[0]]) return null;
-  const s = id === "opencode" ? openCodeSignIn() : signInLine(id);
+export function noticeOf(id: string, from?: any): Line | null {
+  if (!(from || ai()).installed?.[id.split(":")[0]]) return null;
+  const s = id === "opencode" ? openCodeSignIn(from) : signInLine(id, from);
   return s.text ? { text: s.text, buttons: s.buttons } : null;
 }
 
-export function accountOf(id: string) { return (ai().accounts || {})[id] || {}; }
 export const accError: Record<string, string> = {};
 
 export async function pressAccount(id: string, action: string, name: string) {

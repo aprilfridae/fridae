@@ -5,17 +5,17 @@ import { touch, type Row } from "./chatStore";
 import { STIFF, DAMP, still, stepSpring } from "./PullBar";
 import { followScrollBottom, nudgeScrollBy, syncScrollIfFollowing } from "./Timeline";
 import { GuideIcon } from "./ShortsMenus";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 import "./learned.css";
 
 const DAMP_CLOSE = Math.ceil(2 * Math.sqrt(STIFF));
 type Item = { id: string; kind: string; title: string; summary: string; because?: string; status: string; entry?: string; undo?: string; path?: string; flag?: string; why?: string; busy?: boolean; review?: string };
 export type Learned = { review: string; items: Item[]; by?: string; ask?: boolean; asked?: boolean; nothing?: boolean; quiet?: boolean; error?: string; source?: boolean; open?: boolean };
 
-const svg = (d: any) => line(14, 16, 1.4, d);
+const svg = (d: any) => stroke(14, 16, 1.4, d);
 const SPARK = svg(<><path d="M7 2.5l1.1 3.2 3.2 1.1-3.2 1.1L7 11.1 5.9 7.9 2.7 6.8l3.2-1.1z" /><path d="M12 10.2l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5z" /></>);
-const CHEV = line(12, 12, 1.5, "M4.5 2.5L8 6l-3.5 3.5");
-const CLOSE = line(12, 12, 1.6, "M2.5 2.5l7 7M9.5 2.5l-7 7");
+const CHEV = stroke(12, 12, 1.5, "M4.5 2.5L8 6l-3.5 3.5");
+const CLOSE = stroke(12, 12, 1.6, "M2.5 2.5l7 7M9.5 2.5l-7 7");
 const MARKS: Record<string, any> = {
   note: svg(<><path d="M4 2h5.5L12 4.5V14H4z" /><path d="M9.5 2v2.5H12M6 8h4M6 10.5h3" /></>),
   rule: svg(<path d="M3 4.5h10M3 8h10M3 11.5h6.5" />),

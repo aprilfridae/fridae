@@ -430,31 +430,30 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .veil { position: fixed; inset: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 64%, transparent); opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 200ms ease, visibility 0s 200ms; }
 body.pd-open .veil { opacity: 1; pointer-events: auto; visibility: visible; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); transition: opacity 200ms ease; }
 .modal { position: fixed; z-index: 31; inset: 0; display: grid; grid-template-columns: var(--side-col) minmax(0, 1fr); min-height: 0; overflow: hidden; color: var(--text); pointer-events: none; visibility: hidden; }
-body.setup #sd, body.usage #ud, body.routines #rd { pointer-events: none; visibility: visible; }
+body.setup #sd, body.usage #ud { visibility: visible; }
 .modal > .st-nav { grid-column: 1; margin-bottom: var(--foot-h, 52px); }
 .modal > .st-main { grid-column: 2; background: transparent; }
-body:is(.setup, .usage, .routines) :is(.stage, .side-list, .pr-side, .side > .mark), body.promos-side .side-list { visibility: hidden; }
-body:is(.setup, .usage, .routines) :is(.stage, .side-list, .pr-side) { content-visibility: hidden; }
+.modal > :is(.st-nav, .st-main), .hf-dim.on, .main > .dock > :is(.xp-bar, .composer) { pointer-events: auto; }
+body:is(.setup, .usage) :is(.stage, .side-list, .pr-side, .side > .mark), body.promos-side .side-list { visibility: hidden; }
+body:is(.setup, .usage) :is(.stage, .side-list, .pr-side) { content-visibility: hidden; }
 /* what the chat forces visible on its own (the hover actions under a turn, an open menu or tip) stays hidden behind a modal screen too */
-body:is(.setup, .usage, .routines) .stage :is(.turn-acts, .you-acts, .menu.on, .saytip.on, .tick) { visibility: hidden; }
-html[data-slide="prep"] body:not(.setup):not(.usage):not(.routines) :is(.main > .scroll-frame, #allproj .o-graph > :not(.ov-fold), #allproj .ov-about-wrap, #promos, #newproj, .stage > .top > *, .headfold.out > .hf-in > *),
-html[data-slide="prep"] :is(body.setup #sd, body.usage #ud) > .st-main > .su-body,
-html[data-slide="prep"] :is(body.setup #sd, body.usage #ud) > .st-main > .st-head > :not(.sprout),
-html[data-slide="prep"] body.routines #rd > .st-main :is(.top > *, .dir-chat-pane > :not(.dock), .headfold.out > .hf-in > *),
+body:is(.setup, .usage) .stage :is(.turn-acts, .you-acts, .menu.on, .saytip.on, .tick) { visibility: hidden; }
+/* Each rule names what it moves: one that ends in "any child" makes the browser restyle the whole page at every switch. */
+html[data-slide="prep"] body:not(.setup):not(.usage) :is(.main > .scroll-frame, .o-graph > .g3, .o-graph > .kn, .o-graph > .o-key, .ov-about-wrap, #promos, #newproj, .headfold.out .ovbar),
+html[data-slide="prep"] body:not(.setup):not(.usage) .stage > .top > :is(nav, .st-crumb, .pname, .sh-tools, .ps-tools),
+html[data-slide="prep"] .modal > .st-main > .su-body,
+html[data-slide="prep"] .st-head > :is(nav, .us-tools, .icon),
 html[data-slide="prep"] .side-list :is(.s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past),
-html[data-slide="prep"] .st-nav-in :is(h3, li, .dir-srv-pill, .agp-srv-pick, .agp-dir-pin, .agp-sec-head, .agp-empty-nav) { opacity: 0; }
-html[data-slide="prep"] body:not(.setup):not(.usage):not(.routines) .main > .dock,
-html[data-slide="prep"] body.routines #rd > .st-main .dir-chat-pane > .dock { transform: translate3d(0, 10px, 0); }
-html[data-slide="on"] body:not(.setup):not(.usage):not(.routines) :is(.main > .scroll-frame, #allproj .o-graph > :not(.ov-fold), #allproj .ov-about-wrap, #promos, #newproj),
-html[data-slide="on"] :is(body.setup #sd, body.usage #ud) > .st-main > .su-body,
-html[data-slide="on"] body.routines #rd > .st-main .dir-chat-pane > :not(.dock) { animation: scr-rise 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
-html[data-slide="on"] body:not(.setup):not(.usage):not(.routines) .main > .dock,
-html[data-slide="on"] body.routines #rd > .st-main .dir-chat-pane > .dock { animation: scr-lift 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
-html[data-slide="on"] body:not(.setup):not(.usage):not(.routines) :is(.stage > .top > *, .headfold.out > .hf-in > *),
-html[data-slide="on"] :is(body.setup #sd, body.usage #ud) > .st-main > .st-head > :not(.sprout),
-html[data-slide="on"] body.routines #rd > .st-main :is(.top > *, .headfold.out > .hf-in > *) { animation: scr-fade 200ms ease backwards; }
+html[data-slide="prep"] .st-nav-in :is(h3, li) { opacity: 0; }
+html[data-slide="prep"] body:not(.setup):not(.usage) .main > .dock { transform: translate3d(0, 10px, 0); }
+html[data-slide="on"] body:not(.setup):not(.usage) :is(.main > .scroll-frame, .o-graph > .g3, .o-graph > .kn, .o-graph > .o-key, .ov-about-wrap, #promos, #newproj),
+html[data-slide="on"] .modal > .st-main > .su-body { animation: scr-rise 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+html[data-slide="on"] body:not(.setup):not(.usage) .main > .dock { animation: scr-lift 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+html[data-slide="on"] body:not(.setup):not(.usage) .stage > .top > :is(nav, .st-crumb, .pname, .sh-tools, .ps-tools),
+html[data-slide="on"] body:not(.setup):not(.usage) .headfold.out .ovbar,
+html[data-slide="on"] .st-head > :is(nav, .us-tools, .icon) { animation: scr-fade 200ms ease backwards; }
 html[data-slide="on"] .side-list :is(.s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past),
-html[data-slide="on"] .st-nav-in :is(h3, li, .dir-srv-pill, .agp-srv-pick, .agp-dir-pin, .agp-sec-head, .agp-empty-nav) { animation: scr-row 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards; animation-delay: calc(40ms + var(--i, 0) * 28ms); }
+html[data-slide="on"] .st-nav-in :is(h3, li) { animation: scr-row 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards; animation-delay: calc(40ms + var(--i, 0) * 28ms); }
 /* a list's row highlight waits out the prep beat, then fades in with its row (never rendered ahead of it).
    The dock switcher's pill (.slide-mark) is not in this: it slides from the old panel's button to the new one. */
 html[data-slide="prep"] .slide-hi { opacity: 0 !important; }
@@ -511,7 +510,7 @@ body:not(.promos):not(.newproj) .stage:has(.headfold) > .top { border-bottom-col
 .hf-glass { left: 0; right: 0; top: -48px; bottom: 0; }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   .menu, .saytip, .bd-ac, .settings-note { background: var(--raised); }
-  .sprout .sp-glass, .composer > .cm-glass, .xp-bar::before, .drawer { background: var(--panel); }
+  .composer > .cm-glass, .xp-bar::before, .drawer { background: var(--panel); }
   .bd-glass, .hf-glass, .stage > .top::before { background: var(--bg); }
 }
 .main:has(> .headfold), #promos, #newproj, #allproj { margin-top: -48px; }
@@ -562,7 +561,6 @@ html[data-transparent="1"], html:not(.mac) ::-webkit-scrollbar-corner, .slide-ho
 .shot:hover { border-color: var(--outline); }
 .light.on img, .menu.down.on, .headfold.out .hf-in > * { transform: none; }
 .att:hover button, .att button:focus-visible, .opt:disabled b, .pk-ai:hover .ai-logo, .pk-ai[aria-checked="true"] .ai-logo, .hf-tab.saying .hf-say { opacity: 1; }
-:is(body.setup #sd, body.usage #ud, body.routines #rd) > *, .hf-dim.on, .main > .dock > * { pointer-events: auto; }
 html:not(.mac) ::-webkit-scrollbar-button, :is(.moreinfo, .pr-more) > summary::-webkit-details-marker, .sys-line:has(+ .sys-line), .ask.done :is(p, pre, .act, .wait), .send[disabled] .stars, .send.stop .stars, .send .i-stop, .pk-ais::-webkit-scrollbar, .fold-pills::-webkit-scrollbar, :is(#model-menu, .model-menu) .mfind input::-webkit-search-cancel-button, .bd-l.cont .bd-meta, body.promos .body, body.newproj .body, body.all .body, .eng-row.compact .act:has(.eng-install[hidden]), .eng-row.compact.ready, .rv-item.done > :not(.rv-said), :is(.notice, .chathead .meta, .hello-needs, .pk-models .notice, .bd-who, .bd-k, .eng-row .eng-error, .rv-err, #pd-changes, #pd-out, #pd-log):empty, body.all .stage > .top::before, body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::before, .hf-tab .tab-shape .s { display: none; }
 .send.stop .i-stop, .pk-m[aria-selected="true"] .tick, .bd-ac.on, body.promos #promos, body.newproj #newproj, body.all #allproj, .rv-item.done .rv-said { display: block; }
 

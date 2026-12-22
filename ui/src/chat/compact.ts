@@ -94,9 +94,6 @@ export function wakeAtExpiry(p: any) {
   timer = window.setTimeout(() => { timer = timerFor = 0; poke(); }, Math.min(ms + 250, 2 ** 31 - 1));
 }
 
-export const keeps = (p: any) => !!p?.keepHistory;
-export function setKeep(p: any, on: boolean) { if (p) { p.keepHistory = on; poke(); } }
-
 export function compactWords(c: any): { text: string; failed: boolean; running: boolean } {
   const st = c.state || "running";
   if (st === "running") return { text: "Compacting context", failed: false, running: true };

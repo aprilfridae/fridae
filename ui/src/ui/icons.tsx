@@ -3,19 +3,19 @@ import type { ComponentChildren } from "preact";
 
 const draw = (d: ComponentChildren) => (typeof d === "string" ? <path d={d} /> : d);
 /** A line drawing on a square grid `box` units wide, in the text's colour. `d` is its path, or its shapes. */
-export const line = (size: number, box: number, width: number, d: ComponentChildren, name?: string) => (
+export const stroke = (size: number, box: number, width: number, d: ComponentChildren, name?: string) => (
   <svg class={name} width={size} height={size} viewBox={`0 0 ${box} ${box}`} fill="none" stroke="currentColor" stroke-width={width} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{draw(d)}</svg>
 );
 /** The same for a filled drawing. */
 export const solid = (size: number, box: number, d: ComponentChildren, name?: string) => (
   <svg class={name} width={size} height={size} viewBox={`0 0 ${box} ${box}`} fill="currentColor" aria-hidden="true">{draw(d)}</svg>
 );
-export const X = line(12, 12, 1.6, "M2 2l8 8M10 2l-8 8");
-export const Lens = line(16, 16, 1.5, <><circle cx="7" cy="7" r="4.2" /><path d="M10.2 10.2l3.3 3.3" /></>);
-export const Chevron = line(12, 12, 1.5, "M4.5 2.5L8 6l-3.5 3.5");
-export const Check = line(10, 12, 2, "M2.5 6.4l2.4 2.4 4.6-5.3");
-export const Arrow = <span class="go">{line(12, 12, 1.6, "M3 9l6-6M4.5 3H9v4.5")}</span>;
-export const ScriptsMark = line(12, 12, 1.4, "M4 3.5L1.5 6 4 8.5M8 3.5L10.5 6 8 8.5M7 2L5 10");
+export const X = stroke(12, 12, 1.6, "M2 2l8 8M10 2l-8 8");
+export const Lens = stroke(16, 16, 1.5, <><circle cx="7" cy="7" r="4.2" /><path d="M10.2 10.2l3.3 3.3" /></>);
+export const Chevron = stroke(12, 12, 1.5, "M4.5 2.5L8 6l-3.5 3.5");
+export const Check = stroke(10, 12, 2, "M2.5 6.4l2.4 2.4 4.6-5.3");
+export const Arrow = <span class="go">{stroke(12, 12, 1.6, "M3 9l6-6M4.5 3H9v4.5")}</span>;
+export const ScriptsMark = stroke(12, 12, 1.4, "M4 3.5L1.5 6 4 8.5M8 3.5L10.5 6 8 8.5M7 2L5 10");
 export const Pin = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Pinned"><title>Pinned: in every AI's instructions</title><path d="M4.5 1.5h3M5 1.5v3L3 7h6L7 4.5v-3M6 7v3.5" /></svg>;
 /* Noun Project icons (credited in THIRD_PARTY.md): Change (1766505), Info (1929135) and Agent (6892250). */
 export const ChangesIcon = (

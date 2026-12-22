@@ -1,5 +1,4 @@
 /* Shared reactive store and local cell primitives for Preact screens. */
-import { type RoutinesSnapshot } from "./routines/routines";
 import { useEffect, useReducer, useRef } from "preact/hooks";
 
 export type Project = { plugin_access?:{roblox:boolean; shorts:boolean}; shorts?: boolean; path: string; name: string; type?: string; kind?: string; bible?: boolean; kind_set?: boolean; machine?: string; box?: string; box_set?: boolean; icon?: string; icon_color?: string };
@@ -36,24 +35,23 @@ export type State = {
   light: Light | null; status: any; polls: number; ais: Ai[]; curProj: string;
   settings: { open: boolean; page: string; n: number; target?: string };
   usageOpen: boolean; usage: UsageToday | null;
-  routinesOpen: boolean; routinesTab?: string | null; routines: RoutinesSnapshot | null;
   gh: any; ghNote: string; ghBusy: boolean; engine: EngineRow | null;
   saved: { chats: any[]; deleted: any[] }; setupOut: string; scale: number; sideW: number;
   theme: { id: string; mode: string }; followUp: FollowUp;
   nav: Nav; chats: Chat[]; steps: Record<string, Steps>; teams: Record<string, Team>;
   notConnected: string[] | null; machines: Machine[]; here: string;
-  directorChatIds: string[]; agentChatIds: string[]; wizardPreview: boolean;
+  wizardPreview: boolean;
 };
 
 const readFollowUp = (): FollowUp => { try { return localStorage.getItem("followup") === "steer" ? "steer" : "queue"; } catch { return "queue"; } };
 let state: State = {
   projects: [], projReply: { projects: [] }, review: {}, reviewDone: {}, reviewJump: null, light: null,
   status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 },
-  usageOpen: false, usage: null, routinesOpen: false, routines: null, gh: null, ghNote: "", ghBusy: false,
+  usageOpen: false, usage: null, gh: null, ghNote: "", ghBusy: false,
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 260,
   theme: { id: "fridae", mode: "dark" }, followUp: readFollowUp(),
   nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {},
-  notConnected: null, machines: [], here: "", directorChatIds: [], agentChatIds: [], wizardPreview: false,
+  notConnected: null, machines: [], here: "", wizardPreview: false,
 };
 const subs = new Set<() => void>();
 

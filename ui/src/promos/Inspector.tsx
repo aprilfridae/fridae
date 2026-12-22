@@ -19,15 +19,15 @@ import { PostForm } from "./PostForm";
 import { PlatformIcon } from "./platforms";
 import { tts } from "./voice";
 import { ago } from "../util";
-import { line, solid } from "../ui/icons";
+import { solid, stroke } from "../ui/icons";
 
 const IcoPlay = solid(10, 16, "M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z");
 const IcoPause = solid(10, 16, <><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" /><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" /></>);
-const IcoVol = line(13, 16, 1.5, <><path d="M2.5 6.2h2.4L8.2 3.5v9L4.9 9.8H2.5z" /><path d="M10.8 5.8a3.2 3.2 0 0 1 0 4.4M12.7 4a5.8 5.8 0 0 1 0 8" /></>);
-const IcoMute = line(13, 16, 1.5, "M2.5 6.2h2.4L8.2 3.5v9L4.9 9.8H2.5zM11 6l3 4M14 6l-3 4");
+const IcoVol = stroke(13, 16, 1.5, <><path d="M2.5 6.2h2.4L8.2 3.5v9L4.9 9.8H2.5z" /><path d="M10.8 5.8a3.2 3.2 0 0 1 0 4.4M12.7 4a5.8 5.8 0 0 1 0 8" /></>);
+const IcoMute = stroke(13, 16, 1.5, "M2.5 6.2h2.4L8.2 3.5v9L4.9 9.8H2.5zM11 6l3 4M14 6l-3 4");
 const IcoMore = solid(16, 16, <><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></>);
-const IcoOut = line(12, 12, 1.4, "M4.5 2.5h5v5M9.5 2.5L3 9");
-const ico = (d: preact.ComponentChildren) => line(15, 16, 1.4, d);
+const IcoOut = stroke(12, 12, 1.4, "M4.5 2.5h5v5M9.5 2.5L3 9");
+const ico = (d: preact.ComponentChildren) => stroke(15, 16, 1.4, d);
 const IcoDown = ico(<><path d="M8 2.5v8M4.8 7.5 8 10.7l3.2-3.2" /><path d="M3 13.5h10" /></>);
 const IcoFolder = ico(<path d="M2 4.6c0-.6.5-1.1 1.1-1.1h2.7l1.4 1.6h5.7c.6 0 1.1.5 1.1 1.1v5.2c0 .6-.5 1.1-1.1 1.1H3.1c-.6 0-1.1-.5-1.1-1.1Z" />);
 const IcoChat = ico(<path d="M2.5 4.2c0-.7.5-1.2 1.2-1.2h8.6c.7 0 1.2.5 1.2 1.2v5.6c0 .7-.5 1.2-1.2 1.2H7l-3 2.5V11h-.3c-.7 0-1.2-.5-1.2-1.2Z" />);
@@ -36,7 +36,7 @@ const IcoBin = ico(<><path d="M3 4.5h10M6.2 4.5V3h3.6v1.5M4.3 4.5l.6 8.3c0 .4.4.
 const IcoClose = ico(<path d="M3.5 3.5l9 9m0-9-9 9" />);
 const IcoCalendar = ico(<><rect x="2" y="3.5" width="12" height="10.5" rx="2"/><path d="M5 2v3m6-3v3M2 7h12" /></>);
 const IcoPerformance = ico(<path d="M3 13V8m5 5V3m5 10V6"/>);
-const IcoBack = line(14, 16, 1.6, "M10 3L5 8l5 5");
+const IcoBack = stroke(14, 16, 1.6, "M10 3L5 8l5 5");
 
 /* The clip: tap to play, a scrubber, and sound on or off. */
 function Player({ c }: { c: Card }) {

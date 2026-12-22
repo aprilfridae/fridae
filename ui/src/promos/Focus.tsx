@@ -2,7 +2,7 @@ import type { ComponentChildren, RefObject } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { still } from "../chat/PullBar";
 import { shortsOpen } from "./library";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 
 type Props = {
   id: string;
@@ -12,7 +12,7 @@ type Props = {
   children: (details: boolean, showDetails: (on: boolean) => void, close: () => void) => ComponentChildren;
 };
 
-const arrow = line(17, 16, 1.5, "m9.75 3.25-4.5 4.75 4.5 4.75");
+const arrow = stroke(17, 16, 1.5, "m9.75 3.25-4.5 4.75 4.5 4.75");
 const enter = { duration: 340, easing: "cubic-bezier(.36,0,.32,1)" };
 const exit = { duration: 245, easing: "cubic-bezier(.34,0,.3,1)" };
 

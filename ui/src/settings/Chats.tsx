@@ -109,7 +109,7 @@ export async function unarchive(id: string, open: boolean) {
 
 export function Chats() {
   const saved = useStore((s) => s.saved), [open, setOpen] = useState(false), [word, setWord] = useState("");
-  useStore((s) => s.ais); useStore((s) => s.directorChatIds); useStore((s) => s.agentChatIds);
+  useStore((s) => s.ais);
   const all = (saved.chats || []).filter(isPlainChat), gone = (saved.deleted || []).filter(isPlainChat);
   const archived: any[] = ((saved as any).archived || []).filter(isPlainChat);
   const unlocked = word.trim().toLowerCase() === "delete";

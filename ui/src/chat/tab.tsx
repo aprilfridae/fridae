@@ -4,44 +4,34 @@ export function drawerRadius(w: number, h: number) {
   return Math.max(2, Math.min(7 + (h - 16) * 0.2, 12, h / 2 - 0.5, w / 4));
 }
 
-export function drawerPaths(w: number, h: number, at: { dx?: number; dy?: number; up?: boolean; k?: number; flushLeft?: boolean } = {}) {
-  const dx = at.dx || 0, dy = at.dy || 0, up = !!at.up, k = at.k ?? 1, flushLeft = !!at.flushLeft;
+export function drawerPaths(w: number, h: number, at: { dx?: number; dy?: number; up?: boolean; k?: number } = {}) {
+  const dx = at.dx || 0, dy = at.dy || 0, up = !!at.up, k = at.k ?? 1;
   const r = drawerRadius(w, h);
   const X = (v: number) => +(dx + v).toFixed(2), R = (v: number) => +(dx + w - v).toFixed(2);
   const Y = (v: number) => +(dy + (up ? h - 0.5 - (v - 0.5) * k : 0.5 + (v - 0.5) * k)).toFixed(2);
-  const base = `M${X(0)} ${Y(0.5)}H${R(0)}`;
 
   const sideDown = (A: (v: number) => number, t: number, b: number) =>
     `C${A(r * K)} ${Y(t)} ${A(r)} ${Y(t + r - r * K)} ${A(r)} ${Y(t + r)}V${Y(b - r)}C${A(r)} ${Y(b - r + r * K)} ${A(2 * r - r * K)} ${Y(b)} ${A(2 * r)} ${Y(b)}`;
   const sideUp = (A: (v: number) => number, t: number, b: number) =>
     `H${A(2 * r)}C${A(2 * r - r * K)} ${Y(b)} ${A(r)} ${Y(b - r + r * K)} ${A(r)} ${Y(b - r)}V${Y(t + r)}C${A(r)} ${Y(t + r - r * K)} ${A(r * K)} ${Y(t)} ${A(0)} ${Y(t)}`;
 
-  if (flushLeft) {
-    return {
-      fill: `M${X(0)} ${Y(0)}H${R(0)}V${Y(1)}${sideDown(R, 1, h)}H${X(0)}Z`,
-      line: `M${X(0)} ${Y(h - 0.5)}${sideUp(R, 0.5, h - 0.5)}`,
-      base,
-    };
-  }
   return {
     fill: `M${X(0)} ${Y(0)}H${R(0)}V${Y(1)}${sideDown(R, 1, h)}${sideUp(X, 1, h)}Z`,
     line: `M${X(0)} ${Y(0.5)}${sideDown(X, 0.5, h - 0.5)}${sideUp(R, 0.5, h - 0.5)}`,
-    base,
   };
 }
 
-export function TabShape({ w, h, up }: { w: number; h: number; up?: boolean }) {
-  const t = drawerPaths(w, h, { up });
+export function TabShape({ w, h }: { w: number; h: number }) {
+  const t = drawerPaths(w, h);
   return (
     <svg class="tab-shape" width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
       <path class="f" d={t.fill} />
       <path class="s" d={t.line} />
-      {up && <path class="b" d={t.base} />}
     </svg>
   );
 }
 
-/* Curved leftward protrusion spliced into a vertical edge at x = boxW - edgeX (shared by sideDrawerPaths & sideSlidePaths). */
+/* Curved leftward protrusion spliced into a vertical edge at x = boxW - edgeX. */
 function sideTabBump(edgeX: number, fy0: number, fy1: number, tw: number, fr: number, f: number, X: (v: number) => number, Y: (v: number) => number) {
   const fx1 = edgeX + fr * f, fx2 = edgeX + (tw - fr) * f, fx3 = edgeX + tw * f;
   const cxA = X(edgeX + (fr - fr * K) * f), cxB = X(edgeX + (tw - fr + fr * K) * f);
@@ -83,20 +73,5 @@ export function sideDrawerPaths(w: number, h: number, H: number, boxW: number, f
   return {
     fill: `${trace(w, 0)}L${X(0)} ${Y(y0)}Z`,
     line: room < 0.5 ? `M${X(lineW)} 0${leftEdge(lineW, 0, H)}` : trace(lineW, 0.5),
-  };
-}
-
-export function sideSlidePaths(dw: number, H: number, boxW: number, tabW: number, tabH: number) {
-  const th = Math.max(32, Math.min(H, tabH)), tw = Math.max(10, tabW);
-  const fy0 = (H - th) / 2, fy1 = fy0 + th, fr = Math.max(2, Math.min(7, tw / 2 - 0.5, th / 4));
-  const X = (v: number) => +(boxW - v).toFixed(2), Y = (v: number) => +v.toFixed(2);
-  const bump = (edgeX: number) => sideTabBump(edgeX, fy0, fy1, tw, fr, 1, X, Y);
-  if (dw < 0.5) {
-    return { fill: `M${X(0)} ${Y(fy0)}${bump(0)}L${X(0)} ${Y(fy0)}Z`, line: `M${X(0.5)} ${Y(fy0)}${bump(0.5)}` };
-  }
-  const edgeLine = Math.max(0.5, dw - 0.5);
-  return {
-    fill: `M${X(0)} 0H${X(dw)}V${Y(fy0)}${bump(dw)}V${Y(H)}H${X(0)}Z`,
-    line: `M${X(edgeLine)} 0V${Y(fy0)}${bump(edgeLine)}V${Y(H)}`,
   };
 }

@@ -4,7 +4,8 @@ import { cell, useStore, type Project } from "../store";
 import { openSetup } from "../windows";
 import { ghAct, ghProj, loadGithub, setPanelPath } from "./github";
 import { projOf, baseName } from "./kind";
-import { line, solid } from "../ui/icons";
+import { turnDone } from "./strip";
+import { solid, stroke } from "../ui/icons";
 type Git = {
   installed: boolean;
   repo: boolean;
@@ -70,21 +71,21 @@ async function git(action: string, extra?: Record<string, unknown>) {
   return r;
 }
 
-const IcoFolder = line(14, 24, 1.5, "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z");
-const IcoCheck = line(14, 24, 1.8, <polyline points="20 6 9 17 4 12" />);
-const IcoFileText = line(14, 24, 1.5, <><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /></>);
-const IcoBranch = line(14, 24, 1.5, <><line x1="6" x2="6" y1="3" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></>);
-const IcoChevDown = line(13, 24, 1.6, "m6 9 6 6 6-6");
-const IcoChevUp = line(13, 24, 1.6, "m18 15-6-6-6 6");
-const IcoChevRight = line(14, 24, 1.5, "m9 18 6-6-6-6");
-const IcoPlus = line(13, 24, 1.6, "M12 5v14M5 12h14");
-const IcoPen = line(13, 24, 1.5, <><path d="M12 20h9" /><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z" /></>);
-const IcoUser = line(15, 24, 1.5, <><circle cx="12" cy="8" r="4" /><path d="M20 21a8 8 0 0 0-16 0" /></>);
-const IcoCommit = line(16, 24, 1.5, <><circle cx="12" cy="12" r="3" /><line x1="3" x2="9" y1="12" y2="12" /><line x1="15" x2="21" y1="12" y2="12" /></>);
-const IcoLock = line(14, 24, 1.5, <><rect width="18" height="11" x="3" y="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></>);
-const IcoPull = line(14, 24, 1.5, <><path d="M12 5v14" /><path d="m19 12-7 7-7-7" /></>);
-const IcoPush = line(14, 24, 1.5, <><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></>);
-const IcoArrowUpRight = line(13, 24, 1.6, <><path d="M7 17 17 7" /><path d="M7 7h10v10" /></>);
+const IcoFolder = stroke(14, 24, 1.5, "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z");
+const IcoCheck = stroke(14, 24, 1.8, <polyline points="20 6 9 17 4 12" />);
+const IcoFileText = stroke(14, 24, 1.5, <><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /></>);
+const IcoBranch = stroke(14, 24, 1.5, <><line x1="6" x2="6" y1="3" y2="15" /><circle cx="18" cy="6" r="3" /><circle cx="6" cy="18" r="3" /><path d="M18 9a9 9 0 0 1-9 9" /></>);
+const IcoChevDown = stroke(13, 24, 1.6, "m6 9 6 6 6-6");
+const IcoChevUp = stroke(13, 24, 1.6, "m18 15-6-6-6 6");
+const IcoChevRight = stroke(14, 24, 1.5, "m9 18 6-6-6-6");
+const IcoPlus = stroke(13, 24, 1.6, "M12 5v14M5 12h14");
+const IcoPen = stroke(13, 24, 1.5, <><path d="M12 20h9" /><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z" /></>);
+const IcoUser = stroke(15, 24, 1.5, <><circle cx="12" cy="8" r="4" /><path d="M20 21a8 8 0 0 0-16 0" /></>);
+const IcoCommit = stroke(16, 24, 1.5, <><circle cx="12" cy="12" r="3" /><line x1="3" x2="9" y1="12" y2="12" /><line x1="15" x2="21" y1="12" y2="12" /></>);
+const IcoLock = stroke(14, 24, 1.5, <><rect width="18" height="11" x="3" y="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></>);
+const IcoPull = stroke(14, 24, 1.5, <><path d="M12 5v14" /><path d="m19 12-7 7-7-7" /></>);
+const IcoPush = stroke(14, 24, 1.5, <><path d="M12 19V5" /><path d="m5 12 7-7 7 7" /></>);
+const IcoArrowUpRight = stroke(13, 24, 1.6, <><path d="M7 17 17 7" /><path d="M7 7h10v10" /></>);
 const IcoGithub = solid(16, 24, "M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z");
 function parseGitChange(line: string): { code: string; cls: string; dir: string; file: string; kind: string } {
   const x = line[0] || " ";
@@ -750,6 +751,7 @@ function WorkingFiles({ lines }: { lines: string[] }) {
 export function refreshRepository(path: string) {
   if (pd.get().open && pd.get().path === path) void git("status");
 }
+turnDone.add(refreshRepository);
 export function useRepository(path: string) {
   const p = pd.use();
   useLayoutEffect(() => {

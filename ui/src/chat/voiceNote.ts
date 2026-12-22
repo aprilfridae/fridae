@@ -2,7 +2,7 @@
    speech endpoint, never to the attachment or chat APIs. */
 import { api } from "../api";
 import { cell } from "../store";
-import { C, composerId, note, setText } from "./compose";
+import { C, note, setText } from "./compose";
 import { H } from "./host";
 import { Dictation, dictationPrefix } from "./dictation";
 
@@ -75,7 +75,7 @@ export function voiceLevel(buffer: Float32Array<ArrayBuffer>) {
 }
 
 function sameDraft(s: Session) {
-  return s.chat === composerId() && s.project === H.curProj && s.view === H.view && s.box === C.box && s.box.value === s.original;
+  return s.chat === H.current && s.project === H.curProj && s.view === H.view && s.box === C.box && s.box.value === s.original;
 }
 
 async function prepare(s: Session) {
@@ -100,7 +100,7 @@ async function decode(s: Session, rate: number, parts: Float32Array[]) {
 export async function startVoice() {
   if (current || !C.box) return;
   if (!voiceSupported()) { note(noMicrophone()); return; }
-  const s: Session = { chat: composerId(), project: H.curProj, view: H.view, box: C.box, original: C.box.value };
+  const s: Session = { chat: H.current, project: H.curProj, view: H.view, box: C.box, original: C.box.value };
   current = s;
   patch({ on: true, prefix: dictationPrefix(s.original), phase: "starting", status: "Preparing dictation…" });
   try {

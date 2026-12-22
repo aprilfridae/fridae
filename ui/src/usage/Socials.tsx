@@ -17,9 +17,9 @@ import {
   summarizeSocials, type SocialMetric, type Tot,
 } from "./socialStats";
 import { usagePick, type WindowDays } from "./usage";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 
-const ROW_CHEV = line(12, 12, 1.5, "M4.2 2.5L7.8 6L4.2 9.5", "us-chev");
+const ROW_CHEV = stroke(12, 12, 1.5, "M4.2 2.5L7.8 6L4.2 9.5", "us-chev");
 const METRIC_TABS: { id: SocialMetric; label: string }[] = [{ id: "views", label: "Views" }, { id: "likes", label: "Likes" }, { id: "posts", label: "Posts" }];
 const NOUN: Record<SocialMetric, [string, string]> = { views: ["view", "views"], likes: ["like", "likes"], posts: ["post", "posts"] };
 const count = (n: number, m: SocialMetric) => `${fmtCount(n)} ${NOUN[m][n === 1 ? 0 : 1]}`;

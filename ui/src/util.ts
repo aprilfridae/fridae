@@ -18,6 +18,19 @@ export async function quiet(path: string, body?: unknown): Promise<any> {
   try { return await api(path, body); } catch { return null; }
 }
 
+/** Puts text on the clipboard; a page served over plain http has no clipboard API, so a hidden field stands in. */
+export async function copyText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true; } catch {}
+  const field = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+  field.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+  document.body.appendChild(field);
+  field.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch {}
+  field.remove();
+  return ok || !!(await quiet("/api/copy", { text }))?.ok;
+}
+
 const COPY_ATTRS = ["src", "href", "srcset", "poster", "data-src"];
 const untoken = (url: string) => {
   const out = url.replace(/([?&])t=[^&#\s,]*&?/g, (_m, sep: string) => sep).replace(/[?&](#|$|\s|,)/g, "$1").replace(/[?&](?=[,\s])/g, "");

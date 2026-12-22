@@ -8,7 +8,7 @@ import { md } from "../chat/md";
 import { wireChips } from "../chat/appTools";
 import { KnowledgeMap, learned, linkKey, shown, type Graph } from "./kmap";
 import { pointerMoved, useSlideOn } from "../ui/slide";
-import { Lens, line, X } from "../ui/icons";
+import { Lens, stroke, X } from "../ui/icons";
 import { setMode, noteFind, noteFindClose } from "./mode";
 import "../palette/palette.css";
 
@@ -47,7 +47,7 @@ function LearnedChip({ map }: { map: KnowledgeMap }) {
   if (!n) return null;
   return (
     <button class={"kn-chip" + (on ? " on" : "")} id="kn-learned" aria-pressed={on} title={on ? "Show every note" : `Show only the ${n} ${n === 1 ? "note or skill" : "notes and skills"} fridae made`} onClick={() => learnedOnly.set(!on)}>
-      {line(12, 12, 1.2, <><circle cx="6" cy="6" r="1.8" fill="currentColor" stroke="none" /><circle cx="6" cy="6" r="4.4" /></>)}
+      {stroke(12, 12, 1.2, <><circle cx="6" cy="6" r="1.8" fill="currentColor" stroke="none" /><circle cx="6" cy="6" r="4.4" /></>)}
       <span class="kn-chip-t">Learned by fridae</span><span class="kn-chip-n">{n}</span>
     </button>
   );
@@ -269,7 +269,7 @@ export function Knowledge() {
   useEffect(() => {
     const esc = (ev: KeyboardEvent) => {
       if (ev.key !== "Escape" || ev.defaultPrevented || (ev.target as HTMLElement).closest?.("input, textarea, [contenteditable]")) return;
-      if (store.get().settings.open || store.get().usageOpen || store.get().routinesOpen || document.body.classList.contains("pd-open") || document.querySelector(".dlg-wrap")) return;
+      if (store.get().settings.open || store.get().usageOpen || document.body.classList.contains("pd-open") || document.querySelector(".dlg-wrap")) return;
       if (open >= 0) { setOpen(-1); return; }
       if (map?.seen() && map.back()) ev.preventDefault();
     };

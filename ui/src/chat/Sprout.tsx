@@ -3,7 +3,7 @@ import { drawerPaths } from "./tab";
 import { TAB_W, TAB_H, SWAP_FADE, still, setClipPath, stepSpring } from "./PullBar";
 
 const STIFF_OPEN = 340, DAMP_OPEN = 25.0, STIFF_CLOSE = 380, DAMP_CLOSE = 37, STIFF_P = 420, DAMP_P = 34;
-const SIDE_START_W = 120, END = 24;
+const END = 24;
 export const FOOT = 12;
 
 type HostMetric = { cw: number; ch: number; cr: number };
@@ -14,8 +14,7 @@ function refreshHostMetrics(host: HTMLElement): HostMetric {
   return m;
 }
 
-function inside(w: number, h: number, k: number, down = false) {
-  if (down) return drawerPaths(w, h, { up: false, k }).fill;
+function inside(w: number, h: number, k: number) {
   const p = drawerPaths(w, h, { up: true, k }), base = (h - 1).toFixed(2);
   return `${p.line}L${w.toFixed(2)} ${base}L0 ${base}Z`;
 }
@@ -33,8 +32,8 @@ function paintGaps(host: HTMLElement) {
   if (list.length) host.dataset.gapped = "1";
   else delete host.dataset.gapped;
 }
-function edgeGap(el: HTMLElement, x: number, w: number, down = false) {
-  const host = el.parentElement, was = gaps.get(el), l = x + (down ? 0 : 1), r = l + w;
+function edgeGap(el: HTMLElement, x: number, w: number) {
+  const host = el.parentElement, was = gaps.get(el), l = x + 1, r = l + w;
   if (!host || (was && Math.abs(was.l - l) < 0.005 && Math.abs(was.r - r) < 0.005)) return;
   gaps.set(el, { host, l, r }); paintGaps(host);
 }
@@ -94,16 +93,13 @@ function paintHostGlass(host: HTMLElement) {
 }
 function dropHostSprout(el: HTMLElement | null) { const was = el && hostSprouts.get(el); if (el && was) { hostSprouts.delete(el); paintHostGlass(was.host); } }
 
-export function Sprout({ open, id, cls, kind = "", align = "center", down = false, children, onGone }: {
-  open: boolean; id?: string; cls?: string; kind?: string; align?: "center" | "left" | "right"; down?: boolean; children: any; onGone?(): void;
-}) {
-  const box = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null), glass = useRef<HTMLDivElement>(null), clip = useRef<HTMLDivElement>(null);
+export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; id?: string; cls?: string; kind?: string; children: any }) {
+  const box = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null), clip = useRef<HTMLDivElement>(null);
   const shape = useRef<SVGPathElement>(null), svg = useRef<SVGSVGElement>(null), leaveEl = useRef<HTMLDivElement>(null);
-  const startW = down && align !== "center" ? SIDE_START_W : TAB_W;
-  const s = useRef({ w: startW, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 }), raf = useRef(0), running = useRef(false);
+  const s = useRef({ w: TAB_W, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 }), raf = useRef(0), running = useRef(false);
   const goal = useRef({ w: 0, h: 0 }), peak = useRef(TAB_H + 1);
-  const live = useRef({ open, kind, align, down, onGone }), placed = useRef<HTMLDivElement | null>(null);
-  live.current = { open, kind, align, down, onGone };
+  const live = useRef({ open, kind }), placed = useRef<HTMLDivElement | null>(null);
+  live.current = { open, kind };
   const kept = useRef<any>(children);
   if (open) kept.current = children;
   const [shown, setShown] = useState(open), [, redraw] = useState(0);
@@ -125,8 +121,8 @@ export function Sprout({ open, id, cls, kind = "", align = "center", down = fals
   if (open) lastKids.current = children;
 
   const want = () => {
-    const baseW = live.current.down && live.current.align !== "center" ? SIDE_START_W : Math.min(TAB_W, goal.current.w || TAB_W);
-    return live.current.open && goal.current.w ? { w: goal.current.w, h: goal.current.h, p: 1 } : { w: baseW, h: TAB_H, p: 0 };
+    const { w, h } = goal.current;
+    return live.current.open && w ? { w, h, p: 1 } : { w: Math.min(TAB_W, w || TAB_W), h: TAB_H, p: 0 };
   };
 
   const draw = () => {
@@ -134,22 +130,16 @@ export function Sprout({ open, id, cls, kind = "", align = "center", down = fals
     if (!el || !host || !goal.current.w) return;
     const S = s.current, t = want();
     const dw = +Math.max(TAB_W * 0.6, S.w).toFixed(2), dh = +Math.max(TAB_H * 0.6, S.h).toFixed(2), out = Math.max(0, S.p);
-    const left = live.current.align === "left", right = live.current.align === "right", isDown = live.current.down;
-    const boxH = isDown ? Math.max(1, +(dh * out).toFixed(2)) : dh;
     const room = (hostMetrics.get(host) || refreshHostMetrics(host)).cw;
-    const x = left ? END : right ? Math.max(8, +(room - dw - 12).toFixed(2)) : +((room - dw) / 2).toFixed(2);
-    Object.assign(el.style, { width: dw + "px", height: boxH + "px", left: x + "px" });
-    svg.current!.setAttribute("viewBox", `0 0 ${dw} ${boxH}`);
-    svg.current!.setAttribute("width", String(dw)); svg.current!.setAttribute("height", String(boxH));
-    shape.current!.setAttribute("d", drawerPaths(dw, dh, { up: !isDown, k: out }).line);
-    const cut = `path('${inside(dw, dh, out, isDown)}')`;
-    clip.current!.style.clipPath = cut;
-    if (isDown && glass.current) setClipPath(glass.current, cut);
-    else if (!isDown) {
-      hostSprouts.set(el, { host, x, w: dw, h: dh, padH: Math.max(dh, live.current.open ? Math.ceil(goal.current.h * 1.1) : peak.current), out, open: live.current.open });
-      paintHostGlass(host);
-    }
-    edgeGap(el, x, dw, isDown);
+    const x = +((room - dw) / 2).toFixed(2);
+    Object.assign(el.style, { width: dw + "px", height: dh + "px", left: x + "px" });
+    svg.current!.setAttribute("viewBox", `0 0 ${dw} ${dh}`);
+    svg.current!.setAttribute("width", String(dw)); svg.current!.setAttribute("height", String(dh));
+    shape.current!.setAttribute("d", drawerPaths(dw, dh, { up: true, k: out }).line);
+    clip.current!.style.clipPath = `path('${inside(dw, dh, out)}')`;
+    hostSprouts.set(el, { host, x, w: dw, h: dh, padH: Math.max(dh, live.current.open ? Math.ceil(goal.current.h * 1.1) : peak.current), out, open: live.current.open });
+    paintHostGlass(host);
+    edgeGap(el, x, dw);
     if (live.current.open) peak.current = Math.max(peak.current, t.h);
     const kindNow = live.current.open ? live.current.kind : null;
     if (watch.current !== kindNow) { watch.current = kindNow; arrived.current = false; side.current = 0; }
@@ -166,20 +156,20 @@ export function Sprout({ open, id, cls, kind = "", align = "center", down = fals
     const rawK = (S.h - TAB_H) / Math.max(1, (live.current.open ? t.h : peak.current) - TAB_H);
     const k = there ? 1 : Math.max(0, Math.min(1, rawK));
     const reveal = there ? 1 : Math.max(0, Math.min(1, live.current.open && swapped.current ? near : (k - 0.16) / 0.68));
-    const op = reveal * (isDown && live.current.open ? 1 : Math.min(1, out));
+    const op = reveal * Math.min(1, out);
     const b = body.current!, bw = goal.current.w - 2 * FOOT;
-    const mid = (v: number) => (left || (isDown && right) ? FOOT : right ? room - 12 - FOOT - v - x : (room - v) / 2 - x);
+    const mid = (v: number) => (room - v) / 2 - x;
     b.style.left = mid(bw).toFixed(2) + "px"; b.style.opacity = String(op); opNow.current = op;
     if (running.current && !still()) {
-      const kC = Math.max(0, Math.min(1.08, rawK)), dyNum = (1 - kC) * (isDown ? -10 : 12), scNum = 0.965 + 0.035 * Math.min(1.025, kC);
+      const kC = Math.max(0, Math.min(1.08, rawK)), dyNum = (1 - kC) * 12, scNum = 0.965 + 0.035 * Math.min(1.025, kC);
       if (Math.abs(dyNum) < 0.05 && Math.abs(scNum - 1) < 0.0005) { b.style.transform = b.style.transformOrigin = ""; }
-      else { b.style.transformOrigin = isDown ? "top center" : "bottom center"; b.style.transform = `translate3d(0, ${dyNum.toFixed(2)}px, 0) scale(${scNum.toFixed(4)})`; }
+      else { b.style.transformOrigin = "bottom center"; b.style.transform = `translate3d(0, ${dyNum.toFixed(2)}px, 0) scale(${scNum.toFixed(4)})`; }
     } else if (b.style.transform) b.style.transform = b.style.transformOrigin = "";
     const lv = leaving.current, goneP = lv ? Math.max(0, 1 - (performance.now() - lv.at) / SWAP_FADE) : 0;
     if (lv && leaveEl.current) {
       Object.assign(leaveEl.current.style, {
         left: mid(lv.w).toFixed(2) + "px", opacity: String(lv.op * goneP),
-        transformOrigin: isDown ? "top center" : "bottom center", transform: `scale(${(0.975 + 0.025 * goneP).toFixed(4)})`,
+        transformOrigin: "bottom center", transform: `scale(${(0.975 + 0.025 * goneP).toFixed(4)})`,
       });
     }
     if (lv && !goneP) { leaving.current = null; redraw((n) => n + 1); }
@@ -187,11 +177,10 @@ export function Sprout({ open, id, cls, kind = "", align = "center", down = fals
   const drawRef = useRef(draw); drawRef.current = draw;
 
   const gone = () => {
-    const resetW = live.current.down && live.current.align !== "center" ? SIDE_START_W : TAB_W;
     dropGap(box.current); dropHostSprout(box.current);
-    s.current = { w: resetW, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 };
+    s.current = { w: TAB_W, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 };
     peak.current = TAB_H + 1; leaving.current = null; swapped.current = false;
-    setShown(false); live.current.onGone?.();
+    setShown(false);
   };
 
   const isSettled = (S: typeof s.current, t: { w: number; h: number; p: number }) =>
@@ -252,8 +241,7 @@ export function Sprout({ open, id, cls, kind = "", align = "center", down = fals
   if (!drawn) return null;
   const lv = leaving.current;
   return (
-    <div class={"sprout" + (down ? " down" : "") + (cls ? " " + cls : "") + (open ? " on" : "")} id={id} ref={box}>
-      {down && <div class="sp-glass" ref={glass} aria-hidden="true" />}
+    <div class={"sprout" + (cls ? " " + cls : "") + (open ? " on" : "")} id={id} ref={box}>
       <svg class="sp-shape" ref={svg} aria-hidden="true"><path class="s" ref={shape} /></svg>
       <div class="sp-clip" ref={clip}>
         <div class="sp-body" ref={body} inert={!open} aria-hidden={open ? undefined : "true"}>{open ? children : kept.current}</div>

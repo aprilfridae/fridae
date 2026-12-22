@@ -57,7 +57,7 @@ const LazyComputersToolsPage = lazyPage(async () => {
     const { primary } = useHeadlessServers();
     return <><Remote /><Tools />{primary && <Group id="set-connections" title="Integrations">
       <Fold id="set-connections-fold" title="App integrations" hint={primary.name}>
-        <IntegrationsTab machine={primary.id} agents={[]} />
+        <IntegrationsTab machine={primary.id} />
       </Fold>
     </Group>}</>;
   };

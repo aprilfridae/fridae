@@ -6,9 +6,16 @@
 <title>fridae</title>
 <link rel="icon" type="image/png" href="/logo.png">
 <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<script>
+/* The first data the page shows, asked for while its code still loads: api.ts hands each answer out once. */
+const API_HEADERS = { "X-Fridae-Web": "1", "Content-Type": "application/json" }, API_TOKEN = new URLSearchParams(location.search).get("t");
+if (API_TOKEN) API_HEADERS["X-Token"] = API_TOKEN;
+window.firstAnswers = Object.fromEntries(["/api/status", "/api/projects", "/api/reviews", "/api/events?after=0&wait=0&recent=1", "/api/history"]
+  .map((url) => [url, fetch(url, { headers: API_HEADERS }).catch(() => null)]));
+</script>
 <link rel="modulepreload" href="app.js">
 <!-- PRELOAD_CHUNKS:START -->
-<link rel="modulepreload" href="chunks/chunk-UNWJOHMT.js">
+<link rel="modulepreload" href="chunks/chunk-MR4UGWWT.js">
 <!-- PRELOAD_CHUNKS:END -->
 <style>
 @font-face { font-family: "Geist"; src: url("/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: block; }
@@ -152,11 +159,7 @@ function applyTheme(skipRemote) {
   refreshInkRgb();
   window.dispatchEvent(new Event("themechange"));
   if (!skipRemote) {
-    try {
-      const t = new URLSearchParams(location.search).get("t") || "";
-      const headers = { "X-Fridae-Web": "1", "Content-Type": "application/json", ...(t ? { "X-Token": t } : {}) };
-      fetch("/api/theme-now", { method: "POST", headers, body: JSON.stringify(themeChoice) }).catch(() => {});
-    } catch {}
+    fetch("/api/theme-now", { method: "POST", headers: API_HEADERS, body: JSON.stringify(themeChoice) }).catch(() => {});
   }
 }
 window.__applyUserCss = function applyUserCss(data) {
@@ -235,7 +238,6 @@ if (window.__fridaeFrame !== "mac" && /Chrome|Chromium|Edg\//.test(navigator.use
 <div id="side-over"></div>
 <div class="modal" id="sd" role="dialog" aria-label="Settings"></div>
 <div class="modal" id="ud" role="dialog" aria-label="Stats"></div>
-<div class="modal" id="rd" role="dialog" aria-label="Routines"></div>
 <aside class="drawer" id="pd" aria-label="Project"></aside>
 <div id="light-host"></div>
 <div id="win-bar"></div>

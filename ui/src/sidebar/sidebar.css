@@ -98,8 +98,8 @@ body:is(.side-drag, .side-anim) .foot-seg .slide-mark { transition: none; }
 .conn:hover { background: var(--hover); }
 
 /* Morphing sidebar toolbar capsule, projects tray, in-place project actions, and new-chat morph */
-body:is(.setup, .usage, .routines, .promos-side) .sb-overlay-host,
-body:is(.setup, .usage, .routines, .promos-side) .sb-dim { display: none; }
+body:is(.setup, .usage, .promos-side) .sb-overlay-host,
+body:is(.setup, .usage, .promos-side) .sb-dim { display: none; }
 
 .sb-dim { position: absolute; inset: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 52%, transparent); opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
 .sb-dim.on { opacity: 1; pointer-events: auto; }
@@ -365,5 +365,5 @@ body.settle-drag, body.settle-drag * { cursor: ns-resize !important; -webkit-use
 .side-undo.note .side-undo-t { white-space: normal; line-height: 1.4; }
 .side-undo-b { flex: none; height: 26px; padding: 0 8px; border-radius: var(--r-s); font-size: 12.5px; color: var(--side-ink); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-underline-offset: 3px; transition: background-color 120ms ease; }
 .side-undo-b:hover, .side-undo-b:focus-visible { background: var(--press); }
-body:is(.setup, .usage, .routines, .promos-side) .side-undo { display: none; }
+body:is(.setup, .usage, .promos-side) .side-undo { display: none; }
 @media (prefers-reduced-motion: reduce) { .side-undo, .side-undo.on { transition: opacity 120ms ease; transform: none; } }

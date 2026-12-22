@@ -3,7 +3,7 @@
 import { cell } from "../store";
 import { host } from "../host";
 import { goScreen } from "../screen";
-import { closeRoutines, closeSetup, closeUsage } from "../windows";
+import { closeSetup, closeUsage } from "../windows";
 import { promoName, promoWhen, type Card } from "./lib";
 import type { Schedule } from "./model";
 
@@ -101,7 +101,7 @@ export function say(text: string, undo?: () => void) {
 export const hush = () => { clearTimeout(noticeT); notice.set(null); };
 
 /* Open the Shorts panel on one short, from a chat line or from Stats. */
-const toPanel = () => goScreen(() => { closeSetup(); closeUsage(); closeRoutines(); host.setView("promos"); });
+const toPanel = () => goScreen(() => { closeSetup(); closeUsage(); host.setView("promos"); });
 export function openShort(id: string) {
   shortsAccount.set(""); shortsQuery.set(""); shortsOpen.set(id);
   toPanel();

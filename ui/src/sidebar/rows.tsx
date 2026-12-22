@@ -9,15 +9,15 @@ import { settlePress } from "./quick";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { Stars } from "../chat/Twinkle";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 
 const WorkAtom = () => <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>;
-const CHEVRON = line(9, 9, 1.5, "M3 1.5l3 3-3 3");
+const CHEVRON = stroke(9, 9, 1.5, "M3 1.5l3 3-3 3");
 /* a chat on a branch of its own (its worktree): solid dots, like the other row marks */
 const BRANCH = <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16"><path d="M4.5 5.2v5.6M11.5 6.8c0 2.7-2.3 3.6-5.6 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><g fill="currentColor"><circle cx="4.5" cy="3.6" r="2.2" /><circle cx="4.5" cy="12.4" r="2.2" /><circle cx="11.5" cy="5" r="2.2" /></g></svg>;
 const CLOCK = <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" fill-rule="evenodd"><path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm-.75 2.9h1.5v3.3l2.35 1.4-.77 1.28L7.25 8.5Z" /></svg>;
 const CHECK = <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="currentColor" fill-rule="evenodd"><path d="M8 1.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13Zm3.55 4.9-4.1 4.5a.75.75 0 0 1-1.08.03L4.45 9.05l1.05-1.07 1.35 1.33 3.58-3.92Z" /></svg>;
-const LaptopIcon = line(13, 16, 1.35, <><rect x="2.5" y="3" width="11" height="7.5" rx="1.2" /><path d="M1.2 12.8h13.6" /></>, "t3-host-ico");
+const LaptopIcon = stroke(13, 16, 1.35, <><rect x="2.5" y="3" width="11" height="7.5" rx="1.2" /><path d="M1.2 12.8h13.6" /></>, "t3-host-ico");
 
 export const ExpertRowView = memo(function ExpertRowView(x: Omit<ExpertRow, "t" | "key">) {
   return (

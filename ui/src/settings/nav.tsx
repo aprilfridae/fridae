@@ -1,9 +1,9 @@
 import { catalog } from "./catalog";
 /* Settings pages and navigation groups. */
 import type { JSX } from "preact";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 export type Page = { id: string; name: string; icon: JSX.Element; lede?: string };
-const svg = (d: JSX.Element) => line(16, 16, 1.5, d);
+const svg = (d: JSX.Element) => stroke(16, 16, 1.5, d);
 const market = {id: "plugins", name:"Marketplace", icon: svg(<><path d="M2 7v6.5h12V7M1.5 6 3 2.5h10L14.5 6a2.15 2.15 0 0 1-4.3 0 2.2 2.2 0 0 1-4.4 0 2.15 2.15 0 0 1-4.3 0ZM6 13.5V10h4v3.5"/></>)};
 export const NAV: { title: string; pages: Page[] }[] = [
   { title: "App", pages: [

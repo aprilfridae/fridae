@@ -6,7 +6,7 @@ import { H } from "../chat/host";
 import { host } from "../host";
 import { installs } from "../settings/catalog";
 import { shortsEnabled } from "../promos/model";
-import { closeRoutines, closeSetup, closeUsage, openRoutines, openSetup, openUsage } from "../windows";
+import { closeSetup, closeUsage, openSetup, openUsage } from "../windows";
 import { goScreen } from "../screen";
 import { AgentIcon, KnowledgeIcon } from "../ui/icons";
 
@@ -51,11 +51,11 @@ const NavBtn = ({ id, label, title, active, show = true, onClick, children }: {
 export function Foot() {
   const welcome = useStore((s) => !!(s.status as any)?.first_run);
   const off = useStore((s) => s.notConnected), usage = useStore((s) => s.usageOpen);
-  const setup = useStore((s) => s.settings.open), routines = useStore((s) => s.routinesOpen);
+  const setup = useStore((s) => s.settings.open);
   const view = useStore((s) => s.nav.view), available = installs.use().shorts === "on", shorts = useStore(s => available && shortsEnabled(s.status, s.projects.find(p => p.path === (s.nav.proj ?? s.nav.home))));
   const said = off ? `Not connected: ${off.join(", ")}. Press to see how to fix it.` : undefined;
   const foot = useRef<HTMLDivElement>(null), seg = useRef<HTMLElement>(null);
-  const here = setup ? "setup" : usage ? "usage" : routines ? "routines" : view === "promos" ? "promos" : view === "all" ? "all" : "chat";
+  const here = setup ? "setup" : usage ? "usage" : view === "promos" ? "promos" : view === "all" ? "all" : "chat";
 
   useEffect(() => {
     requestAnimationFrame(() => H.slideMark(seg.current));
@@ -77,7 +77,7 @@ export function Foot() {
     return () => ro.disconnect();
   }, []);
 
-  const toPage = (v: string) => goScreen(() => { closeSetup(); closeUsage(); closeRoutines(); if (view !== v) host.setView(v); });
+  const toPage = (v: string) => goScreen(() => { closeSetup(); closeUsage(); if (view !== v) host.setView(v); });
   return (
     <div class="side-foot" ref={foot}>
       <Update />

@@ -11,9 +11,9 @@ import { machineOf } from "../remote/route";
 import { closeSidebarTray } from "./scope";
 import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
-import { openProject } from "../project/Project";
+import { openProject } from "../project/strip";
 import { moveChat, moveTargets } from "./moveChat";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 
 type At = Element | { x: number; y: number };
 /** Project, chat, expert or no project. A chat can open the group or move panel. */
@@ -130,7 +130,7 @@ export function ProjectMenu() {
   /* a row that opens one of the chat's panels in place: the menu stays where it is */
   const go = (text: string, kind: MenuKind) => (
     <button role="menuitem" class="menu-go" tabIndex={-1} aria-haspopup="menu" onClick={() => menu.set({ ...menu.get(), kind, n: menu.get().n + 1 })}>
-      <span>{text}</span>{line(9, 9, 1.5, "M3 1.5l3 3-3 3")}
+      <span>{text}</span>{stroke(9, 9, 1.5, "M3 1.5l3 3-3 3")}
     </button>
   );
   const back = () => rowOf(keyOf(m.kind, path))?.focus();

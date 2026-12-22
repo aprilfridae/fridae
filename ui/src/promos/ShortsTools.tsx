@@ -4,9 +4,9 @@ import { useStore } from "../store";
 import { connections } from "./data";
 import { shortsAccount } from "./library";
 import { connectionId, platformName } from "./model";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 
-const PLUS = line(15, 16, 1.6, "M8 3v10M3 8h10");
+const PLUS = stroke(15, 16, 1.6, "M8 3v10M3 8h10");
 
 /* "Shorts › All shorts", or the account in view. */
 export function shortsCrumb(): string[] {

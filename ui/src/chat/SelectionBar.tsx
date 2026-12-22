@@ -4,7 +4,7 @@ import { C } from "./compose";
 import { poke } from "./chatStore";
 import { addQuote } from "./quotes";
 import { openBtwWithQuote } from "./Btw";
-import { line } from "../ui/icons";
+import { stroke } from "../ui/icons";
 import "./selectionBar.css";
 
 type Picked = { text: string; rowKey?: string; col: HTMLElement; range: Range; canAsk: boolean };
@@ -75,10 +75,10 @@ export function jumpToQuoteSource(rowKey?: string) {
 }
 
 const QUOTE_ICON = (
-  line(14, 16, 1.5, "M3.2 8.6c0-2.5 1.3-4.1 3.6-4.8M3.2 8.6h3.2V12H3.2V8.6ZM9.2 8.6c0-2.5 1.3-4.1 3.6-4.8M9.2 8.6h3.2V12H9.2V8.6Z")
+  stroke(14, 16, 1.5, "M3.2 8.6c0-2.5 1.3-4.1 3.6-4.8M3.2 8.6h3.2V12H3.2V8.6ZM9.2 8.6c0-2.5 1.3-4.1 3.6-4.8M9.2 8.6h3.2V12H9.2V8.6Z")
 );
 const SIDE_ICON = (
-  line(14, 16, 1.5, <><path d="M3 4.6a1.6 1.6 0 0 1 1.6-1.6h6.8A1.6 1.6 0 0 1 13 4.6v4.2a1.6 1.6 0 0 1-1.6 1.6H7.2L4.2 13v-2.6A1.6 1.6 0 0 1 3 8.8V4.6Z" />
+  stroke(14, 16, 1.5, <><path d="M3 4.6a1.6 1.6 0 0 1 1.6-1.6h6.8A1.6 1.6 0 0 1 13 4.6v4.2a1.6 1.6 0 0 1-1.6 1.6H7.2L4.2 13v-2.6A1.6 1.6 0 0 1 3 8.8V4.6Z" />
     <path d="M6 5.8h4M6 8h2.6" /></>)
 );
 
