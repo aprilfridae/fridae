@@ -3544,7 +3544,7 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 - `install/` - from source on Windows: `install.bat`; and `START-HERE-app.txt` (the packaged app's
   `START HERE.txt`).
 - `blender/` - the Blender tools.
-- `python/rbxkit_mcp.py` - the MCP server agents connect to.
+- `python/rbxkit_mcp.py` - the MCP server agents connect to; the server itself is `python/rbxtools.py`, a module, so Python can reuse its compiled copy.
 - `python/rbxcodemap.py` - the code map's builder (Graphify, the Luau pass and the Roblox links); `app-rs/src/codemap.rs` keeps the maps up to date.
 - `studio/` - Luau that runs in Roblox Studio.
 - `vault/` - Fridae's own knowledge (Obsidian-readable), one folder per category: `Roblox/` (the Roblox notes in

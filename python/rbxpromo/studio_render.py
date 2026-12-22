@@ -11,13 +11,14 @@ import time
 from pathlib import Path
 
 import rbxpaths
+import rbxpromo
 from rbxpromo import engine
 from rbxpromo.recipe import validate, RecipeError
 
 
 _active = set()
 _gate = threading.Lock()
-track = None  # The stdio server supplies its process-group reaper.
+track = rbxpromo.track  # set by the stdio server before this is first loaded
 
 
 @contextlib.contextmanager

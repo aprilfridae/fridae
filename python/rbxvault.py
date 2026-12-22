@@ -1102,14 +1102,14 @@ def skill_docs(project=None):
             for s in rbxskills.library(project)]
 
 def guide_files():
-    import rbxkit_mcp
+    import rbxtools
     out, seen, ref_dirs = [], set(), set()
-    for name, (rel, _) in rbxkit_mcp.KIT_GUIDES.items():
+    for name, (rel, _) in rbxtools.KIT_GUIDES.items():
         path = os.path.normpath(os.path.join(KIT, rel))
         if rel.endswith(".md") and os.path.isfile(path) and path not in seen:
             out.append((name, path))
             seen.add(path)
-    for name, (rel, _) in rbxkit_mcp.KIT_GUIDES.items():
+    for name, (rel, _) in rbxtools.KIT_GUIDES.items():
         refs = os.path.join(os.path.dirname(os.path.normpath(os.path.join(KIT, rel))), "references")
         if refs not in ref_dirs:
             ref_dirs.add(refs)
@@ -1274,8 +1274,8 @@ def snippet(text, terms, n=3, width=160):
 def _reader_text(d):
     text = read(d["path"] if os.path.isabs(d["path"]) else os.path.join(KIT, d["path"]))
     if d["shelf"] == "guides":
-        import rbxkit_mcp
-        return rbxkit_mcp.fill(text)
+        import rbxtools
+        return rbxtools.fill(text)
     return text
 
 def heading_arg(p, s):

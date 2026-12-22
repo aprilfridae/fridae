@@ -1,14 +1,14 @@
-#!/usr/bin/env python
-"""rbxkit MCP server (stdio transport, stdlib-only)."""
-import base64, contextlib, hashlib, json, os, re, secrets, struct, subprocess, sys, tempfile, threading, time, uuid, zlib
+"""The rbxkit tool server behind rbxkit_mcp.py (stdio transport, stdlib-only). Modules only some calls need are imported
+in those calls, so the server is up sooner."""
+import contextlib, json, os, re, sys, threading, time
 
 try:
     import fcntl
 except ImportError:
     fcntl = None
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rbxpaths
+import rbxpromo
 from rbxpaths import KIT, SRC, VERSION, KitError, cli, mcp_command, no_window, rm_quiet
 
 MAX_IMAGE, MAX_IMAGES = 1_500_000, 4
@@ -89,6 +89,7 @@ def _is_true(a, key):
     return a.get(key) is True or str(a.get(key)).lower() == "true"
 
 def run_rbx(args, stdin=None, timeout=600):
+    import subprocess
     p = subprocess.run(cli(args), input=stdin, capture_output=True, text=True, creationflags=no_window(),
                        encoding="utf-8", errors="replace", timeout=timeout)
     out, err = (p.stdout or "").strip(), (p.stderr or "").strip()
@@ -119,18 +120,19 @@ def _rbx(args, stdin=None, timeout=600, with_images=True):
     ok, text = run_rbx(args, stdin=stdin, timeout=timeout)
     return result(text, ok, with_images)
 
+def _image(path):
+    import base64
+    return {"type": "image", "data": base64.b64encode(rbxpaths.slurp(path, binary=True)).decode("ascii"),
+            "mimeType": "image/png" if path.lower().endswith(".png") else "image/jpeg"}
+
 def result(text, ok=True, with_images=True):
     content = [{"type": "text", "text": text}]
     if with_images and ok:
         imgs = images_in(text)
         note_pictures(imgs)
         for path in imgs:
-            try:
-                data = rbxpaths.slurp(path, binary=True)
-            except OSError:
-                continue
-            content.append({"type": "image", "data": base64.b64encode(data).decode("ascii"),
-                            "mimeType": "image/png" if path.lower().endswith(".png") else "image/jpeg"})
+            with contextlib.suppress(OSError):
+                content.append(_image(path))
     return {"content": content, "isError": not ok}
 
 
@@ -557,6 +559,7 @@ def t_blender(a):
     return _rbx(args, stdin=code, timeout=max(1, timeout or 600))
 
 def t_texture(a):
+    import tempfile
     code = a.get("code")
     if not isinstance(code, str) or not code:
         return result("Give 'code': Python that calls rbx.draw_texture / rbx.draw_flipbook.", False)
@@ -817,6 +820,7 @@ def _forget_old_jobs():
                 del _JOBS[jid]
 
 def _start_promo_job(fn, args, identity=None):
+    import uuid
     job = {"id": uuid.uuid4().hex, "progress": 0.0, "result": None, "error": None, "finished": None, "read": None}
     def work():
         try:
@@ -895,8 +899,7 @@ def t_promo(a):
         data = fn(args, None)
         if action == "styles":
             res = result(_promo_text(data), True, False)
-            res["content"].append({"type": "image", "data": base64.b64encode(rbxpaths.slurp(data["sheet"], binary=True)).decode("ascii"),
-                                   "mimeType": "image/jpeg"})
+            res["content"].append(_image(data["sheet"]))
             note_pictures([data["sheet"]])
             return res
         return result(_promo_text(data))
@@ -943,6 +946,7 @@ def _beside(tool, args):
 
 class _Job:
     def __init__(self, tool, args):
+        import secrets
         self.name, self.tool, self.args = "job-" + secrets.token_hex(6), tool, args
         self.queued, self.life = not _beside(tool, args), _job_life(tool, args)
         self.began, self.noted = time.monotonic(), time.time()
@@ -1015,6 +1019,7 @@ def _watch_turns(path):
                 _note_job({"dropped": _end_jobs(jobs), "at": at})
 
 def _reaper_tell(sign, pid):
+    import subprocess
     global _REAPER
     if os.name != "posix":
         return
@@ -1050,6 +1055,7 @@ def _reaper_main():
             os.killpg(g, signal.SIGKILL)
 
 def _signal_group(proc, sig):
+    import subprocess
     import signal
     with contextlib.suppress(OSError):
         if os.name == "posix":
@@ -1058,6 +1064,7 @@ def _signal_group(proc, sig):
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, creationflags=no_window())
 
 def _group_has_others(proc):
+    import subprocess
     if os.name != "posix":
         return False
     try:
@@ -1086,9 +1093,13 @@ def _end_jobs(jobs):
             _end_group_locked(j)
     return [j.name for j in jobs]
 
+def _end_renders():
+    renderer = sys.modules.get("rbxpromo.studio_render")  # nothing is rendering when it was never loaded
+    if renderer is not None:
+        renderer.shutdown()
+
 def _drop_all():
-    from rbxpromo import studio_render
-    studio_render.shutdown()
+    _end_renders()
     with _LONG_LOCK:
         jobs = list(_LONG.values())
     return _end_jobs(jobs)
@@ -1109,6 +1120,7 @@ def _expire(job):
             _end_group_locked(job)
 
 def _run_job(job):
+    import subprocess
     timer = None
     try:
         with _LONG_LOCK:
@@ -1250,6 +1262,7 @@ def t_job(a, deadline, call=None):
     return _wait_job(job, deadline, call)
 
 def _run_tool(fn, args):
+    import subprocess
     try:
         return fn(args)
     except subprocess.TimeoutExpired:
@@ -1292,11 +1305,13 @@ def _job_main():
     out.flush()
 
 def _tiny_png(rgb, size=16):
+    import struct, zlib
     rows = b"".join(b"\x00" + bytes(rgb) * size for _ in range(size))
     chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xffffffff)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 def t_test_slow(a):
+    import hashlib, subprocess
     from rbxpaths import WORK
     word = re.sub(r"[^a-z0-9]", "", str(a.get("word") or "done").lower()) or "done"
     seconds = float(a.get("seconds") or 0)
@@ -1679,8 +1694,7 @@ def main():
         return _reaper_main()
     if os.environ.get(JOB_ENV):
         return _job_main()
-    from rbxpromo import studio_render
-    studio_render.track = _reaper_tell
+    rbxpromo.track = _reaper_tell
     stdin, out, writing = sys.stdin.buffer, _redirect_stdout(), threading.Lock()
 
     def answer(msg, began=None, after=None, placed=None):
@@ -1728,7 +1742,7 @@ def main():
         if budgeted:
             _drop_all()
         else:
-            studio_render.shutdown()
+            _end_renders()
 
 if __name__ == "__main__":
     main()
