@@ -413,36 +413,19 @@ fn socket_ports(_pid: u32) -> Vec<u16> {
     Vec::new()
 }
 
-/// `pid`, its descendants by PPID and every process in its process group (POSIX `/proc/<p>/stat`).
+/// `root`, everything below it and every process in their groups.
 #[cfg(target_os = "linux")]
 fn tree_pids(root: u32) -> Vec<u32> {
-    use std::collections::{HashMap, HashSet};
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
-    let Ok(entries) = fs::read_dir("/proc") else { return vec![root] };
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
-        let Ok(text) = fs::read_to_string(entry.path().join("stat")) else { continue };
-        let Some(after_comm) = text.rfind(')').map(|i| &text[i + 1..]) else { continue };
-        // after ")": state, ppid, pgrp, ...
-        let mut fields = after_comm.split_whitespace();
-        let _state = fields.next();
-        let Some(ppid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        let Some(pgrp) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        children.entry(ppid).or_default().push(pid);
-        groups.entry(pgrp).or_default().push(pid);
-    }
+    let all: Vec<_> = crate::procs::all().collect();
     let mut pids = vec![root];
-    let mut seen = HashSet::from([root]);
-    let mut i = 0;
-    while i < pids.len() {
-        let cur = pids[i];
-        for &p in children.get(&cur).into_iter().flatten().chain(groups.get(&cur).into_iter().flatten()) {
-            if seen.insert(p) {
-                pids.push(p);
+    let mut at = 0;
+    while let Some(&above) = pids.get(at) {
+        for p in &all {
+            if (p.parent == above || p.group == above) && !pids.contains(&p.pid) {
+                pids.push(p.pid);
             }
         }
-        i += 1;
+        at += 1;
     }
     pids
 }

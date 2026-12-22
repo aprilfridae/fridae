@@ -40,38 +40,9 @@ enum Msg {
 
 /// Wait (up to `secs`) for a process to exit. No process (0, or a number too big to be one) is not waited for: to
 /// the system 0 means every process of this one's group, which is always there.
-#[cfg(not(windows))]
 fn wait_for_exit(pid: u32, secs: u32) {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return };
-    if pid <= 0 {
-        return;
-    }
-    for _ in 0..secs * 4 {
-        // SAFETY: signal 0 only asks whether the process is there; nothing is sent
-        let alive = unsafe { libc::kill(pid, 0) == 0 } || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-        if !alive {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-}
-
-
-#[cfg(windows)]
-fn wait_for_exit(pid: u32, secs: u32) {
-    #[link(name = "kernel32", kind = "raw-dylib")]
-    unsafe extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
-        fn WaitForSingleObject(handle: isize, ms: u32) -> u32;
-        fn CloseHandle(handle: isize) -> i32;
-    }
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    unsafe {
-        let h = OpenProcess(SYNCHRONIZE, 0, pid);
-        if h != 0 {
-            WaitForSingleObject(h, secs * 1000);
-            CloseHandle(h);
-        }
+    if pid != 0 && i32::try_from(pid).is_ok() {
+        crate::paths::leader_exited(pid, std::time::Duration::from_secs(secs.into()));
     }
 }
 

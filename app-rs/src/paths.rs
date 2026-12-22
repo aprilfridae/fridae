@@ -297,17 +297,7 @@ pub fn end_group_soon(group: u32) {
 /// Whether a process group has any member other than its leader.
 #[cfg(target_os = "linux")]
 fn group_has_members(group: u32) -> bool {
-    let Ok(dir) = fs::read_dir("/proc") else { return false };
-    dir.flatten()
-        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok().map(|pid| (pid, e.path())))
-        .any(|(pid, path)| {
-            pid != group
-                && fs::read_to_string(path.join("stat"))
-                    .ok()
-                    .as_deref()
-                    .and_then(stat_state_group)
-                    .is_some_and(|(s, g)| g == group && s != 'Z' && s != 'X')
-        })
+    crate::procs::all().any(|p| p.group == group && p.pid != group && p.running)
 }
 
 /// Whether a process group has any member other than its leader.
@@ -429,7 +419,7 @@ pub fn signal_group(group: u32, sig: &str) -> bool {
         // Linux counts unreaped zombies in kill(-pgid, 0); check /proc excluding Z/X states.
         #[cfg(target_os = "linux")]
         if sig == "-0" {
-            return group_has_live_member(group);
+            return crate::procs::all().any(|p| p.group == group && p.running);
         }
         let sig_num = match sig {
             "-0" | "0" => 0,
@@ -446,22 +436,6 @@ pub fn signal_group(group: u32, sig: &str) -> bool {
         let _ = (group, sig);
         false
     }
-}
-
-#[cfg(target_os = "linux")]
-fn group_has_live_member(group: u32) -> bool {
-    let Ok(dir) = fs::read_dir("/proc") else { return false };
-    dir.flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit())))
-        .any(|e| fs::read_to_string(e.path().join("stat")).ok().as_deref().and_then(stat_state_group).is_some_and(|(s, g)| g == group && s != 'Z' && s != 'X'))
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn stat_state_group(stat: &str) -> Option<(char, u32)> {
-    let mut w = stat[stat.rfind(')')? + 1..].split_whitespace();
-    let state = w.next()?.chars().next()?;
-    let _ppid = w.next()?;
-    Some((state, w.next()?.parse().ok()?))
 }
 
 /// Tail buffer size kept when draining a child's stderr.
@@ -944,11 +918,7 @@ pub(crate) fn cfg_bool_in(cfg: &Map<String, Value>, key: &str, default: bool) ->
     cfg.get(key).and_then(Value::as_bool).unwrap_or(default)
 }
 
-#[allow(dead_code)]
-pub(crate) fn cfg_str_in<'a>(cfg: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    cfg.get(key).and_then(Value::as_str)
-}
-
+#[cfg(test)]
 pub fn load_config() -> Map<String, Value> {
     (*load_config_arc()).clone()
 }
@@ -1043,7 +1013,7 @@ fn guard_locked(st: &Store) -> MutexGuard<'static, Option<Guard>> {
 fn with_guard<R>(f: impl FnOnce(&mut Guard, &Store) -> R) -> R {
     let _held = lock(&CONFIG_LOCK);
     let st = store();
-    let _across = CopyLock::take(&st.copy);
+    let _across = copy_lock(&st.copy);
     let mut g = guard_locked(&st);
     f(g.as_mut().expect("started"), &st)
 }
@@ -1381,7 +1351,7 @@ fn known() -> Map<String, Value> {
 pub fn start_settings() {
     let _held = lock(&CONFIG_LOCK);
     let st = store();
-    let _across = CopyLock::take(&st.copy);
+    let _across = copy_lock(&st.copy);
     drop(guard_locked(&st));
     #[cfg(not(test))]
     for e in fs::read_dir(guard_dir()).into_iter().flatten().flatten() {
@@ -1396,37 +1366,9 @@ pub fn start_settings() {
     }
 }
 
-/// Cross-process lock file beside the guard copy (`fridae_lock`, 3s wait, 10s stale break).
-struct CopyLock(Option<(PathBuf, String)>);
-
-impl CopyLock {
-    fn take(copy: &Path) -> CopyLock {
-        let lock_path = copy.with_extension("lock");
-        if let Some(d) = lock_path.parent() {
-            let _ = fs::create_dir_all(d);
-        }
-        let (stale, until) = (Duration::from_secs(10), Instant::now() + Duration::from_secs(3));
-        loop {
-            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock_path) {
-                return CopyLock(Some((lock_path, mine)));
-            }
-            if crate::fridae_lock::is_stale(&lock_path, stale) {
-                crate::fridae_lock::break_stale(&lock_path, stale);
-            }
-            if Instant::now() > until {
-                return CopyLock(None);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
-
-impl Drop for CopyLock {
-    fn drop(&mut self) {
-        if let Some((l, mine)) = &self.0 {
-            crate::fridae_lock::free(l, mine);
-        }
-    }
+/// Cross-process lock file beside the guard copy.
+fn copy_lock(copy: &Path) -> Option<crate::fridae_lock::Guard> {
+    crate::fridae_lock::hold(copy.with_extension("lock"), Duration::from_secs(3), crate::fridae_lock::STALE)
 }
 
 pub(crate) fn setting_with<R>(key: &str, f: impl FnOnce(Option<&Value>) -> R) -> R {
@@ -1529,7 +1471,7 @@ pub fn check_settings() -> Vec<String> {
             return Vec::new();
         }
     }
-    let _across = CopyLock::take(&st.copy);
+    let _across = copy_lock(&st.copy);
     let mut g = guard_locked(&st);
     check_in(g.as_mut().expect("started"), &st)
 }
@@ -3505,13 +3447,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn a_stat_line_gives_its_state_and_group_whatever_the_name() {
-        assert_eq!(stat_state_group("4242 (sh) Z 1 4242 4242 0 -1"), Some(('Z', 4242)));
-        assert_eq!(stat_state_group("77 (a (b) c) S 1 70 70 0"), Some(('S', 70)));
-        assert_eq!(stat_state_group("garbage"), None);
-    }
-
     /// A group whose only member has exited but is not yet reaped is empty (Linux counts the zombie; a Mac does not).
     #[cfg(unix)]
     #[test]
@@ -4200,13 +4135,13 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         let copy = d.join("settings-guard.json");
-        let ours = CopyLock::take(&copy);
+        let ours = copy_lock(&copy);
         let lock = copy.with_extension("lock");
-        assert!(ours.0.is_some() && lock.exists());
+        assert!(ours.is_some() && lock.exists());
         // another copy of the app on this home is held up by it (and goes ahead after its wait), but leaves it be
         let started = std::time::Instant::now();
-        let theirs = CopyLock::take(&copy);
-        assert!(theirs.0.is_none() && started.elapsed() >= std::time::Duration::from_secs(3));
+        let theirs = copy_lock(&copy);
+        assert!(theirs.is_none() && started.elapsed() >= std::time::Duration::from_secs(3));
         drop(theirs);
         assert!(lock.exists(), "a lock that was never taken is not let go");
         drop(ours);

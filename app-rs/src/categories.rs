@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::fridae_lock;
+
 pub const ROBLOX: &str = "Roblox";
 pub const GAMES: &str = "Games";
 pub const SKILLS: &str = "Skills";
@@ -89,41 +91,10 @@ fn read_games(know: &Path) -> Option<Map<String, Value>> {
     }
 }
 
-/// The games file's lock across processes (`games.json.lock`, taken the way every lock of the app is, `fridae_lock`,
-/// as `rbxpaths.wait_lock` takes it in Python), held while the file is read, changed and written. None when it
-/// could not be had in a few seconds.
-struct GamesLock(PathBuf, String);
-
-impl GamesLock {
-    fn take(know: &Path) -> Option<GamesLock> {
-        GamesLock::take_within(know, crate::fridae_lock::WAIT)
-    }
-
-    fn take_within(know: &Path, wait: std::time::Duration) -> Option<GamesLock> {
-        let lock = games_file(know).with_extension("json.lock");
-        std::fs::create_dir_all(lock.parent()?).ok()?;
-        let until = std::time::Instant::now() + wait;
-        loop {
-            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock) {
-                return Some(GamesLock(lock, mine));
-            }
-            // a stale lock just cleared is tried for again at once; one that could not be cleared (another waiter is
-            // clearing it, or it cannot be removed) is waited for like a held one, never spun on
-            let cleared = crate::fridae_lock::is_stale(&lock, crate::fridae_lock::STALE) && crate::fridae_lock::break_stale(&lock, crate::fridae_lock::STALE);
-            if std::time::Instant::now() > until {
-                return None;
-            }
-            if !cleared {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-        }
-    }
-}
-
-impl Drop for GamesLock {
-    fn drop(&mut self) {
-        crate::fridae_lock::free(&self.0, &self.1);
-    }
+/// The games file's lock across processes (`games.json.lock`, as `rbxpaths.wait_lock` takes it in Python), held while
+/// the file is read, changed and written. None when it could not be had in time.
+fn games_lock(know: &Path, wait: std::time::Duration) -> Option<fridae_lock::Guard> {
+    fridae_lock::hold(games_file(know).with_extension("json.lock"), wait, fridae_lock::STALE)
 }
 
 /// The folder under Knowledge/Roblox/Games a game's notes have: the one linked to its path, else its name made safe
@@ -135,7 +106,7 @@ pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
     // holds up the app's other callers; only then is this app's lock taken, which is never held across a wait
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let key = path_key(project);
-    let held = GamesLock::take(know);
+    let held = games_lock(know, fridae_lock::WAIT);
     let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let read = read_games(know);
     let readable = held.is_some() && read.is_some();
@@ -272,7 +243,7 @@ mod tests {
         std::fs::write(lock.with_extension("lock.breaking"), "").unwrap();
         crate::fridae_lock::TRIES.with(|t| t.set(0));
         let t = std::time::Instant::now();
-        assert!(GamesLock::take_within(&know, std::time::Duration::from_millis(300)).is_none());
+        assert!(games_lock(&know, std::time::Duration::from_millis(300)).is_none());
         let (took, tries) = (t.elapsed(), crate::fridae_lock::TRIES.with(|t| t.get()));
         assert!(took >= std::time::Duration::from_millis(300) && took < std::time::Duration::from_secs(3), "ends at its deadline: {took:?}");
         assert!(tries <= 30, "it waits between tries, never spins: {tries} tries");

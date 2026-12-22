@@ -9,7 +9,7 @@ use std::{fs, path::PathBuf, sync::Mutex};
 
 use serde_json::{Value, json};
 
-use crate::paths;
+use crate::{fridae_lock, paths};
 
 pub const COLUMNS: [&str; 4] = ["todo", "doing", "needs", "done"];
 /// Reads and writes of the board file from this app go one at a time.
@@ -44,45 +44,12 @@ fn save(project: &str, data: &Value) {
     }
 }
 
-/// The lock the agents' board tool takes too (`rbxboard.run`): `board.json.lock` beside the board, taken and let go
-/// as every lock of the app is (`fridae_lock`). After 5 s of waiting the change goes ahead anyway.
-struct FileLock(Option<(PathBuf, String)>);
-
-impl FileLock {
-    fn take(project: &str) -> FileLock {
-        let lock = file(project).with_extension("json.lock");
-        if let Some(d) = lock.parent() {
-            let _ = fs::create_dir_all(d);
-        }
-        let until = std::time::Instant::now() + crate::fridae_lock::WAIT;
-        loop {
-            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock) {
-                return FileLock(Some((lock, mine)));
-            }
-            if crate::fridae_lock::is_stale(&lock, crate::fridae_lock::STALE) {
-                crate::fridae_lock::break_stale(&lock, crate::fridae_lock::STALE);
-            }
-            if std::time::Instant::now() > until {
-                return FileLock(None);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        if let Some((l, mine)) = &self.0 {
-            crate::fridae_lock::free(l, mine);
-        }
-    }
-}
-
 /// Change the board under the locks, saving it afterwards; None (and nothing changed) when the saved board cannot be
 /// read.
 fn change<T>(project: &str, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _across = FileLock::take(project);
+    // the lock the agents' board tool takes too (`rbxboard.run`); after some seconds of waiting the change goes ahead
+    let _across = fridae_lock::hold(file(project).with_extension("json.lock"), fridae_lock::WAIT, fridae_lock::STALE);
     let mut data = read(project)?;
     let out = f(data["cards"].as_array_mut()?);
     save(project, &data);

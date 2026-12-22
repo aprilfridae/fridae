@@ -1,10 +1,8 @@
-//! The per-project lock for Studio's files: `<project>/.fridae/.lock`, the same one `rbxstage.locked` takes in Python
-//! (`rbxpaths.take_lock`), and the way every lock file of the app is taken and let go.
-#![cfg_attr(not(test), allow(dead_code))]
+//! The way every lock file of the app is taken and let go, the same as `rbxpaths.take_lock` in Python.
 //!
 //! The file is made exclusively and holds "<pid> <token> start=<process start>": the token is the proof it is ours,
-//! so it is removed on the way out only while it still holds our words. It is retried for about 5 seconds and taken
-//! over only when its holder is gone (`is_stale`): never just because it looks old. Not re-entrant.
+//! so it is removed on the way out only while it still holds our words. A held one is waited for and taken over only
+//! when its holder is gone (`is_stale`): never just because it looks old. Not re-entrant.
 
 use std::{
     fs::{self, OpenOptions},
@@ -20,6 +18,7 @@ pub const STALE: Duration = Duration::from_secs(10);
 /// not been touched for this long (as in Python).
 const UNREFRESHED: Duration = Duration::from_secs(300);
 
+/// A lock file held until this is dropped.
 pub struct Guard {
     path: PathBuf,
     mine: String,
@@ -29,10 +28,6 @@ impl Drop for Guard {
     fn drop(&mut self) {
         free(&self.path, &self.mine);
     }
-}
-
-pub fn lock_path(project: &Path) -> PathBuf {
-    project.join(".fridae").join(".lock")
 }
 
 /// An error from creating the lock file that means "someone has it (or is letting go of it)": try again.
@@ -86,10 +81,7 @@ fn proc_start(pid: u32) -> Option<String> {
         (got == size && info.pbi_start_tvsec != 0).then(|| format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        stat.rsplit_once(')')?.1.split_whitespace().nth(19).map(str::to_string)
-    }
+    return crate::procs::one(pid).map(|p| p.started.to_string());
     #[cfg(windows)]
     {
         #[link(name = "kernel32", kind = "raw-dylib")]
@@ -215,36 +207,23 @@ pub fn break_stale(path: &Path, stale: Duration) -> bool {
     removed
 }
 
-pub fn acquire(project: &Path) -> Result<Guard, String> {
-    acquire_with(project, WAIT, STALE)
-}
-
-pub fn acquire_with(project: &Path, wait: Duration, stale: Duration) -> Result<Guard, String> {
-    let path = lock_path(project);
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("Could not open the project's .fridae folder: {e}"))?;
-    }
+/// Hold the lock file `path` (its folder is made when there is none), waiting up to `wait` for whoever has it. None
+/// when it could not be had.
+pub fn hold(path: PathBuf, wait: Duration, stale: Duration) -> Option<Guard> {
+    fs::create_dir_all(path.parent()?).ok()?;
     let deadline = Instant::now() + wait;
     loop {
-        match take(&path) {
-            Ok(Some(mine)) => return Ok(Guard { path, mine }),
-            Ok(None) => {
-                // on Windows a lock file that is being deleted cannot be opened yet; it is waited for like a held one,
-                // but a folder that refuses us with no lock file in it is not held by anyone
-                if !path.exists() && Instant::now() > deadline {
-                    return Err("Could not lock the project's studio run files: the .fridae folder cannot be written".into());
-                }
-                // a stale lock just cleared is tried for again at once; one that could not be cleared (another
-                // waiter is clearing it, or it cannot be removed) is waited for like a held one, never spun on
-                if is_stale(&path, stale) && break_stale(&path, stale) && Instant::now() <= deadline {
-                    continue;
-                }
-                if Instant::now() > deadline {
-                    return Err("Another Fridae process is updating this project's studio run files. Try again in a moment.".into());
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => return Err(format!("Could not lock the project's studio run files: {e}")),
+        if let Ok(Some(mine)) = take(&path) {
+            return Some(Guard { path, mine });
+        }
+        // a stale lock just cleared is tried for again at once; one that could not be cleared (another waiter is
+        // clearing it, or it cannot be removed) is waited for like a held one, never spun on
+        let cleared = is_stale(&path, stale) && break_stale(&path, stale);
+        if Instant::now() > deadline {
+            return None;
+        }
+        if !cleared {
+            thread::sleep(Duration::from_millis(20));
         }
     }
 }
@@ -252,6 +231,10 @@ pub fn acquire_with(project: &Path, wait: Duration, stale: Duration) -> Result<G
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lock_path(project: &Path) -> PathBuf { project.join(".fridae").join(".lock") }
+    fn acquire(project: &Path) -> Result<Guard, ()> { acquire_with(project, WAIT, STALE) }
+    fn acquire_with(project: &Path, wait: Duration, stale: Duration) -> Result<Guard, ()> { hold(lock_path(project), wait, stale).ok_or(()) }
 
     fn project(name: &str) -> PathBuf {
         let d = crate::paths::test_dir(&format!("lock-{name}")).join("My Gäme");
@@ -306,12 +289,13 @@ mod tests {
         let dir = p.join(".fridae");
         fs::create_dir_all(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let t = Instant::now();
         let r = acquire_with(&p, Duration::from_millis(100), STALE);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         if r.is_ok() {
             return; // running as root: nothing is denied
         }
-        assert!(r.err().unwrap().starts_with("Could not lock"), "denied with no lock file: not taken for a held lock forever");
+        assert!(t.elapsed() < Duration::from_secs(3), "denied with no lock file: not taken for a held lock forever");
     }
 
     #[test]
