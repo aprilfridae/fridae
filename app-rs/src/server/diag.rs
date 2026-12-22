@@ -12,6 +12,7 @@ use crate::{
     paths::{self, VERSION},
     plugin, store_util,
 };
+use crate::store_util::lock;
 
 /// The most recent errors the report lists, and how much of each.
 const ERRORS: usize = 15;
@@ -198,7 +199,7 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 fn scrub_regex(pattern: &str) -> Option<Regex> {
     const MAX: usize = 32;
     static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock(&CACHE);
     if let Some(re) = cache.get(pattern) {
         return re.clone();
     }

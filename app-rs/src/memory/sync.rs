@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 
 use super::{MemoryEntry, MemoryStore, local_node_id, now_ms};
 use crate::remote_common;
+use crate::store_util::{Fields, lock};
 
 const SYNC_STATE_FILE: &str = "sync_state.json";
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
@@ -142,7 +143,7 @@ pub fn notify() {
 }
 
 pub fn status_json() -> Value {
-    let (last_ms, peers, merged) = *LAST_STATS.lock().unwrap_or_else(|e| e.into_inner());
+    let (last_ms, peers, merged) = *lock(&LAST_STATS);
     let is_server_host = !cfg!(feature = "window");
     let peer = cached_server_peer();
     let source = if is_server_host {
@@ -220,7 +221,7 @@ pub fn handle_sync_post_on(store: &MemoryStore, body: &Value) -> Value {
     let merged = store.merge_remote(&incoming).unwrap_or(0);
     let peer_since = body["since"].as_u64().unwrap_or(0);
     let peer_seq = body["since_seq"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
-    let peer_id = body["since_id"].as_str().unwrap_or("");
+    let peer_id = body.text("since_id");
     let (outbound, has_more) = delta_since_cursor(store, peer_since, peer_seq, peer_id);
     json!({
         "ok": true,

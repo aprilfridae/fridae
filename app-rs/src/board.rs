@@ -10,6 +10,7 @@ use std::{fs, path::PathBuf, sync::Mutex};
 use serde_json::{Value, json};
 
 use crate::{fridae_lock, paths};
+use crate::store_util::{Fields, lock};
 
 pub const COLUMNS: [&str; 4] = ["todo", "doing", "needs", "done"];
 /// Reads and writes of the board file from this app go one at a time.
@@ -47,7 +48,7 @@ fn save(project: &str, data: &Value) {
 /// Change the board under the locks, saving it afterwards; None (and nothing changed) when the saved board cannot be
 /// read.
 fn change<T>(project: &str, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock(&LOCK);
     // the lock the agents' board tool takes too (`rbxboard.run`); after some seconds of waiting the change goes ahead
     let _across = fridae_lock::hold(file(project).with_extension("json.lock"), fridae_lock::WAIT, fridae_lock::STALE);
     let mut data = read(project)?;
@@ -61,7 +62,7 @@ pub fn get(project: &str) -> Value {
     if !paths::on_local_disk(project) || !std::path::Path::new(project).is_dir() {
         return json!({"ok": false, "cards": []});
     }
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock(&LOCK);
     let mut b = load(project);
     b["ok"] = json!(true);
     b
@@ -81,9 +82,9 @@ pub fn act(project: &str, body: &Value) -> Value {
     }
     let text = |k: &str, max: usize| body[k].as_str().map(|s| s.trim().chars().take(max).collect::<String>());
     let column = body["column"].as_str().filter(|c| COLUMNS.contains(c)).map(str::to_string);
-    let id = body["id"].as_str().unwrap_or("").to_string();
+    let id = body.text("id").to_string();
     let now = paths::now_secs();
-    let ok = change(project, |cards| match body["action"].as_str().unwrap_or("") {
+    let ok = change(project, |cards| match body.text("action") {
         "add" => {
             let Some(title) = text("title", 120).filter(|t| !t.is_empty()) else { return false };
             cards.push(json!({"id": paths::random_hex(1)[..6].to_string(), "title": title, "note": text("note", 600).unwrap_or_default(),

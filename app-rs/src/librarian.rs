@@ -2,6 +2,7 @@
 //! stands in the text it is said to come from.
 
 use crate::paths::{self, Start};
+use crate::store_util::Fields;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{collections::HashSet, io::{Read, Write}, process::Stdio, sync::{LazyLock, mpsc}, thread, time::Duration};
@@ -60,9 +61,9 @@ pub fn parse_lookup(asked: &[String], out: &str) -> Result<Vec<Part>, String> {
     let v: Value = serde_json::from_str(out.trim()).map_err(|e| format!("the lookup's answer did not read: {e}"))?;
     let got = v["parts"].as_array().ok_or("the lookup gave no parts")?;
     if !got.is_empty() && got.iter().all(|p| p["error"].is_string()) {
-        return Err(format!("every part failed: {}", got[0]["error"].as_str().unwrap_or("")));
+        return Err(format!("every part failed: {}", got[0].text("error")));
     }
-    let s = |h: &Value, k: &str| h[k].as_str().unwrap_or("").trim().to_string();
+    let s = |h: &Value, k: &str| h.text(k).trim().to_string();
     Ok(asked.iter().enumerate().map(|(i, q)| Part {
         question: q.clone(),
         hits: got.get(i).and_then(|p| p["hits"].as_array()).into_iter().flatten().take(PER_PART)

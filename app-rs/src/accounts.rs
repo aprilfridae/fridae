@@ -12,6 +12,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::paths;
+use crate::store_util::lock;
 
 pub const AIS: [&str; 5] = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
 pub const SETTING: &str = "second_accounts";
@@ -288,14 +289,14 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
     let dir = folder_of(ai, name);
     if ai == "opencode" && let Some(d) = &dir { crate::opencode::forget_profile(d); }
     change_list(ai, |names| names.retain(|n| n != name));
-    if let Some(used) = USED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    if let Some(used) = lock(&USED).as_mut() {
         used.remove(&(ai.to_string(), name.to_string()));
     }
     crate::limits::forget(ai, name);
     if let Some(d) = &dir {
-        KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f != d);
-        KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f != d);
-        UNLOCKED_KEYCHAINS.lock().unwrap_or_else(|e| e.into_inner()).remove(&d.join("Library/Keychains").join(KEYCHAIN));
+        lock(&KEYCHAIN_FAILED).retain(|f| f != d);
+        lock(&KEYCHAIN_CHANGED).retain(|f| f != d);
+        lock(&UNLOCKED_KEYCHAINS).remove(&d.join("Library/Keychains").join(KEYCHAIN));
     }
     let dir = dir.filter(|d| d.parent() == Some(base().as_path()) && real_folder(&base()))?;
     let gone = remove_folder(&dir);
@@ -319,7 +320,7 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
 static LEFT: Mutex<Option<HashMap<String, Vec<PathBuf>>>> = Mutex::new(None);
 
 fn note_left(ai: &str, left: Option<PathBuf>) {
-    let mut g = LEFT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock(&LEFT);
     let all = g.get_or_insert_with(HashMap::new);
     match left {
         Some(dir) => {
@@ -331,13 +332,13 @@ fn note_left(ai: &str, left: Option<PathBuf>) {
 }
 
 fn forget_left(ai: &str, dir: &Path) {
-    if let Some(of_ai) = LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.get_mut(ai)) {
+    if let Some(of_ai) = lock(&LEFT).as_mut().and_then(|m| m.get_mut(ai)) {
         of_ai.retain(|d| d != dir);
     }
 }
 
 fn left(ai: &str) -> Vec<PathBuf> {
-    LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+    lock(&LEFT).as_ref()
         .and_then(|m| m.get(ai).cloned()).unwrap_or_default()
         .into_iter().filter(|d| fs::symlink_metadata(d).is_ok()).collect()
 }
@@ -511,17 +512,17 @@ type UsableCacheMap = HashMap<(String, String), (std::time::Instant, bool)>;
 static USABLE_CACHE: LazyLock<Mutex<UsableCacheMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn invalidate_usable_cache() {
-    USABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    lock(&USABLE_CACHE).clear();
 }
 
 fn usable_of_dir(ai: &str, name: &str, dir: &Path) -> bool {
-    if KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == dir)
-        || (ai == "gemini" && KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == dir))
+    if lock(&KEYCHAIN_FAILED).iter().any(|p| p == dir)
+        || (ai == "gemini" && lock(&KEYCHAIN_CHANGED).iter().any(|p| p == dir))
     {
         return false;
     }
     if cfg!(not(test)) {
-        let guard = USABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&USABLE_CACHE);
         if let Some((at, ok)) = guard.get(&(ai.to_string(), name.to_string()))
             && at.elapsed() < Duration::from_secs(2)
         {
@@ -530,7 +531,7 @@ fn usable_of_dir(ai: &str, name: &str, dir: &Path) -> bool {
     }
     let ok = usable_of_dir_uncached(ai, dir);
     if cfg!(not(test)) {
-        USABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert((ai.to_string(), name.to_string()), (std::time::Instant::now(), ok));
+        lock(&USABLE_CACHE).insert((ai.to_string(), name.to_string()), (std::time::Instant::now(), ok));
     }
     ok
 }
@@ -558,7 +559,7 @@ fn usable_of_dir_uncached(ai: &str, dir: &Path) -> bool {
             }
         }
     }
-    !KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == dir)
+    !lock(&KEYCHAIN_FAILED).iter().any(|p| p == dir)
 }
 
 fn usable_of(ai: &str, name: &str) -> bool {
@@ -573,7 +574,7 @@ pub fn keychain_changed(ai: &str, name: &str) -> bool {
 static KEYCHAIN_CHANGED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 fn keychain_changed_in(home: &Path) -> bool {
-    let mut noted = KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut noted = lock(&KEYCHAIN_CHANGED);
     if noted.iter().any(|h| h == home) { return true; }
     let changed = !keychain_its_own(home, &paths::home_dir()) || (keychain_used() && list_file(home) == ListFile::Changed);
     if changed {
@@ -634,7 +635,7 @@ static NEW_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 static UNLOCKED_KEYCHAINS: LazyLock<Mutex<HashMap<PathBuf, Option<(SystemTime, u64)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn keychain_lock(home: &Path) -> Arc<Mutex<()>> {
-    KEYCHAIN_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(home.to_path_buf()).or_default().clone()
+    lock(&KEYCHAIN_LOCKS).get_or_insert_with(HashMap::new).entry(home.to_path_buf()).or_default().clone()
 }
 
 fn beside(file: &Path) -> PathBuf {
@@ -756,10 +757,10 @@ fn security_stand_in(home: &Path, feed: &str, stop: &dyn Fn() -> bool) -> bool {
 
 fn keychain_open(home: &Path, stop: &dyn Fn() -> bool) -> bool {
     if !keychain_used() { return true; }
-    let lock = keychain_lock(home);
-    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let turns = keychain_lock(home);
+    let _one = lock(&turns);
     let open = keychain_open_in(home, stop);
-    let mut failed = KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failed = lock(&KEYCHAIN_FAILED);
     failed.retain(|f| f != home);
     if !open && !stop() { failed.push(home.to_path_buf()); }
     drop(failed);
@@ -784,12 +785,12 @@ fn keychain_open_in(home: &Path, stop: &dyn Fn() -> bool) -> bool {
     let sig = keychain_sig(&file);
     #[cfg(not(test))]
     {
-        let cached = sig.is_some() && UNLOCKED_KEYCHAINS.lock().unwrap_or_else(|e| e.into_inner()).get(&file).is_some_and(|p| *p == sig);
+        let cached = sig.is_some() && lock(&UNLOCKED_KEYCHAINS).get(&file).is_some_and(|p| *p == sig);
         if cached { return true; }
     }
     let ok = security(home, unlock_feed(&key), stop) && security(home, settings_feed(), stop);
     if ok && sig.is_some() {
-        UNLOCKED_KEYCHAINS.lock().unwrap_or_else(|e| e.into_inner()).insert(file, sig);
+        lock(&UNLOCKED_KEYCHAINS).insert(file, sig);
     }
     ok
 }
@@ -1049,7 +1050,7 @@ fn with_stamp_map<R>(global: &Mutex<Option<StampMap>>, reset_field: bool, f: imp
         return (true, f(&mut m.lock().unwrap_or_else(|e| e.into_inner())));
     }
     let _ = reset_field;
-    (false, f(global.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new)))
+    (false, f(lock(&global).get_or_insert_with(HashMap::new)))
 }
 
 fn note_reset_at(key: (String, String), at: f64) {
@@ -1236,7 +1237,7 @@ impl TurnGate {
         TurnGate { st: Mutex::new(GateState { account: None, holders: Vec::new(), next: 1 }), cv: Condvar::new() }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, GateState> { self.st.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> { lock(&self.st) }
 
     /// The account turns run on now ("" for the user's own), if any turn holds the gate.
     pub fn running(&self) -> Option<String> { self.state().account.clone() }
@@ -1391,7 +1392,7 @@ pub fn state() -> Value {
     let lists = all_lists();
     let base_dir = base();
     let has_used = with_stamp_map(&USED, false, |m| !m.is_empty()).1;
-    let has_left = LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| !m.is_empty());
+    let has_left = lock(&LEFT).as_ref().is_some_and(|m| !m.is_empty());
     let mut out = Map::with_capacity(AIS.len());
     for (idx, ai) in AIS.iter().copied().enumerate() {
         let accounts: Vec<Value> = lists[idx].iter().enumerate().map(|(i, name)| {

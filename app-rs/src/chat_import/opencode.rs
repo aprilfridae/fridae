@@ -1,3 +1,4 @@
+use crate::store_util::{Fields, StrErr};
 use std::{
     collections::HashMap,
     fs,
@@ -32,8 +33,8 @@ const FIRST_V1: &str = "SELECT p.data FROM part p JOIN message m ON m.id = p.mes
 
 fn listed(conn: &Connection, table: &str, first: &str) -> Result<Vec<Found>, String> {
     let sql = format!("SELECT id, coalesce(title, ''), directory, time_updated FROM {table} WHERE parent_id IS NULL");
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, f64>(3)?))).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(&sql).str_err()?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, f64>(3)?))).str_err()?;
     let mut out = Vec::new();
     for (id, title, dir, updated) in rows.filter_map(Result::ok) {
         let said = first_said(conn, first, &id);
@@ -69,8 +70,8 @@ pub fn list(root: &Path) -> Result<Vec<Found>, String> {
 }
 
 fn rows(conn: &Connection, sql: &str, id: &str) -> Result<Vec<(String, Value)>, String> {
-    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(sql).str_err()?;
+    let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).str_err()?;
     Ok(rows.filter_map(Result::ok).filter_map(|(k, d)| Some((k, serde_json::from_str(&d).ok()?))).collect())
 }
 
@@ -102,21 +103,21 @@ fn newer(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
         }
     }
     let sql = format!("SELECT id, type, data FROM session_message WHERE session_id = ?1 AND seq < {} ORDER BY seq", end.unwrap_or(i64::MAX));
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let messages = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(&sql).str_err()?;
+    let messages = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))).str_err()?;
     for (message, kind, d) in messages.filter_map(Result::ok) {
         let Ok(d) = serde_json::from_str::<Value>(&d) else { continue };
         match kind.as_str() {
-            "user" => log.user(d["text"].as_str().unwrap_or(""), pictures(&d["files"])),
+            "user" => log.user(d.text("text"), pictures(&d["files"])),
             "assistant" => {
                 for c in parts.get(&message).into_iter().chain(d["content"].as_array()).flatten() {
                     match c["type"].as_str() {
-                        Some("text") => log.text(c["text"].as_str().unwrap_or("")),
-                        Some("tool") => tool(&mut log, c["name"].as_str().unwrap_or("tool"), c["id"].as_str().unwrap_or(""), &c["state"]),
+                        Some("text") => log.text(c.text("text")),
+                        Some("tool") => tool(&mut log, c["name"].as_str().unwrap_or("tool"), c.text("id"), &c["state"]),
                         _ => {}
                     }
                 }
-                log.error(d["error"]["message"].as_str().unwrap_or(""));
+                log.error(d["error"].text("message"));
             }
             _ => {}
         }
@@ -142,12 +143,12 @@ fn older(conn: &Connection, id: &str) -> Result<Vec<Value>, String> {
         }
         for p in own {
             match p["type"].as_str() {
-                Some("text") => log.text(p["text"].as_str().unwrap_or("")),
-                Some("tool") => tool(&mut log, p["tool"].as_str().unwrap_or("tool"), p["callID"].as_str().unwrap_or(""), &p["state"]),
+                Some("text") => log.text(p.text("text")),
+                Some("tool") => tool(&mut log, p["tool"].as_str().unwrap_or("tool"), p.text("callID"), &p["state"]),
                 _ => {}
             }
         }
-        log.error(m["error"]["data"]["message"].as_str().unwrap_or(""));
+        log.error(m["error"]["data"].text("message"));
     }
     Ok(log.finish())
 }

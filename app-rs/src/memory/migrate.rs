@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::{MemoryEntry, MemoryKind, MemoryStore, clean_legacy_content, clip_bytes, clip_chars, local_node_id, now_ms};
 use crate::{categories, paths::{self, PATHS}, projects, remote_common};
+use crate::store_util::Fields;
 
 const MARKER_FILE: &str = "migration.json";
 
@@ -219,7 +220,7 @@ fn migrate_list_notepads(path: &Path, key: &str, kind_tag: &str, store: &MemoryS
             }
         }
         if kind_tag == "agent" {
-            for (idx, val) in item["reflections"].as_array().into_iter().flatten().enumerate() {
+            for (idx, val) in item.items("reflections").enumerate() {
                 if let Some(text) = val.as_str() {
                     let mid = format!("reflection/agent/{id}/reflection-{idx}");
                     push_entry(store, report, &mid, MemoryKind::Reflection, &format!("{name} reflection"), text, None, vec!["agent".into(), "reflection".into()], "migrated:agent-reflection");

@@ -11,6 +11,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::paths;
+use crate::store_util::StrErr;
 
 /// Maximum attachment size (10 GB) — creative workflows routinely handle huge stems, renders, PSDs, and videos.
 pub const MAX_BYTES: u64 = 10_000_000_000;
@@ -502,7 +503,7 @@ fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>)
     let size_s = human_size(len);
     let mut info = Info { name: name.clone(), kind: "doc".into(), label: label.clone(), read: shown.clone(), note: format!("document ({size_s})") };
     if OFFICE_EXT.contains(&ext.as_str()) && len <= MAX_INLINE_DECODE {
-        match fs::read(&path).map_err(|e| e.to_string()).and_then(|raw| extract_office_text(&raw, &ext)) {
+        match fs::read(&path).str_err().and_then(|raw| extract_office_text(&raw, &ext)) {
             Ok(text) if fs::write(format!("{shown}.txt"), &text).is_ok() => {
                 info.read = format!("{shown}.txt");
                 info.note = format!("text extracted from {label} ({size_s}); the original file is at {shown}");
@@ -574,12 +575,12 @@ fn extract_office_text(raw: &[u8], ext: &str) -> Result<String, String> {
         let text = RTF_CTRL_RE.replace_all(&text, "");
         return Ok(text.replace(['{', '}'], "").trim().to_string());
     }
-    let mut zip = zip::ZipArchive::new(Cursor::new(raw)).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(raw)).str_err()?;
     let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|c| c.to_string())).collect();
     let mut left = UNPACKED_MAX;
     let mut part = |name: &str| -> Result<String, String> {
         let mut bytes = Vec::new();
-        zip.by_name(name).map_err(|e| e.to_string())?.take(left + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        zip.by_name(name).str_err()?.take(left + 1).read_to_end(&mut bytes).str_err()?;
         left = left.checked_sub(bytes.len() as u64).ok_or(TOO_BIG_UNPACKED)?;
         Ok(String::from_utf8_lossy(&bytes).to_string())
     };

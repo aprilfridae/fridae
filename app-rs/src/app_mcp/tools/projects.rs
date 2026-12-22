@@ -10,6 +10,7 @@ use crate::app_mcp::{
     Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, clean_ws, events, fail, obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def, trim_opt_str,
 };
 use crate::{agents, projects};
+use crate::store_util::Fields;
 
 pub fn defs() -> Vec<ToolDef> {
     vec![
@@ -50,7 +51,7 @@ fn labels_delete(_: &Map<String, Value>) -> (Labels, Summary) { words("Remove", 
 
 /// A project as agents see it, from `projects::describe`.
 fn item(d: &Value) -> Value {
-    let (path, name) = (d["path"].as_str().unwrap_or(""), d["name"].as_str().unwrap_or(""));
+    let (path, name) = (d.text("path"), d.text("name"));
     let id = project_id(path);
     json!({"projectId": id, "name": name, "path": path, "kind": if d["kind"] == "game" { "roblox" } else { "plain" }, "git": d["git"] == true, "link": project_link(&id, name)})
 }
@@ -81,7 +82,7 @@ fn chats_in(path: &str) -> Vec<Value> {
         .collect();
     let saved = agents::history();
     for c in saved.iter().filter(|c| c["project"].as_str().is_some_and(|p| projects::same(p, path))).take(SAVED_MOST) {
-        let (id, title) = (c["id"].as_str().unwrap_or(""), c["name"].as_str().unwrap_or("Chat"));
+        let (id, title) = (c.text("id"), c["name"].as_str().unwrap_or("Chat"));
         out.push(json!({"chatId": id, "title": title, "link": chat_link(id, title), "open": false}));
     }
     out
@@ -95,7 +96,7 @@ pub(super) fn list(_call: &Call, args: &Map<String, Value>) -> Outcome {
 }
 
 fn chip_of(out: &Value) -> Value {
-    project_chip(out["projectId"].as_str().unwrap_or(""), out["name"].as_str().unwrap_or(""))
+    project_chip(out.text("projectId"), out.text("name"))
 }
 
 fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
@@ -173,7 +174,7 @@ fn create(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
     };
     let d = made.map_err(|e| fail("invalid_request", e))?;
-    let path = d["path"].as_str().unwrap_or("").to_string();
+    let path = d.text("path").to_string();
     if projects::describe(&path)["name"].as_str() != Some(title.as_str()) {
         let _ = projects::rename(&path, &title);
     }
@@ -198,7 +199,7 @@ fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
         return Err(fail("invalid_request", "Pass title or kind."));
     }
     let caller = access::writing_caller(call.scope)?;
-    let old = projects::describe(&path)["name"].as_str().unwrap_or("").to_string();
+    let old = projects::describe(&path).text("name").to_string();
     let shown = title.clone().unwrap_or_else(|| old.clone());
     let rename_line = title.as_ref().map(|t| format!("Rename {} to {}. Its folder keeps its own name.", quote(&old), quote(t)));
     let kind_line = kind.as_ref().map(|k| match k.as_str() {
@@ -231,7 +232,7 @@ fn delete(call: &Call, args: &Map<String, Value>) -> Outcome {
     if !force && !chats_in(&path).is_empty() {
         return Err(fail("invalid_request", "This project has chats. Pass force: true to remove it anyway; its folder and chats stay."));
     }
-    let name = projects::describe(&path)["name"].as_str().unwrap_or("").to_string();
+    let name = projects::describe(&path).text("name").to_string();
     let card = CardSpec { title: "Remove project".into(), text: format!("Take {} off your projects. The folder and its chats stay.", quote(&name)), allow: "Remove it".into() };
     access::environment_gate(call, &caller, card, true)?;
     // only off the list: the folder and its chats stay (never `projects::delete`)

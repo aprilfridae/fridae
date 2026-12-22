@@ -44,6 +44,7 @@ import { V, cancelVoice } from "./voiceNote";
 import { openRoutines, openSetup } from "../windows";
 import { speakReplyIfWanted, stopVoice, toggleVoice, toggleVoiceMode, toggleVoiceSpeak, voice } from "./voice";
 import { ShortsChips, StyleMenu, VoiceMenu } from "./ShortsMenus";
+import { line, solid } from "../ui/icons";
 
 const byId = (id: string) => document.getElementById(id);
 export const effortWord = (id: string) => wayName(id);
@@ -240,7 +241,7 @@ export function ModelPickerPanel({
           <button type="button" class={"pk-cmp" + (multi.active ? " on" : "")} aria-pressed={multi.active ? "true" : "false"}
             title="Pick several models to send one prompt to each, side by side in separate worktrees."
             onClick={multi.onToggleCompare}>
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><rect x="1.5" y="1.5" width="3.5" height="9" rx="1" /><rect x="7" y="1.5" width="3.5" height="9" rx="1" /></svg>
+            {line(12, 12, 1.4, <><rect x="1.5" y="1.5" width="3.5" height="9" rx="1" /><rect x="7" y="1.5" width="3.5" height="9" rx="1" /></>)}
             Compare models
           </button>
           {multi.selected.length >= 2 ? (
@@ -252,7 +253,7 @@ export function ModelPickerPanel({
       )}
       <div class="model-menu" id={ids?.modelMenu} role="listbox" aria-label="Model">
         <label class="mfind">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
+          {line(16, 16, 1.5, <><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></>)}
           <input type="search" placeholder={"Search " + aiLabel + " models"} aria-label="Search models" value={q} onInput={(e) => setFind({ ai, q: e.currentTarget.value })} />
         </label>
         <div class="mlist" key={ai}>
@@ -422,10 +423,10 @@ function QuoteChip({ q }: { q: ReplyQuote }) {
       <span class="cq-acts">
         <button type="button" class="cq-btn" aria-label={q.comment ? "Edit comment" : "Add comment"} title={q.comment ? "Edit comment" : "Add comment"} aria-pressed={editing ? "true" : "false"}
           onMouseDown={(e) => e.preventDefault()} onClick={() => { if (editing) cancel(); else startEdit(); }}>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L6 12.2l-2.8.6.6-2.8 7.5-7.3Z" /></svg>
+          {line(12, 16, 1.5, "M11.3 2.7a1.5 1.5 0 0 1 2.1 2.1L6 12.2l-2.8.6.6-2.8 7.5-7.3Z")}
         </button>
         <button type="button" class="cq-btn" aria-label="Remove quote" title="Remove quote" onMouseDown={(e) => e.preventDefault()} onClick={() => { removeQuote(q.id); poke(); }}>
-          <svg width="11" height="11" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2 2 8" /></svg>
+          {line(11, 10, 1.6, "M2 2l6 6M8 2 2 8")}
         </button>
       </span>
     </div>
@@ -719,7 +720,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
         <div class="cm-glass" aria-hidden="true" />
         <div class="c-bar" onWheel={scrollFromBar}>
           <span class="c-picks">
-            <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" /></svg></button></span>
+            <span class="pick"><button class="c-add" id="add" aria-haspopup="menu" aria-expanded={C.pop === "add" ? "true" : "false"} aria-controls={C.pop === "add" ? "add-menu" : undefined} aria-label="Add files" title={`Add images, documents or video clips. You can also paste them or drop them on the window. Long text becomes a .txt file; ${MAC ? "⌘⇧V" : "Ctrl+Shift+V"} pastes it inline.`} onClick={pop("add")}>{line(16, 16, 1.5, "M8 3.5v9M3.5 8h9")}</button></span>
             <MachineChip p={p} serverName={agent?.serverName} onServer={agent?.onMachine} />
             <TreeChip p={p} />
             <span class="pick">
@@ -743,7 +744,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
             <span class="pick">
               <button class="chip" id="mode" aria-haspopup="menu" aria-expanded={C.pop === "mode" ? "true" : "false"} aria-controls={C.pop === "mode" ? "mode-menu" : undefined} onClick={pop("mode")}
                 aria-label="Turn options" title={extras.length ? extras.join(", ") : "Turn options"}>
-                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M2 5h6m3 0h3M2 11h2m3 0h7"/><circle cx="9.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></svg>{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}
+                {line(15, 16, 1.4, <><path d="M2 5h6m3 0h3M2 11h2m3 0h7"/><circle cx="9.5" cy="5" r="1.5"/><circle cx="5.5" cy="11" r="1.5"/></>)}{extras.length > 0 && <span class="extra">{"+" + extras.length}</span>}
               </button>
             </span>
           </span>
@@ -773,7 +774,7 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
                   <AiLogo ai={t.ai} size={13} />
                   <span>{t.label}</span>
                   <button type="button" aria-label={"Remove " + t.label} title={"Remove " + t.label} onClick={() => removeTarget(t.key)}>
-                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2 2 8" /></svg>
+                    {line(10, 10, 1.5, "M2 2l6 6M8 2 2 8")}
                   </button>
                 </span>
               ))}
@@ -831,11 +832,9 @@ export function Dock({ agent, relayoutRef }: { agent?: AgentComposer; relayoutRe
             <button type="button" class={"v-ico" + (v.speak ? " on" : "")} aria-pressed={v.speak ? "true" : "false"}
               aria-label={v.speak ? "Turn off voice replies" : "Read replies aloud"} title={v.speak ? "Voice replies on" : "Read replies aloud"}
               onClick={() => toggleVoiceSpeak()}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                {v.speak
+              {solid(14, 24, <>{v.speak
                   ? <path d="M3 9v6h4l5 4.5V4.5L7 9H3Zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.49 4.49 0 0 0 16.5 12ZM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77Z" />
-                  : <path d="M3 9v6h4l5 4.5V4.5L7 9H3Zm13.59 3 2.7 2.7-1.41 1.41L15.17 13.4l-2.7 2.7-1.42-1.41 2.71-2.7-2.71-2.7 1.42-1.41 2.7 2.7 2.71-2.7 1.41 1.41L16.59 12Z" />}
-              </svg>
+                  : <path d="M3 9v6h4l5 4.5V4.5L7 9H3Zm13.59 3 2.7 2.7-1.41 1.41L15.17 13.4l-2.7 2.7-1.42-1.41 2.71-2.7-2.71-2.7 1.42-1.41 2.7 2.7 2.71-2.7 1.41 1.41L16.59 12Z" />}</>)}
             </button>
             <button type="button" class="v-stop" onClick={() => stopVoice()}>Done</button>
           </div>

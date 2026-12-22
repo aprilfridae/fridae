@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 
 pub use crate::live::{CLOSE_WAIT, IDLE, KEEP, Line, Live};
 use crate::{live::backoff_secs, paths};
+use crate::store_util::{Fields, lock};
 
 const REFRESH_TTL_SECS: u64 = 5 * 60;
 const BINARY_CHECK_SECS: u64 = 30;
@@ -42,7 +43,7 @@ static MODELS: Mutex<ModelCache> = Mutex::new(ModelCache {
 static LOADING: AtomicBool = AtomicBool::new(false);
 
 fn lock_models() -> std::sync::MutexGuard<'static, ModelCache> {
-    MODELS.lock().unwrap_or_else(|e| e.into_inner())
+    lock(&MODELS)
 }
 
 fn binary_fingerprint() -> Option<BinaryFp> {
@@ -62,7 +63,7 @@ fn refresh_due(empty: bool, elapsed_secs: Option<u64>, failures: u32, binary_cha
 }
 
 fn model_choices(reply: &Value) -> Vec<(String, String)> {
-    reply["models"].as_array().into_iter().flatten().filter_map(|m| {
+    reply.items("models").filter_map(|m| {
         let value = m["value"].as_str()?;
         let id = m["resolvedModel"].as_str().filter(|id| crate::expert_ai::model_id_ok(id)).unwrap_or(value);
         let label = m["displayName"].as_str()?.trim();

@@ -16,6 +16,7 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use crate::paths;
+use crate::store_util::{Fields, lock};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -121,9 +122,9 @@ pub fn claude_usage_windows(resp: &Value) -> Option<Vec<Value>> {
         let (label, length) = claude_named(id).unwrap_or_default();
         out.push(window(id, label, used / 100.0, w["resets_at"].as_str().and_then(iso_secs).unwrap_or(0.0), length));
     }
-    for m in r["model_scoped"].as_array().into_iter().flatten() {
+    for m in r.items("model_scoped") {
         let (Some(name), Some(used)) = (
-            m["display_name"].as_str().map(str::trim).filter(|n| !n.is_empty()),
+            m.filled("display_name"),
             m["utilization"].as_f64().filter(|u| u.is_finite()),
         ) else { continue };
         let id = scoped_id(name);
@@ -202,10 +203,10 @@ fn codex_snapshot(snap: &Value) -> Vec<Value> {
 
 pub fn gemini_windows(line: &Value) -> Vec<Value> {
     let mut out = Vec::new();
-    for g in line["command"]["data"]["groups"].as_array().into_iter().flatten() {
-        let buckets: Vec<&Value> = g["buckets"].as_array().into_iter().flatten().collect();
+    for g in line["command"]["data"].items("groups") {
+        let buckets: Vec<&Value> = g.items("buckets").collect();
         let resets = |b: &Value| b["reset_time"].as_str().and_then(iso_secs).filter(|t| *t > 0.0).unwrap_or(0.0);
-        let name = g["name"].as_str().unwrap_or("").trim();
+        let name = g.text("name").trim();
         let gemini = name.eq_ignore_ascii_case("gemini models") || name.eq_ignore_ascii_case("gemini");
         if !gemini && buckets.iter().all(|b| b["remaining_fraction"].as_f64().is_none_or(|r| r >= 1.0) && resets(b) == 0.0) {
             continue;
@@ -285,11 +286,11 @@ pub fn note_activity() {
 }
 
 pub fn stale(max_age: Duration) -> bool {
-    LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t.elapsed() >= max_age)
+    lock(&LAST_PROBE).is_none_or(|t| t.elapsed() >= max_age)
 }
 
 fn probe_remaining(max_age: Duration) -> Option<Duration> {
-    let elapsed = (*LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()))?.elapsed();
+    let elapsed = (*lock(&LAST_PROBE))?.elapsed();
     max_age.checked_sub(elapsed).filter(|d| !d.is_zero())
 }
 
@@ -306,7 +307,7 @@ pub(crate) fn quota_pool(ai: &str, model: Option<&str>) -> Option<&'static str> 
 }
 
 pub fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
-    let id = window["id"].as_str().unwrap_or("");
+    let id = window.text("id");
     if matches!(id, "five_hour" | "seven_day" | "monthly" | "session" | "primary" | "secondary") || !id.contains('_') {
         return true;
     }
@@ -405,11 +406,11 @@ fn read_arc() -> Arc<Map<String, Value>> {
     let path = file();
     let sig = crate::store_util::FileSig::of(&path);
     if !sig.exists {
-        *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *lock(&STORE_CACHE) = None;
         return EMPTY_STORE.clone();
     }
     if !(cfg!(test) && sig.coarse_and_recent()) {
-        let guard = STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&STORE_CACHE);
         if let Some(hit) = guard.as_ref().filter(|c| c.0 == path && c.1 == sig) {
             return hit.2.clone();
         }
@@ -420,7 +421,7 @@ fn read_arc() -> Arc<Map<String, Value>> {
             .and_then(|v| v["accounts"].as_object().cloned())
             .unwrap_or_default(),
     );
-    *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, sig, map.clone()));
+    *lock(&STORE_CACHE) = Some((path, sig, map.clone()));
     map
 }
 
@@ -431,11 +432,11 @@ fn read() -> Map<String, Value> {
 fn write(store: &Map<String, Value>) {
     let path = file();
     let _ = crate::store_util::atomic_write_json_fast(&path, &json!({"accounts": store}), false);
-    *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), crate::store_util::FileSig::of(&path), Arc::new(store.clone())));
+    *lock(&STORE_CACHE) = Some((path.clone(), crate::store_util::FileSig::of(&path), Arc::new(store.clone())));
 }
 
 fn mutate_store<R>(f: impl FnOnce(&mut Map<String, Value>) -> (bool, R)) -> R {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock(&LOCK);
     let mut store = read();
     let (dirty, out) = f(&mut store);
     if dirty { write(&store); }
@@ -503,7 +504,7 @@ pub fn shape(store: &Map<String, Value>, now: f64, place: &dyn Fn(&str, &str) ->
     for e in store.values() {
         let (Some(ai), Some(account)) = (e["ai"].as_str(), e["account"].as_str()) else { continue };
         let Some((label, n)) = place(ai, account) else { continue };
-        let windows: Vec<Value> = e["windows"].as_array().into_iter().flatten()
+        let windows: Vec<Value> = e.items("windows")
             .filter(|w| active_window(w, now))
             .map(|w| json!({"id": w["id"], "label": w["label"], "used": w["used"], "resets": w["resets"], "length": w["length"]}))
             .collect();
@@ -538,7 +539,7 @@ pub(crate) fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) ->
         std::thread::spawn(move || {
             let mut all = Vec::new();
             let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut err, 64 * 1024), &mut all);
-            *keep.lock().unwrap_or_else(|e| e.into_inner()) = String::from_utf8_lossy(&all).to_string();
+            *lock(&keep) = String::from_utf8_lossy(&all).to_string();
             let _ = std::io::copy(&mut err, &mut std::io::sink());
         });
     }
@@ -569,7 +570,7 @@ pub(crate) fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) ->
     crate::procs::forget(pid);
     let read_by = Instant::now() + Duration::from_millis(500);
     while Instant::now() < read_by && Arc::strong_count(&err_text) > 1 { std::thread::sleep(Duration::from_millis(20)); }
-    let err = err_text.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let err = lock(&err_text).clone();
     answer.map_err(|why| (why, err))
 }
 
@@ -710,7 +711,7 @@ pub fn probe_all() -> bool {
         true
     };
     if !probe_multi("claude", probe_claude) || !probe_multi("gemini", probe_gemini) || !probe_multi("codex", probe_codex) { return false; }
-    *LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    *lock(&LAST_PROBE) = Some(Instant::now());
     ok
 }
 

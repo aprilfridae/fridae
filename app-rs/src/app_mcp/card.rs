@@ -17,6 +17,7 @@ use serde_json::json;
 
 use super::{Failure, fail};
 use crate::agents;
+use crate::store_util::lock;
 
 /// What the card says: a title naming the action ("Rename project"), one plain sentence, and the allow button's words
 /// ("Rename it"; the quieter button is always "Don't").
@@ -75,7 +76,7 @@ pub fn wait_for(ai: &str) -> Duration {
 static PENDING: Mutex<Option<HashMap<String, (String, Option<bool>)>>> = Mutex::new(None);
 
 fn pending<R>(f: impl FnOnce(&mut HashMap<String, (String, Option<bool>)>) -> R) -> R {
-    f(PENDING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+    f(lock(&PENDING).get_or_insert_with(HashMap::new))
 }
 
 /// Shows the card in the chat and holds the call until the user answers, the run ends, the call is cancelled, or the

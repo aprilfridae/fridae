@@ -22,6 +22,7 @@ use crate::app_mcp::{
     Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, call_tool, exposure, fail, keys, listable, obj_schema, prop_int, prop_str_max, registry, tool_def,
 };
 use crate::paths::{self, Start};
+use crate::store_util::{Fields, lock};
 
 const MAX_CODE_CHARS: usize = 65_536;
 const DEFAULT_TIMEOUT_SECS: i64 = 30;
@@ -198,7 +199,7 @@ fn handle_rpc_request(ctx: &RpcContext, calls_used: &mut usize, req: &Value) -> 
     if ctx.cancelled.load(Ordering::SeqCst) {
         return json!({"ok": false, "code": "cancelled", "error": "Execution was cancelled."});
     }
-    match req.get("op").and_then(Value::as_str).unwrap_or("") {
+    match req.text("op") {
         "list" => {
             let is_standing = crate::server_agents::is_standing_chat(&ctx.scope.chat);
             let tools: Vec<Value> = listable()
@@ -212,7 +213,7 @@ fn handle_rpc_request(ctx: &RpcContext, calls_used: &mut usize, req: &Value) -> 
             if *calls_used >= MAX_RPC_CALLS {
                 return json!({"ok": false, "code": "invalid_request", "error": format!("Exceeded maximum of {MAX_RPC_CALLS} tool calls per execute_code run.")});
             }
-            let Some(name) = req.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+            let Some(name) = req.filled("name") else {
                 return json!({"ok": false, "code": "invalid_request", "error": "Tool name is required."});
             };
             if BLOCKED_INNER_TOOLS.contains(&name) {
@@ -252,7 +253,7 @@ fn handle_rpc_request(ctx: &RpcContext, calls_used: &mut usize, req: &Value) -> 
                 Err((code, msg)) => json!({"ok": false, "code": format!("rpc_{code}"), "error": msg}),
             };
             let ok = reply.get("ok").and_then(Value::as_bool).unwrap_or(false);
-            ctx.call_log.lock().unwrap_or_else(|e| e.into_inner()).push(json!({"tool": name, "ok": ok, "ms": ms}));
+            lock(&ctx.call_log).push(json!({"tool": name, "ok": ok, "ms": ms}));
             reply
         }
         other => json!({"ok": false, "code": "invalid_request", "error": format!("Unknown RPC op: {other}")}),
@@ -422,7 +423,7 @@ fn run_exec(call: &Call, args: &Map<String, Value>) -> Outcome {
     if let Some(h) = stdin_handle { let _ = h.join(); }
     let (stdout, stdout_truncated) = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
     let (stderr, stderr_truncated) = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-    let calls = call_log.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let calls = lock(&call_log).clone();
     let duration_ms = started.elapsed().as_millis() as u64;
 
     if was_cancelled {

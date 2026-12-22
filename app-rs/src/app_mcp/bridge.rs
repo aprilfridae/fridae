@@ -3,6 +3,7 @@
 //! (`FRIDAE_MCP_ENDPOINT`, with `FRIDAE_MCP_AUTHORIZATION` and, when set, `FRIDAE_MCP_TOOL_EXPOSURE`), and every message
 //! of each answer is written to stdout as one line. The key arrives in the environment only and is never printed.
 
+use crate::store_util::{StrErr, lock};
 use std::io::{BufRead, Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -100,10 +101,10 @@ pub fn http_send(method: &str, cfg: &BridgeConfig, headers: &Headers, body: &str
     } else {
         hdrs!(agent.post(&cfg.endpoint)).send(body.as_bytes())
     }
-    .map_err(|e| e.to_string())?;
+    .str_err()?;
     let status = resp.status().as_u16();
     let headers = resp.headers().iter().map(|(n, v)| (n.as_str().to_string(), v.to_str().unwrap_or("").to_string())).collect();
-    let body = resp.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().map_err(|e| e.to_string())?;
+    let body = resp.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().str_err()?;
     Ok(HttpAnswer { status, headers, body })
 }
 
@@ -161,13 +162,13 @@ impl Gate {
         Arc::new(Gate { open: Mutex::new(false), opened: Condvar::new() })
     }
     fn wait(&self) {
-        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        let mut open = lock(&self.open);
         while !*open {
             open = self.opened.wait(open).unwrap_or_else(|e| e.into_inner());
         }
     }
     fn release(&self) {
-        *self.open.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        *lock(&self.open) = true;
         self.opened.notify_all();
     }
 }
@@ -192,7 +193,7 @@ struct Shared<'a> {
 
 impl Shared<'_> {
     fn write(&self, message: &Value) {
-        let mut out = self.output.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = lock(&self.output);
         let _ = writeln!(out, "{message}");
         let _ = out.flush();
     }
@@ -210,10 +211,10 @@ impl Shared<'_> {
         if let Some(e) = &self.cfg.exposure {
             h.push(("fridae-tool-exposure".into(), e.clone()));
         }
-        if let Some(s) = self.session.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(s) = lock(&self.session).clone() {
             h.push(("mcp-session-id".into(), s));
         }
-        if let Some(v) = self.protocol.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(v) = lock(&self.protocol).clone() {
             h.push(("mcp-protocol-version".into(), v));
         }
         h
@@ -231,7 +232,7 @@ impl Shared<'_> {
             }
         };
         if let Some(s) = header(&answer.headers, "mcp-session-id") {
-            *self.session.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.to_string());
+            *lock(&self.session) = Some(s.to_string());
         }
         if !(200..300).contains(&answer.status) {
             if let Some(id) = id {
@@ -248,7 +249,7 @@ impl Shared<'_> {
                     };
                     for entry in entries {
                         if let Some(v) = protocol_version_of(&entry) {
-                            *self.protocol.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+                            *lock(&self.protocol) = Some(v);
                         }
                         self.write(&entry);
                     }
@@ -270,7 +271,7 @@ struct Place<'a>(&'a (Mutex<usize>, Condvar));
 impl<'a> Place<'a> {
     fn take(pool: &'a (Mutex<usize>, Condvar)) -> Place<'a> {
         let (n, freed) = pool;
-        let mut n = n.lock().unwrap_or_else(|e| e.into_inner());
+        let mut n = lock(&n);
         while *n >= MOST_AT_ONCE {
             n = freed.wait(n).unwrap_or_else(|e| e.into_inner());
         }
@@ -282,7 +283,7 @@ impl<'a> Place<'a> {
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         let (n, freed) = self.0;
-        *n.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        *lock(&n) -= 1;
         freed.notify_one();
     }
 }
@@ -376,7 +377,7 @@ pub fn run(input: impl BufRead, output: Arc<Mutex<dyn Write + Send>>, cfg: &Brid
         }
     });
     // every request is over (the scope waited for them): end the session, if one was made
-    if shared.session.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+    if lock(&shared.session).is_some() {
         let mut h = shared.headers();
         h.retain(|(n, _)| n != "content-type");
         let _ = send("DELETE", cfg, &h, "");

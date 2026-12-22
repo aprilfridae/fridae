@@ -11,6 +11,7 @@ pub mod projects;
 pub mod settings;
 pub mod theme;
 mod swarm;
+use crate::store_util::Fields;
 pub(super) use swarm::failure_label as swarm_failure_label;
 
 use serde_json::{Map, Value, json};
@@ -59,8 +60,8 @@ fn sanitize_now_text(raw: &str) -> String {
 
 /// The block itself: up to `NOW_MOST` of each, within `NOW_BYTES`, and how many more there are.
 pub fn now_block(projects: &[Value], chats: &[Value], current: &str) -> String {
-    let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").replace(['\n', '\r'], " ");
-    let clean = |v: &Value, k: &str| sanitize_now_text(v[k].as_str().unwrap_or(""));
+    let s = |v: &Value, k: &str| v.text(k).replace(['\n', '\r'], " ");
+    let clean = |v: &Value, k: &str| sanitize_now_text(v.text(k));
     let project_lines: Vec<String> = projects.iter().map(|p| format!("- {} · {} · {}", clean(p, "name"), s(p, "projectId"), s(p, "link"))).collect();
     let chat_lines: Vec<String> = chats
         .iter()
@@ -130,7 +131,7 @@ pub(crate) fn default_project(caller: &super::access::Caller) -> Option<String> 
 
 /// A project's name as the user sees it, to find the same project on another computer.
 pub(crate) fn project_name(path: &str) -> Option<String> {
-    crate::projects::describe(path)["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)
+    crate::projects::describe(path).filled("name").map(str::to_string)
 }
 
 pub(crate) fn reads(_: &Map<String, Value>) -> Access {
@@ -167,7 +168,7 @@ pub(crate) fn cut(s: &str, max: usize) -> String {
 
 /// A string argument, trimmed; None when missing or empty.
 pub(crate) fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    args.filled(key)
 }
 
 /// A string argument that must be a string when given.

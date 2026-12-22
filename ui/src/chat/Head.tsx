@@ -19,7 +19,7 @@ import { connections } from "../promos/data";
 import { shortsAccount } from "../promos/library";
 import { shortsCrumb, ShortsTools } from "../promos/ShortsTools";
 import { Skyline } from "../project/Skyline";
-import { Chevron, ChangesIcon } from "../ui/icons";
+import { ChangesIcon, Chevron, line } from "../ui/icons";
 import { askDeleteChat } from "../sidebar/DeleteChat";
 import { exportChat } from "./convo";
 import { Stars } from "./Twinkle";
@@ -182,7 +182,7 @@ function metaOf(p: any): string {
   return text;
 }
 
-const ARROW = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 1.5v7M1.5 5.5 5 9l3.5-3.5" /></svg>;
+const ARROW = line(10, 10, 1.6, "M5 1.5v7M1.5 5.5 5 9l3.5-3.5");
 function Latest({ busy }: { busy: boolean }) {
   return (
     <div class={"hf-latest" + (busy ? " busy" : "")}>
@@ -338,7 +338,7 @@ export function ChatActions({
 }
 
 function ActionIcon({ path }: { path: string }) {
-  return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={path}/></svg>;
+  return line(17, 24, 1.6, path);
 }
 
 function ChatSettings({ children }: { children: import("preact").ComponentChildren }) {

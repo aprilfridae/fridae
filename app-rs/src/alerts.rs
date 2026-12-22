@@ -11,6 +11,7 @@ use std::sync::{
 use serde_json::{Value, json};
 
 use crate::paths;
+use crate::store_util::lock;
 
 /// The setting's key in the settings file: on unless set to false.
 pub const KEY: &str = "alerts";
@@ -37,7 +38,7 @@ pub fn set_window(hook: impl Fn(WindowAsk) + Send + 'static) {
 
 fn ask_window(what: WindowAsk) {
     if let Some(h) = WINDOW.get() {
-        (h.lock().unwrap_or_else(|e| e.into_inner()))(what);
+        (lock(&h))(what);
     }
 }
 

@@ -16,9 +16,10 @@ use serde_json::{Value, json};
 use crate::{
     acp::Host,
     antigravity::{Out, pictures_in},
-    live::{Live, is_picture_tool, lock, push_tool_out},
+    live::{Live, is_picture_tool, push_tool_out},
     paths,
 };
+use crate::store_util::{Fields, lock};
 
 const INIT_WAIT: Duration = Duration::from_secs(30);
 const THREAD_WAIT: Duration = Duration::from_secs(30);
@@ -225,7 +226,7 @@ pub fn interrupt(live: &Arc<Live>) -> bool {
 /// Handles any unexpected server-initiated JSON-RPC request so `codex app-server` never deadlocks waiting for a reply.
 fn reply_server_request(live: &Live, msg: &Value, full: bool) {
     let Some(id) = msg.get("id").filter(|v| !v.is_null()) else { return };
-    let method = msg["method"].as_str().unwrap_or("");
+    let method = msg.text("method");
     let decision = if full { "accept" } else { "decline" };
     let reply = match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
@@ -333,13 +334,13 @@ impl StreamTurn {
         match method {
             "item/agentMessage/delta" => {
                 if let Some(delta) = params["delta"].as_str().filter(|d| !d.is_empty()) {
-                    let id = params["itemId"].as_str().unwrap_or("").to_string();
+                    let id = params.text("itemId").to_string();
                     self.streamed_text.entry(id).or_default().push_str(delta);
                     out.push(Out::TextDelta(delta.to_string()));
                 }
             }
             "item/reasoning/summaryPartAdded" => {
-                let id = params["itemId"].as_str().unwrap_or("");
+                let id = params.text("itemId");
                 let idx = params["summaryIndex"].as_u64().unwrap_or(0);
                 if idx > 0 && self.streamed_reasoning.contains(id) {
                     out.push(Out::ThinkingDelta("\n\n".to_string()));
@@ -347,7 +348,7 @@ impl StreamTurn {
             }
             "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
                 if let Some(delta) = params["delta"].as_str().filter(|d| !d.is_empty()) {
-                    let id = params["itemId"].as_str().unwrap_or("").to_string();
+                    let id = params.text("itemId").to_string();
                     self.streamed_reasoning.insert(id);
                     out.push(Out::ThinkingDelta(delta.to_string()));
                 }
@@ -355,8 +356,8 @@ impl StreamTurn {
             "item/started" | "item/completed" => {
                 let done = method == "item/completed";
                 let item = &params["item"];
-                let id = item["id"].as_str().unwrap_or("").to_string();
-                let kind = item["type"].as_str().unwrap_or("");
+                let id = item.text("id").to_string();
+                let kind = item.text("type");
                 if done {
                     self.open_tools.remove(&id);
                     self.long_tools.remove(&id);
@@ -418,7 +419,7 @@ impl StreamTurn {
                     }
                     "mcpToolCall" => {
                         let tname = item["tool"].as_str().or(item["name"].as_str()).unwrap_or("a tool");
-                        let server = item["server"].as_str().unwrap_or("");
+                        let server = item.text("server");
                         if matches!(server, "fridae" | "fridae-direct") {
                             if !done {
                                 self.open_tools.insert(id.clone());

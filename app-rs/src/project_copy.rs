@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::projects;
+use crate::store_util::{Fields, err_json, lock};
 
 /// Folders that are downloaded or built again on each computer: never copied.
 const SKIP_DIRS: &[&str] = &["node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".gradle", ".next", ".turbo", ".parcel-cache", "build-out"];
@@ -286,13 +287,13 @@ fn target(name: &str, kind: Option<&str>) -> Result<String, String> {
         return Err("That project has no name to copy it under.".into());
     }
     if let Some(p) = projects::list().into_iter().find(|p| p["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(name))) {
-        return Ok(p["path"].as_str().unwrap_or("").to_string());
+        return Ok(p.text("path").to_string());
     }
     let folder: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).collect();
     let parent = if projects::kind_word(kind) == Some("plain") { projects::default_parent_plain() } else { projects::default_parent() };
     let dir = parent.join(folder.trim());
     let made = if dir.is_dir() { projects::add(&dir.display().to_string(), kind) } else { projects::create(name, Some(&parent.display().to_string()), false, kind) };
-    made.map(|p| p["path"].as_str().unwrap_or("").to_string())
+    made.map(|p| p.text("path").to_string())
 }
 
 fn ok(mut v: Value) -> Value {
@@ -301,13 +302,13 @@ fn ok(mut v: Value) -> Value {
 }
 
 fn refused(why: impl Into<String>) -> Value {
-    json!({"ok": false, "error": why.into()})
+    err_json(why.into())
 }
 
 /// `POST /api/project-copy` (all but `copy`, which `copy` itself sends to each computer). Only a project on this
 /// computer's list is read or written.
 pub fn api(body: &Value) -> Value {
-    let path = body["path"].as_str().unwrap_or("").to_string();
+    let path = body.text("path").to_string();
     // The page's coordinator may be either peer or a third computer. Only
     // the source can resolve its local workspace lease.
     if body["action"] == "copy" { return copy(body); }
@@ -321,13 +322,13 @@ pub fn api(body: &Value) -> Value {
         };
     }
     let known = !path.is_empty() && projects::known(&path);
-    match body["action"].as_str().unwrap_or("") {
+    match body.text("action") {
         // how far a copy this app is running has got (`copy` with that `job`), for the page while it waits
-        "progress" => match PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).get(body["job"].as_str().unwrap_or("")) {
+        "progress" => match lock(&PROGRESS).get(body.text("job")) {
             Some(&(done, total)) => ok(json!({"done": done, "total": total})),
             None => refused("No such copy."),
         },
-        "target" => match target(body["name"].as_str().unwrap_or(""), body["kind"].as_str()) {
+        "target" => match target(body.text("name"), body["kind"].as_str()) {
             Ok(p) => on(&p, body),
             Err(e) => refused(e),
         },
@@ -342,7 +343,7 @@ pub fn on(path: &str, body: &Value) -> Value {
 }
 
 fn on_root(path: &str, root: &Path, body: &Value, workspace: bool) -> Value {
-    match body["action"].as_str().unwrap_or("") {
+    match body.text("action") {
         "list" | "target" => match if workspace { list_files(root, true) } else { list(root) } {
             Ok(files) => {
                 let d = projects::describe(path);
@@ -354,7 +355,7 @@ fn on_root(path: &str, root: &Path, body: &Value, workspace: bool) -> Value {
         "read" => {
             let mut out = Vec::new();
             let mut total = 0usize;
-            for p in body["pieces"].as_array().into_iter().flatten() {
+            for p in body.items("pieces") {
                 let (rel, offset, len) = (p[0].as_str().unwrap_or(""), p[1].as_u64().unwrap_or(0), usize::try_from(p[2].as_u64().unwrap_or(0)).unwrap_or(usize::MAX));
                 total = total.saturating_add(len);
                 if total > PIECE {
@@ -370,7 +371,7 @@ fn on_root(path: &str, root: &Path, body: &Value, workspace: bool) -> Value {
         }
         "write" => {
             let aside = body["aside"].as_str().and_then(|s| aside_dir(root, s));
-            for p in body["pieces"].as_array().into_iter().flatten() {
+            for p in body.items("pieces") {
                 let (rel, offset, total) = (p[0].as_str().unwrap_or(""), p[1].as_u64().unwrap_or(0), p[2].as_u64().unwrap_or(0));
                 let Ok(data) = B64.decode(p[3].as_str().unwrap_or("")) else { return refused("A piece came broken.") };
                 if let Err(e) = write_piece(root, rel, offset, total, &data, p[4].as_str(), aside.as_deref()) {
@@ -404,7 +405,7 @@ static PROGRESS: std::sync::LazyLock<Mutex<HashMap<String, (u64, u64)>>> = std::
 
 /// A copy's progress (`None`: it is over).
 fn note_progress(job: &str, at: Option<(u64, u64)>) {
-    let mut all = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = lock(&PROGRESS);
     match at {
         Some(at) => {
             all.insert(job.to_string(), at);
@@ -418,12 +419,12 @@ fn note_progress(job: &str, at: Option<(u64, u64)>) {
 /// `copy` `{from, path, to, job}`: the project at `path` on computer `from` copied to `to` ("" is this one). With a
 /// `job` (the page's own id for it), how far it has got can be asked meanwhile (`progress`).
 fn copy(body: &Value) -> Value {
-    let (from, to) = (body["from"].as_str().unwrap_or("").to_string(), body["to"].as_str().unwrap_or("").to_string());
+    let (from, to) = (body.text("from").to_string(), body.text("to").to_string());
     if from == to {
         return refused("That's the same computer.");
     }
-    let path = body["path"].as_str().unwrap_or("").to_string();
-    let job: String = body["job"].as_str().unwrap_or("").chars().take(64).collect();
+    let path = body.text("path").to_string();
+    let job: String = body.text("job").chars().take(64).collect();
     let tell = |done: u64, total: u64| {
         if !job.is_empty() {
             note_progress(&job, Some((done, total)));
@@ -453,7 +454,7 @@ pub fn copy_reporting(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value
     if there["ok"] != true {
         return there;
     }
-    let to_path = there["path"].as_str().unwrap_or("").to_string();
+    let to_path = there.text("path").to_string();
     let theirs = files_of(&there["files"]);
     let send = wanted(&files_of(&have["files"]), &theirs);
     if there["case_blind"] == true && let Some((a, b)) = case_clash(&files_of(&have["files"])) {

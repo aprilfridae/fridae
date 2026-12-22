@@ -15,6 +15,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::paths::{self, PATHS};
+use crate::store_util::{Fields, err_json, lock};
 
 /// Safe git flags: disable hooks, fsmonitor, gpg signing, pager, and `ext::` transport helpers.
 pub const GIT_SAFE: &[&str] = &[
@@ -39,14 +40,14 @@ pub fn git_installed() -> bool {
     if FOUND.load(Ordering::Relaxed) {
         return true;
     }
-    if LAST_MISS.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+    if lock(&LAST_MISS).is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
         return false;
     }
     if paths::which("git").is_some() {
         FOUND.store(true, Ordering::Relaxed);
         true
     } else {
-        *LAST_MISS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        *lock(&LAST_MISS) = Some(Instant::now());
         false
     }
 }
@@ -183,7 +184,7 @@ const BIBLE_READ_CAP: u64 = 4 * 1024 * 1024;
 /// another computer: a server has no screen, and a paired computer may not open things there.
 pub fn read_bible(path: &str) -> Value {
     if !known(path) {
-        return json!({"ok": false, "error": "That project isn't in your list."});
+        return err_json("That project isn't in your list.");
     }
     bible_text(Path::new(path))
 }
@@ -195,14 +196,14 @@ fn bible_text(dir: &Path) -> Value {
     let name = file.file_name().map_or_else(|| BIBLE.to_string(), |n| n.to_string_lossy().into_owned());
     // never a link that leads out of the project's folder
     if !matches!((fs::canonicalize(&file), fs::canonicalize(dir)), (Ok(f), Ok(d)) if f.starts_with(&d)) {
-        return json!({"ok": false, "error": format!("{name} leads outside the project's folder, so it isn't shown here.")});
+        return err_json(format!("{name} leads outside the project's folder, so it isn't shown here."));
     }
     let mut bytes = Vec::new();
     if fs::File::open(&file).and_then(|f| f.take(BIBLE_READ_CAP + 1).read_to_end(&mut bytes)).is_err() {
-        return json!({"ok": false, "error": format!("{name} could not be read.")});
+        return err_json(format!("{name} could not be read."));
     }
     if bytes.len() as u64 > BIBLE_READ_CAP {
-        return json!({"ok": false, "error": format!("{name} is too big to show here (over {} MB).", BIBLE_READ_CAP / (1024 * 1024))});
+        return err_json(format!("{name} is too big to show here (over {} MB).", BIBLE_READ_CAP / (1024 * 1024)));
     }
     json!({"ok": true, "name": name, "text": String::from_utf8_lossy(&bytes)})
 }
@@ -224,7 +225,7 @@ pub fn kind_word(asked: Option<&str>) -> Option<&'static str> {
 }
 
 fn kind_of(entry: &Value) -> &'static str {
-    kind_word(entry["kind"].as_str()).unwrap_or_else(|| detected_kind(Path::new(entry["path"].as_str().unwrap_or(""))))
+    kind_word(entry["kind"].as_str()).unwrap_or_else(|| detected_kind(Path::new(entry.text("path"))))
 }
 
 fn detected_kind(dir: &Path) -> &'static str { if looks_roblox(dir) { "game" } else { "plain" } }
@@ -263,13 +264,13 @@ fn cached_detect<T: Copy>(
 ) -> T {
     let mtime = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
     let hit = {
-        let cache = DETECT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = lock(&DETECT_CACHE);
         cache.get(dir).filter(|c| c.at.elapsed() < Duration::from_secs(30) && c.mtime == mtime).and_then(get)
     };
     if let Some(val) = hit { return val; }
     let val = compute(dir);
     let mtime = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
-    let mut cache = DETECT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock(&DETECT_CACHE);
     let entry = cache.entry(dir.to_path_buf()).or_insert_with(|| DetectCache { mtime, at: Instant::now(), roblox: None, box_kind: None });
     if entry.mtime != mtime || entry.at.elapsed() >= Duration::from_secs(30) {
         *entry = DetectCache { mtime, at: Instant::now(), roblox: None, box_kind: None };
@@ -347,7 +348,7 @@ fn has_luau(dir: &Path, depth: u32, seen: &mut u32) -> bool {
 
 pub fn is_game(path: &str) -> bool {
     if !crate::extensions::enabled("roblox"){return false}
-    match saved().iter().find(|p| same(p["path"].as_str().unwrap_or(""), path)) {
+    match saved().iter().find(|p| same(p.text("path"), path)) {
         Some(p) => kind_of(p) == "game",
         None => looks_roblox(Path::new(path)),
     }
@@ -355,7 +356,7 @@ pub fn is_game(path: &str) -> bool {
 
 pub fn has_shorts(path: &str) -> bool {
     if !crate::extensions::enabled("shorts"){return false}
-    match saved().iter().find(|p| same(p["path"].as_str().unwrap_or(""), path)) {
+    match saved().iter().find(|p| same(p.text("path"), path)) {
         Some(p) => p["shorts"].as_bool().unwrap_or_else(|| kind_of(p) == "game"),
         None => looks_roblox(Path::new(path)),
     }
@@ -383,7 +384,7 @@ fn edit_ok(change: impl FnOnce(Vec<Value>) -> Vec<Value>) { let _ = edit::<()>(|
 
 pub fn name_of(path: &str) -> String {
     saved().into_iter()
-        .find(|p| same(p["path"].as_str().unwrap_or(""), path))
+        .find(|p| same(p.text("path"), path))
         .and_then(|p| p["name"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_string))
         .unwrap_or_else(|| paths::base_name(path.trim_end_matches(['/', '\\'])))
 }
@@ -392,13 +393,13 @@ pub fn notes_dir(home: &Path, path: &str) -> PathBuf {
     crate::categories::project_notes(home, path, is_game(path), &name_of(path))
 }
 
-pub fn known(path: &str) -> bool { saved().iter().any(|p| same(p["path"].as_str().unwrap_or(""), path)) }
+pub fn known(path: &str) -> bool { saved().iter().any(|p| same(p.text("path"), path)) }
 
 pub fn describe(path: &str) -> Value { describe_with(path, &saved()) }
 
 fn describe_with(path: &str, saved_list: &[Value]) -> Value {
     let dir = PathBuf::from(path);
-    let entry = saved_list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
+    let entry = saved_list.iter().find(|p| same(p.text("path"), path));
     let name = entry.and_then(|p| p["name"].as_str().map(str::to_string)).unwrap_or_else(|| paths::base_name(path));
     let set = entry.and_then(|p| kind_word(p["kind"].as_str()));
     let kind = set.unwrap_or_else(|| detected_kind(&dir));
@@ -437,12 +438,12 @@ pub fn list() -> Vec<Value> {
 fn remember(name: &str, path: &str, kind: Option<&str>) { edit_ok(|l| remembered(l, name, path, kind)); }
 
 fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> Vec<Value> {
-    let old = list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
+    let old = list.iter().find(|p| same(p.text("path"), path));
     let (was, place) = (old.and_then(|p| kind_word(p["kind"].as_str())), old.and_then(|p| box_word(p["box"].as_str())));
     let old_shorts = old.and_then(|p| p["shorts"].as_bool());
     let old_icon = old.and_then(|p| p["icon"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
     let old_color = old.and_then(|p| p["icon_color"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
-    let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p["path"].as_str().unwrap_or(""), path)).collect();
+    let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p.text("path"), path)).collect();
     let mut entry = json!({"name": name, "path": path});
     if let Some(k) = kind_word(kind).or(was) { entry["kind"] = json!(k); }
     if let Some(s) = old_shorts { entry["shorts"] = json!(s); }
@@ -465,7 +466,7 @@ pub fn touch(path: &str) {
 fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value, String> {
     if !known(path) { return Err("That is not one of your projects.".into()); }
     edit_ok(|l| l.into_iter().map(|mut p| {
-        if same(p["path"].as_str().unwrap_or(""), path) {
+        if same(p.text("path"), path) {
             match (value, p.as_object_mut()) {
                 (Some(v), _) => p[field] = json!(v),
                 (None, Some(o)) => { o.remove(field); }
@@ -492,7 +493,7 @@ pub fn set_shorts(path: &str, on: bool) -> Result<Value, String> {
     if on && !crate::extensions::enabled("shorts"){return Err("Install or enable Shorts in Settings → Plugins.".into())}
     if !known(path) { return Err("That is not one of your projects.".into()); }
     edit_ok(|l| l.into_iter().map(|mut p| {
-        if same(p["path"].as_str().unwrap_or(""), path) { p["shorts"] = json!(on); }
+        if same(p.text("path"), path) { p["shorts"] = json!(on); }
         p
     }).collect());
     Ok(describe(path))
@@ -534,7 +535,7 @@ fn with_icon(list: Vec<Value>, path: &str, icon: Option<&str>, color: Option<&st
     let next_icon = icon.map(valid_icon).transpose()?;
     let next_color = color.map(valid_icon_color).transpose()?;
     Ok(list.into_iter().map(|mut p| {
-        if same(p["path"].as_str().unwrap_or(""), path) {
+        if same(p.text("path"), path) {
             if let Some(ref ic) = next_icon {
                 match ic {
                     Some(v) => p["icon"] = json!(v),
@@ -570,14 +571,14 @@ fn renamed(list: Vec<Value>, path: &str, name: &str) -> Result<Vec<Value>, Strin
     if name.is_empty() { return Err("Give the project a name.".into()); }
     if name.chars().count() > 80 { return Err("That name is too long: keep it under 80 characters.".into()); }
     Ok(list.into_iter().map(|mut p| {
-        if same(p["path"].as_str().unwrap_or(""), path) { p["name"] = json!(name); }
+        if same(p.text("path"), path) { p["name"] = json!(name); }
         p
     }).collect())
 }
 
 pub fn forget(path: &str) {
     for saved in saved_paths().iter().filter(|p| same(p, path)) { crate::issues::forget(saved); }
-    edit_ok(|l| l.into_iter().filter(|p| !same(p["path"].as_str().unwrap_or(""), path)).collect());
+    edit_ok(|l| l.into_iter().filter(|p| !same(p.text("path"), path)).collect());
 }
 
 fn trash_refusal_with(dir: &Path, protected: &[PathBuf], internal: &[PathBuf], allowed: &[PathBuf], others: &[PathBuf]) -> Option<String> {
@@ -1185,7 +1186,7 @@ pub fn git(path: &str, action: &str, body: &Value) -> Value {
         return json!({"ok": false, "text": "Git is not installed. Get it from https://git-scm.com and reopen the app.", "state": git_state(path)});
     }
     let dir = PathBuf::from(path);
-    let text_of = |k: &str| body[k].as_str().unwrap_or("").trim().to_string();
+    let text_of = |k: &str| body.text(k).trim().to_string();
     if action == "message" {
         let mut r = write_message(path, &dir);
         r["state"] = git_state(path);

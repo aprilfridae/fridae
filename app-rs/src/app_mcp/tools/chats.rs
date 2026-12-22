@@ -19,6 +19,7 @@ use crate::app_mcp::{
     tool_def, trim_opt_str,
 };
 use crate::{chat_index, paths, projects};
+use crate::store_util::Fields;
 
 const MAX_MESSAGE: usize = 120_000;
 const READ_BUDGET: usize = 30_000;
@@ -163,7 +164,7 @@ fn open_item(a: &Agent) -> Value {
 }
 
 fn saved_item(c: &Value, items: Option<usize>) -> Value {
-    let (id, title) = (c["id"].as_str().unwrap_or(""), c["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Chat"));
+    let (id, title) = (c.text("id"), c["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Chat"));
     let subagent = !c["parent"].is_null() || !c["role"].is_null() || !c["team"].is_null();
     json!({"chatId": id, "projectId": c["project"].as_str().map(project_id), "title": title, "link": chat_link(id, title),
            "status": "closed", "latestRunId": null, "ai": c["ai"].as_str().unwrap_or("claude"), "model": c["model"].as_str(),
@@ -238,7 +239,7 @@ fn list_inner(call: &Call, args: &Map<String, Value>, cached_remote: bool) -> Ou
     chats.retain(|c| {
         statuses.iter().any(|s| c["status"] == s.as_str())
             && (subagents || c["subagent"] != true)
-            && title_has.as_ref().is_none_or(|t| c["title"].as_str().unwrap_or("").to_lowercase().contains(t))
+            && title_has.as_ref().is_none_or(|t| c.text("title").to_lowercase().contains(t))
     });
     chats.sort_by(|a, b| b["updatedAt"].as_f64().unwrap_or(0.0).total_cmp(&a["updatedAt"].as_f64().unwrap_or(0.0)));
     let (shown, next) = page(&chats, cursor_of(args)?, limit);
@@ -301,7 +302,7 @@ fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
         include_helpers: opt_bool(args, "includeHelpers")?.unwrap_or(false), exclude, limit, ..chat_index::Query::new(query)
     };
     let (hits, some_words) = chat_index::search(&q);
-    let project_name = |p: &str| projects::describe(p)["name"].as_str().unwrap_or("").to_string();
+    let project_name = |p: &str| projects::describe(p).text("name").to_string();
     let (mut matches, mut chips) = (Vec::with_capacity(hits.len()), Vec::with_capacity(hits.len()));
     for h in &hits {
         let mut m = chat_index::hit_json(h);
@@ -320,7 +321,7 @@ fn search(call: &Call, args: &Map<String, Value>) -> Outcome {
                               "project": project.map(project_name), "at": h.at, "archived": h.archived, "some": some_words});
         if let Some(around) = &h.around {
             chip["past"]["around"] = json!(around.iter().map(|x| {
-                let flat = clean_ws(x["text"].as_str().unwrap_or(""));
+                let flat = clean_ws(x.text("text"));
                 json!({"role": x["role"], "text": flat.chars().take(240).collect::<String>(), "match": x["match"] == true})
             }).collect::<Vec<_>>());
         }
@@ -348,7 +349,7 @@ fn read_item(position: usize, e: &Value, offset: usize, max: usize) -> Value {
             (!rest.is_empty()).then(|| Value::Object(rest).to_string())
         }
     };
-    let mut item = json!({"position": position, "itemId": format!("i{position}"), "type": e["kind"].as_str().unwrap_or(""), "text": null, "textTruncated": false});
+    let mut item = json!({"position": position, "itemId": format!("i{position}"), "type": e.text("kind"), "text": null, "textTruncated": false});
     if let Some(full) = full {
         let shown: String = full.chars().skip(offset).take(max).collect();
         let end = offset + shown.chars().count();
@@ -393,7 +394,7 @@ fn read(call: &Call, args: &Map<String, Value>) -> Outcome {
             let summary = json!({"id": d["id"], "name": d["name"], "project": d["project"], "ai": d["ai"], "model": d["model"], "parent": d["parent"], "role": d["role"], "team": d["team"], "updated": d["updated"], "messages": messages});
             let mut item = saved_item(&summary, Some(events.len()));
             item["activeRunId"] = Value::Null;
-            call.links(vec![chat_chip(item["chatId"].as_str().unwrap_or(""), item["title"].as_str().unwrap_or(""))]);
+            call.links(vec![chat_chip(item.text("chatId"), item.text("title"))]);
             (item, events, true)
         }
     };
@@ -493,7 +494,7 @@ fn selection_of(a: &Agent) -> Value {
 fn account_of(a: &Agent) -> String {
     let place = a.log_snapshot().iter().rev().find(|e| e["kind"] == "account_pick").and_then(|e| e["account"].as_u64()).unwrap_or(1);
     if place <= 1 { return String::new(); }
-    crate::accounts::state()[a.ai().as_str()]["accounts"].as_array().into_iter().flatten()
+    crate::accounts::state()[a.ai().as_str()].items("accounts")
         .find(|x| x["n"].as_u64() == Some(place)).and_then(|x| x["name"].as_str()).unwrap_or("").into()
 }
 
@@ -583,7 +584,7 @@ fn launch(call: &Call, args: &Map<String, Value>) -> Outcome {
         started_run(&chat, 0.0, Duration::from_secs(1))
     });
     let project_item = project.as_deref().map(|p| {
-        let (id, name) = (project_id(p), projects::describe(p)["name"].as_str().unwrap_or("").to_string());
+        let (id, name) = (project_id(p), projects::describe(p).text("name").to_string());
         json!({"projectId": id, "name": name, "link": crate::app_mcp::project_link(&id, &name)})
     });
     Ok(json!({

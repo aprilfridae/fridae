@@ -31,6 +31,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::agents::{self, Agent};
+use crate::store_util::{Fields, lock};
 
 /// One helper agy started, as its file says.
 #[derive(Debug, Clone, PartialEq)]
@@ -145,12 +146,12 @@ pub fn swarm_members(dir: &Path) -> Vec<Helper> {
         .take(MOST_HELPERS)
         .filter_map(|(name, m)| {
             let conversation = m["conversation_id"].as_str().filter(|c| plain(c))?.to_string();
-            let role = m["role"].as_str().map(str::trim).filter(|r| !r.is_empty());
+            let role = m.filled("role");
             let role = match role {
                 Some(r) if !r.eq_ignore_ascii_case(name) => format!("{name} ({r})"),
                 _ => name.to_string(),
             };
-            let state = m["state"].as_str().unwrap_or("").to_ascii_lowercase();
+            let state = m.text("state").to_ascii_lowercase();
             let stopped = m["killed"] == true || matches!(state.as_str(), "killed" | "stopped" | "done" | "finished");
             Some(Helper { conversation, role, kind: "swarm".into(), working: !stopped && state == "working", stopped, modified })
         })
@@ -169,7 +170,7 @@ static CHAT_DIRS: Mutex<VecDeque<(String, PathBuf)>> = Mutex::new(VecDeque::new(
 const MOST_CHAT_DIRS: usize = 256;
 
 fn note_chat_dir(chat: &str, dir: &Path) {
-    let mut all = CHAT_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = lock(&CHAT_DIRS);
     all.retain(|(c, _)| c != chat);
     all.push_back((chat.to_string(), dir.to_path_buf()));
     while all.len() > MOST_CHAT_DIRS {
@@ -180,7 +181,7 @@ fn note_chat_dir(chat: &str, dir: &Path) {
 /// `GET /api/agy-swarm?chat=<id>`: agy's own swarm run by this chat, read only: its title, its workers (each with the
 /// app chat that shows its work, once shown) and its board's newest posts. `{"swarm": null}` when it ran none.
 pub fn swarm_api(chat: &str) -> Value {
-    let dir = CHAT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(c, _)| c == chat).map(|(_, d)| d.clone());
+    let dir = lock(&CHAT_DIRS).iter().rev().find(|(c, _)| c == chat).map(|(_, d)| d.clone());
     let Some(dir) = dir else { return json!({"ok": true, "swarm": null}) };
     swarm_of(&dir)
 }
@@ -216,7 +217,7 @@ pub(crate) fn swarm_of(dir: &Path) -> Value {
         .collect();
     let skip = posts.len().saturating_sub(BOARD_SHOWN);
     posts.drain(..skip);
-    let title = v["title"].as_str().unwrap_or("").to_string();
+    let title = v.text("title").to_string();
     json!({"ok": true, "swarm": {"title": title, "members": members, "posts": posts}})
 }
 
@@ -237,11 +238,11 @@ fn plain_below(path: &Path, base: &Path) -> bool {
 fn helper_of(v: &Value, modified: SystemTime) -> Option<Helper> {
     let conversation = v["conversationId"].as_str().filter(|c| plain(c))?.to_string();
     let d = &v["subagentDescriptor"];
-    let kind = d["typeName"].as_str().unwrap_or("").to_string();
-    let role = d["role"].as_str().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string).unwrap_or_else(|| "Gemini's helper".to_string());
+    let kind = d.text("typeName").to_string();
+    let role = d.filled("role").map(str::to_string).unwrap_or_else(|| "Gemini's helper".to_string());
     // working only while agy says so in words it is known to use; any other state (none, or one not seen yet) is not
     // taken for work, so a watch never waits on it for good (a helper whose transcript still grows is shown working)
-    let state = v["state"].as_str().unwrap_or("").to_ascii_uppercase();
+    let state = v.text("state").to_ascii_uppercase();
     let working = ["RUNNING", "ACTIVE", "WORKING", "STARTING", "PENDING", "IN_PROGRESS", "QUEUED"].iter().any(|s| state.ends_with(s));
     let stopped = ["KILLED", "STOPPED", "CANCELLED", "CANCELED", "FAILED", "ERROR", "DONE", "COMPLETED", "FINISHED"].iter().any(|s| state.ends_with(s));
     Some(Helper { conversation, role, kind, working, stopped, modified })
@@ -266,8 +267,8 @@ pub fn ends_turn(step: &Value) -> bool {
 /// What a step of a helper's transcript shows.
 pub fn shown(step: &Value) -> Vec<Shown> {
     let mut out = Vec::new();
-    let content = step["content"].as_str().unwrap_or("").trim();
-    match (step["source"].as_str().unwrap_or(""), step["type"].as_str().unwrap_or("")) {
+    let content = step.text("content").trim();
+    match (step.text("source"), step.text("type")) {
         (_, "SYSTEM_MESSAGE") => {
             // its task arrives as a message: "<SYSTEM_MESSAGE> [Message] timestamp=… sender=<the chat> priority=… content=<the task>"
             if let Some(task) = content.split_once("content=").map(|(_, t)| t.trim().trim_end_matches("</SYSTEM_MESSAGE>").trim()) {
@@ -281,7 +282,7 @@ pub fn shown(step: &Value) -> Vec<Shown> {
             if !content.is_empty() {
                 out.push(Shown::Text(content.to_string()));
             }
-            for call in step["tool_calls"].as_array().into_iter().flatten() {
+            for call in step.items("tool_calls") {
                 if let Some(name) = call["name"].as_str().filter(|n| !n.is_empty()) {
                     // a server's tool is named in the call's arguments (`call_mcp_tool`), as in the chat itself
                     let real = (name == "call_mcp_tool").then(|| call["args"]["ToolName"].as_str().map(|t| t.trim_matches('"').to_string())).flatten();
@@ -328,11 +329,11 @@ const GONE: Duration = Duration::from_secs(120);
 const SETTLE: Duration = Duration::from_secs(5);
 
 fn shown_as(conversation: &str) -> Option<(String, Reading)> {
-    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(c, _, _)| c == conversation).map(|(_, id, r)| (id.clone(), *r))
+    lock(&SHOWN).iter().find(|(c, _, _)| c == conversation).map(|(_, id, r)| (id.clone(), *r))
 }
 
 fn note_shown(conversation: &str, chat: &str, read: Reading) {
-    let mut all = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = lock(&SHOWN);
     match all.iter_mut().find(|(c, _, _)| c == conversation) {
         Some(e) => (e.1, e.2) = (chat.to_string(), read),
         None => {
@@ -349,7 +350,7 @@ struct Watching(PathBuf);
 
 impl Drop for Watching {
     fn drop(&mut self) {
-        WATCHED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).remove(&self.0);
+        lock(&WATCHED).get_or_insert_with(HashSet::new).remove(&self.0);
     }
 }
 
@@ -370,7 +371,7 @@ pub(crate) fn watch_with(
     quiet_limit: u32,
 ) {
     {
-        let mut w = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = lock(&WATCHED);
         if !w.get_or_insert_with(HashSet::new).insert(dir.clone()) {
             return;
         }

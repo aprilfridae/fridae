@@ -36,6 +36,7 @@ use crate::{
     remote_common::{self as rc, DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT, same},
     store_util,
 };
+use crate::store_util::{Fields, lock};
 
 /// How long to wait for another computer to accept a connection.
 const CONNECT_WAIT: Duration = Duration::from_secs(5);
@@ -100,12 +101,12 @@ pub struct Book {
 }
 
 impl Book {
-    fn lock(&self) -> MutexGuard<'_, Vec<Machine>> { self.list.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn lock(&self) -> MutexGuard<'_, Vec<Machine>> { lock(&self.list) }
 
     pub fn open(path: &Path) -> Book {
         let saved: Value = store_util::read_json_or_default(path);
-        let text = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
-        let list = saved["machines"].as_array().into_iter().flatten().filter(|v| !text(v, "id").is_empty()).map(|v| Machine {
+        let text = |v: &Value, k: &str| v.text(k).to_string();
+        let list = saved.items("machines").filter(|v| !text(v, "id").is_empty()).map(|v| Machine {
             id: text(v, "id"), name: text(v, "name"), addr: text(v, "addr"),
             port: v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(LISTEN_PORT),
             fp: text(v, "fp"),
@@ -435,7 +436,7 @@ type PoolEntry = (BufReader<TlsStream<Timed>>, Instant);
 static TLS_POOL: LazyLock<Mutex<HashMap<PoolKey, Vec<PoolEntry>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static LAST_REDISCOVER: Mutex<Option<Instant>> = Mutex::new(None);
 
-fn pool_lock() -> MutexGuard<'static, HashMap<PoolKey, Vec<PoolEntry>>> { TLS_POOL.lock().unwrap_or_else(|e| e.into_inner()) }
+fn pool_lock() -> MutexGuard<'static, HashMap<PoolKey, Vec<PoolEntry>>> { lock(&TLS_POOL) }
 fn prune_pool(list: &mut Vec<PoolEntry>, now: Instant) { list.retain(|(_, at)| now.saturating_duration_since(*at) < POOL_IDLE_TTL); }
 
 fn pool_take(key: &PoolKey) -> Option<BufReader<TlsStream<Timed>>> {
@@ -646,7 +647,7 @@ fn address(addr: &str, port: Option<u16>) -> (String, u16) {
 fn hello_host(body: &Value, code: Option<&str>) -> Result<(String, u16, String, Value), Value> {
     if !rc::SUPPORTED { return Err(rc::err_json(rc::NOT_HERE)); }
     let port = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0);
-    let (addr, port) = address(body["addr"].as_str().unwrap_or(""), port);
+    let (addr, port) = address(body.text("addr"), port);
     if addr.is_empty() { return Err(rc::err_json("Type the other computer's name or address.")); }
     if code == Some("") { return Err(rc::err_json("Type the pairing code shown on the other computer.")); }
     // a computer from finding has told us its certificate: hold it to that before sending anything. Only one typed
@@ -656,7 +657,7 @@ fn hello_host(body: &Value, code: Option<&str>) -> Result<(String, u16, String, 
         Err(Fail::Changed) => return Err(rc::err_json("That computer's identity didn't match the one found. Try finding it again.")),
         Err(_) => return Err(rc::err_json(UNREACHABLE)),
     };
-    if status != 200 || hello["fridae"] != 1 || hello["id"].as_str().unwrap_or("").is_empty() {
+    if status != 200 || hello["fridae"] != 1 || hello.text("id").is_empty() {
         return Err(rc::err_json("That address doesn't answer like Fridae."));
     }
     Ok((addr, port, fp, hello))
@@ -665,10 +666,10 @@ fn hello_host(body: &Value, code: Option<&str>) -> Result<(String, u16, String, 
 /// POST /api/remote/pair `{addr, port?, code, fp?}`: connect, check the certificate against the one found (if
 /// any), say hello, send the proof, check the host's confirmation, and save the computer with the token it gives.
 pub fn pair_with(book: &Book, me: &Value, body: &Value) -> Value {
-    let code = rc::normal_code(body["code"].as_str().unwrap_or(""));
+    let code = rc::normal_code(body.text("code"));
     let (addr, port, fp, hello) = match hello_host(body, Some(&code)) { Ok(h) => h, Err(e) => return e };
     if hello["pairing"] == false { return rc::err_json("That computer isn't showing a pairing code. Make a new code in its Settings."); }
-    let (host_id, my_id) = (hello["id"].as_str().unwrap_or(""), me["id"].as_str().unwrap_or(""));
+    let (host_id, my_id) = (hello.text("id"), me.text("id"));
     let proof = rc::proof(&code, &fp, my_id);
     // pinned to the certificate the proof was made for: a different one now means someone sits in between
     let answer = match call_json(&addr, port, Some(&fp), "POST", "/remote/pair", Some(&json!({"device_id": my_id, "device_name": me["name"], "proof": proof.client})), QUICK_WAIT) {
@@ -676,15 +677,15 @@ pub fn pair_with(book: &Book, me: &Value, body: &Value) -> Value {
         Err(Fail::Changed) => return rc::err_json("That computer's identity changed while pairing. Try again."),
         Err(_) => return rc::err_json(UNREACHABLE),
     };
-    let token = answer["token"].as_str().unwrap_or("");
+    let token = answer.text("token");
     if answer["ok"] != true || token.is_empty() {
         return rc::err_json(answer["error"].as_str().unwrap_or("That computer didn't accept the pairing. Try a new code."));
     }
     // the host shows it knows the code too: a computer that only says yes is never saved
-    if !same(answer["confirm"].as_str().unwrap_or(""), &proof.confirm(token)) {
+    if !same(answer.text("confirm"), &proof.confirm(token)) {
         return rc::err_json("That computer couldn't show it knows the code, so it wasn't paired. Make sure it's your own computer, then make a new code there and try again.");
     }
-    keep(book, host_id, hello["name"].as_str().unwrap_or(""), addr, port, fp, token, true)
+    keep(book, host_id, hello.text("name"), addr, port, fp, token, true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -716,7 +717,7 @@ fn keep(book: &Book, host_id: &str, name: &str, addr: String, port: u16, fp: Str
 /// `{waiting, req, key, ...}`, which the page hands to `ask_wait` until there is an answer.
 pub fn ask_to_pair(book: &Book, me: &Value, body: &Value) -> Value {
     let (addr, port, fp, hello) = match hello_host(body, None) { Ok(h) => h, Err(e) => return e };
-    let (host_id, name) = (hello["id"].as_str().unwrap_or("").to_string(), hello["name"].as_str().unwrap_or("").to_string());
+    let (host_id, name) = (hello.text("id").to_string(), hello.text("name").to_string());
     let answer = match call_json(&addr, port, Some(&fp), "POST", "/remote/ask", Some(&json!({"device_id": me["id"], "device_name": me["name"]})), QUICK_WAIT) {
         Ok((404, _, _)) => return rc::err_json("That computer has an older Fridae that needs a pairing code. Update it, or press Use a code."),
         Ok((_, v, _)) => v,
@@ -738,7 +739,7 @@ pub fn ask_to_pair(book: &Book, me: &Value, body: &Value) -> Value {
 /// POST /api/remote/ask-wait: what `ask_to_pair` handed back, asked again: `{waiting}` until that computer answers,
 /// then `{ok, machine}` (allowed) or `{ok: false, error}`.
 pub fn ask_wait(book: &Book, body: &Value) -> Value {
-    let text = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    let text = |k: &str| body.text(k).to_string();
     let port = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(LISTEN_PORT);
     let (addr, fp, name) = (text("addr"), text("fp"), text("name"));
     if addr.is_empty() || fp.is_empty() || text("host_id").is_empty() { return rc::err_json(BAD_REPLY); }
@@ -748,7 +749,7 @@ pub fn ask_wait(book: &Book, body: &Value) -> Value {
         Err(Fail::Changed) => return rc::err_json("That computer's identity changed while asking. Try again."),
         Err(_) => return json!({"ok": false, "waiting": true, "unreachable": true}),
     };
-    match v["state"].as_str().unwrap_or("") {
+    match v.text("state") {
         "waiting" => json!({"ok": false, "waiting": true}),
         "allowed" => v["token"].as_str().filter(|t| !t.is_empty()).map_or_else(|| rc::err_json(BAD_REPLY), |tok| keep(book, &text("host_id"), &name, addr, port, fp, tok, false)),
         "refused" => rc::err_json(format!("{shown} didn't allow this computer to connect.")),
@@ -796,7 +797,7 @@ pub(crate) fn offer_back(book: &Book, id: &str, me_name: &str, mint: impl Fn(&st
 fn offer_all(book: &Book) {
     let me = rc::identity();
     for id in book.online_two_way() {
-        offer_back(book, &id, me["name"].as_str().unwrap_or(""), crate::remote_host::offer_for, crate::remote_host::withdraw);
+        offer_back(book, &id, me.text("name"), crate::remote_host::offer_for, crate::remote_host::withdraw);
     }
 }
 
@@ -906,7 +907,7 @@ pub(crate) fn forward_within(book: &Book, id: &str, method: &str, target: &str, 
 /// machine is reachable via UDP LAN rediscovery (DHCP IP change), update its address and re-check.
 pub fn check_all(book: &Book) {
     let me = rc::identity();
-    check_all_with_rediscover(book, me["id"].as_str().unwrap_or(""), QUICK_WAIT, FIND_WAIT, &broadcast_targets(), false);
+    check_all_with_rediscover(book, me.text("id"), QUICK_WAIT, FIND_WAIT, &broadcast_targets(), false);
 }
 
 pub(crate) fn check_all_with_rediscover(book: &Book, me_id: &str, wait: Duration, find_wait: Duration, targets: &[SocketAddr], force_rediscover: bool) {
@@ -916,7 +917,7 @@ pub(crate) fn check_all_with_rediscover(book: &Book, me_id: &str, wait: Duration
         return;
     }
     let due = {
-        let mut last = LAST_REDISCOVER.lock().unwrap_or_else(|e| e.into_inner());
+        let mut last = lock(&LAST_REDISCOVER);
         let ok = force_rediscover || last.is_none_or(|t| t.elapsed() >= REDISCOVER_COOLDOWN);
         if ok {
             *last = Some(Instant::now());
@@ -945,7 +946,7 @@ pub(crate) fn check_all_within(book: &Book, wait: Duration) {
                 };
                 book.seen(&id, hello.is_some());
                 if let Some(v) = hello {
-                    book.renamed(&id, v["name"].as_str().unwrap_or(""));
+                    book.renamed(&id, v.text("name"));
                 }
             });
         }
@@ -985,7 +986,7 @@ pub fn discover_on(book: &Book, me_id: &str, bind: &str, targets: &[SocketAddr],
             Err(_) => continue,
         };
         let Ok(v) = serde_json::from_slice::<Value>(&buf[..n]) else { continue };
-        let (id, fp) = (v["id"].as_str().unwrap_or(""), v["fp"].as_str().unwrap_or("").to_ascii_lowercase());
+        let (id, fp) = (v.text("id"), v.text("fp").to_ascii_lowercase());
         let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
         let addr = from.ip().to_string();
         if v["fridae"] != 1 || id.is_empty() || id == me_id || port == 0 || fp.is_empty() || replies.len() >= 256 {
@@ -1130,7 +1131,7 @@ pub fn api_post(path: &str, body: &Value) -> Value {
             if !rc::SUPPORTED {
                 return json!({"found": [], "error": rc::NOT_HERE});
             }
-            discover_on(book(), rc::identity()["id"].as_str().unwrap_or(""), "0.0.0.0:0", &broadcast_targets(), FIND_WAIT)
+            discover_on(book(), rc::identity().text("id"), "0.0.0.0:0", &broadcast_targets(), FIND_WAIT)
         }
         "/api/remote/pair" => {
             let me = rc::identity();
@@ -1139,7 +1140,7 @@ pub fn api_post(path: &str, body: &Value) -> Value {
             if answer["ok"] == true {
                 crate::remote_host::on_for_pairing();
                 if let Some(id) = answer["machine"]["id"].as_str() {
-                    offer_back(book(), id, me["name"].as_str().unwrap_or(""), crate::remote_host::offer_for, crate::remote_host::withdraw);
+                    offer_back(book(), id, me.text("name"), crate::remote_host::offer_for, crate::remote_host::withdraw);
                 }
             }
             answer
@@ -1150,7 +1151,7 @@ pub fn api_post(path: &str, body: &Value) -> Value {
         "/api/remote/ask" => ask_to_pair(book(), &rc::identity(), body),
         "/api/remote/ask-wait" => ask_wait(book(), body),
         "/api/remote/forget" => {
-            book().forget(body["id"].as_str().unwrap_or(""));
+            book().forget(body.text("id"));
             json!({"ok": true})
         }
         _ => json!({"error": "not found"}),
@@ -1200,7 +1201,7 @@ static NEXT_REMOTE_SUB: AtomicU64 = AtomicU64::new(1);
 static REMOTE_FOLLOWERS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = LazyLock::new(Default::default);
 
 impl RemoteBus {
-    fn lock(&self) -> MutexGuard<'_, (VecDeque<(usize, Value)>, usize)> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn lock(&self) -> MutexGuard<'_, (VecDeque<(usize, Value)>, usize)> { lock(&self.state) }
     fn current_id(&self) -> usize { self.lock().1.saturating_sub(1) }
 
     fn push(&self, ev: Value) {
@@ -1253,7 +1254,7 @@ fn follow_remote_machine(machine_id: String, stop: Arc<AtomicBool>) {
             continue;
         };
         let evs = r["events"].as_array().cloned().unwrap_or_default();
-        let (newest, new_boot) = (evs.iter().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0), r["boot"].as_str().unwrap_or("").to_string());
+        let (newest, new_boot) = (evs.iter().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0), r.text("boot").to_string());
         if behind {
             if new_boot != boot || newest < cursor.unwrap_or(0) { cursor = Some(newest); }
             (boot, behind, down, wait_ms) = (new_boot, false, false, 2_000);
@@ -1268,7 +1269,7 @@ fn follow_remote_machine(machine_id: String, stop: Arc<AtomicBool>) {
             REMOTE_BUS.push(json!({"machine": machine_id, "online": true, "first": first, "resync": was_down && !first, "boot": boot, "events": evs}));
         }
     }
-    let mut map = REMOTE_FOLLOWERS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = lock(&REMOTE_FOLLOWERS);
     if map.get(&machine_id).is_some_and(|s| Arc::ptr_eq(s, &stop)) { map.remove(&machine_id); }
 }
 
@@ -1291,7 +1292,7 @@ fn ensure_remote_followers(sub_id: u64, hydrate_existing: bool, client_cursors: 
     let active_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let mut already_running = Vec::new();
     {
-        let mut map = REMOTE_FOLLOWERS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock(&REMOTE_FOLLOWERS);
         map.retain(|k, stop| { let keep = active_set.contains(k.as_str()); if !keep { stop.store(true, Ordering::Release); } keep });
         for id in ids {
             if map.contains_key(&id) {
@@ -1311,14 +1312,14 @@ fn ensure_remote_followers(sub_id: u64, hydrate_existing: bool, client_cursors: 
         thread::spawn(move || {
             if let Some((expected_boot, after)) = cursor_hint {
                 if let Some(r) = fetch_remote_json(&id, &format!("/api/events?after={after}&wait=0"), QUICK_WAIT) {
-                    let new_boot = r["boot"].as_str().unwrap_or("").to_string();
+                    let new_boot = r.text("boot").to_string();
                     let evs = r["events"].as_array().cloned().unwrap_or_default();
                     if !expected_boot.is_empty() && new_boot == expected_boot {
                         REMOTE_BUS.push(json!({"to_sub": sub_id, "machine": id, "online": true, "first": false, "boot": new_boot, "events": evs}));
                     } else {
                         let mut newest = evs.iter().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0);
                         if newest == 0 && let Some(fresh) = fetch_remote_json(&id, "/api/events?after=0&wait=0&recent=1", QUICK_WAIT) {
-                            newest = fresh["events"].as_array().into_iter().flatten().filter_map(|e| e["id"].as_u64()).max().unwrap_or(0);
+                            newest = fresh.items("events").filter_map(|e| e["id"].as_u64()).max().unwrap_or(0);
                         }
                         REMOTE_BUS.push(json!({"to_sub": sub_id, "machine": id, "online": true, "resync": true, "boot": new_boot, "cursor": newest}));
                     }
@@ -1326,7 +1327,7 @@ fn ensure_remote_followers(sub_id: u64, hydrate_existing: bool, client_cursors: 
                     REMOTE_BUS.push(json!({"to_sub": sub_id, "machine": id, "online": false}));
                 }
             } else if let Some(r) = fetch_remote_json(&id, "/api/events?after=0&wait=0&recent=1", QUICK_WAIT) {
-                let boot = r["boot"].as_str().unwrap_or("").to_string();
+                let boot = r.text("boot").to_string();
                 let evs = r["events"].as_array().cloned().unwrap_or_default();
                 REMOTE_BUS.push(json!({"to_sub": sub_id, "machine": id, "online": true, "first": true, "boot": boot, "events": evs}));
             } else {
@@ -1380,7 +1381,7 @@ pub fn serve_events_stream(req: tiny_http::Request, cursors_raw: Option<&str>, w
                 Some(_) => { if let Some(obj) = item.as_object_mut() { obj.remove("to_sub"); } true }
                 None => false,
             };
-            let m = item["machine"].as_str().unwrap_or("").to_string();
+            let m = item.text("machine").to_string();
             if targeted_to_me {
                 pending_hydrate.remove(&m);
                 if crate::server::write_sse_chunk(&mut *w, format!("data: {item}\n\n").as_bytes()).is_err() { return; }

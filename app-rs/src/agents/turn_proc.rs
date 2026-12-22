@@ -12,6 +12,7 @@ use std::{
 use serde_json::Value;
 
 use crate::{live::Live, paths};
+use crate::store_util::{Fields, lock};
 
 use super::{Agent, TurnPhase, lock_or_recover, working_helpers_of};
 
@@ -48,7 +49,7 @@ impl TurnProc {
         if !self.acked.load(Ordering::SeqCst) {
             return false;
         }
-        let standing = self.standing.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let standing = lock(&self.standing).clone();
         let more = || crate::procs::tree_groups(self.pid).iter().any(|g| !standing.contains(g));
         more() && {
             thread::sleep(Duration::from_millis(200));
@@ -75,7 +76,7 @@ impl TurnProc {
     pub(super) fn taken(&self) {
         self.heard.store(true, Ordering::SeqCst);
         if !self.acked.load(Ordering::SeqCst) {
-            *self.standing.lock().unwrap_or_else(|e| e.into_inner()) = crate::procs::tree_groups(self.pid);
+            *lock(&self.standing) = crate::procs::tree_groups(self.pid);
             self.acked.store(true, Ordering::SeqCst);
         }
         self.notify();
@@ -115,8 +116,8 @@ impl TurnProc {
         if self.discard.load(Ordering::SeqCst) {
             return;
         }
-        let standing = self.standing.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let left: Vec<u32> = self.groups(*self.reaped.lock().unwrap_or_else(|e| e.into_inner())).into_iter().filter(|g| *g != self.pid && !standing.contains(g)).collect();
+        let standing = lock(&self.standing).clone();
+        let left: Vec<u32> = self.groups(*lock(&self.reaped)).into_iter().filter(|g| *g != self.pid && !standing.contains(g)).collect();
         if left.iter().any(|&g| paths::signal_group(g, "-0")) {
             paths::end_trees(&left);
         }
@@ -125,12 +126,12 @@ impl TurnProc {
     pub(super) fn groups(&self, reaped: bool) -> Vec<u32> { if reaped { Vec::new() } else { crate::procs::tree_groups(self.pid) } }
 
     pub(super) fn signal(&self, sig: &str, groups: &[u32]) -> bool {
-        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        let reaped = lock(&self.reaped);
         groups.iter().filter(|&&g| g != self.pid || !*reaped).fold(false, |any, &g| any | paths::signal_group(g, sig))
     }
 
     pub(super) fn end(&self) {
-        let reaped = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        let reaped = lock(&self.reaped);
         if cfg!(windows) {
             if !*reaped {
                 paths::end_trees(&[self.pid]);
@@ -147,7 +148,7 @@ impl TurnProc {
         if cfg!(windows) {
             return self.end();
         }
-        let groups = self.groups(*self.reaped.lock().unwrap_or_else(|e| e.into_inner()));
+        let groups = self.groups(*lock(&self.reaped));
         self.signal("-TERM", &groups);
         let until = Instant::now() + paths::STOP_WAIT;
         while !self.done.load(Ordering::SeqCst) {
@@ -174,7 +175,7 @@ impl TurnProc {
     pub(super) fn reaping(&self) { *lock_or_recover(&self.reaped) = true; }
 
     pub(super) fn trip_guard(&self, flag: &AtomicBool, skip: impl FnOnce() -> bool) {
-        let gate = self.reaped.lock().unwrap_or_else(|e| e.into_inner());
+        let gate = lock(&self.reaped);
         if self.done.load(Ordering::SeqCst) || skip() {
             return;
         }
@@ -194,7 +195,7 @@ pub(super) fn watch_stall(me: Arc<Agent>, tp: Arc<TurnProc>, last: Arc<Mutex<(In
         if paths::polled_too_long(me.lock().job_polls) {
             return tp.trip_guard(&tp.overpolled, || false);
         }
-        let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+        let mut l = lock(&last);
         let waiting = l.1 || me.lock().phase == TurnPhase::Making || !working_helpers_of(&me.id).is_empty();
         if waiting {
             l.0 = Instant::now();
@@ -231,7 +232,7 @@ pub(super) fn watch_start(tp: Arc<TurnProc>) {
 }
 
 pub(super) fn claude_open_tools(e: &Value, open: &mut HashSet<String>) {
-    for b in e["message"]["content"].as_array().into_iter().flatten() {
+    for b in e["message"].items("content") {
         match (e["type"].as_str(), b["type"].as_str()) {
             (Some("assistant"), Some("tool_use")) => {
                 open.insert(b["id"].as_str().unwrap_or_default().to_string());

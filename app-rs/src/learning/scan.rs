@@ -2,6 +2,7 @@
 //! secrets, prompt injection and commands that send data out. The same check as Python's `rbxlearn.scan`, kept in
 //! step by `tests/data/scan_cases.json`.
 
+use crate::store_util::lock;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -74,7 +75,7 @@ fn shown(s: &str) -> String {
 fn user_regex(user: &str) -> Regex {
     const MAX: usize = 16;
     static CACHE: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock(&CACHE);
     if let Some(re) = cache.get(user) {
         return re.clone();
     }

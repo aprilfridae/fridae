@@ -20,9 +20,10 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     antigravity::{Out, pictures_in},
-    live::{backoff_secs, is_http_server, is_link, is_picture_tool, lock, push_tool_out, run_captured},
+    live::{backoff_secs, is_http_server, is_link, is_picture_tool, push_tool_out, run_captured},
     paths,
 };
+use crate::store_util::{Fields, lock};
 
 const BEGIN: &str = "# fridae-studios:begin (written by Fridae Studios; edit outside these two lines)";
 const END: &str = "# fridae-studios:end";
@@ -73,17 +74,14 @@ fn refresh_due(empty: bool, elapsed_secs: Option<u64>, failures: u32, binary_cha
 /// Parses `codex debug models` JSON into priority-ordered `(slug, display_name)` pairs and per-model effort lists.
 pub fn parse_catalog(raw: &str) -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
     let Ok(d) = serde_json::from_str::<Value>(raw) else { return (Vec::new(), BTreeMap::new()) };
-    let mut list: Vec<(i64, String, String, Vec<String>)> = d["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let mut list: Vec<(i64, String, String, Vec<String>)> = d.items("models")
         .filter(|m| m["visibility"] == "list")
         .filter_map(|m| {
             let slug = m["slug"].as_str()?.to_string();
             let name = m["display_name"].as_str()?.to_string();
             let priority = m["priority"].as_i64().unwrap_or(99);
             let mut efforts = Vec::new();
-            for lvl in m["supported_reasoning_levels"].as_array().into_iter().flatten() {
+            for lvl in m.items("supported_reasoning_levels") {
                 if let Some(e) = lvl["effort"].as_str()
                     && crate::agents::ALL_EFFORTS.contains(&e)
                     && !efforts.iter().any(|x| x == e)
@@ -349,7 +347,7 @@ pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn), String
     let (mut last, mut fin, mut used, mut failed) = (None, None, crate::usage::Turn::default(), None);
     for e in printed.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
         let item = &e["item"];
-        match e["type"].as_str().unwrap_or("") {
+        match e.text("type") {
             "item.completed" if item["type"] == "agent_message" => {
                 if let Some(t) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
                     if item["phase"] == "final_answer" {
@@ -416,9 +414,9 @@ fn server_overrides(servers: &Value) -> (Vec<String>, Vec<(String, String)>) {
                 out.push(format!("mcp_servers.{name}.env_http_headers={{{}}}", env_hdr_pairs.join(", ")));
             }
         } else {
-            let args: Vec<String> = server["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(quoted).collect();
+            let args: Vec<String> = server.items("args").filter_map(Value::as_str).map(quoted).collect();
             out.extend([
-                format!("mcp_servers.{name}.command={}", quoted(server["command"].as_str().unwrap_or(""))),
+                format!("mcp_servers.{name}.command={}", quoted(server.text("command"))),
                 format!("mcp_servers.{name}.args=[{}]", args.join(",")),
                 format!("mcp_servers.{name}.startup_timeout_sec=30"),
             ]);
@@ -492,17 +490,17 @@ impl Turn {
     pub fn feed(&mut self, e: &Value) -> Vec<Out> {
         let mut out = Vec::new();
         let item = &e["item"];
-        match e["type"].as_str().unwrap_or("") {
+        match e.text("type") {
             "thread.started" => {
                 if let Some(id) = e["thread_id"].as_str().filter(|s| !s.is_empty()) {
                     out.push(Out::Conversation(id.to_string()));
                 }
             }
             kind @ ("item.started" | "item.completed") => {
-                let id = item["id"].as_str().unwrap_or("").to_string();
+                let id = item.text("id").to_string();
                 let done = kind == "item.completed";
                 let mut tool_args: Option<Value> = None;
-                let tool = match item["type"].as_str().unwrap_or("") {
+                let tool = match item.text("type") {
                     "reasoning" if done => {
                         let th = item["text"].as_str().map(str::to_string).or_else(|| {
                             let joined = item["summary"].as_array()?.iter().filter_map(|s| s.as_str().or_else(|| s["text"].as_str())).collect::<Vec<_>>().join("\n");

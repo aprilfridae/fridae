@@ -7,11 +7,12 @@ import { TROUBLE_LINE, isHome, nameOf, troubleOf } from "./route";
 import { copiedOf, moveChat, movingTo, stageOf } from "./move";
 import { chipNote, dropChipNote, sayChip } from "./notice";
 import { openPair } from "./Pair";
+import { line } from "../ui/icons";
 import "./remote.css";
 
-const MONITOR = <svg class="mc-icon" width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2" width="10" height="7" rx="1.2" /><path d="M4.5 11.5h4M6.5 9v2.5" /></svg>;
-const TICK = <span class="tick"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.5l2.5 2.5 4.5-5.5" /></svg></span>;
-const ARROW = <svg class="mc-to" width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5h7M6.5 3l2.5 2.5L6.5 8" /></svg>;
+const MONITOR = line(13, 13, 1.3, <><rect x="1.5" y="2" width="10" height="7" rx="1.2" /><path d="M4.5 11.5h4M6.5 9v2.5" /></>, "mc-icon");
+const TICK = <span class="tick">{line(10, 10, 1.6, "M1.5 5.5l2.5 2.5 4.5-5.5")}</span>;
+const ARROW = line(11, 11, 1.4, "M2 5.5h7M6.5 3l2.5 2.5L6.5 8", "mc-to");
 
 const STAGE_LINE: Record<string, string> = { wait: "Switches here when this reply is over", check: "Checking this computer…", copy: "Copying the project's files here…", go: "Starting here…" };
 const size = (n: number) => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + " KB" : n < 1e9 ? (n < 1e7 ? (n / 1e6).toFixed(1) : String(Math.round(n / 1e6))) + " MB" : (n / 1e9).toFixed(1) + " GB";

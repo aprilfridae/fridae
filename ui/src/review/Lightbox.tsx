@@ -1,6 +1,6 @@
 /* Full-screen image lightbox with arrow-key cycling and focus restoration. */
 import { useEffect, useRef, useState } from "preact/hooks";
-import { X } from "../ui/icons";
+import { solid, X } from "../ui/icons";
 import { store, useStore, type Light } from "../store";
 export { zoom } from "./zoom";
 
@@ -48,7 +48,7 @@ export function Lightbox() {
   return (
     <div class={"light" + (light ? " on" : "")} id="light" aria-hidden={!light} inert={!light} role="dialog" aria-modal="true" aria-label="Picture" onClick={close}>
       {light && downloadable && <a class="icon" style={{right: "52px"}} href={src} download="" aria-label="Download image" title="Download image"
-        onClick={e => e.stopPropagation()}><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M10 2H14V10H19L12 17L5 10H10ZM3 15H6V19H18V15H21V20Q21 22 19 22H5Q3 22 3 20Z"/></svg></a>}
+        onClick={e => e.stopPropagation()}>{solid(17, 24, "M10 2H14V10H19L12 17L5 10H10ZM3 15H6V19H18V15H21V20Q21 22 19 22H5Q3 22 3 20Z")}</a>}
       {light && <button class="icon" type="button" ref={dismiss} aria-label="Close picture" title="Close picture (Esc)">{X}</button>}
       {l && <img alt="" src={l.list[l.at]} />}
       <span aria-live="polite">{l && l.list.length > 1 ? `${l.at + 1} of ${l.list.length}` : null}</span>

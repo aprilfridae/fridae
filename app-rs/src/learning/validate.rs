@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use super::{char_len as chars, flat_ws, parse_json_object};
 use crate::agents::{sender_of, Sender};
+use crate::store_util::Fields;
 
 /// At most this many items are kept from one review.
 pub const MAX_ITEMS: usize = 5;
@@ -43,7 +44,7 @@ pub fn span_of(log: &[Value], since: usize) -> Span {
     let mut user = Vec::new();
     let mut lines = Vec::new();
     for (i, e) in log.iter().enumerate().skip(start) {
-        let text = e["text"].as_str().unwrap_or("").trim();
+        let text = e.text("text").trim();
         match e["kind"].as_str() {
             Some("user") if !text.is_empty() => {
                 let who = sender_of(e);
@@ -52,7 +53,7 @@ pub fn span_of(log: &[Value], since: usize) -> Span {
                     Sender::You => {
                         // a turn that merged the user's words with others' (another chat's, the app's): only the
                         // typed part is the user's
-                        let own = e["typed"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(text);
+                        let own = e.filled("typed").unwrap_or(text);
                         if !earlier {
                             user.push(own.to_string());
                         }
@@ -64,11 +65,11 @@ pub fn span_of(log: &[Value], since: usize) -> Span {
             }
             Some("text") if !text.is_empty() => lines.push(format!("AI: {text}")),
             Some("tool") if i >= since => {
-                let label = e["label"].as_str().unwrap_or("").trim();
+                let label = e.text("label").trim();
                 if label.is_empty() {
                     continue;
                 }
-                match e["detail"].as_str().map(str::trim).filter(|d| !d.is_empty()) {
+                match e.filled("detail") {
                     Some(d) => lines.push(format!("  · step: {label} — {}", clip(d, STEP_DETAIL))),
                     None => lines.push(format!("  · step: {label}")),
                 }
@@ -80,7 +81,7 @@ pub fn span_of(log: &[Value], since: usize) -> Span {
 }
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
-    v[k].as_str().unwrap_or("")
+    v.text(k)
 }
 
 /// The quote check: `because` stands in one of the user's own messages (`librarian::quote_found`: word for word after

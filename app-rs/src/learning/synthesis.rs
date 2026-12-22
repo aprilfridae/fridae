@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::{char_len, cut_end, finish_prompt, flat_ws, is_safe_dotted_id, parse_json_object, push_section, read_tail_text, scan_clean_parts};
 use crate::{categories, paths};
+use crate::store_util::Fields;
 
 /// Maximum synthesized reflection patterns returned in a single pass.
 pub const MAX_REFLECTIONS: usize = 16;
@@ -142,9 +143,9 @@ pub fn validate_patterns(raw_json: &str) -> Vec<PatternCandidate> {
     for raw in arr {
         if out.len() >= MAX_REFLECTIONS { break; }
         let Some(obj) = raw.as_object() else { continue };
-        let target = obj.get("target").and_then(Value::as_str).unwrap_or("").trim();
-        let text = obj.get("text").and_then(Value::as_str).unwrap_or("").trim();
-        let confidence = obj.get("confidence").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+        let target = obj.text("target").trim();
+        let text = obj.text("text").trim();
+        let confidence = obj.text("confidence").trim().to_ascii_lowercase();
         if !valid_target(target) || text.is_empty() || char_len(text) > MAX_REFLECTION_CHARS || text.contains('\0') || !matches!(confidence.as_str(), "high" | "medium") {
             continue;
         }

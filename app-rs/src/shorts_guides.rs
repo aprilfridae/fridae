@@ -7,6 +7,7 @@ use crate::{
     agents::{self, BUS},
     paths,
 };
+use crate::store_util::{Fields, StrErr, err_json, lock};
 use serde_json::{Map, Value, json};
 use std::{
     fs,
@@ -72,8 +73,8 @@ fn write_index_in(root: &Path) {
         lines.push("No style guides saved yet. Refine a short until you like it, then ask the chat to save its style.".into());
     }
     for g in &items {
-        let name = g["name"].as_str().unwrap_or("");
-        let id = g["id"].as_str().unwrap_or("");
+        let name = g.text("name");
+        let id = g.text("id");
         lines.push(format!("## {name} (`{id}`)"));
         if let Some(desc) = g["description"].as_str().filter(|s| !s.is_empty()) {
             lines.push(desc.to_string());
@@ -145,13 +146,13 @@ fn normalize_ref(v: &Value) -> Option<Value> {
     let obj = v.as_object()?;
     if let Some(url) = obj.get("url").and_then(Value::as_str).map(str::trim).filter(|s| s.starts_with("http://") || s.starts_with("https://")) {
         let mut base = parse_ref_str(url);
-        if let Some(lbl) = obj.get("label").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(lbl) = obj.filled("label") {
             base["label"] = json!(lbl.chars().take(120).collect::<String>());
         }
         return Some(base);
     }
-    if let Some(path) = obj.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        let label = obj.get("label").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| paths::base_name(path));
+    if let Some(path) = obj.filled("path") {
+        let label = obj.filled("label").map(str::to_string).unwrap_or_else(|| paths::base_name(path));
         return Some(json!({"kind": "clip", "label": label, "path": path}));
     }
     None
@@ -207,8 +208,8 @@ pub(crate) fn list_in(root: &Path) -> Vec<Value> {
         }
     }
     items.sort_by(|a, b| {
-        let ta = a["updated_at"].as_str().unwrap_or("");
-        let tb = b["updated_at"].as_str().unwrap_or("");
+        let ta = a.text("updated_at");
+        let tb = b.text("updated_at");
         tb.cmp(ta)
     });
     items
@@ -222,13 +223,13 @@ pub(crate) fn get_in(root: &Path, id: &str) -> Option<Value> {
 }
 
 pub fn get_guide(id: &str) -> Option<Value> {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock(&LOCK);
     get_in(&dir(), id)
 }
 
 fn write_guide_in(root: &Path, id: &str, guide: &Value) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|e| format!("Could not create style guides folder: {e}"))?;
-    let bytes = serde_json::to_vec_pretty(guide).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(guide).str_err()?;
     if !crate::promo::write_atomic(&root.join(format!("{id}.json")), &bytes) {
         return Err("Could not save style guide.".into());
     }
@@ -237,7 +238,7 @@ fn write_guide_in(root: &Path, id: &str, guide: &Value) -> Result<(), String> {
 
 /// GET /api/shorts/guides
 pub fn api_get() -> Value {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock(&LOCK);
     json!({"ok": true, "guides": list_in(&dir())})
 }
 
@@ -246,8 +247,8 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
     match action {
         "create" | "from_references" => {
             let prompt = body["prompt"].as_str().or_else(|| body["description"].as_str()).unwrap_or("").trim();
-            let refs: Vec<Value> = body["references"].as_array().into_iter().flatten().filter_map(normalize_ref).take(20).collect();
-            let raw_name = body["name"].as_str().unwrap_or("").trim();
+            let refs: Vec<Value> = body.items("references").filter_map(normalize_ref).take(20).collect();
+            let raw_name = body.text("name").trim();
             let name = if !raw_name.is_empty() {
                 raw_name.chars().take(80).collect::<String>()
             } else if !prompt.is_empty() {
@@ -256,7 +257,7 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
             } else if let Some(first) = refs.first().and_then(|r| r["label"].as_str()) {
                 format!("{} Style", first.split('·').next().unwrap_or("Saved").trim())
             } else {
-                return json!({"ok": false, "error": "Give a name, plain-English description, or at least one reference."});
+                return err_json("Give a name, plain-English description, or at least one reference.");
             };
 
             let mut rules = default_rules();
@@ -270,7 +271,7 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
             }
             if let Some(patch) = body["rules"].as_object() {
                 for k in RULE_KEYS {
-                    if let Some(v) = patch.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(v) = patch.filled(k) {
                         rules.insert(k.into(), json!(v.chars().take(300).collect::<String>()));
                     }
                 }
@@ -282,7 +283,7 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
             let id = make_id(&name);
             let now = now_iso();
             let saved_at = normalize_saved_at(body["saved_at"].as_i64().unwrap_or_else(now_secs));
-            let saved_from: String = body["saved_from"].as_str().unwrap_or("").trim().chars().take(120).collect();
+            let saved_from: String = body.text("saved_from").trim().chars().take(120).collect();
             let auto_learn = body["auto_learn"].as_bool().unwrap_or(false);
             let desc = if !prompt.is_empty() {
                 prompt.chars().take(400).collect::<String>()
@@ -306,29 +307,29 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
                 guide["saved_from"] = json!(saved_from);
             }
             if let Err(e) = write_guide_in(root, &id, &guide) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             write_index_in(root);
             json!({"ok": true, "guide": guide, "guides": list_in(root)})
         }
         "update" | "learn" => {
             let Some(id) = body["id"].as_str().and_then(safe_id) else {
-                return json!({"ok": false, "error": "Invalid style guide id."});
+                return err_json("Invalid style guide id.");
             };
             let path = root.join(format!("{id}.json"));
             let Ok(raw) = fs::read_to_string(&path) else {
-                return json!({"ok": false, "error": "Style guide not found."});
+                return err_json("Style guide not found.");
             };
             let Ok(mut guide) = serde_json::from_str::<Value>(&raw) else {
-                return json!({"ok": false, "error": "Style guide file could not be read."});
+                return err_json("Style guide file could not be read.");
             };
-            if let Some(n) = body["name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(n) = body.filled("name") {
                 guide["name"] = json!(n.chars().take(80).collect::<String>());
             }
             if let Some(d) = body["description"].as_str() {
                 guide["description"] = json!(d.trim().chars().take(400).collect::<String>());
             }
-            if let Some(sf) = body["saved_from"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(sf) = body.filled("saved_from") {
                 guide["saved_from"] = json!(sf.chars().take(120).collect::<String>());
             }
             if let Some(on) = body["auto_learn"].as_bool() {
@@ -338,7 +339,7 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
                 && let Some(map) = guide["rules"].as_object_mut()
             {
                 for k in RULE_KEYS {
-                    if let Some(v) = patch.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(v) = patch.filled(k) {
                         map.insert(k.into(), json!(v.chars().take(300).collect::<String>()));
                     }
                 }
@@ -354,7 +355,7 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
                 existing.truncate(20);
                 guide["references"] = Value::Array(existing);
             }
-            if let Some(lesson) = body["lesson"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(lesson) = body.filled("lesson") {
                 let mut lessons = guide["recent_lessons"].as_array().cloned().unwrap_or_default();
                 let entry: String = lesson.chars().take(240).collect();
                 if !lessons.iter().any(|l| l.as_str() == Some(entry.as_str())) {
@@ -366,27 +367,27 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
             }
             guide["updated_at"] = json!(now_iso());
             if let Err(e) = write_guide_in(root, &id, &guide) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             write_index_in(root);
             json!({"ok": true, "guide": normalize_guide(guide), "guides": list_in(root)})
         }
         "delete" => {
             let Some(id) = body["id"].as_str().and_then(safe_id) else {
-                return json!({"ok": false, "error": "Invalid style guide id."});
+                return err_json("Invalid style guide id.");
             };
             let src = root.join(format!("{id}.json"));
             if let Ok(bytes) = fs::read(&src) {
                 let trash = trash_dir(root);
                 if let Err(e) = fs::create_dir_all(&trash) {
-                    return json!({"ok": false, "error": format!("Could not move style guide to trash: {e}")});
+                    return err_json(format!("Could not move style guide to trash: {e}"));
                 }
                 if !crate::promo::write_atomic(&trash.join(format!("{id}.json")), &bytes) {
-                    return json!({"ok": false, "error": "Could not back up style guide before deleting."});
+                    return err_json("Could not back up style guide before deleting.");
                 }
                 if let Err(e) = fs::remove_file(&src) {
                     let _ = fs::remove_file(trash.join(format!("{id}.json")));
-                    return json!({"ok": false, "error": format!("Could not delete style guide: {e}")});
+                    return err_json(format!("Could not delete style guide: {e}"));
                 }
                 write_index_in(root);
             }
@@ -394,30 +395,30 @@ pub(crate) fn handle_post_in(root: &Path, body: &Value) -> Value {
         }
         "restore" => {
             let Some(id) = body["id"].as_str().and_then(safe_id) else {
-                return json!({"ok": false, "error": "Invalid style guide id."});
+                return err_json("Invalid style guide id.");
             };
             let trashed = trash_dir(root).join(format!("{id}.json"));
             let Ok(raw) = fs::read_to_string(&trashed) else {
-                return json!({"ok": false, "error": "That style guide cannot be restored."});
+                return err_json("That style guide cannot be restored.");
             };
             let Ok(guide) = serde_json::from_str::<Value>(&raw) else {
-                return json!({"ok": false, "error": "That style guide could not be read."});
+                return err_json("That style guide could not be read.");
             };
             if let Err(e) = write_guide_in(root, &id, &guide) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             let _ = fs::remove_file(&trashed);
             write_index_in(root);
             json!({"ok": true, "guide": normalize_guide(guide), "guides": list_in(root)})
         }
-        _ => json!({"ok": false, "error": format!("Unknown style guide action '{action}'.")}),
+        _ => err_json(format!("Unknown style guide action '{action}'.")),
     }
 }
 
 /// POST /api/shorts/guides
 pub fn api_post(body: &Value) -> Value {
     let res = {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = lock(&LOCK);
         handle_post_in(&dir(), body)
     };
     if res["ok"] == true {
@@ -430,7 +431,7 @@ pub fn api_post(body: &Value) -> Value {
 pub fn undo_receipt_entry(id: &str, redo: bool) -> Value {
     let action = if redo { "restore" } else { "delete" };
     let res = {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = lock(&LOCK);
         let root = dir();
         if !redo && get_in(&root, id).is_none() {
             return json!({"ok": false, "why": "That style guide is no longer there."});
@@ -474,13 +475,13 @@ pub fn watch() {
         }
         if !crate::extensions::job("shorts", "guide-receipts"){continue;}
         for receipt in drain_receipts_in(&root) {
-            let gid = receipt["id"].as_str().unwrap_or("").trim();
-            let name = receipt["name"].as_str().unwrap_or("").trim();
+            let gid = receipt.text("id").trim();
+            let name = receipt.text("name").trim();
             if gid.is_empty() || name.is_empty() {
                 continue;
             }
             BUS.put("shorts_guides", json!({"action": "create", "id": gid}));
-            let agent_id = receipt["agent"].as_str().unwrap_or("").trim();
+            let agent_id = receipt.text("agent").trim();
             if let Some(agent) = (!agent_id.is_empty()).then(|| agents::get(agent_id)).flatten() {
                 let summary = receipt["summary"].as_str().unwrap_or(name);
                 agent.put(

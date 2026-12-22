@@ -4,6 +4,7 @@
 //! selected by the caller and performs a single bounded HTTPS operation. It never
 //! follows redirects and never includes credentials in returned errors.
 
+use crate::store_util::Fields;
 use std::{collections::HashSet, io::Read, sync::LazyLock, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
@@ -58,9 +59,7 @@ fn request_with_base(
         _ => return Err("Unsupported issue tracker provider.".into()),
     };
     let action = body
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("")
+        .text("action")
         .trim()
         .to_ascii_lowercase();
     if !matches!(action.as_str(), "list" | "create" | "comment" | "status") {
@@ -982,7 +981,7 @@ fn linear_request(
             if states.is_empty() {
                 let mut seen = HashSet::new();
                 for issue in &issues {
-                    let name = issue["state"].as_str().unwrap_or("");
+                    let name = issue.text("state");
                     if !name.is_empty() && seen.insert(name.to_string()) {
                         states.push(make_state(name, name));
                     }
@@ -1046,14 +1045,14 @@ fn linear_request(
             let states = linear_state_list(&value["data"]["teams"]["nodes"][0]);
             let wanted_lower = want.to_ascii_lowercase();
             let found = states.iter().find(|state| {
-                let sid = state["id"].as_str().unwrap_or("");
-                let name = state["name"].as_str().unwrap_or("");
+                let sid = state.text("id");
+                let name = state.text("name");
                 sid == want || name.eq_ignore_ascii_case(&wanted_lower)
             });
             let Some(state) = found else {
                 return Ok(states_value(states));
             };
-            let state_id = state["id"].as_str().unwrap_or("").to_string();
+            let state_id = state.text("id").to_string();
             if state_id.is_empty() {
                 return Err("Linear state is invalid.".into());
             }
@@ -1161,7 +1160,7 @@ fn adf_walk(value: &Value, out: &mut String) {
             }
         }
         Value::Object(map) => {
-            let ty = map.get("type").and_then(Value::as_str).unwrap_or("");
+            let ty = map.text("type");
             if ty == "text" {
                 if let Some(text) = map.get("text").and_then(Value::as_str) {
                     out.push_str(text);
@@ -1346,7 +1345,7 @@ fn jira_request(
                     let mut fallback = Vec::new();
                     let mut seen = HashSet::new();
                     for issue in &issues {
-                        let name = issue["state"].as_str().unwrap_or("");
+                        let name = issue.text("state");
                         if !name.is_empty() && seen.insert(name.to_string()) {
                             fallback.push(make_state(name, name));
                         }

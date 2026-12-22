@@ -2,13 +2,14 @@ import { useState } from "preact/hooks";
 import type { Part } from "./chatStore";
 import { known, openLink, type Link } from "./appTools";
 import { findOpen } from "./Find";
+import { line } from "../ui/icons";
 
 export type Past = { q: string; index: number; role: string; snippet: string; marks: [number, number][]; project: string | null; at: number; archived: boolean; some: boolean;
   around?: { role: string; text: string; match: boolean }[] };
 type PastLink = Link & { past: Past };
 
 export const isPastChats = (pt: Part) => Array.isArray(pt.links) && pt.links.some((l: any) => l?.past);
-const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
+const FOLD = line(9, 9, 1.5, "M3 1.5l3 3-3 3");
 
 export function MarkedWords({ text, marks }: { text: string; marks: [number, number][] }) {
   if (!marks?.length) return <>{text}</>;

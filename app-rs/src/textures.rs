@@ -11,6 +11,7 @@ use crate::{
     agents::{self, BUS},
     paths,
 };
+use crate::store_util::Fields;
 
 fn dir() -> PathBuf {
     paths::work("texture-requests")
@@ -52,7 +53,7 @@ pub fn skip(rid: &str) -> bool {
 pub fn skip_for(agent_id: &str) {
     for r in pending() {
         if r["agent"] == agent_id {
-            skip(r["id"].as_str().unwrap_or(""));
+            skip(r.text("id"));
         }
     }
 }
@@ -190,13 +191,13 @@ pub fn watch() {
     let mut baseline: Option<String> = None;
     loop {
         thread::sleep(if known.is_empty() { crate::agents::watch_nap() } else { Duration::from_secs(1) });
-        let live: Vec<(String, Value)> = pending().into_iter().map(|r| (r["id"].as_str().unwrap_or("").to_string(), r)).collect();
+        let live: Vec<(String, Value)> = pending().into_iter().map(|r| (r.text("id").to_string(), r)).collect();
         for (rid, r) in &live {
             if known.contains_key(rid) {
                 continue;
             }
             let mut r = r.clone();
-            let wanted = r["agent"].as_str().unwrap_or("").to_string();
+            let wanted = r.text("agent").to_string();
             let agent = if agents::get(&wanted).is_some() { wanted } else { agents::agents().first().map(|a| a.id.clone()).unwrap_or_default() };
             r["agent"] = json!(agent);
             BUS.put("texrequest", json!({"agent": agent, "req": rid, "prompt": r["prompt"], "kind_of": r["kind"], "name": r["name"]}));
@@ -209,7 +210,7 @@ pub fn watch() {
         for rid in gone {
             let r = known.remove(&rid).unwrap_or_default();
             let skipped = dir().join(format!("{rid}.skip")).exists();
-            let agent = r["agent"].as_str().unwrap_or("").to_string();
+            let agent = r.text("agent").to_string();
             BUS.put("texdone", json!({"agent": agent, "req": rid, "ok": !skipped}));
         }
         if live.is_empty() {

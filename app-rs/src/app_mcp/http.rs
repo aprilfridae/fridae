@@ -2,6 +2,7 @@
 //! Admission order: Origin -> 403; Bearer key -> 401; method -> 405; Content-Type -> 415; Accept -> 406; body limit -> 413;
 //! then session, protocol header, JSON parse, batch rejection, and JSON-RPC dispatch.
 
+use crate::store_util::lock;
 use std::{
     collections::HashMap,
     io::Read,
@@ -33,7 +34,7 @@ struct Session {
 
 static SESSIONS: Mutex<Option<HashMap<String, Session>>> = Mutex::new(None);
 fn sessions<R>(f: impl FnOnce(&mut HashMap<String, Session>) -> R) -> R {
-    f(SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+    f(lock(&SESSIONS).get_or_insert_with(HashMap::new))
 }
 
 fn reply(status: u16, headers: Vec<(&str, String)>, body: Vec<u8>) -> Reply {

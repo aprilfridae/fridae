@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{categories, db, learning, paths::{self, PATHS}, remote_common};
+use crate::store_util::{Fields, err_json, lock};
 
 const STORE_DIR: &str = "memory";
 const DB_FILE: &str = "memory.db";
@@ -113,12 +114,9 @@ impl MemoryEntry {
     pub fn from_json(v: &Value) -> Option<Self> {
         let id = sanitize_id(v["id"].as_str()?)?;
         let kind = MemoryKind::parse(v["kind"].as_str()?)?;
-        let title = clip_chars(v["title"].as_str().unwrap_or(""), MAX_TITLE_CHARS);
-        let content = clip_bytes(v["content"].as_str().unwrap_or(""), MAX_CONTENT_BYTES);
-        let project = v["project"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let title = clip_chars(v.text("title"), MAX_TITLE_CHARS);
+        let content = clip_bytes(v.text("content"), MAX_CONTENT_BYTES);
+        let project = v.filled("project")
             .map(|s| categories::path_key(s));
         let mut tags = Vec::new();
         if let Some(arr) = v["tags"].as_array() {
@@ -443,7 +441,7 @@ impl MemoryStore {
     /// Generates a monotonic HLC pair `(hlc_ms, hlc_seq)` strictly greater than any local tick seen so far.
     pub fn next_hlc(&self, min_ms: u64) -> (u64, u32) {
         let wall = now_ms().max(min_ms).max(1);
-        let mut g = self.hlc_last.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&self.hlc_last);
         let next = if wall > g.0 {
             (wall, 0)
         } else {
@@ -454,7 +452,7 @@ impl MemoryStore {
     }
 
     pub fn observe_hlc(&self, ms: u64, seq: u32) {
-        let mut g = self.hlc_last.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&self.hlc_last);
         if (ms, seq) > *g {
             *g = (ms, seq);
         }
@@ -467,7 +465,7 @@ impl MemoryStore {
             return Ok(());
         }
         ensure_private_dir(&self.dir)?;
-        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.conn);
         if guard.is_none() {
             *guard = Some(open_and_init_memory_db(&self.dir)?);
         }
@@ -552,17 +550,17 @@ impl MemoryStore {
     }
 
     pub fn get(&self, id: &str) -> Option<MemoryEntry> {
-        let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let g = lock(&self.entries);
         g.get(id).filter(|e| !e.deleted).cloned()
     }
 
     pub fn all_live(&self) -> Vec<MemoryEntry> {
-        let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let g = lock(&self.entries);
         g.values().filter(|e| !e.deleted).cloned().collect()
     }
 
     pub fn all_raw(&self) -> Vec<MemoryEntry> {
-        let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let g = lock(&self.entries);
         g.values().cloned().collect()
     }
 
@@ -595,7 +593,7 @@ impl MemoryStore {
             node_id: local_node_id(),
             deleted: false,
         };
-        let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&self.entries);
         if !g.contains_key(&id) && g.len() >= MAX_ENTRIES {
             return Err("Memory store reached maximum entry limit.".into());
         }
@@ -614,7 +612,7 @@ impl MemoryStore {
             }
         };
         entry.id = safe_id;
-        let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&self.entries);
         if g.contains_key(&entry.id) {
             return Ok(false);
         }
@@ -635,7 +633,7 @@ impl MemoryStore {
     pub fn delete(&self, id: &str) -> Result<bool, String> {
         let Some(clean_id) = sanitize_id(id) else { return Ok(false) };
         let (hlc_ms, hlc_seq) = self.next_hlc(0);
-        let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&self.entries);
         let Some(prev) = g.get(&clean_id).cloned() else {
             return Ok(false);
         };
@@ -659,7 +657,7 @@ impl MemoryStore {
     /// Rejects non-deleted entries containing secrets, injections, or exfil patterns.
     pub fn merge_remote(&self, incoming: &[MemoryEntry]) -> Result<usize, String> {
         let mut changed: Vec<MemoryEntry> = Vec::new();
-        let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&self.entries);
         for entry in incoming {
             if !entry.deleted && validate_safe(&entry.title, &entry.content).is_err() {
                 continue;
@@ -807,7 +805,7 @@ fn refresh_cache_async<T: Clone + Send + 'static>(
         let fetched = sync::primary_server_peer()
             .and_then(|peer| sync::remote_get(&peer.id, endpoint))
             .and_then(|v| extract(&v));
-        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&cache);
         let next_val = fetched.unwrap_or_else(|| g.1.clone());
         *g = (Some(Instant::now()), next_val);
     });
@@ -838,7 +836,7 @@ pub fn read_about_you(home: &Path) -> String {
         #[cfg(all(feature = "window", not(test)))]
         {
             let (stale, cached) = {
-                let g = REMOTE_ABOUT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                let g = lock(&REMOTE_ABOUT_CACHE);
                 let stale = g.0.is_none_or(|at| at.elapsed() >= REMOTE_PROMPT_TTL);
                 (stale, g.1.clone())
             };
@@ -890,7 +888,7 @@ pub fn read_house_rules(home: &Path, project: Option<&str>) -> (Option<String>, 
         #[cfg(all(feature = "window", not(test)))]
         {
             let (stale, cached) = {
-                let g = REMOTE_RULES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                let g = lock(&REMOTE_RULES_CACHE);
                 let stale = g.0.is_none_or(|at| at.elapsed() >= REMOTE_PROMPT_TTL);
                 (stale, g.1.clone())
             };
@@ -1004,7 +1002,7 @@ pub fn api_post(body: &Value) -> Value {
     let mem = MemoryStore::shared();
     match action.as_str() {
         "search" => {
-            let q = body["query"].as_str().unwrap_or("");
+            let q = body.text("query");
             let project = body["project"].as_str();
             let include_guides = body["include_guides"].as_bool().unwrap_or(false);
             let limit = body["limit"].as_u64().unwrap_or(12).clamp(1, 50) as usize;
@@ -1012,24 +1010,24 @@ pub fn api_post(body: &Value) -> Value {
             json!({"ok": true, "hits": hits.iter().map(search::SearchHit::to_json).collect::<Vec<_>>()})
         }
         "delete" => {
-            let id = body["id"].as_str().unwrap_or("");
+            let id = body.text("id");
             match mem.delete(id) {
                 Ok(true) => {
                     sync::notify();
                     json!({"ok": true, "deleted": id})
                 }
-                Ok(false) => json!({"ok": false, "error": "Memory entry not found."}),
-                Err(e) => json!({"ok": false, "error": e}),
+                Ok(false) => err_json("Memory entry not found."),
+                Err(e) => err_json(e),
             }
         }
         "upsert" => {
             let Some(kind) = body["kind"].as_str().and_then(MemoryKind::parse) else {
-                return json!({"ok": false, "error": "Invalid memory kind (expected about, rule, note, or reflection)."});
+                return err_json("Invalid memory kind (expected about, rule, note, or reflection).");
             };
-            let title = body["title"].as_str().unwrap_or("").trim();
-            let content = body["content"].as_str().unwrap_or("");
-            let project = body["project"].as_str().map(str::trim).filter(|s| !s.is_empty());
-            let id = body["id"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).unwrap_or_else(|| match kind {
+            let title = body.text("title").trim();
+            let content = body.text("content");
+            let project = body.filled("project");
+            let id = body.filled("id").map(str::to_string).unwrap_or_else(|| match kind {
                 MemoryKind::About => "about/you".into(),
                 MemoryKind::Rule => project.map(project_rule_id).unwrap_or_else(|| "rule/global".into()),
                 MemoryKind::Note => format!("note/{}", remote_common::random_hex(6)),
@@ -1044,10 +1042,10 @@ pub fn api_post(body: &Value) -> Value {
                     sync::notify();
                     json!({"ok": true, "entry": entry.to_json()})
                 }
-                Err(e) => json!({"ok": false, "error": e}),
+                Err(e) => err_json(e),
             }
         }
-        _ => json!({"ok": false, "error": "Unknown memory action."}),
+        _ => err_json("Unknown memory action."),
     }
 }
 

@@ -26,7 +26,10 @@ use crate::{
     compact, headless,
     paths::{self, Start},
     projects, remote_common as rc,
-    store_util::{FileSig, atomic_write_json, backup_corrupt_file, clamp_chars, err_json, from_json_lenient, opt_str},
+    store_util::{
+        Fields, FileSig, StrErr, atomic_write_json, backup_corrupt_file, clamp_chars, err_json,
+        from_json_lenient, lock, opt_str,
+    },
     str_enum,
 };
 
@@ -184,13 +187,13 @@ static VERIFIED_DIRS_700: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| M
 fn ensure_dir_700(parent: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     {
-        if VERIFIED_DIRS_700.lock().unwrap_or_else(|e| e.into_inner()).contains(parent) {
+        if lock(&VERIFIED_DIRS_700).contains(parent) {
             return Ok(());
         }
     }
     match fs::set_permissions(parent, fs::Permissions::from_mode(0o700)) {
         Ok(()) => {
-            let mut set = VERIFIED_DIRS_700.lock().unwrap_or_else(|e| e.into_inner());
+            let mut set = lock(&VERIFIED_DIRS_700);
             if set.len() > 256 { set.clear(); }
             set.insert(parent.to_path_buf());
             Ok(())
@@ -198,7 +201,7 @@ fn ensure_dir_700(parent: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir_all(parent).map_err(|e| format!("Could not create store directory: {e}"))?;
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            let mut set = VERIFIED_DIRS_700.lock().unwrap_or_else(|e| e.into_inner());
+            let mut set = lock(&VERIFIED_DIRS_700);
             if set.len() > 256 { set.clear(); }
             set.insert(parent.to_path_buf());
             Ok(())
@@ -210,7 +213,7 @@ fn ensure_dir_700(parent: &Path) -> Result<(), String> {
 #[cfg(unix)]
 fn forget_dir_700(path: &Path) {
     if let Some(parent) = path.parent() {
-        VERIFIED_DIRS_700.lock().unwrap_or_else(|e| e.into_inner()).remove(parent);
+        lock(&VERIFIED_DIRS_700).remove(parent);
     }
 }
 
@@ -325,7 +328,7 @@ fn cache_put(
     written: &Arc<Written>,
 ) {
     let rev = QUEUE_CACHE_REV.fetch_add(1, Ordering::Relaxed);
-    let mut cache = QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock(&QUEUE_CACHE);
     if cache.len() >= QUEUE_CACHE_MAX_PATHS
         && !cache.contains_key(path)
         && let Some(oldest) = cache.iter().min_by_key(|(_, v)| v.in_proc_rev).map(|(k, _)| k.clone())
@@ -375,7 +378,7 @@ impl QueueStore {
     pub fn open(path: PathBuf) -> Self {
         let sig = FileSig::of(&path);
         if !sig.exists {
-            QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+            lock(&QUEUE_CACHE).remove(&path);
             return Self {
                 path,
                 tasks: Arc::new(Vec::new()),
@@ -384,7 +387,7 @@ impl QueueStore {
             };
         }
         {
-            let cache = QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = lock(&QUEUE_CACHE);
             if let Some(hit) = cache.get(&path)
                 && hit.sig == sig
                 && !(cfg!(test) && sig.coarse_and_recent())
@@ -423,7 +426,7 @@ impl QueueStore {
                 cache_put(&path, disk_sig, &tasks, &id_index, &written);
             }
         } else {
-            QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+            lock(&QUEUE_CACHE).remove(&path);
         }
         Self { path, tasks, id_index, written }
     }
@@ -653,10 +656,10 @@ impl QueueStore {
             None
         };
         if is_create || body.get("title").and_then(Value::as_str).is_some() {
-            task.title = sanitize_title(body["title"].as_str().unwrap_or("")).ok_or("Task title must be 1 to 140 characters.")?;
+            task.title = sanitize_title(body.text("title")).ok_or("Task title must be 1 to 140 characters.")?;
         }
         if is_create || body.get("prompt").and_then(Value::as_str).is_some() {
-            task.prompt = validate_prompt(body["prompt"].as_str().unwrap_or(""))?;
+            task.prompt = validate_prompt(body.text("prompt"))?;
         }
         if is_create || body.get("project").is_some() {
             task.project = parse_project_opt(&body["project"])?;
@@ -982,7 +985,7 @@ impl QueueStore {
     }
 
     pub fn handle_post(&mut self, body: &Value, now: i64) -> Value {
-        let action = body["action"].as_str().unwrap_or("").trim();
+        let action = body.text("action").trim();
         let req_id = || opt_str(&body["id"]).ok_or_else(|| "Missing task id.".to_string());
         match action {
             "enqueue" => { let r = self.enqueue(body, now); self.save_task_res(r) }
@@ -1100,7 +1103,7 @@ fn task_matches_agent(task: &TaskItem, agent_id: &str, agent_projects: &[String]
 static GLOBAL_STORE: LazyLock<Mutex<QueueStore>> = LazyLock::new(|| Mutex::new(QueueStore::open(default_queue_path())));
 
 pub fn with_store<R>(f: impl FnOnce(&mut QueueStore) -> R) -> R {
-    let mut guard = GLOBAL_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock(&GLOBAL_STORE);
     f(&mut guard)
 }
 
@@ -1200,7 +1203,7 @@ pub fn list_json_bytes(agent_filter: Option<&str>, state_filter: Option<&str>, p
 /// `"merge_worktree"`, `"discard_worktree"`.
 pub fn handle_post(body: &Value) -> Value {
     let now = now_unix();
-    let action = body["action"].as_str().unwrap_or("").trim();
+    let action = body.text("action").trim();
     match action {
         "enqueue" => {
             if body.get("worktree").and_then(Value::as_bool).is_none() {
@@ -1305,7 +1308,7 @@ pub(crate) fn run_shell_captured(
     paths::quiet(&mut command);
     paths::own_group(&mut command);
 
-    let mut child = command.start().map_err(|e| e.to_string())?;
+    let mut child = command.start().str_err()?;
     let pid = child.id();
     let spawn_reader = |pipe: Option<Box<dyn Read + Send>>| -> mpsc::Receiver<Vec<u8>> {
         let (tx, rx) = mpsc::channel();
@@ -1738,7 +1741,7 @@ pub fn ask_enqueue(lock_dir: &Path, dir: &Path, payload: Value, wait: Duration) 
     let nonce = rc::random_hex(8);
     let _ = fs::remove_file(dir.join(ENQUEUE_ANSWER));
     let envelope = json!({ "nonce": nonce, "payload": payload });
-    rc::write_private(&dir.join(ENQUEUE_REQUEST), envelope.to_string().as_bytes()).map_err(|e| e.to_string())?;
+    rc::write_private(&dir.join(ENQUEUE_REQUEST), envelope.to_string().as_bytes()).str_err()?;
 
     let start = Instant::now();
     while start.elapsed() < wait {
@@ -1767,7 +1770,7 @@ pub fn answer_enqueue(dir: &Path, mut handler: impl FnMut(Value) -> Value) -> bo
     let Ok(raw) = fs::read_to_string(&req_path) else { return false };
     let _ = fs::remove_file(&req_path);
     let Ok(parsed) = serde_json::from_str::<Value>(&raw) else { return false };
-    let Some(nonce) = parsed["nonce"].as_str().map(str::trim).filter(|s| !s.is_empty()) else { return false };
+    let Some(nonce) = parsed.filled("nonce") else { return false };
     let payload = parsed.get("payload").cloned().unwrap_or_else(|| json!({}));
     let mut answer = match handler(payload) {
         Value::Object(m) => Value::Object(m),
@@ -1896,8 +1899,8 @@ static DISPATCHER_WAKE: LazyLock<(Mutex<bool>, std::sync::Condvar)> =
 
 /// Wake the background task dispatcher immediately (called after enqueue, retry, or agent resume).
 pub fn wake_dispatcher() {
-    let (lock, cv) = &*DISPATCHER_WAKE;
-    let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (mutex, cv) = &*DISPATCHER_WAKE;
+    let mut flag = lock(mutex);
     *flag = true;
     cv.notify_all();
 }
@@ -1906,16 +1909,16 @@ static POLL_WAKE: LazyLock<(Mutex<u64>, Condvar)> =
     LazyLock::new(|| (Mutex::new(0), Condvar::new()));
 
 pub(crate) fn wake_pollers() {
-    let (lock, cv) = &*POLL_WAKE;
-    let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (mutex, cv) = &*POLL_WAKE;
+    let mut seq = lock(mutex);
     *seq = seq.wrapping_add(1);
     cv.notify_all();
 }
 
 #[cfg_attr(test, allow(dead_code))]
 fn wait_poller_tick(seq: u64, timeout: Duration) {
-    let (lock, cv) = &*POLL_WAKE;
-    let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (mutex, cv) = &*POLL_WAKE;
+    let g = lock(mutex);
     if *g == seq {
         let _ = cv.wait_timeout(g, timeout);
     }
@@ -1937,10 +1940,7 @@ fn should_use_worktree(task: &TaskItem, worktree_mode: &str) -> bool {
 fn last_assistant_summary(log: &[Value]) -> Option<String> {
     log.iter().rev().find_map(|e| {
         if matches!(e["kind"].as_str(), Some("text" | "ai" | "assistant")) {
-            e["text"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            e.filled("text")
                 .map(|s| cap_utf8_bytes(s, 1200))
         } else {
             None
@@ -2504,8 +2504,8 @@ pub fn start_dispatcher() {
                 }
             }
 
-            let (lock, cv) = &*DISPATCHER_WAKE;
-            let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (mutex, cv) = &*DISPATCHER_WAKE;
+            let mut flag = lock(mutex);
             if !*flag {
                 // new work wakes it (`wake_dispatcher`); only work there is needs looking after meanwhile
                 let nap = Duration::from_secs(if waiting { 3 } else { 60 });

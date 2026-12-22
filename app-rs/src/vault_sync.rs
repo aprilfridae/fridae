@@ -6,7 +6,7 @@
 //! `Knowledge/.fridae-vault/community-vault.json`, and keeps them updated automatically
 //! without ever overwriting user-authored skills or personal notes.
 
-use crate::{agents, paths, store_util::err_json};
+use crate::{agents, paths, store_util::{Fields, err_json, lock}};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -164,11 +164,11 @@ fn save_state(know: &Path, st: &VaultSyncState) -> Result<(), String> {
 }
 
 fn set_last_error(err: Option<String>) {
-    *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = err;
+    *lock(&LAST_ERROR) = err;
 }
 
 fn last_error() -> Option<String> {
-    LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    lock(&LAST_ERROR).clone()
 }
 
 /// Strictly validate a GitHub `owner/repo` slug.
@@ -962,11 +962,11 @@ fn check_updates_in(know: &Path) -> Result<VaultSyncState, String> {
 
 /// Handle `POST /api/vault-sync` actions: `install`, `update`, `check`, `set_auto_update`, `uninstall`.
 pub fn handle(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let action = body.text("action").trim().to_ascii_lowercase();
     let know = knowledge_dir();
     match action.as_str() {
         "install" | "update" => {
-            let _guard = OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock(&OP_LOCK);
             let _busy = BusyGuard::acquire();
             set_last_error(None);
             let repo = body["repo"].as_str();
@@ -991,7 +991,7 @@ pub fn handle(body: &Value) -> Value {
             }
         }
         "check" => {
-            let _guard = OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock(&OP_LOCK);
             let _busy = BusyGuard::acquire();
             set_last_error(None);
             let res = check_updates_in(&know);
@@ -1008,7 +1008,7 @@ pub fn handle(body: &Value) -> Value {
             }
         }
         "set_auto_update" => {
-            let _guard = OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock(&OP_LOCK);
             let mut st = load_state(&know);
             let on = body["enabled"].as_bool().or_else(|| body["auto_update"].as_bool()).unwrap_or(true);
             st.auto_update = on;
@@ -1019,7 +1019,7 @@ pub fn handle(body: &Value) -> Value {
             status_payload(&st)
         }
         "uninstall" => {
-            let _guard = OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock(&OP_LOCK);
             let _busy = BusyGuard::acquire();
             set_last_error(None);
             let res = uninstall_in(&know);

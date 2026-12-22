@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use crate::fridae_lock;
+use crate::store_util::lock;
 
 pub const ROBLOX: &str = "Roblox";
 pub const GAMES: &str = "Games";
@@ -107,7 +108,7 @@ pub fn game_folder(know: &Path, project: &str, name: &str) -> String {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let key = path_key(project);
     let held = games_lock(know, fridae_lock::WAIT);
-    let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&LOCK);
     let read = read_games(know);
     let readable = held.is_some() && read.is_some();
     let mut have = read.unwrap_or_default();

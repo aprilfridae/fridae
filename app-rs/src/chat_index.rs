@@ -3,7 +3,7 @@
 //! under `work/chat-index/<id>.json`. The index is read at the first search and brought up to date by each one; the
 //! messages themselves stay in the chats' database, where the few that are shown are looked up.
 
-use crate::{chat_db::ChatDb, paths, store_util::FxMap};
+use crate::{chat_db::ChatDb, paths, store_util::{Fields, FxMap, lock}};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -257,7 +257,7 @@ fn unit_text(e: &Value) -> Option<(Kind, String)> {
         "user" => Some((Kind::User, e["text"].as_str()?.into())),
         "text" => Some((Kind::Text, e["text"].as_str()?.into())),
         "tool" => {
-            let label = e["label"].as_str().unwrap_or("");
+            let label = e.text("label");
             let detail = match &e["detail"] { Value::String(s) => s.clone(), Value::Null => String::new(), o => o.to_string() };
             let t = format!("{label} {detail}");
             (!t.trim().is_empty()).then_some((Kind::Tool, t))
@@ -307,7 +307,7 @@ fn created_of(id: &str) -> Option<u64> {
 }
 
 fn title_of(d: &Value) -> String {
-    d["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).unwrap_or("Chat").into()
+    d.filled("name").unwrap_or("Chat").into()
 }
 
 fn build(id: &str, d: &Value, stamp: Stamp) -> Built {
@@ -334,7 +334,7 @@ fn build(id: &str, d: &Value, stamp: Stamp) -> Built {
     };
     add(&mut units, TITLE_INDEX, Kind::Title, updated, &meta.title);
     let mut at = created_of(id).unwrap_or(updated);
-    for (i, e) in d["events"].as_array().into_iter().flatten().enumerate() {
+    for (i, e) in d.items("events").enumerate() {
         if let Some(t) = e["t"].as_f64().filter(|t| *t > 0.0) { at = t as u64; }
         if let Some((kind, text)) = unit_text(e) { add(&mut units, i as u32, kind, at, &text); }
     }
@@ -749,7 +749,7 @@ fn around_of(store: &ChatDb, id: &str, index: usize, unit: Option<&(Kind, String
 
 static INDEX: LazyLock<Mutex<Index>> = LazyLock::new(|| Mutex::new(Index::new(paths::work("chats"), paths::work("chat-index"))));
 
-fn index() -> MutexGuard<'static, Index> { INDEX.lock().unwrap_or_else(|e| e.into_inner()) }
+fn index() -> MutexGuard<'static, Index> { lock(&INDEX) }
 
 /// Search every saved chat, as they are now.
 pub fn search(q: &Query) -> (Vec<Hit>, bool) { let mut ix = index(); ix.refresh(); ix.find(q) }

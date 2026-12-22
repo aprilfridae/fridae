@@ -24,7 +24,10 @@ use crate::{
     agents, alerts,
     cron_parse::{PipelineStage, StageResult, parse_schedule_str, parse_stages},
     limits, paths, remote_common as rc,
-    store_util::{atomic_write_json, clamp_chars, err_json, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool, set_opt_str, set_u32_cap},
+    store_util::{
+        Fields, atomic_write_json, clamp_chars, err_json, from_json_lenient, lock, notepad_bytes, opt_str,
+        sanitize_single_line, set_bool, set_opt_str, set_u32_cap,
+    },
     task_queue::{git_run, git_stdout, run_shell_captured},
 };
 
@@ -109,7 +112,7 @@ impl Schedule {
                 })
             }
             "cron" => {
-                let expr = v["expr"].as_str().unwrap_or("").trim().to_string();
+                let expr = v.text("expr").trim().to_string();
                 parse_cron(&expr)?;
                 Ok(Schedule::Cron { expr })
             }
@@ -832,15 +835,15 @@ static WAKE: LazyLock<Condvar> = LazyLock::new(Condvar::new);
 static RUN_WAKE: LazyLock<(Mutex<u64>, Condvar)> = LazyLock::new(|| (Mutex::new(0), Condvar::new()));
 
 pub(crate) fn wake_waiters() {
-    let (lock, cv) = &*RUN_WAKE;
-    let mut seq = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (mutex, cv) = &*RUN_WAKE;
+    let mut seq = lock(mutex);
     *seq = seq.wrapping_add(1);
     cv.notify_all();
 }
 
 fn wait_run_tick(seq: u64, timeout: Duration) {
-    let (lock, cv) = &*RUN_WAKE;
-    let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (mutex, cv) = &*RUN_WAKE;
+    let g = lock(mutex);
     if *g == seq { let _ = cv.wait_timeout(g, timeout); }
 }
 
@@ -934,7 +937,7 @@ fn snapshot_for_chat(routines: &[Routine], chat_id: Option<&str>) -> Value {
 }
 
 fn with_store<R>(root: &Path, now: f64, f: impl FnOnce(&mut Vec<Routine>) -> R) -> R {
-    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = lock(&STATE);
     ensure_loaded(&mut st, root, now);
     f(&mut st.routines)
 }
@@ -985,7 +988,7 @@ fn finalize_api_res(res: Result<Value, String>) -> Value {
 }
 
 pub fn api_post(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("").trim();
+    let action = body.text("action").trim();
     let now = paths::now_secs();
     let root = dir();
 
@@ -998,7 +1001,7 @@ pub fn api_post(body: &Value) -> Value {
             };
         }
         "test_pre_check" => {
-            let raw_cmd = body["pre_check"].as_str().unwrap_or("").trim();
+            let raw_cmd = body.text("pre_check").trim();
             if raw_cmd.is_empty() { return err_json("Enter a pre-check command to test."); }
             if raw_cmd.chars().count() > MAX_PRE_CHECK_CHARS || raw_cmd.contains(['\0', '\n', '\r']) {
                 return err_json("Pre-check command must be a single line of at most 512 characters.");
@@ -1015,11 +1018,11 @@ pub fn api_post(body: &Value) -> Value {
             });
         }
         "run_now" => {
-            let extra = body["prompt"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-            return trigger_manual_with(body["id"].as_str().unwrap_or("").trim(), extra);
+            let extra = body.filled("prompt").map(str::to_string);
+            return trigger_manual_with(body.text("id").trim(), extra);
         }
         "stop" | "cancel" => {
-            let id = body["id"].as_str().unwrap_or("").trim();
+            let id = body.text("id").trim();
             let chat_id = with_store(&root, now, |list| list.iter().find(|r| r.id == id).and_then(|r| r.running_chat_id.clone()));
             stop_routine_chat(id, chat_id.as_deref());
             let res = with_store(&root, now, |list| {
@@ -1037,7 +1040,7 @@ pub fn api_post(body: &Value) -> Value {
             return finalize_api_res(res);
         }
         "delete" => {
-            let id = body["id"].as_str().unwrap_or("").trim();
+            let id = body.text("id").trim();
             let (res, stop_chat, cleanup_proj) = with_store(&root, now, |list| {
                 let existing = list.iter().find(|r| r.id == id);
                 let stop_chat = existing.and_then(|r| r.running_chat_id.clone());
@@ -1161,8 +1164,8 @@ fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> R
             reset_routine_breaker(r, now, true)
         }
         "notepad_set" => {
-            let key = body["key"].as_str().unwrap_or("").trim();
-            let value = body["value"].as_str().unwrap_or("");
+            let key = body.text("key").trim();
+            let value = body.text("value");
             validate_notepad_entry(key, value)?;
             let r = find_routine_mut(list, body)?;
             let mut next = r.notepad.clone();
@@ -1178,14 +1181,14 @@ fn mutate_in(list: &mut Vec<Routine>, action: &str, body: &Value, now: f64) -> R
             Ok(())
         }
         "notepad_del" => {
-            let key = body["key"].as_str().unwrap_or("").trim();
+            let key = body.text("key").trim();
             let r = find_routine_mut(list, body)?;
             r.notepad.remove(key);
             r.updated_at = now;
             Ok(())
         }
         "clear_runs" => {
-            let id = body["id"].as_str().unwrap_or("").trim();
+            let id = body.text("id").trim();
             if id.is_empty() {
                 for r in list.iter_mut() {
                     r.runs.retain(|run| run.status == "running");
@@ -1752,7 +1755,7 @@ pub fn start_watcher() {
         loop {
             if agents::shutting() { return; }
             let (due_ids, dirty_notify) = {
-                let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+                let mut st = lock(&STATE);
                 let now = paths::now_secs();
                 ensure_loaded(&mut st, &dir(), now);
                 let (mut ready, mut earliest, mut dirty) = (Vec::new(), None::<f64>, false);
@@ -1868,7 +1871,7 @@ fn count_missed_slots(r: &Routine, first_due: f64, now: f64) -> usize {
 pub fn find_by_id_or_name(raw: &str) -> Option<Routine> {
     let key = raw.trim();
     if key.is_empty() { return None; }
-    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = lock(&STATE);
     ensure_loaded(&mut st, &dir(), paths::now_secs());
     st.routines
         .iter()
@@ -2001,7 +2004,7 @@ fn compose_stage_prompt(
 
 fn update_routine_and_notify(root: &Path, id: &str, f: impl FnOnce(&mut Routine) -> bool) -> bool {
     let updated = {
-        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&STATE);
         if let Some(r) = st.routines.iter_mut().find(|x| x.id == id)
             && f(r)
         {
@@ -2071,7 +2074,7 @@ fn commit_pre_check_started(root: &Path, id: &str, pc: &PreCheckResult) {
 }
 
 fn routine_still_owns_chat(routine_id: &str, chat_id: &str) -> bool {
-    let st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let st = lock(&STATE);
     st.routines.iter().any(|x| x.id == routine_id && x.running_chat_id.as_deref() == Some(chat_id))
 }
 
@@ -2118,7 +2121,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
 
     // Pre-read snapshot outside foreign locks (never hold STATE across agents::get or limits::state).
     let (prev_cid, eff_ai, pinned_model) = {
-        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&STATE);
         ensure_loaded(&mut st, &root, now);
         let r = st.routines.iter().find(|x| x.id == id).ok_or_else(|| "Routine not found.".to_string())?;
         if r.running_chat_id.as_deref().is_some_and(|c| c.starts_with("pending-")) {
@@ -2141,7 +2144,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
     let lim_state = (trigger == "schedule").then(limits::state);
     let (pending_tag, run_id) = (format!("pending-{}", paths::random_hex(3)), format!("run-{}", paths::random_hex(3)));
     let (routine_copy, all_snapshot) = {
-        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&STATE);
         ensure_loaded(&mut st, &root, now);
         let r = st.routines.iter_mut().find(|x| x.id == id).ok_or_else(|| "Routine not found.".to_string())?;
         if r.running_chat_id != prev_cid || r.running_chat_id.as_deref().is_some_and(|c| c.starts_with("pending-")) {

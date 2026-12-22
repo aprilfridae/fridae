@@ -18,6 +18,7 @@ use crate::{
     agents::{Agent, Ask},
     paths,
 };
+use crate::store_util::lock;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -25,8 +26,6 @@ use std::{
     path::PathBuf,
     sync::{Mutex, MutexGuard},
 };
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 static STEERED: Mutex<Vec<(String, String, Ask)>> = Mutex::new(Vec::new());
 

@@ -13,7 +13,7 @@ import { Group } from "../ui/Group";
 import { Grow, hueOf, initialOf, MorphPane } from "../ui/MorphPane";
 import { SlideTabs } from "../ui/SlideTabs";
 import { navListKey, useNavSlide } from "../ui/slide";
-import { Chevron } from "../ui/icons";
+import { Chevron, line } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
 import { aiColor, Days, LimitWindows, ShareBar, useNow } from "./Charts";
 import { checkedLine, formatResetsIn, mergeLimitAccounts, overallLeft, type LimitSource, type MergedAccount } from "./limits";
@@ -26,9 +26,9 @@ import { PlatformIcon } from "../promos/platforms";
 import { fmtCount, isSocialPick, loadSocialStats, pickPlatform, SOCIAL, socialPick, socialStats } from "./socialStats";
 import { socialChecked, socialNotes, SocialsBody } from "./Socials";
 
-const ALL_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13.5V9M8 13.5V3M13 13.5V6.5" /></svg>;
-const SOCIAL_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="4" cy="8" r="1.8" /><circle cx="12" cy="3.8" r="1.8" /><circle cx="12" cy="12.2" r="1.8" /><path d="M5.6 7.2l4.8-2.6M5.6 8.8l4.8 2.6" /></svg>;
-const ROW_CHEV = <svg class="us-chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2.5L7.8 6L4.2 9.5" /></svg>;
+const ALL_ICON = line(15, 16, 1.5, "M3 13.5V9M8 13.5V3M13 13.5V6.5");
+const SOCIAL_ICON = line(15, 16, 1.5, <><circle cx="4" cy="8" r="1.8" /><circle cx="12" cy="3.8" r="1.8" /><circle cx="12" cy="12.2" r="1.8" /><path d="M5.6 7.2l4.8-2.6M5.6 8.8l4.8 2.6" /></>);
+const ROW_CHEV = line(12, 12, 1.5, "M4.2 2.5L7.8 6L4.2 9.5", "us-chev");
 const WIN_TABS = [{ id: "7", label: "7d" }, { id: "14", label: "14d" }, { id: "30", label: "30d" }];
 const METRIC_TABS: { id: UsageMetric; label: string }[] = [{ id: "new", label: "Tokens" }, { id: "turns", label: "Turns" }];
 
@@ -167,7 +167,7 @@ export function UsageWindow() {
             <span class="grow" />
             <SlideTabs<string> id="us-win-seg" cls="compact us-win-seg" label="Time window" value={String(winDays)} onChange={(v) => setUsageWindow(Number(v) as WindowDays)} items={WIN_TABS} />
             <button type="button" class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title={refreshTitle} onClick={again}>
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></svg>
+              {line(14, 16, 1.5, <><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></>)}
             </button>
           </div>
         </header>

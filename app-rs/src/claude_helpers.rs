@@ -35,6 +35,7 @@ use serde_json::Value;
 
 use crate::agents::{self, Agent};
 use crate::agy_helpers::{Reading, Shown, new_steps};
+use crate::store_util::{Fields, lock};
 
 /// One helper Claude Code started, as its files say.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,7 +96,7 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-        let told = |k: &str| v[k].as_str().map(str::trim).filter(|t| !t.is_empty());
+        let told = |k: &str| v.filled(k);
         let name = crate::store_util::clamp_chars(told("description").or(told("agentType")).unwrap_or("Helper"), NAME_MAX).trim_end().to_string();
         let own = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         let modified = plain_file(&transcript_of(dir, id)).and_then(|m| m.modified().ok()).map_or(own, |t| t.max(own));
@@ -152,11 +153,11 @@ static SHOWN: Mutex<VecDeque<(String, String, Reading)>> = Mutex::new(VecDeque::
 const MOST_SHOWN: usize = 500;
 
 fn shown_as(key: &str) -> Option<(String, Reading)> {
-    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _, _)| k == key).map(|(_, id, r)| (id.clone(), *r))
+    lock(&SHOWN).iter().find(|(k, _, _)| k == key).map(|(_, id, r)| (id.clone(), *r))
 }
 
 fn note_shown(key: &str, chat: &str, read: Reading) {
-    let mut all = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = lock(&SHOWN);
     match all.iter_mut().find(|(k, _, _)| k == key) {
         Some(e) => (e.1, e.2) = (chat.to_string(), read),
         None => {
@@ -173,7 +174,7 @@ struct Watching(String);
 
 impl Drop for Watching {
     fn drop(&mut self) {
-        WATCHED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).remove(&self.0);
+        lock(&WATCHED).get_or_insert_with(HashSet::new).remove(&self.0);
     }
 }
 
@@ -191,7 +192,7 @@ pub(crate) fn watch_with(chat: &Arc<Agent>, config: PathBuf, session: &str, sinc
     }
     let watched = format!("{}|{session}", config.display());
     {
-        let mut w = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = lock(&WATCHED);
         if !w.get_or_insert_with(HashSet::new).insert(watched.clone()) {
             return;
         }

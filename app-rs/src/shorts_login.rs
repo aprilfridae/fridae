@@ -5,6 +5,7 @@ use crate::{
     paths::{self, Start},
     shorts_publish, tts,
 };
+use crate::store_util::{Fields, err_json, lock};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -26,7 +27,7 @@ const TTL: Duration = Duration::from_secs(600);
 static LOGINS: LazyLock<Mutex<HashMap<String, Attempt>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 fn failed() -> Value {
-    json!({"ok":false,"error":"Could not finish sign-in. Check the server setup and try again."})
+    err_json("Could not finish sign-in. Check the server setup and try again.")
 }
 fn helper(body: Value) -> Value {
     let run = || -> Option<Value> {
@@ -80,17 +81,17 @@ pub fn metadata() -> Option<Value> {
 
 pub fn api(body: &Value) -> Value {
     if !crate::extensions::enabled("shorts") {
-        return json!({"ok":false,"error":"Enable Shorts first."});
+        return err_json("Enable Shorts first.");
     }
     let action = body["action"].as_str().unwrap_or("status");
-    let id = body["attempt"].as_str().unwrap_or("");
+    let id = body.text("attempt");
     if matches!(action, "status" | "audio" | "disconnect") {
         return helper(
             json!({"action":action,"music":body["music"],"sound_effect":body["sound_effect"]}),
         );
     }
     {
-        let mut sessions = LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sessions = lock(&LOGINS);
         sessions.retain(|_, s| s.time.elapsed() < TTL);
         if action == "cancel" || action == "poll" {
             let phase = sessions.get(id).map(|s| s.phase).unwrap_or("expired");
@@ -105,8 +106,8 @@ pub fn api(body: &Value) -> Value {
             return failed();
         }
     }
-    let p = body["platform"].as_str().unwrap_or("");
-    let owner = body["owner"].as_str().unwrap_or("");
+    let p = body.text("platform");
+    let owner = body.text("owner");
     if action != "start"
         || !matches!(p, "youtube" | "tiktok" | "instagram" | "elevenlabs")
         || owner.len() > 160
@@ -120,7 +121,7 @@ pub fn api(body: &Value) -> Value {
     if result["ok"] != true {
         return failed();
     }
-    LOGINS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+    lock(&LOGINS).insert(
         client_id.clone(),
         Attempt {
             time: Instant::now(),
@@ -161,7 +162,7 @@ pub fn callback(state: &str, code: &str) -> bool {
         return false;
     }
     let Some((id, input)) = claim(
-        &mut LOGINS.lock().unwrap_or_else(|e| e.into_inner()),
+        &mut lock(&LOGINS),
         state,
         code,
     ) else {
@@ -171,9 +172,7 @@ pub fn callback(state: &str, code: &str) -> bool {
         return false;
     }
     let ok = helper(input)["ok"] == true;
-    if let Some(s) = LOGINS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    if let Some(s) = lock(&LOGINS)
         .get_mut(&id)
     {
         s.phase = if ok { "success" } else { "failed" };

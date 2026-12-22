@@ -6,6 +6,7 @@ import { revealRow } from "./Timeline";
 import { changesClose } from "../changes/Changes";
 import { head } from "./Head";
 import { MAC, label, labelOf } from "../palette/keys";
+import { line } from "../ui/icons";
 import "./find.css";
 
 type Want = { chat: string; near: string } | null;
@@ -81,9 +82,9 @@ function depth(el: HTMLElement, fq: string, k: number): number {
   return chosen ? chosen.getBoundingClientRect().top - el.getBoundingClientRect().top : 0;
 }
 
-const UP = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5 6 4.5l3 3" /></svg>;
-const DN = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3" /></svg>;
-const X = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" /></svg>;
+const UP = line(12, 12, 1.6, "M3 7.5 6 4.5l3 3");
+const DN = line(12, 12, 1.6, "M3 4.5 6 7.5l3-3");
+const X = line(10, 10, 1.6, "M2 2l6 6M8 2l-6 6");
 
 export function FindBar({ chatId, onClose }: { chatId?: string; onClose?: () => void }) {
   useTick();
@@ -141,7 +142,7 @@ export function FindBar({ chatId, onClose }: { chatId?: string; onClose?: () => 
   const none = q.trim() && !hits.length;
   return (
     <div class="find-bar" role="search" aria-label="Find in this chat">
-      <svg class="find-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
+      {line(14, 16, 1.6, <><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></>, "find-ico")}
       <input ref={input} value={q} maxLength={200} placeholder={`Find in this chat  ·  ${labelOf("searchAll")} for every chat`} spellcheck={false} aria-label="Find in this chat"
         onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(-1); }} onKeyDown={key} />
       <span class={"find-n" + (none ? " none" : "")} aria-live="polite">{!q.trim() ? "" : earlier && !earlier.failed ? "Searching…" : none ? "None" : `${at >= 0 ? at + 1 : 0} of ${hits.length}`}</span>

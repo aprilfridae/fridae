@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::paths::{self, PATHS};
+use crate::store_util::lock;
 
 /// How long the app waits for a kept process's tool server to say its jobs are gone. The server looks at the file
 /// five times a second and kills a job's processes 0.3 s after asking them to end.
@@ -181,7 +182,7 @@ fn leave(file: &Path, seen: u64, whole: bool, ours: &str) {
     {
         hook();
     }
-    let _one = REWRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&REWRITING);
     let Ok(mut f) = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file) else { return };
     #[cfg(unix)]
     let _ = f.lock();

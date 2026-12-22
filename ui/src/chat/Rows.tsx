@@ -32,6 +32,7 @@ import { LearnedChip } from "./Learned";
 import { openRoutines } from "../windows";
 import { draftTargetFor } from "../remote/remote";
 import { machineOf, nameOf } from "../remote/route";
+import { line } from "../ui/icons";
 
 function queueCall(ev: Event, path: string, agent: string, qid: string, what: string) {
   const b = ev.currentTarget as HTMLButtonElement;
@@ -43,7 +44,7 @@ function queueCall(ev: Event, path: string, agent: string, qid: string, what: st
 }
 
 const en = (x: { born: number; wasStreaming?: boolean }) => (fresh(x.born) && !x.wasStreaming ? " enter" : "");
-export const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
+export const FOLD = line(9, 9, 1.5, "M3 1.5l3 3-3 3");
 export const FileTile = ({ label, href, bytes }: { label: string; href?: string; bytes?: number }) =>
   <span class="fc-wrap" dangerouslySetInnerHTML={{ __html: fileCard(label, href, bytes) }} />;
 const isProseVisible = (el: HTMLElement) =>

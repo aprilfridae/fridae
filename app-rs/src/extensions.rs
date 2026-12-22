@@ -8,6 +8,7 @@ use crate::{
         sdk::{Context, Event, Reply},
     },
 };
+use crate::store_util::{Fields, err_json, lock};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -206,9 +207,7 @@ fn load() -> Result<Value, String> {
 }
 static STATE: LazyLock<Mutex<Result<Value, String>>> = LazyLock::new(|| Mutex::new(load()));
 fn read<T>(f: impl FnOnce(&Value) -> T) -> Option<T> {
-    STATE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    lock(&STATE)
         .as_ref()
         .ok()
         .map(f)
@@ -247,15 +246,15 @@ fn describe(s: &Value) -> Value {
     v
 }
 pub fn status() -> Value {
-    match &*STATE.lock().unwrap_or_else(|e| e.into_inner()) {
+    match &*lock(&STATE) {
         Ok(s) => describe(s),
-        Err(e) => json!({"ok":false,"error":e}),
+        Err(e) => err_json(e),
     }
 }
 
 fn change(s: &mut Value, b: &Value) -> Reply {
-    let id = b["id"].as_str().unwrap_or("");
-    let action = b["action"].as_str().unwrap_or("");
+    let id = b.text("id");
+    let action = b.text("action");
     // The two global controls belong to the host. Pre-SDK clients use flat
     // option names and resume. Route those requests through the same handlers.
     match action {
@@ -329,7 +328,7 @@ fn apply(b: &Value) -> Result<Value, String> {
     } else {
         None
     };
-    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock(&STATE);
     let state = guard.as_mut().map_err(|e| e.clone())?;
     let mut next = state.clone();
     let mut reply = Value::Null;
@@ -374,7 +373,7 @@ fn apply(b: &Value) -> Result<Value, String> {
     Ok(result)
 }
 pub fn handle(b: &Value) -> Value {
-    apply(b).unwrap_or_else(|e| json!({"ok":false,"error":e}))
+    apply(b).unwrap_or_else(|e| err_json(e))
 }
 
 pub fn blocked(path: &str, body: &Value) -> Option<&'static str> {
@@ -395,7 +394,7 @@ pub fn blocked(path: &str, body: &Value) -> Option<&'static str> {
         return Some("Enable Fridae Vault in Settings → Plugins.");
     }
     if matches!(path, "/api/new" | "/api/project") {
-        let kind = body["kind"].as_str().unwrap_or("");
+        let kind = body.text("kind");
         if crate::projects::kind_word(Some(kind)) == Some("game") && !enabled("roblox") {
             return Some("Install or enable Roblox first.");
         }

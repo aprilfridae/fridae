@@ -6,6 +6,7 @@
 //! installer's exit code, says whether it worked. Signing in stays the AI's own, as before.
 
 use crate::paths::{self, Start};
+use crate::store_util::{err_json, lock};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
@@ -70,7 +71,7 @@ struct Jobs {
 static JOBS: Mutex<Jobs> = Mutex::new(Jobs { waiting: VecDeque::new(), now: None, done: BTreeMap::new() });
 
 fn jobs() -> std::sync::MutexGuard<'static, Jobs> {
-    JOBS.lock().unwrap_or_else(|e| e.into_inner())
+    lock(&JOBS)
 }
 
 /// What `ask` (the AIs pressed, by id) comes to here: the ones to install, and a line for each that is not. Never
@@ -104,7 +105,7 @@ fn name(ai: &str) -> &'static str {
 pub fn start(ask: &[String]) -> Value {
     #[cfg(unix)]
     if paths::which("curl").is_none() && !std::path::Path::new("/usr/bin/curl").exists() {
-        return json!({"ok": false, "error": "The installers need curl, which this computer doesn't have. Install curl, then try again."});
+        return err_json("The installers need curl, which this computer doesn't have. Install curl, then try again.");
     }
     let (run, not) = plan(ask, |a| paths::find_ai(a).is_some(), cfg!(windows), SETUP_IDS);
     if let Some(first) = queue(&JOBS, &run) {
@@ -117,7 +118,7 @@ pub fn start(ask: &[String]) -> Value {
 /// the same hold of the list, and returned for a new worker to start with. So two presses at once never start two
 /// workers: the second finds the first's installing already.
 fn queue(jobs: &Mutex<Jobs>, run: &[String]) -> Option<String> {
-    let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
+    let mut j = lock(&jobs);
     for ai in run {
         if j.now.as_deref() != Some(ai) && !j.waiting.contains(ai) {
             j.done.remove(ai);
@@ -138,7 +139,7 @@ fn work(jobs: &Mutex<Jobs>, first: String, run: impl Fn(&str) -> (bool, String))
     let mut ai = Some(first);
     while let Some(this) = ai {
         let got = run(&this);
-        let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut j = lock(&jobs);
         j.done.insert(this, got);
         ai = j.waiting.pop_front();
         j.now = ai.clone();
@@ -197,7 +198,7 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
                     if n == 0 {
                         break;
                     }
-                    let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut o = lock(&out);
                     o.push_str(&String::from_utf8_lossy(&buf[..n]));
                     // keep the tail: only the last line is shown
                     if o.len() > 16_384 {
@@ -231,7 +232,7 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
     if status.is_none() {
         return (None, "timed out".into());
     }
-    let last = |b: &Arc<Mutex<String>>| last_line(&b.lock().unwrap_or_else(|e| e.into_inner()));
+    let last = |b: &Arc<Mutex<String>>| last_line(&lock(&b));
     let err = last(&erred);
     (status, if err.is_empty() { last(&said) } else { err })
 }

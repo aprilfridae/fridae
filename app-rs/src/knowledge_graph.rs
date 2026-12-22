@@ -2,6 +2,7 @@
 //! `{notes, links, categories}`, resolves `[[wikilinks]]`, and safely serves/opens note files.
 
 use crate::{paths::PATHS, projects};
+use crate::store_util::{err_json, lock};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
@@ -290,7 +291,7 @@ pub fn graph_with(sources: &[Source], cache: &mut Cache) -> Value {
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
-fn cache() -> MutexGuard<'static, Option<Cache>> { CACHE.lock().unwrap_or_else(|e| e.into_inner()) }
+fn cache() -> MutexGuard<'static, Option<Cache>> { lock(&CACHE) }
 
 fn memory_signature(mem: &[crate::memory::MemoryEntry]) -> u64 {
     let mut h = DefaultHasher::new();
@@ -364,14 +365,14 @@ pub fn note_path(path: &str, sources: &[Source]) -> Result<PathBuf, String> {
 pub fn read_note(path: &str, sources: &[Source]) -> Value {
     match note_path(path, sources) {
         Ok(real) => {
-            if !fs::metadata(&real).is_ok_and(|m| m.len() <= NOTE_CAP) { return json!({"ok": false, "error": "That note is too big to show here."}); }
+            if !fs::metadata(&real).is_ok_and(|m| m.len() <= NOTE_CAP) { return err_json("That note is too big to show here."); }
             let targets = cache().as_ref().and_then(|c| c.targets.get(path).cloned()).unwrap_or_else(|| json!({}));
             match fs::read(&real) {
                 Ok(bytes) => json!({"ok": true, "text": String::from_utf8_lossy(&bytes), "path": path, "targets": targets}),
-                Err(_) => json!({"ok": false, "error": "That note could not be read."}),
+                Err(_) => err_json("That note could not be read."),
             }
         }
-        Err(why) => json!({"ok": false, "error": why}),
+        Err(why) => err_json(why),
     }
 }
 
@@ -379,7 +380,7 @@ pub fn read_note(path: &str, sources: &[Source]) -> Value {
 pub fn note(path: &str) -> Value {
     if let Some(mem_id) = path.strip_prefix("memory://") {
         let Some(entry) = crate::memory::MemoryStore::shared().get(mem_id) else {
-            return json!({"ok": false, "error": "Memory entry not found."});
+            return err_json("Memory entry not found.");
         };
         let heading = if entry.title.trim().is_empty() { entry.kind.as_str() } else { entry.title.trim() };
         let body = if entry.content.trim().is_empty() { format!("# {heading}\n\n*(No content)*") } else { format!("# {heading}\n\n{}", entry.content) };
@@ -399,9 +400,9 @@ pub fn open(path: &str) -> Value {
     match note_path(path, &sources()) {
         Ok(real) => match crate::paths::open_that(plain(&real)) {
             Ok(()) => json!({"ok": true}),
-            Err(_) => json!({"ok": false, "error": "Nothing on this computer opens Markdown files."}),
+            Err(_) => err_json("Nothing on this computer opens Markdown files."),
         },
-        Err(why) => json!({"ok": false, "error": why}),
+        Err(why) => err_json(why),
     }
 }
 

@@ -15,6 +15,7 @@ use crate::{
     paths::{self, Start},
     procs,
 };
+use crate::store_util::{err_json, lock};
 
 pub const AIS: [&str; 4] = ["claude", "cursor", "gemini", "chatgpt"];
 const AGAIN_SIGNED_IN: Duration = Duration::from_secs(30 * 60);
@@ -41,7 +42,7 @@ fn valid(id: &str) -> Option<&'static str> {
     if let Some(ai) = AIS.into_iter().find(|a| *a == id) { return Some(ai); }
     extra(id)?;
     static KEPT: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
-    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = lock(&KEPT);
     if let Some(have) = kept.iter().find(|k| **k == id) { return Some(have); }
     if !crate::accounts::ids().iter().any(|a| a == id) { return None; }
     let new: &'static str = Box::leak(id.to_string().into_boxed_str());
@@ -106,7 +107,7 @@ static STATE: Mutex<Option<HashMap<&'static str, Entry>>> = Mutex::new(None);
 
 fn with<R>(ai: &str, f: impl FnOnce(&mut Entry) -> R) -> Option<R> {
     let key = valid(ai)?;
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock(&STATE);
     Some(f(g.get_or_insert_with(HashMap::new).entry(key).or_default()))
 }
 
@@ -445,7 +446,7 @@ struct BootCacheEntry {
 #[cfg(not(test))]
 fn save_boot_cache() {
     let map = {
-        let guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&STATE);
         let mut m = HashMap::<String, BootCacheEntry>::new();
         for (k, e) in guard.as_ref().into_iter().flatten() {
             let (state, account) = match &e.known {
@@ -489,7 +490,7 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     let mut child = cmd.start().ok()?;
     let pid = child.id();
     procs::record(what, pid);
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+    lock(&RUNNING).push(pid);
     if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
         std::thread::spawn(move || { let _ = Write::write_all(&mut pipe, text.as_bytes()); });
     }
@@ -504,7 +505,7 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
                 let mut chunk = [0u8; 8192];
                 while let Ok(n) = p.read(&mut chunk) {
                     if n == 0 { break; }
-                    got.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
+                    lock(&got).extend_from_slice(&chunk[..n]);
                     if Arc::strong_count(&got) == 1 { break; }
                 }
             }
@@ -512,7 +513,7 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
         });
         move |until| {
             let _ = rx.recv_timeout(until.saturating_duration_since(Instant::now()));
-            String::from_utf8_lossy(&bytes.lock().unwrap_or_else(|e| e.into_inner())).into_owned()
+            String::from_utf8_lossy(&lock(&bytes)).into_owned()
         }
     }
     let (out, err) = (read(child.stdout.take()), read(child.stderr.take()));
@@ -525,7 +526,7 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
         }
     };
     procs::forget(pid);
-    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != pid);
+    lock(&RUNNING).retain(|p| *p != pid);
     let drain = until.min(Instant::now() + Duration::from_millis(300));
     status.map(|s| (out(drain), err(drain), s.success()))
 }
@@ -717,7 +718,7 @@ fn agy_supports_login_for(exe: &std::path::Path) -> bool {
     static CACHE: Mutex<Option<(std::path::PathBuf, Option<std::time::SystemTime>, bool)>> = Mutex::new(None);
     let mtime = std::fs::metadata(exe).and_then(|m| m.modified()).ok();
     {
-        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let g = lock(&CACHE);
         if let Some((p, mt, ok)) = g.as_ref()
             && p == exe
             && *mt == mtime
@@ -731,7 +732,7 @@ fn agy_supports_login_for(exe: &std::path::Path) -> bool {
     match run_limited(cmd, Duration::from_secs(5)) {
         Some((out, err, success)) => {
             let ok = success && (out.contains("--no-browser") || err.contains("--no-browser"));
-            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((exe.to_path_buf(), mtime, ok));
+            *lock(&CACHE) = Some((exe.to_path_buf(), mtime, ok));
             ok
         }
         None => false,
@@ -889,8 +890,8 @@ fn clean_paste(text: &str) -> Result<String, &'static str> {
 }
 
 pub fn login_paste(ai: &str, text: &str) -> Value {
-    let Some(ai) = valid(ai) else { return json!({"ok": false, "error": "Fridae cannot start that sign-in here."}) };
-    let line = match clean_paste(text) { Ok(l) => l, Err(why) => return json!({"ok": false, "error": why}) };
+    let Some(ai) = valid(ai) else { return err_json("Fridae cannot start that sign-in here.") };
+    let line = match clean_paste(text) { Ok(l) => l, Err(why) => return err_json(why) };
     let sent = with(ai, |e| {
         let Some(input) = e.login.input.as_mut().filter(|_| e.login.state == "waiting") else { return false };
         let ok = writeln!(input, "{line}").and_then(|_| input.flush()).is_ok();
@@ -898,7 +899,7 @@ pub fn login_paste(ai: &str, text: &str) -> Value {
         ok
     });
     if sent != Some(true) {
-        return json!({"ok": false, "error": "This sign-in is not waiting for a code any more. Start it again."});
+        return err_json("This sign-in is not waiting for a code any more. Start it again.");
     }
     login_state(ai)
 }
@@ -920,12 +921,12 @@ pub fn add_account(ai: &str, elsewhere: bool) -> Value {
             answer["id"] = json!(id);
             answer
         }
-        Err(why) => json!({"ok": false, "error": why}),
+        Err(why) => err_json(why),
     }
 }
 
 pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
-    let Some(ai) = valid(ai).filter(|a| offered(a)) else { return json!({"ok": false, "error": "Fridae cannot start that sign-in here."}) };
+    let Some(ai) = valid(ai).filter(|a| offered(a)) else { return err_json("Fridae cannot start that sign-in here.") };
     match with(ai, |e| (e.login.state == "waiting").then(|| e.login.since.map(|t| t.elapsed()).unwrap_or_default())).flatten() {
         Some(age) if age < SAME_CLICK => return login_state(ai),
         Some(_) => end_login(ai),
@@ -948,16 +949,16 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
     let acp = tool(ai) == "gemini" && !link && !use_agy_login;
     let capture_url = link || use_agy_login;
     let mut child = {
-        let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = lock(&STATE);
         let e = g.get_or_insert_with(HashMap::new).entry(ai).or_default();
         if e.login.state == "waiting" { drop(g); return login_state(ai); }
-        let mut cmd = match login_command(ai, link, use_agy_login) { Ok(c) => c, Err(why) => return json!({"ok": false, "error": why}) };
+        let mut cmd = match login_command(ai, link, use_agy_login) { Ok(c) => c, Err(why) => return err_json(why) };
         cmd.stdin(if acp || (link && pastes(ai)) { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         paths::quiet(&mut cmd);
         paths::own_group(&mut cmd);
         let mut child = match cmd.start() {
             Ok(c) => c,
-            Err(err) => return json!({"ok": false, "error": format!("Could not start {}: {err}", crate::expert_ai::ai_name(tool(ai)))}),
+            Err(err) => return err_json(format!("Could not start {}: {err}", crate::expert_ai::ai_name(tool(ai)))),
         };
         procs::record("signin", child.id());
         let input = if acp { None } else { child.stdin.take() };
@@ -1096,22 +1097,22 @@ fn logout_command(ai: &str, args: &[&str]) -> Result<Command, String> {
 
 pub fn logout(ai: &str) -> Value {
     let Some(ai) = valid(ai).filter(|a| AIS.contains(a)) else {
-        return json!({"ok": false, "error": "Only an AI's own account signs out here. An added account is removed instead."});
+        return err_json("Only an AI's own account signs out here. An added account is removed instead.");
     };
     let Some(args) = logout_args(ai) else {
-        return json!({"ok": false, "error": format!("{} has no sign-out of its own. Sign out in its own app.", crate::expert_ai::ai_name(tool(ai)))});
+        return err_json(format!("{} has no sign-out of its own. Sign out in its own app.", crate::expert_ai::ai_name(tool(ai))));
     };
     end_login(ai);
     let ran = logout_command(ai, args).map(|cmd| run_limited(cmd, CHECK_WAIT));
     with(ai, |e| *e = Entry::default());
     check(ai, true);
     match ran {
-        Err(why) => json!({"ok": false, "error": why}),
-        Ok(None) => json!({"ok": false, "error": "The sign-out did not finish. Try again."}),
+        Err(why) => err_json(why),
+        Ok(None) => err_json("The sign-out did not finish. Try again."),
         Ok(Some((_, _, true))) => json!({"ok": true}),
         Ok(Some((out, err, false))) => {
             let last = err.lines().chain(out.lines()).map(plain).filter(|l| !l.trim().is_empty()).last();
-            json!({"ok": false, "error": last.map(|l| l.trim().to_string()).unwrap_or_else(|| "The sign-out did not work.".to_string())})
+            err_json(last.map(|l| l.trim().to_string()).unwrap_or_else(|| "The sign-out did not work.".to_string()))
         }
     }
 }
@@ -1123,7 +1124,7 @@ pub fn login_cancel(ai: &str) {
 
 pub fn shut_down() {
     for ai in ids() { end_login(ai); }
-    let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let running = lock(&RUNNING).clone();
     if !running.is_empty() && !cfg!(test) { paths::end_trees(&running); }
 }
 
@@ -1225,7 +1226,7 @@ pub fn state() -> Value {
         .collect();
     let ai_offered: [bool; 5] = std::array::from_fn(|i| crate::accounts::offered(crate::accounts::AIS[i]));
 
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock(&STATE);
     let map = g.get_or_insert_with(HashMap::new);
     let mut out = serde_json::Map::with_capacity(AIS.len() + extra_ids.len());
 

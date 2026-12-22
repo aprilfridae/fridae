@@ -16,6 +16,7 @@ use super::{char_len, cut_end, finish_prompt, flat_ws, is_safe_dotted_id, parse_
 use crate::agents::Writer;
 use crate::learning::{review, scan, validate};
 use crate::paths;
+use crate::store_util::{Fields, lock};
 
 /// Trigger mid-run trajectory consolidation after this many autonomous tool steps.
 pub const DUE_AUTONOMOUS_STEPS: usize = 40;
@@ -60,7 +61,7 @@ struct TrajectoryGuard(String);
 
 impl Drop for TrajectoryGuard {
     fn drop(&mut self) {
-        TRAJECTORY_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        lock(&TRAJECTORY_RUNNING).remove(&self.0);
     }
 }
 
@@ -258,7 +259,7 @@ pub fn validate_trajectory_items(raw_json: &str, loaded_skills: &[String]) -> Ve
     for raw in &items {
         if kept.len() >= MAX_ITEMS { break; }
         let Some(obj) = raw.as_object() else { continue };
-        let s = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or("");
+        let s = |k: &str| obj.text(k);
         let kind = s("kind").trim();
         let valid_shape = match kind {
             "note" => !s("text").trim().is_empty() && char_len(s("text")) <= NOTE_CAP && char_len(s("title")) <= TITLE_CAP && obj.get("scope").and_then(Value::as_str).is_none_or(|sc| matches!(sc, "game" | "all")),
@@ -366,7 +367,7 @@ fn run_trajectory_sync_in(know: &std::path::Path, ctx: TrajectoryContext, log: V
 /// sanitized notepad updates are returned. At most one trajectory review runs per `chat_id` at a time.
 pub fn spawn_trajectory_review(ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
     let key = if ctx.chat_id.is_empty() { format!("anon-{}", &paths::random_hex(1)[..8]) } else { ctx.chat_id.clone() };
-    let inserted = TRAJECTORY_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone());
+    let inserted = lock(&TRAJECTORY_RUNNING).insert(key.clone());
     if !inserted { return; }
     let guard = TrajectoryGuard(key);
     std::thread::spawn(move || {

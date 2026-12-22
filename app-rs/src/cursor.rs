@@ -7,7 +7,7 @@ use std::{collections::HashSet, env, fs, path::{Path, PathBuf}, process::Command
 
 use serde_json::{Map, Value, json};
 
-use crate::{antigravity::Out, live::{app_data_dir, backoff_secs, debug_path, flush_thought, is_picture_tool, lock, push_blocked, push_tool_out, push_unique, read_json_obj, run_captured}, paths, store_util::atomic_write_json_pretty};
+use crate::{antigravity::Out, live::{app_data_dir, backoff_secs, debug_path, flush_thought, is_picture_tool, push_blocked, push_tool_out, push_unique, read_json_obj, run_captured}, paths, store_util::{Fields, atomic_write_json_pretty, lock}};
 
 /// Cached Cursor models, last probe time, and consecutive empty/failed probe count.
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
@@ -540,17 +540,17 @@ pub struct Turn {
 impl Turn {
     pub fn feed(&mut self, e: &Value) -> Vec<Out> {
         let mut out = Vec::new();
-        match e["type"].as_str().unwrap_or("") {
+        match e.text("type") {
             "system" if e["subtype"] == "init" => {
                 if let Some(id) = e["session_id"].as_str().filter(|s| !s.is_empty()) {
                     out.push(Out::Conversation(id.to_string()));
                 }
-                let model = e["model"].as_str().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("Auto");
+                let model = e.filled("model").unwrap_or("Auto");
                 out.push(Out::Model(if model.eq_ignore_ascii_case("auto") { "Cursor (Auto)".to_string() } else { model.to_string() }));
             }
             "thinking" => {
                 if e["subtype"] == "completed" {
-                    let done = if !self.thought_buf.trim().is_empty() { std::mem::take(&mut self.thought_buf) } else { e["text"].as_str().unwrap_or("").to_string() };
+                    let done = if !self.thought_buf.trim().is_empty() { std::mem::take(&mut self.thought_buf) } else { e.text("text").to_string() };
                     if !done.trim().is_empty() {
                         out.push(Out::Thinking(done.trim_end().to_string()));
                     }
@@ -563,8 +563,8 @@ impl Turn {
                 if let Some(model) = e["message"]["model"].as_str().or_else(|| e["model"].as_str()).filter(|m| !m.is_empty()) {
                     out.push(Out::Model(model.into()));
                 }
-                for b in e["message"]["content"].as_array().into_iter().flatten() {
-                    match b["type"].as_str().unwrap_or("") {
+                for b in e["message"].items("content") {
+                    match b.text("type") {
                         "thinking" => {
                             if let Some(t) = b["thinking"].as_str().or_else(|| b["text"].as_str()).filter(|t| !t.trim().is_empty()) {
                                 self.thought_buf.clear();
@@ -621,14 +621,14 @@ impl Turn {
                 }
                 let result = &body["result"];
                 match kind {
-                    "mcpToolCall" if crate::opencode::RUNS_CODE.contains(&args["toolName"].as_str().unwrap_or("")) && refused_call(result) => {
-                        let tool = args["toolName"].as_str().unwrap_or("");
+                    "mcpToolCall" if crate::opencode::RUNS_CODE.contains(&args.text("toolName")) && refused_call(result) => {
+                        let tool = args.text("toolName");
                         if !self.blocked.iter().any(|b| b["name"] == tool) {
                             self.blocked.push(crate::opencode::code_tool_card(tool));
                         }
                     }
-                    "mcpToolCall" if is_picture_tool(args["toolName"].as_str().unwrap_or("")) => {
-                        let pictures: Vec<String> = result["success"]["content"].as_array().into_iter().flatten().filter_map(|c| c["image"]["data"].as_str()).filter(|d| !d.is_empty()).take(4).map(str::to_string).collect();
+                    "mcpToolCall" if is_picture_tool(args.text("toolName")) => {
+                        let pictures: Vec<String> = result["success"].items("content").filter_map(|c| c["image"]["data"].as_str()).filter(|d| !d.is_empty()).take(4).map(str::to_string).collect();
                         if !pictures.is_empty() {
                             out.push(Out::Encoded(pictures));
                         }

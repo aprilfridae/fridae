@@ -3,6 +3,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell } from "../store";
+import { line } from "../ui/icons";
 import "./projectScripts.css";
 
 export type ProjectScript = {
@@ -187,9 +188,7 @@ function RunStatus({ status }: { status: string }) {
   if (status === "ok")
     return (
       <span class="pds-st ok" aria-label="Finished" title="Finished">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="m5 12.5 4.5 4.5L19 7" />
-        </svg>
+        {line(13, 24, 2, "m5 12.5 4.5 4.5L19 7")}
       </span>
     );
   if (status === "failed")

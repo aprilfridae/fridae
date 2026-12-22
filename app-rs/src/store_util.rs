@@ -8,6 +8,7 @@ use std::{
     hash::{BuildHasherDefault, Hasher},
     io::{BufReader, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -235,6 +236,37 @@ pub fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
     let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
     let trimmed = cleaned.trim();
     clamp_chars(trimmed, max_chars).trim().to_string()
+}
+
+/// What the mutex holds, also when a thread panicked while it had it.
+pub fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+
+/// An error in words, for the many calls whose own errors are only ever shown.
+pub trait StrErr<T> {
+    fn str_err(self) -> Result<T, String>;
+}
+
+impl<T, E: std::fmt::Display> StrErr<T> for Result<T, E> {
+    fn str_err(self) -> Result<T, String> { self.map_err(|e| e.to_string()) }
+}
+
+/// Fields of a JSON object that may be missing or of another type.
+pub trait Fields {
+    fn field(&self, key: &str) -> Option<&Value>;
+    /// The text, or "".
+    fn text(&self, key: &str) -> &str { self.field(key).and_then(Value::as_str).unwrap_or("") }
+    /// The trimmed text, if there is any.
+    fn filled(&self, key: &str) -> Option<&str> { Some(self.text(key).trim()).filter(|s| !s.is_empty()) }
+    /// The list's items, or none.
+    fn items(&self, key: &str) -> std::slice::Iter<'_, Value> { self.field(key).and_then(Value::as_array).map_or(&[][..], Vec::as_slice).iter() }
+}
+
+impl Fields for Value {
+    fn field(&self, key: &str) -> Option<&Value> { self.get(key) }
+}
+
+impl Fields for serde_json::Map<String, Value> {
+    fn field(&self, key: &str) -> Option<&Value> { self.get(key) }
 }
 
 /// Returns a trimmed, non-empty string if `v` is a JSON string.

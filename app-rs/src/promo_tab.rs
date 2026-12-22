@@ -19,6 +19,7 @@ use crate::{
     paths, projects,
     promo::{self, AUDIO_EXT, VIDEO_EXT},
 };
+use crate::store_util::{Fields, err_json, lock};
 
 /// The styles the promo tool knows (rbxpromo.recipe.STYLES).
 pub const STYLES: [&str; 8] = ["hype", "cinematic", "meme", "countdown", "update-log", "lyric", "showcase", "pov"];
@@ -58,7 +59,7 @@ pub fn list_in(dir: &Path) -> Vec<Value> {
     let mut cards: Vec<(i64, f64, Value)> = promo::card_files(dir)
         .into_iter()
         .filter_map(|(id, _, m)| promo::card_at(dir, &id, m))
-        .map(|c| (iso_secs(c["created"].as_str().unwrap_or("")).unwrap_or(0), c["mtime"].as_f64().unwrap_or(0.0), c))
+        .map(|c| (iso_secs(c.text("created")).unwrap_or(0), c["mtime"].as_f64().unwrap_or(0.0), c))
         .collect();
     cards.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
     cards.into_iter().map(|(_, _, c)| c).collect()
@@ -140,7 +141,7 @@ fn check_file(path: &str, exts: &[&str], what: &str) -> Result<String, String> {
 }
 
 fn text(body: &Value, key: &str) -> String {
-    body[key].as_str().unwrap_or("").trim().to_string()
+    body.text(key).trim().to_string()
 }
 
 /// POST /api/promo-start's body, checked. `known_project` says whether a path is one of the user's projects.
@@ -321,11 +322,11 @@ pub fn start(body: &Value) -> Value {
     let known = projects::list();
     let s = match validate(body, |p| known.iter().any(|k| k["path"].as_str() == Some(p))) {
         Ok(s) => s,
-        Err(e) => return json!({"ok": false, "error": e}),
+        Err(e) => return err_json(e),
     };
     let target = if s.in_chat {
         let Some(agent) = s.agent.as_deref().and_then(agents::get) else {
-            return json!({"ok": false, "error": "The selected chat is no longer available."});
+            return err_json("The selected chat is no longer available.");
         };
         Some(agent)
     } else {
@@ -340,7 +341,7 @@ pub fn start(body: &Value) -> Value {
             .as_deref()
             .is_some_and(|p| projects::same(p, requested))
     {
-        return json!({"ok": false, "error": "The selected chat belongs to a different project."});
+        return err_json("The selected chat belongs to a different project.");
     }
     start_once(
         body,
@@ -354,12 +355,12 @@ pub fn start(body: &Value) -> Value {
             let text = compose(&s);
             if let Some(agent) = target {
                 if let Err(why) = agent.start_ask(&text, &Ask::default()) {
-                    return json!({"ok": false, "error": why});
+                    return err_json(why);
                 }
                 return json!({"ok": true, "agent": agent.id, "in_chat": true});
             }
             let Some(agent) = agents::new_background_chat(&title(&s.brief), project) else {
-                return json!({"ok": false, "error": "Could not start the short chat. Try again."});
+                return err_json("Could not start the short chat. Try again.");
             };
             let id = agent.id.clone();
             thread::spawn(move || agent.send(&text, &Ask::default()));
@@ -378,7 +379,7 @@ fn start_once(
     use sha2::{Digest, Sha256};
 
     if let Err(error) = access.check_start(s.original()) {
-        return json!({"ok": false, "error": error});
+        return err_json(error);
     }
     let Some(id) = body
         .get("requestId")
@@ -387,7 +388,7 @@ fn start_once(
         return launch();
     };
     let Some(id) = id.as_str().map(str::trim).filter(|id| !id.is_empty()) else {
-        return json!({"ok": false, "error": "Invalid request id."});
+        return err_json("Invalid request id.");
     };
     // Bind the receipt to the whole request so changed inputs cannot replay a different production.
     let scope = paths::hex(&Sha256::digest(body.to_string().as_bytes()));
@@ -421,7 +422,7 @@ pub fn style_still(name: &str) -> Option<PathBuf> {
 /// cached by the tool), so only one runs at a time and a second request waits for it.
 pub fn styles() -> Value {
     static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&ONE);
     let out = paths::cli(&["promo", "styles"]).run_output();
     let parsed = match out {
         Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout).map_err(|_| "The styles could not be read.".to_string()),
@@ -430,13 +431,10 @@ pub fn styles() -> Value {
     };
     match parsed {
         Ok(v) => {
-            let items: Vec<Value> = v["styles"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let items: Vec<Value> = v.items("styles")
                 .filter_map(|s| {
                     let name = s["name"].as_str().filter(|n| STYLES.contains(n))?;
-                    Some(json!({"name": name, "about": s["about"].as_str().unwrap_or(""), "url": format!("/media/promo-style/{name}")}))
+                    Some(json!({"name": name, "about": s.text("about"), "url": format!("/media/promo-style/{name}")}))
                 })
                 .collect();
             json!({"ok": true, "styles": items})

@@ -22,6 +22,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::remote_common as rc;
+use crate::store_util::{Fields, lock};
 
 pub const NOT_RUNNING: &str = "Fridae isn't running here (start it with --headless).";
 /// Distinct exit code when another Fridae instance already owns the state directory (mirrors Ferrum/sysexits EX_CONFIG=78).
@@ -47,8 +48,8 @@ impl Drop for Lock {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
-            let (lock, cv) = &*self.stop_watch;
-            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            let (mutex, cv) = &*self.stop_watch;
+            *lock(mutex) = true;
             cv.notify_all();
             if let Some(h) = self.watcher.take() {
                 let _ = h.join();
@@ -187,7 +188,7 @@ fn run_ipc_cmd(res: Result<Value, String>, on_ok: impl FnOnce(Value) -> Result<(
 /// `--pair`: print a fresh code from the running copy. The exit code.
 pub fn pair_main() -> i32 {
     run_ipc_cmd(ask_code(&crate::paths::private_dir(), &rc::dir(), Duration::from_secs(5)), |v| {
-        println!("Pairing code: {} (works once, for {} minutes)", v["code"].as_str().unwrap_or(""), v["minutes"]);
+        println!("Pairing code: {} (works once, for {} minutes)", v.text("code"), v["minutes"]);
         Ok(())
     })
 }
@@ -262,7 +263,7 @@ fn spawn_ipc_loop(web_for_ipc: Option<std::sync::Arc<crate::web_ui::WebState>>) 
                     None => Err("Local web UI is turned off (--no-web).".into()),
                 });
                 crate::task_queue::answer_enqueue(&dir, |mut payload| {
-                    if let Some(q) = payload["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(q) = payload.filled("agent_id") {
                         let Some(ag) = crate::server_agents::find_by_name_or_id(q) else {
                             return rc::err_json(format!("No server agent matching `{q}` was found."));
                         };

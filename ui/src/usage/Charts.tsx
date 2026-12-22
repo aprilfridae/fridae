@@ -5,6 +5,7 @@ import type { UsageDay } from "../store";
 import { aiName } from "../ai";
 import { PACE, formatResetsAt, formatResetsIn, paceOf, paceRemainingPercent, remainingPercent, type Win } from "./limits";
 import { formatMetric, metricValue, type UsageMetric } from "./usage";
+import { line } from "../ui/icons";
 
 export function useNow(on = true) {
   const [, setMin] = useState(0);
@@ -20,9 +21,7 @@ function Pace({ pace }: { pace: string }) {
   const [label, d] = PACE[pace];
   return (
     <span class="lw-pace" role="img" aria-label={label} title={label}>
-      <svg width="14" height="14" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        {d.split("|").map((x) => <path d={x} />)}
-      </svg>
+      {line(14, 15, 1.4, <>{d.split("|").map((x) => <path d={x} />)}</>)}
     </span>
   );
 }

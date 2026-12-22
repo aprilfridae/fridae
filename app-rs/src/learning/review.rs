@@ -7,6 +7,7 @@ use crate::{
     learning::validate::{self, Span},
     paths::{self, PATHS},
 };
+use crate::store_util::Fields;
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}, time::Duration};
 
@@ -155,10 +156,10 @@ fn neutralize_untrusted_close(s: &str) -> String {
 fn build_recall_prompt(query: &str, matches: &[Value]) -> String {
     let mut excerpts = String::new();
     for m in matches.iter().take(5) {
-        excerpts.push_str(&format!("\n### {} ({}) {}\n", m["title"].as_str().unwrap_or("Untitled"), m["date"].as_str().unwrap_or(""), m["link"].as_str().unwrap_or("")));
+        excerpts.push_str(&format!("\n### {} ({}) {}\n", m["title"].as_str().unwrap_or("Untitled"), m.text("date"), m.text("link")));
         if let Some(around) = m["around"].as_array() {
             for item in around.iter().take(7) {
-                excerpts.push_str(&format!("- {}: {}\n", item["role"].as_str().unwrap_or("msg"), cut_end(&crate::compact::mask(item["text"].as_str().unwrap_or("")), 500)));
+                excerpts.push_str(&format!("- {}: {}\n", item["role"].as_str().unwrap_or("msg"), cut_end(&crate::compact::mask(item.text("text")), 500)));
             }
         } else if let Some(snip) = m["snippet"].as_str() {
             excerpts.push_str(&format!("- snippet: {}\n", cut_end(&crate::compact::mask(snip), 400)));
@@ -240,8 +241,8 @@ pub fn since_of(log: &[Value]) -> usize {
 
 fn last_dropped(log: &[Value]) -> String {
     let Some(e) = log.iter().rev().find(|e| is_review_learned_event(e)) else { return String::new() };
-    let lines: Vec<_> = e["dropped"].as_array().into_iter().flatten().take(5)
-        .map(|d| format!("- {} \"{}\": {}", d["kind"].as_str().unwrap_or(""), d["what"].as_str().unwrap_or(""), d["why"].as_str().unwrap_or(""))).collect();
+    let lines: Vec<_> = e.items("dropped").take(5)
+        .map(|d| format!("- {} \"{}\": {}", d.text("kind"), d.text("what"), d.text("why"))).collect();
     if lines.is_empty() { String::new() } else { format!("Last review, these were not kept (do not propose them again as they were):\n{}", lines.join("\n")) }
 }
 
@@ -355,7 +356,7 @@ pub(crate) fn partition_loaded_skills(know: &Path, loaded_names: &[String]) -> P
 
 fn merge_item_valid(item: &Value) -> bool {
     if !item.is_object() || item["kind"] != "skill_new" { return false; }
-    let (name, text) = (item["name"].as_str().unwrap_or(""), item["text"].as_str().unwrap_or(""));
+    let (name, text) = (item.text("name"), item.text("text"));
     !name.trim().is_empty() && !text.trim().is_empty() && char_len(name) <= validate::TITLE_CAP
         && char_len(text) <= validate::SKILL_CAP && crate::learning::scan::scan(&validate::kept_text(item)).is_empty()
 }
@@ -368,7 +369,7 @@ fn nearby(project: Option<&str>, span: &Span, loaded: &[String]) -> Vec<(String,
     let want = words(&span.user.join(" "));
     let mut scored: Vec<_> = crate::skills::names(project).into_iter().filter_map(|v| {
         let id = v["id"].as_str()?.to_string();
-        let d = v["description"].as_str().unwrap_or("").to_string();
+        let d = v.text("description").to_string();
         (!loaded.iter().any(|l| l.eq_ignore_ascii_case(&id))).then(|| (words(&format!("{id} {d}")).intersection(&want).count(), id, d))
     }).collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -518,7 +519,7 @@ pub fn merge() {
     let (know, summary) = (knowledge(), crate::skill_usage::summary());
     let mut routine_skills = crate::routines::referenced_skills();
     routine_skills.extend(crate::server_agents::referenced_skills());
-    let skills: Vec<_> = summary["items"].as_array().into_iter().flatten()
+    let skills: Vec<_> = summary.items("items")
         .filter(|it| it["state"] == "active" && it["pinned"] != true && matches!(it["made_by"].as_str(), Some("reviewer" | "ai"))
             && !it["name"].as_str().is_some_and(|n| routine_skills.iter().any(|rs| rs.eq_ignore_ascii_case(n)))
             && !it["key"].as_str().is_some_and(|k| routine_skills.iter().any(|rs| rs.eq_ignore_ascii_case(k))))
@@ -534,9 +535,9 @@ pub fn merge() {
         let ask_first = paths::learning_ask_first();
         let Some(rows) = apply_cli(ask_first, &json!({"items": [item], "ctx": {"chat": null, "project": null, "loaded": [], "review": "merge"}})) else { continue };
         if ask_first || rows[0]["ok"] != true { continue; }
-        let covered: Vec<_> = item["archive"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-        for it in summary["items"].as_array().into_iter().flatten() {
-            let name = it["name"].as_str().unwrap_or("");
+        let covered: Vec<_> = item.items("archive").filter_map(Value::as_str).map(str::to_string).collect();
+        for it in summary.items("items") {
+            let name = it.text("name");
             if covered.iter().any(|c| c.eq_ignore_ascii_case(name)) && these.iter().any(|(n, _)| n == name)
                 && let Some(dir) = it["path"].as_str().and_then(|p| Path::new(p).parent())
                 && let Some((out, _, true)) = crate::signin::run_limited(paths::cli(&["learn", "archive", &dir.to_string_lossy(), "--by", "cleanup", "--why", "Merged into one skill", "--json"]), Duration::from_secs(20))

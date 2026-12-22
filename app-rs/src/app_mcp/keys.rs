@@ -4,6 +4,7 @@
 //! live credential is held in memory alone (the role of T3's ProviderSessionManager) so a kept AI process can be
 //! handed the same key again, and is never written anywhere. App restart: all keys are new.
 
+use crate::store_util::lock;
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -124,7 +125,7 @@ impl Registry {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.inner)
     }
 
     /// The chat's key: the same one while its chat, AI and subagent flag are unchanged, else the old one is revoked

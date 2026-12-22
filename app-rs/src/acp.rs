@@ -6,7 +6,7 @@ use std::{collections::{HashMap, HashSet}, path::{Component, Path, PathBuf}, syn
 
 use serde_json::{Value, json};
 
-use crate::{antigravity::{self, Out}, live::{Line, Live, flush_thought, lock, push_blocked, push_tool_out, push_unique, under_key}, opencode, paths, store_util::clamp_chars, usage};
+use crate::{antigravity::{self, Out}, live::{Line, Live, flush_thought, push_blocked, push_tool_out, push_unique, under_key}, opencode, paths, store_util::{Fields, clamp_chars, lock}, usage};
 
 /// ACP protocol version supported by Fridae.
 pub const PROTOCOL: u64 = 1;
@@ -167,10 +167,10 @@ fn path_key(key: &str) -> bool {
 
 fn named_paths(tool: &Value, base: Option<&Path>) -> Result<Vec<PathBuf>, ()> {
     let mut texts: Vec<String> = Vec::new();
-    for l in tool["locations"].as_array().into_iter().flatten() {
+    for l in tool.items("locations") {
         texts.push(l["path"].as_str().ok_or(())?.to_string());
     }
-    for c in tool["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "diff") {
+    for c in tool.items("content").filter(|c| c["type"] == "diff") {
         texts.push(c["path"].as_str().ok_or(())?.to_string());
     }
     fn walk(v: &Value, key: &str, depth: usize, out: &mut Vec<String>) -> Result<(), ()> {
@@ -240,7 +240,7 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
     if !tool.is_object() || tool["toolCallId"].as_str().is_none_or(str::is_empty) {
         return nope("Gemini asked to do something Fridae could not read, so it was refused.".into());
     }
-    let (what, name, kind, raw) = (shown(tool), tool["name"].as_str().unwrap_or(""), tool["kind"].as_str().unwrap_or(""), &tool["rawInput"]);
+    let (what, name, kind, raw) = (shown(tool), tool.text("name"), tool.text("kind"), &tool["rawInput"]);
     if !(raw.is_object() || raw.is_null()) {
         return nope(format!("Gemini asked to use \"{what}\" in a way Fridae could not read, so it was refused."));
     }
@@ -363,7 +363,7 @@ fn cancelled() -> Value {
 /// True when an ACP line received outside an active turn indicates unsolicited agent work.
 pub fn stray(line: &[u8]) -> bool {
     let Ok(m) = serde_json::from_slice::<Value>(line) else { return false };
-    let update = m["params"]["update"]["sessionUpdate"].as_str().unwrap_or("");
+    let update = m["params"]["update"].text("sessionUpdate");
     m["method"] == "session/request_permission" || (m["method"] == "session/update" && matches!(update, "tool_call" | "agent_message_chunk" | "agent_thought_chunk"))
 }
 
@@ -474,7 +474,7 @@ impl Turn {
     /// Processes one `session/update` payload.
     pub fn feed(&mut self, u: &Value) -> Vec<Out> {
         let mut out = Vec::new();
-        match u["sessionUpdate"].as_str().unwrap_or("") {
+        match u.text("sessionUpdate") {
             "agent_message_chunk" => {
                 if let Some(piece) = u["content"]["text"].as_str().filter(|_| u["content"]["type"] == "text") {
                     flush_thought(&mut self.thought_buf, &mut out);
@@ -519,7 +519,7 @@ impl Turn {
                         None => {}
                     }
                 }
-                self.track_tool_status(id, u["status"].as_str().unwrap_or(""), ours.map(|(_, t)| t), true, &mut out);
+                self.track_tool_status(id, u.text("status"), ours.map(|(_, t)| t), true, &mut out);
             }
             "usage_update" => {
                 if let Some(used) = u["used"].as_u64() {
@@ -529,7 +529,7 @@ impl Turn {
             }
             "compaction_update" => {
                 self.compacted = true;
-                let (state, error) = match u["status"].as_str().unwrap_or("") {
+                let (state, error) = match u.text("status") {
                     "completed" => ("done", None),
                     "failed" | "cancelled" => ("failed", compaction_error(&u["error"])),
                     _ => ("running", None),
@@ -585,19 +585,16 @@ impl Turn {
                 push_tool_out(out, label.into(), tool_detail(raw, u["title"].as_str(), ""));
             }
         }
-        self.track_tool_status(id, u["status"].as_str().unwrap_or(""), ours.as_deref(), false, out);
+        self.track_tool_status(id, u.text("status"), ours.as_deref(), false, out);
     }
 
     fn cursor_request(&mut self, tool: &Value) -> Verdict {
-        let id = tool["toolCallId"].as_str().unwrap_or("");
+        let id = tool.text("toolCallId");
         let kind = tool["kind"].as_str().or(self.kinds.get(id).map(String::as_str)).unwrap_or("");
         if kind == "execute" && !self.full {
             let titled = tool["title"].as_str().map(str::trim).and_then(|t| t.strip_prefix('`')).and_then(|t| t.strip_suffix('`')).map(str::to_string);
             let command = self.commands.get(id).cloned().or(titled).unwrap_or_default();
-            let missing: Vec<String> = tool["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let missing: Vec<String> = tool.items("content")
                 .filter_map(|c| c["content"]["text"].as_str()?.trim().strip_prefix("Not in allowlist:"))
                 .flat_map(|list| list.split(',').filter_map(paths::program_name))
                 .collect();
@@ -642,7 +639,7 @@ impl Turn {
             self.generated(true, &mut out);
             if r["usage"].is_object() { out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"]))); }
         }
-        match r["stopReason"].as_str().unwrap_or("") {
+        match r.text("stopReason") {
             "end_turn" => {
                 let empty = !self.said && !self.compacted && self.seen.is_empty() && (cursor || (!self.refused && !self.generated_pics));
                 if empty {
@@ -671,11 +668,11 @@ fn compaction_error(e: &Value) -> Option<String> {
 }
 
 fn command_names(u: &Value) -> Vec<String> {
-    u["availableCommands"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str()).map(|n| n.trim_start_matches('/').to_string()).collect()
+    u.items("availableCommands").filter_map(|c| c["name"].as_str()).map(|n| n.trim_start_matches('/').to_string()).collect()
 }
 
 fn signed_out(error: &Value) -> bool {
-    let m = format!("{} {}", error["message"].as_str().unwrap_or(""), error["data"]["message"].as_str().unwrap_or("")).to_lowercase();
+    let m = format!("{} {}", error.text("message"), error["data"].text("message")).to_lowercase();
     ["authentication required", "not authenticated", "please sign in", "login required", "not logged in", "agent login"].iter().any(|k| m.contains(k))
 }
 
@@ -1116,7 +1113,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             let u = &m["params"]["update"];
             if m["params"]["sessionId"] != session.id.as_str() { continue; }
             if u["sessionUpdate"] == "available_commands_update" { *lock(&session.commands) = Some(command_names(u)); }
-            if matches!(u["sessionUpdate"].as_str().unwrap_or(""), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "compaction_update" | "compaction_summary_chunk") || u["used"].as_u64().is_some_and(|n| n > 0) {
+            if matches!(u.text("sessionUpdate"), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "compaction_update" | "compaction_summary_chunk") || u["used"].as_u64().is_some_and(|n| n > 0) {
                 c.host.taken();
             }
             let outs = t.feed(u);

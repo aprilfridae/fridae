@@ -12,6 +12,7 @@ use std::{collections::{HashMap, HashSet}, path::Path, sync::{Arc, LazyLock, Mut
 use serde_json::{Value, json};
 
 use crate::{agents::{Agent, Sender, sender_of}, paths};
+use crate::store_util::{Fields, err_json, lock};
 
 /// Review due thresholds and `/learn <source>` prompt template.
 pub const DUE_MESSAGES: usize = 10;
@@ -115,8 +116,8 @@ pub fn decide(log: &[Value], since: usize, asked: bool) -> Option<review::Why> {
 }
 
 /// Claim a chat's review slot (false if one is already running).
-pub fn claim(chat: &str) -> bool { RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(chat.to_string()) }
-pub fn release(chat: &str) { RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(chat); }
+pub fn claim(chat: &str) -> bool { lock(&RUNNING).insert(chat.to_string()) }
+pub fn release(chat: &str) { lock(&RUNNING).remove(chat); }
 
 fn ledger(know: &Path) -> std::path::PathBuf { know.join(".fridae-learning").join("ledger.jsonl") }
 
@@ -137,7 +138,7 @@ pub fn skills_made_since(know: &Path, chat: &str, t: f64) -> Vec<Value> {
     ledger_tail(know).iter()
         .filter(|l| l["by"] == by.as_str() && l["kind"] == "skill" && l["action"] == "create" && l["at"].as_f64().unwrap_or(0.0) >= t)
         .map(|l| {
-            let path = l["path"].as_str().unwrap_or("");
+            let path = l.text("path");
             let name = Path::new(path).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             json!({"id": l["id"], "kind": "skill_new", "title": name, "summary": format!("New skill: {name}"), "status": "saved", "entry": l["id"], "path": path, "flag": l["flag"]})
         })
@@ -147,7 +148,7 @@ pub fn skills_made_since(know: &Path, chat: &str, t: f64) -> Vec<Value> {
 fn knowledge() -> std::path::PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
 
 fn since_for(chat: &str, log: &[Value], know: &Path) -> usize {
-    let mut resets = RESETS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut resets = lock(&RESETS);
     let (mark, looked) = resets.get(chat).copied().unwrap_or((0, 0.0));
     let mark = if ai_saved_since(know, chat, looked) { log.len() } else { mark };
     resets.insert(chat.to_string(), (mark, paths::now_secs()));
@@ -164,15 +165,15 @@ pub fn flush_before_compaction(agent: &Arc<Agent>) {
 
 /// Post-turn hook: emit `/learn <source>` chip or spawn a background review if due/asked.
 pub fn after_turn(agent: &Arc<Agent>, end: &End) {
-    let asked = ASKED.lock().unwrap_or_else(|e| e.into_inner()).remove(&agent.id);
-    let source = SOURCES.lock().unwrap_or_else(|e| e.into_inner()).remove(&agent.id);
+    let asked = lock(&ASKED).remove(&agent.id);
+    let source = lock(&SOURCES).remove(&agent.id);
     if !may_review(end, agent.is_subagent() || agent.role().is_some(), paths::learning_on()) { return; }
     let know = knowledge();
     if let Some(t) = source {
         let items = skills_made_since(&know, &agent.id, t);
         let upto = agent.log_len();
         agent.put("learned", json!({"review": paths::random_hex(1)[..10].to_string(), "items": items, "upto": upto, "asked": true, "source": true, "nothing": items.is_empty()}));
-        RESETS.lock().unwrap_or_else(|e| e.into_inner()).insert(agent.id.clone(), (upto, paths::now_secs()));
+        lock(&RESETS).insert(agent.id.clone(), (upto, paths::now_secs()));
         return;
     }
     let log = agent.log_snapshot();
@@ -196,13 +197,13 @@ fn start(agent: &Arc<Agent>, why: review::Why) -> bool {
 /// `/learn` (`POST /api/learning/run`): start a review now when idle, or queue it after the active turn.
 pub fn ask_now(agent: &Arc<Agent>) -> Value {
     if agent.is_subagent() || agent.role().is_some() {
-        return json!({"ok": false, "error": "Fridae reviews the chats you talk to, not its helpers."});
+        return err_json("Fridae reviews the chats you talk to, not its helpers.");
     }
     if !paths::learning_on() {
-        return json!({"ok": false, "error": "Learning is off. Turn it on in Settings › Knowledge › Learning."});
+        return err_json("Learning is off. Turn it on in Settings › Knowledge › Learning.");
     }
     if agent.is_working() {
-        ASKED.lock().unwrap_or_else(|e| e.into_inner()).insert(agent.id.clone());
+        lock(&ASKED).insert(agent.id.clone());
         return json!({"ok": true, "now": false});
     }
     if !start(agent, review::Why::Asked) { return json!({"ok": true, "now": false, "running": true}); }
@@ -220,7 +221,7 @@ pub fn source_message(source: &str) -> Result<String, String> {
 
 /// Mark a `/learn <source>` turn start timestamp for `chat`.
 pub fn source_started(chat: &str) {
-    SOURCES.lock().unwrap_or_else(|e| e.into_inner()).insert(chat.to_string(), paths::now_secs() - 1.0);
+    lock(&SOURCES).insert(chat.to_string(), paths::now_secs() - 1.0);
 }
 
 /// Build a `learned_item` status update event.

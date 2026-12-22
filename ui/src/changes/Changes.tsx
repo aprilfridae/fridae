@@ -19,6 +19,7 @@ import { baseName } from "../project/kind";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { SlideTabs, type SlideTabItem } from "../ui/SlideTabs";
+import { line } from "../ui/icons";
 import "./changes.css";
 
 type Line = { t: " " | "-" | "+" | "@" | "\\"; text: string; old?: number; neu?: number };
@@ -283,7 +284,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
     <section class={"cd-file" + (open ? " open" : "") + (foldShown ? " shown" : "") + (reverted ? " reverted" : "")} id={id}>
       <div class={"cd-fhw" + (held ? " held" : "")}>
         <button class="cd-fh" aria-expanded={open ? "true" : "false"} onClick={toggle} title={f.old ? `${f.old} → ${f.path}` : f.path}>
-          <svg class="cd-chev" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2 6.5 5l-3 3" /></svg>
+          {line(10, 10, 1.6, "M3.5 2 6.5 5l-3 3", "cd-chev")}
           <span class={"cd-st s" + f.status} title={statusWord[f.status] || f.status}>{f.status}</span>
           <span class="cd-path">{f.old && <span class="cd-dir">{f.old} → </span>}<span class="cd-dir">{dir}</span><b>{name}</b></span>
           <span class="cd-pm">{f.add !== null && <i class="a">+{f.add}</i>}{f.del !== null && <i class="d">−{f.del}</i>}{f.add === null && <i>picture or other file</i>}</span>
@@ -353,9 +354,7 @@ export function ChangesPanel({ path, chat, onClose }: { path: string; chat: stri
         </div>
         {onClose && (
           <button class="cd-x" title={`Close (${labelOf("changes")})`} aria-label="Close changes" onClick={close}>
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-              <path d="M2 2l6 6M8 2l-6 6" />
-            </svg>
+            {line(10, 10, 1.6, "M2 2l6 6M8 2l-6 6")}
           </button>
         )}
       </Skyline>

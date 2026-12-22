@@ -3,8 +3,9 @@ import { H } from "./host";
 import { poke } from "./chatStore";
 import { C } from "./compose";
 import { boxMachine, boxStatus } from "../remote/remote";
+import { line } from "../ui/icons";
 
-export const TICK = <span class="tick"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.5l2.5 2.5 4.5-5.5" /></svg></span>;
+export const TICK = <span class="tick">{line(10, 10, 1.6, "M1.5 5.5l2.5 2.5 4.5-5.5")}</span>;
 
 export type Acct = { name: string; n: number; who: string; used: number | null };
 const hostAiOf = (aiStatus?: any, m?: string): any => (aiStatus !== undefined ? (aiStatus || {}) : m ? ((boxStatus(m) || {}).ai || {}) : ((H.status || {}).ai || {}));

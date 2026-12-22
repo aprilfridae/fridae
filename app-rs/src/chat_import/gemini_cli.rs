@@ -1,3 +1,4 @@
+use crate::store_util::Fields;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -67,12 +68,12 @@ fn put(message: Value, messages: &mut Vec<Value>) {
 }
 
 fn patch(p: &Value, messages: &mut Vec<Value>) {
-    for change in std::iter::once(p).chain(p["updates"].as_array().into_iter().flatten()).filter(|c| c["id"].is_string()) {
+    for change in std::iter::once(p).chain(p.items("updates")).filter(|c| c["id"].is_string()) {
         let Some(m) = messages.iter_mut().find(|m| m["id"] == change["id"]) else { continue };
         if let Some(content) = change.get("content") {
             m["content"] = content.clone();
         }
-        for call in change["toolCalls"].as_array().into_iter().flatten() {
+        for call in change.items("toolCalls") {
             let had = m.get_mut("toolCalls").and_then(Value::as_array_mut).into_iter().flatten().find(|c| c["id"] == call["id"]);
             if let (Some(had), Some(result)) = (had, call.get("result")) {
                 had["result"] = result.clone();
@@ -90,7 +91,7 @@ fn words(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str().or(p.as_str())).collect::<Vec<_>>().join("\n\n"),
-        other => other["text"].as_str().unwrap_or("").to_string(),
+        other => other.text("text").to_string(),
     }
 }
 
@@ -127,14 +128,14 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
     let chat = files(root).iter().filter_map(|p| read(p)).filter(|c| c["sessionId"] == id).max_by(|a, b| time_of(&a["lastUpdated"]).unwrap_or(0.0).total_cmp(&time_of(&b["lastUpdated"]).unwrap_or(0.0)));
     let chat = chat.ok_or("Gemini CLI doesn't have that chat any more.")?;
     let mut log = Log::default();
-    for m in chat["messages"].as_array().into_iter().flatten() {
+    for m in chat.items("messages") {
         let text = words(&m["content"]);
         match m["type"].as_str() {
             Some("user") => log.user(&said(&m["content"]), Vec::new()),
             Some("gemini") => {
                 log.text(&text);
-                for t in m["toolCalls"].as_array().into_iter().flatten() {
-                    let call = t["id"].as_str().unwrap_or("");
+                for t in m.items("toolCalls") {
+                    let call = t.text("id");
                     log.tool(t["name"].as_str().unwrap_or("tool"), &t["args"], call);
                     let said = t["resultDisplay"].as_str().map(str::to_string).or_else(|| t["result"][0]["functionResponse"]["response"]["output"].as_str().map(str::to_string));
                     log.tool_out(call, &json!(said), t["status"] == "error");

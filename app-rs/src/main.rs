@@ -114,6 +114,7 @@ mod tray;
 mod window;
 
 use crate::paths::Start;
+use crate::store_util::Fields;
 use std::{env, fs, thread, time::Duration};
 
 
@@ -132,7 +133,7 @@ fn self_test(message: &str) {
         use base64::Engine;
         let data = base64::engine::general_purpose::STANDARD.encode(fs::read(&path).unwrap_or_default());
         if let Some(got) = attach::save_attachment(&data, Some(&path)) {
-            atts.push(got["name"].as_str().unwrap_or("").to_string());
+            atts.push(got.text("name").to_string());
         }
     }
     let ask = agents::Ask { selftest: var("RBXKIT_SELFTEST_MODE").is_some(), model: var("RBXKIT_MODEL"), attachments: atts, kickoff: var("RBXKIT_KICKOFF"), ..Default::default() };

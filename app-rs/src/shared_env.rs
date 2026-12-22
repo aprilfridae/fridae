@@ -14,6 +14,7 @@ use std::{
 use serde_json::Value;
 
 use crate::paths;
+use crate::store_util::Fields;
 
 /// Environment variable naming the shared file in every agent process.
 pub const ENV_VAR: &str = "FRIDAE_SHARED_ENV";
@@ -327,7 +328,7 @@ fn mcp_envs() -> Vec<(String, String)> {
     let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
     let Ok(root) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
     let mut out = Vec::new();
-    for server in root["mcp_servers"].as_array().into_iter().flatten() {
+    for server in root.items("mcp_servers") {
         if server["enabled"].as_bool() == Some(false) {
             continue;
         }

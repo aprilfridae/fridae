@@ -20,6 +20,8 @@ use std::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::store_util::StrErr;
+pub(crate) use crate::store_util::err_json;
 use crate::store_util;
 
 /// The port the host listens on (TLS); when it is taken, the next free one up to `LISTEN_PORT + 9`.
@@ -281,7 +283,6 @@ pub(crate) fn plain_ip(ip: IpAddr) -> String {
     match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| ip.to_string(), |v4| v4.to_string()), IpAddr::V4(_) => ip.to_string() }
 }
 pub(crate) fn ok_json() -> Value { json!({"ok": true}) }
-pub(crate) fn err_json(msg: impl AsRef<str>) -> Value { json!({"ok": false, "error": msg.as_ref()}) }
 
 /// True when a MIME content-type could execute script if rendered by a browser.
 pub(crate) fn is_scriptable_type(ctype: &str) -> bool {
@@ -348,7 +349,7 @@ pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &st
     let nonce = random_hex(8);
     let (req_path, ans_path) = (dir.join(req_file), dir.join(ans_file));
     let _ = fs::remove_file(&ans_path);
-    write_private(&req_path, nonce.as_bytes()).map_err(|e| e.to_string())?;
+    write_private(&req_path, nonce.as_bytes()).str_err()?;
     let start = Instant::now();
     while start.elapsed() < wait {
         if let Ok(text) = fs::read_to_string(&ans_path)

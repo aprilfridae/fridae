@@ -14,14 +14,15 @@ import {
   ENGINE_NAME, VOICE_ENGINES, engineOf, engineReady, guideFor, lastSpeaker, pickGuide, pickVoice, shortsPicks, speakersOf, voiceFor, voiceWord,
   type VoiceEngine,
 } from "./shortsPicks";
+import { solid } from "../ui/icons";
 import "./shortsMenus.css";
 
-const WAVE = <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1.4" y="6" width="2" height="4" rx="1" /><rect x="4.9" y="3.5" width="2" height="9" rx="1" /><rect x="8.4" y="1.5" width="2" height="13" rx="1" /><rect x="11.9" y="5" width="2" height="6" rx="1" /></svg>;
+const WAVE = solid(15, 16, <><rect x="1.4" y="6" width="2" height="4" rx="1" /><rect x="4.9" y="3.5" width="2" height="9" rx="1" /><rect x="8.4" y="1.5" width="2" height="13" rx="1" /><rect x="11.9" y="5" width="2" height="6" rx="1" /></>);
 /* The style guide mark: the Style chip in the bar, and the receipt a chat shows when it saves one. */
 export const GuideIcon = ({ size = 15 }: { size?: number }) => <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.6 1.5h6.8c.9 0 1.6.7 1.6 1.6v10.6c0 .65-.72 1.03-1.25.66L8 11.7l-3.75 2.66c-.53.37-1.25 0-1.25-.66V3.1c0-.9.7-1.6 1.6-1.6Z" /></svg>;
-const PLAY = <svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z" /></svg>;
-const STOP = <svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2.5" /></svg>;
-const DOTS = <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></svg>;
+const PLAY = solid(9, 16, "M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z");
+const STOP = solid(9, 16, <rect x="3" y="3" width="10" height="10" rx="2.5" />);
+const DOTS = solid(14, 16, <><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></>);
 const SAMPLE = "The tide turns here twice a day, and nobody stays to watch.";
 
 /* Up and Down walk a column of rows; Home and End jump to its ends. */

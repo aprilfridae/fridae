@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{paths, projects};
+use crate::store_util::StrErr;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatTree {
@@ -242,14 +243,14 @@ fn layer(project: &Path, dest: &Path, patch: &Path, head: &str, staged: bool, ap
     checked(project, &diff)?;
     let mut digest = Sha256::new();
     let size = {
-        let mut input = fs::File::open(patch).map_err(|e| e.to_string())?;
+        let mut input = fs::File::open(patch).str_err()?;
         let mut buffer = [0u8; 16384];
         loop {
-            let n = std::io::Read::read(&mut input, &mut buffer).map_err(|e| e.to_string())?;
+            let n = std::io::Read::read(&mut input, &mut buffer).str_err()?;
             if n == 0 { break; }
             digest.update(&buffer[..n]);
         }
-        input.metadata().map_err(|e| e.to_string())?.len()
+        input.metadata().str_err()?.len()
     };
     if apply && size > 0 {
         let mut args = vec!["apply", "--whitespace=nowarn"];
@@ -257,7 +258,7 @@ fn layer(project: &Path, dest: &Path, patch: &Path, head: &str, staged: bool, ap
         args.push(file);
         checked(dest, &args)?;
     }
-    fs::remove_file(patch).map_err(|e| e.to_string())?;
+    fs::remove_file(patch).str_err()?;
     Ok(digest.finalize().to_vec())
 }
 
@@ -289,7 +290,7 @@ fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Resu
         }
         let src = project.join(path);
         let dst = folder.join(path);
-        let meta = fs::symlink_metadata(&src).map_err(|e| e.to_string())?;
+        let meta = fs::symlink_metadata(&src).str_err()?;
         if !meta.is_file() || !canon(&src).starts_with(&source) {
             return Err(format!("Cannot safely copy {name}. Check for untracked links or nested repositories."));
         }
@@ -302,9 +303,9 @@ fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Resu
         if !canon(existing).starts_with(&target) || fs::symlink_metadata(&dst).is_ok() {
             return Err(format!("Cannot safely copy {name} into the new worktree."));
         }
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        let mut input = fs::File::open(&src).map_err(|e| e.to_string())?;
-        let mut out = fs::File::create_new(&dst).map_err(|e| e.to_string())?;
+        fs::create_dir_all(parent).str_err()?;
+        let mut input = fs::File::open(&src).str_err()?;
+        let mut out = fs::File::create_new(&dst).str_err()?;
         digest.update(name.as_bytes());
         digest.update([0]);
         digest.update(meta.len().to_le_bytes());
@@ -313,14 +314,14 @@ fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Resu
         let mut buffer = [0u8; 16384];
         let mut copied = 0u64;
         loop {
-            let n = std::io::Read::read(&mut input, &mut buffer).map_err(|e| e.to_string())?;
+            let n = std::io::Read::read(&mut input, &mut buffer).str_err()?;
             if n == 0 { break; }
             std::io::Write::write_all(&mut out, &buffer[..n]).map_err(|e| format!("Could not copy {name}: {e}"))?;
             digest.update(&buffer[..n]);
             copied += n as u64;
         }
         if copied != meta.len() { return Err(changed.into()); }
-        out.set_permissions(meta.permissions()).map_err(|e| e.to_string())?;
+        out.set_permissions(meta.permissions()).str_err()?;
         copied_files.push((src, copied, meta.modified().ok()));
     }
     if checked(top, &["rev-parse", "HEAD"])? != head

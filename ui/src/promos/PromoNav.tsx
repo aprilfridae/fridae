@@ -8,10 +8,11 @@ import { useGallery } from "./lib";
 import { shortsAccount, shortsOpen, shortsQuery } from "./library";
 import { connectionId, connectionReady, platformName, PLATFORMS, type Connection } from "./model";
 import { PlatformIcon } from "./platforms";
+import { line } from "../ui/icons";
 import "./promos.css";
 import "./shorts.css";
 
-const ALL_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2" width="4.6" height="7.4" rx="1.3" /><rect x="8.9" y="2" width="4.6" height="4.4" rx="1.3" /><rect x="8.9" y="8.6" width="4.6" height="5.4" rx="1.3" /><rect x="2.5" y="11.6" width="4.6" height="2.4" rx="1.1" /></svg>;
+const ALL_ICON = line(15, 16, 1.5, <><rect x="2.5" y="2" width="4.6" height="7.4" rx="1.3" /><rect x="8.9" y="2" width="4.6" height="4.4" rx="1.3" /><rect x="8.9" y="8.6" width="4.6" height="5.4" rx="1.3" /><rect x="2.5" y="11.6" width="4.6" height="2.4" rx="1.1" /></>);
 export const handleOf = (a: Connection) => a.handle || a.account_name || a.name;
 export const byService = (list: Connection[]) => PLATFORMS.flatMap((p) => list.filter((a) => a.platform === p)).concat(list.filter((a) => !PLATFORMS.includes(a.platform)));
 

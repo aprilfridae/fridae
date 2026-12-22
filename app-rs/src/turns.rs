@@ -2,6 +2,7 @@
 //! leaving the user's `.git` untouched while honoring project `.gitignore` files.
 
 use crate::paths::{self, Start};
+use crate::store_util::{StrErr, err_json, lock};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -53,7 +54,7 @@ static INDEXES: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::n
 static UNDOS: LazyLock<Mutex<Vec<(String, Undo)>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 fn index_lock(index: &PathBuf) -> Arc<Mutex<()>> {
-    let mut map = INDEXES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = lock(&INDEXES);
     if let Some(arc) = map.get(index).and_then(Weak::upgrade) { return arc; }
     map.retain(|_, w| w.strong_count() > 0);
     let arc = Arc::new(Mutex::new(()));
@@ -86,7 +87,6 @@ impl Change {
 fn root() -> PathBuf { paths::work("turns") }
 fn safe_id(chat: &str) -> String { chat.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(64).collect() }
 fn text(b: Vec<u8>) -> String { String::from_utf8_lossy(&b).trim().into() }
-use crate::store_util::err_json;
 
 /// Snapshot repository path for `project` under `root`.
 pub fn repo_for(root: &Path, project: &Path) -> PathBuf {
@@ -153,7 +153,7 @@ fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Res
                 match (waited, read_on) {
                     (Ok(None), Some(repo)) => {
                         let repo = repo.to_path_buf();
-                        *READING.lock().unwrap_or_else(|e| e.into_inner()).entry(repo.clone()).or_default() += 1;
+                        *lock(&READING).entry(repo.clone()).or_default() += 1;
                         thread::spawn(move || {
                             let end = Instant::now() + SETTLE;
                             let ok = loop {
@@ -184,16 +184,16 @@ fn fatal(why: &str) -> bool { why.lines().any(|l| l.starts_with("fatal:")) }
 /// A background read of `repo`'s folder is over; one that failed or ran past `SETTLE` leaves the folder resting.
 fn read_done(repo: &Path, failed: bool) {
     {
-        let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut reading = lock(&READING);
         if let Some(n) = reading.get_mut(repo) {
             *n = n.saturating_sub(1);
             if *n == 0 { reading.remove(repo); }
         }
     }
-    if failed { RESTING.lock().unwrap_or_else(|e| e.into_inner()).insert(repo.to_path_buf(), Instant::now()); }
+    if failed { lock(&RESTING).insert(repo.to_path_buf(), Instant::now()); }
 }
 
-fn still_reading(repo: &Path) -> bool { READING.lock().unwrap_or_else(|e| e.into_inner()).get(repo).is_some_and(|n| *n > 0) }
+fn still_reading(repo: &Path) -> bool { lock(&READING).get(repo).is_some_and(|n| *n > 0) }
 
 /// `git add -A` of `dir` into `index`, leaving out new files bigger than `BIG_FILE`. A slow one reads on in the
 /// background (see `run`) and the turn gets "slow".
@@ -245,17 +245,17 @@ fn read_most(mut r: impl Read, cap: u64) -> Vec<u8> {
 fn ensure(repo: &Path) -> Result<(), String> {
     if repo.join("HEAD").is_file() { return Ok(()); }
     let parent = repo.parent().ok_or("no folder")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::create_dir_all(parent).str_err()?;
     let mut cmd = Command::new("git");
     cmd.args(crate::projects::GIT_SAFE).args(["init", "--bare", "-q"]).arg(repo).current_dir(parent)
         .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", parent.join("no-global.gitconfig"))
         .env_remove("GIT_DIR").env_remove("GIT_WORK_TREE");
     paths::quiet(&mut cmd);
-    let made = cmd.run_output().map_err(|e| e.to_string())?;
+    let made = cmd.run_output().str_err()?;
     if !made.status.success() { return Err(String::from_utf8_lossy(&made.stderr).trim().into()); }
     let info = repo.join("info");
     let _ = fs::create_dir_all(&info);
-    fs::write(info.join("exclude"), EXCLUDE).map_err(|e| e.to_string())
+    fs::write(info.join("exclude"), EXCLUDE).str_err()
 }
 
 fn short_key(s: &str) -> String {
@@ -408,12 +408,12 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
     }
     ensure(&repo)?;
     let chat = safe_id(chat);
-    let (index, lock) = (repo.join(format!("index-{chat}")), repo.join(format!("index-{chat}.lock")));
+    let (index, lock_file) = (repo.join(format!("index-{chat}")), repo.join(format!("index-{chat}.lock")));
     let one_at_a_time = index_lock(&index);
-    let _turn = one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = lock(&one_at_a_time);
     // checked under the chat's lock: a read that went on in the background still holds its index's lock file
     if still_reading(&repo) { return Err("resting".into()); }
-    let _ = fs::remove_file(&lock);
+    let _ = fs::remove_file(&lock_file);
     if !index.exists() {
         let newest = newest_index(&repo, |n| !n.contains("-sub-") && !n.contains("-wt-") && !n.ends_with(".lock") && !n.ends_with("-merged"));
         if let Some(from) = newest { let _ = fs::copy(from, &index); }
@@ -422,7 +422,7 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
     match add_all(&repo, project, &index, LIMIT) {
         // still reading in the background, holding the index's lock; the folder rests until it is done
         Err(why) if why == "slow" => return Err(why),
-        Err(why) if fatal(&why) => { let _ = fs::remove_file(&lock); let _ = fs::remove_file(&index); return Err(why); }
+        Err(why) if fatal(&why) => { let _ = fs::remove_file(&lock_file); let _ = fs::remove_file(&index); return Err(why); }
         _ => {}
     }
     let rem = || LIMIT.saturating_sub(started.elapsed()).max(Duration::from_secs(2));
@@ -438,7 +438,7 @@ fn capture_tree(root: &Path, project: &Path, chat: &str) -> Result<(PathBuf, Str
     let _ = fs::remove_file(&merged_lock);
     let _ = fs::remove_file(&merged);
     if index.exists() {
-        fs::copy(&index, &merged).map_err(|e| e.to_string())?;
+        fs::copy(&index, &merged).str_err()?;
     }
     let tree = (|| -> Result<String, String> {
         for sub_rel in &embedded {
@@ -857,7 +857,7 @@ fn revert_in(root: &Path, project: Option<&str>, before: &str, after: &str, path
     }
     if let Err(why) = write_all(&project, &then, &was) { return err_json(&why); }
     let token = crate::remote_common::random_hex(12);
-    let mut undos = UNDOS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut undos = lock(&UNDOS);
     undos.push((token.clone(), Undo { project, files: was }));
     let over = undos.len().saturating_sub(UNDOS_KEPT);
     undos.drain(..over);
@@ -869,7 +869,7 @@ fn revert_in(root: &Path, project: Option<&str>, before: &str, after: &str, path
 /// POST /api/changes/put-back: undo a previous revert by token.
 pub fn put_back(project: Option<&str>, token: &str) -> Value {
     let taken = {
-        let mut undos = UNDOS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut undos = lock(&UNDOS);
         let Some(at) = undos.iter().position(|(t, _)| !token.is_empty() && t == token) else { return err_json("That can't be put back any more.") };
         let same = |a: &Path, b: &str| a.canonicalize().ok().is_some_and(|a| Path::new(b).canonicalize().ok().is_some_and(|b| a == b));
         if !project.is_some_and(|p| same(&undos[at].1.project, p)) { return err_json("That can't be put back any more."); }
@@ -879,11 +879,11 @@ pub fn put_back(project: Option<&str>, token: &str) -> Value {
     for (rel, _) in &taken.1.files {
         match inside(&taken.1.project, rel).and_then(|at| kept_now(&at)) {
             Ok(k) => now.push((rel.clone(), k)),
-            Err(why) => { UNDOS.lock().unwrap_or_else(|e| e.into_inner()).push(taken); return err_json(&why); }
+            Err(why) => { lock(&UNDOS).push(taken); return err_json(&why); }
         }
     }
     if let Err(why) = write_all(&taken.1.project, &taken.1.files, &now) {
-        UNDOS.lock().unwrap_or_else(|e| e.into_inner()).push(taken);
+        lock(&UNDOS).push(taken);
         return err_json(&why);
     }
     json!({"ok": true})

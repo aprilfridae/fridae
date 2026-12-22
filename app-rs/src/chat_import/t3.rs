@@ -1,3 +1,4 @@
+use crate::store_util::{Fields, StrErr};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -52,10 +53,10 @@ fn newer(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
     let (projects, natives) = (projects(conn), natives(conn));
     let mut stmt = conn
         .prepare(&format!("SELECT thread_id, project_id, title, default_provider, active_provider_thread_id, updated_at, payload_json FROM {P}threads WHERE deleted_at IS NULL"))
-        .map_err(|e| e.to_string())?;
+        .str_err()?;
     let rows = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)))
-        .map_err(|e| e.to_string())?;
+        .str_err()?;
     let mut out = Vec::new();
     for (id, project, title, provider, active, updated, payload) in rows.filter_map(Result::ok) {
         let p: Value = serde_json::from_str(&payload).unwrap_or(Value::Null);
@@ -66,7 +67,7 @@ fn newer(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
         }
         let ai = ai_of(&provider);
         out.push(Found {
-            name: name_or(Some(&title), &said(first["text"].as_str().unwrap_or(""))),
+            name: name_or(Some(&title), &said(first.text("text"))),
             origin: "T3 Code".into(),
             ai: ai.into(),
             project: projects.get(&project).cloned().or_else(|| p["worktreePath"].as_str().map(str::to_string)),
@@ -80,10 +81,10 @@ fn newer(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
 
 fn older(conn: &Connection, roots: &Roots) -> Result<Vec<Found>, String> {
     let projects = projects(conn);
-    let mut stmt = conn.prepare("SELECT thread_id, project_id, title, worktree_path, updated_at FROM projection_threads WHERE deleted_at IS NULL").map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare("SELECT thread_id, project_id, title, worktree_path, updated_at FROM projection_threads WHERE deleted_at IS NULL").str_err()?;
     let rows = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?)))
-        .map_err(|e| e.to_string())?;
+        .str_err()?;
     let mut out = Vec::new();
     for (id, project, title, tree, updated) in rows.filter_map(Result::ok) {
         let Ok(first) = conn.query_row("SELECT text FROM projection_thread_messages WHERE thread_id = ?1 AND role = 'user' ORDER BY created_at LIMIT 1", [&id], |r| r.get::<_, String>(0)) else { continue };
@@ -137,11 +138,11 @@ fn texts(v: &Value) -> Value {
 }
 
 fn step(log: &mut Log, kind: &str, d: &Value) {
-    let call = d["id"].as_str().unwrap_or("");
+    let call = d.text("id");
     let failed = d["status"] == "failed";
     match kind {
-        "user_message" => log.user(&said(d["text"].as_str().unwrap_or("")), Vec::new()),
-        "assistant_message" => log.text(d["text"].as_str().unwrap_or("")),
+        "user_message" => log.user(&said(d.text("text")), Vec::new()),
+        "assistant_message" => log.text(d.text("text")),
         "command_execution" => {
             log.tool("Bash", &json!({"command": d["input"]}), call);
             log.tool_out(call, &texts(&d["output"]), failed || d["exitCode"].as_i64().is_some_and(|c| c != 0));
@@ -166,8 +167,8 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
             } else {
                 format!("SELECT type, payload_json FROM {P}turn_items WHERE thread_id = ?1 ORDER BY ordinal")
             };
-            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-            let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+            let mut stmt = conn.prepare(&sql).str_err()?;
+            let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).str_err()?;
             for (kind, payload) in rows.filter_map(Result::ok) {
                 if let Ok(d) = serde_json::from_str::<Value>(&payload) {
                     step(&mut log, &kind, &d);
@@ -175,8 +176,8 @@ pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
             }
         }
         if log.events.is_empty() && has_table(&conn, "projection_thread_messages") {
-            let mut stmt = conn.prepare("SELECT role, text FROM projection_thread_messages WHERE thread_id = ?1 ORDER BY created_at, message_id").map_err(|e| e.to_string())?;
-            let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+            let mut stmt = conn.prepare("SELECT role, text FROM projection_thread_messages WHERE thread_id = ?1 ORDER BY created_at, message_id").str_err()?;
+            let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).str_err()?;
             for (role, text) in rows.filter_map(Result::ok) {
                 if role == "user" { log.user(&said(&text), Vec::new()) } else { log.text(&text) }
             }

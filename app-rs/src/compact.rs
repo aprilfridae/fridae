@@ -2,6 +2,7 @@
 //! skill advice, and commit messages) with secret masking, strict timeouts, and cancellation.
 
 use crate::{paths, usage};
+use crate::store_util::Fields;
 use regex::Regex;
 use serde_json::Value;
 use std::{
@@ -527,7 +528,7 @@ pub fn claude_answer(printed: &str) -> Result<(String, usage::Turn), String> {
         Value::Array(all) => all.iter().rev().find(|e| e["type"] == "result").cloned().unwrap_or(Value::Null),
         other => other.clone(),
     };
-    let text = result["result"].as_str().unwrap_or("").trim().to_string();
+    let text = result.text("result").trim().to_string();
     if result["is_error"] == true || result["type"] != "result" {
         return Err(if text.is_empty() { "Claude Code answered with an error.".into() } else { text });
     }

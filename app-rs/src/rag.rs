@@ -19,6 +19,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{agents::BUS, procs, promo::EngineLine};
+use crate::store_util::{Fields, err_json, lock};
 
 pub const MODES: [&str; 3] = ["off", "light", "heavy"];
 pub const SETUP_STEPS: [&str; 4] = ["models", "ollama-install", "ollama-pull", "qdrant-install"];
@@ -205,8 +206,6 @@ fn forget_checks() {
         e.asked = e.asked.and_then(|_| Instant::now().checked_sub(CHECK_FRESH));
     }
 }
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 struct Proc {
     child: Child,
@@ -679,7 +678,7 @@ pub fn suggest(q: &str, kind: &str, k: usize, limit: Duration) -> Option<(String
     match call(&url, &token, "POST", "/suggest", Some(&json!({"q": q, "kind": kind, "k": k})), limit) {
         Ok((200, v)) => {
             let hits = v["hits"].as_array()?.iter().filter_map(|h| Some((h["id"].as_str()?.to_string(), h["score"].as_f64()?))).collect();
-            Some((v["model"].as_str().unwrap_or("").to_string(), hits))
+            Some((v.text("model").to_string(), hits))
         }
         _ => None,
     }
@@ -707,31 +706,31 @@ pub fn status(asked: Option<&str>) -> Value {
 }
 
 pub fn choose(body: &Value) -> Value {
-    if let Err(e) = set_mode(body["mode"].as_str().unwrap_or("")) { return json!({"ok": false, "error": e}); }
+    if let Err(e) = set_mode(body.text("mode")) { return err_json(e); }
     user_acted();
     thread::spawn(apply_chosen);
     json!({"ok": true, "mode": paths::rag_mode()})
 }
 
 pub fn test_query(body: &Value) -> Value {
-    let q: String = body["q"].as_str().unwrap_or("").trim().chars().take(TEST_QUERY_MAX).collect();
-    if q.is_empty() { return json!({"ok": false, "error": "Type something to look for."}); }
-    let Some((url, token)) = running_endpoint() else { return json!({"ok": false, "error": "The knowledge index is not running."}) };
+    let q: String = body.text("q").trim().chars().take(TEST_QUERY_MAX).collect();
+    if q.is_empty() { return err_json("Type something to look for."); }
+    let Some((url, token)) = running_endpoint() else { return err_json("The knowledge index is not running.") };
     match call(&url, &token, "POST", "/query", Some(&json!({"q": q, "shelves": SHELVES, "k": 3, "project": ""})), Duration::from_secs(15)) {
         Ok((200, v)) => {
-            let hits: Vec<Value> = v["hits"].as_array().into_iter().flatten().take(3).map(|h| json!({"title": h["title"], "heading": h["heading"], "shelf": h["shelf"]})).collect();
-            let titles: Vec<String> = hits.iter().map(|h| h["title"].as_str().unwrap_or("").to_string()).collect();
+            let hits: Vec<Value> = v.items("hits").take(3).map(|h| json!({"title": h["title"], "heading": h["heading"], "shelf": h["shelf"]})).collect();
+            let titles: Vec<String> = hits.iter().map(|h| h.text("title").to_string()).collect();
             json!({"ok": true, "titles": titles, "hits": hits})
         }
-        Ok((503, _)) => json!({"ok": false, "error": "The index is still being built."}),
-        Ok((code, v)) => json!({"ok": false, "error": v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("The knowledge index answered {code}."))}),
-        Err(e) => json!({"ok": false, "error": e}),
+        Ok((503, _)) => err_json("The index is still being built."),
+        Ok((code, v)) => err_json(v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("The knowledge index answered {code}."))),
+        Err(e) => err_json(e),
     }
 }
 
 pub fn rebuild() -> Value {
     let mode = paths::rag_mode();
-    if mode == "off" { return json!({"ok": false, "error": "The knowledge index is off."}); }
+    if mode == "off" { return err_json("The knowledge index is off."); }
     user_acted();
     let (running, starting) = {
         let s = lock(&STATE);
@@ -744,8 +743,8 @@ pub fn rebuild() -> Value {
             if v["started"] == true { withdraw_readiness_for_rebuild(&url); }
             json!({"ok": true, "started": v["started"] == true})
         }
-        Ok((code, _)) => json!({"ok": false, "error": format!("The knowledge index answered {code}.")}),
-        Err(e) => json!({"ok": false, "error": e}),
+        Ok((code, _)) => err_json(format!("The knowledge index answered {code}.")),
+        Err(e) => err_json(e),
     }
 }
 
@@ -879,15 +878,15 @@ fn begin_setup(step: &str) -> bool {
 }
 
 pub fn setup(body: &Value) -> Value {
-    let step = body["step"].as_str().unwrap_or("");
-    if !SETUP_STEPS.contains(&step) { return json!({"ok": false, "error": "Unknown step."}); }
+    let step = body.text("step");
+    if !SETUP_STEPS.contains(&step) { return err_json("Unknown step."); }
     let chosen = paths::rag_mode();
     let mode = match step {
         "models" => body["mode"].as_str().filter(|m| MODES[1..].contains(m)).unwrap_or(chosen.as_str()).to_string(),
         _ => "heavy".to_string(),
     };
-    if mode == "off" { return json!({"ok": false, "error": "Pick Light or Heavy first."}); }
-    if mode == "heavy" && !HEAVY_HERE { return json!({"ok": false, "error": "Heavy is Mac only for now."}); }
+    if mode == "off" { return err_json("Pick Light or Heavy first."); }
+    if mode == "heavy" && !HEAVY_HERE { return err_json("Heavy is Mac only for now."); }
     user_acted();
     if begin_setup(step) {
         let (cmd, step) = (setup_command(step, &mode, &dir()), step.to_string());

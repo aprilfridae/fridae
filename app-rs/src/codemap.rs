@@ -11,6 +11,7 @@
 //! in the map's `state.json`, and a chat goes on without the map.
 
 use crate::paths::{self, Start};
+use crate::store_util::lock;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -135,7 +136,7 @@ pub fn refresh(project: &str, soon: bool) {
     if !mappable(project) || crate::agents::shutting() {
         return;
     }
-    let start = PLAN.lock().unwrap_or_else(|e| e.into_inner()).ask(project.trim(), soon, Instant::now());
+    let start = lock(&PLAN).ask(project.trim(), soon, Instant::now());
     #[cfg(test)]
     {
         let _ = start;
@@ -157,11 +158,11 @@ pub fn after_turn(project: Option<&str>) {
 /// Builds every waiting project, one after another.
 fn work() {
     loop {
-        let Some(project) = PLAN.lock().unwrap_or_else(|e| e.into_inner()).next() else { return };
+        let Some(project) = lock(&PLAN).next() else { return };
         if !crate::agents::shutting() {
             build(&project);
         }
-        PLAN.lock().unwrap_or_else(|e| e.into_inner()).done(&project, Instant::now());
+        lock(&PLAN).done(&project, Instant::now());
         crate::agents::BUS.put("codemap", json!({"project": project}));
     }
 }
@@ -225,11 +226,11 @@ pub fn view(project: &str) -> Value {
     let built = state["built"].as_u64().unwrap_or(0);
     let stale = if state["timed_out"] == true { RETRY_TIMED_OUT_SECS } else { STALE_SECS };
     // a poll while its build waits or runs asks for nothing more (the build under way is the fresh map)
-    if !PLAN.lock().unwrap_or_else(|e| e.into_inner()).busy(project.trim()) && (state.is_null() || now_secs().saturating_sub(built) > stale) {
+    if !lock(&PLAN).busy(project.trim()) && (state.is_null() || now_secs().saturating_sub(built) > stale) {
         refresh(project, false);
     }
     let files = read(&d.join("files.json"));
-    let busy = PLAN.lock().unwrap_or_else(|e| e.into_inner()).busy(project.trim());
+    let busy = lock(&PLAN).busy(project.trim());
     json!({
         "state": state, "building": busy,
         "files": files.get("files").cloned().unwrap_or(json!([])),

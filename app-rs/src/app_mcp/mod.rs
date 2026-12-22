@@ -14,6 +14,7 @@ pub mod tools;
 #[cfg(test)]
 mod e2e_tests;
 
+use crate::store_util::lock;
 use std::sync::{Mutex, atomic::AtomicBool};
 
 use serde_json::{Map, Value, json};
@@ -141,8 +142,8 @@ impl<'a> Call<'a> {
         Call { scope, cancelled, exposure, links: Mutex::new(Vec::new()) }
     }
     /// Chips for this call's tool row: `{"kind": "chat"|"project", "id", "title"}` each.
-    pub fn links(&self, links: Vec<Value>) { self.links.lock().unwrap_or_else(|e| e.into_inner()).extend(links); }
-    fn taken_links(&self) -> Vec<Value> { std::mem::take(&mut *self.links.lock().unwrap_or_else(|e| e.into_inner())) }
+    pub fn links(&self, links: Vec<Value>) { lock(&self.links).extend(links); }
+    fn taken_links(&self) -> Vec<Value> { std::mem::take(&mut *lock(&self.links)) }
 }
 
 /// A declared failure: one of `CODES` and a message for the agent.
@@ -275,7 +276,7 @@ fn mark_running_for_test(key: &ReplayKey, at: std::time::Instant) {
 }
 
 fn replay_begin(key: &ReplayKey, cancelled: &AtomicBool) -> Option<Value> {
-    let mut guard = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock(&REPLAYS);
     loop {
         if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
             return Some(fail_result(&Failure { code: "cancelled", message: "The call was cancelled while the same request was still running.".into() }));
@@ -299,7 +300,7 @@ fn replay_begin(key: &ReplayKey, cancelled: &AtomicBool) -> Option<Value> {
 }
 
 fn replay_end(key: &ReplayKey, answer: Option<Value>) {
-    let mut guard = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock(&REPLAYS);
     let map = guard.get_or_insert_with(Default::default);
     match answer {
         Some(v) => { map.insert(key.clone(), (std::time::Instant::now(), Some(v))); }

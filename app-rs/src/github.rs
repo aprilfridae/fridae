@@ -17,6 +17,7 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use crate::paths;
+use crate::store_util::{Fields, err_json, lock};
 
 pub const GITHUB_CLIENT_ID: &str = "Ov23lioOCcFrnPqpNYTr";
 const SCOPES: &str = "repo read:user";
@@ -224,7 +225,7 @@ impl State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    f(STATE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(State::default))
+    f(lock(&STATE).get_or_insert_with(State::default))
 }
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
@@ -288,7 +289,7 @@ enum Step {
 
 fn step(code: u16, v: &Value, interval: u64) -> Step {
     if code >= 500 || !v.is_object() { return Step::Wait(interval); }
-    if let Some(token) = v["access_token"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(token) = v.filled("access_token") {
         return Step::Done(token.to_string());
     }
     match v["error"].as_str() {
@@ -682,7 +683,7 @@ fn put_now(path: &str, dir: &Path, branch: &str, name: &str, private: bool, toke
     match code {
         201 => {}
         401 => return (false, REFUSED.to_string()),
-        422 if v["errors"].as_array().into_iter().flatten().any(|e| e["message"].as_str().is_some_and(|m| m.contains("already exists"))) => {
+        422 if v.items("errors").any(|e| e["message"].as_str().is_some_and(|m| m.contains("already exists"))) => {
             return (false, format!("You already have a repository called {name} on GitHub. Pick another name."));
         }
         _ => {
@@ -690,7 +691,7 @@ fn put_now(path: &str, dir: &Path, branch: &str, name: &str, private: bool, toke
             return (false, if why.is_empty() { format!("GitHub did not make the repository (it answered {code}).") } else { format!("GitHub did not make the repository: {why}") });
         }
     }
-    let full = v["full_name"].as_str().unwrap_or("").to_string();
+    let full = v.text("full_name").to_string();
     let clone = format!("{}/{full}.git", web_base());
     if !repo_ok(&full) || v["clone_url"].as_str() != Some(clone.as_str()) {
         return (false, "GitHub's answer did not name the new repository in a way Fridae could check.".to_string());
@@ -859,8 +860,8 @@ fn page_on_github(v: &Value) -> Option<String> {
 
 /// Everything a "Validation Failed" from GitHub says, in lower case: its message and each error's.
 fn validation(v: &Value) -> String {
-    let mut all = vec![v["message"].as_str().unwrap_or("").to_string()];
-    for e in v["errors"].as_array().into_iter().flatten() {
+    let mut all = vec![v.text("message").to_string()];
+    for e in v.items("errors") {
         for key in ["message", "field", "code"] {
             if let Some(t) = e[key].as_str() { all.push(t.to_string()); }
         }
@@ -874,7 +875,7 @@ fn query_value(s: &str) -> String {
 }
 
 fn page_of(body: &Value) -> Option<String> {
-    match body["what"].as_str().unwrap_or("") {
+    match body.text("what") {
         "device" => with(|s| s.pending.as_ref().map(|p| p.verification_uri.clone())),
         "settings" => Some(format!("{}/settings/connections/applications/{}", web_base(), client_id())),
         "repo" => body["project"].as_str().filter(|p| known_project(p)).and_then(target_of).map(|t| format!("{}/{}", web_base(), t.0)),
@@ -891,19 +892,19 @@ fn open(body: &Value) -> Value {
 }
 
 pub fn post(path: &str, body: &Value) -> Value {
-    let project = body["project"].as_str().unwrap_or("");
+    let project = body.text("project");
     match path.strip_prefix("/api/github/").unwrap_or("") {
         "connect" => connect(),
         "cancel" => cancel(),
         "disconnect" => disconnect(),
-        "put" => put(project, body["name"].as_str().unwrap_or(""), body["private"].as_bool().unwrap_or(true)),
+        "put" => put(project, body.text("name"), body["private"].as_bool().unwrap_or(true)),
         "push" => push(project),
         "pr" => {
-            let text = |k: &str| body[k].as_str().unwrap_or("").to_string();
+            let text = |k: &str| body.text(k).to_string();
             pull_request(project, &text("branch"), &text("base"), &text("title"), &text("body"))
         }
         "open" => open(body),
-        _ => json!({"ok": false, "error": "Unknown action."}),
+        _ => err_json("Unknown action."),
     }
 }
 

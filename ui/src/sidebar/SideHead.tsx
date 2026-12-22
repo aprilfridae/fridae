@@ -6,6 +6,7 @@
 import { Brand } from "../ui/Brand";
 import { macFrame } from "../ui/WindowBar";
 import { back, forward, useHistory } from "./history";
+import { line } from "../ui/icons";
 
 // Fixed star field (seeded, so it never jumps between reloads): three layers that twinkle out of step.
 function field(seed: number, n: number, big: number) {
@@ -28,7 +29,7 @@ function Sky() {
   );
 }
 
-const Arrow = (d: string) => <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={d} /></svg>;
+const Arrow = (d: string) => line(15, 16, 1.5, d);
 
 export function SideHead() {
   const { canBack, canForward } = useHistory();

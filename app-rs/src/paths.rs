@@ -4,6 +4,7 @@
 //! HOME  settings and the update staging folder
 //! WORK  everything the tools and chats produce
 
+use crate::store_util::{Fields, err_json, lock};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -37,10 +38,6 @@ pub const EXE_NAME: &str = if cfg!(windows) { "Fridae.exe" } else { "Fridae" };
 pub const OLD_EXE_NAME: &str = if cfg!(windows) { "Fridae Studios.exe" } else { "Fridae Studios" };
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 pub struct Paths {
     pub install: PathBuf,
@@ -1198,7 +1195,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
     match key {
         "projects" => {
             let list = |v: Option<&Value>| -> Vec<(String, String)> {
-                v.and_then(Value::as_array).into_iter().flatten().map(|e| (shown_name(e["name"].as_str().unwrap_or("")), shown_name(e["path"].as_str().unwrap_or("")))).collect()
+                v.and_then(Value::as_array).into_iter().flatten().map(|e| (shown_name(e.text("name")), shown_name(e.text("path")))).collect()
             };
             let (f, k) = (list(file), list(kept));
             let mut parts = Vec::new();
@@ -1221,7 +1218,7 @@ fn describe_change(key: &str, file: Option<&Value>, kept: Option<&Value>) -> Str
             let row = |v: Option<&Value>, id: &str| -> String {
                 v.map(|v| &v[id])
                     .filter(|e| !e.is_null())
-                    .map(|e| shown_name(format!("{} {}", e["ai"].as_str().unwrap_or("?"), e["model"].as_str().unwrap_or("")).trim()))
+                    .map(|e| shown_name(format!("{} {}", e["ai"].as_str().unwrap_or("?"), e.text("model")).trim()))
                     .unwrap_or_else(|| "not set".into())
             };
             let mut ids: Vec<String> = [file, kept].iter().flat_map(|v| v.and_then(Value::as_object).into_iter().flat_map(|m| m.keys().cloned())).collect();
@@ -2853,13 +2850,13 @@ pub fn set_compact_settings(body: &Value) -> Value {
     if let Some(v) = idle
         && !v.as_str().is_some_and(|m| COMPACT_IDLE_MODES.contains(&m))
     {
-        return json!({"ok": false, "error": "Pick when to compact idle chats: when you return, before the cache expires, or never."});
+        return err_json("Pick when to compact idle chats: when you return, before the cache expires, or never.");
     }
     let after = body.get("after");
     if let Some(v) = after.filter(|v| !v.is_null())
         && compact_after_of(Some(v)).is_none()
     {
-        return json!({"ok": false, "error": "Compact after takes a number from 100,000 to 1,000,000 tokens, or leave it empty for the AI's default."});
+        return err_json("Compact after takes a number from 100,000 to 1,000,000 tokens, or leave it empty for the AI's default.");
     }
     update_config(|cfg| {
         if let Some(v) = idle {
@@ -2917,7 +2914,7 @@ pub fn set_learning_settings(body: &Value) -> Value {
                 Some(c) => {
                     set.insert(k.to_string(), c);
                 }
-                None => return json!({"ok": false, "error": format!("{} can't be set to that.", setting_name(k))}),
+                None => return err_json(format!("{} can't be set to that.", setting_name(k))),
             }
         }
     }

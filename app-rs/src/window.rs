@@ -1,5 +1,6 @@
 //! The app's window (the `window` feature): the page in a native web view, its own top bar's presses, and the
 //! event loop. Without the feature the app is only ever headless (headless.rs).
+use crate::store_util::lock;
 use super::*;
 
 use tao::{
@@ -512,7 +513,7 @@ pub fn run(url: String) {
     }
     let mut was_max = window.is_maximized();
     let mut was_full = window.fullscreen().is_some();
-    *UI_PROXY.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) = Some(event_loop.create_proxy());
+    *lock(&UI_PROXY.get_or_init(|| std::sync::Mutex::new(None))) = Some(event_loop.create_proxy());
     let mut tray = crate::tray::Tray::new(event_loop.create_proxy());
     let mut tray_inited = false;
     // the page's text size, which the Mac's window buttons follow

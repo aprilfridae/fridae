@@ -19,7 +19,7 @@ use crate::categories;
 use crate::learning::scan::{self, Finding};
 use crate::paths::{self, PATHS};
 use crate::remote_common;
-use crate::store_util::{err_json, opt_str};
+use crate::store_util::{Fields, err_json, lock, opt_str};
 
 /// Official Hermes Agent repository.
 pub const HERMES_REPO: &str = "NousResearch/hermes-agent";
@@ -87,17 +87,14 @@ impl MarketSkill {
         validate_slug(&slug).ok()?;
         let category = opt_str(&v["category"]).unwrap_or_else(|| "general".into());
         let raw_url = opt_str(&v["raw_url"])?;
-        let tags = v["tags"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let tags = v.items("tags")
             .filter_map(opt_str)
             .take(MAX_TAGS)
             .collect();
         Some(Self {
             id,
             name: opt_str(&v["name"]).unwrap_or_else(|| title_from_slug(&slug)),
-            description: v["description"].as_str().unwrap_or("").trim().into(),
+            description: v.text("description").trim().into(),
             fridae_category: opt_str(&v["fridae_category"])
                 .filter(|c| validate_fridae_category(c).is_ok())
                 .unwrap_or_else(|| map_fridae_category(&category).into()),
@@ -894,7 +891,7 @@ fn write_disk_cache(path: &Path, catalog: &CachedCatalog) -> io::Result<()> {
 }
 
 fn set_mem_cache(cat: CachedCatalog) {
-    *MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(cat);
+    *lock(&MEM_CACHE) = Some(cat);
 }
 
 fn load_catalog(refresh: bool) -> (Vec<MarketSkill>, &'static str, u64) {
@@ -902,7 +899,7 @@ fn load_catalog(refresh: bool) -> (Vec<MarketSkill>, &'static str, u64) {
     let disk_path = paths::work(CACHE_FILE);
 
     if !refresh {
-        let mem = MEM_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mem = lock(&MEM_CACHE).clone();
         if let Some(mem) = mem
             && now.saturating_sub(mem.fetched_at) < CACHE_TTL_SECS
             && !mem.skills.is_empty()
@@ -1261,7 +1258,7 @@ fn catalog_json_from(
 
 /// Dispatch mutating HTTP POST actions for the Skills Marketplace.
 pub fn handle_post(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("").trim();
+    let action = body.text("action").trim();
     let know = categories::knowledge(&PATHS.home);
     match action {
         "preview" => match resolve_raw_url_from_body(body) {
@@ -1323,7 +1320,7 @@ fn handle_install_action(know: &Path, body: &Value, allow_flagged: bool) -> Resu
         let mut m = json!({
             "source": source,
             "name": opt_str(&body["name"]).unwrap_or_else(|| title_from_slug(slug)),
-            "description": body["description"].as_str().unwrap_or("").trim(),
+            "description": body.text("description").trim(),
         });
         if let Some(u) = raw_url { m["raw_url"] = json!(u); }
         m

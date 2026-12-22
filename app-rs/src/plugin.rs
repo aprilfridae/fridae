@@ -18,6 +18,7 @@ use crate::{
     paths::{self, PATHS},
     server::{body_json, forbidden, head, is_local, send_json},
 };
+use crate::store_util::{Fields, lock};
 
 pub const PORT: u16 = 34931;
 const FILE_NAME: &str = "FridaeStudios.rbxmx";
@@ -102,7 +103,7 @@ fn installed_version_at(path: Option<&Path>) -> Option<String> {
         return None;
     }
     {
-        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&CACHE);
         if let Some(c) = guard.as_ref()
             && c.0 == path
             && c.1 == sig
@@ -112,7 +113,7 @@ fn installed_version_at(path: Option<&Path>) -> Option<String> {
         }
     }
     let ver = read_plugin_version(path);
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), sig, ver.clone()));
+    *lock(&CACHE) = Some((path.to_path_buf(), sig, ver.clone()));
     ver
 }
 
@@ -162,14 +163,14 @@ pub fn status() -> Value {
 
 fn studio_running() -> bool {
     static CACHE: Mutex<(Option<Instant>, bool, bool)> = Mutex::new((None, false, false));
-    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = lock(&CACHE);
     let (fresh, val) = (c.0.is_some_and(|at| at.elapsed().as_secs() < 60), c.1);
     if !fresh && !c.2 {
         c.2 = true;
         drop(c);
         thread::spawn(|| {
             let yes = studio_running_now();
-            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = (Some(Instant::now()), yes, false);
+            *lock(&CACHE) = (Some(Instant::now()), yes, false);
         });
     }
     val
@@ -215,9 +216,9 @@ pub fn context_note(after: u64) -> (String, u64) {
         let count = l.selection["count"].as_u64().unwrap_or(0);
         if count > 0 {
             lines.push(format!("Selected in Studio right now ({count}):"));
-            for item in l.selection["items"].as_array().into_iter().flatten() {
+            for item in l.selection.items("items") {
                 let detail = item["detail"].as_str().map(|d| format!(", {d}")).unwrap_or_default();
-                lines.push(format!("- {} ({}{detail})", item["path"].as_str().unwrap_or(""), item["class"].as_str().unwrap_or("")));
+                lines.push(format!("- {} ({}{detail})", item.text("path"), item.text("class")));
             }
             if count > 12 { lines.push(format!("- and {} more", count - 12)); }
         } else {
@@ -227,7 +228,7 @@ pub fn context_note(after: u64) -> (String, u64) {
         if crate::extensions::option("studioLogs") && !fresh.is_empty() {
             lines.push(format!("New in Studio's output since your last turn ({} lines, newest last):", fresh.len()));
             for e in fresh.iter().rev().take(15).rev() {
-                lines.push(format!("- [{} {}] {}", e["dm"].as_str().unwrap_or(""), e["level"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or("")));
+                lines.push(format!("- [{} {}] {}", e.text("dm"), e.text("level"), e.text("text")));
             }
         }
         (format!("\n\n[Studio right now, from the Fridae plugin. {}]", lines.join("\n")), l.seq)
@@ -355,10 +356,10 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
         l.seen.insert(dm.clone(), paths::now_secs());
         if is_edit {
             l.place = body["place"].clone();
-            l.version = body["version"].as_str().unwrap_or("").to_string();
+            l.version = body.text("version").to_string();
             if body["selection"].is_object() { l.selection = body["selection"].clone(); }
         }
-        for e in body["logs"].as_array().into_iter().flatten() {
+        for e in body.items("logs") {
             l.seq += 1;
             let seq = l.seq;
             l.logs.push(json!({"seq": seq, "dm": dm, "level": e["level"], "text": e["text"], "t": e["t"]}));
@@ -366,7 +367,7 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
         let extra = l.logs.len().saturating_sub(400);
         l.logs.drain(..extra);
         let mut had_results = false;
-        for r in body["results"].as_array().into_iter().flatten() {
+        for r in body.items("results") {
             if let Some(id) = r["id"].as_u64().filter(|id| l.waiting.contains(id)) {
                 l.results.insert(id, r.clone());
                 had_results = true;

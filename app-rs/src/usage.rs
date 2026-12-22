@@ -7,6 +7,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::paths;
+use crate::store_util::{Fields, lock};
 
 static LOCK: Mutex<()> = Mutex::new(());
 static SESSION_COST: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
@@ -158,7 +159,7 @@ pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project:
     let line = line_tagged(ai, account, chat, project, turn, session, tag, paths::now_secs());
     let wrote = fs::OpenOptions::new().create(true).append(true).open(&path).ok().is_some_and(|mut f| {
         writeln!(f, "{line}").is_ok() && f.metadata().ok().is_some_and(|m| {
-            let mut cache = CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = lock(&CHAT_TOTALS);
             if let Some(c) = cache.as_mut() && c.path == path && pre_sig == Some(c.sig) {
                 if !chat.is_empty() && !is_reviewer(&line) { c.per_chat.entry(chat.to_string()).or_default().add_value(&line); }
                 c.sig = meta_sig(&m);
@@ -167,7 +168,7 @@ pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project:
             false
         })
     });
-    if !wrote { *CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+    if !wrote { *lock(&CHAT_TOTALS) = None; }
 }
 
 /// Every turn since `since` (seconds), oldest first.
@@ -187,7 +188,7 @@ pub fn chat_total(chat: &str) -> Value {
     #[cfg(test)]
     let sig: Option<(SystemTime, u64)> = None;
     if let Some(s) = sig {
-        let mut cache = CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock(&CHAT_TOTALS);
         if let Some(c) = cache.as_ref().filter(|c| c.path == path && c.sig == s) {
             return c.per_chat.get(chat).cloned().unwrap_or_default().json();
         }
@@ -222,7 +223,7 @@ pub fn reviewer_stats(lines: &[Value]) -> Value {
     let mut by_ai: std::collections::BTreeMap<String, Totals> = Default::default();
     for v in lines.iter().filter(|v| is_reviewer(v)) {
         all.add_value(v);
-        by_ai.entry(v["ai"].as_str().unwrap_or("").to_string()).or_default().add_value(v);
+        by_ai.entry(v.text("ai").to_string()).or_default().add_value(v);
     }
     let new = |t: &Totals| t.input + t.output + t.cache_write;
     let by: serde_json::Map<String, Value> = by_ai.iter().map(|(ai, t)| (ai.clone(), json!({"reviews": t.turns, "total": t.json()["total"], "new_tokens": new(t)}))).collect();
@@ -239,7 +240,7 @@ pub fn learning_summary_in(lines: &[Value], know: &std::path::Path, since: f64) 
     let (mut notes, mut rules, mut skills, mut profile) = (0u64, 0u64, 0u64, 0u64);
     let mut events = Vec::new();
     for v in &entries {
-        let by = v["by"].as_str().unwrap_or("");
+        let by = v.text("by");
         let fridaes = by == "reviewer" || by == "ai" || by.starts_with("ai:");
         let learned = matches!(v["action"].as_str(), Some("create" | "edit" | "patch"));
         if !fridaes || !learned || v["at"].as_f64().unwrap_or(0.0) < since || v["id"].as_str().is_some_and(|id| undone.contains(id)) { continue; }
@@ -268,7 +269,7 @@ pub fn tidy() {
     let kept: Vec<&str> = text.lines().filter(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| v["t"].as_f64()).is_some_and(|t| t >= cutoff)).collect();
     if kept.len() < text.lines().count() {
         let _ = crate::promo::write_atomic(&path, (kept.join("\n") + if kept.is_empty() { "" } else { "\n" }).as_bytes());
-        *CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *lock(&CHAT_TOTALS) = None;
     }
 }
 

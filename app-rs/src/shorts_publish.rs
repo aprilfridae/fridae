@@ -10,6 +10,7 @@ use crate::{
     paths::{self, Start},
     promo,
 };
+use crate::store_util::{Fields, StrErr, err_json, lock};
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
@@ -35,12 +36,12 @@ const UNDO_TTL: Duration = Duration::from_secs(8);
 
 fn remember_removed(path: &Path, entry: Value) {
     let removed_at = std::time::Instant::now();
-    let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut recent = lock(&RECENT);
     recent.retain(|item| item.path != path && item.removed_at.elapsed() < UNDO_TTL);
     recent.push(Undo { path: path.into(), removed_at, entry });
     thread::spawn(|| {
         thread::sleep(UNDO_TTL);
-        RECENT.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&RECENT)
             .retain(|item| item.removed_at.elapsed() < UNDO_TTL);
     });
 }
@@ -244,7 +245,7 @@ fn read_conn_store(path: &Path) -> ConnStore {
         let mut accounts = Vec::new();
         for item in arr {
             if let Some(mut obj) = item.as_object().cloned() {
-                let plat = obj.get("platform").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+                let plat = obj.text("platform").trim().to_ascii_lowercase();
                 if !PLATFORMS.contains(&plat.as_str()) {
                     continue;
                 }
@@ -288,7 +289,7 @@ fn write_conn_store(path: &Path, store: &ConnStore) -> Result<(), String> {
     }
     let accounts: Vec<Value> = store.accounts.iter().cloned().map(Value::Object).collect();
     let deleted: Vec<Value> = store.deleted.iter().take(20).cloned().collect();
-    let bytes = serde_json::to_vec_pretty(&json!({"accounts": accounts, "deleted": deleted})).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&json!({"accounts": accounts, "deleted": deleted})).str_err()?;
     // private=true creates the temp file atomically with mode 0600 before writing any secret bytes.
     paths::write_atomic_file(path, &bytes, true).map_err(|e| format!("Could not save connections: {e}"))
 }
@@ -309,9 +310,9 @@ fn public_account(rec: &Map<String, Value>) -> Value {
     let id = rec.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(pid);
     let connected = rec.get("connected").and_then(Value::as_bool).unwrap_or(false);
     let expired = rec.get("expired").and_then(Value::as_bool).unwrap_or(false);
-    let handle = rec.get("handle").and_then(Value::as_str).unwrap_or("");
-    let account_name = rec.get("account_name").and_then(Value::as_str).unwrap_or("");
-    let last_checked = rec.get("last_checked").and_then(Value::as_str).unwrap_or("");
+    let handle = rec.text("handle");
+    let account_name = rec.text("account_name");
+    let last_checked = rec.text("last_checked");
     let has_token = account_has_token(rec);
     json!({
         "id": id,
@@ -336,7 +337,7 @@ pub(crate) fn list_connections_in(path: &Path) -> Vec<Value> {
 }
 
 fn apply_account_fields(rec: &mut Map<String, Value>, body: &Value, is_new: bool) {
-    let new_token = body["access_token"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let new_token = body.filled("access_token");
     if let Some(tok) = new_token {
         rec.insert("access_token".into(), json!(tok));
         rec.insert("connected".into(), json!(true));
@@ -351,13 +352,13 @@ fn apply_account_fields(rec: &mut Map<String, Value>, body: &Value, is_new: bool
         }
         rec.insert("handle".into(), json!(h));
     }
-    if let Some(an) = body["account_name"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(an) = body.filled("account_name") {
         rec.insert("account_name".into(), json!(an.chars().take(100).collect::<String>()));
     }
-    if let Some(rtok) = body["refresh_token"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(rtok) = body.filled("refresh_token") {
         rec.insert("refresh_token".into(), json!(rtok));
     }
-    if let Some(ig_id) = body["ig_user_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ig_id) = body.filled("ig_user_id") {
         rec.insert("ig_user_id".into(), json!(ig_id));
     }
     rec.insert("last_checked".into(), json!(now_iso()));
@@ -379,47 +380,47 @@ pub(crate) fn post_connections_in(path: &Path, body: &Value) -> Value {
 
 fn post_connections_locked(path: &Path, body: &Value) -> Value {
     let action = body["action"].as_str().unwrap_or("connect").trim();
-    let id = body["id"].as_str().unwrap_or("").trim();
-    let plat = body["platform"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let id = body.text("id").trim();
+    let plat = body.text("platform").trim().to_ascii_lowercase();
     let mut store = read_conn_store(path);
 
     let changed_id: Option<String>;
     match action {
         "restore" => {
             if id.is_empty() {
-                return json!({"ok": false, "error": "Give an account id to restore."});
+                return err_json("Give an account id to restore.");
             }
-            let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+            let mut recent = lock(&RECENT);
             let Some(pos) = recent.iter().position(|d| d.path == path && d.removed_at.elapsed() < UNDO_TTL
                 && d.entry["id"].as_str() == Some(id)) else {
-                return json!({"ok": false, "error": "That account cannot be restored."});
+                return err_json("That account cannot be restored.");
             };
             let entry = &recent[pos].entry;
             let at = entry["at"].as_u64().unwrap_or(store.accounts.len() as u64) as usize;
             let Some(acct) = entry["account"].as_object().cloned() else {
-                return json!({"ok": false, "error": "That account cannot be restored."});
+                return err_json("That account cannot be restored.");
             };
             let restored_id = acct.get("id").and_then(Value::as_str).unwrap_or(id).to_string();
             if store.accounts.iter().any(|a| a.get("id") == acct.get("id")
                 || (a.contains_key("provider_id") && a.get("platform") == acct.get("platform")
                     && a.get("provider_id") == acct.get("provider_id"))) {
-                return json!({"ok":false,"error":"That account has already been added."});
+                return err_json("That account has already been added.");
             }
             let insert_at = at.min(store.accounts.len());
             store.accounts.insert(insert_at, acct);
             if let Err(e) = write_conn_store(path, &store) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             recent.remove(pos);
             changed_id = Some(restored_id);
         }
         "add" => {
             if !PLATFORMS.contains(&plat.as_str()) {
-                return json!({"ok": false, "error": "Unknown platform. Choose youtube, instagram, or tiktok."});
+                return err_json("Unknown platform. Choose youtube, instagram, or tiktok.");
             }
             let handle = body["handle"].as_str().map(normalize_handle).unwrap_or_default();
             if handle.is_empty() {
-                return json!({"ok": false, "error": "Enter a handle for this account."});
+                return err_json("Enter a handle for this account.");
             }
             let new_id = format!("{}-{}", &plat[..2], crate::remote_common::random_hex(4));
             let mut rec = Map::new();
@@ -428,7 +429,7 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             apply_account_fields(&mut rec, body, true);
             store.accounts.push(rec);
             if let Err(e) = write_conn_store(path, &store) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             changed_id = Some(new_id);
         }
@@ -436,13 +437,13 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             if let Some(idx) = find_account_idx(&store.accounts, id, &plat) {
                 let rec = &mut store.accounts[idx];
                 if rec.contains_key("provider_id") {
-                    return json!({"ok":false,"error":"Sign in again to change this account."});
+                    return err_json("Sign in again to change this account.");
                 }
                 apply_account_fields(rec, body, false);
                 changed_id = rec.get("id").and_then(Value::as_str).map(str::to_string);
             } else {
                 if !PLATFORMS.contains(&plat.as_str()) {
-                    return json!({"ok": false, "error": "Unknown platform. Choose youtube, instagram, or tiktok."});
+                    return err_json("Unknown platform. Choose youtube, instagram, or tiktok.");
                 }
                 let new_id = if !id.is_empty() { id.to_string() } else { plat.clone() };
                 let mut rec = Map::new();
@@ -453,13 +454,13 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
                 changed_id = Some(new_id);
             }
             if let Err(e) = write_conn_store(path, &store) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
         }
         "disconnect" => {
             let Some(idx) = find_account_idx(&store.accounts, id, &plat) else {
                 if !PLATFORMS.contains(&plat.as_str()) {
-                    return json!({"ok": false, "error": "Account not found."});
+                    return err_json("Account not found.");
                 }
                 let list: Vec<Value> = store.accounts.iter().map(public_account).collect();
                 return json!({"ok": true, "connection": Value::Null, "connections": list, "platforms": platform_list()});
@@ -472,19 +473,19 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             rec.insert("last_checked".into(), json!(now_iso()));
             changed_id = rec.get("id").and_then(Value::as_str).map(str::to_string);
             if let Err(e) = write_conn_store(path, &store) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
         }
         "remove" => {
             let Some(idx) = find_account_idx(&store.accounts, id, &plat) else {
-                return json!({"ok": false, "error": "Account not found."});
+                return err_json("Account not found.");
             };
             let removed = store.accounts.remove(idx);
-            let rid = removed.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let rid = removed.text("id").to_string();
             store.deleted.retain(|d| d["id"].as_str() != Some(rid.as_str()));
 
             if let Err(e) = write_conn_store(path, &store) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             remember_removed(path, json!({"id": rid, "at": idx, "account": Value::Object(removed)}));
             changed_id = None;
@@ -494,7 +495,7 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             let list: Vec<Value> = store.accounts.iter().map(public_account).collect();
             return json!({"ok": ok, "connected": ok, "connections": list, "platforms": platform_list()});
         }
-        _ => return json!({"ok": false, "error": format!("Unknown connection action '{action}'.")}),
+        _ => return err_json(format!("Unknown connection action '{action}'.")),
     }
     let list: Vec<Value> = store.accounts.iter().map(public_account).collect();
     let one = changed_id
@@ -506,18 +507,18 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
 
 /// GET /api/shorts/connections
 pub fn api_get_connections() -> Value {
-    let _g = CONN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock(&CONN_LOCK);
     json!({"ok": true, "connections": list_connections_in(&connections_file()), "platforms": platform_list()})
 }
 
 /// POST /api/shorts/connections
 pub fn api_post_connections(body: &Value) -> Value {
     let res = {
-        let _g = CONN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = lock(&CONN_LOCK);
         post_connections_in(&connections_file(), body)
     };
     if res["ok"] == true {
-        BUS.put("shorts_connections", json!({"platform": body["platform"].as_str().unwrap_or("")}));
+        BUS.put("shorts_connections", json!({"platform": body.text("platform")}));
     }
     res
 }
@@ -533,7 +534,7 @@ fn normalize_schedule_item(mut item: Value) -> Value {
     };
     item["status"] = json!(canonical);
     if item.get("account").and_then(Value::as_str).is_none_or(str::is_empty) {
-        let plat = item["platform"].as_str().unwrap_or("").to_string();
+        let plat = item.text("platform").to_string();
         item["account"] = json!(plat);
     }
     if item.get("posted_at").and_then(Value::as_str).is_none_or(str::is_empty)
@@ -559,7 +560,7 @@ fn write_schedules(path: &Path, items: &[Value]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Could not create shorts folder: {e}"))?;
     }
-    let bytes = serde_json::to_vec_pretty(&json!({"items": items})).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&json!({"items": items})).str_err()?;
     if !promo::write_atomic(path, &bytes) {
         return Err("Could not save schedule.".into());
     }
@@ -589,19 +590,19 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
     let mut items = read_schedules(sched_path);
     match action {
         "cancel" | "delete" => {
-            let id = body["id"].as_str().unwrap_or("").trim();
+            let id = body.text("id").trim();
             if !id.is_empty() {
                 let Some(pos) = items.iter().position(|x| x["id"].as_str() == Some(id)) else {
-                    return json!({"ok": false, "error": "Scheduled item not found."});
+                    return err_json("Scheduled item not found.");
                 };
                 if items[pos]["status"].as_str() == Some("posted") {
-                    return json!({"ok": false, "error": "Posts that are already live cannot be cancelled."});
+                    return err_json("Posts that are already live cannot be cancelled.");
                 }
                 items.remove(pos);
             } else {
-                let short_id = body["short_id"].as_str().unwrap_or("").trim();
+                let short_id = body.text("short_id").trim();
                 if short_id.is_empty() {
-                    return json!({"ok": false, "error": "Give a schedule id or short_id to cancel."});
+                    return err_json("Give a schedule id or short_id to cancel.");
                 }
                 let only: Option<HashSet<String>> = body["accounts"].as_array().map(|arr| {
                     arr.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
@@ -616,15 +617,15 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 });
             }
             if let Err(e) = write_schedules(sched_path, &items) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             json!({"ok": true, "items": items})
         }
         "retry" => {
-            let id = body["id"].as_str().unwrap_or("").trim();
-            let short_id = body["short_id"].as_str().unwrap_or("").trim();
+            let id = body.text("id").trim();
+            let short_id = body.text("short_id").trim();
             if id.is_empty() && short_id.is_empty() {
-                return json!({"ok": false, "error": "Give a schedule id or short_id to retry."});
+                return err_json("Give a schedule id or short_id to retry.");
             }
             let store = read_conn_store(conn_path);
             let mut retried = 0usize;
@@ -637,15 +638,15 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 if !matched || item["status"].as_str() != Some("failed") {
                     continue;
                 }
-                let acct_id = item["account"].as_str().unwrap_or("");
-                let plat = item["platform"].as_str().unwrap_or("");
+                let acct_id = item.text("account");
+                let plat = item.text("platform");
                 let Some(idx) = find_account_idx(&store.accounts, acct_id, plat) else {
-                    return json!({"ok": false, "error": "Account is no longer connected. Reconnect it in Settings -> Connections."});
+                    return err_json("Account is no longer connected. Reconnect it in Settings -> Connections.");
                 };
                 let conn = &store.accounts[idx];
                 if !account_ready(conn) {
                     let handle = conn.get("handle").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(acct_id);
-                    return json!({"ok": false, "error": format!("Reconnect {handle} in Settings -> Connections before retrying.")});
+                    return err_json(format!("Reconnect {handle} in Settings -> Connections before retrying."));
                 }
                 item["status"] = json!("posting");
                 item["error"] = json!("");
@@ -653,23 +654,23 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 retried += 1;
             }
             if retried == 0 {
-                return json!({"ok": false, "error": "No failed post found to retry."});
+                return err_json("No failed post found to retry.");
             }
             if let Err(e) = write_schedules(sched_path, &items) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             json!({"ok": true, "items": items})
         }
         "reschedule" => {
-            let id = body["id"].as_str().unwrap_or("").trim();
+            let id = body.text("id").trim();
             let Some(publish_at) = body["publish_at"].as_str().and_then(parse_publish_at_utc) else {
-                return json!({"ok": false, "error": "publish_at must be an ISO-8601 date and time."});
+                return err_json("publish_at must be an ISO-8601 date and time.");
             };
             let Some(item) = items.iter_mut().find(|x| x["id"].as_str() == Some(id)) else {
-                return json!({"ok": false, "error": "Scheduled item not found."});
+                return err_json("Scheduled item not found.");
             };
             if item["status"].as_str() == Some("posted") {
-                return json!({"ok": false, "error": "Posts that are already live cannot be rescheduled."});
+                return err_json("Posts that are already live cannot be rescheduled.");
             }
             item["publish_at"] = json!(publish_at);
             item["status"] = json!("scheduled");
@@ -679,7 +680,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             }
             let updated = item.clone();
             if let Err(e) = write_schedules(sched_path, &items) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             json!({"ok": true, "item": updated, "items": items})
         }
@@ -688,7 +689,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 now_iso()
             } else {
                 let Some(utc) = body["publish_at"].as_str().and_then(parse_publish_at_utc) else {
-                    return json!({"ok": false, "error": "Give publish_at as an ISO-8601 timestamp (e.g. 2026-12-18T17:00:00Z)."});
+                    return err_json("Give publish_at as an ISO-8601 timestamp (e.g. 2026-12-18T17:00:00Z).");
                 };
                 utc
             };
@@ -701,25 +702,25 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                         continue;
                     }
                     let Some(idx) = find_account_idx(&store.accounts, raw_id, "") else {
-                        return json!({"ok": false, "error": format!("Account '{raw_id}' is not connected. Add it in Settings -> Connections.")});
+                        return err_json(format!("Account '{raw_id}' is not connected. Add it in Settings -> Connections."));
                     };
                     let conn = &store.accounts[idx];
                     if !account_ready(conn) {
                         let who = conn.get("handle").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(raw_id);
-                        return json!({"ok": false, "error": format!("Reconnect {who} in Settings -> Connections before scheduling.")});
+                        return err_json(format!("Reconnect {who} in Settings -> Connections before scheduling."));
                     }
                     target_accounts.push(conn);
                 }
                 if target_accounts.is_empty() {
-                    return json!({"ok": false, "error": "Choose at least one connected account."});
+                    return err_json("Choose at least one connected account.");
                 }
             } else {
                 // Legacy single-platform caller support.
-                let plat = body["platform"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+                let plat = body.text("platform").trim().to_ascii_lowercase();
                 if !PLATFORMS.contains(&plat.as_str()) {
-                    return json!({"ok": false, "error": "Unknown platform. Choose youtube, instagram, or tiktok."});
+                    return err_json("Unknown platform. Choose youtube, instagram, or tiktok.");
                 }
-                let acct_id = body["account"].as_str().unwrap_or("").trim();
+                let acct_id = body.text("account").trim();
                 let found = if !acct_id.is_empty() {
                     find_account_idx(&store.accounts, acct_id, "")
                 } else {
@@ -728,19 +729,19 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                     })
                 };
                 let Some(idx) = found else {
-                    return json!({"ok": false, "error": format!("Connect {} in Settings -> Connections before scheduling.", platform_meta(&plat).0)});
+                    return err_json(format!("Connect {} in Settings -> Connections before scheduling.", platform_meta(&plat).0));
                 };
                 let conn = &store.accounts[idx];
                 if !account_ready(conn) {
-                    return json!({"ok": false, "error": format!("Connect {} in Settings -> Connections before scheduling.", platform_meta(&plat).0)});
+                    return err_json(format!("Connect {} in Settings -> Connections before scheduling.", platform_meta(&plat).0));
                 }
                 target_accounts.push(conn);
             }
 
-            let short_id = body["short_id"].as_str().unwrap_or("").trim();
+            let short_id = body.text("short_id").trim();
             let short_title = body["short_title"].as_str().or_else(|| body["title"].as_str()).unwrap_or("Untitled Short").trim();
-            let title = body["title"].as_str().unwrap_or("").trim();
-            let raw_video = body["video_path"].as_str().unwrap_or("").trim();
+            let title = body.text("title").trim();
+            let raw_video = body.text("video_path").trim();
             let video_path = if !raw_video.is_empty() && !raw_video.starts_with("/media/promo/") {
                 raw_video.to_string()
             } else if !short_id.is_empty() {
@@ -748,9 +749,9 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             } else {
                 String::new()
             };
-            let video_url = body["video_url"].as_str().unwrap_or("").trim();
-            let chat_id = body["chat_id"].as_str().unwrap_or("").trim();
-            let caption: String = body["caption"].as_str().unwrap_or("").trim().chars().take(2200).collect();
+            let video_url = body.text("video_url").trim();
+            let chat_id = body.text("chat_id").trim();
+            let caption: String = body.text("caption").trim().chars().take(2200).collect();
             let tiktok_mode = if body["tiktok_mode"].as_str() == Some("direct") { "direct" } else { "inbox" };
             let status = if action == "publish_now" { "posting" } else { "scheduled" };
 
@@ -758,7 +759,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             for conn in target_accounts {
                 let plat = conn.get("platform").and_then(Value::as_str).unwrap_or("youtube");
                 let acct_id = conn.get("id").and_then(Value::as_str).unwrap_or(plat);
-                let handle = conn.get("handle").and_then(Value::as_str).unwrap_or("");
+                let handle = conn.text("handle");
                 let (_, mode, _, _, _) = platform_meta(plat);
                 if !short_id.is_empty() {
                     items.retain(|x| {
@@ -793,13 +794,13 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 created.push(item);
             }
             if let Err(e) = write_schedules(sched_path, &items) {
-                return json!({"ok": false, "error": e});
+                return err_json(e);
             }
             let has_youtube = created.iter().any(|c| c["platform"].as_str() == Some("youtube"));
             let first = created.into_iter().next().unwrap_or(Value::Null);
             json!({"ok": true, "item": first, "items": items, "has_youtube": has_youtube})
         }
-        _ => json!({"ok": false, "error": format!("Unknown schedule action '{action}'.")}),
+        _ => err_json(format!("Unknown schedule action '{action}'.")),
     }
 }
 
@@ -832,7 +833,7 @@ pub(crate) fn restore_waiting_rows_in(sched_path: &Path, rows: Vec<Value>) -> us
         let mut existing: HashSet<String> = items.iter().filter_map(|x| x["id"].as_str().map(str::to_string)).collect();
         let mut added = 0;
         for row in rows {
-            let id = row["id"].as_str().unwrap_or("").to_string();
+            let id = row.text("id").to_string();
             if !id.is_empty() && existing.insert(id) {
                 items.push(normalize_schedule_item(row));
                 added += 1;
@@ -847,7 +848,7 @@ pub(crate) fn restore_waiting_rows_in(sched_path: &Path, rows: Vec<Value>) -> us
 
 pub fn cancel_waiting_for_short(short_id: &str) -> Vec<Value> {
     let removed = {
-        let _g = SCHED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = lock(&SCHED_LOCK);
         cancel_waiting_for_short_in(&schedules_file(), short_id)
     };
     if !removed.is_empty() {
@@ -858,7 +859,7 @@ pub fn cancel_waiting_for_short(short_id: &str) -> Vec<Value> {
 
 pub fn restore_waiting_rows(rows: Vec<Value>) {
     let added = {
-        let _g = SCHED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = lock(&SCHED_LOCK);
         restore_waiting_rows_in(&schedules_file(), rows)
     };
     if added > 0 {
@@ -868,7 +869,7 @@ pub fn restore_waiting_rows(rows: Vec<Value>) {
 
 /// GET /api/shorts/schedule?chat=<id>
 pub fn api_get_schedule(chat_id: &str) -> Value {
-    let _g = SCHED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock(&SCHED_LOCK);
     let mut items = with_file_lock(&schedules_file(), || read_schedules(&schedules_file()));
     let filter = chat_id.trim();
     if !filter.is_empty() {
@@ -881,8 +882,8 @@ pub fn api_get_schedule(chat_id: &str) -> Value {
 pub fn api_post_schedule(body: &Value) -> Value {
     let action = body["action"].as_str().unwrap_or("schedule").trim();
     let res = {
-        let _sc = SCHED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _cn = CONN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _sc = lock(&SCHED_LOCK);
+        let _cn = lock(&CONN_LOCK);
         post_schedule_in(&schedules_file(), &connections_file(), &cards_dir(), body)
     };
     if res["ok"] == true {
@@ -909,7 +910,7 @@ fn write_stats_file(path: &Path, checked: i64, records: &[Value]) -> Result<(), 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Could not create shorts folder: {e}"))?;
     }
-    let bytes = serde_json::to_vec_pretty(&json!({"checked": checked, "records": records})).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&json!({"checked": checked, "records": records})).str_err()?;
     if !promo::write_atomic(path, &bytes) {
         return Err("Could not save stats.".into());
     }
@@ -931,8 +932,8 @@ pub(crate) fn stats_in(stats_path: &Path, sched_path: &Path, since: f64, stamp_c
             if item["status"].as_str() != Some("posted") {
                 continue;
             }
-            let account = item["account"].as_str().unwrap_or("").trim();
-            let short = item["short_id"].as_str().unwrap_or("").trim();
+            let account = item.text("account").trim();
+            let short = item.text("short_id").trim();
             if account.is_empty() || short.is_empty() || !covered.insert((account.to_string(), short.to_string())) {
                 continue;
             }
@@ -977,7 +978,7 @@ pub fn api_stats(body: &Value) -> Value {
     let mut stamp = false;
     if refresh {
         let has_live_remote = {
-            let _g = SCHED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _g = lock(&SCHED_LOCK);
             with_file_lock(&schedules_file(), || read_schedules(&schedules_file())).iter().any(|x| {
                 x["status"].as_str() == Some("posted")
                     && x["remote_id"].as_str().is_some_and(|r| !r.trim().is_empty())
@@ -996,15 +997,15 @@ pub fn api_stats(body: &Value) -> Value {
                             BUS.put("shorts_schedule", json!({"action": "stats"}));
                         }
                     }
-                    _ => return json!({"ok": false, "error": "Could not parse refreshed social stats."}),
+                    _ => return err_json("Could not parse refreshed social stats."),
                 },
-                _ => return json!({"ok": false, "error": "Could not refresh social stats."}),
+                _ => return err_json("Could not refresh social stats."),
             }
         } else {
             stamp = true;
         }
     }
-    let _g = SCHED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = lock(&SCHED_LOCK);
     stats_in(&stats_file(), &schedules_file(), since, stamp)
 }
 
@@ -1061,7 +1062,7 @@ pub fn watch() {
     thread::spawn(|| {
         while !agents::shutting() {
             let due = crate::extensions::job("shorts", "publish") && crate::extensions::publishing() && {
-                let _g = SCHED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let _g = lock(&SCHED_LOCK);
                 let items = with_file_lock(&schedules_file(), || read_schedules(&schedules_file()));
                 has_work_due(&items, now_secs())
             };

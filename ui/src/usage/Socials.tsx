@@ -17,8 +17,9 @@ import {
   summarizeSocials, type SocialMetric, type Tot,
 } from "./socialStats";
 import { usagePick, type WindowDays } from "./usage";
+import { line } from "../ui/icons";
 
-const ROW_CHEV = <svg class="us-chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2.5L7.8 6L4.2 9.5" /></svg>;
+const ROW_CHEV = line(12, 12, 1.5, "M4.2 2.5L7.8 6L4.2 9.5", "us-chev");
 const METRIC_TABS: { id: SocialMetric; label: string }[] = [{ id: "views", label: "Views" }, { id: "likes", label: "Likes" }, { id: "posts", label: "Posts" }];
 const NOUN: Record<SocialMetric, [string, string]> = { views: ["view", "views"], likes: ["like", "likes"], posts: ["post", "posts"] };
 const count = (n: number, m: SocialMetric) => `${fmtCount(n)} ${NOUN[m][n === 1 ? 0 : 1]}`;

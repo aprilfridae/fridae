@@ -13,7 +13,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{antigravity::Out, paths, procs, store_util::clamp_chars};
+use crate::{antigravity::Out, paths, procs, store_util::{clamp_chars, lock}};
 
 pub const CLOSE_WAIT: Duration = Duration::from_secs(5);
 pub const IDLE: Duration = Duration::from_secs(30 * 60);
@@ -30,10 +30,6 @@ type State = Arc<dyn std::any::Any + Send + Sync>;
 type Tap = Option<Arc<Mutex<std::fs::File>>>;
 /// Sees every stdout line as it arrives, also between turns (Claude sends `prompt_suggestion` after a turn's result).
 type Aside = Box<dyn Fn(&[u8]) + Send>;
-
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 pub(crate) fn debug_env(key: &str) -> Option<OsString> {
     #[cfg(debug_assertions)]

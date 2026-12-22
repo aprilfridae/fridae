@@ -10,6 +10,7 @@ import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
+import { line } from "../ui/icons";
 
 type UserThemeState = {
   dir: string; themes: { id: string; name: string; file: string }[]; active: string;
@@ -29,8 +30,8 @@ function swatchStyle(c: { canvas: string; accent: string; messageAction: string 
   };
 }
 
-const SUN = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="6" r="2.2" /><path d="M6 1v1.2M6 9.8V11M1 6h1.2M9.8 6H11M2.5 2.5l.8.8M8.7 8.7l.8.8M2.5 9.5l.8-.8M8.7 3.3l.8-.8" /></svg>;
-const MOON = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 7.4A4 4 0 0 1 4.6 2.2a4 4 0 1 0 5.2 5.2Z" /></svg>;
+const SUN = line(12, 12, 1.2, <><circle cx="6" cy="6" r="2.2" /><path d="M6 1v1.2M6 9.8V11M1 6h1.2M9.8 6H11M2.5 2.5l.8.8M8.7 8.7l.8.8M2.5 9.5l.8-.8M8.7 3.3l.8-.8" /></>);
+const MOON = line(12, 12, 1.2, "M9.8 7.4A4 4 0 0 1 4.6 2.2a4 4 0 1 0 5.2 5.2Z");
 const syncUtObj = (r: any): UserThemeState => ({
   dir: r.dir || "", themes: Array.isArray(r.themes) ? r.themes : [], active: r.active || "",
   has_theme_css: !!r.has_theme_css, has_custom_css: !!r.has_custom_css, transparent: !!r.transparent, transparent_env: !!r.transparent_env,

@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use super::{cut, opt_bool, opt_text, words, writes_threads};
 use crate::agents::{self, Agent, Ask, Sender};
 use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, clean_ws, fail, tool_def};
+use crate::store_util::{Fields, err_json};
 
 /// The most characters in a question, a `why`, an option's label and its description.
 pub const QUESTION_MOST: usize = 300;
@@ -84,7 +85,7 @@ fn ask(call: &Call, args: &Map<String, Value>) -> Outcome {
     let card = json!({"card": id, "question": question, "why": why, "options": options, "other": other, "state": "open"});
     match caller.agent.put_question(card) {
         Ok(()) => Ok(json!({"asked": true, "id": id, "message": ASKED})),
-        Err(open) => Err(fail("invalid_request", one_at_a_time(open["question"].as_str().unwrap_or("")))),
+        Err(open) => Err(fail("invalid_request", one_at_a_time(open.text("question")))),
     }
 }
 
@@ -130,24 +131,24 @@ pub fn send_as_you(agent: &Arc<Agent>, text: &str) -> Result<(), String> {
 /// The page's answer to a card: `{chat, card, choice | text | skip}`. Marks the card answered (or skipped) and sends
 /// the fixed message from the user. A skipped card may be answered later ("Answer now") while the chat is idle.
 pub fn answer(body: &Value) -> Value {
-    let chat = body["chat"].as_str().unwrap_or("");
-    let id = body["card"].as_str().unwrap_or("");
-    let Some(agent) = agents::get(chat) else { return json!({"ok": false, "error": "That chat is gone."}) };
-    let Some(card) = agent.question(id) else { return json!({"ok": false, "error": "That question is gone."}) };
-    let text: String = body["text"].as_str().unwrap_or("").trim().chars().take(TYPED_MOST).collect();
+    let chat = body.text("chat");
+    let id = body.text("card");
+    let Some(agent) = agents::get(chat) else { return err_json("That chat is gone.") };
+    let Some(card) = agent.question(id) else { return err_json("That question is gone.") };
+    let text: String = body.text("text").trim().chars().take(TYPED_MOST).collect();
     let reply = if body["skip"] == true {
         Reply::Skip
     } else if let Some(label) = body["choice"].as_str().filter(|l| !l.trim().is_empty()) {
-        if !card["options"].as_array().into_iter().flatten().any(|o| o["label"] == label) {
-            return json!({"ok": false, "error": "That choice is not on the card."});
+        if !card.items("options").any(|o| o["label"] == label) {
+            return err_json("That choice is not on the card.");
         }
         Reply::Choice(label.to_string(), Some(text.clone()).filter(|t| !t.is_empty()))
     } else if !text.is_empty() && card["other"] != false {
         Reply::Text(text.clone())
     } else {
-        return json!({"ok": false, "error": "Pick a choice or type an answer."});
+        return err_json("Pick a choice or type an answer.");
     };
-    let question = card["question"].as_str().unwrap_or("").to_string();
+    let question = card.text("question").to_string();
     let msg = message(&reply, &question);
     let (new_state, shown) = match &reply {
         Reply::Skip => ("skipped", Value::Null),
@@ -158,12 +159,12 @@ pub fn answer(body: &Value) -> Value {
     let extra = if shown.is_null() { json!({}) } else { json!({"answer": shown}) };
     let prev_state = match agent.claim_question(id, new_state, extra, matches!(reply, Reply::Skip)) {
         Ok(prev) => prev,
-        Err(e) => return json!({"ok": false, "error": e}),
+        Err(e) => return err_json(e),
     };
     if let Err(e) = send_as_you(&agent, &msg) {
         // the decision and the message are one action: the card stays as it was, with the error
         agent.set_question(id, &prev_state, json!({}));
-        return json!({"ok": false, "error": e});
+        return err_json(e);
     }
     json!({"ok": true, "state": new_state, "message": msg})
 }

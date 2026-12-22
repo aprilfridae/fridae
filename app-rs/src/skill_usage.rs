@@ -10,6 +10,7 @@ use std::{
 };
 
 use crate::paths;
+use crate::store_util::{err_json, lock};
 
 const STALE_AFTER: f64 = 14.0 * 86400.0;
 const ARCHIVE_AFTER: f64 = 30.0 * 86400.0;
@@ -238,7 +239,7 @@ fn save_in(know: &Path, rec: &Record) -> bool {
 static WRITING: Mutex<()> = Mutex::new(());
 
 fn change<T>(know: &Path, f: impl FnOnce(&mut Record) -> T) -> T {
-    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&WRITING);
     let mut rec = load_in(know);
     let out = f(&mut rec);
     save_in(know, &rec);
@@ -246,7 +247,7 @@ fn change<T>(know: &Path, f: impl FnOnce(&mut Record) -> T) -> T {
 }
 
 fn change_if_dirty<T>(know: &Path, f: impl FnOnce(&mut Record) -> T) -> T {
-    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&WRITING);
     let mut rec = load_in(know);
     let before = rec.clone();
     let out = f(&mut rec);
@@ -288,13 +289,13 @@ fn schedule_flush() {
 
 pub fn bump(name: &str) {
     if name.trim().is_empty() { return; }
-    PENDING.lock().unwrap_or_else(|e| e.into_inner()).push((name.to_string(), paths::now_secs()));
+    lock(&PENDING).push((name.to_string(), paths::now_secs()));
     schedule_flush();
 }
 
 pub fn record_outcome(key: &str, ok: bool) {
     if key.trim().is_empty() { return; }
-    PENDING_OUTCOMES.lock().unwrap_or_else(|e| e.into_inner()).push((key.to_string(), ok, paths::now_secs()));
+    lock(&PENDING_OUTCOMES).push((key.to_string(), ok, paths::now_secs()));
     schedule_flush();
 }
 
@@ -303,8 +304,8 @@ pub fn needs_refinement(item: &Item) -> bool {
 }
 
 fn flush_in(know: &Path) {
-    let waiting = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
-    let outcomes = std::mem::take(&mut *PENDING_OUTCOMES.lock().unwrap_or_else(|e| e.into_inner()));
+    let waiting = std::mem::take(&mut *lock(&PENDING));
+    let outcomes = std::mem::take(&mut *lock(&PENDING_OUTCOMES));
     if waiting.is_empty() && outcomes.is_empty() { return; }
     let resolve_key = |n: String| {
         let t = n.trim();
@@ -452,7 +453,7 @@ fn keep_in(know: &Path, key: &str) -> Value {
             if it.state == SkillState::Stale { it.state = SkillState::Active; }
             json!({"ok": true})
         }
-        None => json!({"ok": false, "error": "That skill is not in the record."}),
+        None => err_json("That skill is not in the record."),
     })
 }
 
@@ -460,15 +461,15 @@ pub fn restore(key: &str) -> Value { restore_in(&knowledge(), key, paths::now_se
 
 fn restore_in(know: &Path, key: &str, now: f64) -> Value {
     let it = {
-        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock(&WRITING);
         let Some(it) = load_in(know).skills.get(key)
             .filter(|i| i.state == SkillState::Archived && !i.archived_to.is_empty()).cloned()
-        else { return json!({"ok": false, "error": "That skill is not put away."}); };
+        else { return err_json("That skill is not put away."); };
         it
     };
     let away = key_path(know, &it.archived_to).to_string_lossy().into_owned();
     let Some(back) = learn_move(know, &["learn", "restore", &away, "--by", "user", "--json"]) else {
-        return json!({"ok": false, "error": "The skill could not be put back."});
+        return err_json("The skill could not be put back.");
     };
     change(know, |rec| {
         rec.skills.remove(key);

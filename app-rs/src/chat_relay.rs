@@ -27,6 +27,7 @@ use crate::{
     memory::{encode_query_component, local_node_id, now_ms, sync as mem_sync},
     paths, remote_common as rc, store_util,
 };
+use crate::store_util::{Fields, lock};
 
 pub const SEP: char = '~';
 const RELAY_DIR: &str = "chat-relay";
@@ -58,7 +59,7 @@ fn err(code: &str, msg: impl Into<String>) -> (String, String) { (code.into(), m
 fn u64_usize(v: &Value, k: &str) -> Option<usize> { v[k].as_u64().map(|n| n as usize) }
 
 pub fn local_machine_name() -> String {
-    clean_name(rc::identity()["name"].as_str().unwrap_or(""), &local_node_id())
+    clean_name(rc::identity().text("name"), &local_node_id())
 }
 
 fn sanitize_event(ev: &Value) -> Option<Value> {
@@ -236,16 +237,16 @@ static SHARED: LazyLock<RelayHub> = LazyLock::new(|| RelayHub::open(&paths::priv
 
 impl RelayHub {
     pub fn shared() -> &'static Self { &SHARED }
-    fn lock(&self) -> MutexGuard<'_, RelayState> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn lock(&self) -> MutexGuard<'_, RelayState> { lock(&self.state) }
 
     pub fn open(dir: &Path) -> Self {
         let mut machines = BTreeMap::new();
         let v: Value = store_util::read_json_or_default(&dir.join(MACHINES_FILE));
-        for m in v["machines"].as_array().into_iter().flatten() {
+        for m in v.items("machines") {
             let Some(mid) = m["machine_id"].as_str().filter(|s| machine_id_ok(s)) else { continue };
             let mut ms = MachineStream::new(mid.into(), clean_name(m["machine_name"].as_str().unwrap_or(mid), mid), m["last_seen_ms"].as_u64().unwrap_or(0), 0);
             ms.projects = m["projects"].as_array().cloned().unwrap_or_default();
-            ms.chats = m["chats"].as_array().into_iter().flatten().filter_map(StreamedChat::from_json).map(|sc| (sc.chat_id.clone(), sc)).collect();
+            ms.chats = m.items("chats").filter_map(StreamedChat::from_json).map(|sc| (sc.chat_id.clone(), sc)).collect();
             machines.insert(mid.into(), ms);
         }
         RelayHub {
@@ -277,7 +278,7 @@ impl RelayHub {
         if let Some(projs) = body["projects"].as_array() { entry.projects = projs.iter().take(200).cloned().collect(); }
 
         let (mut seen_open, mut updated) = (Vec::new(), 0usize);
-        for item in body["chats"].as_array().into_iter().flatten() {
+        for item in body.items("chats") {
             let Some(cid) = item["chat_id"].as_str().map(paths::base_name).filter(|s| !s.is_empty()) else { continue };
             if !item["closed"].as_bool().unwrap_or(false) { seen_open.push(cid.clone()); }
             let incoming_events = sanitize_events(&item["events"]);
@@ -298,7 +299,7 @@ impl RelayHub {
             chat.cap_events();
             updated += 1;
         }
-        for cid in body["removed"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(paths::base_name)) {
+        for cid in body.items("removed").filter_map(|r| r.as_str().map(paths::base_name)) {
             entry.chats.remove(&cid);
         }
         if full_sync {
@@ -416,7 +417,7 @@ impl RelayHub {
         let (limit, max) = (u64_p("limit").unwrap_or(20).clamp(1, 100) as usize, u64_p("maxCharsPerItem").unwrap_or(4_000).clamp(1, 20_000) as usize);
         let (after, before) = (params.get("afterPosition").and_then(Value::as_i64), params.get("beforePosition").and_then(Value::as_i64));
         let (offset, around, radius) = (u64_p("textOffset").unwrap_or(0) as usize, u64_p("around").map(|a| a as usize), u64_p("radius").unwrap_or(6).clamp(1, 50) as usize);
-        let item_id = params.get("itemId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let item_id = params.filled("itemId");
 
         let viewed: Vec<(usize, &Value)> = events.iter().enumerate().map(|(i, e)| (base_position + i, e))
             .filter(|(_, e)| view == "activity" || matches!(e["kind"].as_str(), Some("user" | "text" | "error"))).collect();
@@ -582,7 +583,7 @@ fn format_read_item(position: usize, e: &Value, offset: usize, max: usize) -> Va
             (!rest.is_empty()).then(|| Value::Object(rest).to_string())
         }
     };
-    let mut item = json!({"position": position, "itemId": format!("i{position}"), "type": e["kind"].as_str().unwrap_or(""), "text": null, "textTruncated": false});
+    let mut item = json!({"position": position, "itemId": format!("i{position}"), "type": e.text("kind"), "text": null, "textTruncated": false});
     if let Some(full) = full {
         let total = full.chars().count();
         let shown: String = full.chars().skip(offset).take(max).collect();
@@ -618,7 +619,7 @@ fn check_msg_len(msg: &str) -> Result<(), (String, String)> {
 /// Executes an incoming relayed agent command (`send` | `launch` | `interrupt`) on THIS computer, tagging
 /// `Sender::Chat(from_chat)`. Every chat runs Full auto (`agents::full_auto`), so there is no mode to compare.
 pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)> {
-    let action = payload["action"].as_str().unwrap_or("").trim();
+    let action = payload.text("action").trim();
     let from_chat = payload["from_chat"].as_str().unwrap_or("remote").trim().to_string();
     match action {
         "send" => {
@@ -650,9 +651,9 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
             Ok(json!({"chatId": target.id, "title": target.name(), "runId": run, "status": if target.is_working() { "working" } else { "idle" }, "delivery": delivery}))
         }
         "launch" => {
-            let title = payload["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| ("invalid_request".into(), "Pass a title.".into()))?;
+            let title = payload.filled("title").ok_or_else(|| ("invalid_request".into(), "Pass a title.".into()))?;
             let ai = payload["ai"].as_str().filter(|a| paths::AIS.contains(a));
-            let model = payload["model"].as_str().map(str::trim).filter(|m| !m.is_empty());
+            let model = payload.filled("model");
             let effort = payload["effort"].as_str().filter(|e| agents::ALL_EFFORTS.contains(e));
             let message = payload["message"].as_str().filter(|m| !m.trim().is_empty());
             if let Some(m) = message {
@@ -807,7 +808,7 @@ fn refresh_remote_chats_async() {
             None => Some(Vec::new()),
         };
         if let Some(items) = next {
-            *REMOTE_CHATS_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = (Some(Instant::now()), items);
+            *lock(&REMOTE_CHATS_CACHE) = (Some(Instant::now()), items);
         }
     });
 }
@@ -822,7 +823,7 @@ pub fn list_remote_chats_cached(machine_filter: Option<&str>) -> Vec<Value> {
     #[cfg(all(feature = "window", not(test)))]
     {
         let (stale, items) = {
-            let g = REMOTE_CHATS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            let g = lock(&REMOTE_CHATS_CACHE);
             (g.0.is_none_or(|at| at.elapsed() >= REMOTE_CHATS_TTL), g.1.clone())
         };
         if stale {
@@ -914,7 +915,7 @@ pub fn launch_remote_chat(machine_query: &str, title: &str, project_id_opt: Opti
 /// The name a launch asks for when it gives no project id.
 fn launch_name(payload: &Value) -> Option<String> {
     (payload["action"] == "launch" && payload["project_id"].as_str().is_none_or(|p| p.trim().is_empty()))
-        .then(|| payload["project_name"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string))
+        .then(|| payload.filled("project_name").map(str::to_string))
         .flatten()
 }
 
@@ -986,9 +987,9 @@ pub fn api_post(path: &str, body: &Value, remote_device: Option<&str>) -> Value 
         "/api/chat-relay/command" => {
             if body["action"].as_str() == Some("wait") {
                 let ms = body["timeout_ms"].as_u64().unwrap_or(30_000).min(45_000);
-                return relay_json(RelayHub::shared().wait_chat(body["machine"].as_str().unwrap_or(""), body["chat_id"].as_str().unwrap_or(""), body["run_id"].as_str(), Duration::from_millis(ms)));
+                return relay_json(RelayHub::shared().wait_chat(body.text("machine"), body.text("chat_id"), body["run_id"].as_str(), Duration::from_millis(ms)));
             }
-            let mq = body["machine"].as_str().unwrap_or("");
+            let mq = body.text("machine");
             let resolved = RelayHub::shared().resolve_machine(mq).map(|(id, _, _)| id).unwrap_or_else(|| mq.to_string());
             relay_json(RelayHub::shared().dispatch_command(&resolved, body["payload"].clone(), COMMAND_TIMEOUT))
         }
@@ -1037,7 +1038,7 @@ pub fn watch() {
 #[cfg(all(feature = "window", not(test)))]
 fn stream_loop() {
     let (mut last_peer, mut sent_state): (String, HashMap<String, (usize, u64)>) = (String::new(), HashMap::new());
-    let (lock, cv) = &*WAKE;
+    let (mutex, cv) = &*WAKE;
     loop {
         if let Some(peer) = mem_sync::primary_server_peer() {
             let full_sync = peer.id != last_peer;
@@ -1065,7 +1066,7 @@ fn stream_loop() {
             removed.iter().for_each(|r| { sent_state.remove(r); });
             if full_sync || !batch.is_empty() || !removed.is_empty() {
                 let projs: Vec<Value> = crate::projects::list().into_iter()
-                    .filter_map(|p| p["path"].as_str().map(|path| json!({"projectId": project_id(path), "name": p["name"].as_str().unwrap_or("")}))).collect();
+                    .filter_map(|p| p["path"].as_str().map(|path| json!({"projectId": project_id(path), "name": p.text("name")}))).collect();
                 let payload = json!({"machine_id": local_node_id(), "machine_name": local_machine_name(), "full_sync": full_sync, "projects": projs, "chats": batch, "removed": removed});
                 if mem_sync::remote_post(&peer.id, "/api/chat-relay/push", &payload).and_then(|v| v["ok"].as_bool()) == Some(true) {
                     last_peer = peer.id;
@@ -1079,7 +1080,7 @@ fn stream_loop() {
             sent_state.clear();
         }
         let woken = {
-            let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = lock(mutex);
             if !*g {
                 g = cv.wait_timeout(g, STREAM_HEARTBEAT).unwrap_or_else(|e| e.into_inner()).0;
             }
@@ -1109,7 +1110,7 @@ fn poll_loop() {
             continue;
         }
         let Ok(v) = serde_json::from_reader::<_, Value>(ans.body) else { std::thread::sleep(Duration::from_secs(2)); continue };
-        for cmd in v["commands"].as_array().into_iter().flatten() {
+        for cmd in v.items("commands") {
             let Some(cmd_id) = cmd["cmd_id"].as_str().map(str::to_string) else { continue };
             let (payload, peer_id) = (cmd["payload"].clone(), peer.id.clone());
             std::thread::spawn(move || {

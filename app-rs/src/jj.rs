@@ -4,6 +4,7 @@ use crate::{
     chat_tree::{self, ChatTree, canon},
     paths::{self, Start},
 };
+use crate::store_util::StrErr;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -140,11 +141,11 @@ pub fn make(dir: &Path, title: &str) -> Result<ChatTree, String> {
         .to_string_lossy()
         .to_string();
     let home = chat_tree::root().join("jj").join(chat_tree::repo_key(&top));
-    fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&home).str_err()?;
     if !chat_tree::under_root(&home) || canon(&home).starts_with(&top) {
         return Err("The workspace directory must be outside the project.".into());
     }
-    let unique = getrandom::u64().map_err(|e| e.to_string())?;
+    let unique = getrandom::u64().str_err()?;
     let name = format!("fridae-{}-{unique:016x}", chat_tree::slug(title));
     let path = home.join(&name);
     if fs::symlink_metadata(&path).is_ok() {

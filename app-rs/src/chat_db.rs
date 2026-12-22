@@ -16,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
 use crate::{db, paths};
+use crate::store_util::{Fields, StrErr, lock};
 
 pub const DB_FILE: &str = "chats.db";
 
@@ -204,10 +205,7 @@ impl ChatRecord {
             pinned: b_or("pinned"),
             archived: b_or("archived"),
             persistent: b_or("persistent"),
-            agent_owner: d["agent_owner"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
+            agent_owner: d.filled("agent_owner")
                 .map(str::to_string),
             unread: d["unread"] == true,
             snooze_until: d["snooze_until"].as_f64().filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0),
@@ -764,7 +762,7 @@ fn save_chat_events_tx(
             .map_err(|e| format!("prepare chat_events failed: {e}"))?;
         for (i, ev) in tail_events.iter().enumerate() {
             let seq = (start_seq + i) as i64;
-            let kind = ev["kind"].as_str().unwrap_or("");
+            let kind = ev.text("kind");
             let payload = serde_json::to_string(ev).map_err(|e| format!("serialize event failed: {e}"))?;
             ins_ev
                 .execute(params![rec.id, seq, kind, payload])
@@ -830,7 +828,7 @@ fn query_summaries_locked(
              LIMIT ?2"
         ),
     };
-    let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare_cached(&sql).str_err()?;
     let mut out = Vec::new();
     let push_row = |id: String, val: Value, out: &mut Vec<Value>| {
         if !open_set.contains(id.as_str()) && out.len() < LISTED_MOST {
@@ -840,7 +838,7 @@ fn query_summaries_locked(
     if let Some(arch) = archived {
         let rows = stmt
             .query_map(params![state, i64::from(arch), limit], row_to_summary)
-            .map_err(|e| e.to_string())?;
+            .str_err()?;
         for (id, val) in rows.flatten() {
             push_row(id, val, &mut out);
             if out.len() >= LISTED_MOST {
@@ -848,7 +846,7 @@ fn query_summaries_locked(
             }
         }
     } else {
-        let rows = stmt.query_map(params![state, limit], row_to_summary).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(params![state, limit], row_to_summary).str_err()?;
         for (id, val) in rows.flatten() {
             push_row(id, val, &mut out);
             if out.len() >= LISTED_MOST {
@@ -927,7 +925,7 @@ impl ChatDb {
         if !self.db_path().is_file() && !self.has_legacy_json() { return Ok(()); }
         self.with_conn(false, true, |conn| {
             conn.execute("UPDATE chats SET persistent=0, agent_owner=NULL, rev=rev+1 WHERE persistent<>0 OR agent_owner IS NOT NULL", [])
-                .map(|_| ()).map_err(|e| e.to_string())
+                .map(|_| ()).str_err()
         })
     }
 
@@ -936,7 +934,7 @@ impl ChatDb {
     }
 
     pub fn for_dir(dir: &Path) -> Arc<Self> {
-        let mut reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        let mut reg = lock(&REGISTRY);
         if let Some(existing) = reg.get(dir) {
             return existing.clone();
         }
@@ -979,7 +977,7 @@ impl ChatDb {
         if !create_if_missing && !db_path.is_file() && !self.has_legacy_json() {
             return Err("chats db does not exist".into());
         }
-        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.slot);
         let needs_open = match guard.as_ref() {
             None => true,
             Some(slot) => {
@@ -1128,10 +1126,7 @@ impl ChatDb {
                         continue;
                     }
                     let rec = ChatRecord::from_json(stem, state, &val);
-                    let events: Vec<Value> = val["events"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
+                    let events: Vec<Value> = val.items("events")
                         .filter(|e| e["kind"].is_string())
                         .cloned()
                         .collect();
@@ -1232,10 +1227,7 @@ impl ChatDb {
     /// Saves a complete chat from a JSON object (used by `move_in` and tests).
     pub fn save_chat_json(&self, id: &str, state: &str, d: &Value) -> Result<(), String> {
         let rec = ChatRecord::from_json(id, state, d);
-        let events: Vec<Value> = d["events"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let events: Vec<Value> = d.items("events")
             .filter(|e| e["kind"].is_string())
             .cloned()
             .collect();
@@ -1252,7 +1244,7 @@ impl ChatDb {
                     |r| r.get(0),
                 )
                 .optional()
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             Ok(hit.is_some())
         })
         .unwrap_or(false)
@@ -1266,7 +1258,7 @@ impl ChatDb {
         self.with_conn(false, true, |conn| {
             let n: i64 = conn
                 .query_row("SELECT count(*) FROM chats WHERE state = 'active' AND (persistent = 0 OR user_count > 0)", [], |r| r.get(0))
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             Ok(n.max(0) as usize)
         })
         .unwrap_or(0)
@@ -1279,7 +1271,7 @@ impl ChatDb {
             let sql = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE id = ?1 AND state = 'active'");
             conn.query_row(&sql, params![id], row_to_record)
                 .optional()
-                .map_err(|e| e.to_string())
+                .str_err()
         })
         .ok()
         .flatten()
@@ -1289,10 +1281,10 @@ impl ChatDb {
     pub fn tree_records(&self) -> Vec<ChatRecord> {
         self.with_conn(false, true, |conn| {
             let sql = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE tree_json IS NOT NULL ORDER BY updated DESC");
-            let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
+            let mut stmt = conn.prepare_cached(&sql).str_err()?;
             let out = stmt
                 .query_map([], row_to_record)
-                .map_err(|e| e.to_string())?
+                .str_err()?
                 .filter_map(Result::ok)
                 .collect();
             Ok(out)
@@ -1304,18 +1296,18 @@ impl ChatDb {
     pub fn clear_tree_pointer(&self, chat_id: &str, expected: &str) -> bool {
         let id = paths::base_name(chat_id);
         self.with_conn(false, true, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let tx = conn.transaction().str_err()?;
             let changed = tx
                 .execute(
                     "UPDATE chats SET tree_json = NULL, tree_borrowed = 0, tree_wanted = 0, rev = rev + 1
                      WHERE id = ?1 AND tree_json = ?2",
                     params![id, expected],
                 )
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             if changed > 0 {
                 let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![id]);
             }
-            tx.commit().map_err(|e| e.to_string())?;
+            tx.commit().str_err()?;
             if changed > 0 {
                 self.bump_gen();
             }
@@ -1329,15 +1321,15 @@ impl ChatDb {
         let id = paths::base_name(chat_id);
         self.with_conn(false, true, |conn| {
             let sql = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE id = ?1 AND state = 'active'");
-            let Some(rec) = conn.query_row(&sql, params![id], row_to_record).optional().map_err(|e| e.to_string())? else {
+            let Some(rec) = conn.query_row(&sql, params![id], row_to_record).optional().str_err()? else {
                 return Ok(None);
             };
             let mut stmt = conn
                 .prepare_cached("SELECT payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             let events: Vec<Value> = stmt
                 .query_map(params![rec.id], |r| r.get::<_, String>(0))
-                .map_err(|e| e.to_string())?
+                .str_err()?
                 .filter_map(Result::ok)
                 .filter_map(|s| serde_json::from_str::<Value>(&s).ok())
                 .collect();
@@ -1354,8 +1346,8 @@ impl ChatDb {
             let len = event_count(conn, &rec.id)?;
             let mut stmt = conn
                 .prepare_cached(&format!("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND kind IN {MARKS} ORDER BY seq"))
-                .map_err(|e| e.to_string())?;
-            let mut rows = stmt.query(params![rec.id]).map_err(|e| e.to_string())?;
+                .str_err()?;
+            let mut rows = stmt.query(params![rec.id]).str_err()?;
             let mut marks = Vec::new();
             while let Ok(Some(r)) = rows.next() {
                 if let (Ok(at), Ok(kind), Ok(payload)) = (r.get::<_, u32>(0), r.get_ref(1), r.get_ref(2))
@@ -1377,8 +1369,8 @@ impl ChatDb {
             let mut out = vec![Value::Null; to.saturating_sub(from)];
             let mut stmt = conn
                 .prepare_cached("SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq")
-                .map_err(|e| e.to_string())?;
-            let mut rows = stmt.query(params![chat_id, from as i64, to as i64]).map_err(|e| e.to_string())?;
+                .str_err()?;
+            let mut rows = stmt.query(params![chat_id, from as i64, to as i64]).str_err()?;
             while let Ok(Some(r)) = rows.next() {
                 if let (Ok(at), Ok(payload)) = (r.get::<_, u32>(0), r.get_ref(1)) && let Ok(payload) = payload.as_str() {
                     out[at as usize - from] = serde_json::from_str(payload).unwrap_or_default();
@@ -1395,8 +1387,8 @@ impl ChatDb {
         self.with_conn(false, false, |conn| {
             let mut stmt = conn
                 .prepare_cached(&format!("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND seq {side} ?2 AND kind IN ('user', 'text') ORDER BY seq {order}"))
-                .map_err(|e| e.to_string())?;
-            let rows = stmt.query_map(params![chat_id, at as i64], |r| Ok((r.get::<_, u32>(0)?, r.get(1)?, r.get::<_, String>(2)?))).map_err(|e| e.to_string())?;
+                .str_err()?;
+            let rows = stmt.query_map(params![chat_id, at as i64], |r| Ok((r.get::<_, u32>(0)?, r.get(1)?, r.get::<_, String>(2)?))).str_err()?;
             let text = |payload: String| serde_json::from_str::<Value>(&payload).ok()?["text"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string);
             Ok(rows.flatten().filter_map(|(at, kind, payload)| Some((at as usize, kind, text(payload)?))).take(most).collect())
         })
@@ -1408,8 +1400,8 @@ impl ChatDb {
 
     pub fn sessions(&self) -> HashSet<String> {
         self.with_conn(false, true, |conn| {
-            let mut stmt = conn.prepare_cached("SELECT DISTINCT session FROM chats WHERE session IS NOT NULL AND session != ''").map_err(|e| e.to_string())?;
-            let out = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?.filter_map(Result::ok).collect();
+            let mut stmt = conn.prepare_cached("SELECT DISTINCT session FROM chats WHERE session IS NOT NULL AND session != ''").str_err()?;
+            let out = stmt.query_map([], |r| r.get::<_, String>(0)).str_err()?.filter_map(Result::ok).collect();
             Ok(out)
         })
         .unwrap_or_default()
@@ -1420,10 +1412,10 @@ impl ChatDb {
         self.with_conn(false, true, |conn| {
             let mut stmt = conn
                 .prepare_cached("SELECT id, updated FROM chats WHERE state = 'active' ORDER BY updated DESC")
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             let out = stmt
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))
-                .map_err(|e| e.to_string())?
+                .str_err()?
                 .filter_map(Result::ok)
                 .collect();
             Ok(out)
@@ -1441,7 +1433,7 @@ impl ChatDb {
                      FROM chats c
                      WHERE c.state = 'active'",
                 )
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             let out = stmt
                 .query_map([], |r| {
                     let id: String = r.get(0)?;
@@ -1453,7 +1445,7 @@ impl ChatDb {
                     let cnt: i64 = r.get(6)?;
                     Ok((id, stamp_from_fields(upd, &name, arch != 0, rev, proj.as_deref(), cnt)))
                 })
-                .map_err(|e| e.to_string())?
+                .str_err()?
                 .filter_map(Result::ok)
                 .collect();
             Ok(out)
@@ -1482,7 +1474,7 @@ impl ChatDb {
                 },
             )
             .optional()
-            .map_err(|e| e.to_string())
+            .str_err()
         })
         .ok()
         .flatten()
@@ -1546,7 +1538,7 @@ impl ChatDb {
     pub fn update_field(&self, chat_id: &str, key: &str, value: &Value) -> bool {
         let id = paths::base_name(chat_id);
         self.with_conn(false, true, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let tx = conn.transaction().str_err()?;
             let changed = match key {
                 "pinned" => tx.execute(
                     "UPDATE chats SET pinned = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
@@ -1620,11 +1612,11 @@ impl ChatDb {
                 }
                 _ => return Ok(false),
             }
-            .map_err(|e| e.to_string())?;
+            .str_err()?;
             if changed > 0 {
                 let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![id]);
             }
-            tx.commit().map_err(|e| e.to_string())?;
+            tx.commit().str_err()?;
             if changed > 0 {
                 self.bump_gen();
             }
@@ -1637,13 +1629,13 @@ impl ChatDb {
     pub fn transition_state(&self, chat_id: &str, from_state: &str, to_state: &str) -> bool {
         let id = paths::base_name(chat_id);
         self.with_conn(false, true, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let tx = conn.transaction().str_err()?;
             let changed = tx
                 .execute(
                     "UPDATE chats SET state = ?3 WHERE id = ?1 AND state = ?2",
                     params![id, from_state, to_state],
                 )
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             if changed > 0 {
                 if to_state == "active" {
                     rebuild_fts_for_chat_tx(&tx, &id)?;
@@ -1652,7 +1644,7 @@ impl ChatDb {
                 }
                 let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![id]);
             }
-            tx.commit().map_err(|e| e.to_string())?;
+            tx.commit().str_err()?;
             if changed > 0 {
                 self.bump_gen();
             }
@@ -1665,12 +1657,12 @@ impl ChatDb {
     pub fn purge_chat(&self, chat_id: &str) -> bool {
         let id = paths::base_name(chat_id);
         self.with_conn(false, true, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let tx = conn.transaction().str_err()?;
             let _ = forget_words(&tx, &id, ALL_ROWS);
             let changed = tx
                 .execute("DELETE FROM chats WHERE id = ?1", params![id])
-                .map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())?;
+                .str_err()?;
+            tx.commit().str_err()?;
             if changed > 0 {
                 self.bump_gen();
             }
@@ -1688,10 +1680,10 @@ impl ChatDb {
                     "SELECT id, role, updated FROM chats
                      WHERE state = 'active' AND persistent = 0 AND (parent IS NOT NULL OR team IS NOT NULL)",
                 )
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             let candidates: Vec<(String, Option<String>, f64)> = stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .map_err(|e| e.to_string())?
+                .str_err()?
                 .filter_map(Result::ok)
                 .collect();
             drop(stmt);
@@ -1711,12 +1703,12 @@ impl ChatDb {
             if doomed.is_empty() {
                 return Ok(Vec::new());
             }
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let tx = conn.transaction().str_err()?;
             for id in &doomed {
                 let _ = forget_words(&tx, id, ALL_ROWS);
                 let _ = tx.execute("DELETE FROM chats WHERE id = ?1", params![id]);
             }
-            tx.commit().map_err(|e| e.to_string())?;
+            tx.commit().str_err()?;
             self.bump_gen();
             Ok(doomed)
         })
@@ -1726,21 +1718,21 @@ impl ChatDb {
     /// Persists the ordered list of open top-level chat IDs.
     pub fn save_open_ids(&self, ids: &[String]) -> Result<(), String> {
         self.with_conn(true, false, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM open_chats", []).map_err(|e| e.to_string())?;
+            let tx = conn.transaction().str_err()?;
+            tx.execute("DELETE FROM open_chats", []).str_err()?;
             for (pos, id) in ids.iter().enumerate() {
                 tx.execute(
                     "INSERT INTO open_chats (pos, chat_id) VALUES (?1, ?2)",
                     params![pos as i64, id],
                 )
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             }
             tx.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('migrated_open_txt', '1')",
                 [],
             )
-            .map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())
+            .str_err()?;
+            tx.commit().str_err()
         })
     }
 
@@ -1755,10 +1747,10 @@ impl ChatDb {
                      WHERE c.parent IS NULL AND c.team IS NULL
                      ORDER BY o.pos ASC",
                 )
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
             let out = stmt
                 .query_map([], |r| r.get::<_, String>(0))
-                .map_err(|e| e.to_string())?
+                .str_err()?
                 .filter_map(Result::ok)
                 .collect();
             Ok(out)
@@ -1897,20 +1889,20 @@ impl ChatDb {
 
             let mut results = Vec::with_capacity(chat_ids.len());
             let sql_meta = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE id = ?1 AND state = 'active'");
-            let mut stmt_meta = conn.prepare_cached(&sql_meta).map_err(|e| e.to_string())?;
+            let mut stmt_meta = conn.prepare_cached(&sql_meta).str_err()?;
             let mut stmt_ev = conn
                 .prepare_cached("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND kind IN ('user', 'text') ORDER BY seq ASC")
-                .map_err(|e| e.to_string())?;
+                .str_err()?;
 
             for cid in chat_ids {
-                let Some(rec) = stmt_meta.query_row(params![cid], row_to_record).optional().map_err(|e| e.to_string())? else {
+                let Some(rec) = stmt_meta.query_row(params![cid], row_to_record).optional().str_err()? else {
                     continue;
                 };
                 let msgs: Vec<(usize, String, String)> = stmt_ev
                     .query_map(params![rec.id], |r| {
                         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
                     })
-                    .map_err(|e| e.to_string())?
+                    .str_err()?
                     .filter_map(Result::ok)
                     .filter_map(|(seq, kind, payload)| {
                         let ev: Value = serde_json::from_str(&payload).ok()?;

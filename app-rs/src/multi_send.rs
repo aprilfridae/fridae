@@ -11,6 +11,7 @@ use std::{collections::HashSet, path::Path, sync::Arc, thread};
 use serde_json::{Value, json};
 
 use crate::{agents, orchestrator::CommandReceipts, paths, projects};
+use crate::store_util::{Fields, err_json, trim_opt};
 
 const MIN_TARGETS: usize = 2;
 const MAX_TARGETS: usize = 6;
@@ -46,18 +47,6 @@ pub(crate) struct Plan {
     pub self_test: bool,
     pub gemini_mode: bool,
     pub client_request_id: Option<String>,
-}
-
-fn err_json(why: impl AsRef<str>) -> Value {
-    json!({ "ok": false, "error": why.as_ref() })
-}
-
-fn text_field(obj: &Value, key: &str) -> Option<String> {
-    obj[key]
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 fn flag_alias(body: &Value, primary: &str, legacy: &str) -> bool {
@@ -137,18 +126,15 @@ fn build_titles(specs: &[TargetSpec], text: &str) -> Vec<String> {
 
 /// Validate a request and turn it into a launch plan, or return a friendly reason it cannot run.
 pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
-    let project = text_field(body, "project").ok_or_else(|| "Choose a project folder first.".to_string())?;
+    let project = trim_opt(body, "project").ok_or_else(|| "Choose a project folder first.".to_string())?;
     if !Path::new(&project).is_dir() {
         return Err("That folder does not exist.".into());
     }
-    let choice=text_field(body,"method").unwrap_or_else(crate::extensions::method);
+    let choice=trim_opt(body,"method").unwrap_or_else(crate::extensions::method);
     let method=crate::jj::choose(Path::new(&project),&choice)?.to_string();
 
-    let raw_text = body["text"].as_str().unwrap_or("").trim().to_string();
-    let attachments: Vec<String> = body["attachments"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let raw_text = body.text("text").trim().to_string();
+    let attachments: Vec<String> = body.items("attachments")
         .filter_map(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -171,7 +157,7 @@ pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
         if !target.is_object() {
             return Err(format!("Model {} is not valid.", i + 1));
         }
-        let ai = target["ai"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+        let ai = target.text("ai").trim().to_ascii_lowercase();
         if ai.is_empty() {
             return Err(format!("Model {} needs an AI.", i + 1));
         }
@@ -180,10 +166,10 @@ pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
         }
         specs.push(TargetSpec {
             ai,
-            model: text_field(target, "model"),
-            effort: text_field(target, "effort"),
-            account: text_field(target, "account"),
-            label: text_field(target, "label"),
+            model: trim_opt(target, "model"),
+            effort: trim_opt(target, "effort"),
+            account: trim_opt(target, "account"),
+            label: trim_opt(target, "label"),
         });
     }
 
@@ -202,7 +188,7 @@ pub(crate) fn plan(body: &Value) -> Result<Plan, String> {
         targets,
         self_test: flag_alias(body, "self_test", "selftest"),
         gemini_mode: flag_alias(body, "gemini_mode", "gemini"),
-        client_request_id: text_field(body, "client_request_id"),
+        client_request_id: trim_opt(body, "client_request_id"),
     })
 }
 

@@ -4,8 +4,9 @@ import { useStore } from "../store";
 import { connections } from "./data";
 import { shortsAccount } from "./library";
 import { connectionId, platformName } from "./model";
+import { line } from "../ui/icons";
 
-const PLUS = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>;
+const PLUS = line(15, 16, 1.6, "M8 3v10M3 8h10");
 
 /* "Shorts › All shorts", or the account in view. */
 export function shortsCrumb(): string[] {

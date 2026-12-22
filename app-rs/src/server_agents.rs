@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::{
     agents, expert_ai, learning, paths, remote_common,
-    store_util::{atomic_write_json, clamp_chars, from_json_lenient, notepad_bytes, trim_opt},
+    store_util::{Fields, atomic_write_json, clamp_chars, err_json, from_json_lenient, lock, notepad_bytes, trim_opt},
 };
 
 const FILE_NAME: &str = "server-agents.json";
@@ -348,7 +348,7 @@ fn ensure_loaded(st: &mut Store, path: &Path) {
 fn with_store<R>(f: impl FnOnce(&[ServerAgent], i64) -> R) -> R {
     let path = store_path();
     let now = now_unix();
-    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut st = lock(&STATE);
     ensure_loaded(&mut st, &path);
     f(&st.agents, now)
 }
@@ -360,7 +360,7 @@ fn mutate_store_inner<R>(
     let path = store_path();
     let now = now_unix();
     let out = {
-        let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = lock(&STATE);
         ensure_loaded(&mut st, &path);
         let mut next = st.agents.clone();
         match f(&mut next, now)? {
@@ -822,7 +822,7 @@ pub struct StandingTurnGuard {
 
 impl Drop for StandingTurnGuard {
     fn drop(&mut self) {
-        let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock(&STANDING_TURNS);
         if map.get(&self.chat_id).is_some_and(|v| v == &self.owner) { map.remove(&self.chat_id); }
     }
 }
@@ -831,7 +831,7 @@ impl Drop for StandingTurnGuard {
 pub fn try_acquire_standing_turn(chat_id: &str, owner: &str) -> Option<StandingTurnGuard> {
     let (cid, owner) = (chat_id.trim(), owner.to_string());
     if !cid.is_empty() {
-        let mut map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock(&STANDING_TURNS);
         if map.contains_key(cid) { return None; }
         map.insert(cid.to_string(), owner.clone());
     }
@@ -840,7 +840,7 @@ pub fn try_acquire_standing_turn(chat_id: &str, owner: &str) -> Option<StandingT
 
 /// Returns whether the currently active standing turn on `chat_id` belongs to `owner_prefix`.
 pub fn standing_turn_owned_by(chat_id: &str, owner_prefix: &str) -> bool {
-    let map = STANDING_TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = lock(&STANDING_TURNS);
     map.get(chat_id.trim())
         .is_some_and(|v| v == owner_prefix || v.starts_with(&format!("{owner_prefix}:")))
 }
@@ -857,7 +857,7 @@ pub fn is_standing_chat(chat_id: &str) -> bool {
 /// Supported actions: `create`, `update`, `delete`, `pause`, `resume`, `reset_circuit`,
 /// `notepad_set`, `notepad_delete`, `reflection_add`, `reflection_remove`, `attach_chat`.
 pub fn handle_post(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("").trim();
+    let action = body.text("action").trim();
     let res = mutate_store_inner(false, |next, now| {
         let prev_ai = (action == "update")
             .then(|| body["id"].as_str().and_then(|id| next.iter().find(|a| a.id == id)).and_then(|a| a.ai.clone()))
@@ -902,8 +902,8 @@ pub fn handle_post(body: &Value) -> Value {
             notify_changed();
             val
         }
-        Ok(None) => json!({"ok": false, "error": "No change applied."}),
-        Err(e) => json!({"ok": false, "error": e}),
+        Ok(None) => err_json("No change applied."),
+        Err(e) => err_json(e),
     }
 }
 

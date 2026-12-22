@@ -26,6 +26,7 @@ use std::{
 use serde_json::Value;
 
 use crate::remote_common as rc;
+use crate::store_util::{Fields, lock};
 
 /// True only in the headless Linux server build (never macOS, Windows, or desktop GUI builds).
 pub const ENABLED_ON_THIS_BUILD: bool = cfg!(all(target_os = "linux", not(feature = "window")));
@@ -154,7 +155,7 @@ pub struct WebState {
 impl WebState {
     pub fn new(bind_host: IpAddr, port: u16, access_token: String, allowed_hosts: Vec<String>) -> Self {
         let local_addrs = if bind_host.is_unspecified() { crate::headless::addresses() } else { Vec::new() };
-        let host_name = rc::identity()["name"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+        let host_name = rc::identity().text("name").trim().to_ascii_lowercase();
         Self { bind_host, port, access_token, allowed_hosts, local_addrs, host_name, sessions: RwLock::new(VecDeque::new()), fails: Mutex::new(HashMap::new()) }
     }
 
@@ -209,7 +210,7 @@ impl WebState {
 
     /// Returns `true` if this peer key is currently rate-limited for failed auth attempts.
     pub fn is_rate_limited(&self, peer_key: &str) -> bool {
-        let mut map = self.fails.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock(&self.fails);
         let Some(q) = map.get_mut(peer_key) else { return false };
         Self::prune_window(q, Instant::now());
         q.len() >= MAX_AUTH_FAILS
@@ -218,7 +219,7 @@ impl WebState {
     /// Atomically check whether `peer_key` is already rate-limited, and record this failed attempt under the same lock.
     /// Returns `true` if the peer has reached or exceeded the limit (`429`).
     pub fn check_and_record_failure(&self, peer_key: &str) -> bool {
-        let mut map = self.fails.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock(&self.fails);
         let now = Instant::now();
         if map.len() >= MAX_TRACKED_IPS && !map.contains_key(peer_key) {
             map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= AUTH_WINDOW));
@@ -239,7 +240,7 @@ impl WebState {
 
     /// Clear rate-limit history for `peer_key` after a valid sign-in.
     pub fn clear_failures(&self, peer_key: &str) {
-        self.fails.lock().unwrap_or_else(|e| e.into_inner()).remove(peer_key);
+        lock(&self.fails).remove(peer_key);
     }
 
     fn cookie_header(val: &str, extra: &str, secure: bool) -> String {

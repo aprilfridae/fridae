@@ -7,6 +7,7 @@
 //!    snapshots and diffs in `turns`) settle off the UI's `"done"` path while guaranteeing next-turn sends, rewinds,
 //!    forks, and reverts await any in-flight capture (`awaitsCheckpointCapture`).
 
+use crate::store_util::{err_json, lock};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Condvar, LazyLock, Mutex},
@@ -74,13 +75,13 @@ impl CommandReceipts {
             return f();
         };
         if raw.len() > MAX_RECEIPT_ID_LEN {
-            return json!({"ok": false, "error": "Invalid request id."});
+            return err_json("Invalid request id.");
         }
         let key = raw.to_string();
         let deadline = Instant::now() + INFLIGHT_WAIT;
 
         {
-            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock(&self.inner);
             purge_expired(&mut guard);
 
             loop {
@@ -101,7 +102,7 @@ impl CommandReceipts {
                     Some(ReceiptState::InFlight { .. }) => {
                         let rem = deadline.saturating_duration_since(Instant::now());
                         if rem.is_zero() {
-                            return json!({"ok": false, "error": "Timed out waiting for matching in-flight request."});
+                            return err_json("Timed out waiting for matching in-flight request.");
                         }
                         let (g, _) = self.cond.wait_timeout(guard, rem).unwrap_or_else(|e| e.into_inner());
                         guard = g;
@@ -136,7 +137,7 @@ impl CommandReceipts {
         impl Drop for AbortGuard<'_> {
             fn drop(&mut self) {
                 if let Some(k) = self.key.take() {
-                    let mut guard = self.store.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut guard = lock(&self.store.inner);
                     guard.0.remove(&k);
                     self.store.cond.notify_all();
                 }
@@ -147,7 +148,7 @@ impl CommandReceipts {
         let response = f();
         abort.key = None;
 
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.inner);
         guard.0.insert(
             key,
             ReceiptState::Done { chat_id: chat_id.to_string(), action: action.to_string(), response: response.clone(), at: Instant::now() },
@@ -196,7 +197,7 @@ impl EffectLane {
 
     fn enqueue(&'static self, chat_id: String, work: Job) {
         let should_spawn = {
-            let mut map = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = lock(&self.lanes);
             let lane = map.entry(chat_id.clone()).or_default();
             lane.pending += 1;
             lane.queue.push_back(work);
@@ -215,7 +216,7 @@ impl EffectLane {
     fn drain(&'static self, chat_id: String) {
         loop {
             let job = {
-                let mut map = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+                let mut map = lock(&self.lanes);
                 let Some(lane) = map.get_mut(&chat_id) else {
                     self.cond.notify_all();
                     return;
@@ -253,7 +254,7 @@ impl EffectLane {
 
     /// Block until every queued or running post-turn capture for `chat_id` has completed.
     pub fn await_pending(&self, chat_id: &str) {
-        let mut map = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock(&self.lanes);
         while map.get(chat_id).is_some_and(|l| l.pending > 0 || l.active) {
             map = self.cond.wait(map).unwrap_or_else(|e| e.into_inner());
         }
@@ -261,7 +262,7 @@ impl EffectLane {
 
     /// Block until all post-turn captures across all chats have completed (used on shutdown).
     pub fn await_all_pending(&self) {
-        let mut map = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = lock(&self.lanes);
         while map.values().any(|l| l.pending > 0 || l.active) {
             map = self.cond.wait(map).unwrap_or_else(|e| e.into_inner());
         }

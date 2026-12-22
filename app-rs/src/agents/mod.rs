@@ -27,7 +27,7 @@ use crate::{
     codex, cursor, opencode,
     paths::{self, PATHS},
     plugin, projects,
-    store_util::clamp_chars,
+    store_util::{Fields, clamp_chars, err_json, lock},
     textures, usage,
 };
 
@@ -504,7 +504,7 @@ fn start_running(st: &mut State, pid: Option<u32>, proc_: Option<Arc<TurnProc>>)
     st.proc_ = proc_;
 }
 
-fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+fn lock_or_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { lock(&m) }
 
 struct Sending<'a>(&'a Agent, u64);
 
@@ -657,7 +657,7 @@ fn told_from_log(log: &log::Log) -> (Option<String>, Vec<String>) {
         if e["model_swap"] == true {
             swap = e["model_note"].as_str().map(str::to_string);
         }
-        for k in e["model_told"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        for k in e.items("model_told").filter_map(Value::as_str) {
             if !told.iter().any(|t| t == k) {
                 told.push(k.to_string());
             }
@@ -1076,8 +1076,8 @@ static DELTA_FLUSHER: LazyLock<Arc<(Mutex<HashSet<String>>, Condvar)>> = LazyLoc
     let pair = Arc::new((Mutex::new(HashSet::<String>::new()), Condvar::new()));
     let bg = pair.clone();
     let _ = thread::Builder::new().name("delta-flush".into()).spawn(move || {
-        let (lock, cv) = &*bg;
-        let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (mutex, cv) = &*bg;
+        let mut g = lock(mutex);
         loop {
             while g.is_empty() && !shutting() {
                 g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
@@ -1093,15 +1093,15 @@ static DELTA_FLUSHER: LazyLock<Arc<(Mutex<HashSet<String>>, Condvar)>> = LazyLoc
                     a.flush_deltas_when_due();
                 }
             }
-            g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            g = lock(mutex);
         }
     });
     pair
 });
 
 fn arm_delta_flush(agent_id: &str) {
-    let (lock, cv) = &**DELTA_FLUSHER;
-    let mut g = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (mutex, cv) = &**DELTA_FLUSHER;
+    let mut g = lock(mutex);
     let was_empty = g.is_empty();
     g.insert(agent_id.to_string());
     if was_empty {
@@ -1143,8 +1143,8 @@ fn set_shutting(on: bool) {
     if on {
         BUS.wake_all();
         crate::remote_client::wake_events();
-        let (lock, cv) = &**DELTA_FLUSHER;
-        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (mutex, cv) = &**DELTA_FLUSHER;
+        let _g = lock(mutex);
         cv.notify_all();
     }
 }
@@ -1223,7 +1223,7 @@ pub(crate) fn open_tree_snapshots() -> Vec<OpenTreeSnapshot> {
             closing: false,
         });
     }
-    for a in CLOSING.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+    for a in lock(&CLOSING).clone() {
         let st = a.lock_unpoisoned();
         if st.tree.is_none() {
             continue;
@@ -1406,15 +1406,15 @@ fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], whe
     let mut md = Md { out: format!("# {}\n\n{}\n", name.trim(), about.join(" · ")), heading: None, steps: Vec::new() };
     let mut who = ai_label(log.iter().find(|e| e["kind"] == "ai" && e["from"].is_string()).and_then(|e| e["from"].as_str()).unwrap_or(ai)).to_string();
     for e in log {
-        let text = e["text"].as_str().unwrap_or("").trim();
-        match e["kind"].as_str().unwrap_or("") {
+        let text = e.text("text").trim();
+        match e.text("kind") {
             "ai" if e["from"].is_string() => {
-                who = ai_label(e["ai"].as_str().unwrap_or("")).to_string();
+                who = ai_label(e.text("ai")).to_string();
                 md.say("Fridae", &format!("*Switched to {who}.*"));
             }
             "user" if e["auto"] == true => md.say("Fridae", "*Carried on by itself.*"),
             "user" => {
-                let shown = e["typed"].as_str().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(text);
+                let shown = e.filled("typed").unwrap_or(text);
                 md.heading = None;
                 md.say(if e["app"] == true { "You (sent by Fridae)" } else { "You" }, shown);
             }
@@ -1488,7 +1488,7 @@ use turn_proc::{claude_open_tools, watch_stall, watch_start};
 use turn_proc::START_WAIT;
 
 fn claude_starts_long_tool(e: &Value) -> bool {
-    e["type"] == "assistant" && e["message"]["content"].as_array().into_iter().flatten().any(|b| b["type"] == "tool_use" && b["name"].as_str().is_some_and(paths::waits_long))
+    e["type"] == "assistant" && e["message"].items("content").any(|b| b["type"] == "tool_use" && b["name"].as_str().is_some_and(paths::waits_long))
 }
 
 fn starts_long_tool(outs: &[Out]) -> bool {
@@ -1698,16 +1698,16 @@ fn handover_lines(log: &[Value], from: &str) -> Vec<String> {
     let mut lines: Vec<(String, String)> = Vec::new();
     for e in log {
         if e["kind"] == "ai" && e["from"].is_string() {
-            ai = ai_label(e["ai"].as_str().unwrap_or("")).to_string();
+            ai = ai_label(e.text("ai")).to_string();
             continue;
         }
-        let Some(text) = e["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) else { continue };
+        let Some(text) = e.filled("text") else { continue };
         match e["kind"].as_str() {
             // only what the user typed: the loop's carry-ons and the app's own wakes and messages are left out, except
             // the user's own note when they asked for changes in Review
             Some("user") if e["auto"] != true => {
                 let app = e["app"] == true;
-                let typed = e["typed"].as_str().map(str::trim).filter(|t| !t.is_empty());
+                let typed = e.filled("typed");
                 if !app {
                     lines.push(("User".to_string(), typed.unwrap_or(text).to_string()));
                 }
@@ -2681,11 +2681,11 @@ impl Kept for ClaudeLaunch {
 
     fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
         if !first && let Some(cs) = live.state().and_then(|s| s.downcast::<ClaudeLiveState>().ok()) {
-            let mut active_m = cs.model.lock().unwrap_or_else(|e| e.into_inner());
+            let mut active_m = lock(&cs.model);
             if self.model != *active_m && let Some(m) = self.model.as_deref() && live.set_model(m) {
                 *active_m = self.model.clone();
             }
-            let mut active_e = cs.effort.lock().unwrap_or_else(|e| e.into_inner());
+            let mut active_e = lock(&cs.effort);
             if self.effort != *active_e && let Some(e) = self.effort.as_deref() && live.apply_flag_settings(json!({"effortLevel": e})) {
                 *active_e = self.effort.clone();
             }
@@ -2970,7 +2970,7 @@ fn prune_warm_acp(pool: &mut Vec<WarmAcp>) -> Vec<Arc<Live>> {
 }
 
 fn drain_warm_acp() {
-    for w in WARM_ACP.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+    for w in lock(&WARM_ACP).drain(..) {
         w.live.close();
     }
 }
@@ -2996,7 +2996,7 @@ pub fn warm_gemini_standby() {
         }
         let keys_on = paths::env_keys_on();
         let stale = {
-            let mut pool = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pool = lock(&WARM_ACP);
             let stale = prune_warm_acp(&mut pool);
             let same_count = pool.iter().filter(|w| w.exe == exe && w.home == home && w.keys_on == keys_on).count();
             if pool.len() >= WARM_ACP_CAP || same_count >= 2 {
@@ -3021,7 +3021,7 @@ pub fn warm_gemini_standby() {
             live.close();
             return;
         }
-        let mut pool = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pool = lock(&WARM_ACP);
         if pool.len() >= WARM_ACP_CAP || shutting() {
             drop(pool);
             live.close();
@@ -3051,7 +3051,7 @@ impl crate::acp::Host for AcpHost<'_> {
     fn taken(&mut self) { self.tp.taken(); }
     fn activity(&mut self, long_tool: bool, tool_open: bool) {
         self.tp.tool_open.store(tool_open, Ordering::SeqCst);
-        *self.last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), long_tool, tool_open);
+        *lock(&self.last) = (Instant::now(), long_tool, tool_open);
     }
     fn began(&mut self) { self.t.began = true; }
     fn end(&mut self) { self.tp.end(); }
@@ -3071,7 +3071,7 @@ impl Kept for GeminiLaunch {
             && self.spec.servers["rbxkit"]["env"]["RBXKIT_AGENT_ROLE"].as_str().is_none_or(|s| s.is_empty())
         {
             let (candidate, stale) = {
-                let mut pool = WARM_ACP.lock().unwrap_or_else(|e| e.into_inner());
+                let mut pool = lock(&WARM_ACP);
                 let stale = prune_warm_acp(&mut pool);
                 let idx = pool.iter().position(|w| w.exe == self.exe && w.home == self.home && w.keys_on == self.keys_on);
                 (idx.map(|i| pool.remove(i).live), stale)
@@ -4051,15 +4051,15 @@ impl Agent {
         match action {
             "want" | "local" => match self.want_workspace(action == "want",method) {
                 Ok(()) => self.tree_status(),
-                Err(e) => json!({"ok": false, "error": e}),
+                Err(e) => err_json(e),
             },
             "move" => match self.move_to_tree() {
                 Ok(()) => self.tree_status(),
-                Err(e) => json!({"ok":false,"error":e}),
+                Err(e) => err_json(e),
             },
             "status" => self.tree_status(),
             "pr" => self.tree_pull_request(),
-            _ => json!({"ok": false, "error": "Unknown action."}),
+            _ => err_json("Unknown action."),
         }
     }
 
@@ -4089,7 +4089,7 @@ impl Agent {
     }
 
     fn tree_pull_request(&self) -> Value {
-        let fail = |e: &str| json!({"ok": false, "error": e});
+        let fail = |e: &str| err_json(e);
         let (tree, project, name, borrowed) = {
             let st = self.lock();
             (st.tree.clone(), st.project.clone().filter(|p| Path::new(p).is_dir()), st.name.clone(), st.tree_borrowed)
@@ -4688,7 +4688,7 @@ impl Agent {
 
     pub(crate) fn flush_deltas(&self) {
         let (text, thinking) = {
-            let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
+            let mut db = lock(&self.delta_buf);
             if db.text.is_empty() && db.thinking.is_empty() {
                 return;
             }
@@ -4704,7 +4704,7 @@ impl Agent {
     /// The flusher's tick is shared by every chat, so it can fire just after this chat was armed: flush only once this
     /// chat's own window has passed, else wait for the next tick.
     fn flush_deltas_when_due(&self) {
-        let due = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner()).due();
+        let due = lock(&self.delta_buf).due();
         if due {
             self.flush_deltas();
         } else {
@@ -4714,7 +4714,7 @@ impl Agent {
 
     fn push_delta(&self, is_thinking: bool, chunk: &str) {
         let flush_now = {
-            let mut db = self.delta_buf.lock().unwrap_or_else(|e| e.into_inner());
+            let mut db = lock(&self.delta_buf);
             let timed_out = db.due();
             let (dst, other_nonempty) = if is_thinking {
                 let sw = !db.text.is_empty();
@@ -4902,7 +4902,7 @@ impl Agent {
         if let Some(f) = BEFORE_SAVE_LOCK_FOR_TEST.with(|f| f.borrow_mut().take()) {
             f();
         }
-        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock(&self.save_lock);
         let (closed, purged) = {
             let st = self.lock();
             (closed || st.closed, st.purged)
@@ -5155,7 +5155,7 @@ impl Agent {
 
     pub fn put_question(&self, card: Value) -> Result<(), Value> {
         static ONE: Mutex<()> = Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = lock(&ONE);
         if let Some(open) = self.open_question() {
             return Err(open);
         }
@@ -5175,7 +5175,7 @@ impl Agent {
             let Some(mut card) = st.log.signs().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned() else {
                 return Err("That question is gone.");
             };
-            let prev = card["state"].as_str().unwrap_or("").to_string();
+            let prev = card.text("state").to_string();
             match prev.as_str() {
                 "open" => {}
                 "skipped" if !is_skip => {
@@ -5503,7 +5503,7 @@ impl Agent {
         }
         match result {
             Ok(r) => {
-                let file = r["file"].as_str().unwrap_or("");
+                let file = r.text("file");
                 let mut urls: Vec<String> = [r["look_at"].as_str(), r["file"].as_str()]
                     .into_iter()
                     .flatten()
@@ -5515,7 +5515,7 @@ impl Agent {
                     self.put("images", json!({"urls": [pick]}));
                 }
                 let kind_made = r["kind"].as_str().unwrap_or(kind);
-                let mut lines = vec![format!("**{name}** is saved as `{file}` ({kind_made}, {}).", r["size"].as_str().unwrap_or(""))];
+                let mut lines = vec![format!("**{name}** is saved as `{file}` ({kind_made}, {}).", r.text("size"))];
                 let preview = r["preview_id"].as_str();
                 if let Some(p) = preview {
                     lines.push(format!("Free local preview id for Studio: `{p}`"));
@@ -6718,14 +6718,14 @@ impl Agent {
             let Ok(e) = serde_json::from_slice::<Value>(&raw) else { continue };
             if let Some(parser) = other.as_mut() {
                 let outs = parser.feed(&e);
-                *last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), starts_long_tool(&outs), outs.iter().any(|o| matches!(o, Out::Tool(_) | Out::ToolArgs(..))));
+                *lock(&last) = (Instant::now(), starts_long_tool(&outs), outs.iter().any(|o| matches!(o, Out::Tool(_) | Out::ToolArgs(..))));
                 for out in outs {
                     self.take(out, &mut t);
                 }
                 continue;
             }
             if let Some(l) = &live {
-                let ek = e["type"].as_str().unwrap_or("");
+                let ek = e.text("type");
                 if ek == "command_lifecycle" {
                     l.marks.store(true, Ordering::SeqCst);
                 }
@@ -6747,7 +6747,7 @@ impl Agent {
                     l.tp.notify();
                 }
                 if matches!(ek, "command_lifecycle" | "control_response" | "control_request") || e["isReplay"] == true {
-                    *last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), false, !claude_open.is_empty());
+                    *lock(&last) = (Instant::now(), false, !claude_open.is_empty());
                     continue;
                 }
                 if !mine && (matches!(ek, "assistant" | "user" | "stream_event") || (ek == "result" && result_ok(&e))) {
@@ -6763,7 +6763,7 @@ impl Agent {
             if let Some(l) = &live {
                 l.tp.tool_open.store(!claude_open.is_empty(), Ordering::SeqCst);
             }
-            *last.lock().unwrap_or_else(|e| e.into_inner()) = (Instant::now(), claude_starts_long_tool(&e), !claude_open.is_empty());
+            *lock(&last) = (Instant::now(), claude_starts_long_tool(&e), !claude_open.is_empty());
             if let Some(s) = e["session_id"].as_str().filter(|s| !s.is_empty()) {
                 got_session(&mut self.lock(), s.to_string());
             }
@@ -6775,13 +6775,13 @@ impl Agent {
             if clears_start && e["parent_tool_use_id"].is_null() && e["isReplay"] != true {
                 self.starting(None);
             }
-            match e["type"].as_str().unwrap_or("") {
+            match e.text("type") {
                 "system" if e["subtype"] == "init" => {
                     if let Some(m) = e["model"].as_str().filter(|m| !m.is_empty()) {
                         self.put("model", json!({"name": pretty_model(m), "reported": true}));
                         claude_model = Some(m.to_string());
                     }
-                    let bad: Vec<&str> = e["mcp_servers"].as_array().into_iter().flatten().filter(|s| s["status"] != "connected").filter_map(|s| s["name"].as_str()).collect();
+                    let bad: Vec<&str> = e.items("mcp_servers").filter(|s| s["status"] != "connected").filter_map(|s| s["name"].as_str()).collect();
                     if !bad.is_empty() {
                         self.put_error(format!("Could not connect to: {}. Open Setup to see what is missing.", bad.join(", ")));
                     }
@@ -6825,7 +6825,7 @@ impl Agent {
                 }
                 "conversation_reset" => self.set_context(|c| c.used = Some(0)),
                 "assistant" if e.get("local_command_source").is_some() && self.lock().compact_turn.is_some() => {
-                    let said = e["message"]["content"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(" ");
+                    let said = e["message"].items("content").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(" ");
                     let said = said.trim();
                     if !said.is_empty() {
                         self.lock().compact_echo = Some(said.to_string());
@@ -6833,7 +6833,7 @@ impl Agent {
                 }
                 "stream_event" if e["parent_tool_use_id"].is_null() => {
                     let ev = &e["event"];
-                    match ev["type"].as_str().unwrap_or("") {
+                    match ev.text("type") {
                         "message_start" => {
                             if let Some(m) = ev["message"]["model"].as_str().filter(|m| !m.is_empty())
                                 && claude_model.as_deref() != Some(m)
@@ -6876,8 +6876,8 @@ impl Agent {
                             c.cache_until = ttl.map(|t| now + t);
                         });
                     }
-                    for b in e["message"]["content"].as_array().into_iter().flatten() {
-                        match b["type"].as_str().unwrap_or("") {
+                    for b in e["message"].items("content") {
+                        match b.text("type") {
                             "thinking" => {
                                 if let Some(th) = b["thinking"].as_str().or_else(|| b["text"].as_str()).filter(|t| !t.trim().is_empty()) {
                                     self.put_thinking(th);
@@ -6891,7 +6891,7 @@ impl Agent {
                             }
                             "tool_use" => {
                                 self.flush_thinking();
-                                let full = b["name"].as_str().unwrap_or("");
+                                let full = b.text("name");
                                 let short = full.rsplit("__").next().unwrap_or("").to_string();
                                 if let Some(id) = b["id"].as_str() {
                                     let mut st = self.lock();
@@ -6916,7 +6916,7 @@ impl Agent {
                     }
                 }
                 "user" => {
-                    for b in e["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
+                    for b in e["message"].items("content").filter(|b| b["type"] == "tool_result") {
                         if let Some(id) = b["tool_use_id"].as_str() {
                             loaded_if_ok(&mut self.lock(), id, b["is_error"] == true);
                             if let Some(tail) = output_tail(&b["content"]) {
@@ -8312,7 +8312,7 @@ pub fn set_group(chat_id: &str, group: Option<&str>) -> bool {
 /// The sidebar's three chat-organisation routes: `/api/chat-unread` `{id, on}`, `/api/chat-snooze` `{id, until}`
 /// and `/api/chat-group` `{id, group}`. False for a chat that is gone, or for values of the wrong kind.
 pub fn org_post(path: &str, body: &Value) -> bool {
-    let Some(id) = body["id"].as_str().map(str::trim).filter(|id| !id.is_empty()) else { return false };
+    let Some(id) = body.filled("id") else { return false };
     match path {
         "/api/chat-unread" => body["on"].as_bool().is_some_and(|on| set_unread(id, on)),
         "/api/chat-snooze" => body["until"].as_f64().is_some_and(|until| set_snooze(id, until)),
@@ -8695,7 +8695,7 @@ fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<A
         st.account_pick = s_opt(&d, "account_pick");
         st.pinned = b_or(&d, "pinned");
         st.persistent = b_or(&d, "persistent");
-        st.agent_owner = d["agent_owner"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        st.agent_owner = d.filled("agent_owner").map(str::to_string);
         st.org = Org::read(&d);
         st.tree = crate::chat_tree::ChatTree::read(&d["tree"]);
         st.tree_borrowed = st.tree.is_some() && b_or(&d, "tree_borrowed");
@@ -8761,7 +8761,7 @@ impl CarryWaiting {
         Some(CarryWaiting {
             ai: v["ai"].as_str()?.to_string(),
             session: v["session"].as_str()?.to_string(),
-            note: v["note"].as_str().unwrap_or("").to_string(),
+            note: v.text("note").to_string(),
             source: v["source"].as_str().map(str::to_string),
         })
     }
@@ -8910,7 +8910,7 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
     {
         out["native"] = n;
     }
-    let wanted = chat_files(out["events"].as_array().into_iter().flatten().chain(out["queued"].as_array().into_iter().flatten()));
+    let wanted = chat_files(out.items("events").chain(out.items("queued")));
     let mut room = MOVE_MOST.saturating_sub(serde_json::to_string(&out).map_or(0, |t| t.len()));
     let mut files = Vec::new();
     for (dir, name) in wanted {
@@ -8955,11 +8955,11 @@ fn chat_files<'a>(events: impl Iterator<Item = &'a Value>) -> Vec<(&'static str,
 fn take_in_files(files: &Value) -> HashMap<(String, String), String> {
     let mut renamed = HashMap::new();
     for f in files.as_array().into_iter().flatten() {
-        let (dir, name) = (f["dir"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""));
+        let (dir, name) = (f.text("dir"), f.text("name"));
         if !matches!(dir, "attachments" | "chat-images") || !plain_file_name(name) {
             continue;
         }
-        let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, f["data"].as_str().unwrap_or("")) else { continue };
+        let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, f.text("data")) else { continue };
         let folder = paths::work(dir);
         let _ = fs::create_dir_all(&folder);
         let mut to = name.to_string();
@@ -9044,7 +9044,7 @@ fn moved_queue(queued: &Value, same_ai: bool) -> (String, Ask) {
         full: true,
         autopilot: any("autopilot"),
         overnight: any("overnight"),
-        attachments: list.iter().flat_map(|q| q["attachments"].as_array().into_iter().flatten()).filter_map(Value::as_str).map(String::from).collect(),
+        attachments: list.iter().flat_map(|q| q.items("attachments")).filter_map(Value::as_str).map(String::from).collect(),
         ..Ask::default()
     };
     (texts.join("\n\n"), ask)
@@ -9098,7 +9098,7 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
     let events = chat["events"].as_array().filter(|e| e.iter().any(is_user)).ok_or("Nothing came from the other computer.")?;
     let was = chat["ai"].as_str().filter(|a| paths::AIS.contains(a)).unwrap_or("claude").to_string();
     let ai = if paths::find_ai(&was).is_some() { was.clone() } else { paths::default_ai() };
-    let given = chat["id"].as_str().unwrap_or("");
+    let given = chat.text("id");
     let store = crate::chat_db::ChatDb::shared();
     if valid_chat_id(given) && get(given).is_none() && store.exists_active(given) && store.transition_state(given, "active", "moved") {
         crate::chat_index::note_deleted(given);
@@ -9132,7 +9132,7 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
         let mut st = agent.lock();
         let n = st.log.len();
         hand_over(&mut st, n, ai_label(&was), ai == was);
-        let note = move_note(chat["from"].as_str().unwrap_or(""), here, agent_project_path(&st).as_deref(), chat["replaced"].as_u64().unwrap_or(0), &attached);
+        let note = move_note(chat.text("from"), here, agent_project_path(&st).as_deref(), chat["replaced"].as_u64().unwrap_or(0), &attached);
         st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
         if ai == was
             && let Some(n) = carry::Native::read(&chat["native"]).filter(|n| n.ai == ai)
@@ -9190,7 +9190,7 @@ pub fn import_chat(chat: ImportedChat) -> Result<(), String> {
 fn detach_chat_record<T, E>(open: Option<&Arc<Agent>>, id: &str, save_on_close: bool, op: impl FnOnce(&crate::chat_db::ChatDb) -> Result<T, E>) -> Result<(Option<String>, T), E> {
     let removed_id = open.and_then(|_| remove_agent_opts(id, false, save_on_close));
     let val = {
-        let _guard = open.map(|a| a.save_lock.lock().unwrap_or_else(|e| e.into_inner()));
+        let _guard = open.map(|a| lock(&a.save_lock));
         let store = crate::chat_db::ChatDb::shared();
         let val = op(&store)?;
         crate::chat_index::note_deleted(id);
@@ -9438,7 +9438,7 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
         }
         agent.lock().closed = true;
         {
-            let mut closing = CLOSING.lock().unwrap_or_else(|e| e.into_inner());
+            let mut closing = lock(&CLOSING);
             closing.retain(|a| {
                 let st = a.lock_unpoisoned();
                 st.phase == TurnPhase::Running || st.live.is_some()
@@ -9483,7 +9483,7 @@ static CLOSING: Mutex<Vec<Arc<Agent>>> = Mutex::new(Vec::new());
 
 fn agents_and_closing() -> Vec<Arc<Agent>> {
     let mut all = agents();
-    for a in CLOSING.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+    for a in lock(&CLOSING).iter() {
         if !all.iter().any(|o| o.id == a.id) {
             all.push(a.clone());
         }
@@ -9503,7 +9503,7 @@ pub fn shut_down() {
     let all = agents_and_closing();
     let turns: Vec<Arc<TurnProc>> = all.iter().filter_map(|a| a.stop_turn()).collect();
     {
-        let gates: Vec<_> = turns.iter().map(|t| t.reaped.lock().unwrap_or_else(|e| e.into_inner())).collect();
+        let gates: Vec<_> = turns.iter().map(|t| lock(&t.reaped)).collect();
         let groups: Vec<u32> = if cfg!(windows) {
             turns.iter().zip(&gates).filter(|(_, g)| !***g).map(|(t, _)| t.pid).collect()
         } else {

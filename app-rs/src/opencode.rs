@@ -19,8 +19,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     antigravity::Out, compact::Failed,
-    live::{app_data_dir, backoff_secs, debug_env, is_http_server, is_picture_tool, lock, push_blocked, push_tool_out, push_unique, run_captured, under_key},
-    paths, procs, store_util::{atomic_write_json_fast, atomic_write_json_pretty, clamp_chars},
+    live::{app_data_dir, backoff_secs, debug_env, is_http_server, is_picture_tool, push_blocked, push_tool_out, push_unique, run_captured, under_key},
+    paths, procs, store_util::{Fields, StrErr, atomic_write_json_fast, atomic_write_json_pretty, clamp_chars, err_json, lock},
 };
 
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
@@ -339,7 +339,7 @@ fn prices_from_saved(v: &Value) -> Prices {
     let ok = |m: &&str| crate::expert_ai::model_id_ok(m);
     Prices {
         known: true,
-        free: v["free"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(ok).map(str::to_string).collect(),
+        free: v.items("free").filter_map(Value::as_str).filter(ok).map(str::to_string).collect(),
         default: v["default"].as_str().filter(ok).map(str::to_string),
     }
 }
@@ -471,7 +471,7 @@ pub fn remember_pick(id: &str) -> Result<(), &'static str> {
 
 fn free_from(answer: &Value) -> Vec<String> {
     let zero = |c: &Value| c["input"].as_f64() == Some(0.0) && c["output"].as_f64() == Some(0.0);
-    answer["data"].as_array().into_iter().flatten()
+    answer.items("data")
         .filter(|m| m["providerID"] == "opencode" && m["cost"].as_array().is_some_and(|c| !c.is_empty() && c.iter().all(zero)))
         .filter_map(|m| m["id"].as_str().map(|id| format!("opencode/{id}"))).collect()
 }
@@ -1419,12 +1419,12 @@ fn capped_line<R: BufRead>(r: &mut R, line: &mut String, cap: u64) -> std::io::R
 
 fn read_head<R: BufRead>(r: &mut R) -> Result<(u16, Vec<(String, String)>), String> {
     let mut line = String::new();
-    capped_line(r, &mut line, HEAD_LINE_CAP).map_err(|e| e.to_string())?;
+    capped_line(r, &mut line, HEAD_LINE_CAP).str_err()?;
     let status: u16 = line.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or("OpenCode's server sent no answer.")?;
     let mut headers = Vec::new();
     loop {
         line.clear();
-        if capped_line(r, &mut line, HEAD_LINE_CAP).map_err(|e| e.to_string())? == 0 || line.trim_end().is_empty() {
+        if capped_line(r, &mut line, HEAD_LINE_CAP).str_err()? == 0 || line.trim_end().is_empty() {
             break;
         }
         if headers.len() > 200 {
@@ -1481,7 +1481,7 @@ impl<R: BufRead> Read for Chunked<R> {
 fn request(conn: &Conn, method: &str, path: &str, body: Option<&Value>, timeout: Duration) -> Result<(u16, String), String> {
     let mut s = connect(conn, timeout)?;
     let body = body.map(|b| b.to_string()).unwrap_or_default();
-    s.write_all(head(conn, method, path, "application/json", &body).as_bytes()).map_err(|e| e.to_string())?;
+    s.write_all(head(conn, method, path, "application/json", &body).as_bytes()).str_err()?;
     let mut r = BufReader::new(s);
     let (status, headers) = read_head(&mut r)?;
     let mut bytes = Vec::new();
@@ -1491,7 +1491,7 @@ fn request(conn: &Conn, method: &str, path: &str, body: Option<&Value>, timeout:
         let max = headers.iter().find(|(k, _)| k == "content-length").and_then(|(_, v)| v.parse::<u64>().ok()).unwrap_or(BODY_CAP + 1).min(BODY_CAP + 1);
         r.take(max).read_to_end(&mut bytes)
     };
-    limit.map_err(|e| e.to_string())?;
+    limit.str_err()?;
     if bytes.len() as u64 > BODY_CAP {
         return Err("OpenCode's server sent an answer too large to read.".into());
     }
@@ -1505,8 +1505,8 @@ struct Events {
 impl Events {
     fn open(conn: &Conn) -> Result<Events, String> {
         let mut s = connect(conn, Duration::from_secs(5))?;
-        s.write_all(head(conn, "GET", "/api/event", "text/event-stream", "").as_bytes()).map_err(|e| e.to_string())?;
-        let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
+        s.write_all(head(conn, "GET", "/api/event", "text/event-stream", "").as_bytes()).str_err()?;
+        let mut r = BufReader::new(s.try_clone().str_err()?);
         let (status, headers) = read_head(&mut r)?;
         let _ = s.set_read_timeout(Some(SILENCE));
         if status != 200 {
@@ -1668,10 +1668,7 @@ const STEER_WAIT: Duration = Duration::from_secs(8);
 fn steers_waiting(conn: &Conn, session: &str) -> Vec<(String, String)> {
     let Ok((200, text)) = request(conn, "GET", &session_url(session, "/inbox"), None, STEER_WAIT) else { return Vec::new() };
     let v = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
-    v["data"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    v.items("data")
         .filter(|i| i["type"] == "user" && i["delivery"] == "steer")
         .filter_map(|i| Some((i["id"].as_str()?.to_string(), i["payload"]["text"].as_str()?.to_string())))
         .collect()
@@ -2209,7 +2206,7 @@ fn written_in(conn: &Conn, session: &str, rules: &[Value], model: &str, prompt: 
         let Ok(Some(e)) = events.next() else {
             return stop_err(servers("OpenCode's event stream ended before it had answered.".into()));
         };
-        let kind = e["type"].as_str().unwrap_or("");
+        let kind = e.text("type");
         if e["data"]["sessionID"] == session {
             if kind.starts_with("session.tool.") || kind == "permission.asked" {
                 return stop_err("The model tried to use a tool instead of writing.".into());
@@ -2255,7 +2252,7 @@ fn sweep_writers(conn: &Conn, folder: &Path, now: f64) {
     let path = format!("/api/session?limit=100&directory={}", quote(&folder.display().to_string()));
     let Ok((200, v)) = call(conn, "GET", &path, None) else { return };
     let at_work = lock(&WRITING).clone();
-    for s in v["data"].as_array().into_iter().flatten() {
+    for s in v.items("data") {
         let Some(id) = s["id"].as_str() else { continue };
         let here = s["location"]["directory"].as_str().is_some_and(|d| same_folder(Path::new(d), folder));
         let old = s["time"]["created"].as_f64().is_some_and(|ms| now - ms / 1000.0 > WRITER_LEFT.as_secs_f64());
@@ -2595,7 +2592,7 @@ impl Turn {
             return step;
         }
         if let Some(model) = reported_model(&d["model"]) { step.outs.push(Out::Model(model)); }
-        match e["type"].as_str().unwrap_or("") {
+        match e.text("type") {
             // Some models reason silently. A step starts even when no reasoning text is exposed.
             "session.step.started" | "session.step.first-token" if !self.saw_model_step => {
                 self.saw_model_step = true;
@@ -2607,12 +2604,12 @@ impl Turn {
                 }
             }
             k @ ("session.reasoning.ended" | "session.reasoning.completed" | "session.text.ended") => {
-                if let Some(t) = d["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                if let Some(t) = d.filled("text") {
                     step.outs.push(if k == "session.text.ended" { Out::Text(t.into()) } else { Out::Thinking(t.into()) });
                 }
             }
             "session.tool.called" => {
-                let raw_name = d["name"].as_str().unwrap_or_else(|| self.tools.get(d["id"].as_str().unwrap_or("")).map(String::as_str).unwrap_or(""));
+                let raw_name = d["name"].as_str().unwrap_or_else(|| self.tools.get(d.text("id")).map(String::as_str).unwrap_or(""));
                 let Some(name) = self.tool_name(raw_name) else { return step };
                 if let Some(id) = d["id"].as_str() {
                     self.tools.insert(id.to_string(), name.clone());
@@ -2620,7 +2617,7 @@ impl Turn {
                         self.commands.insert(id.to_string(), c.to_string());
                     }
                     if matches!(name.as_str(), "Grep" | "Glob") {
-                        self.searches.insert(id.to_string(), d["input"]["path"].as_str().unwrap_or("").to_string());
+                        self.searches.insert(id.to_string(), d["input"].text("path").to_string());
                     }
                 }
                 push_tool_out(&mut step.outs, name, d["input"].is_object().then(|| d["input"].clone()));
@@ -2632,15 +2629,15 @@ impl Turn {
                 }
             }
             "session.tool.failed" => {
-                self.open.remove(d["id"].as_str().unwrap_or(""));
+                self.open.remove(d.text("id"));
             }
             "session.tool.success" => {
-                let id = d["id"].as_str().unwrap_or("");
+                let id = d.text("id");
                 self.open.remove(id);
                 let name = self.tools.get(id).cloned().unwrap_or_default();
                 let short = name.rsplit("__").next().unwrap_or("");
                 if name.starts_with("mcp__") && is_picture_tool(short) {
-                    let pictures: Vec<String> = d["content"].as_array().into_iter().flatten().filter_map(picture).take(4).collect();
+                    let pictures: Vec<String> = d.items("content").filter_map(picture).take(4).collect();
                     if !pictures.is_empty() {
                         step.outs.push(Out::Encoded(pictures));
                     }
@@ -2676,7 +2673,7 @@ impl Turn {
                 }
             }
             "permission.asked" => {
-                let mut resources: Vec<String> = d["resources"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                let mut resources: Vec<String> = d.items("resources").filter_map(Value::as_str).map(str::to_string).collect();
                 let src_id = d["source"]["id"].as_str();
                 if d["action"] == "shell"
                     && let Some(c) = src_id.and_then(|id| self.commands.get(id))
@@ -2684,7 +2681,7 @@ impl Turn {
                     push_unique(&mut resources, c.clone());
                 }
                 let search = if matches!(d["action"].as_str(), Some("grep" | "glob")) { src_id.and_then(|id| self.searches.get(id)).cloned() } else { None };
-                step.ask = Some(Ask { id: d["id"].as_str().unwrap_or("").to_string(), action: d["action"].as_str().unwrap_or("").to_string(), resources, search }).filter(|a| !a.id.is_empty());
+                step.ask = Some(Ask { id: d.text("id").to_string(), action: d.text("action").to_string(), resources, search }).filter(|a| !a.id.is_empty());
             }
             "session.execution.succeeded" => {
                 self.answered = true;
@@ -2737,7 +2734,7 @@ fn prompt_failure(body: &Value, model: Option<&str>) -> Option<String> {
 
 fn failure_text(err: &Value, model: Option<&str>) -> String {
     let message = err["message"].as_str().or(err.as_str()).unwrap_or("OpenCode stopped with an error.").trim().to_string();
-    match err["type"].as_str().unwrap_or("") {
+    match err.text("type") {
         "provider.no-route" => format!(
             "{message}. Fridae's OpenCode cannot use {} now: it is not signed in to that provider, or the model is gone. Sign in under Setup, Connections, or pick another model in the model picker.",
             model.map(model_name).unwrap_or_else(|| "this model".into())
@@ -2826,7 +2823,7 @@ fn finish_device(l: &mut Login, pid: u32, ok: bool, message: String) -> bool {
 
 /// Starts `opencode auth login opencode --method device` for Fridae's isolated OpenCode store.
 pub fn login_start() -> Value {
-    let Some(exe) = paths::find_opencode() else { return json!({"ok": false, "error": "OpenCode is not installed."}) };
+    let Some(exe) = paths::find_opencode() else { return err_json("OpenCode is not installed.") };
     let mut child = {
         let mut l = lock(&LOGIN);
         if l.state == "waiting" {
@@ -2838,7 +2835,7 @@ pub fn login_start() -> Value {
         paths::own_group(&mut cmd);
         let child = match paths::end_with_app(&mut cmd) {
             Ok(c) => c,
-            Err(e) => return json!({"ok": false, "error": format!("Could not start OpenCode: {e}")}),
+            Err(e) => return err_json(format!("Could not start OpenCode: {e}")),
         };
         procs::record("opencode-login", child.id());
         *l = Login { pid: Some(child.id()), state: "waiting", ..Default::default() };

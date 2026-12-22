@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::paths::{self, PATHS, VERSION};
+use crate::store_util::{Fields, StrErr, lock};
 
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
@@ -238,7 +239,7 @@ fn stated_manifest(dir: &Path) -> Value {
 
 fn cached_manifest(dir: &Path) -> Value {
     let stamp = dir_stamp(dir);
-    let mut cache = MANIFEST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock(&MANIFEST_CACHE);
     if let Some((ref cached_dir, cached_stamp, ref val)) = *cache
         && cached_dir == dir
         && cached_stamp == stamp
@@ -252,7 +253,7 @@ fn cached_manifest(dir: &Path) -> Value {
 
 fn bundled_hash_and_time(bundled: &Path) -> (String, u64) {
     let m = cached_manifest(bundled);
-    (m["hash"].as_str().unwrap_or("").to_string(), m["built_at"].as_u64().unwrap_or(0))
+    (m.text("hash").to_string(), m["built_at"].as_u64().unwrap_or(0))
 }
 
 fn live_valid(live: &Path, bundled: &Path) -> Option<Value> {
@@ -323,7 +324,7 @@ pub fn clear_live() {
 }
 
 fn with_state<T>(f: impl FnOnce(&mut Value) -> T) -> T {
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock(&STATE);
     let st = g.get_or_insert_with(|| {
         let live = live_dir();
         let bundled = bundled_dir();
@@ -369,7 +370,7 @@ where
     if remote["ok"].as_bool() != Some(true) {
         return Err("Remote UI manifest was not ok.".into());
     }
-    let remote_hash = remote["hash"].as_str().unwrap_or("").trim();
+    let remote_hash = remote.text("hash").trim();
     if remote_hash.len() != 64 || !remote_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Remote UI manifest hash is invalid.".into());
     }
@@ -412,7 +413,7 @@ where
         if !safe_ui_rel(rel) {
             return Err(format!("Disallowed UI path: {rel}"));
         }
-        let sha = info["sha256"].as_str().unwrap_or("");
+        let sha = info.text("sha256");
         let size = info["size"].as_u64().unwrap_or(0);
         if sha.len() != 64
             || !sha.bytes().all(|b| b.is_ascii_hexdigit())
@@ -429,11 +430,11 @@ where
     }
 
     let parent = live.parent().ok_or("Invalid ui-live path.")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::create_dir_all(parent).str_err()?;
     let staging = parent.join("ui-live.staging");
     let prev = parent.join("ui-live.prev");
     let _ = fs::remove_dir_all(&staging);
-    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&staging).str_err()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -477,15 +478,15 @@ where
                 return Err(format!("Checksum mismatch for {rel}."));
             }
             if let Some(p) = dst.parent() {
-                fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                fs::create_dir_all(p).str_err()?;
             }
-            fs::write(&dst, &raw).map_err(|e| e.to_string())?;
+            fs::write(&dst, &raw).str_err()?;
             downloaded += 1;
             downloaded_rels.push(rel.clone());
         }
         // Verify overall manifest hash matches what the server declared.
         let built = build_manifest(&staging);
-        if built["hash"].as_str().unwrap_or("") != remote_hash {
+        if built.text("hash") != remote_hash {
             return Err("Staged UI bundle hash mismatch.".into());
         }
         let synced_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -495,7 +496,7 @@ where
             "hash": remote_hash,
             "files": remote["files"],
         });
-        fs::write(staging.join("manifest.json"), manifest_out.to_string()).map_err(|e| e.to_string())?;
+        fs::write(staging.join("manifest.json"), manifest_out.to_string()).str_err()?;
         let synced_meta = json!({
             "kit_hash": kit_hash,
             "hash": remote_hash,
@@ -503,7 +504,7 @@ where
             "source": source_name,
             "synced_at": synced_at,
         });
-        fs::write(staging.join("synced.json"), synced_meta.to_string()).map_err(|e| e.to_string())?;
+        fs::write(staging.join("synced.json"), synced_meta.to_string()).str_err()?;
         Ok(())
     })();
 
@@ -575,8 +576,8 @@ pub fn sync_now() -> Value {
             return Err(format!("{} answered HTTP {} for {path}.", peer.name, a.status));
         }
         let mut raw = Vec::new();
-        a.body.take(4 * 1024 * 1024).read_to_end(&mut raw).map_err(|e| e.to_string())?;
-        serde_json::from_slice(&raw).map_err(|e| e.to_string())
+        a.body.take(4 * 1024 * 1024).read_to_end(&mut raw).str_err()?;
+        serde_json::from_slice(&raw).str_err()
     };
 
     let outcome = (|| -> Result<SyncOutcome, String> {
@@ -596,7 +597,7 @@ pub fn sync_now() -> Value {
                 return Err(format!("Could not fetch {rel} (HTTP {}).", a.status));
             }
             let mut raw = Vec::new();
-            a.body.take(MAX_FILE_BYTES + 1).read_to_end(&mut raw).map_err(|e| e.to_string())?;
+            a.body.take(MAX_FILE_BYTES + 1).read_to_end(&mut raw).str_err()?;
             Ok(raw)
         })
     })();
@@ -699,8 +700,8 @@ pub fn watch() {
             }
             prev_sig = sig;
             let next = build_manifest(&cur_dir);
-            let prev_h = prev["hash"].as_str().unwrap_or("");
-            let next_h = next["hash"].as_str().unwrap_or("");
+            let prev_h = prev.text("hash");
+            let next_h = next.text("hash");
             if !next_h.is_empty() && next_h != prev_h {
                 let css_only = diff_is_css_only(&prev, &next);
                 if let Ok(mut c) = MANIFEST_CACHE.lock() {

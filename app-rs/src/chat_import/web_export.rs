@@ -1,3 +1,4 @@
+use crate::store_util::{Fields, StrErr};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
@@ -112,7 +113,7 @@ pub fn each(path: &Path, take: &mut dyn FnMut(Found, &mut dyn FnMut() -> Vec<Val
         return Err("There are no conversations in that zip. Choose the export you got from ChatGPT or Claude.".into());
     }
     for name in lists {
-        let read = conversations(zip.by_name(&name).map_err(|e| e.to_string())?, &mut one);
+        let read = conversations(zip.by_name(&name).str_err()?, &mut one);
         if !going.get() {
             break;
         }
@@ -175,10 +176,10 @@ fn chatgpt(v: &Value, whole: bool, pictures: &mut Pictures) -> Option<Thread> {
         }
         let content = &m["content"];
         let parts = content["parts"].as_array();
-        let kind = content["content_type"].as_str().unwrap_or("");
+        let kind = content.text("content_type");
         let text = match parts {
             Some(p) => p.iter().filter_map(|p| p.as_str().or(p["text"].as_str())).collect::<Vec<_>>().join("\n\n"),
-            None => content["text"].as_str().unwrap_or("").to_string(),
+            None => content.text("text").to_string(),
         };
         let text = plain(&text);
         match m["author"]["role"].as_str() {
@@ -241,7 +242,7 @@ fn claude(v: &Value, whole: bool) -> Option<Thread> {
         let blocks = m["content"].as_array().filter(|c| !c.is_empty());
         let mut text = match blocks {
             Some(c) => c.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n\n"),
-            None => m["text"].as_str().unwrap_or("").to_string(),
+            None => m.text("text").to_string(),
         };
         if m["sender"] == "human" {
             let files: Vec<&str> = m["attachments"].as_array().into_iter().chain(m["files"].as_array()).flatten().filter_map(|f| f["file_name"].as_str()).filter(|n| !n.is_empty()).collect();
@@ -264,9 +265,9 @@ fn claude(v: &Value, whole: bool) -> Option<Thread> {
         for b in blocks {
             let call = b["id"].as_str().or(b["tool_use_id"].as_str()).unwrap_or("");
             match b["type"].as_str() {
-                Some("text") => log.text(b["text"].as_str().unwrap_or("")),
+                Some("text") => log.text(b.text("text")),
                 Some("tool_use") => log.tool(b["name"].as_str().unwrap_or("tool"), &b["input"], call),
-                Some("tool_result") => log.tool_out(b["tool_use_id"].as_str().unwrap_or(""), &b["content"], b["is_error"] == true),
+                Some("tool_result") => log.tool_out(b.text("tool_use_id"), &b["content"], b["is_error"] == true),
                 _ => {}
             }
         }

@@ -2,6 +2,7 @@
 //! Roblox Studio's scripts back by time through the Fridae plugin (saving the scripts as they are to disk first).
 
 use crate::{paths::{self, Start}, plugin, projects};
+use crate::store_util::{Fields, StrErr};
 use serde_json::Value;
 use std::{fs, path::{Path, PathBuf}};
 
@@ -51,8 +52,8 @@ impl StudioLink for Live {
     fn save_scripts(&self, folder: &Path) -> Result<(), String> {
         let data = plugin::sources()?;
         let file = paths::work("tmp").join(format!("before-undo-{}.json", paths::random_hex(1)));
-        fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
-        fs::write(&file, serde_json::to_vec(&data).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).str_err()?;
+        fs::write(&file, serde_json::to_vec(&data).str_err()?).str_err()?;
         let out = paths::cli(&["project", "save_scripts", "--from", &file.display().to_string(), "--out", &folder.display().to_string()]).run_output();
         let _ = fs::remove_file(&file);
         match out {
@@ -129,7 +130,7 @@ pub fn put_back(cp: &Checkpoint, link: &dyn StudioLink) -> PutBack {
             StudioOutcome::NoSnapshot => { let _ = fs::remove_dir_all(&folder); return refused(STUDIO_RESTARTED.into()); }
             StudioOutcome::Failed => { out.studio_ok = false; out.lines.push(format!("Studio: {}", r["text"].as_str().unwrap_or("it did not answer."))); }
             StudioOutcome::NothingChanged if cp.exact => out.lines.push("Studio: nothing there had changed since then.".into()),
-            StudioOutcome::NothingChanged | StudioOutcome::Restored => out.lines.push(format!("Studio: {}", r["text"].as_str().unwrap_or(""))),
+            StudioOutcome::NothingChanged | StudioOutcome::Restored => out.lines.push(format!("Studio: {}", r.text("text"))),
         }
         out.studio_done = out.studio_ok;
         out.lines.push(format!("Studio: Your scripts as they were are saved in {where_}."));

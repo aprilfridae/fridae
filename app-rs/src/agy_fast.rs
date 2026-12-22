@@ -18,6 +18,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::paths::{self, PATHS, Start};
+use crate::store_util::{err_json, lock};
 
 /// Key used inside every agent's `mcpServers` config and `--allowedTools` (`mcp__agy_fast`).
 pub const SERVER_NAME: &str = "agy_fast";
@@ -52,7 +53,7 @@ fn runtime_present() -> bool {
 /// Finds `node` and returns `(exe, major_version, raw_version_tag)` when Node.js >= 20 is available (600s cache).
 pub fn node_info() -> Option<(PathBuf, u32, String)> {
     {
-        let cache = NODE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = lock(&NODE_CACHE);
         if let Some((at, val)) = cache.as_ref()
             && (val.is_some() && at.elapsed() < NODE_CACHE_TTL || at.elapsed() < Duration::from_secs(30))
         {
@@ -71,7 +72,7 @@ pub fn node_info() -> Option<(PathBuf, u32, String)> {
         let major: u32 = raw.trim_start_matches('v').split('.').next()?.parse().ok()?;
         Some((exe, major, raw))
     })();
-    *NODE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), val.clone()));
+    *lock(&NODE_CACHE) = Some((Instant::now(), val.clone()));
     val
 }
 
@@ -171,10 +172,10 @@ pub fn set_enabled(on: bool) -> Value {
 /// Runs a live MCP `initialize` + `tools/list` handshake against `fridae-guard.mjs`.
 pub fn check_live() -> Value {
     let Some(entry) = mcp_entry(Some(&PATHS.work), false) else {
-        return json!({"ok": false, "error": "Requires Node.js >= 20 and bundled agy-fast runtime."});
+        return err_json("Requires Node.js >= 20 and bundled agy-fast runtime.");
     };
     let Some(cmd_str) = entry["command"].as_str() else {
-        return json!({"ok": false, "error": "Missing node path."});
+        return err_json("Missing node path.");
     };
     let mut cmd = Command::new(cmd_str);
     if let Some(args) = entry["args"].as_array() {
@@ -194,18 +195,18 @@ pub fn check_live() -> Value {
     paths::own_group(&mut cmd);
     let began = Instant::now();
     let Ok(mut child) = cmd.start() else {
-        return json!({"ok": false, "error": "Could not start agy-fast stdio process."});
+        return err_json("Could not start agy-fast stdio process.");
     };
     let pid = child.id();
     let Some(mut stdin) = child.stdin.take() else {
         paths::end_trees(&[pid]);
         let _ = child.wait();
-        return json!({"ok": false, "error": "Failed to open stdio pipe."});
+        return err_json("Failed to open stdio pipe.");
     };
     let Some(stdout) = child.stdout.take() else {
         paths::end_trees(&[pid]);
         let _ = child.wait();
-        return json!({"ok": false, "error": "Failed to capture stdout."});
+        return err_json("Failed to capture stdout.");
     };
 
     let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"fridae-check","version":"1.0"}}});
@@ -214,7 +215,7 @@ pub fn check_live() -> Value {
     if stdin.write_all(payload.as_bytes()).is_err() || stdin.flush().is_err() {
         paths::end_trees(&[pid]);
         let _ = child.wait();
-        return json!({"ok": false, "error": "Failed to send MCP handshake."});
+        return err_json("Failed to send MCP handshake.");
     }
 
     let (tx, rx) = std::sync::mpsc::channel();

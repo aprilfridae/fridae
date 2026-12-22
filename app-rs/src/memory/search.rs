@@ -15,7 +15,7 @@ use std::{
 use serde_json::{Value, json};
 
 use super::MemoryStore;
-use crate::{categories, store_util::{Fx, FxMap}};
+use crate::{categories, store_util::{Fx, FxMap, lock}};
 
 #[derive(Clone, Debug)]
 pub struct SearchHit {
@@ -210,7 +210,7 @@ fn memory_corpus(store: &MemoryStore) -> Arc<Corpus> {
     let rev = store.revision();
     let dir = store.dir();
     {
-        let guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&INDEX);
         if let Some(index) = guard.as_ref()
             && index.rev == rev
             && index.dir == dir
@@ -226,7 +226,7 @@ fn memory_corpus(store: &MemoryStore) -> Arc<Corpus> {
     INDEX_BUILDS.fetch_add(1, Ordering::Relaxed);
     let corpus = Arc::new(builder.finish());
     {
-        let mut guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&INDEX);
         *guard = Some(Index { dir: dir.to_path_buf(), rev, corpus: corpus.clone() });
     }
     corpus
@@ -369,7 +369,7 @@ fn collect_guides(dir: &Path, root: &Path, out: &mut CorpusBuilder, depth: usize
 
 fn guides_corpus(bundled: &Path) -> Arc<Corpus> {
     {
-        let guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&GUIDES_CACHE);
         if let Some(hit) = guard.iter().find(|c| c.dir == bundled)
             && hit.watch.as_ref().is_some_and(|w| !w.poll_dirty())
         {
@@ -379,7 +379,7 @@ fn guides_corpus(bundled: &Path) -> Arc<Corpus> {
     let mut fp = DirFingerprint::default();
     fingerprint_guides(bundled, 0, &mut fp);
     {
-        let mut guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&GUIDES_CACHE);
         if let Some(hit) = guard.iter_mut().find(|c| c.dir == bundled && c.fp == fp) {
             if hit.watch.is_none() {
                 hit.watch = arm_guides_watch(bundled);
@@ -392,7 +392,7 @@ fn guides_corpus(bundled: &Path) -> Arc<Corpus> {
     let corpus = Arc::new(builder.finish());
     let watch = arm_guides_watch(bundled);
     {
-        let mut guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&GUIDES_CACHE);
         if let Some(slot) = guard.iter_mut().find(|c| c.dir == bundled) {
             slot.fp = fp;
             slot.watch = watch;

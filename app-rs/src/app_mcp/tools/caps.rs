@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 use super::{READ_IDEM, ai_name, max_len, reads, words};
 use crate::app_mcp::{Call, Labels, Outcome, Summary, ToolDef, obj_schema, prop_str_max, tool_def, trim_opt_str};
 use crate::paths;
+use crate::store_util::Fields;
 
 /// How many models each AI shows when no `search` is given.
 const SHORT: usize = 12;
@@ -67,7 +68,7 @@ pub(crate) fn accounts_of(ai: &str) -> Vec<Value> {
     let mut out = vec![json!({"account": "", "label": "Your own account", "ready": true})];
     if crate::accounts::AIS.contains(&ai) {
         let state = crate::accounts::state();
-        for a in state[ai]["accounts"].as_array().into_iter().flatten() {
+        for a in state[ai].items("accounts") {
             if let Some(name) = a["name"].as_str() {
                 out.push(json!({"account": name, "label": format!("Account {}", a["n"].as_u64().unwrap_or(0)), "ready": a["ready"] == true}));
             }

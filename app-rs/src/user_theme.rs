@@ -21,6 +21,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{agents::BUS, paths};
+use crate::store_util::{Fields, err_json, lock};
 
 /// Maximum bytes read from any single user stylesheet (guards against accidentally symlinking a huge file).
 const MAX_CSS_BYTES: u64 = 256 * 1024;
@@ -202,7 +203,7 @@ pub fn load_file_prefs_in(dir: &Path) -> Prefs {
     {
         p.transparent = v["transparent"].as_bool().unwrap_or(false);
         p.frameless_linux = v["frameless_linux"].as_bool().unwrap_or(false);
-        p.active_user_theme = sanitize_slug(v["active_user_theme"].as_str().unwrap_or(""));
+        p.active_user_theme = sanitize_slug(v.text("active_user_theme"));
     }
     p
 }
@@ -235,7 +236,7 @@ fn write_prefs_in(dir: &Path, prefs: &Prefs) -> Result<(), String> {
 
 #[cfg(test)]
 pub fn save_prefs_in(dir: &Path, prefs: &Prefs) -> Result<(), String> {
-    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock(&SAVE_LOCK);
     write_prefs_in(dir, prefs)
 }
 
@@ -390,7 +391,7 @@ pub fn emit_reload() {
 }
 
 fn apply_set_in(dir: &Path, body: &Value) -> Result<Prefs, String> {
-    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock(&SAVE_LOCK);
     let mut prefs = load_file_prefs_in(dir);
     if let Some(a) = body.get("active").and_then(Value::as_str) {
         prefs.active_user_theme = sanitize_slug(a);
@@ -407,17 +408,17 @@ fn apply_set_in(dir: &Path, body: &Value) -> Result<Prefs, String> {
 
 pub fn handle_post(body: &Value) -> Value {
     let dir = config_dir();
-    match body["action"].as_str().unwrap_or("") {
+    match body.text("action") {
         "set" => {
             if let Err(e) = apply_set_in(&dir, body) {
-                return json!({ "ok": false, "error": e });
+                return err_json(e);
             }
             emit_reload();
             snapshot_in(&dir)
         }
         "init" => {
             if let Err(e) = init_templates_in(&dir) {
-                return json!({ "ok": false, "error": e });
+                return err_json(e);
             }
             if body["open"].as_bool().unwrap_or(false) {
                 let _ = paths::open_that(&dir);
@@ -427,7 +428,7 @@ pub fn handle_post(body: &Value) -> Value {
         }
         "open" => {
             if let Err(e) = fs::create_dir_all(&dir) {
-                return json!({ "ok": false, "error": format!("Could not create {}: {e}", dir.display()) });
+                return err_json(format!("Could not create {}: {e}", dir.display()));
             }
             let _ = paths::open_that(&dir);
             snapshot_in(&dir)
@@ -436,7 +437,7 @@ pub fn handle_post(body: &Value) -> Value {
             emit_reload();
             snapshot_in(&dir)
         }
-        other => json!({ "ok": false, "error": format!("Unknown user-theme action: {other}") }),
+        other => err_json(format!("Unknown user-theme action: {other}")),
     }
 }
 

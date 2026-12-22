@@ -6,7 +6,8 @@ use std::{collections::{HashMap, HashSet}, fs, io::Read, path::{Path, PathBuf}, 
 
 use serde_json::{Map, Value, json};
 
-use crate::{live::{debug_env, debug_path, is_link, is_picture_tool, lock, read_json_obj, under_key}, paths};
+use crate::{live::{debug_env, debug_path, is_link, is_picture_tool, read_json_obj, under_key}, paths};
+use crate::store_util::{Fields, lock};
 
 type Lists = HashMap<String, Vec<(String, String)>>;
 static MODELS: Mutex<Option<Lists>> = Mutex::new(None);
@@ -285,7 +286,7 @@ pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, 
 /// Writes `.agents/{mcp_config,hooks}.json` and builds CLI arguments for one `agy` turn.
 pub fn turn_args_allowing(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool, programs: &[String]) -> Vec<String> {
     write_servers(workspace, servers);
-    write_hooks(workspace, servers["rbxkit"]["env"]["RBXKIT_AGENT_ID"].as_str().unwrap_or(""));
+    write_hooks(workspace, servers["rbxkit"]["env"].text("RBXKIT_AGENT_ID"));
     let mut allowed: Vec<String> = servers.as_object().map(|s| s.keys().map(|n| format!("mcp({n}/*)")).collect()).unwrap_or_default();
     allowed.push(READ_ANY.into());
     let mut deny = denied();
@@ -400,7 +401,7 @@ pub fn strip_goal_markers(raw: &str) -> String {
 
 fn refused_card(step: &Value) -> Option<Value> {
     let info = &step["tool_info"];
-    let said = info["error"]["message"].as_str().unwrap_or("");
+    let said = info["error"].text("message");
     let command = info["parameters"]["CommandLine"].as_str().filter(|c| !c.trim().is_empty())?;
     (said.contains("unsandboxed") && said.contains("deny rule"))
         .then(|| json!({"command": command, "shown": crate::opencode::visible(command), "reason": ASK_ME_COMMAND_REASON, "once": false, "no_once": ASK_ME_COMMAND_WAY}))
@@ -449,7 +450,7 @@ pub fn hook_in_place(workspace: &Path) -> bool {
     let Some(ours) = crate::steer::hook_command("gemini", "x") else { return false };
     let prefix = &ours[..ours.len() - 1];
     let cfg = fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
-    cfg[HOOK_NAME]["PreInvocation"].as_array().into_iter().flatten().filter_map(|h| h["command"].as_str())
+    cfg[HOOK_NAME].items("PreInvocation").filter_map(|h| h["command"].as_str())
         .any(|c| c.strip_prefix(prefix).is_some_and(|id| !id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')))
 }
 
@@ -779,7 +780,7 @@ impl Turn {
                 out.push(Out::Pictures(pictures));
             }
         };
-        match e["event"].as_str().unwrap_or("") {
+        match e.text("event") {
             "init" => {
                 let model = e["init"]["model"].as_str().filter(|m| !m.is_empty());
                 if let Some(model) = model { out.push(Out::Model(model.into())); }
@@ -787,7 +788,7 @@ impl Turn {
             "step_update" => {
                 let index = step["step_index"].as_i64().unwrap_or(-1);
                 let done = step["state"] == "DONE";
-                match step["step_type"].as_str().unwrap_or("") {
+                match step.text("step_type") {
                     "tool" => {
                         let params = &step["tool_info"]["parameters"];
                         let name = step["tool_name"].as_str().or(step["tool_info"]["name"].as_str()).unwrap_or("");
@@ -805,7 +806,7 @@ impl Turn {
                             out.push(Out::Refused(vec![card]));
                         }
                         if done && params["ToolName"].as_str().is_some_and(is_picture_tool) {
-                            let pictures = pictures_in(step["tool_info"]["output"].as_str().unwrap_or(""));
+                            let pictures = pictures_in(step["tool_info"].text("output"));
                             if !pictures.is_empty() {
                                 out.push(Out::Pictures(pictures));
                             }
@@ -859,7 +860,7 @@ impl Turn {
                     }
                 }
                 check_pictures(&mut self.made, &mut out, ended);
-                let status = r["status"].as_str().unwrap_or("");
+                let status = r.text("status");
                 if let Some(quota) = self.quota_err.take() {
                     out.push(Out::Failed(quota));
                 } else if !matches!(status, "SUCCESS" | "") {

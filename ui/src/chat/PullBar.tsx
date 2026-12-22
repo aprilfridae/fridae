@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { cell } from "../store";
 import { pal, palView, closePalette } from "../palette/state";
 import { TabShape, drawerPaths, drawerRadius } from "./tab";
+import { line } from "../ui/icons";
 
 export const TAB_W = 148, TAB_H = 16, STIFF = 380, DAMP = 30, SWAP_FADE = 140;
 const TOP = 48, FOOT_W = 64, FOOT_H = 16, SHEET_STIFF = 580, SHEET_DAMP = 48.2;
@@ -18,8 +19,8 @@ export function stepSpring(
   if (tp !== undefined && s.p !== undefined && s.vp !== undefined) { s.vp += (kp * (tp - s.p) - cp * s.vp) * dt; s.p += s.vp * dt; }
 }
 
-const UP = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5l2.5-2.5L7 5.5" /></svg>;
-const DOWN = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5l2.5 2.5L7 3.5" /></svg>;
+const UP = line(9, 9, 1.5, "M2 5.5l2.5-2.5L7 5.5");
+const DOWN = line(9, 9, 1.5, "M2 3.5l2.5 2.5L7 3.5");
 
 function withFoot(w: number, h: number, at: { dx: number; dy?: number; k: number; flushLeft?: boolean }, f: number) {
   const p = drawerPaths(w, h, at);

@@ -11,6 +11,7 @@
 
 #[cfg(any(not(target_os = "linux"), test))]
 use crate::paths::Start;
+use crate::store_util::lock;
 #[cfg(any(not(target_os = "linux"), test))]
 use std::process::Command;
 use std::{
@@ -199,7 +200,7 @@ fn record_in(dir: &std::path::Path, owner: &str, pid: u32) {
     if app["started"].as_str().is_none_or(str::is_empty) {
         return;
     }
-    let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _l = lock(&LOCK);
     let file = mine_in(dir);
     let mut v = read_in(&file);
     v["app"] = app;
@@ -223,7 +224,7 @@ pub fn forget(pid: u32) {
 }
 
 fn forget_in(dir: &std::path::Path, pid: u32) {
-    let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _l = lock(&LOCK);
     let file = mine_in(dir);
     let mut v = read_in(&file);
     let Some(list) = v["processes"].as_array_mut() else { return };
@@ -258,7 +259,7 @@ fn reap_in(dir: &std::path::Path) -> usize {
     // takes its time) is done without it, so this run's first chats can note their processes meanwhile. Only the
     // files of other runs are acted on, and this run never writes those.
     let ledgers: Vec<(PathBuf, Value)> = {
-        let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _l = lock(&LOCK);
         #[cfg_attr(test, allow(unused_mut))]
         let mut files: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
         // the single ledger file of earlier versions

@@ -1,6 +1,7 @@
 //! Finished promo cards, media serving, file reveal/save/caption actions, and Setup's Promo engine install.
 
 use crate::{agents::{self, BUS}, attach, paths::{self, Start}};
+use crate::store_util::{Fields, StrErr, err_json, lock};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -156,7 +157,7 @@ fn save(card: &Value, extras: bool) -> Value {
     if dest.extension().is_none() { dest.set_extension("mp4"); }
     match copy_out(card, &dest, extras) {
         Ok(()) => json!({"ok": true, "path": dest.display().to_string()}),
-        Err(e) => json!({"ok": false, "error": e}),
+        Err(e) => err_json(e),
     }
 }
 
@@ -183,23 +184,23 @@ fn trash_path(dir: &Path, id: &str) -> PathBuf {
 
 fn delete_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>, rows: Vec<Value>) -> Value {
     let Some(card) = card_in(dir, id) else {
-        return json!({"ok": false, "error": "That short is no longer there."});
+        return err_json("That short is no longer there.");
     };
     let trash = trash_path(dir, id);
     if let Some(parent) = trash.parent()
         && let Err(e) = fs::create_dir_all(parent)
     {
-        return json!({"ok": false, "error": format!("Could not move short to trash: {e}")});
+        return err_json(format!("Could not move short to trash: {e}"));
     }
     let Ok(bytes) = serde_json::to_vec_pretty(&json!({"card": card, "rows": rows})) else {
-        return json!({"ok": false, "error": "Could not prepare short backup."});
+        return err_json("Could not prepare short backup.");
     };
     if !write_atomic(&trash, &bytes) {
-        return json!({"ok": false, "error": "Could not save short backup."});
+        return err_json("Could not save short backup.");
     }
     if let Err(e) = fs::remove_file(dir.join(format!("{id}.json"))) {
         let _ = fs::remove_file(&trash);
-        return json!({"ok": false, "error": format!("Could not delete the short: {e}")});
+        return err_json(format!("Could not delete the short: {e}"));
     }
     seen.remove(id);
     json!({"ok": true})
@@ -215,7 +216,7 @@ fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>)
     let card = v["card"].as_object().cloned().map(Value::Object).ok_or("That short cannot be brought back.")?;
     let rows = v["rows"].as_array().cloned().unwrap_or_default();
     let dst = dir.join(format!("{id}.json"));
-    let bytes = serde_json::to_vec_pretty(&card).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&card).str_err()?;
     if !write_atomic(&dst, &bytes) {
         return Err("Could not restore the short.".into());
     }
@@ -229,16 +230,16 @@ fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>)
 
 /// POST /api/promo {action: "reveal" | "save" | "caption" | "delete" | "restore", id, extras?, text?}
 pub fn act(body: &Value) -> Value {
-    let id = body["id"].as_str().unwrap_or("");
-    let action = body["action"].as_str().unwrap_or("");
+    let id = body.text("id");
+    let action = body.text("action");
     if action == "delete" {
         // Hold SEEN across card check -> cancel waiting rows -> trash write -> unlink so
         // concurrent double-delete cannot race and resurrect cancelled schedule rows.
         // Lock order is strictly SEEN -> SCHED_LOCK (shorts_publish never locks SEEN).
-        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = lock(&SEEN);
         let root = dir();
         if !valid_id(id) || card_in(&root, id).is_none() {
-            return json!({"ok": false, "error": "That short is no longer there."});
+            return err_json("That short is no longer there.");
         }
         let rows = crate::shorts_publish::cancel_waiting_for_short(id);
         let res = delete_card_in(&root, id, &mut seen, rows.clone());
@@ -248,26 +249,26 @@ pub fn act(body: &Value) -> Value {
         return res;
     }
     if action == "restore" {
-        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = lock(&SEEN);
         return match restore_card_in(&dir(), id, &mut seen) {
             Ok((card, rows)) => {
                 crate::shorts_publish::restore_waiting_rows(rows);
                 json!({"ok": true, "card": card})
             }
-            Err(e) => json!({"ok": false, "error": e}),
+            Err(e) => err_json(e),
         };
     }
-    let Some(card) = card(id) else { return json!({"ok": false, "error": "That promo is gone."}) };
+    let Some(card) = card(id) else { return err_json("That promo is gone.") };
     match action {
         "reveal" => json!({"ok": reveal(&card)}),
         "save" => save(&card, body["extras"].as_bool().unwrap_or(false)),
         "caption" => {
-            let text = body["text"].as_str().unwrap_or("");
+            let text = body.text("text");
             let on_disk = write_caption(&card, text);
-            let in_card = write_card_caption(&dir(), id, text, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
+            let in_card = write_card_caption(&dir(), id, text, &mut lock(&SEEN));
             json!({"ok": on_disk && in_card})
         }
-        _ => json!({"ok": false, "error": "Unknown action."}),
+        _ => err_json("Unknown action."),
     }
 }
 
@@ -302,7 +303,7 @@ pub fn dropped(files: Vec<PathBuf>) -> bool {
 }
 
 fn show(card: &Value) {
-    let target = card_route_target(card["agent"].as_str().unwrap_or(""), |id| agents::get(id).is_some());
+    let target = card_route_target(card.text("agent"), |id| agents::get(id).is_some());
     BUS.put("promo", json!({"agent": target, "card": card}));
 }
 
@@ -341,11 +342,11 @@ static SEEN: LazyLock<Mutex<HashMap<String, SystemTime>>> = LazyLock::new(|| Mut
 /// Watch `work/promo-cards/` for new or re-rendered promo cards and publish them to the UI bus.
 pub fn watch() {
     let dir = dir();
-    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = snapshot(&dir);
+    *lock(&SEEN) = snapshot(&dir);
     loop {
         thread::sleep(crate::agents::watch_nap());
         if !crate::extensions::enabled("shorts"){continue;}
-        let cards = changed_cards(&dir, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
+        let cards = changed_cards(&dir, &mut lock(&SEEN));
         for card in cards { show(&card); }
     }
 }
@@ -399,7 +400,7 @@ pub(crate) fn engine_line(line: &str) -> Option<EngineLine> {
     let v: Value = serde_json::from_str(line.trim()).ok().filter(Value::is_object)?;
     match v["step"].as_str() {
         Some(step) => Some(EngineLine::Progress(step.into(), v["fraction"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0))),
-        None => Some(EngineLine::Done(v["ready"].as_bool().unwrap_or(false), v["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())),
+        None => Some(EngineLine::Done(v["ready"].as_bool().unwrap_or(false), v.items("missing").filter_map(Value::as_str).map(str::to_string).collect())),
     }
 }
 
@@ -476,7 +477,7 @@ fn run_install() {
 
 /// POST /api/promo-engine {action: "status" | "install"}
 pub fn engine(body: &Value) -> Value {
-    match body["action"].as_str().unwrap_or("") {
+    match body.text("action") {
         "status" => engine_status(),
         "install" => {
             let start = {
@@ -488,7 +489,7 @@ pub fn engine(body: &Value) -> Value {
             if start { thread::spawn(run_install); }
             json!({"ok": true, "install": install_state()})
         }
-        _ => json!({"ok": false, "error": "Unknown action."}),
+        _ => err_json("Unknown action."),
     }
 }
 

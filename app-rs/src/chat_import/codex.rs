@@ -1,3 +1,4 @@
+use crate::store_util::Fields;
 use std::{
     collections::HashMap,
     fs,
@@ -36,7 +37,7 @@ fn asked(p: &Value) -> Option<String> {
     let text = match (p["type"].as_str()?, p["role"].as_str()) {
         ("item_completed", _) if p["item"]["type"] == "UserMessage" => words(&p["item"]["content"]),
         ("user_message", _) => {
-            let text = said(p["message"].as_str().unwrap_or(""));
+            let text = said(p.text("message"));
             let pictures = ["images", "local_images"].iter().any(|k| p[*k].as_array().is_some_and(|i| !i.is_empty()));
             if text.is_empty() && pictures { "Picture".into() } else { text }
         }
@@ -95,7 +96,7 @@ fn peek(path: &Path, names: &HashMap<String, String>) -> Option<Found> {
     }
     Some(Found {
         name: name_or(names.get(&id).map(String::as_str), &first),
-        origin: origin(meta["originator"].as_str().unwrap_or("")).into(),
+        origin: origin(meta.text("originator")).into(),
         ai: "chatgpt".into(),
         project: meta["cwd"].as_str().map(str::to_string),
         updated: last_said(path).unwrap_or_else(|| modified(path)),
@@ -171,16 +172,16 @@ enum Step {
 }
 
 fn item_steps(item: &Value, out: &mut Vec<(Style, Step)>) {
-    let call = item["id"].as_str().unwrap_or("").to_string();
+    let call = item.text("id").to_string();
     let failed = matches!(item["status"].as_str(), Some("failed" | "declined"));
     let mut tool = |name: &str, input: Value, answer: Value, error: bool| {
         out.push((Style::Items, Step::Tool(name.to_string(), input, call.clone())));
         out.push((Style::Items, Step::Out(call.clone(), answer, error)));
     };
-    match item["type"].as_str().unwrap_or("") {
+    match item.text("type") {
         "UserMessage" => out.push((Style::Items, Step::User(words(&item["content"])))),
         "AgentMessage" => {
-            let text = item["content"].as_array().into_iter().flatten().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+            let text = item.items("content").filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n\n");
             out.push((Style::Items, Step::Text(text)));
         }
         "CommandExecution" => {
@@ -217,21 +218,21 @@ fn answer(output: &Value) -> Value {
 
 fn steps(row: &Value, out: &mut Vec<(Style, Step)>) {
     let p = &row["payload"];
-    let call = p["call_id"].as_str().unwrap_or("").to_string();
-    match (row["type"].as_str(), p["type"].as_str().unwrap_or("")) {
+    let call = p.text("call_id").to_string();
+    match (row["type"].as_str(), p.text("type")) {
         (Some("event_msg"), "item_completed") => item_steps(&p["item"], out),
         (Some("event_msg"), "user_message") => out.push((Style::Events, Step::User(asked(p).unwrap_or_default()))),
         (Some("event_msg"), "thread_rolled_back") => out.push((Style::Raw, Step::Undo(p["num_turns"].as_u64().unwrap_or(0)))),
-        (Some("event_msg"), "error" | "stream_error") => out.push((Style::Raw, Step::Error(p["message"].as_str().unwrap_or("").into()))),
+        (Some("event_msg"), "error" | "stream_error") => out.push((Style::Raw, Step::Error(p.text("message").into()))),
         (Some("response_item"), "message") if p["role"] == "user" => out.push((Style::Raw, Step::User(asked(p).unwrap_or_default()))),
         (Some("response_item"), "message") if p["role"] == "assistant" => {
-            let text = p["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+            let text = p.items("content").filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n\n");
             out.push((Style::Raw, Step::Text(text)));
         }
         (Some("response_item"), "function_call" | "custom_tool_call") => {
             let name = p["name"].as_str().unwrap_or("tool");
             let name = if matches!(name, "shell" | "shell_command" | "exec_command" | "exec" | "container.exec") { "Bash" } else if name == "apply_patch" { "Edit" } else { name };
-            let input = if name == "Edit" { json!({"path": patched(p["input"].as_str().unwrap_or(""))}) } else { arguments(p) };
+            let input = if name == "Edit" { json!({"path": patched(p.text("input"))}) } else { arguments(p) };
             out.push((Style::Raw, Step::Tool(name.into(), input, call)));
         }
         (Some("response_item"), "local_shell_call") => out.push((Style::Raw, Step::Tool("Bash".into(), json!({"command": p["action"]["command"]}), call))),

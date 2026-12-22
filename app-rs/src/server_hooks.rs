@@ -38,8 +38,8 @@ use sha2::{Digest, Sha256};
 use crate::{
     agents, paths, remote_common as rc, server_agents,
     store_util::{
-        backup_corrupt_bytes, clamp_chars, clean_opt_line, err_json, from_json_lenient, opt_str,
-        parse_string_list, sanitize_single_line, set_bool,
+        Fields, StrErr, backup_corrupt_bytes, clamp_chars, clean_opt_line, err_json, from_json_lenient,
+        lock, opt_str, parse_string_list, sanitize_single_line, set_bool,
     },
     task_queue::{self, write_private_json_700},
 };
@@ -1004,7 +1004,7 @@ impl HookStore {
     /// Handles store-mutating API actions (`create_*`, `update_*`, `delete_*`, `toggle_*`, `rotate_secret`).
     /// (`test_outbound` and `test_mcp` perform I/O and are handled by the module-level `handle_post`.)
     pub fn handle_post(&mut self, body: &Value, now: i64) -> Value {
-        let action = body["action"].as_str().unwrap_or("").trim();
+        let action = body.text("action").trim();
         let res = match action {
             "create_inbound" => self.upsert_inbound(body, Some(now)),
             "update_inbound" => self.upsert_inbound(body, None),
@@ -1080,7 +1080,7 @@ impl HookStore {
 
     fn set_name(body: &Value, is_create: bool, dst: &mut String, create_err: &str, empty_err: &str) -> Result<(), String> {
         if is_create || body.get("name").and_then(Value::as_str).is_some() {
-            *dst = sanitize_single_line(body["name"].as_str().unwrap_or(""), MAX_NAME_CHARS);
+            *dst = sanitize_single_line(body.text("name"), MAX_NAME_CHARS);
             if dst.is_empty() { return Err(if is_create { create_err } else { empty_err }.into()); }
         }
         Ok(())
@@ -1160,7 +1160,7 @@ impl HookStore {
         Self::set_name(body, is_create, &mut ch.name, "Channel name is required (1 to 80 characters).", "Channel name cannot be empty.")?;
         set_bool(body, "enabled", &mut ch.enabled);
         if is_create || body.get("kind").and_then(Value::as_str).is_some() {
-            let k = body["kind"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+            let k = body.text("kind").trim().to_ascii_lowercase();
             if !VALID_OUTBOUND_KINDS.contains(&k.as_str()) {
                 return Err("Channel kind must be discord, slack, telegram, ntfy, or webhook.".into());
             }
@@ -1223,7 +1223,7 @@ impl HookStore {
         )?;
         let existing = idx.map(|i| &self.mcp_servers[i]);
         if is_create || body.get("name").and_then(Value::as_str).is_some() {
-            let name = validate_mcp_name(body["name"].as_str().unwrap_or(""))?;
+            let name = validate_mcp_name(body.text("name"))?;
             if self.mcp_servers.iter().enumerate().any(|(i, m)| Some(i) != idx && m.name == name) {
                 return Err(format!("An MCP server named `{name}` already exists."));
             }
@@ -1276,10 +1276,10 @@ impl HookStore {
             || SiteCredential { id: format!("cred_{}", rc::random_hex(6)), created_at: now, updated_at: now, ..Default::default() },
         )?;
         if is_create || body.get("domain").and_then(Value::as_str).is_some() {
-            cred.domain = normalize_cred_domain(body["domain"].as_str().unwrap_or(""))?;
+            cred.domain = normalize_cred_domain(body.text("domain"))?;
         }
         if is_create || body.get("label").and_then(Value::as_str).is_some() {
-            let lbl = sanitize_single_line(body["label"].as_str().unwrap_or(""), MAX_NAME_CHARS);
+            let lbl = sanitize_single_line(body.text("label"), MAX_NAME_CHARS);
             cred.label = if lbl.is_empty() { cred.domain.clone() } else { lbl };
         }
         if is_create {
@@ -1292,14 +1292,14 @@ impl HookStore {
             cred.login_url = if trimmed.is_empty() { String::new() } else { validate_mcp_http_url(trimmed)? };
         }
         if is_create || body.get("username").and_then(Value::as_str).is_some() {
-            let u = sanitize_single_line(body["username"].as_str().unwrap_or(""), 320);
+            let u = sanitize_single_line(body.text("username"), 320);
             if u.is_empty() {
                 return Err(if is_create { "Username or email is required." } else { "Username or email cannot be empty." }.into());
             }
             cred.username = u;
         }
         if is_create {
-            cred.password = clamp_chars(body["password"].as_str().unwrap_or(""), 1_024);
+            cred.password = clamp_chars(body.text("password"), 1_024);
             if cred.password.is_empty() { return Err("Password is required.".into()); }
         } else if let Some(raw_pw) = body.get("password").and_then(Value::as_str)
             && !raw_pw.is_empty()
@@ -1331,7 +1331,7 @@ static GLOBAL_STORE: LazyLock<Mutex<HookStore>> =
     LazyLock::new(|| Mutex::new(HookStore::open(default_store_path())));
 
 pub fn with_store<R>(f: impl FnOnce(&mut HookStore) -> R) -> R {
-    let mut guard = GLOBAL_STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock(&GLOBAL_STORE);
     f(&mut guard)
 }
 
@@ -1543,21 +1543,21 @@ fn prepare_inbound(
     if raw_body.len() > MAX_RAW_WEBHOOK_BYTES {
         return Err((
             413,
-            json!({"ok": false, "error": "Webhook payload too large (max 256 KiB)."}),
+            err_json("Webhook payload too large (max 256 KiB)."),
         ));
     }
     let key = hook_id.trim();
     let Some(hook) = store.inbound.iter().find(|h| h.id == key) else {
-        return Err((404, json!({"ok": false, "error": "Inbound webhook not found."})));
+        return Err((404, err_json("Inbound webhook not found.")));
     };
     if !verify_inbound_auth(&hook.secret, auth_header, hook_secret_header, hub_sig_header, raw_body) {
         return Err((
             401,
-            json!({"ok": false, "error": "Invalid or missing webhook secret/signature."}),
+            err_json("Invalid or missing webhook secret/signature."),
         ));
     }
     if !hook.enabled {
-        return Err((403, json!({"ok": false, "error": "Inbound webhook is disabled."})));
+        return Err((403, err_json("Inbound webhook is disabled.")));
     }
 
     let safe_event = sanitize_event_name(event_header);
@@ -1602,7 +1602,7 @@ fn finish_inbound_enqueue(resp: &Value, hook_id: String, record_hit: impl FnOnce
     if resp["ok"].as_bool() != Some(true) {
         return (500, err_json(resp["error"].as_str().unwrap_or("Failed to enqueue webhook task.")));
     }
-    let task_id = resp["task"]["id"].as_str().unwrap_or("").to_string();
+    let task_id = resp["task"].text("id").to_string();
     let hits = record_hit(&hook_id);
     (200, json!({"ok": true, "task_id": task_id, "hook_id": hook_id, "hits": hits}))
 }
@@ -1644,7 +1644,7 @@ pub fn handle_inbound_webhook(
     raw_body: &[u8],
 ) -> (u16, Value) {
     let prepared = {
-        let guard = GLOBAL_STORE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&GLOBAL_STORE);
         match prepare_inbound(&guard, hook_id, auth_header, hook_secret_header, hub_sig_header, event_header, raw_body) {
             Ok(p) => p,
             Err(resp) => return resp,
@@ -1679,7 +1679,7 @@ fn prune_rate_queue(q: &mut VecDeque<Instant>, now: Instant) {
 /// Returns `true` if `peer` is within the dedicated inbound webhook failure rate limit
 /// (15 failures per 5 minutes -> `false` => HTTP 429). Isolated from `web_ui::WebState`.
 pub fn check_webhook_rate(peer: &str) -> bool {
-    let mut map = WEBHOOK_RATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = lock(&WEBHOOK_RATE);
     let Some(q) = map.get_mut(peer) else { return true };
     prune_rate_queue(q, Instant::now());
     q.len() < MAX_WEBHOOK_FAILS
@@ -1687,7 +1687,7 @@ pub fn check_webhook_rate(peer: &str) -> bool {
 
 /// Records an inbound webhook authentication/routing failure (`401`/`403`/`404`) for `peer`.
 pub fn record_webhook_failure(peer: &str) {
-    let mut map = WEBHOOK_RATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = lock(&WEBHOOK_RATE);
     let now = Instant::now();
     if map.len() >= MAX_WEBHOOK_RATE_PEERS && !map.contains_key(peer) {
         map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= WEBHOOK_RATE_WINDOW));
@@ -1704,7 +1704,7 @@ pub fn record_webhook_failure(peer: &str) {
 
 /// Clears recorded webhook failures for `peer` after a valid webhook delivery.
 pub fn clear_webhook_failures(peer: &str) {
-    WEBHOOK_RATE.lock().unwrap_or_else(|e| e.into_inner()).remove(peer);
+    lock(&WEBHOOK_RATE).remove(peer);
 }
 
 // ------------------------------------------------------------------ Outbound Notifications
@@ -1712,7 +1712,7 @@ pub fn clear_webhook_failures(peer: &str) {
 fn http_agent(timeout_secs: u64) -> ureq::Agent {
     use ureq::tls::{TlsConfig, TlsProvider};
     static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let mut map = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = lock(&AGENTS);
     map.entry(timeout_secs)
         .or_insert_with(|| {
             ureq::Agent::config_builder()
@@ -2037,7 +2037,7 @@ fn telegram_post(bot_token: &str, method: &str, timeout_secs: u64, payload: Valu
         .header("User-Agent", "fridae-server-hooks")
         .send_json(payload)
         .map(|r| r.status().as_u16())
-        .map_err(|e| e.to_string())
+        .str_err()
 }
 
 fn telegram_send_typing(bot_token: &str, chat_id: &str) {
@@ -2111,7 +2111,7 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
     // Keep each Telegram conversation separate across restarts, even on a shared connection.
     static OPEN: Mutex<()> = Mutex::new(());
     let chat = {
-        let _lock = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = lock(&OPEN);
         let key = telegram_token_key(&format!("{bot_token}:{chat_id}:{}", ag.id));
         let path = paths::private_dir().join(format!("telegram-chat-{key}.json"));
         let saved = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok());
@@ -2176,8 +2176,8 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
 fn build_telegram_status_reply() -> String {
     let tasks_val = task_queue::list_json(None, None, None);
     let (mut queued, mut running, mut verifying, mut blocked) = (0usize, 0, 0, 0);
-    for t in tasks_val["tasks"].as_array().into_iter().flatten() {
-        match t["state"].as_str().unwrap_or("") {
+    for t in tasks_val.items("tasks") {
+        match t.text("state") {
             "queued" => queued += 1,
             "claimed" | "running" => running += 1,
             "verifying" => verifying += 1,
@@ -2273,7 +2273,7 @@ fn poll_telegram_channel(
     let allowed_chats = ch.effective_telegram_allowed_chats();
     if allowed_chats.is_empty() { return false; }
     let token_key = telegram_token_key(&token);
-    let offset = *offsets.lock().unwrap_or_else(|e| e.into_inner()).get(&token_key).unwrap_or(&0);
+    let offset = *lock(&offsets).get(&token_key).unwrap_or(&0);
     let url = format!("https://api.telegram.org/bot{token}/getUpdates?timeout=15&offset={offset}");
     let Ok(mut resp) = agent.get(&url).header("User-Agent", "fridae-server-hooks").call() else { return false };
     let status_code = resp.status().as_u16();
@@ -2288,7 +2288,7 @@ fn poll_telegram_channel(
     for upd in updates {
         if let Some(uid) = upd["update_id"].as_i64() {
             let next = uid.saturating_add(1);
-            let mut guard = offsets.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = lock(&offsets);
             let entry = guard.entry(token_key.clone()).or_insert(0);
             if next > *entry {
                 *entry = next;
@@ -2602,7 +2602,7 @@ pub fn list_json() -> Value {
 /// `rotate_secret`, `create_outbound`, `update_outbound`, `delete_outbound`, `toggle_outbound`,
 /// `test_outbound`, `create_mcp`, `update_mcp`, `delete_mcp`, `toggle_mcp`.
 pub fn handle_post(body: &Value) -> Value {
-    match body["action"].as_str().unwrap_or("").trim() {
+    match body.text("action").trim() {
         "test_outbound" => match opt_str(&body["id"]) {
             Some(id) => test_outbound_channel(&id),
             None => err_json("Missing channel id."),
@@ -2650,7 +2650,7 @@ static CHAT_SERVER_AGENT: LazyLock<Mutex<ChatAgentCache>> = LazyLock::new(|| Mut
 /// Associate a running chat ID with its persistent server agent ID so `agents::mcp_servers` merges custom MCPs.
 pub fn register_chat_agent(chat_id: &str, server_agent_id: &str) {
     if !chat_id.is_empty() && !server_agent_id.is_empty() {
-        CHAT_SERVER_AGENT.lock().unwrap_or_else(|e| e.into_inner()).insert(chat_id.to_string(), server_agent_id.to_string());
+        lock(&CHAT_SERVER_AGENT).insert(chat_id.to_string(), server_agent_id.to_string());
     }
 }
 
@@ -2660,9 +2660,7 @@ pub fn extra_mcp_servers_for_chat(chat_id: &str) -> Map<String, Value> {
     // Drop the cache lock before scanning `server_agents::list()` and populating via `register_chat_agent`;
     // chaining `.or_else(...)` directly onto `.lock()` keeps the MutexGuard alive and self-deadlocks on cache miss.
     let cached = {
-        CHAT_SERVER_AGENT
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        lock(&CHAT_SERVER_AGENT)
             .map
             .get(chat_id)
             .cloned()

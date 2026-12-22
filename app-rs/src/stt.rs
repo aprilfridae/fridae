@@ -3,6 +3,7 @@
 //! the knowledge index; the recording never leaves the computer.
 use crate::paths::{self, Start};
 use crate::{agents::BUS, attach, procs, promo::EngineLine};
+use crate::store_util::{err_json, lock};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -20,8 +21,6 @@ pub const MODEL_NAME: &str = "Parakeet TDT 0.6B v3";
 pub const MODEL_BYTES: u64 = 487_211_443;
 const TRANSCRIBE_WAIT: Duration = Duration::from_secs(180);
 const MAX_AUDIO: usize = 64 * 1024 * 1024;
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 /// The speech folder: the model under `models/`.
 pub fn dir() -> PathBuf {
@@ -307,7 +306,7 @@ fn ready(slot: &mut Option<Worker>) -> Result<&mut Worker, String> {
 /// The words in a WAV recording sent as base64 (or a `data:` URL). When the model is not here yet it is fetched
 /// first: then `downloading` is true, and the page asks again once `/api/stt` says the model is in.
 pub fn transcribe(data: &str) -> Value {
-    let Some(bytes) = attach::decode(data).filter(|b| b.len() <= MAX_AUDIO) else { return json!({"ok": false, "error": "The recording could not be read."}) };
+    let Some(bytes) = attach::decode(data).filter(|b| b.len() <= MAX_AUDIO) else { return err_json("The recording could not be read.") };
     if !model_present() || lock(&SETUP).running {
         let st = setup();
         return json!({"ok": false, "downloading": true, "fraction": st["fraction"], "error": st["error"]});
@@ -317,7 +316,7 @@ pub fn transcribe(data: &str) -> Value {
         Ok(v) => v,
         Err(e) => {
             *slot = None;
-            json!({"ok": false, "error": e})
+            err_json(e)
         }
     }
 }

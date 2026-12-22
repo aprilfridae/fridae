@@ -61,6 +61,7 @@ mod tests {
 
 mod providers;
 use crate::{github, paths, projects};
+use crate::store_util::{Fields, err_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -133,10 +134,10 @@ pub(crate) fn forget(project: &str) {
     }
 }
 pub fn handle(body: &Value) -> Value {
-    handle_checked(body).unwrap_or_else(|e| json!({"ok":false,"error":e}))
+    handle_checked(body).unwrap_or_else(|e| err_json(e))
 }
 fn handle_checked(body: &Value) -> Result<Value, String> {
-    let field = |key: &str| body[key].as_str().unwrap_or("").trim();
+    let field = |key: &str| body.text(key).trim();
     let project = field("project");
     let provider = field("provider");
     let action = field("action");

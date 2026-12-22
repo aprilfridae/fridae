@@ -25,6 +25,7 @@ use crate::{
     remote_common::{self as rc, DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT, unix_now as now},
     store_util,
 };
+use crate::store_util::{Fields, StrErr, lock};
 
 /// The guarded setting that keeps network access on across restarts.
 const SETTING: &str = "remote_listen";
@@ -129,7 +130,7 @@ impl Pairing {
     pub fn load(dir: &Path) -> Pairing {
         let file = dir.join("devices.json");
         let v: Value = store_util::read_json_or_default(&file);
-        let devices = v["devices"].as_array().into_iter().flatten().filter_map(|d| {
+        let devices = v.items("devices").filter_map(|d| {
             let mut dev: Device = serde_json::from_value(d.clone()).ok()?;
             (dev.hash.len() == 64).then(|| { dev.saved_seen = dev.last_seen; dev })
         }).collect();
@@ -528,7 +529,7 @@ pub mod cert {
         static READ: Mutex<Vec<(String, Identity)>> = Mutex::new(Vec::new());
         let fp = rc::hex(&Sha256::digest(der));
         let which = format!("{fp}:{}", rc::hex(&Sha256::digest(key)));
-        let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+        let mut read = lock(&READ);
         if let Some((_, identity)) = read.iter().find(|(w, _)| *w == which) {
             return Ok(Cert { identity: identity.clone(), fp });
         }
@@ -879,7 +880,7 @@ const MAX_KEEPALIVE_REQUESTS: usize = 100;
 
 fn auth_device<S: Read + Write>(ctx: &Ctx, slot: &Slot, r: &mut io::BufReader<&mut S>, head: &Head) -> Option<String> {
     let token = head.get("Authorization").strip_prefix("Bearer ").map(str::trim).unwrap_or("");
-    let device = (!token.is_empty()).then(|| ctx.pairing.lock().unwrap_or_else(|e| e.into_inner()).device_of(token, now())).flatten();
+    let device = (!token.is_empty()).then(|| lock(&ctx.pairing).device_of(token, now())).flatten();
     let Some(device) = device else {
         // a small body is read first: a connection closed with bytes unread is reset, and on a Mac the reset
         // can reach the other computer before the answer does
@@ -899,7 +900,7 @@ fn read_json_req<R: BufRead>(r: &mut R, slot: &Slot, head: &Head, limit: usize) 
 
 /// Serve one or more HTTP/1.1 requests on a connection (keep-alive when the client asks and the response has explicit framing).
 fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
-    let lock = || ctx.pairing.lock().unwrap_or_else(|e| e.into_inner());
+    let lock = || lock(&ctx.pairing);
     let mut r = io::BufReader::with_capacity(8 * 1024, s);
     for req_idx in 0..MAX_KEEPALIVE_REQUESTS {
         if req_idx > 0 {
@@ -922,11 +923,11 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
             }
             ("POST", "/remote/pair") => {
                 let Some((body_ok, v)) = read_json_req(&mut r, slot, &head, 16 * 1024) else { return };
-                let (device, proof) = (v["device_id"].as_str().unwrap_or(""), v["proof"].as_str().unwrap_or(""));
+                let (device, proof) = (v.text("device_id"), v.text("proof"));
                 // the slow proof is worked out with the lock let go: every other remote call (and the page's) needs it
                 let code = (rc::id_ok(device) && proof.len() == 64).then(|| lock().code_text()).flatten();
                 let made = code.map(|c| { let p = rc::proof(&c, &ctx.fp, device); (c, p) });
-                let paired = lock().pair_made(device, v["device_name"].as_str().unwrap_or(""), proof, made.as_ref().map(|(c, p)| (c.as_str(), p)), now());
+                let paired = lock().pair_made(device, v.text("device_name"), proof, made.as_ref().map(|(c, p)| (c.as_str(), p)), now());
                 keep_going = keep_alive && body_ok;
                 let resp = paired.map_or_else(rc::err_json, |(token, confirm)| json!({"ok": true, "token": token, "host_id": ctx.id, "confirm": confirm}));
                 answer_ka(r.get_mut(), 200, &resp, keep_going);
@@ -934,8 +935,8 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
             ("POST", "/remote/ask") => {
                 let Some((body_ok, v)) = read_json_req(&mut r, slot, &head, 16 * 1024) else { return };
                 let Some(peer) = slot.peer().filter(|ip| home_network(*ip)) else { return answer(r.get_mut(), 403, &rc::err_json(NOT_HOME)) };
-                let (addr, raw_name) = (rc::plain_ip(peer), v["device_name"].as_str().unwrap_or(""));
-                let asked = lock().ask(v["device_id"].as_str().unwrap_or(""), raw_name, &addr, now(), headless());
+                let (addr, raw_name) = (rc::plain_ip(peer), v.text("device_name"));
+                let asked = lock().ask(v.text("device_id"), raw_name, &addr, now(), headless());
                 let name = shown_name(raw_name);
                 keep_going = keep_alive && body_ok;
                 let resp = match asked {
@@ -954,7 +955,7 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
             }
             ("POST", "/remote/ask/wait") => {
                 let Some((body_ok, v)) = read_json_req(&mut r, slot, &head, 4 * 1024) else { return };
-                let state = lock().ask_state(v["req"].as_str().unwrap_or(""), v["key"].as_str().unwrap_or(""), now());
+                let state = lock().ask_state(v.text("req"), v.text("key"), now());
                 keep_going = keep_alive && body_ok;
                 answer_ka(r.get_mut(), 200, &state, keep_going);
             }
@@ -962,11 +963,11 @@ fn serve<S: Read + Write>(ctx: &Ctx, slot: &Slot, s: &mut S) {
                 let Some(device) = auth_device(ctx, slot, &mut r, &head) else { return };
                 let Some((body_ok, v)) = read_json_req(&mut r, slot, &head, 16 * 1024) else { return };
                 let hex_ok = |t: &str| (1..=128).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit());
-                let (fp, tok) = (v["fp"].as_str().unwrap_or(""), v["token"].as_str().unwrap_or(""));
+                let (fp, tok) = (v.text("fp"), v.text("token"));
                 let port = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0);
                 let kept = match (port, slot.peer().map(rc::plain_ip)) {
                     (Some(port), Some(addr)) if hex_ok(fp) && hex_ok(tok) => {
-                        (ctx.offered)(&Offer { id: device, name: store_util::sanitize_single_line(v["name"].as_str().unwrap_or(""), 80), addr, port, fp: fp.to_ascii_lowercase(), token: tok.into() })
+                        (ctx.offered)(&Offer { id: device, name: store_util::sanitize_single_line(v.text("name"), 80), addr, port, fp: fp.to_ascii_lowercase(), token: tok.into() })
                     }
                     _ => false,
                 };
@@ -1040,7 +1041,7 @@ impl Conns {
         Arc::new(Conns { list: Mutex::new(Default::default()), wake: std::sync::Condvar::new(), next: AtomicU64::new(0), closed: AtomicBool::new(false), read_limit })
     }
 
-    fn list(&self) -> MutexGuard<'_, std::collections::HashMap<u64, Entry>> { self.list.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn list(&self) -> MutexGuard<'_, std::collections::HashMap<u64, Entry>> { lock(&self.list) }
 
     /// A place for a new connection from `peer`, or None when there is no room for it: a few at once is all a
     /// person's computers need, so more is turned away rather than run the host out of threads.
@@ -1252,7 +1253,7 @@ pub fn listen(ctx: Arc<Ctx>, cert: &cert::Cert, ip: &str, ports: std::ops::Range
     let cred = tls_for(cert)?;
     let tcp = bind_first(ip, ports)?;
     rc::no_delay(&tcp);
-    let port = tcp.local_addr().map_err(|e| e.to_string())?.port();
+    let port = tcp.local_addr().str_err()?.port();
     let stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
     let (mut discover_port, mut warning) = (None, None);
@@ -1369,8 +1370,8 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State { on: None, fp: None, error: None });
 static PAIRING: LazyLock<Arc<Mutex<Pairing>>> = LazyLock::new(|| Arc::new(Mutex::new(Pairing::load(&rc::dir()))));
 
-fn state_lock() -> MutexGuard<'static, State> { STATE.lock().unwrap_or_else(|e| e.into_inner()) }
-fn pairing_lock() -> MutexGuard<'static, Pairing> { PAIRING.lock().unwrap_or_else(|e| e.into_inner()) }
+fn state_lock() -> MutexGuard<'static, State> { lock(&STATE) }
+fn pairing_lock() -> MutexGuard<'static, Pairing> { lock(&PAIRING) }
 fn setting_on() -> bool { crate::paths::setting(SETTING).as_bool() == Some(true) }
 
 /// At launch: listen when the user left network access on.
@@ -1389,8 +1390,8 @@ fn turn_on(st: &mut State) {
         };
         let me = rc::identity();
         let ctx = Arc::new(Ctx {
-            pairing: PAIRING.clone(), fp: cert.fp.clone(), id: me["id"].as_str().unwrap_or("").into(),
-            name: Box::new(|| rc::identity()["name"].as_str().unwrap_or("").into()),
+            pairing: PAIRING.clone(), fp: cert.fp.clone(), id: me.text("id").into(),
+            name: Box::new(|| rc::identity().text("name").into()),
             backend: Box::new(crate::server::local), read_limit: READ_LIMIT,
             offered: Box::new(|o| crate::remote_client::take_offer(crate::remote_client::book(), o)),
         });
@@ -1424,15 +1425,15 @@ pub fn api_get() -> Value { state_json(&state_lock()) }
 /// from the user's presses in Settings only (the setting is guarded, so no AI turns it on through the settings file).
 pub fn api_post(body: &Value) -> Value {
     let mut st = state_lock();
-    match body["action"].as_str().unwrap_or("") {
+    match body.text("action") {
         "on" => { crate::paths::update_config(|cfg| cfg.insert(SETTING.into(), json!(true))); turn_on(&mut st); }
         "off" => { crate::paths::update_config(|cfg| cfg.insert(SETTING.into(), json!(false))); turn_off(&mut st); }
         "code" if st.on.is_some() => { pairing_lock().new_code(now()); }
         "cancel-code" => pairing_lock().cancel_code(),
         // this computer's name, here and on the user's other computers (blank: the system's own)
-        "rename" => rc::set_name(body["name"].as_str().unwrap_or("")),
+        "rename" => rc::set_name(body.text("name")),
         "revoke" => {
-            let device = body["device"].as_str().unwrap_or("");
+            let device = body.text("device");
             pairing_lock().revoke(device);
             // what that computer has open now ends too
             if let Some(l) = &st.on { l.conns.shut_device(device); }
@@ -1447,7 +1448,7 @@ pub fn asks_waiting() -> Value { pairing_lock().asks_json(now()) }
 
 /// POST /api/remote/answer `{req, allow}`: the user's Allow or Don't allow.
 pub fn answer_asker(body: &Value) -> Value {
-    let ok = pairing_lock().answer_ask(body["req"].as_str().unwrap_or(""), body["allow"] == true, now());
+    let ok = pairing_lock().answer_ask(body.text("req"), body["allow"] == true, now());
     json!({"ok": ok, "error": if ok { Value::Null } else { json!("That request has run out. Ask again from the other computer.") }})
 }
 

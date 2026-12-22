@@ -35,6 +35,7 @@ use crate::{
     chat_tree::{self, ChatTree},
     projects,
 };
+use crate::store_util::lock;
 
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(300);
 const INITIAL_DELAY: Duration = Duration::from_secs(5);
@@ -89,8 +90,8 @@ pub(crate) fn sweep_merged() -> CleanupReport {
 
 /// Let the background watcher sweep soon (for example just after a turn ends).
 pub(crate) fn wake() {
-    let (lock, cv) = &WAKE;
-    let mut n = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (mutex, cv) = &WAKE;
+    let mut n = lock(mutex);
     *n = n.wrapping_add(1);
     cv.notify_all();
 }
@@ -101,8 +102,8 @@ pub(crate) fn start_watcher() {
         return;
     }
     thread::spawn(|| {
-        let (lock, cv) = &WAKE;
-        let mut seen = *lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (mutex, cv) = &WAKE;
+        let mut seen = *lock(mutex);
         let mut wait = INITIAL_DELAY;
         loop {
             let deadline = Instant::now() + wait;
@@ -114,7 +115,7 @@ pub(crate) fn start_watcher() {
                 if now >= deadline {
                     break;
                 }
-                let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let g = lock(mutex);
                 if *g != seen {
                     seen = *g;
                     break;

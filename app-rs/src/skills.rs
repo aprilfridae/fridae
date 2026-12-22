@@ -14,6 +14,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::paths::{self, PATHS};
+use crate::store_util::{Fields, err_json, lock};
 
 const KEEP: Duration = Duration::from_secs(600);
 const LIMIT: Duration = Duration::from_secs(8);
@@ -55,8 +56,6 @@ const STOP: &[&str] = &[
 type Print = (Vec<Option<SystemTime>>, u64);
 type PrintOf = Arc<dyn Fn() -> Print + Send + Sync>;
 type Load<V> = Box<dyn FnOnce() -> Option<V> + Send>;
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 struct Kept<V> {
     made: Instant,
@@ -314,11 +313,11 @@ struct Index {
 
 impl Index {
     fn from_json(v: &Value) -> Index {
-        let text = |e: &Value, k: &str| e[k].as_str().unwrap_or("").to_string();
+        let text = |e: &Value, k: &str| e.text(k).to_string();
         let entries: Vec<Entry> = v.as_array().into_iter().flatten()
             .filter(|e| e["id"].as_str().is_some_and(|i| !i.is_empty()))
             .map(|e| {
-                let examples: Vec<String> = e["examples"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                let examples: Vec<String> = e.items("examples").filter_map(Value::as_str).map(str::to_string).collect();
                 let (id, description) = (text(e, "id"), text(e, "description"));
                 let all = format!("{} {} {}", id.replace(['-', ':', '_'], " "), description, examples.join(" "));
                 Entry {
@@ -631,7 +630,7 @@ fn cli(args: &[&str]) -> Option<String> {
 }
 
 fn cli_json(args: &[&str]) -> Option<Value> { serde_json::from_str(cli(args)?.trim()).ok() }
-fn refusal(why: &str) -> Value { json!({"ok": false, "error": why}) }
+fn refusal(why: &str) -> Value { err_json(why) }
 
 pub fn api_get() -> Value {
     let (skills, pending) = (cli_json(&["index", "--json"]), cli_json(&["pending", "--json"]));
@@ -645,8 +644,8 @@ pub fn api_get() -> Value {
 }
 
 pub fn api_post(body: &Value) -> Value {
-    match body["action"].as_str().unwrap_or("") {
-        "decide" => decide(body["id"].as_str().unwrap_or(""), body["choice"].as_str().unwrap_or(""), body["merged"].as_str().unwrap_or("")),
+    match body.text("action") {
+        "decide" => decide(body.text("id"), body.text("choice"), body.text("merged")),
         "accept_all" => accept_all(),
         "check_notes" => check_notes(),
         "sorted_seen" => { paths::update_config(|c| { c.remove(SORTED_KEY); }); json!({"ok": true}) }
@@ -660,7 +659,7 @@ pub fn api_post(body: &Value) -> Value {
 
 fn changes_app_skill(dec: &Value, choice: &str, index: &Value) -> bool {
     if !matches!(choice, "replace" | "merge") || dec["kind"] == "note" { return false; }
-    let (a, a_dir) = (dec["a"].as_str().unwrap_or(""), dec["a_dir"].as_str().unwrap_or(""));
+    let (a, a_dir) = (dec.text("a"), dec.text("a_dir"));
     index.as_array().into_iter().flatten().filter(|s| s["owner"] == "app").any(|s| {
         (!a_dir.is_empty() && s["dir"].as_str() == Some(a_dir)) || (!a.is_empty() && s["id"].as_str().is_some_and(|id| id.eq_ignore_ascii_case(a)))
     })
@@ -716,7 +715,7 @@ fn accept_all() -> Value {
             failed.push(json!({"id": id, "error": if index.is_null() { "The skills could not be read." } else { APP_SKILL }}));
             continue;
         }
-        let out = settle(id, &choice, d["recommendation"]["merged"].as_str().unwrap_or(""));
+        let out = settle(id, &choice, d["recommendation"].text("merged"));
         if out["ok"] == true {
             done.push(id.to_string());
         } else {
@@ -791,7 +790,7 @@ pub(crate) fn frame(word: &str, a: &str, b: &str, mark: &str) -> String {
 }
 
 fn prompt_for(dec: &Value, a: &str, b: &str) -> String {
-    if dec["kind"] == "note" { note_advice_prompt(dec["relation"].as_str().unwrap_or(""), a, b) } else { advice_prompt(a, b) }
+    if dec["kind"] == "note" { note_advice_prompt(dec.text("relation"), a, b) } else { advice_prompt(a, b) }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -804,9 +803,9 @@ pub struct Advice {
 pub fn parse_advice(text: &str) -> Option<Advice> {
     let v: Value = serde_json::from_str(text.get(text.find('{')?..=text.rfind('}')?)?).ok()?;
     let choice = v["choice"].as_str().map(str::trim).filter(|c| ADVICE.contains(c))?.to_string();
-    let merged = if choice == "merge" { v["merged"].as_str().unwrap_or("").trim().to_string() } else { String::new() };
+    let merged = if choice == "merge" { v.text("merged").trim().to_string() } else { String::new() };
     if choice == "merge" && merged.is_empty() { return None; }
-    Some(Advice { choice, why: v["why"].as_str().unwrap_or("").trim().to_string(), merged })
+    Some(Advice { choice, why: v.text("why").trim().to_string(), merged })
 }
 
 pub(crate) fn side_text(path: &str) -> Option<(String, bool)> {
@@ -828,7 +827,7 @@ pub fn advise_open() {
         let stop = crate::agents::shutting;
         let advise = |prompt: &str| crate::compact::skill_advice(prompt, &stop);
         {
-            let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+            let mut tried = lock(&TRIED);
             let tried = tried.get_or_insert_with(HashMap::new);
             while !stop() && advise_next(&advise, tried) {}
         }
@@ -837,19 +836,19 @@ pub fn advise_open() {
 }
 
 fn tried_key(d: &Value) -> String {
-    format!("{}\u{0}{}\u{0}{}", d["id"].as_str().unwrap_or(""), d["a_hash"].as_str().unwrap_or(""), d["b_hash"].as_str().unwrap_or(""))
+    format!("{}\u{0}{}\u{0}{}", d.text("id"), d.text("a_hash"), d.text("b_hash"))
 }
 
 fn advise_next(advise: &dyn Fn(&str) -> crate::compact::Outcome, tried: &mut HashMap<String, Instant>) -> bool {
     let Some(open) = open_decisions() else { return false };
     let Some(dec) = open.iter().find(|d| {
-        !d["id"].as_str().unwrap_or("").is_empty()
+        !d.text("id").is_empty()
             && d["recommendation"].is_null()
             && tried.get(&tried_key(d)).is_none_or(|t| t.elapsed() >= RETRY)
     }) else { return false };
-    let id = dec["id"].as_str().unwrap_or("").to_string();
+    let id = dec.text("id").to_string();
     tried.insert(tried_key(dec), Instant::now());
-    let (Some((a, cut_a)), Some((b, cut_b))) = (side_text(dec["a_dir"].as_str().unwrap_or("")), side_text(dec["b_dir"].as_str().unwrap_or(""))) else {
+    let (Some((a, cut_a)), Some((b, cut_b))) = (side_text(dec.text("a_dir")), side_text(dec.text("b_dir"))) else {
         return true;
     };
     let Some(s) = advise(&prompt_for(dec, &a, &b)).summary else { return true };

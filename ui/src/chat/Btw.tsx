@@ -7,6 +7,7 @@ import { poke } from "./chatStore";
 import { md } from "./md";
 import { wireChips } from "./appTools";
 import { Sprout } from "./Sprout";
+import { line } from "../ui/icons";
 
 type Item = { bid: string; question: string; state: "asking" | "done" | "failed"; answer?: string; error?: string; quote?: string };
 export type BtwQuoteSource = { range?: Range | null; rowKey?: string };
@@ -365,7 +366,7 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
           <span class="btw-title">By the way</span>
           <span class="btw-sub">Answered aside. The work goes on, and none of this joins the chat.</span>
           {b.items.length > 0 && <button class="linkish" id="btw-clear" onClick={() => { b.items = []; closeBtw(p); }}>Clear</button>}
-          <button class="btw-x" id="btw-close" aria-label="Close side questions" title="Close" onClick={() => closeBtw(p)}><svg width="10" height="10" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1.5 1.5l6 6M7.5 1.5l-6 6" /></svg></button>
+          <button class="btw-x" id="btw-close" aria-label="Close side questions" title="Close" onClick={() => closeBtw(p)}>{line(10, 9, 1.6, "M1.5 1.5l6 6M7.5 1.5l-6 6")}</button>
         </div>
         <div class="btw-list" ref={list}>
           {b.items.length === 0 ? (

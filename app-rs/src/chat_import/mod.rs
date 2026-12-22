@@ -14,6 +14,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
 use crate::{agents, chat_db::ChatDb, paths, projects};
+use crate::store_util::{Fields, StrErr, err_json, lock};
 
 mod claude_code;
 mod codex;
@@ -216,7 +217,7 @@ pub fn from_fridae(text: &str) -> bool {
 
 pub fn read_only(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
-    conn.busy_timeout(std::time::Duration::from_secs(4)).map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_secs(4)).str_err()?;
     Ok(conn)
 }
 
@@ -234,7 +235,7 @@ pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Option<R>
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(i) else { break };
                     if let Some(r) = work(item) {
-                        out.lock().unwrap_or_else(|e| e.into_inner()).push((i, r));
+                        lock(&out).push((i, r));
                     }
                 }
             });
@@ -319,14 +320,14 @@ fn read_ledger() -> Result<BTreeMap<String, String>, String> {
 }
 
 fn write_ledger(l: &BTreeMap<String, String>) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(l).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(l).str_err()?;
     paths::write_atomic_file(&ledger_path(), &bytes, false).map_err(|e| format!("Couldn't note the imported chats: {e}"))
 }
 
 static LEDGER_LOCK: Mutex<()> = Mutex::new(());
 
 fn note(keys: Vec<String>, chat: &str) -> Result<(), String> {
-    let _one = LEDGER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&LEDGER_LOCK);
     let mut ledger = read_ledger()?;
     for k in keys {
         ledger.insert(k, chat.to_string());
@@ -406,13 +407,13 @@ static PICKED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::defaul
 fn pick() -> Value {
     let picked = paths::dialog::Dialog::new().title("Choose a ChatGPT or Claude export").directory(paths::home_dir().join("Downloads")).filter("Chat export", &["zip", "json"]).pick_file();
     let Some(path) = picked else { return json!({"ok": true, "cancelled": true}) };
-    PICKED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
+    lock(&PICKED).insert(path.clone());
     scan("export", Some(&path))
 }
 
 fn picked(path: &str) -> Option<PathBuf> {
     let path = PathBuf::from(path);
-    PICKED.lock().unwrap_or_else(|e| e.into_inner()).contains(&path).then_some(path)
+    lock(&PICKED).contains(&path).then_some(path)
 }
 
 fn scan(source: &str, file: Option<&Path>) -> Value {
@@ -429,7 +430,7 @@ fn scan(source: &str, file: Option<&Path>) -> Value {
             }
             out
         }
-        Err(e) => json!({"ok": false, "error": e}),
+        Err(e) => err_json(e),
     }
 }
 
@@ -458,7 +459,7 @@ static JOB: LazyLock<Mutex<Job>> = LazyLock::new(Default::default);
 static STOP: AtomicBool = AtomicBool::new(false);
 
 fn job() -> std::sync::MutexGuard<'static, Job> {
-    JOB.lock().unwrap_or_else(|e| e.into_inner())
+    lock(&JOB)
 }
 
 struct Ended;
@@ -479,18 +480,18 @@ impl Drop for Ended {
 
 fn start(source: &str, file: Option<PathBuf>, ids: Vec<String>, places: HashMap<String, String>) -> Value {
     if source != "export" && !SOURCES.iter().any(|(id, _)| *id == source) {
-        return json!({"ok": false, "error": "fridae can't import from there."});
+        return err_json("fridae can't import from there.");
     }
     if source == "export" && file.is_none() {
-        return json!({"ok": false, "error": "Choose the export file first."});
+        return err_json("Choose the export file first.");
     }
     if ids.is_empty() {
-        return json!({"ok": false, "error": "Choose at least one chat."});
+        return err_json("Choose at least one chat.");
     }
     {
         let mut j = job();
         if j.running {
-            return json!({"ok": false, "error": "An import is already running."});
+            return err_json("An import is already running.");
         }
         *j = Job { running: true, source: source.to_string(), total: ids.len(), ..Job::default() };
     }
@@ -623,17 +624,17 @@ pub fn status() -> Value {
 }
 
 pub fn api(body: &Value) -> Value {
-    let word = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    let word = |k: &str| body.text(k).to_string();
     let source = word("source");
     match word("action").as_str() {
         "status" => status(),
         "pick" => pick(),
         "scan" => match (source.as_str(), picked(&word("file"))) {
-            ("export", None) => json!({"ok": false, "error": "Choose the export file first."}),
+            ("export", None) => err_json("Choose the export file first."),
             (_, file) => scan(&source, file.as_deref().filter(|_| source == "export")),
         },
         "import" => {
-            let ids = body["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<HashSet<_>>();
+            let ids = body.items("ids").filter_map(Value::as_str).map(str::to_string).collect::<HashSet<_>>();
             let places = body["places"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((folder_key(k), v.as_str()?.to_string()))).collect();
             start(&source, picked(&word("file")), ids.into_iter().collect(), places)
         }
@@ -641,7 +642,7 @@ pub fn api(body: &Value) -> Value {
             STOP.store(true, Ordering::SeqCst);
             json!({"ok": true, "job": job().json()})
         }
-        _ => json!({"ok": false, "error": "fridae doesn't know that action."}),
+        _ => err_json("fridae doesn't know that action."),
     }
 }
 

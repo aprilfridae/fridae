@@ -1,3 +1,4 @@
+use crate::store_util::Fields;
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -195,14 +196,14 @@ fn steps(row: &Value) -> Vec<Step> {
     }
     let mut out = Vec::new();
     let failed = row["isApiErrorMessage"] == true;
-    for b in row["message"]["content"].as_array().into_iter().flatten() {
+    for b in row["message"].items("content") {
         match (row["type"].as_str(), b["type"].as_str()) {
             (Some("assistant"), Some("text")) => {
-                let text = b["text"].as_str().unwrap_or("").to_string();
+                let text = b.text("text").to_string();
                 out.push(if failed { Step::Error(text) } else { Step::Text(text) });
             }
-            (Some("assistant"), Some("tool_use" | "server_tool_use")) => out.push(Step::Tool(b["name"].as_str().unwrap_or("").into(), b["input"].clone(), b["id"].as_str().unwrap_or("").into())),
-            (Some("user"), Some("tool_result")) => out.push(Step::Out(b["tool_use_id"].as_str().unwrap_or("").into(), short(&b["content"]), b["is_error"] == true)),
+            (Some("assistant"), Some("tool_use" | "server_tool_use")) => out.push(Step::Tool(b.text("name").into(), b["input"].clone(), b.text("id").into())),
+            (Some("user"), Some("tool_result")) => out.push(Step::Out(b.text("tool_use_id").into(), short(&b["content"]), b["is_error"] == true)),
             _ => {}
         }
     }
