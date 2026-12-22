@@ -9,7 +9,7 @@ import { wireChips } from "../chat/appTools";
 import { KnowledgeMap, learned, linkKey, shown, type Graph } from "./kmap";
 import { pointerMoved, useSlideOn } from "../ui/slide";
 import { Lens, X } from "../ui/icons";
-import { setMode } from "./mode";
+import { setMode, noteFind, noteFindClose } from "./mode";
 import "../palette/palette.css";
 
 let current: KnowledgeMap | null = null, onMap: Int32Array | null = null;
@@ -174,9 +174,6 @@ function Panel({ map, i, go, close, reload, machine = "" }: { map: KnowledgeMap;
   );
 }
 
-export const noteFind = cell({ open: false, n: 0 });
-export const noteFindOpen = () => noteFind.set({ open: true, n: noteFind.get().n + 1 });
-export const noteFindClose = () => { const f = noteFind.get(); if (f.open) noteFind.set({ ...f, open: false }); };
 const finder = cell<{ map: KnowledgeMap; go(i: number): void } | null>(null);
 export const useNoteMap = () => !!finder.use();
 export function useKnowCats(): { name: string; n: number; go(): void }[] | null {

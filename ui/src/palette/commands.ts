@@ -7,8 +7,7 @@ import { match, type Cmd } from "./keys";
 import { openPalette, pal, closePalette } from "./state";
 import { findOpen } from "../chat/Find";
 import { changesToggle } from "../changes/Changes";
-import { ovMode, setMode } from "../overview/mode";
-import { noteFindOpen } from "../overview/Knowledge";
+import { noteFindOpen, ovMode, setMode } from "../overview/mode";
 import { exportChat } from "../chat/convo";
 
 export const exportCurrent = () => { closePalette(); exportChat(H.view === "chat" && H.current ? H.agents.get(H.current) : null); };
