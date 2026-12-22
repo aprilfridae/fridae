@@ -1323,14 +1323,18 @@ fn claude_suggests(exe: &Path) -> bool {
         return false;
     }
     static KNOWN: LazyLock<Mutex<HashMap<PathBuf, bool>>> = LazyLock::new(Default::default);
-    if let Some(known) = KNOWN.lock().unwrap_or_else(|e| e.into_inner()).get(exe) {
-        return *known;
+    *lock_or_recover(&KNOWN).entry(exe.to_path_buf()).or_insert_with(|| {
+        let mut cmd = Command::new(exe);
+        cmd.arg("--help");
+        crate::live::run_captured(&mut cmd, Duration::from_secs(8), false).is_some_and(|(out, _)| out.contains("--prompt-suggestions"))
+    })
+}
+
+/// Ask at the app's start, so the first message does not wait for the answer.
+pub fn ask_what_claude_knows() {
+    if let Some(exe) = paths::find_ai("claude").filter(|_| paths::prompt_suggestions_on()) {
+        claude_suggests(&exe);
     }
-    let mut cmd = Command::new(exe);
-    cmd.arg("--help");
-    let knows = crate::live::run_captured(&mut cmd, Duration::from_secs(8), false).is_some_and(|(out, _)| out.contains("--prompt-suggestions"));
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).insert(exe.to_path_buf(), knows);
-    knows
 }
 fn user_at(log: &[Value], n: usize) -> Option<usize> { log.iter().enumerate().filter(|(_, e)| is_user(e)).nth(n).map(|(i, _)| i) }
 fn typed_by_user(e: &Value) -> bool { is_user(e) && e["auto"] != true && e["app"] != true && e["steered"] != true }
@@ -8206,22 +8210,14 @@ pub fn restore_open() -> usize {
     } else {
         BUS.skip(events);
     }
-    let mut warmed_projects: HashSet<Option<String>> = HashSet::new();
-    let mut warmed_opencode = false;
-    let mut warmed_gemini = false;
-    for agent in opened.iter().filter(|a| a.role().is_none()) {
-        let proj = agent.project();
-        if warmed_projects.insert(proj.clone()) {
-            crate::skills::warm(proj.as_deref());
-        }
-        let ai = agent.ai();
-        if ai == "opencode" && !warmed_opencode {
-            warmed_opencode = true;
-            opencode::warm_on_select(Some("opencode"));
-        } else if ai == "gemini" && !warmed_gemini && cfg!(not(test)) {
-            warmed_gemini = true;
-            thread::spawn(warm_gemini_standby);
-        }
+    let own = || opened.iter().filter(|a| a.role().is_none());
+    crate::skills::warm_all(own().map(|a| a.project()).chain([None]).collect());
+    let ais: HashSet<String> = own().map(|a| a.ai()).collect();
+    if ais.contains("opencode") {
+        opencode::warm_on_select(Some("opencode"));
+    }
+    if ais.contains("gemini") && cfg!(not(test)) {
+        thread::spawn(warm_gemini_standby);
     }
     if opened.len() < listed.len() {
         remember_open();

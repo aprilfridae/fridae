@@ -1,5 +1,5 @@
 """Unified skill library for every AI in Fridae (Claude, Gemini, Cursor, OpenCode, Codex)."""
-import collections, contextlib, hashlib, json, math, os, re, shutil, threading, time, uuid
+import collections, contextlib, hashlib, json, math, os, re, shutil, sys, threading, time, uuid
 
 import rbxpaths
 
@@ -1379,7 +1379,7 @@ def index(project=None, config=None):
 # ------------------------------------------------------------------ CLI
 def register(sub):
     p = sub.add_parser("skills", help="the user's skills, for every AI: catalog, list, load, read, import, pending, decide, index")
-    p.add_argument("action", choices=["catalog", "list", "load", "read", "import", "pending", "decide", "index"])
+    p.add_argument("action", choices=["catalog", "list", "load", "read", "import", "pending", "decide", "index", "batch"])
     p.add_argument("name", nargs="?", default="", help="load, read: the skill; decide: the decision's id")
     p.add_argument("path", nargs="?", default="", help="read: the file; decide: keep, replace, merge or keep_both (advise: store recommendation from --json-file)")
     for flag, kw in (("--ai", {"default": "", "help": "catalog: target AI"}), ("--project", {"default": "", "help": "project folder"}),
@@ -1404,35 +1404,42 @@ def _decide_cli(a):
         raise SystemExit(str(e))
     return json.dumps({"ok": True, "decision": dec}, ensure_ascii=False) if a.json else "Decided: %s (%s / %s)." % (dec["choice"], dec["a"], dec["b"])
 
-def cmd_skills(a):
+def _answer(a):
     project = a.project or None
+    if a.action == "catalog":
+        return catalog(a.ai, project, a.claude_config or None, a.kind, not a.no_import)
+    if a.action == "list":
+        return listing(project)
+    if a.action == "load":
+        return load(a.name, project)
+    if a.action == "read":
+        return read_file(a.name, a.path, project)
+    if a.action == "import":
+        return json.dumps(import_external(), ensure_ascii=False)
+    if a.action == "pending":
+        items = pending()
+        return json.dumps(items, ensure_ascii=False) if a.json else (
+            "\n".join("%s: %s / %s (%s)" % (d["id"], d["a"], d["b"], d.get("reason", "")) for d in items)
+            or "No skill decisions are waiting.")
+    if a.action == "index":
+        return json.dumps(index(project, a.claude_config or None), ensure_ascii=False)
+    if a.action == "batch":  # several of the above in one go: their arguments in, their answers out, both as JSON lists
+        return json.dumps([_answer(_parser().parse_args(["skills", *asked])) for asked in json.load(sys.stdin)], ensure_ascii=False)
+    return _decide_cli(a)
+
+def cmd_skills(a):
     try:
-        if a.action == "catalog":
-            out = catalog(a.ai, project, a.claude_config or None, a.kind, not a.no_import)
-        elif a.action == "list":
-            out = listing(project)
-        elif a.action == "load":
-            out = load(a.name, project)
-        elif a.action == "read":
-            out = read_file(a.name, a.path, project)
-        elif a.action == "import":
-            out = json.dumps(import_external(), ensure_ascii=False)
-        elif a.action == "pending":
-            items = pending()
-            out = json.dumps(items, ensure_ascii=False) if a.json else (
-                "\n".join("%s: %s / %s (%s)" % (d["id"], d["a"], d["b"], d.get("reason", "")) for d in items)
-                or "No skill decisions are waiting.")
-        elif a.action == "index":
-            out = json.dumps(index(project, a.claude_config or None), ensure_ascii=False)
-        else:
-            out = _decide_cli(a)
+        out = _answer(a)
     except LookupError as e:
         raise SystemExit(str(e))
     print(out, end="" if a.action == "catalog" else "\n")
 
-if __name__ == "__main__":
+def _parser():
     import argparse
     ap = argparse.ArgumentParser(prog="rbxskills")
     register(ap.add_subparsers(dest="cmd", required=True))
-    args = ap.parse_args()
+    return ap
+
+if __name__ == "__main__":
+    args = _parser().parse_args()
     args.fn(args)

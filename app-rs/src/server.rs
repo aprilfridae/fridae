@@ -2087,14 +2087,14 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
     let watchers: &[fn()] = if cfg!(feature = "window") {
         &[
             textures::watch, promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
-            || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
+            || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby, agents::ask_what_claude_knows,
         ]
     } else {
         // Headless server skips desktop-only Roblox Studio & clipboard polling threads,
         // while keeping promo/Shorts card & guide receipt watching active so LAN clients see updates live.
         &[
             promo::watch, crate::shorts_publish::watch, crate::shorts_guides::watch, crate::limits::watch, crate::skills::upkeep_watch, || crate::skills::warm(None),
-            || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby,
+            || { let _ = crate::agy_fast::node_info(); }, agents::warm_gemini_standby, agents::ask_what_claude_knows,
         ]
     };
     watchers.iter().for_each(|&w| { thread::spawn(w); });

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -52,16 +52,69 @@ const STOP: &[&str] = &[
     "still", "again", "ship", "lgtm", "sure", "great", "cool", "not",
 ];
 
-struct Kept {
+type Print = (Vec<Option<SystemTime>>, u64);
+type PrintOf = Arc<dyn Fn() -> Print + Send + Sync>;
+type Load<V> = Box<dyn FnOnce() -> Option<V> + Send>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+
+struct Kept<V> {
     made: Instant,
     print: Print,
-    text: String,
+    value: Arc<V>,
 }
 
-type Print = (Vec<Option<SystemTime>>, u64);
+/// What slow lookups gave, each good until `KEEP` has passed or the folders it was made from have changed (`Print`).
+/// An old one still answers while a new one is made behind.
+struct Cache<K, V> {
+    kept: Mutex<HashMap<K, Kept<V>>>,
+    loading: Mutex<HashSet<K>>,
+    loaded: Condvar,
+}
 
-static CACHE: Mutex<Option<HashMap<(String, String, String), Kept>>> = Mutex::new(None);
-static CATALOG_REFRESHING: Mutex<Option<HashSet<(String, String, String)>>> = Mutex::new(None);
+impl<K: Clone + Eq + std::hash::Hash + Send + 'static, V: Send + Sync + 'static> Cache<K, V> {
+    fn new() -> Arc<Self> { Arc::new(Cache { kept: Default::default(), loading: Default::default(), loaded: Condvar::new() }) }
+
+    fn known(&self, key: &K) -> Option<Arc<V>> { lock(&self.kept).get(key).map(|k| k.value.clone()) }
+
+    /// Whether `key` has to be made (again) and the caller is the one to do it, which it then ends with `put`.
+    fn claim(&self, key: &K, print: &Print) -> bool {
+        lock(&self.kept).get(key).is_none_or(|k| k.made.elapsed() >= KEEP || k.print != *print) && lock(&self.loading).insert(key.clone())
+    }
+
+    fn put(&self, key: &K, loaded: Option<(Print, V)>) {
+        if let Some((print, value)) = loaded {
+            lock(&self.kept).insert(key.clone(), Kept { made: Instant::now(), print, value: Arc::new(value) });
+        }
+        lock(&self.loading).remove(key);
+        self.loaded.notify_all();
+    }
+
+    fn get(self: &Arc<Self>, key: K, print: PrintOf, load: Load<V>) -> Option<Arc<V>> {
+        let hit = self.known(&key);
+        if self.claim(&key, &print()) {
+            let me = self.clone();
+            std::thread::spawn(move || me.put(&key, load().map(|value| (print(), value))));
+        }
+        hit
+    }
+
+    /// The same for what cannot be done without: the first one is waited for.
+    fn get_first(self: &Arc<Self>, key: K, print: PrintOf, load: Load<V>) -> Option<Arc<V>> {
+        self.get(key.clone(), print, load).or_else(|| {
+            let _ = self.loaded.wait_timeout_while(lock(&self.loading), LIMIT, |loading| loading.contains(&key));
+            self.known(&key)
+        })
+    }
+}
+
+type CatalogKey = (String, String, String);
+type IndexKey = (String, String);
+type IndexCache = Cache<IndexKey, Index>;
+
+static CATALOGS: LazyLock<Arc<Cache<CatalogKey, String>>> = LazyLock::new(Cache::new);
+#[cfg_attr(test, allow(dead_code))]
+static INDEX: LazyLock<Arc<IndexCache>> = LazyLock::new(Cache::new);
 static PRINT_CACHE: Mutex<Option<HashMap<String, (Instant, Print)>>> = Mutex::new(None);
 
 fn canonical_project(project: Option<&str>) -> Option<String> {
@@ -83,6 +136,12 @@ fn canonical_project(project: Option<&str>) -> Option<String> {
         }
     }
     Some(raw.to_string())
+}
+
+/// The project as the skill lists see it. It only matters through skills of its own: a chat in a project without any
+/// is offered what a chat in no project is, so one list serves them all.
+fn listed_project(project: Option<&str>) -> Option<String> {
+    canonical_project(project).filter(|p| [".claude/skills", ".agents/skills"].iter().any(|own| Path::new(p).join(own).is_dir()))
 }
 
 fn users_claude() -> PathBuf {
@@ -202,10 +261,15 @@ fn catalog_args(ai: &str, kind: &str, project: Option<&str>, claude_config: Opti
     args
 }
 
-fn run(mut cmd: std::process::Command, limit: Duration) -> Option<String> {
+fn run(cmd: std::process::Command, limit: Duration) -> Option<String> { run_fed(cmd, limit, None) }
+
+fn run_fed(mut cmd: std::process::Command, limit: Duration, input: Option<String>) -> Option<String> {
     use crate::paths::Start;
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.start().ok()?;
+    if let (Some(mut pipe), Some(input)) = (child.stdin.take(), input) {
+        let _ = std::io::Write::write_all(&mut pipe, input.as_bytes());
+    }
     let mut stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut out = String::new();
@@ -221,38 +285,15 @@ fn run(mut cmd: std::process::Command, limit: Duration) -> Option<String> {
     }
 }
 
-pub fn catalog(ai: &str, kind: &str, project: Option<&str>, claude_config: Option<&Path>) -> String {
+pub fn catalog(ai: &str, kind: &'static str, project: Option<&str>, claude_config: Option<&Path>) -> String {
     let who = if ai == "claude" { "claude" } else { "other" };
     let kind = if matches!(kind, "game" | "plain") { kind } else { "" };
-    let canon = canonical_project(project);
-    let eff = canon.as_deref();
-    let key = (format!("{who}/{kind}"), eff.unwrap_or("").to_string(), claude_config.map(|p| p.display().to_string()).unwrap_or_default());
-    let cached = { CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&key)).map(|k| (k.print.clone(), k.made, k.text.clone())) };
-    if let Some((old_print, made, cached_text)) = cached {
-        let do_refresh = (made.elapsed() >= KEEP || old_print != print_of(eff))
-            && CATALOG_REFRESHING.lock().unwrap().get_or_insert_with(HashSet::new).insert(key.clone());
-        if do_refresh {
-            let (who_s, kind_s, proj_s, cfg_s, key_c) = (who.to_string(), kind.to_string(), eff.map(str::to_string), claude_config.map(Path::to_path_buf), key);
-            std::thread::spawn(move || {
-                struct Reset((String, String, String));
-                impl Drop for Reset {
-                    fn drop(&mut self) {
-                        if let Some(m) = CATALOG_REFRESHING.lock().unwrap().as_mut() { m.remove(&self.0); }
-                    }
-                }
-                let _reset = Reset(key_c.clone());
-                if let Some(text) = make(&who_s, &kind_s, proj_s.as_deref(), cfg_s.as_deref()) {
-                    let print = print_of(proj_s.as_deref());
-                    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key_c, Kept { made: Instant::now(), print, text });
-                }
-            });
-        }
-        return cached_text;
-    }
-    let Some(text) = make(who, kind, eff, claude_config) else { return String::new() };
-    let print = print_of(eff);
-    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, Kept { made: Instant::now(), print, text: text.clone() });
-    text
+    let listed = listed_project(project);
+    let config = claude_config.map(Path::to_path_buf);
+    let key = (format!("{who}/{kind}"), listed.clone().unwrap_or_default(), config.as_ref().map(|p| p.display().to_string()).unwrap_or_default());
+    let of = listed.clone();
+    CATALOGS.get_first(key, Arc::new(move || print_of(of.as_deref())), Box::new(move || make(who, kind, listed.as_deref(), config.as_deref())))
+        .map_or_else(String::new, |text| text.to_string())
 }
 
 struct Entry {
@@ -374,55 +415,6 @@ fn service_hits(q: &str, kind: &str) -> Option<(String, Vec<(String, f64)>)> {
     crate::rag::suggest(q, kind, SUGGEST_ASK, SUGGEST_WAIT)
 }
 
-struct KeptIndex {
-    made: Instant,
-    print: Print,
-    index: Arc<Index>,
-}
-
-type IndexKey = (String, String);
-type IndexLoad = Box<dyn FnOnce() -> Option<Index> + Send>;
-type PrintOf = Arc<dyn Fn() -> Print + Send + Sync>;
-
-struct IndexCache {
-    kept: Mutex<HashMap<IndexKey, KeptIndex>>,
-    loading: Mutex<HashSet<IndexKey>>,
-}
-
-impl IndexCache {
-    fn new() -> Arc<IndexCache> {
-        Arc::new(IndexCache { kept: Mutex::new(HashMap::new()), loading: Mutex::new(HashSet::new()) })
-    }
-
-    fn get(self: &Arc<Self>, key: IndexKey, print: PrintOf, load: IndexLoad) -> Option<Arc<Index>> {
-        let cur = print();
-        let (hit, fresh) = {
-            let guard = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            match guard.get(&key) {
-                Some(k) => (Some(k.index.clone()), k.made.elapsed() < KEEP && k.print == cur),
-                None => (None, false),
-            }
-        };
-        if !fresh { self.refresh(key, print, load); }
-        hit
-    }
-
-    fn refresh(self: &Arc<Self>, key: IndexKey, print: PrintOf, load: IndexLoad) {
-        if !self.loading.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) { return; }
-        let me = self.clone();
-        std::thread::spawn(move || {
-            if let Some(index) = load() {
-                let kept = KeptIndex { made: Instant::now(), print: print(), index: Arc::new(index) };
-                me.kept.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone(), kept);
-            }
-            me.loading.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
-        });
-    }
-}
-
-#[cfg_attr(test, allow(dead_code))]
-static INDEX: std::sync::LazyLock<Arc<IndexCache>> = std::sync::LazyLock::new(IndexCache::new);
-
 #[cfg(test)]
 type TestCache = (Arc<IndexCache>, Arc<dyn Fn() -> Option<Index> + Send + Sync>);
 #[cfg(test)]
@@ -430,10 +422,17 @@ thread_local! {
     static TEST_CACHE: std::cell::RefCell<Option<TestCache>> = const { std::cell::RefCell::new(None) };
 }
 
+fn index_args(project: Option<&str>, config: &str) -> Vec<String> {
+    let mut args: Vec<String> = ["index", "--json", "--project", project.unwrap_or("")].map(str::to_string).into();
+    if !config.is_empty() { args.extend(["--claude-config".into(), config.into()]); }
+    args
+}
+
 fn index_for(project: Option<&str>, claude_config: Option<&Path>) -> Option<Arc<Index>> {
+    let listed = listed_project(project);
+    let project = listed.as_deref();
     let config = claude_config.map(|p| p.display().to_string()).unwrap_or_default();
-    let mut args: Vec<String> = ["index", "--json", "--project", project.unwrap_or("")].iter().map(|a| (*a).to_string()).collect();
-    if !config.is_empty() { args.extend(["--claude-config".into(), config.clone()]); }
+    let args = index_args(project, &config);
     let key = (project.unwrap_or("").to_string(), config);
     let owned = project.map(str::to_string);
     let print: PrintOf = Arc::new(move || print_of(owned.as_deref()));
@@ -453,23 +452,65 @@ fn index_for(project: Option<&str>, claude_config: Option<&Path>) -> Option<Arc<
     }))
 }
 
-pub fn warm(project: Option<&str>) {
-    let proj = project.filter(|p| Path::new(p).is_dir()).map(str::to_string);
-    if cfg!(test) { let _ = index_for(proj.as_deref(), None); return; }
+pub fn warm(project: Option<&str>) { warm_all(vec![project.map(str::to_string)]); }
+
+/// Have what a chat in each of these projects (`None`: in no project) will need ready before its first message: the
+/// skills it can be offered and the lists its AI is given. One `rbx skills batch` answers for all of them.
+pub fn warm_all(projects: Vec<Option<String>>) {
+    let mut projects: Vec<Option<String>> = projects.iter().map(|p| listed_project(p.as_deref())).collect();
+    projects.sort();
+    projects.dedup();
+    #[cfg(test)]
+    projects.iter().for_each(|p| { let _ = index_for(p.as_deref(), None); });
+    #[cfg(not(test))]
     std::thread::spawn(move || {
-        let _ = index_for(proj.as_deref(), None);
-        let canon = canonical_project(proj.as_deref());
-        let kinds: &[&str] = match canon.as_deref() {
-            Some(p) if crate::projects::is_game(p) => &["game"],
-            Some(_) => &["plain"],
-            None => &["plain", "game"],
-        };
-        for k in kinds {
-            let _ = catalog("gemini", k, canon.as_deref(), None);
-            let _ = catalog("claude", k, canon.as_deref(), None);
+        let mut asked: Vec<(Vec<String>, Warmed)> = Vec::new();
+        for project in projects {
+            let print = print_of(project.as_deref());
+            let kinds: &[&str] = match project.as_deref() {
+                Some(p) if crate::projects::is_game(p) => &["game"],
+                Some(_) => &["plain"],
+                None => &["plain", "game"],
+            };
+            for (who, kind) in ["other", "claude"].iter().flat_map(|who| kinds.iter().map(move |kind| (who, kind))) {
+                let key = (format!("{who}/{kind}"), project.clone().unwrap_or_default(), String::new());
+                if CATALOGS.claim(&key, &print) {
+                    asked.push((catalog_args(who, kind, project.as_deref(), None), Warmed::Catalog(key)));
+                }
+            }
+            let key = (project.clone().unwrap_or_default(), String::new());
+            if INDEX.claim(&key, &print) { asked.push((index_args(project.as_deref(), ""), Warmed::Index(key))); }
+        }
+        if asked.is_empty() { return; }
+        for ((_, warmed), text) in asked.iter().zip(answers(&asked)) {
+            let print = |project: &str| print_of(Some(project).filter(|p| !p.is_empty()));
+            match warmed {
+                Warmed::Catalog(key) => CATALOGS.put(key, text.map(|text| (print(&key.1), text))),
+                Warmed::Index(key) => {
+                    let index = text.and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|v| Index::from_json(&v));
+                    INDEX.put(key, index.map(|index| (print(&key.0), index)));
+                }
+            }
         }
     });
 }
+
+/// Each lookup's answer: all from one process, or when that gives none, from one each.
+#[cfg(not(test))]
+fn answers(asked: &[(Vec<String>, Warmed)]) -> Vec<Option<String>> {
+    let list = json!(asked.iter().map(|(args, _)| args).collect::<Vec<_>>()).to_string();
+    if let Some(all) = run_fed(command(&["batch"]), CLI_LIMIT, Some(list)).and_then(|out| serde_json::from_str::<Vec<String>>(out.trim()).ok()) {
+        return all.into_iter().map(Some).collect();
+    }
+    let one = |args: &[String]| run(command(&args.iter().map(String::as_str).collect::<Vec<_>>()), CLI_LIMIT);
+    asked.chunks(3).flat_map(|some| std::thread::scope(|s| {
+        let running: Vec<_> = some.iter().map(|(args, _)| s.spawn(|| one(args))).collect();
+        running.into_iter().map(|r| r.join().ok().flatten()).collect::<Vec<_>>()
+    })).collect()
+}
+
+#[cfg(not(test))]
+enum Warmed { Catalog(CatalogKey), Index(IndexKey) }
 
 pub fn names(project: Option<&str>) -> Vec<Value> {
     index_for(project.filter(|p| Path::new(p).is_dir()), None)
@@ -1407,9 +1448,11 @@ mod tests {
         assert!(wait_until(|| cache.kept.lock().unwrap().len() == 1), "made behind");
         let line = suggest("my shop menu looks flat", "game", "cursor", &[]);
         assert!(line.expect("the first message after launch has suggestions").contains("menu-polish"));
-        // a chat given a project warms that project's index
+        // a chat given a project warms that project's index, when it has skills of its own
         let game = paths::test_dir("skills-warm-game");
         std::fs::create_dir_all(&game).unwrap();
+        assert_eq!(listed_project(game.to_str()), None, "without any, it is offered what every chat is");
+        std::fs::create_dir_all(game.join(".claude/skills")).unwrap();
         let game = game.display().to_string();
         crate::agents::Agent::detached_for_test("warm-chat", None).set_project(&game);
         assert!(wait_until(|| cache.kept.lock().unwrap().contains_key(&(game.clone(), String::new()))));
@@ -1428,7 +1471,7 @@ mod tests {
         let at = stamp.clone();
         let print: PrintOf = Arc::new(move || (Vec::new(), at.load(Ordering::SeqCst)));
         let key = ("".to_string(), "".to_string());
-        let slow = |v: Value| -> IndexLoad {
+        let slow = |v: Value| -> Load<Index> {
             Box::new(move || {
                 std::thread::sleep(Duration::from_millis(200));
                 Some(Index::from_json(&v))
@@ -1441,12 +1484,12 @@ mod tests {
         let stale = cache.get(key.clone(), print.clone(), slow(json!([entry("only-one", "One.", &[], "both", false, false)])));
         assert!(began.elapsed() < Duration::from_millis(50));
         assert_eq!(stale.expect("the stale one, at once").entries.len(), 6);
-        assert!(wait_until(|| cache.kept.lock().unwrap()[&key].index.entries.len() == 1), "the new one replaces it");
+        assert!(wait_until(|| cache.kept.lock().unwrap()[&key].value.entries.len() == 1), "the new one replaces it");
         // a load that fails keeps what was there
         stamp.store(3, Ordering::SeqCst);
         assert!(cache.get(key.clone(), print.clone(), Box::new(|| None)).is_some());
         assert!(wait_until(|| cache.loading.lock().unwrap().is_empty()));
-        assert_eq!(cache.kept.lock().unwrap()[&key].index.entries.len(), 1);
+        assert_eq!(cache.kept.lock().unwrap()[&key].value.entries.len(), 1);
     }
 
     #[test]
