@@ -161,7 +161,20 @@ pub fn create_using(project:&Path,words:&str,method:&str)->Result<ChatTree,Strin
         projects::git_in(project, &["rev-parse", "HEAD"]).1.trim().to_string()
     };
     if !branch_ok(&base) { return Err("Fridae cannot save a worktree for this branch name. Rename the branch first.".into()); }
-    make(project, words, &base, &base)
+    let tip = tip_of(project, &base);
+    // (by its commit: a branch started from a remote one would be set to push there)
+    let start = projects::git_in(project, &["rev-parse", "--verify", "--quiet", &format!("{tip}^{{commit}}")]);
+    make(project, words, if start.0 { start.1.trim() } else { &base }, &base)
+}
+
+/// The newest the project knows of a branch: GitHub's copy when the project's own is simply behind it (a request was
+/// merged there while files in the project's folder were in the way), else the project's own.
+pub(crate) fn tip_of(dir: &Path, base: &str) -> String {
+    let own = format!("refs/heads/{base}");
+    if !projects::git_in(dir, &["show-ref", "--verify", "--quiet", &own]).0 { return base.to_string(); }
+    crate::github::remote_on_github(dir).map(|(_, remote)| format!("refs/remotes/{remote}/{base}"))
+        .filter(|there| projects::git_in(dir, &["merge-base", "--is-ancestor", &own, there]).0)
+        .unwrap_or(own)
 }
 
 /// Only for an existing chat. Leave the source checkout and its index alone. Apply the two
@@ -371,7 +384,8 @@ fn make(project: &Path, words: &str, start: &str, base: &str) -> Result<ChatTree
             // the branch it starts from doesn't have the project's folder: no copy, so the AI never works elsewhere
             let _ = projects::git_in(&top, &["worktree", "remove", "--force", &path.display().to_string()]);
             let _ = projects::git_in(&top, &["branch", "-D", &branch]);
-            return Err(format!("The project's folder is not in {start}, so a worktree would not have it. Commit the project's files first."));
+            let from = if branch_exists(&top, start) { start } else { base };
+            return Err(format!("The project's folder is not in {from}, so a worktree would not have it. Commit the project's files first."));
         }
         return Ok(ChatTree { path: path.display().to_string(), branch, base: base.to_string(), sub });
     }
@@ -401,20 +415,27 @@ pub fn restore(project: &Path, tree: &ChatTree) -> Result<(), String> {
 /// Commit whatever is not committed in the worktree on whatever it has checked out (its branch, unless the chat's AI
 /// left it elsewhere). Never the files Fridae writes there for the AI (`projects::stage_all`). True when there was
 /// something.
-pub fn commit_all(tree: &ChatTree, message: &str) -> Result<bool, String> {
-    let dir = Path::new(&tree.path);
+pub fn commit_all(tree: &ChatTree, message: &str) -> Result<bool, String> { commit_in(Path::new(&tree.path), message) }
+
+/// Git, with Fridae's stand-in name when the user has given git none.
+pub(crate) fn git_as(dir: &Path, args: &[&str]) -> (bool, String) {
+    let mut all: Vec<&str> = Vec::new();
+    if !projects::git_in(dir, &["config", "user.name"]).0 {
+        all.extend(["-c", "user.name=Fridae", "-c", "user.email=fridae-studios@localhost"]);
+    }
+    all.extend(args);
+    projects::git_in(dir, &all)
+}
+
+/// `commit_all` for any checkout.
+pub(crate) fn commit_in(dir: &Path, message: &str) -> Result<bool, String> {
     let (ok, status) = projects::git_in(dir, &["status", "--porcelain"]);
     if !ok { return Err(format!("Git could not read the chat's worktree: {}", status.trim())); }
     if status.trim().is_empty() { return Ok(false); }
     let (added, why) = projects::stage_all(dir);
     if !added { return Err(format!("Git could not stage the chat's changes: {}", why.trim())); }
     if projects::git_in(dir, &["diff", "--cached", "--quiet"]).0 { return Ok(false); }
-    let mut args: Vec<&str> = Vec::new();
-    if !projects::git_in(dir, &["config", "user.name"]).0 {
-        args.extend(["-c", "user.name=Fridae", "-c", "user.email=fridae-studios@localhost"]);
-    }
-    args.extend(["commit", "--no-verify", "-q", "-m", message]);
-    let (done, why) = projects::git_in(dir, &args);
+    let (done, why) = git_as(dir, &["commit", "--no-verify", "-q", "-m", message]);
     if done { Ok(true) } else { Err(format!("Git could not commit the chat's changes: {}", why.trim())) }
 }
 
@@ -448,6 +469,16 @@ pub fn on_branch(tree: &ChatTree) -> bool {
     if tree.is_jj(){return false}
     let (ok, head) = projects::git_in(Path::new(&tree.path), &["symbolic-ref", "-q", "HEAD"]);
     ok && head.trim() == format!("refs/heads/{}", tree.branch)
+}
+
+/// The branch's work was merged (`merged`: the commit that was): it and its files go on to the newest base, unless there is
+/// something here that wasn't in the request. Files git ignores (installed packages, builds) stay.
+pub(crate) fn move_on(tree: &ChatTree, merged: &str) -> bool {
+    let dir = Path::new(&tree.path);
+    if !tree.present() || !on_branch(tree) || projects::changed_count(dir) > 0 { return false; }
+    let tip = tip_of(dir, &tree.base);
+    let same = projects::git_in(dir, &["rev-parse", "HEAD"]).1.trim() == merged;
+    (same || projects::git_in(dir, &["merge-base", "--is-ancestor", "HEAD", &tip]).0) && projects::git_in(dir, &["reset", "--keep", "-q", &tip]).0
 }
 
 /// Commits made on a detached HEAD (a rebase or checkout the chat's AI left half done) are on no branch and would go
@@ -485,8 +516,10 @@ pub(crate) const SECRET_ENDS: [&str; 7] = [".pem", ".key", ".p12", ".pfx", ".key
 /// Fridae writes for an AI) in any commit the branch would send to GitHub: every commit on it no remote has yet,
 /// the unsent ones of the branch it was made from too. Pushed, they would stay in the repository's history even once
 /// deleted. An error when git cannot tell, and then nothing is sent.
-pub fn secret_files(tree: &ChatTree) -> Result<Vec<String>, String> {
-    let head = format!("refs/heads/{}", tree.branch);
+pub fn secret_files(tree: &ChatTree) -> Result<Vec<String>, String> { secret_files_on(Path::new(&tree.path), &tree.branch) }
+
+pub(crate) fn secret_files_on(dir: &Path, branch: &str) -> Result<Vec<String>, String> {
+    let head = format!("refs/heads/{branch}");
     let mut specs: Vec<String> = [":(top,glob,icase)**/.env", ":(top,glob,icase)**/.env.*"].map(String::from).to_vec();
     specs.extend(SECRET_NAMES.iter().map(|n| format!(":(top,glob,icase)**/{n}")));
     specs.extend(SECRET_ENDS.iter().map(|e| format!(":(top,glob,icase)**/*{e}")));
@@ -494,7 +527,7 @@ pub fn secret_files(tree: &ChatTree) -> Result<Vec<String>, String> {
     // every commit, side branches merged in included, names as they are (`-z`: no quoting of unusual letters)
     let mut args = vec!["log", "-z", "--no-renames", "--full-history", "--name-only", "--format=", "--diff-filter=ACMR", head.as_str(), "--not", "--remotes", "--"];
     args.extend(specs.iter().map(String::as_str));
-    let (ok, out) = projects::git_in(Path::new(&tree.path), &args);
+    let (ok, out) = projects::git_in(dir, &args);
     if !ok {
         let said = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
         return Err(format!("Nothing was sent: Fridae could not look through the branch's commits for files that hold secrets. Git said: {said}"));
@@ -527,7 +560,7 @@ pub fn status(tree: &ChatTree) -> Value {
     let present = tree.present();
     let changes = if present { projects::changed_count(dir) } else { 0 };
     let ahead = if present {
-        projects::git_in(dir, &["rev-list", "--count", &format!("{}..HEAD", tree.base)]).1.trim().parse::<u64>().unwrap_or(0)
+        projects::git_in(dir, &["rev-list", "--count", &format!("{}..HEAD", tip_of(dir, &tree.base))]).1.trim().parse::<u64>().unwrap_or(0)
     } else {
         0
     };
@@ -535,6 +568,7 @@ pub fn status(tree: &ChatTree) -> Value {
     v["present"] = json!(present);
     v["changes"] = json!(changes);
     v["ahead"] = json!(ahead);
+    v["head"] = json!(present.then(|| projects::git_in(dir, &["rev-parse", "HEAD"]).1.trim().to_string()));
     v
 }
 

@@ -1,0 +1,11 @@
+
+WORK REACHES `{base}` THROUGH A PULL REQUEST, never by pushing to it or merging into it yourself.
+- Commit on your branch as you go, in steps that make sense on their own.
+- When the work is finished and checked, open its pull request with the Fridae tool `pull_request` (action open) without
+  being asked: it is part of finishing the job, not publishing that needs a yes. Skip it when no file changed.
+- Give it a title that says what changes, and a body that says what changed, why, and how you checked it. Other people
+  may read it: no private paths, names or details.
+- After more changes, call it again (action update): the same request gets them. When it reports conflicts or failed
+  checks, settle them on your branch first.
+- The user merges it, in the app or by telling you to (action merge). Never merge it on your own.
+In your reply, name the request (its number, and its link when it has one) and where it stands.

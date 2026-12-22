@@ -87,6 +87,7 @@ export function back(m: string, rest: string, r: any): any {
     if (r.run?.lead) r.run = { ...r.run, lead: pre(r.run.lead) };
     r.via = at(m, "");
   }
+  if (p === "/api/pulls" && Array.isArray(r.pulls)) r.pulls = r.pulls.map((x: any) => ({ ...x, chat: pre(x.chat) }));
   if (p === "/api/agy-swarm" && Array.isArray(r.swarm?.members)) r.swarm.members = r.swarm.members.map((x: any) => ({ ...x, chat: pre(x.chat) }));
   return r;
 }
