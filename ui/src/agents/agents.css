@@ -85,8 +85,6 @@
 .ag-hint, .cn-hint { margin: 0; font-size: 12px; line-height: 1.45; color: var(--dim); }
 .cn-hint { color: var(--faint); }
 .ag-mono-in { font-family: var(--mono); font-size: 12.5px; }
-
-.ag-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .ag-chip {
   display: inline-flex;
   align-items: center;
@@ -172,24 +170,7 @@
 .mp-search-in { width: 100%; padding-left: 34px !important; padding-right: 30px !important; }
 .mp-search-clear { position: absolute; right: 6px; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: var(--r-s); color: var(--dim); }
 .mp-search-clear:hover { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
-.mp-cat-pill {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: var(--r-s);
-  border: 1px solid var(--outline);
-  background: transparent;
-  color: var(--dim);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  transition: border-color var(--t-fast) ease, background-color var(--t-fast) ease, color var(--t-fast) ease;
-}
-.mp-cat-pill:hover { color: var(--text); border-color: var(--outline); }
-.mp-cat-pill.on { background: var(--accent); border-color: var(--accent); color: var(--ink); }
 
 @media (prefers-reduced-motion: reduce) {
-   .ag-chip, .mp-cat-pill, .cn-app { transition: none; }
+   .ag-chip, .cn-app { transition: none; }
 }

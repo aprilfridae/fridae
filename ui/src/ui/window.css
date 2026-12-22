@@ -27,8 +27,6 @@ body.framed .drawer { top: 52px; }
 .pd-grow.open { grid-template-rows: 1fr; opacity: 1; transform: none; }
 .pd-grow > .pd-in { min-height: 0; overflow: hidden; }
 .pd-grow .pd-in > :first-child { margin-top: 4px; }
-.pd-brs { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
-.pd-brs .pill { font-family: var(--mono); }
 #pd-branch > .act { margin-top: 10px; }
 #pd-msg { display: block; width: 100%; height: var(--h-m); min-height: var(--h-m); padding: 8px 12px; line-height: 1.4; resize: none; overflow-y: auto; font-family: inherit; }
 #pd-ab { margin: 0 0 0 4px; font-variant-numeric: tabular-nums; }

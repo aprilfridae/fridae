@@ -59,7 +59,6 @@ html[data-slide="on"] .side-list > .slide-hi { animation: scr-fade 300ms cubic-b
 .s-row b { font-weight: 400; font-size: 13px; color: var(--side-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .s-row.on b, .s-row:hover b { color: var(--side-ink); }
 .s-row .s-ask { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--main); }
-.s-row .s-pin { flex: none; display: grid; place-items: center; color: var(--dim); }
 .s-row.sx { min-height: var(--h-l); }
 .s-row.sx .s-t { flex: 1; display: block; min-width: 0; }
 .s-row.sx b, .s-row.sx small { display: block; line-height: 1.4; }
@@ -283,9 +282,6 @@ html:not(.compact-nav) .side-head > .side-top > .sky { right: 1px; }
   :root[data-appearance="light"] .side-top > .sky { --sky-a: oklch(from var(--accent) 0.87 calc(c * 0.55) calc(h - 12)); --sky-b: oklch(from var(--accent) 0.85 calc(c * 0.55) calc(h + 38)); }
 }
 .sky-s { position: absolute; top: 0; left: 0; width: 1px; height: 1px; border-radius: 50%; background: transparent; }
-.sky-s0 { animation: sky-tw 4.2s ease-in-out infinite; }
-.sky-s1 { animation: sky-tw 5.6s ease-in-out -2.1s infinite; }
-.sky-s2 { animation: sky-tw 3.1s ease-in-out -1.3s infinite; }
 @keyframes sky-tw { 0%, 100% { opacity: 1; } 50% { opacity: 0.28; } }
 @media (prefers-reduced-motion: reduce) { .sky-s { animation: none; } }
 .sh-btn { flex: none; width: 28px; height: 28px; color: var(--side-dim); -webkit-app-region: no-drag; }
