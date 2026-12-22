@@ -64,12 +64,14 @@ export function Grow({ open, cls, children }: { open?: boolean; cls?: string; ch
   );
 }
 
-export function MorphPane({ k, cls, role = "region", always, children }: {
-  k: string; cls?: string; role?: "region" | "tabpanel" | "list" | "group"; always?: boolean; children: ComponentChildren;
+/* `k` names what it shows: something else fades in while the height glides. `flow` is what narrows it down, such as the
+   words in a search: then only the height glides. */
+export function MorphPane({ k, flow, cls, role = "region", always, children }: {
+  k: string; flow?: string; cls?: string; role?: "region" | "tabpanel" | "list" | "group"; always?: boolean; children: ComponentChildren;
 }) {
   const box = useRef<HTMLDivElement>(null), inner = useRef<HTMLDivElement>(null);
   const last = useRef(0), t = useRef(0), morphUntil = useRef(0);
-  const seen = useRef<Map<string, string>>(new Map()), was = useRef<string | null>(null), prevCount = useRef<number | null>(null);
+  const seen = useRef<Map<string, string>>(new Map()), was = useRef<string | null>(null), flowed = useRef(flow), prevCount = useRef<number | null>(null);
 
   const free = () => { clearTimeout(t.current); if (box.current) box.current.style.height = ""; };
   const grow = (to: number, allow: boolean) => {
@@ -95,7 +97,7 @@ export function MorphPane({ k, cls, role = "region", always, children }: {
     const rows = Array.from(i.children) as HTMLElement[];
     const keyOf = (r: HTMLElement, n: number) => r.dataset.k || r.dataset.ai || r.className + ":" + n;
     const switched = was.current !== null && was.current !== k;
-    if (switched || (prevCount.current !== null && prevCount.current !== rows.length)) morphUntil.current = performance.now() + 260;
+    if (switched || flowed.current !== flow || (prevCount.current !== null && prevCount.current !== rows.length)) morphUntil.current = performance.now() + 260;
     if (switched && !reduced()) {
       rows.forEach((r, n) => {
         if (seen.current.get(keyOf(r, n)) === r.textContent) return;
@@ -103,7 +105,7 @@ export function MorphPane({ k, cls, role = "region", always, children }: {
         r.addEventListener("animationend", () => r.classList.remove("wg-fresh"), { once: true });
       });
     }
-    was.current = k; prevCount.current = rows.length;
+    was.current = k; flowed.current = flow; prevCount.current = rows.length;
     seen.current = new Map(rows.map((r, n) => [keyOf(r, n), r.textContent || ""]));
     grow(i.offsetHeight, !!always || performance.now() <= morphUntil.current);
   });

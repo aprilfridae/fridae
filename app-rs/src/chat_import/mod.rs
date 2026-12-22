@@ -98,7 +98,7 @@ impl Roots {
             "t3" => t3::list(&self.t3, self),
             "opencode" => opencode::list(&self.opencode),
             "gemini" => Ok(gemini_cli::list(&self.gemini)),
-            _ => Err("Fridae can't import from there.".into()),
+            _ => Err("fridae can't import from there.".into()),
         }
     }
 
@@ -109,7 +109,7 @@ impl Roots {
             "t3" => t3::load(&self.t3, &found.id),
             "opencode" => opencode::load(&self.opencode, &found.id),
             "gemini" => gemini_cli::load(&self.gemini, &found.id),
-            _ => Err("Fridae can't import from there.".into()),
+            _ => Err("fridae can't import from there.".into()),
         }
     }
 }
@@ -479,7 +479,7 @@ impl Drop for Ended {
 
 fn start(source: &str, file: Option<PathBuf>, ids: Vec<String>, places: HashMap<String, String>) -> Value {
     if source != "export" && !SOURCES.iter().any(|(id, _)| *id == source) {
-        return json!({"ok": false, "error": "Fridae can't import from there."});
+        return json!({"ok": false, "error": "fridae can't import from there."});
     }
     if source == "export" && file.is_none() {
         return json!({"ok": false, "error": "Choose the export file first."});
@@ -588,7 +588,7 @@ fn project_for(folder: Option<&str>, places: &HashMap<String, String>) -> Result
             Ok(Some(folder))
         }
         other if projects::known(other) => Ok(Some(other.to_string())),
-        _ => Err("The project you chose isn't in Fridae any more.".into()),
+        _ => Err("The project you chose isn't in fridae any more.".into()),
     }
 }
 
@@ -641,7 +641,7 @@ pub fn api(body: &Value) -> Value {
             STOP.store(true, Ordering::SeqCst);
             json!({"ok": true, "job": job().json()})
         }
-        _ => json!({"ok": false, "error": "Fridae doesn't know that action."}),
+        _ => json!({"ok": false, "error": "fridae doesn't know that action."}),
     }
 }
 

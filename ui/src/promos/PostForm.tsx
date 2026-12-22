@@ -2,6 +2,7 @@
    post, so a short can go to two YouTube channels, Instagram Reels and TikTok in one go. */
 import { useEffect, useState } from "preact/hooks";
 import { openSetup } from "../windows";
+import { Check } from "../ui/icons";
 import { Grow } from "../ui/MorphPane";
 import { SlideTabs } from "../ui/SlideTabs";
 import { connections, schedule } from "./data";
@@ -11,7 +12,6 @@ import { CAPTION_MAX, connectionId, connectionReady, PLATFORM_POST, platformName
 import { byService, handleOf } from "./PromoNav";
 import { PlatformIcon } from "./platforms";
 
-const TICK = <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.4l2.4 2.4 4.6-5.3" /></svg>;
 const WHEN = [{ id: "now" as const, label: "Now" }, { id: "later" as const, label: "Schedule" }];
 const TIKTOK: { id: TikTokMode; label: string; title: string }[] = [
   { id: "direct", label: "Post directly", title: "Goes live on TikTok" },
@@ -70,7 +70,7 @@ export function PostForm({ card, posts, preset, onDone }: { card: Card; posts: P
             <div class={"sh-acct" + (ok ? "" : " off")} key={id}>
               <button type="button" role="checkbox" aria-checked={on ? "true" : "false"} disabled={!ok} data-acct={id} onClick={() => toggle(id)}
                 title={ok ? PLATFORM_POST[a.platform] || platformName(a.platform) : `${platformName(a.platform)} ${handleOf(a)}: ${note.toLowerCase()}`}>
-                <span class="sh-box" aria-hidden="true">{on && TICK}</span>
+                <span class="sh-box" aria-hidden="true">{on && Check}</span>
                 <span class="sh-acct-mark" aria-hidden="true"><PlatformIcon id={a.platform} size={14} /></span>
                 <span class="sh-acct-id"><b>{handleOf(a)}</b><small>{PLATFORM_POST[a.platform] || platformName(a.platform)}</small></span>
                 {note && connectionReady(a) && <span class="sh-acct-note">{note}</span>}

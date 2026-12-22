@@ -21,7 +21,8 @@ import { General } from "./General";
 import { useHeadlessServers } from "../agents/servers";
 import "./sheet.css";
 
-function lazyPage(load: () => Promise<ComponentType<any>>): ComponentType<{ onReady?: () => void }> {
+/* `asks`: the page has to ask what it shows, and says itself when that is there. */
+function lazyPage(load: () => Promise<ComponentType<any>>, asks?: boolean): ComponentType<{ onReady?: () => void }> {
   let Cached: ComponentType<any> | null = null, pending: Promise<ComponentType<any>> | null = null;
   return function LazySettingsPage({ onReady }: { onReady?: () => void }) {
     const [Comp, setComp] = useState<ComponentType<any> | null>(() => Cached);
@@ -33,8 +34,8 @@ function lazyPage(load: () => Promise<ComponentType<any>>): ComponentType<{ onRe
       void pending.then((c) => { if (alive) setComp(() => c); }, () => { pending = null; });
       return () => { alive = false; };
     }, []);
-    useLayoutEffect(() => { if (Comp && wasAsync.current && onReady) { wasAsync.current = false; onReady(); } }, [Comp]);
-    return Comp ? <Comp /> : null;
+    useLayoutEffect(() => { if (Comp && !asks && wasAsync.current && onReady) { wasAsync.current = false; onReady(); } }, [Comp]);
+    return Comp ? asks ? <Comp onReady={onReady} /> : <Comp /> : null;
   };
 }
 
@@ -44,7 +45,7 @@ const LazyConnections = lazyPage(() => import("./Connections").then((m) => m.Con
 const LazySkills = lazyPage(() => import("./Skills").then((m) => m.Skills));
 const LazyAbout = lazyPage(() => import("./About").then((m) => m.About));
 
-const LazyImport = lazyPage(() => import("./ImportChats").then((m) => m.ImportChats));
+const LazyImport = lazyPage(() => import("./ImportChats").then((m) => m.ImportChats), true);
 
 const LazyComputersToolsPage = lazyPage(async () => {
   const [{ Remote }, { Tools }, { IntegrationsTab }] = await Promise.all([

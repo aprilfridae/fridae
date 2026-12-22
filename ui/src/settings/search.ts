@@ -81,7 +81,7 @@ export function searchSettings(query: string, web?: boolean, server?: boolean): 
   const matches = [];
   for (const [page, items] of Object.entries(entries)) {
     for (const [target, title, aliases] of items) {
-      if (web && (target === "set-alert" || target === "set-background")) continue;
+      if (web && (target === "set-alert" || target === "set-background" || target === "set-import-export")) continue;
       if (web === false && target === "set-web-signout") continue;
       const name = words(title), full = name + " " + aliases;
       if (!parts.every(part => (part.length <= 2 ? full.split(" ").some(word => word.startsWith(part)) : full.includes(part)))) continue;

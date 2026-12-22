@@ -56,7 +56,7 @@ impl<'de> Visitor<'de> for Each<'_> {
 
 fn conversations(reader: impl Read, take: Take<'_>) -> Result<(), String> {
     let mut d = serde_json::Deserializer::from_reader(BufReader::with_capacity(1 << 16, reader));
-    Each(take).deserialize(&mut d).map_err(|e| format!("That file isn't a chat export Fridae can read: {e}"))
+    Each(take).deserialize(&mut d).map_err(|e| format!("That file isn't a chat export fridae can read: {e}"))
 }
 
 fn is_list(name: &str) -> bool {

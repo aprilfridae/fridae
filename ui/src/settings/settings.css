@@ -166,46 +166,43 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 #saved-panel, #archived-list { padding-bottom: 12px; }
 #saved-panel .g-row b, #archived-list .g-row b { overflow-wrap: anywhere; }
 
-.im-pick, .im-job, .im-error { margin: 0 0 12px; }
-.im-error { font-size: 13px; color: var(--warn); }
-.im-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 8px; }
-.im-bar .field { flex: 1 1 180px; }
-.im-all { display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer; }
-.im-every { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; font-size: 13px; }
-.im-every select { flex: 0 1 280px; min-width: 0; }
-.im-tick { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--main); cursor: pointer; }
-.im-tick:disabled { cursor: default; opacity: 0.45; }
-.im-list { max-height: 460px; overflow: auto; border: 1px solid var(--outline); border-radius: var(--r-s); }
-.im-list > .sub { padding: 16px; margin: 0; }
-.im-folder + .im-folder { border-top: 1px solid var(--line); }
-.im-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--raised); }
-.im-where { flex: 1; min-width: 0; display: grid; }
-.im-where b { font-size: 14px; font-weight: 500; }
-.im-where b, .im-where small, .im-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.im-where small, .im-row small { font-size: 12px; color: var(--dim); }
-.im-place { flex: 0 1 230px; min-width: 0; }
-.im-row { display: flex; align-items: center; gap: 12px; min-height: 36px; padding: 4px 12px; font-size: 13px; cursor: pointer; }
+/* Import chats: an app is a fold with the AIs page's logo. What opens is the Memory list, its chats plain rows with the
+   tick box Shorts uses. The pane is 8px wider each way, so a row's hover reaches past its text. */
+.im-app > .sf-fold-head > span { display: flex; align-items: center; gap: 10px; }
+.im-app .ai-logo { flex: none; color: var(--dim); }
+.im-t3 { width: 18px; font: 700 11.5px/18px var(--sans); letter-spacing: -0.03em; text-align: center; }
+.sf-fold.im-still > .sf-fold-head { cursor: default; background: none; }
+.sf-fold.im-still > .sf-fold-head > svg { visibility: hidden; }
+.im-pane { margin-inline: -8px; }
+.im-pane > .wg-list { gap: 12px; padding: 1px 8px 4px; }
+.im-pane .mem-kinds { align-self: flex-start; }
+.im-pane p:is(.sub, .coffee-inline) { margin: 0; font-size: 13px; }
+.im-pane p.coffee-inline { display: flex; align-items: center; }
+.im-pane .coffee { margin: 0; padding: 0; }
+.im-chats { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.im-chats > .im-list { gap: 0; margin-inline: -8px; }
+.im-list:empty { display: none; }
+.im-chats .mem-more-btn { padding: 0; }
+.im-untick { margin-left: auto; animation: scr-fade var(--t-mid) ease backwards; }
+.im-list > li { animation: scr-row 300ms cubic-bezier(.22, 1, .36, 1) backwards; animation-delay: calc(var(--i, 0) * 36ms); }
+.im-row { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 38px; padding: 0 8px; border-radius: var(--r-s); text-align: left; outline: none; transition: background-color var(--t-fast) ease; }
 .im-row:hover { background: var(--hover); }
-.im-row small { flex: none; }
-.im-row.had { cursor: default; }
-.im-row.had .im-name { color: var(--dim); }
-.im-name { flex: 1; min-width: 0; }
-.im-more { margin: 4px 12px 12px 40px; }
-.im-job { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 13px; }
-.im-job p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.im-job ul { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--dim); max-height: 140px; overflow: auto; }
-.im-track { flex: 1 1 160px; height: 4px; border-radius: 999px; background: var(--line); overflow: hidden; }
-.im-track i { display: block; height: 100%; background: var(--main); transition: width var(--t-mid) ease; }
-@container settings-row (max-width: 560px) {
-  .im-bar .field { flex-basis: 100%; order: -1; }
-  .im-bar .pill.main { margin-left: auto; }
-  .im-every select, .im-place { flex: 1 1 100%; max-width: none; }
-  .im-head, .im-row { flex-wrap: wrap; }
-  .im-head { gap: 8px 12px; }
-  .im-row { gap: 0 12px; padding: 8px 12px; }
-  .im-name { flex-basis: calc(100% - 28px); }
-  .im-place, .im-row small { margin-left: 28px; }
-}
+.im-row:active { background: var(--press); }
+.im-row:focus-visible { box-shadow: inset 0 0 0 2px var(--focus); }
+.im-row :is(b, small) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.im-row b { flex: 1; min-width: 0; font-size: 13px; line-height: 20px; font-weight: 500; }
+.im-row small { flex: none; max-width: 46%; font-size: 12px; color: var(--dim); }
+.im-said, .im-run { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
+.im-said p { font-size: 13px; line-height: 1.5; }
+.im-run .eng-bar { flex: 1; max-width: none; margin: 0; }
+#sd .im-to > .sr-in { min-height: 0; padding-bottom: 0; }
+.im-to > .wg-grow { margin-top: 0; }
+.im-to > .wg-grow > .wg-grow-in > .wg-tabs { margin-top: 8px; }
+.im-go { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.im-go > p { flex: 1; min-width: 0; margin: 0; font-size: 12px; line-height: 1.5; color: var(--dim); text-wrap: pretty; }
+.im-go > .pill { flex: none; min-width: 118px; font-variant-numeric: tabular-nums; }
+.im-file > .wg-grow-in { padding-bottom: 12px; }
+@media (pointer: coarse) { .im-row { min-height: 44px; } }
 
 /* Connections / SlideTabs / MorphPane */
 .wg { min-width: 0; container: settings-ais / inline-size; }
@@ -314,7 +311,8 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .mem-pane.is-morphing { overflow: hidden; }
 .mem-pane.is-wait { opacity: .5; }
 .mem-item { padding: 10px 12px; border-radius: var(--r-s); border: 1px solid var(--line); background: var(--card); gap: 6px; animation: scr-row 300ms cubic-bezier(.22, 1, .36, 1) backwards; animation-delay: calc(var(--i, 0) * 36ms); }
-.mem-more-btn { align-self: flex-start; padding: 0 4px; font-size: 12px; color: var(--dim); text-decoration: none; }
+.mem-more { display: flex; justify-content: space-between; }
+.mem-more-btn { padding: 0 4px; font-size: 12px; color: var(--dim); text-decoration: none; }
 .mem-more-btn:hover { color: var(--text); }
 .mem-item-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .mem-badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--dim); background: color-mix(in srgb, var(--panel) 65%, transparent); }
@@ -386,4 +384,4 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 @container cl-list (max-width: 420px) { .cl-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } .cl-row b span { white-space: normal; overflow-wrap: anywhere; } .cl-acts { order: 3; justify-content: flex-start; margin-top: 4px; } .cl-counts { gap: 8px 1.5rem; } }
 @container hi-list (max-width: 420px) { .hi-row { grid-template-columns: minmax(0, 1fr); gap: 4px; } .hi-row b span { white-space: normal; overflow-wrap: anywhere; } .hi-acts { grid-row: auto; grid-column: 1; order: 3; justify-content: flex-start; margin-top: 4px; } .sg-list .hi-row small { grid-column: 1; } }
 @media (max-width: 760px) { .st-page { padding: 72px 20px 48px; } }
-@media (prefers-reduced-motion: reduce) { .st-nav-in .slide-hi, .wg-list > .wg-fresh, .mem-item { animation: none; } .wg-tab-hi, .wg-pane, .mem-pane, .mem-list, .wg-grow, .gauge .bar i { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .st-nav-in .slide-hi, .wg-list > .wg-fresh, .mem-item, .im-list > li, .im-untick { animation: none; } .wg-tab-hi, .wg-pane, .mem-pane, .mem-list, .wg-grow, .gauge .bar i { transition: none; } }
