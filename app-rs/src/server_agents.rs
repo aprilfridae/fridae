@@ -2563,7 +2563,9 @@ mod tests {
         c_new.save();
 
         let renamed = dedupe_director_chats(Some(&c_new.id));
-        assert_eq!(renamed.len(), 1, "older copy preserved under renamed title: {renamed:?}");
+        // (the tests share one chat store, and a Director chat of the test before this one can still be in it)
+        assert_eq!(renamed.iter().filter(|r| r.starts_with(&c_old.id)).count(), 1, "older copy preserved under renamed title: {renamed:?}");
+        assert!(!renamed.iter().any(|r| r.starts_with(&c_new.id)), "the newest keeps its name: {renamed:?}");
         assert!(c_old.name().starts_with("Director (earlier"), "old chat preserved: {}", c_old.name());
         assert!(!c_old.is_persistent());
         assert_eq!(c_new.name(), "Director");
