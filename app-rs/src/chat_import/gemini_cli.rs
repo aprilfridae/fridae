@@ -1,0 +1,101 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+
+use super::{Found, Log, by_id, from_fridae, in_parallel, modified, name_or, time_of};
+
+fn files(root: &Path) -> Vec<PathBuf> {
+    let folders = fs::read_dir(root.join("tmp")).into_iter().flatten().flatten().map(|d| d.path().join("chats"));
+    let mut out: Vec<PathBuf> = folders
+        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("session-") && (n.ends_with(".json") || n.ends_with(".jsonl"))))
+        .collect();
+    out.sort();
+    out
+}
+
+pub fn any(root: &Path) -> bool {
+    !files(root).is_empty()
+}
+
+fn read(path: &Path) -> Option<Value> {
+    let text = fs::read_to_string(path).ok()?;
+    if path.extension().is_some_and(|e| e == "json") {
+        return serde_json::from_str(&text).ok();
+    }
+    let mut chat = json!({});
+    let mut messages: Vec<Value> = Vec::new();
+    for row in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        if row["type"].is_string() && row["id"].is_string() {
+            match messages.iter_mut().find(|m| m["id"] == row["id"]) {
+                Some(m) => *m = row,
+                None => messages.push(row),
+            }
+        } else if let Some(o) = row["$set"].as_object().or(row.as_object()) {
+            for (k, v) in o {
+                chat[k.as_str()] = v.clone();
+            }
+        }
+    }
+    if !messages.is_empty() {
+        chat["messages"] = json!(messages);
+    }
+    Some(chat)
+}
+
+fn words(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str().or(p.as_str())).collect::<Vec<_>>().join("\n\n"),
+        other => other["text"].as_str().unwrap_or("").to_string(),
+    }
+}
+
+fn found(path: &Path) -> Option<Found> {
+    let chat = read(path)?;
+    let first = chat["messages"].as_array()?.iter().filter(|m| m["type"] == "user").map(|m| words(&m["content"])).find(|t| !t.trim().is_empty())?;
+    if from_fridae(&first) || chat["kind"] == "subagent" {
+        return None;
+    }
+    let folder = path.parent().and_then(Path::parent).map(|d| d.join(".project_root")).and_then(|f| fs::read_to_string(f).ok()).map(|t| t.trim().to_string());
+    Some(Found {
+        id: chat["sessionId"].as_str()?.to_string(),
+        name: name_or(chat["summary"].as_str(), &first),
+        origin: "Gemini CLI".into(),
+        ai: "gemini".into(),
+        project: folder.filter(|f| !f.is_empty()),
+        updated: time_of(&chat["lastUpdated"]).unwrap_or_else(|| modified(path)),
+        session: None,
+    })
+}
+
+pub fn list(root: &Path) -> Vec<Found> {
+    by_id(in_parallel(&files(root), |p| found(p)))
+}
+
+pub fn load(root: &Path, id: &str) -> Result<Vec<Value>, String> {
+    let chat = files(root).iter().filter_map(|p| read(p)).filter(|c| c["sessionId"] == id).max_by(|a, b| time_of(&a["lastUpdated"]).unwrap_or(0.0).total_cmp(&time_of(&b["lastUpdated"]).unwrap_or(0.0)));
+    let chat = chat.ok_or("Gemini CLI doesn't have that chat any more.")?;
+    let mut log = Log::default();
+    for m in chat["messages"].as_array().into_iter().flatten() {
+        let text = words(&m["content"]);
+        match m["type"].as_str() {
+            Some("user") => log.user(&text, Vec::new()),
+            Some("gemini") => {
+                log.text(&text);
+                for t in m["toolCalls"].as_array().into_iter().flatten() {
+                    let call = t["id"].as_str().unwrap_or("");
+                    log.tool(t["name"].as_str().unwrap_or("tool"), &t["args"], call);
+                    let said = t["resultDisplay"].as_str().map(str::to_string).or_else(|| t["result"][0]["functionResponse"]["response"]["output"].as_str().map(str::to_string));
+                    log.tool_out(call, &json!(said), t["status"] == "error");
+                }
+            }
+            Some("error") => log.error(&text),
+            _ => {}
+        }
+    }
+    Ok(log.finish())
+}

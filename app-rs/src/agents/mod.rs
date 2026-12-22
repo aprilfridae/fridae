@@ -1376,6 +1376,30 @@ fn step_detail(input: &Value) -> Option<String> {
     Some(clip_start(&crate::compact::mask(&text), STEP_DETAIL_MOST))
 }
 
+pub fn step_event(name: &str, input: &Value, studio: bool, call: Option<&str>) -> Option<Value> {
+    let known = FRIENDLY.iter().filter(|(k, _)| name == k.as_str() || name.ends_with(&format!("_{k}"))).max_by_key(|(k, _)| k.len());
+    let label = match known {
+        Some((_, v)) => v.as_str().map(str::to_string),
+        None => Some(name.replace('_', " ")),
+    };
+    let label = label.filter(|l| !l.is_empty()).or_else(|| studio.then(|| name.replace('_', " ")))?;
+    let mut ev = if studio { json!({"label": label, "studio": true, "t": paths::now_secs()}) } else { json!({"label": label}) };
+    if let Some(d) = step_detail(input) {
+        ev["detail"] = json!(d);
+    }
+    if let Some(c) = call.filter(|c| !c.is_empty()) {
+        ev["call"] = json!(c);
+    }
+    Some(ev)
+}
+
+pub fn step_out_event(call: &str, content: &Value, error: bool) -> Option<Value> {
+    if call.is_empty() {
+        return None;
+    }
+    Some(json!({"call": call, "tail": output_tail(content)?, "error": error}))
+}
+
 fn output_tail(content: &Value) -> Option<String> {
     let text = match content {
         Value::String(s) => s.clone(),
@@ -6632,20 +6656,7 @@ impl Agent {
             st.turn_tools += 1;
             st.job_polls = if paths::waits_on_job(name) { st.job_polls.or_else(|| Some(Instant::now())) } else { None };
         }
-        let known = FRIENDLY.iter().filter(|(k, _)| name == k.as_str() || name.ends_with(&format!("_{k}"))).max_by_key(|(k, _)| k.len());
-        let label = match known {
-            Some((_, v)) => v.as_str().map(str::to_string),
-            None => Some(name.replace('_', " ")),
-        };
-        let label = label.filter(|l| !l.is_empty()).or_else(|| studio.then(|| name.replace('_', " ")));
-        if let Some(label) = label {
-            let mut ev = if studio { json!({"label": label, "studio": true, "t": paths::now_secs()}) } else { json!({"label": label}) };
-            if let Some(d) = step_detail(input) {
-                ev["detail"] = json!(d);
-            }
-            if let Some(c) = call.filter(|c| !c.is_empty()) {
-                ev["call"] = json!(c);
-            }
+        if let Some(ev) = step_event(name, input, studio, call) {
             self.put("tool", ev);
         }
     }
@@ -7445,14 +7456,24 @@ impl Agent {
         let dir = carried_dir(&self.id);
         let folder = carry_folder(kind, &self.id, self.work_folder().as_deref());
         let installed = (waiting.ai == kind)
-            .then(|| carry::Native::load(&dir))
+            .then(|| match &waiting.source {
+                Some(path) => carry::copy_of(&waiting.ai, &waiting.session, Path::new(path)),
+                None => carry::Native::load(&dir).filter(|n| n.session == waiting.session),
+            })
             .flatten()
-            .filter(|n| n.session == waiting.session)
             .ok_or_else(|| "Its files are gone.".to_string())
             .and_then(|n| carry::install(&n, account, &folder));
         let _ = fs::remove_dir_all(&dir);
         {
             let mut st = self.lock();
+            if waiting.source.is_some() && st.session.is_none() && st.compact.is_none() {
+                let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+                let from = ai_label(&waiting.ai);
+                hand_over(&mut st, upto, from, waiting.ai == kind);
+            }
+            if let (Ok(id), Some(_)) = (&installed, &waiting.source) {
+                crate::chat_import::note_copy(&waiting.ai, id, &self.id);
+            }
             if let (Ok(id), None) = (installed, &st.session) {
                 st.carry_fallback = Some((st.handover.take(), st.compact.take()));
                 st.handover = Some(waiting.note);
@@ -8811,6 +8832,8 @@ struct CarryWaiting {
     ai: String,
     session: String,
     note: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 impl CarryWaiting {
@@ -8820,6 +8843,7 @@ impl CarryWaiting {
             ai: v["ai"].as_str()?.to_string(),
             session: v["session"].as_str()?.to_string(),
             note: v["note"].as_str().unwrap_or("").to_string(),
+            source: v["source"].as_str().map(str::to_string),
         })
     }
 }
@@ -9161,7 +9185,7 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
             && let Some(n) = carry::Native::read(&chat["native"]).filter(|n| n.ai == ai)
             && n.keep(&carried_dir(&id)).is_ok()
         {
-            st.carry = Some(CarryWaiting { ai: n.ai, session: n.session, note });
+            st.carry = Some(CarryWaiting { ai: n.ai, session: n.session, note, source: None });
         }
     }
     agent.save();
@@ -9175,6 +9199,38 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
         let n = m.len();
         m.drain(..n.saturating_sub(50));
     }
+    Ok(id)
+}
+
+pub struct ImportedChat {
+    pub name: String,
+    pub ai: String,
+    pub origin: String,
+    pub project: Option<String>,
+    pub updated: f64,
+    pub events: Vec<Value>,
+    pub session: Option<(String, String)>,
+}
+
+pub fn import_chat(chat: ImportedChat) -> Result<String, String> {
+    let ai = if paths::find_ai(&chat.ai).is_some() { chat.ai.clone() } else { paths::default_ai() };
+    let (session, source) = chat.session.unwrap_or_default();
+    let mut st = State { log: chat.events, ..State::default() };
+    let upto = st.log.len();
+    hand_over(&mut st, upto, ai_label(&chat.ai), ai == chat.ai);
+    let handover = st.handover.take();
+    if ai != chat.ai {
+        st.log.push(json!({"kind": "ai", "from": chat.ai, "ai": ai}));
+    }
+    let note = format!("[This chat was imported into Fridae from {}. Before carrying on, look at the project as it is now, and don't redo work the chat already finished.]\n\n", chat.origin);
+    let id = next_chat_id();
+    let carry = CarryWaiting { ai: chat.ai, session, note, source: Some(source) };
+    let data = json!({
+        "id": id, "name": chat.name, "session": null, "project": chat.project, "ai": ai, "handover": handover,
+        "carry": carry.json(), "updated": if chat.updated > 0.0 { chat.updated } else { paths::now_secs() }, "events": st.log,
+    });
+    crate::chat_db::ChatDb::shared().save_chat_json(&id, "active", &data).map_err(|_| "Fridae couldn't save the chat.".to_string())?;
+    crate::chat_index::note_saved(&id);
     Ok(id)
 }
 

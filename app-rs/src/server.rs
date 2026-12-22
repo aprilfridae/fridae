@@ -1347,6 +1347,7 @@ fn post(path: &str, body: Value) -> Reply {
             let snapshot = agent.as_ref().map(|a| a.page_snapshot(recent));
             send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "snapshot": snapshot}))
         }
+        "/api/chat-import" => send_json(crate::chat_import::api(&body)),
         "/api/delete-chat" => json_bool(text_of("confirm").trim().eq_ignore_ascii_case("delete") && agents::delete_chat(&text_of("id"))),
         "/api/restore-chat" => json_bool(agents::restore_chat(&text_of("id"))),
         "/api/chat-pin" => json_bool(agents::set_pinned(&text_of("id"), body["on"].as_bool().unwrap_or(true))),
@@ -1988,6 +1989,7 @@ fn is_long_lived_route(url: &str) -> bool {
             | "/api/rag/rebuild"
             | "/api/learning/synthesize"
             | "/api/pick-files"
+            | "/api/chat-import"
             | "/api/chat-tree"
             | "/api/issues"
             | "/api/vault-sync"

@@ -443,6 +443,10 @@ fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> V
     list
 }
 
+pub fn note(path: &str) {
+    if let Some(name) = describe(path)["name"].as_str() { remember(name, path, None); }
+}
+
 pub fn touch(path: &str) {
     adopt_bible(Path::new(path));
     if let Some(name) = describe(path)["name"].as_str() { remember(name, path, None); }

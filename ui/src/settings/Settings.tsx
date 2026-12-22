@@ -44,6 +44,8 @@ const LazyConnections = lazyPage(() => import("./Connections").then((m) => m.Con
 const LazySkills = lazyPage(() => import("./Skills").then((m) => m.Skills));
 const LazyAbout = lazyPage(() => import("./About").then((m) => m.About));
 
+const LazyImport = lazyPage(() => import("./ImportChats").then((m) => m.ImportChats));
+
 const LazyComputersToolsPage = lazyPage(async () => {
   const [{ Remote }, { Tools }, { IntegrationsTab }] = await Promise.all([
     import("./Remote"),
@@ -90,7 +92,7 @@ const LazyMemoryPage = lazyPage(async () => {
 });
 
 const VIEWS: Record<string, ComponentType<{ onReady?: () => void }>> = {
-  general: General, appearance: LazyAppearance, ais: LazyConnections, plugins: Marketplace, workspaces: Workspaces,
+  general: General, appearance: LazyAppearance, import: LazyImport, ais: LazyConnections, plugins: Marketplace, workspaces: Workspaces,
   ...Object.fromEntries(catalog.map(item => [item.id, PluginPage])),
   memory: LazyMemoryPage, skills: LazySkills, computers: LazyComputersToolsPage, about: LazyAbout,
 };

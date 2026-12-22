@@ -841,7 +841,7 @@ fn clean_device_path(path: &str) -> String {
 const DEVICE_BLOCKED_ROUTES: &[&str] = &[
     "/api/open-link", "/api/open-url", "/api/reveal", "/api/open", "/api/notes-open", "/api/knowledge-open",
     "/api/pick-files", "/api/copy", "/api/github/open", "/api/export-chat", "/api/user-theme", "/api/web-auth",
-    "/api/web-signout",
+    "/api/web-signout", "/api/chat-import",
 ];
 
 /// Whether a path is remote control's own, which a paired device may not use: managing this host's network access
