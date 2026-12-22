@@ -787,6 +787,7 @@ const NOT_PASSED: &[&str] = &["host", "x-token", "x-remote-device", "authorizati
 fn forward(ctx: &Ctx, head: &Head, body: &[u8], device: &str) -> io::Result<TcpStream> {
     let (port, token) = (ctx.backend)().ok_or_else(|| io::Error::other("the local server is not up"))?;
     let mut local = TcpStream::connect(("127.0.0.1", port))?;
+    let _ = local.set_nodelay(true);
     let mut ask = format!(
         "{} {} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Token: {token}\r\nX-Remote-Device: {device}\r\nConnection: close\r\nContent-Length: {}\r\n",
         head.method,
@@ -1250,6 +1251,7 @@ fn bind_first(ip: &str, ports: std::ops::RangeInclusive<u16>) -> Result<TcpListe
 pub fn listen(ctx: Arc<Ctx>, cert: &cert::Cert, ip: &str, ports: std::ops::RangeInclusive<u16>, discover: Option<u16>) -> Result<(Listener, Option<String>), String> {
     let cred = tls_for(cert)?;
     let tcp = bind_first(ip, ports)?;
+    rc::no_delay(&tcp);
     let port = tcp.local_addr().map_err(|e| e.to_string())?.port();
     let stop = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();

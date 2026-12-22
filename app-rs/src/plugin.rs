@@ -427,7 +427,9 @@ fn chats_now() {
 }
 
 pub fn start() {
-    let Ok(server) = Server::http(("127.0.0.1", PORT)) else { return };
+    let Ok(bound) = std::net::TcpListener::bind(("127.0.0.1", PORT)) else { return };
+    crate::remote_common::no_delay(&bound);
+    let Ok(server) = Server::from_listener(bound, None) else { return };
     with(|l| l.listening = true);
     let server = Arc::new(server);
     let (tx, rx) = std::sync::mpsc::sync_channel::<tiny_http::Request>(32);

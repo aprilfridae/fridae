@@ -5,6 +5,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{Cursor, Read, Write},
+    net::TcpListener,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
@@ -2022,11 +2023,13 @@ fn spawn_accept_loop(server: Arc<Server>, token: String, web: Option<Arc<crate::
 }
 
 fn bind_listener(host: std::net::IpAddr, explicit_port: Option<u16>) -> Result<(Arc<Server>, u16), String> {
-    let srv = match explicit_port {
-        Some(p) => Server::http((host, p)).map_err(|e| format!("Could not bind {host}:{p}: {e}"))?,
-        None => Server::http((host, PAGE_PORT)).or_else(|_| Server::http((host, 0))).map_err(|e| format!("Could not bind {host}: {e}"))?,
+    let bound = match explicit_port {
+        Some(p) => TcpListener::bind((host, p)).map_err(|e| format!("Could not bind {host}:{p}: {e}"))?,
+        None => TcpListener::bind((host, PAGE_PORT)).or_else(|_| TcpListener::bind((host, 0))).map_err(|e| format!("Could not bind {host}: {e}"))?,
     };
-    let port = srv.server_addr().to_ip().map(|a| a.port()).unwrap_or(0);
+    rc::no_delay(&bound);
+    let port = bound.local_addr().map(|a| a.port()).unwrap_or(0);
+    let srv = Server::from_listener(bound, None).map_err(|e| format!("Could not serve on {host}:{port}: {e}"))?;
     Ok((Arc::new(srv), port))
 }
 

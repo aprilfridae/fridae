@@ -11,7 +11,7 @@
 use std::{
     fs,
     io::{self, BufRead},
-    net::IpAddr,
+    net::{IpAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -45,6 +45,18 @@ pub const SUPPORTED: bool = cfg!(any(windows, unix));
 /// (`paths::app_protected`, `paths::app_secrets`).
 pub fn folder() -> PathBuf {
     crate::paths::private_dir().join("remote")
+}
+
+/// Answers leave as soon as they are written. Without this a small one waited some 40 ms for the other side's
+/// acknowledgement (Nagle's algorithm against delayed ones). Each accepted connection takes it from its listener.
+pub fn no_delay(listener: &TcpListener) {
+    #[cfg(unix)]
+    type Owned = std::os::fd::OwnedFd;
+    #[cfg(windows)]
+    type Owned = std::os::windows::io::OwnedSocket;
+    if let Ok(socket) = listener.try_clone() {
+        let _ = TcpStream::from(Owned::from(socket)).set_nodelay(true);
+    }
 }
 
 /// Ensures `d` exists and, on Unix, is readable/writable only by this user (`0o700`).

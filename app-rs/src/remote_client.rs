@@ -402,6 +402,7 @@ fn fingerprint(tls: &TlsStream<Timed>) -> Option<String> {
 fn connect(addr: &str, port: u16, pin: Option<&str>, end: Instant) -> Result<(TlsStream<Timed>, String), Fail> {
     let wait = CONNECT_WAIT.min(end.saturating_duration_since(Instant::now())).max(Duration::from_millis(1));
     let tcp = (addr, port).to_socket_addrs().map_err(|_| Fail::Offline)?.find_map(|a| TcpStream::connect_timeout(&a, wait).ok()).ok_or(Fail::Offline)?;
+    let _ = tcp.set_nodelay(true);
     // a self-signed certificate on an address no authority knows: the pin below is the check instead
     let connector = TlsConnector::builder().danger_accept_invalid_certs(true).danger_accept_invalid_hostnames(true).build().map_err(|_| Fail::Offline)?;
     let tls = connector.connect(addr, Timed { tcp, end: Some(end) }).map_err(|_| Fail::Offline)?;
