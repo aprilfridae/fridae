@@ -23,6 +23,7 @@ mod caps;
 mod carry;
 mod categories;
 mod chat_db;
+mod chat_import;
 mod chat_index;
 mod chat_relay;
 mod chat_tree;

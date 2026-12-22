@@ -9,7 +9,7 @@ export const NAV: { title: string; pages: Page[] }[] = [
     { id: "general", name: "General", icon: svg(<><path d="M2 4.5h6.5M11.5 4.5H14M2 11.5h2.5M7.5 11.5H14" /><circle cx="10" cy="4.5" r="1.5" /><circle cx="6" cy="11.5" r="1.5" /></>), lede: "How new chats start, alerts, and where fridae keeps files." },
     { id: "appearance", name: "Appearance", icon: svg(<><circle cx="8" cy="8" r="5.5" /><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" stroke="none" /></>), lede: "Light or dark, colours, text size and the sidebar." },
     { id: "workspaces", name: "Workspaces", icon: svg(<><circle cx="4" cy="3.5" r="1.6"/><circle cx="12" cy="5" r="1.6"/><circle cx="4" cy="12.5" r="1.6"/><path d="M4 5v6m8-4.4c0 4-4 5.9-6.4 5.9"/></>) },
-
+    { id: "import", name: "Import chats", icon: svg(<><path d="M8 2v7.5M5 6.5l3 3 3-3" /><path d="M2.5 10v2.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V10" /></>), lede: "Bring chats from Claude, ChatGPT, T3 Code, OpenCode and the terminal into fridae." },
   ] },
   { title: "Intelligence", pages: [
     { id: "ais", name: "AIs", icon: svg(<><circle cx="4" cy="8" r="2" /><circle cx="12" cy="8" r="2" /><path d="M6 8h4" /></>), lede: "AI accounts, API keys, image generation and textures." },

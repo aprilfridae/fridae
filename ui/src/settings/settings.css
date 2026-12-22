@@ -166,6 +166,38 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 #saved-panel, #archived-list { padding-bottom: 12px; }
 #saved-panel .g-row b, #archived-list .g-row b { overflow-wrap: anywhere; }
 
+.im-pick, .im-job, .im-error { margin: 0 0 12px; }
+.im-error { font-size: 13px; color: var(--warn); }
+.im-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 8px; }
+.im-bar .field { flex: 1 1 180px; }
+.im-all { display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer; }
+.im-every { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 12px; font-size: 13px; }
+.im-every select { flex: 0 1 280px; min-width: 0; }
+.im-tick { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--main); cursor: pointer; }
+.im-tick:disabled { cursor: default; opacity: 0.45; }
+.im-list { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-s); }
+.im-list > .sub { padding: 16px; margin: 0; }
+.im-folder + .im-folder { border-top: 1px solid var(--line); }
+.im-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--raised); }
+.im-where { flex: 1; min-width: 0; display: grid; }
+.im-where b { font-size: 14px; font-weight: 500; }
+.im-where b, .im-where small, .im-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.im-where small, .im-row small { font-size: 12px; color: var(--dim); }
+.im-place { flex: 0 1 230px; min-width: 0; }
+.im-row { display: flex; align-items: center; gap: 12px; min-height: 36px; padding: 4px 12px; font-size: 13px; cursor: pointer; }
+.im-row:hover { background: var(--hover); }
+.im-row small { flex: none; }
+.im-row.had { cursor: default; }
+.im-row.had .im-name { color: var(--dim); }
+.im-name { flex: 1; min-width: 0; }
+.im-more { margin: 4px 12px 12px 40px; }
+.im-job { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; font-size: 13px; }
+.im-job p { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.im-job ul { flex-basis: 100%; margin: 0; padding-left: 18px; color: var(--dim); max-height: 140px; overflow: auto; }
+.im-track { flex: 1 1 160px; height: 4px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.im-track i { display: block; height: 100%; background: var(--main); transition: width var(--t-mid) ease; }
+@container (max-width: 560px) { .im-head { flex-wrap: wrap; } .im-place { flex-basis: 100%; } }
+
 /* Connections / SlideTabs / MorphPane */
 .wg { min-width: 0; container: settings-ais / inline-size; }
 .wg-tabs { position: relative; display: flex; gap: 2px; margin: 10px 12px 2px; padding: 3px; overflow-x: auto; scrollbar-width: none; border-radius: var(--r-s); border: 1px solid var(--outline); background: color-mix(in srgb, var(--line) 22%, transparent); }

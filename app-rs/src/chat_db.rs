@@ -1353,6 +1353,15 @@ impl ChatDb {
         .flatten()
     }
 
+    pub fn sessions(&self) -> HashSet<String> {
+        self.with_conn(false, true, |conn| {
+            let mut stmt = conn.prepare_cached("SELECT DISTINCT session FROM chats WHERE session IS NOT NULL AND session != ''").map_err(|e| e.to_string())?;
+            let out = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?.filter_map(Result::ok).collect();
+            Ok(out)
+        })
+        .unwrap_or_default()
+    }
+
     /// Reads all active chats with their `(id, updated)` pairs, newest first.
     #[allow(dead_code)]
     pub fn list_active_ids(&self) -> Vec<(String, f64)> {

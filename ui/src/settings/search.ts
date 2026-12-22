@@ -68,6 +68,10 @@ const entries: Record<string, Entry[]> = {
     ["set-diagnostic", "Diagnostics", "troubleshooting report"],
     ["set-guide", "Quick guide", "examples prompt shortcuts how to"],
   ],
+  import: [
+    ["set-import-chats", "Import chats", "bring move threads sessions history claude chatgpt codex t3 code t3code opencode gemini cli terminal desktop folders projects"],
+    ["set-import-export", "Import from an export file", "chats zip json chatgpt.com claude.ai web data export"],
+  ],
 };
 const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 export function searchSettings(query: string, web?: boolean, server?: boolean): Hit[] {

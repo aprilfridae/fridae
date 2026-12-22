@@ -108,6 +108,37 @@ impl Native {
     }
 }
 
+pub fn copy_of(ai: &str, session: &str, path: &Path) -> Option<Native> {
+    if !plain(session) || !path.is_file() {
+        return None;
+    }
+    let mut data = Vec::new();
+    let most = if ai == "claude" { COPY_READ_MOST } else { MOST as u64 + 1 };
+    io::Read::read_to_end(&mut io::Read::take(crate::chat_import::open_lines(path).ok()?, most), &mut data).ok()?;
+    if data.len() as u64 == most {
+        return None;
+    }
+    let new = new_id();
+    let (data, at) = match ai {
+        "claude" => (crate::chat_import::copy_claude(&data, session, &new)?, format!("{new}.jsonl")),
+        "chatgpt" => {
+            let name = path.file_name()?.to_str()?;
+            let name = name.strip_suffix(".zst").unwrap_or(name).strip_suffix(&format!("-{session}.jsonl"))?;
+            let day: Vec<&str> = name.strip_prefix("rollout-")?.get(..10)?.split('-').collect();
+            (crate::chat_import::copy_codex(&whole_lines(data), session, &new)?, format!("sessions/{}/{name}-{new}.jsonl", day.join("/")))
+        }
+        _ => return None,
+    };
+    (data.len() <= MOST && safe_path(&at)).then(|| Native { ai: ai.to_string(), session: new, files: vec![File { path: at, data }] })
+}
+
+const COPY_READ_MOST: u64 = 256_000_000;
+
+fn new_id() -> String {
+    let h = crate::remote_common::random_hex(16);
+    format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
+}
+
 /// An id that is safe as a file or folder name: letters, digits, '-' and '_'.
 fn plain(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
