@@ -93,6 +93,30 @@ fn accepts_gzip(accept_encoding: &str) -> bool {
 /// How large a dynamic reply must be before gzip is worth the CPU (small JSON stays whole).
 const GZIP_MIN: usize = 2048;
 
+/// `body` gzipped, or as it is when that would not make it smaller. A page asks again for lists that have not changed
+/// since: the last few large ones are kept, so the same words are not compressed twice.
+fn gzip_once(body: Vec<u8>) -> (bool, Vec<u8>) {
+    const KEPT: usize = 4;
+    const LARGE: usize = 32 * 1024;
+    static LAST: Mutex<std::collections::VecDeque<(Vec<u8>, Vec<u8>)>> = Mutex::new(std::collections::VecDeque::new());
+    let last = || LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if body.len() >= LARGE && let Some((_, gz)) = last().iter().find(|(raw, _)| *raw == body) {
+        return (true, gz.clone());
+    }
+    let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 3), flate2::Compression::fast());
+    match enc.write_all(&body).and_then(|()| enc.finish()) {
+        Ok(gz) if gz.len() < body.len() => {
+            if body.len() >= LARGE {
+                let mut last = last();
+                last.truncate(KEPT - 1);
+                last.push_front((body, gz.clone()));
+            }
+            (true, gz)
+        }
+        _ => (false, body),
+    }
+}
+
 /// Gzip a dynamically built reply in place when it is a large compressible type and the request allows it.
 /// The original bytes are kept when compression does not make them smaller.
 fn gzip_reply(resp: Reply, accept_encoding: &str) -> Reply {
@@ -108,11 +132,7 @@ fn gzip_reply(resp: Reply, accept_encoding: &str) -> Reply {
     }
     let status = resp.status_code();
     let headers = resp.headers().to_vec();
-    let body = resp.into_reader().into_inner();
-    let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(body.len() / 3), flate2::Compression::fast());
-    let compressed = enc.write_all(&body).and_then(|()| enc.finish()).ok();
-    let gzipped = compressed.as_ref().is_some_and(|gz| gz.len() < body.len());
-    let body = if gzipped { compressed.unwrap_or_default() } else { body };
+    let (gzipped, body) = gzip_once(resp.into_reader().into_inner());
     let mut out = Response::from_data(body).with_status_code(status);
     for h in headers {
         out.add_header(h);
@@ -505,17 +525,19 @@ pub(crate) fn write_sse_chunk(w: &mut dyn std::io::Write, payload: &[u8]) -> std
 pub(crate) fn write_sse_end(w: &mut dyn std::io::Write) { let _ = w.write_all(b"0\r\n\r\n").and_then(|_| w.flush()); }
 
 fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
+    // a page that shows only the latest turns of each chat asks for no more when it has to be told all of them again
+    let recent = rc::query_param(url, "recent") == Some("1");
     let (mut cursor, mut w) = (rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0usize), req.into_writer());
     if write_sse_head(&mut *w, web_mode).is_err() || write_sse_chunk(&mut *w, b": ok\n\n").is_err() { return; }
     let mut chunk = Vec::with_capacity(4096);
     while !agents::shutting() {
-        let mut evs = agents::events_after_sse(cursor, 15.0);
+        let mut evs = agents::events_for_page(cursor, 15.0, recent);
         if agents::shutting() { break; }
         if !evs.is_empty() {
             // Brief 20ms burst-gather window when streaming deltas so rapid multi-chat events coalesce into one chunk.
             let terminal = evs.iter().any(|e| e.is_terminal);
             if !terminal && evs.len() < 64 {
-                let more = agents::events_after_sse(evs.iter().map(|e| e.id).max().unwrap_or(cursor).max(cursor), 0.02);
+                let more = agents::events_for_page(evs.iter().map(|e| e.id).max().unwrap_or(cursor).max(cursor), 0.02, false);
                 evs.extend(more);
             }
             cursor = evs.iter().map(|e| e.id).max().unwrap_or(cursor).max(cursor);
@@ -601,10 +623,7 @@ fn get(path: &str, url: &str) -> Reply {
             let body = events_json_bytes(&evs, &BOOT);
             Response::from_data(body).with_header(header("Content-Type", "application/json; charset=utf-8")).with_header(header("Cache-Control", "no-store"))
         }
-        "/api/history" => {
-            let (chats, archived, deleted) = agents::history_bundle();
-            send_json(json!({"pinned": agents::pinned(&chats), "org": agents::org(&chats), "chats": chats, "deleted": deleted, "archived": archived}))
-        }
+        "/api/history" => reply(200, agents::history_reply(), "application/json"),
         "/api/search" => send_json(crate::search::search(&qplus(url, "q"))),
         "/api/changes" => {
             let chat = qp(url, "chat");
@@ -707,6 +726,9 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
 /// `GET /api/chats/search`: the chats whose words match, best first, each with its project's name and (the top one)
 /// the matched message in full, as the page shows them.
 fn past_chats(q: &str, limit: usize) -> Value {
+    if q.is_empty() {
+        crate::chat_index::warm(); // the search box opened
+    }
     if q.chars().count() < 2 || q.chars().count() > 256 {
         return json!({"ok": true, "results": [], "some": false});
     }

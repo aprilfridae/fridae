@@ -293,7 +293,7 @@ async function poll() {
       if (!app.booted || sseFallback) { if (!applyBatch(await f.api("/api/events?after=" + app.after + (app.booted ? "" : "&wait=0&recent=1")))) return; }
       else {
         stream = new AbortController();
-        if ((await streamSse("/api/events/stream?after=" + app.after, applyBatch, stream.signal)) === "unsupported") sseFallback = true;
+        if ((await streamSse("/api/events/stream?recent=1&after=" + app.after, applyBatch, stream.signal)) === "unsupported") sseFallback = true;
         else if (!resync) await new Promise((ok) => setTimeout(ok, 200));
       }
     } catch { await new Promise((ok) => setTimeout(ok, sseFallback ? 800 : 500)); }

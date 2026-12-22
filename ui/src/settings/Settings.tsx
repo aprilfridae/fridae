@@ -132,7 +132,7 @@ export function Settings() {
   const installed = installs.use();
   const plugin = catalog.find(p => p.id === here.id);
   const navId = plugin && !installed[plugin.id] ? "plugins" : here.id;
-  const results = searchSettings(query, !!status.web_mode, !!(status.web_mode || status.always_on_capable));
+  const results = searchSettings(query, !!status.web_mode);
   const selected = results[index];
   const go = (id: string, target?: string) => {
     setQuery(""); setIndex(0);

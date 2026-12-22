@@ -182,7 +182,6 @@ fn app_start() -> Option<String> {
     agents::keep_lives();
     agents::purge_saved_helpers_on_startup();
     thread::spawn(usage::tidy);
-    chat_index::warm(); // past-chat search: every chat's words read on a thread of its own
     if testing.is_some() {
         return testing;
     }

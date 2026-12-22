@@ -383,9 +383,6 @@ fn take_held(st: &mut State) -> Vec<(String, String, Ask)> {
 
 fn rewind_state(st: &mut State, at: usize) -> (Vec<Value>, Option<Arc<Live>>) {
     st.log.truncate(at);
-    st.sync_user_count();
-    st.persisted_log_len = st.persisted_log_len.min(at);
-    st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
     st.handover = None;
     st.compact = None;
     st.carry = None;
@@ -397,11 +394,11 @@ fn rewind_state(st: &mut State, at: usize) -> (Vec<Value>, Option<Arc<Live>>) {
     st.notes.clear();
     st.queue.clear();
     st.handover_summary = st.handover_summary.take().filter(|s| s.upto <= at);
-    if st.user_count() > 0 {
+    if st.log.user_count() > 0 {
         let from = ai_label(&st.ai.clone().unwrap_or_else(paths::default_ai));
         hand_over(st, at, from, true);
     }
-    st.ctx = context_from_log(&st.log);
+    st.ctx = context_from_log(st.log.signs());
     (st.swap_told, st.told) = told_from_log(&st.log);
     cancel_ahead_in(st, true);
     let left = take_live(st);
@@ -654,9 +651,9 @@ fn model_line(st: &mut State, swap: Option<crate::expert_ai::Swap>, notes: Vec<(
     Some(ModelLine { text, swap: false, told: vec![kind] })
 }
 
-fn told_from_log(log: &[Value]) -> (Option<String>, Vec<String>) {
+fn told_from_log(log: &log::Log) -> (Option<String>, Vec<String>) {
     let (mut swap, mut told) = (None, Vec::new());
-    for e in log.iter().filter(|e| is_user(e) && e["model_note"].is_string()) {
+    for e in log.signs().filter(|e| is_user(e) && e["model_note"].is_string()) {
         if e["model_swap"] == true {
             swap = e["model_note"].as_str().map(str::to_string);
         }
@@ -806,6 +803,7 @@ static WORDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]+").unw
 
 mod bus;
 mod history_window;
+mod log;
 pub use bus::*;
 #[cfg(test)]
 use bus::{BUS_CAP, BusState, events_after_with};
@@ -846,13 +844,7 @@ struct State {
     kept_asked: bool,
     retiring: Vec<Arc<Live>>,
     closed: bool,
-    log: Vec<Value>,
-    /// How many entries in `log` are the user's own messages (`is_user`), paired with `log.len()` when last
-    /// synced so `save` and `put_then` are O(1) while remaining safe if a test mutates `log` directly.
-    user_count: usize,
-    user_count_len: usize,
-    persisted_log_len: usize,
-    log_dirty_epoch: u64,
+    log: log::Log,
     session: Option<String>,
     last_turn_ai: Option<String>,
     last_session_seen: Option<String>,
@@ -955,21 +947,6 @@ struct State {
     last_bus_id: usize,
     turn_thinking: String,
     turn_thinking_flushed: Option<String>,
-}
-
-impl State {
-    fn sync_user_count(&mut self) {
-        self.user_count = self.log.iter().filter(|e| is_user(e)).count();
-        self.user_count_len = self.log.len();
-    }
-
-    fn user_count(&self) -> usize {
-        if self.user_count_len == self.log.len() {
-            self.user_count
-        } else {
-            self.log.iter().filter(|e| is_user(e)).count()
-        }
-    }
 }
 
 #[derive(Default, Clone, Debug, PartialEq)]
@@ -1648,7 +1625,7 @@ fn stale_chat(st: &mut State, from: &str, saved: impl Fn(&str) -> bool) {
     }
     st.session = None;
     if st.handover.is_none() {
-        let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+        let upto = st.log.last_user();
         hand_over(st, upto, from, false);
     }
 }
@@ -1701,7 +1678,7 @@ fn handover_text(log: &[Value], from: &str, cap: usize) -> String {
 }
 
 fn handover_before_last_user(st: &mut State, from: &str, same_ai: bool, only_if_none: bool) -> bool {
-    let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+    let upto = st.log.last_user();
     let had = st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text");
     if had && (!only_if_none || st.handover.is_none()) {
         hand_over(st, upto, from, same_ai);
@@ -2335,18 +2312,15 @@ fn idle_due(st: &State, mode: &str, now: f64) -> bool {
         && st.ctx.cache_until.is_some_and(|until| now < until && now >= until - IDLE_COMPACT_LEAD)
 }
 
-fn context_from_log(log: &[Value]) -> Context {
-    let Some(e) = log.iter().rev().find(|e| e["kind"] == "context") else { return Context::default() };
+fn context_from_log<'a>(log: impl IntoIterator<Item = &'a Value, IntoIter: DoubleEndedIterator>) -> Context {
+    let Some(e) = log.into_iter().rev().find(|e| e["kind"] == "context") else { return Context::default() };
     Context { used: e["used"].as_u64(), max: e["max"].as_u64(), cache_until: e["cache_until"].as_f64(), at: e["at"].as_f64().unwrap_or(0.0) }
 }
 
-fn stop_open_rows(log: &mut [Value]) -> usize {
-    let mut n = 0;
+fn stop_open_rows(log: &mut [Value]) {
     for e in log.iter_mut().filter(|e| e["kind"] == "compact" && e["state"] == "running") {
         e["state"] = json!("stopped");
-        n += 1;
     }
-    n
 }
 
 fn new_cid() -> String { paths::random_hex(1)[..12].to_string() }
@@ -2434,7 +2408,7 @@ fn run_acp_turn(
     let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
     let fresh = resume.filter(|_| !prompt.is_empty() || label == "Cursor").map(|_| {
         let st = a.lock();
-        let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+        let upto = st.log.last_user();
         let had = st.log[..upto].iter().any(|e| matches!(e["kind"].as_str(), Some("user") | Some("text")));
         let chat = if had { same_ai_handover(&handover_text(&st.log[..upto], label, HANDOVER_CAP)) } else { String::new() };
         antigravity::with_instructions(prompt, &(chat + body))
@@ -2808,7 +2782,7 @@ impl Kept for CodexLaunch {
         let resume = a.lock().session.clone();
         let fresh = resume.as_deref().map(|_| {
             let st = a.lock();
-            let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+            let upto = st.log.last_user();
             let had = st.log[..upto].iter().any(|e| matches!(e["kind"].as_str(), Some("user") | Some("text")));
             let chat = if had { same_ai_handover(&handover_text(&st.log[..upto], "ChatGPT", HANDOVER_CAP)) } else { String::new() };
             antigravity::with_instructions(&self.prompt, &(chat + &self.body))
@@ -3472,10 +3446,6 @@ fn close_idle_lives(chats: Vec<Arc<Agent>>, idle: Duration, keep: usize) -> usiz
     closed
 }
 
-fn last_turn_slice(log: &[Value]) -> &[Value] {
-    &log[log.iter().rposition(is_user).map(|i| i + 1).unwrap_or(0)..]
-}
-
 fn join_kind_text(slice: &[Value], kind: &str) -> String {
     slice.iter().filter(|e| e["kind"] == kind).filter_map(|e| e["text"].as_str()).collect::<Vec<_>>().join("\n\n")
 }
@@ -3603,14 +3573,7 @@ impl Agent {
     }
     #[cfg(test)]
     pub fn add_user_event_for_test(&self, text: &str) {
-        let mut st = self.lock();
-        st.log.push(json!({"kind": "user", "text": text}));
-        if st.user_count_len + 1 == st.log.len() {
-            st.user_count += 1;
-            st.user_count_len = st.log.len();
-        } else {
-            st.sync_user_count();
-        }
+        self.lock().log.push(json!({"kind": "user", "text": text}));
     }
     /// The folder the chat's AI works in (`work_of`).
     pub fn work_folder(&self) -> Option<String> { work_of(&self.lock()) }
@@ -3692,7 +3655,7 @@ impl Agent {
                 st.account,
                 st.account_pick.clone(),
                 st.persistent,
-                if recent { history_window::window(&st.log) } else { st.log.clone() },
+                if recent { st.log.page(st.log.len()) } else { st.log.range(0..st.log.len()) },
                 working(&st) || st.phase == TurnPhase::Ending,
                 q,
                 st.last_bus_id,
@@ -3768,17 +3731,51 @@ impl Agent {
         (out, agent_bus_id)
     }
 
-    pub fn history_before(&self, end: usize, users: usize) -> Value {
+    /// The chat's events for a page: its latest turns when `recent`, else all of them.
+    fn shown(&self, recent: bool) -> Vec<Value> {
         let st = self.lock();
-        // Appends are safe. Reject an obsolete cursor after a rewind or clear.
-        if end == 0 || !st.log.get(end).is_some_and(history_window::boundary)
-            || st.log[..end].iter().filter(|e| e["kind"] == "user").count() != users
-        {
-            return json!({"ok":false});
+        if recent { st.log.page(st.log.len()) } else { st.log.range(0..st.log.len()) }
+    }
+
+    /// What the page is told when a saved chat opens: the chat, its events (`log`) and how it stands.
+    fn opening(&self, log: Vec<Value>) -> Vec<(String, Value)> {
+        let project = self.project().filter(|p| !p.is_empty()).map(|p| projects::describe(&p));
+        let st = self.lock();
+        let ai = st.ai.as_deref().unwrap_or("claude");
+        let chat = json!({"ai": ai, "persistent": st.persistent, "role": st.role, "parent": st.parent, "team": st.team, "agent_owner": st.agent_owner, "expert": st.expert});
+        let mut batch = vec![("agent_new".to_string(), restored_event(&self.id, &st.name, &chat))];
+        let mut add = |kind: &str, mut v: Value| {
+            v["agent"] = json!(self.id);
+            batch.push((kind.to_string(), v));
+        };
+        let place = st.account_pick.as_deref().map_or(0, |pick| account_pick_place(ai, pick));
+        if place > 0 {
+            add("account_pick", json!({"account": place}));
         }
-        let mut page = history_window::window(&st.log[..end]);
+        for (kind, e) in log.into_iter().filter_map(|e| tag_log_event_owned(e, &self.id)) {
+            add(&kind, e);
+        }
+        if let Some(p) = project {
+            add("project", p);
+        }
+        if st.tree.is_some() || st.tree_wanted {
+            add("tree", tree_state(&st));
+        }
+        if st.log.last().is_none_or(|e| e["kind"] != "done") {
+            add("done", json!({}));
+        }
+        let (items, kept) = queue_shown(&st);
+        if !items.is_empty() {
+            add("queued", json!({"items": items, "paused": false, "kept": kept}));
+        }
+        batch[0].1["replay_count"] = json!(batch.len() - 1);
+        batch
+    }
+
+    pub fn history_before(&self, end: usize, users: usize) -> Value {
+        let Some(mut page) = self.lock().log.page_before(end, users) else { return json!({"ok": false}) };
         stop_open_rows(&mut page);
-        json!({"ok":true,"events":page})
+        json!({"ok": true, "events": page})
     }
 
     #[cfg(test)]
@@ -3928,7 +3925,7 @@ impl Agent {
             if is_helper(&st) {
                 return Err("A helper works where its lead does.".into());
             }
-            if st.tree.is_some() || st.session.is_some() || (!st.tree_wanted && st.log.iter().any(is_user)) || working(&st) {
+            if st.tree.is_some() || st.session.is_some() || (!st.tree_wanted && st.log.user_count() > 0) || working(&st) {
                 return Err(LATE.into());
             }
             st.project.clone().filter(|p| Path::new(p).is_dir())
@@ -3940,7 +3937,7 @@ impl Agent {
         }
         {
             let mut st = self.lock();
-            if st.tree.is_some() || st.session.is_some() || (!st.tree_wanted && st.log.iter().any(is_user)) || working(&st) || project!=st.project {
+            if st.tree.is_some() || st.session.is_some() || (!st.tree_wanted && st.log.user_count() > 0) || working(&st) || project!=st.project {
                 return Err(LATE.into());
             }
             if st.tree_wanted == on && st.workspace_method==selected {
@@ -4011,7 +4008,7 @@ impl Agent {
             if not_free(st) || !st.queue.is_empty() || (st.moving && paths::now_secs() < st.move_until) {
                 return Err("Wait until the chat finishes before moving it.".into());
             }
-            if !st.log.iter().any(is_user) { return Err("Choose New worktree before sending the first message.".into()); }
+            if st.log.user_count() == 0 { return Err("Choose New worktree before sending the first message.".into()); }
             Ok(())
         };
         let (project, name, len) = {
@@ -4073,7 +4070,7 @@ impl Agent {
     fn tree_status(&self) -> Value {
         let (state, tree, project, started, name) = {
             let st = self.lock();
-            (tree_state(&st), st.tree.clone(), st.project.clone(), st.session.is_some() || st.log.iter().any(is_user), st.name.clone())
+            (tree_state(&st), st.tree.clone(), st.project.clone(), st.session.is_some() || st.log.user_count() > 0, st.name.clone())
         };
         let mut v = json!({"ok": true, "state": state, "project": project});
         match tree {
@@ -4167,7 +4164,7 @@ impl Agent {
             let had_tree = st.tree.is_some() || st.tree_wanted;
             let gone_tree = st.tree.take().filter(|_| !st.tree_borrowed).zip(was.clone());
             (st.tree_borrowed, st.tree_wanted, st.workspace_method) = (false, false, None);
-            let left = if st.session.is_some() || st.log.iter().any(is_user) {
+            let left = if st.session.is_some() || st.log.user_count() > 0 {
                 let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
                 let all = st.log.len();
                 hand_over(&mut st, all, ai_label(&ai), true);
@@ -4216,14 +4213,14 @@ impl Agent {
 
     pub fn last_reply(&self) -> String {
         let st = self.lock();
-        let slice = last_turn_slice(&st.log);
+        let slice = st.log.last_turn();
         let text = join_kind_text(slice, "text");
         if text.is_empty() { join_kind_text(slice, "error") } else { text }
     }
 
     pub fn routine_outcome(&self) -> (&'static str, String) {
         let st = self.lock();
-        let slice = last_turn_slice(&st.log);
+        let slice = st.log.last_turn();
         let (text, err) = (join_kind_text(slice, "text"), join_kind_text(slice, "error"));
         let err_last = slice.iter().rposition(|e| e["kind"] == "error") > slice.iter().rposition(|e| e["kind"] == "text");
         if st.halted {
@@ -4313,8 +4310,7 @@ impl Agent {
             st.name = named.clone();
             st.named = true;
             st.model = model;
-            st.log = kept.clone();
-            st.sync_user_count();
+            st.log = kept.clone().into();
             hand_over(&mut st, kept.len(), ai_label(&ai), true);
             st.turned = true;
             org_edit(&chat.id, &mut st, |st| st.org = org);
@@ -4341,7 +4337,7 @@ impl Agent {
     pub fn export_markdown(&self, dir: &Path) -> Result<PathBuf, String> {
         let (name, ai, project, log) = {
             let st = self.lock();
-            (st.name.clone(), st.ai.clone().unwrap_or_else(paths::default_ai), st.project.clone(), st.log.clone())
+            (st.name.clone(), st.ai.clone().unwrap_or_else(paths::default_ai), st.project.clone(), st.log.range(0..st.log.len()))
         };
         if !log.iter().any(is_user) {
             return Err("There is nothing in this chat to export yet.".into());
@@ -4455,7 +4451,7 @@ impl Agent {
             }
             let from = st.ai.clone().unwrap_or_else(paths::default_ai);
             let all = st.log.len();
-            if st.session.is_some() || st.log.iter().any(is_user) {
+            if st.session.is_some() || st.log.user_count() > 0 {
                 hand_over(&mut st, all, ai_label(&from), false);
             }
             st.session = None;
@@ -4539,7 +4535,7 @@ impl Agent {
     pub fn set_ai(&self, kind: &str) -> bool {
         {
             let mut st = self.lock();
-            if !paths::AIS.contains(&kind) || st.session.is_some() || st.phase == TurnPhase::Running || st.log.iter().any(is_user) {
+            if !paths::AIS.contains(&kind) || st.session.is_some() || st.phase == TurnPhase::Running || st.log.user_count() > 0 {
                 return false;
             }
             if st.ai.clone().unwrap_or_else(paths::default_ai) != kind {
@@ -4561,7 +4557,7 @@ impl Agent {
         self.lock().queue.insert(0, (qid, text.to_string(), ask));
     }
 
-    pub(crate) fn has_messages(&self) -> bool { self.lock().log.iter().any(is_user) }
+    pub(crate) fn has_messages(&self) -> bool { self.lock().log.user_count() > 0 }
     pub fn put(&self, kind: &str, data: Value) { self.put_then(kind, data, |_| ()); }
 
     /// Shows `text` as the idle chat's predicted next prompt. Dropped while a turn runs or messages wait: it
@@ -4618,7 +4614,7 @@ impl Agent {
             if became_idle {
                 st.phase = TurnPhase::Idle;
             }
-            let first_user = kind == "user" && st.user_count() == 0;
+            let first_user = kind == "user" && st.log.user_count() == 0;
             let out = then(&mut st);
             if kind == "user" {
                 st.suggest = None;
@@ -4627,41 +4623,18 @@ impl Agent {
                 }
             }
             if persist {
-                let cid = ev.get("cid").cloned();
-                let older = match kind {
-                    "context" => st.log.iter().rposition(|e| e["kind"] == "context"),
-                    "compact" => st.log.iter().rposition(|e| e["kind"] == "compact" && Some(&e["cid"]) == cid.as_ref()),
-                    "question" => st.log.iter().rposition(|e| e["kind"] == "question" && e["card"] == ev.get("card").cloned().unwrap_or(Value::Null)),
+                ev.insert("kind".into(), json!(kind));
+                let ev = Value::Object(ev);
+                // these are changed where they first stood
+                let at = match kind {
+                    "context" => st.log.latest(kind, |_| true),
+                    "compact" => st.log.latest(kind, |e| e["cid"] == ev["cid"]),
+                    "question" => st.log.latest(kind, |e| e["card"] == ev["card"]),
                     _ => None,
                 };
-                ev.insert("kind".into(), json!(kind));
-                let stored_is_user = kind == "user";
-                let tracked = st.user_count_len == st.log.len();
-                match older {
-                    Some(at) => {
-                        let was_user = is_user(&st.log[at]);
-                        st.log[at] = Value::Object(ev);
-                        if tracked {
-                            if stored_is_user != was_user {
-                                st.user_count = if stored_is_user { st.user_count + 1 } else { st.user_count.saturating_sub(1) };
-                            }
-                        } else {
-                            st.sync_user_count();
-                        }
-                        st.persisted_log_len = st.persisted_log_len.min(at);
-                        st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
-                    }
-                    None => {
-                        st.log.push(Value::Object(ev));
-                        if tracked {
-                            if stored_is_user {
-                                st.user_count += 1;
-                            }
-                            st.user_count_len = st.log.len();
-                        } else {
-                            st.sync_user_count();
-                        }
-                    }
+                match at {
+                    Some(at) => st.log.replace(at, ev),
+                    None => st.log.push(ev),
                 }
             }
             (became_idle, paths::now_secs() - st.saved_at > 3.0, first_user, out)
@@ -4868,9 +4841,9 @@ impl Agent {
     }
 
     pub fn save(&self) {
-        let (rec, tail_events, clean_prefix, total_len, snap_epoch, closed) = {
+        let (rec, unsaved, closed) = {
             let st = self.lock();
-            let user_count = st.user_count();
+            let user_count = st.log.user_count();
             if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && user_count == 0) {
                 return;
             }
@@ -4927,8 +4900,7 @@ impl Agent {
                 queued_json,
                 extra_json: st.workspace_method.as_ref().map(|m|json!({"workspace_method":m}).to_string()).unwrap_or_else(||"{}".into()),
             };
-            let prefix = st.persisted_log_len.min(st.log.len());
-            (rec, st.log[prefix..].to_vec(), prefix, st.log.len(), st.log_dirty_epoch, st.closed)
+            (rec, st.log.unsaved(), st.closed)
         };
         #[cfg(test)]
         if let Some(f) = BEFORE_SAVE_LOCK_FOR_TEST.with(|f| f.borrow_mut().take()) {
@@ -4943,26 +4915,23 @@ impl Agent {
             return;
         }
         let db = crate::chat_db::ChatDb::shared();
-        let (saved_ok, saved_len, saved_epoch) = match db.save_chat_tail(&rec, &tail_events, clean_prefix) {
-            Ok(true) => (true, total_len, snap_epoch),
+        let saved = match db.save_changes(&rec, &unsaved.tail, unsaved.from, &unsaved.edits) {
+            Ok(true) => Some(unsaved),
             Ok(false) => {
-                // Rare fallback: SQLite had fewer rows than `clean_prefix` (e.g. fresh DB); write the full log once.
-                let (full, full_epoch) = {
-                    let st = self.lock();
-                    (st.log.clone(), st.log_dirty_epoch)
+                // Rare fallback: SQLite had fewer rows than `from` (e.g. fresh DB); write the full log once.
+                let full = {
+                    let mut st = self.lock();
+                    st.log.rescue();
+                    st.log.unsaved()
                 };
-                let len = full.len();
-                (db.save_chat(&rec, &full, 0).is_ok(), len, full_epoch)
+                db.save_chat(&rec, &full.tail, 0).is_ok().then_some(full)
             }
-            Err(_) => (false, total_len, snap_epoch),
+            Err(_) => None,
         };
-        if saved_ok {
-            crate::chat_index::note_saved(&self.id);
+        if let Some(saved) = saved {
             let mut st = self.lock();
             st.saved_at = paths::now_secs();
-            if st.log_dirty_epoch == saved_epoch {
-                st.persisted_log_len = saved_len.min(st.log.len());
-            }
+            st.log.mark_saved(&saved);
         }
     }
 
@@ -5130,9 +5099,10 @@ impl Agent {
         let (writer, lines, steps, busy) = {
             let st = self.lock();
             let w = Writer::of(&st);
-            let lines = handover_lines(&st.log, ai_label(&w.ai));
-            let since = st.log.iter().rposition(|e| e["kind"] == "user" && e["auto"] != true).map(|i| i + 1).unwrap_or(0);
-            let steps: Vec<String> = st.log[since.min(st.log.len())..].iter().filter(|e| e["kind"] == "tool").filter_map(|e| e["label"].as_str().map(str::to_string)).collect();
+            let log = st.log.range(0..st.log.len());
+            let lines = handover_lines(&log, ai_label(&w.ai));
+            let since = log.iter().rposition(|e| e["kind"] == "user" && e["auto"] != true).map(|i| i + 1).unwrap_or(0);
+            let steps: Vec<String> = log[since..].iter().filter(|e| e["kind"] == "tool").filter_map(|e| e["label"].as_str().map(str::to_string)).collect();
             (w, lines, steps[steps.len().saturating_sub(25)..].to_vec(), working(&st))
         };
         let chat = crate::compact::mask(&newest_lines(&lines, BTW_CAP).kept.join("\n\n"));
@@ -5184,7 +5154,7 @@ impl Agent {
     }
 
     pub fn open_question(&self) -> Option<Value> {
-        self.lock().log.iter().rev().find(|e| e["kind"] == "question" && e["state"] == "open").cloned()
+        self.lock().log.signs().rev().find(|e| e["kind"] == "question" && e["state"] == "open").cloned()
     }
 
     pub fn put_question(&self, card: Value) -> Result<(), Value> {
@@ -5199,14 +5169,14 @@ impl Agent {
     }
 
     pub fn question(&self, id: &str) -> Option<Value> {
-        self.lock().log.iter().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned()
+        self.lock().log.signs().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned()
     }
 
     pub fn claim_question(&self, id: &str, new_state: &str, extra: Value, is_skip: bool) -> Result<String, &'static str> {
         let (prev_state, put_card) = {
             let mut st = self.lock();
             let is_busy = working(&st);
-            let Some(card) = st.log.iter_mut().rev().find(|e| e["kind"] == "question" && e["card"] == id) else {
+            let Some(mut card) = st.log.signs().rev().find(|e| e["kind"] == "question" && e["card"] == id).cloned() else {
                 return Err("That question is gone.");
             };
             let prev = card["state"].as_str().unwrap_or("").to_string();
@@ -5219,14 +5189,14 @@ impl Agent {
                 }
                 _ => return Err("Already answered."),
             }
-            patch_question_card(card, new_state, &extra, false);
-            let mut put_card = card.clone();
-            if let Some(obj) = put_card.as_object_mut() {
+            patch_question_card(&mut card, new_state, &extra, false);
+            if let Some(at) = st.log.latest("question", |e| e["card"] == id) {
+                st.log.replace(at, card.clone());
+            }
+            if let Some(obj) = card.as_object_mut() {
                 obj.remove("kind");
             }
-            st.persisted_log_len = 0;
-            st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
-            (prev, put_card)
+            (prev, card)
         };
         self.put("question", put_card);
         Ok(prev_state)
@@ -5429,7 +5399,7 @@ impl Agent {
         if not_free(&st) {
             return Err(COMPACT_BUSY);
         }
-        if st.session.is_none() || st.handover.is_some() || !st.log.iter().any(is_user) {
+        if st.session.is_none() || st.handover.is_some() || st.log.user_count() == 0 {
             return Err(COMPACT_EMPTY);
         }
         let ask = Ask { compact: Some(why.to_string()), shown: true, attachments: Vec::new(), kickoff: None, resend: None, wake: false, app: false, typed: None, from: Sender::App, ..st.last_ask.clone() };
@@ -5892,7 +5862,7 @@ impl Agent {
             text += &format!("\n\n[{}]", notes.join("\n"));
         }
         if !resend && compacting.is_none() {
-            let n = crate::turns::next_turn(&self.lock().log);
+            let n = crate::turns::next_turn(self.lock().log.signs());
             crate::turns::begin_async(&self.id, self.work_folder().as_deref(), n);
         }
         if let Some(why) = &compacting {
@@ -6193,7 +6163,7 @@ impl Agent {
                     let st = self.lock();
                     let no_live = st.live.as_ref().is_none_or(|l| l.exited());
                     st.session.as_deref().filter(|sid| no_live && !claude_transcript_valid(second_dir.as_deref(), sid)).map(|_| {
-                        let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+                        let upto = st.log.last_user();
                         handover_text(&st.log[..upto], "Claude", HANDOVER_CAP)
                     })
                 };
@@ -6612,7 +6582,7 @@ impl Agent {
         self.put("woke", json!({"text": "A background task finished"}));
         self.put("busy", json!({"value": true}));
         crate::orchestrator::EFFECTS.await_pending(&self.id);
-        let n = crate::turns::next_turn(&self.lock().log);
+        let n = crate::turns::next_turn(self.lock().log.signs());
         crate::turns::begin(&self.id, self.work_folder().as_deref(), n);
         keep_lives();
         let me = self.clone();
@@ -7362,7 +7332,7 @@ impl Agent {
             if st.handover_summary.as_ref().is_some_and(|s| s.window == window) || tries >= AHEAD_TRIES {
                 return;
             }
-            let lines = handover_lines(&st.log, ai_label(kind));
+            let lines = handover_lines(&st.log.range(0..st.log.len()), ai_label(kind));
             if !newest_lines(&lines, HANDOVER_CAP).cut() {
                 return;
             }
@@ -7467,7 +7437,7 @@ impl Agent {
         {
             let mut st = self.lock();
             if waiting.source.is_some() && st.session.is_none() && st.compact.is_none() {
-                let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+                let upto = st.log.last_user();
                 let from = ai_label(&waiting.ai);
                 hand_over(&mut st, upto, from, waiting.ai == kind);
             }
@@ -7567,7 +7537,7 @@ impl Agent {
             }
             let tried: Vec<u8> = st.tried.iter().filter_map(|name| if name.is_empty() { Some(1) } else { at(name) }).collect();
             let Some(to) = crate::accounts::next_best(kind, &list, &slots, model.as_deref(), now, from.unwrap_or(0), &tried) else { return false };
-            let upto = st.log.iter().rposition(is_user).unwrap_or(st.log.len());
+            let upto = st.log.last_user();
             let no_session = st.session.is_none();
             handover_before_last_user(&mut st, ai_label(kind), true, no_session);
             if st.log[upto..].iter().any(|e| e["kind"] == "tool" && e["app"] != true)
@@ -7931,7 +7901,7 @@ impl Agent {
         self.loops_on_its_own() || self.parent().and_then(|p| get(&p)).is_some_and(|l| l.loops_on_its_own())
     }
     pub fn log_len(&self) -> usize { self.lock().log.len() }
-    pub fn log_snapshot(&self) -> Vec<Value> { self.lock().log.clone() }
+    pub fn log_snapshot(&self) -> Vec<Value> { let st = self.lock(); st.log.range(0..st.log.len()) }
     pub fn queue_items(&self) -> Vec<(String, String)> {
         self.lock().queue.iter().map(|(qid, text, _)| (qid.clone(), text.clone())).collect()
     }
@@ -8204,7 +8174,7 @@ pub fn remember_open() {
         .iter()
         .filter(|a| {
             let st = a.lock();
-            (st.log.iter().any(is_user) || st.persistent) && !is_helper(&st)
+            (st.log.user_count() > 0 || st.persistent) && !is_helper(&st)
         })
         .map(|a| a.id.clone())
         .collect();
@@ -8220,6 +8190,7 @@ fn chat_exists(chat_id: &str) -> bool {
     crate::chat_db::ChatDb::shared().exists_active(chat_id)
 }
 
+#[cfg(test)]
 fn read_chat_json(chat_id: &str) -> Option<Value> {
     crate::chat_db::ChatDb::shared().read_chat_json(chat_id)
 }
@@ -8227,36 +8198,35 @@ fn read_chat_json(chat_id: &str) -> Option<Value> {
 /// Reopen the chats that were open last time.
 pub fn restore_open() -> usize {
     let listed = crate::chat_db::ChatDb::shared().load_open_ids();
+    let opened: Vec<Arc<Agent>> = listed.iter().filter_map(|id| open_chat_inner(id, true, true)).collect();
+    // A page that loads gets every open chat from the chats themselves once the events no longer fit in the bus.
+    let events: usize = opened.iter().map(|a| a.log_len() + a.opening(Vec::new()).len()).sum();
+    if events <= BUS_CAP {
+        opened.iter().for_each(|a| BUS.put_batch(a.opening(a.shown(false))));
+    } else {
+        BUS.skip(events);
+    }
     let mut warmed_projects: HashSet<Option<String>> = HashSet::new();
     let mut warmed_opencode = false;
     let mut warmed_gemini = false;
-    let mut count = 0usize;
-    for id in &listed {
-        if let Some(agent) = open_chat_inner(id, true, false) {
-            count += 1;
-            if agent.role().is_none() {
-                let proj = agent.project();
-                if warmed_projects.insert(proj.clone()) {
-                    crate::skills::warm(proj.as_deref());
-                }
-                let ai = agent.ai();
-                if ai == "opencode" && !warmed_opencode {
-                    warmed_opencode = true;
-                    opencode::warm_on_select(Some("opencode"));
-                } else if ai == "gemini" && !warmed_gemini && cfg!(not(test)) {
-                    warmed_gemini = true;
-                    thread::spawn(warm_gemini_standby);
-                }
-            }
+    for agent in opened.iter().filter(|a| a.role().is_none()) {
+        let proj = agent.project();
+        if warmed_projects.insert(proj.clone()) {
+            crate::skills::warm(proj.as_deref());
+        }
+        let ai = agent.ai();
+        if ai == "opencode" && !warmed_opencode {
+            warmed_opencode = true;
+            opencode::warm_on_select(Some("opencode"));
+        } else if ai == "gemini" && !warmed_gemini && cfg!(not(test)) {
+            warmed_gemini = true;
+            thread::spawn(warm_gemini_standby);
         }
     }
-    if count < listed.len() {
+    if opened.len() < listed.len() {
         remember_open();
     }
-    if count > 0 {
-        paths::return_freed_memory();
-    }
-    count
+    opened.len()
 }
 
 fn chat_file(chat_id: &str) -> PathBuf {
@@ -8276,10 +8246,22 @@ pub fn listed_and_archived() -> (Vec<Value>, Vec<Value>) {
     crate::chat_db::ChatDb::shared().list_split_summaries(&open)
 }
 
-/// Fetches non-archived, archived, and deleted saved chat summaries in a single SQLite lock.
-pub fn history_bundle() -> (Vec<Value>, Vec<Value>, Vec<Value>) {
-    let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
-    crate::chat_db::ChatDb::shared().list_history_bundle(&open)
+/// `GET /api/history`: the saved chats that are not open, those that are archived or deleted, and how the sidebar sorts
+/// them and the open ones. The lists are read and written out again only after a chat was saved, opened or closed.
+pub fn history_reply() -> Vec<u8> {
+    struct Saved { of: (u64, Vec<String>), chats: Vec<Value>, lists: [String; 3] }
+    static SAVED: Mutex<Option<Saved>> = Mutex::new(None);
+    let store = crate::chat_db::ChatDb::shared();
+    store.take_in_files();
+    let of = (store.generation(), agents().iter().map(|a| a.id.clone()).collect::<Vec<_>>());
+    let mut saved = lock_or_recover(&SAVED);
+    if saved.as_ref().is_none_or(|s| s.of != of) {
+        let (chats, archived, deleted) = store.list_history_bundle(&of.1);
+        let lists = [&archived, &chats, &deleted].map(|list| serde_json::to_string(list).unwrap_or_else(|_| "[]".into()));
+        *saved = Some(Saved { of, chats, lists });
+    }
+    let Some(Saved { chats, lists: [archived, listed, deleted], .. }) = saved.as_ref() else { return b"{}".to_vec() };
+    format!(r#"{{"archived":{archived},"chats":{listed},"deleted":{deleted},"org":{},"pinned":{}}}"#, org(chats), json!(pinned(chats))).into_bytes()
 }
 
 /// Chats pinned to the top of their project in the sidebar (open and saved).
@@ -8403,11 +8385,7 @@ pub fn clear_chat(chat_id: &str) -> Result<(), String> {
         if not_free(&st) {
             return Err("Wait until it finishes working before clearing.".into());
         }
-        st.log.clear();
-        st.user_count = 0;
-        st.user_count_len = 0;
-        st.persisted_log_len = 0;
-        st.log_dirty_epoch = st.log_dirty_epoch.wrapping_add(1);
+        st.log.truncate(0);
         st.session = None;
         st.ctx = Context::default();
         st.handover = None;
@@ -8447,7 +8425,7 @@ pub fn archive_chat(chat_id: &str) -> Result<(), String> {
             if not_free(&st) {
                 return Err("It is still working. Stop it or let it finish, then archive it.".into());
             }
-            if !st.log.iter().any(is_user) {
+            if st.log.user_count() == 0 {
                 return Err("This chat is empty, so there is nothing to archive. Settle it instead.".into());
             }
             st.archived = true;
@@ -8702,11 +8680,12 @@ fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<A
         return Some(a);
     }
     crate::orchestrator::EFFECTS.await_pending(&chat_id);
-    let mut d = read_chat_json(&chat_id)?;
+    let (rec, len, marks) = crate::chat_db::ChatDb::shared().read_outline(&chat_id)?;
+    let d = rec.to_full_json(Vec::new());
     let agent = Agent::new(chat_id, d["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Chat"));
     let s_opt = |d: &Value, k: &str| d[k].as_str().map(str::to_string);
     let b_or = |d: &Value, k: &str| d[k].as_bool().unwrap_or(false);
-    let (replayed, restored_q) = {
+    {
         let mut st = agent.lock();
         st.team = s_opt(&d, "team");
         st.result_written = b_or(&d, "result_written");
@@ -8740,20 +8719,12 @@ fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<A
         st.tree_borrowed = st.tree.is_some() && b_or(&d, "tree_borrowed");
         st.tree_wanted = st.tree.is_none() && b_or(&d, "tree_wanted");
         st.workspace_method = d["workspace_method"].as_str().map(str::to_owned);
-        let mut loaded_events = d.get_mut("events").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
-        loaded_events.retain(|e| e["kind"].is_string());
-        loaded_events.shrink_to_fit();
-        st.log = loaded_events;
-        st.sync_user_count();
+        st.log = log::Log::open(&rec.id, len, marks);
+        st.log.stop_open_rows();
         (st.swap_told, st.told) = told_from_log(&st.log);
-        st.ctx = context_from_log(&st.log);
+        st.ctx = context_from_log(st.log.signs());
         st.queue = load_queue(&d["queued"]);
-        let cleaned = stop_open_rows(&mut st.log);
-        st.persisted_log_len = if cleaned == 0 { st.log.len() } else { 0 };
-        let (items, kept) = queue_shown(&st);
-        let q = (!items.is_empty()).then_some(json!({"items": items, "paused": false, "kept": kept}));
-        (if recent { history_window::window(&st.log) } else { st.log.clone() }, q)
-    };
+    }
     {
         let mut all = AGENTS.lock().unwrap();
         if let Some(a) = all.iter().find(|a| a.id == agent.id) {
@@ -8761,42 +8732,8 @@ fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<A
         }
         all.push(agent.clone());
     }
-    let ended_with_done = replayed.last().is_some_and(|e| e["kind"] == "done");
-    let mut batch: Vec<(String, Value)> = Vec::with_capacity(replayed.len() + 3);
-    let push_with_agent = |batch: &mut Vec<(String, Value)>, kind: &str, mut val: Value| {
-        if let Some(o) = val.as_object_mut() {
-            o.insert("agent".into(), json!(agent.id));
-        }
-        batch.push((kind.into(), val));
-    };
-    batch.push(("agent_new".into(), restored_event(&agent.id, &agent.name(), &d)));
-    if let Some(pick) = agent.lock().account_pick.clone() {
-        let place = account_pick_place(d["ai"].as_str().unwrap_or("claude"), &pick);
-        if place > 0 {
-            batch.push(("account_pick".into(), json!({"agent": agent.id, "account": place})));
-        }
-    }
-    batch.extend(replayed.into_iter().filter_map(|e| tag_log_event_owned(e, &agent.id)));
-    if let Some(p) = agent.project().filter(|p| !p.is_empty()) {
-        push_with_agent(&mut batch, "project", projects::describe(&p));
-    }
-    let tree = {
-        let st = agent.lock();
-        (st.tree.is_some() || st.tree_wanted).then(|| tree_state(&st))
-    };
-    if let Some(t) = tree {
-        push_with_agent(&mut batch, "tree", t);
-    }
-    if !ended_with_done {
-        batch.push(("done".into(), json!({"agent": agent.id})));
-    }
-    if let Some(q) = restored_q {
-        push_with_agent(&mut batch, "queued", q);
-    }
-    let replay_count = batch.len() - 1;
-    batch[0].1["replay_count"] = json!(replay_count);
-    BUS.put_batch(batch);
     if !restoring {
+        BUS.put_batch(agent.opening(agent.shown(recent)));
         if agent.role().is_none() {
             crate::skills::warm(agent.project().as_deref());
             opencode::warm_on_select(d["ai"].as_str());
@@ -8967,7 +8904,7 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
     if working(&st) {
         return Err("It is still working. It moves when the reply is over.".into());
     }
-    if !st.log.iter().any(is_user) {
+    if st.log.user_count() == 0 {
         return Err("Nothing has been said in this chat yet.".into());
     }
     let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
@@ -9250,7 +9187,7 @@ pub struct ImportedChat {
 pub fn import_chat(chat: ImportedChat) -> Result<(), String> {
     let ai = if paths::find_ai(&chat.ai).is_some() { chat.ai.clone() } else { paths::default_ai() };
     let (session, source) = chat.session.unwrap_or_default();
-    let mut st = State { log: chat.events, ..State::default() };
+    let mut st = State { log: chat.events.into(), ..State::default() };
     let upto = st.log.len();
     hand_over(&mut st, upto, ai_label(&chat.ai), ai == chat.ai);
     let handover = st.handover.take();
@@ -9265,7 +9202,6 @@ pub fn import_chat(chat: ImportedChat) -> Result<(), String> {
         "carry": carry.json(), "updated": if chat.updated > 0.0 { chat.updated } else { paths::now_secs() }, "events": st.log,
     });
     crate::chat_db::ChatDb::shared().save_chat_json(&id, "active", &data).map_err(|_| "Fridae couldn't save the chat.".to_string())?;
-    crate::chat_index::note_saved(&id);
     Ok(())
 }
 

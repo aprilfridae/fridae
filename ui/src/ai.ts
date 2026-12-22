@@ -139,7 +139,6 @@ export function noticeOf(id: string): Line | null {
 }
 
 export function accountOf(id: string) { return (ai().accounts || {})[id] || {}; }
-export function accountsOf(id: string): any[] { return accountOf(id).accounts || []; }
 export const accError: Record<string, string> = {};
 
 export async function pressAccount(id: string, action: string, name: string) {

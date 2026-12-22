@@ -174,8 +174,6 @@ export function splitMdBlocksWithEnds(src: string): { blocks: string[]; ends: nu
   return { blocks, ends };
 }
 
-export const splitMdBlocks = (src: string) => splitMdBlocksWithEnds(src).blocks;
-
 const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
 
 export function parseSingleFence(src: string): { tag: string; body: string } | null {

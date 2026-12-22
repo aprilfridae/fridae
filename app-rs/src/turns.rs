@@ -641,8 +641,8 @@ fn end_in(root: &Path, repo: PathBuf, project: &Path, chat: &str, n: u64, before
 pub fn forget(chat: &str) { await_in_flight(chat); PENDING.lock().unwrap().remove(chat); MISSED.lock().unwrap().remove(chat); }
 
 /// Next turn number for a chat's log.
-pub fn next_turn(log: &[Value]) -> u64 {
-    log.iter().filter(|e| e["kind"] == "changes").filter_map(|e| e["turn"].as_u64()).max().unwrap_or(0) + 1
+pub fn next_turn<'a>(log: impl IntoIterator<Item = &'a Value>) -> u64 {
+    log.into_iter().filter(|e| e["kind"] == "changes").filter_map(|e| e["turn"].as_u64()).max().unwrap_or(0) + 1
 }
 
 fn hunks(chunk: &[&str]) -> String {

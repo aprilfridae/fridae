@@ -60,6 +60,24 @@ const KNOWN_TOP_KEYS: &[&str] = &[
 
 const TOOL_OUT_FTS_CHARS: usize = 2_000;
 
+/// The events an open chat needs at hand from before the part it has in memory (`agents::log`): where its turns start
+/// and how it stood, and those that are changed where they are.
+const MARKS: &str = "('user', 'ai', 'model', 'account', 'account_pick', 'context', 'compact', 'question', 'changes')";
+
+/// What is kept of one of `MARKS`: a message without its words, a turn's changes without its files, any other whole.
+fn mark_of(kind: &str, payload: &str) -> Option<Value> {
+    #[derive(serde::Deserialize)]
+    struct Turn { turn: Option<u64> }
+    if kind == "changes" {
+        return Some(json!({"kind": kind, "turn": serde_json::from_str::<Turn>(payload).ok()?.turn}));
+    }
+    let mut mark: Value = serde_json::from_str(payload).ok()?;
+    if kind == "user" && let Some(m) = mark.as_object_mut() {
+        m.retain(|k, _| matches!(k.as_str(), "kind" | "auto" | "steered" | "model_note" | "model_swap" | "model_told"));
+    }
+    Some(mark)
+}
+
 /// Metadata for one saved chat row (without its event log).
 #[derive(Clone, Debug)]
 pub struct ChatRecord {
@@ -552,33 +570,18 @@ fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Value)> 
     Ok((id, val))
 }
 
-fn fts_unit_for_event(ev: &Value) -> Option<(&'static str, String)> {
-    match ev["kind"].as_str()? {
-        "user" => {
-            let t = ev["text"].as_str()?.trim();
-            (!t.is_empty()).then(|| ("user", t.to_string()))
-        }
-        "text" => {
-            let t = ev["text"].as_str()?.trim();
-            (!t.is_empty()).then(|| ("text", t.to_string()))
-        }
-        "tool" => {
-            let t = ev["label"].as_str().or_else(|| ev["text"].as_str())?.trim();
-            (!t.is_empty()).then(|| ("tool", t.to_string()))
-        }
-        "tool_out" => {
-            let raw = ev["tail"].as_str().or_else(|| ev["text"].as_str())?.trim();
-            if raw.is_empty() {
-                return None;
-            }
-            let cut = match raw.char_indices().nth(TOOL_OUT_FTS_CHARS) {
-                Some((i, _)) => &raw[..i],
-                None => raw,
-            };
-            Some(("tool_out", cut.to_string()))
-        }
-        _ => None,
-    }
+/// The words of an event the full-text index has.
+fn fts_unit_for_event(ev: &Value) -> Option<(&'static str, &str)> {
+    let (kind, words) = match ev["kind"].as_str()? {
+        "user" => ("user", &ev["text"]),
+        "text" => ("text", &ev["text"]),
+        "tool" => ("tool", if ev["label"].is_string() { &ev["label"] } else { &ev["text"] }),
+        "tool_out" => ("tool_out", if ev["tail"].is_string() { &ev["tail"] } else { &ev["text"] }),
+        _ => return None,
+    };
+    let text = words.as_str()?.trim();
+    let cut = text.char_indices().nth(TOOL_OUT_FTS_CHARS).filter(|_| kind == "tool_out").map_or(text.len(), |(i, _)| i);
+    Some((kind, &text[..cut])).filter(|(_, t)| !t.is_empty())
 }
 
 fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Result<(), String> {
@@ -680,11 +683,39 @@ fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Re
     Ok(())
 }
 
+/// How many events a chat has: they are numbered from 0 without gaps.
+fn event_count(conn: &Connection, chat_id: &str) -> Result<usize, String> {
+    conn.prepare_cached("SELECT coalesce(max(seq) + 1, 0) FROM chat_events WHERE chat_id = ?1")
+        .and_then(|mut s| s.query_row(params![chat_id], |r| r.get::<_, u32>(0)))
+        .map(|n| n as usize)
+        .map_err(|e| format!("count chat events failed: {e}"))
+}
+
+/// Take a chat's rows numbered `seqs` (-1 is its name) out of the full-text index. They are found in the table the
+/// index keeps its text in: asked for one chat's rows, the index itself reads those of every chat, slowly.
+fn forget_words(conn: &Connection, chat_id: &str, seqs: std::ops::RangeInclusive<i64>) -> Result<(), String> {
+    conn.prepare_cached("DELETE FROM chat_fts WHERE rowid IN (SELECT id FROM chat_fts_content WHERE c0 = ?1 AND c1 BETWEEN ?2 AND ?3)")
+        .and_then(|mut s| s.execute(params![chat_id, seqs.start(), seqs.end()]))
+        .map(|_| ())
+        .map_err(|e| format!("could not trim chat_fts: {e}"))
+}
+const ALL_ROWS: std::ops::RangeInclusive<i64> = -1..=i64::MAX;
+
+/// Put one text of a chat in the full-text index.
+fn index_words(conn: &Connection, chat_id: &str, seq: i64, kind: &str, body: &str) -> Result<(), String> {
+    if body.trim().is_empty() { return Ok(()); }
+    conn.prepare_cached("INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, ?2, ?3, ?4)")
+        .and_then(|mut s| s.execute(params![chat_id, seq, kind, body]))
+        .map(|_| ())
+        .map_err(|e| format!("insert chat_fts failed: {e}"))
+}
+
 fn save_chat_events_tx(
     tx: &rusqlite::Transaction<'_>,
     rec: &ChatRecord,
     tail_events: &[Value],
     start_seq: usize,
+    edits: &[(usize, Value)],
     any_legacy: bool,
 ) -> Result<bool, String> {
     let old: Option<(String, String)> = tx
@@ -693,64 +724,44 @@ fn save_chat_events_tx(
         .query_row(params![rec.id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
         .map_err(|e| format!("read chat state failed: {e}"))?;
-    let prev_count: i64 = tx
-        .prepare_cached("SELECT count(*) FROM chat_events WHERE chat_id = ?1")
-        .map_err(|e| format!("prepare chat count failed: {e}"))?
-        .query_row(params![rec.id], |r| r.get(0))
-        .unwrap_or(0);
+    let prev_count = event_count(tx, &rec.id)?;
 
     // The caller only cloned the tail; if SQLite is missing rows before `start_seq`,
     // signal it to fall back to a full save instead of silently leaving a gap.
-    if start_seq > 0 && (prev_count as usize) < start_seq {
+    if prev_count < start_seq {
         return Ok(false);
     }
 
     upsert_chat_header_tx(tx, rec)?;
 
-    if start_seq == 0 || (prev_count as usize) > start_seq {
-        tx.execute(
-            "DELETE FROM chat_events WHERE chat_id = ?1 AND seq >= ?2",
-            params![rec.id, start_seq as i64],
-        )
-        .map_err(|e| format!("could not trim chat_events: {e}"))?;
-        tx.execute(
-            "DELETE FROM chat_fts WHERE chat_id = ?1 AND seq >= ?2",
-            params![rec.id, start_seq as i64],
-        )
-        .map_err(|e| format!("could not trim chat_fts: {e}"))?;
+    if prev_count > start_seq {
+        tx.execute("DELETE FROM chat_events WHERE chat_id = ?1 AND seq >= ?2", params![rec.id, start_seq as i64])
+            .map_err(|e| format!("could not trim chat_events: {e}"))?;
+        forget_words(tx, &rec.id, start_seq as i64..=i64::MAX)?;
     }
 
-    // Rewrite the title FTS row only when the header actually changed; an unchanged title/state
-    // on a 3-second autosave must not churn the FTS5 inverted index.
-    let title_changed = old
-        .as_ref()
-        .is_none_or(|(state, name)| state != &rec.state || name != &rec.name);
-    if rec.state == "active" {
-        if title_changed {
-            tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1 AND seq = -1", params![rec.id])
-                .map_err(|e| format!("could not refresh title fts: {e}"))?;
-            if !rec.name.trim().is_empty() {
-                tx.execute(
-                    "INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, -1, 'title', ?2)",
-                    params![rec.id, rec.name],
-                )
-                .map_err(|e| format!("could not insert title fts: {e}"))?;
-            }
-        }
-    } else if old.as_ref().is_some_and(|(state, _)| state == "active") || start_seq == 0 {
-        tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![rec.id])
-            .map_err(|e| format!("could not clear inactive chat fts: {e}"))?;
+    // The title is indexed again only when it changed: an autosave every few seconds must not churn the index.
+    let active = rec.state == "active";
+    match &old {
+        Some((state, name)) if active && *state == rec.state && *name == rec.name => {}
+        Some(_) if active => forget_words(tx, &rec.id, -1..=-1).and_then(|()| index_words(tx, &rec.id, -1, "title", &rec.name))?,
+        None if active => index_words(tx, &rec.id, -1, "title", &rec.name)?,
+        Some((state, _)) if state == "active" => forget_words(tx, &rec.id, ALL_ROWS)?,
+        _ => {}
     }
 
+    // (the events changed where they are, `chat_db::MARKS`, are none the index has words of)
+    for (seq, ev) in edits {
+        tx.prepare_cached("UPDATE chat_events SET kind = ?3, payload_json = ?4 WHERE chat_id = ?1 AND seq = ?2")
+            .and_then(|mut s| s.execute(params![rec.id, *seq as i64, ev["kind"].as_str(), ev.to_string()]))
+            .map_err(|e| format!("update chat_event failed: {e}"))?;
+    }
     if !tail_events.is_empty() {
         let mut ins_ev = tx
             .prepare_cached(
                 "INSERT OR REPLACE INTO chat_events (chat_id, seq, kind, payload_json) VALUES (?1, ?2, ?3, ?4)",
             )
             .map_err(|e| format!("prepare chat_events failed: {e}"))?;
-        let mut ins_fts = tx
-            .prepare_cached("INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, ?2, ?3, ?4)")
-            .map_err(|e| format!("prepare chat_fts failed: {e}"))?;
         for (i, ev) in tail_events.iter().enumerate() {
             let seq = (start_seq + i) as i64;
             let kind = ev["kind"].as_str().unwrap_or("");
@@ -758,12 +769,8 @@ fn save_chat_events_tx(
             ins_ev
                 .execute(params![rec.id, seq, kind, payload])
                 .map_err(|e| format!("insert chat_event failed: {e}"))?;
-            if rec.state == "active"
-                && let Some((fts_kind, body)) = fts_unit_for_event(ev)
-            {
-                ins_fts
-                    .execute(params![rec.id, seq, fts_kind, body])
-                    .map_err(|e| format!("insert chat_fts failed: {e}"))?;
+            if active && let Some((fts_kind, body)) = fts_unit_for_event(ev) {
+                index_words(tx, &rec.id, seq, fts_kind, body)?;
             }
         }
     }
@@ -775,23 +782,13 @@ fn save_chat_events_tx(
 }
 
 fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Result<(), String> {
-    tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![chat_id])
-        .map_err(|e| format!("clear chat_fts failed: {e}"))?;
+    forget_words(tx, chat_id, ALL_ROWS)?;
     let row: Option<(String, String)> = tx
         .query_row("SELECT state, name FROM chats WHERE id = ?1", params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
         .map_err(|e| format!("read chat state failed: {e}"))?;
-    let Some((state, name)) = row else { return Ok(()) };
-    if state != "active" {
-        return Ok(());
-    }
-    if !name.trim().is_empty() {
-        tx.execute(
-            "INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, -1, 'title', ?2)",
-            params![chat_id, name],
-        )
-        .map_err(|e| format!("insert title fts failed: {e}"))?;
-    }
+    let Some((_, name)) = row.filter(|(state, _)| state == "active") else { return Ok(()) };
+    index_words(tx, chat_id, -1, "title", &name)?;
     let mut stmt = tx
         .prepare_cached("SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
         .map_err(|e| format!("select events for fts failed: {e}"))?;
@@ -800,16 +797,9 @@ fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Res
         .map_err(|e| format!("query events for fts failed: {e}"))?
         .filter_map(Result::ok)
         .collect();
-    drop(stmt);
-    let mut ins = tx
-        .prepare_cached("INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, ?2, ?3, ?4)")
-        .map_err(|e| format!("prepare fts insert failed: {e}"))?;
     for (seq, payload) in rows {
-        if let Ok(ev) = serde_json::from_str::<Value>(&payload)
-            && let Some((fts_kind, body)) = fts_unit_for_event(&ev)
-        {
-            ins.execute(params![chat_id, seq, fts_kind, body])
-                .map_err(|e| format!("insert fts failed: {e}"))?;
+        if let Ok(ev) = serde_json::from_str::<Value>(&payload) && let Some((kind, body)) = fts_unit_for_event(&ev) {
+            index_words(tx, chat_id, seq, kind, body)?;
         }
     }
     Ok(())
@@ -1116,7 +1106,7 @@ impl ChatDb {
         if !vanished.is_empty() {
             let tx = conn.transaction().map_err(|e| format!("legacy vanish tx failed: {e}"))?;
             for (rel, cid) in &vanished {
-                let _ = tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![cid]);
+                let _ = forget_words(&tx, cid, ALL_ROWS);
                 let _ = tx.execute("DELETE FROM chats WHERE id = ?1", params![cid]);
                 let _ = tx.execute("DELETE FROM legacy_imports WHERE rel_path = ?1", params![rel]);
             }
@@ -1150,7 +1140,7 @@ impl ChatDb {
                         .filter(|e| e["kind"].is_string())
                         .cloned()
                         .collect();
-                    save_chat_events_tx(&tx, &rec, &events, 0, true)?;
+                    save_chat_events_tx(&tx, &rec, &events, 0, &[], true)?;
                     tx.execute(
                         "INSERT OR REPLACE INTO legacy_imports (rel_path, mtime_ns, size, chat_id, sqlite_touched) VALUES (?1, ?2, ?3, ?4, 0)",
                         params![rel, mt, sz, rec.id],
@@ -1206,9 +1196,9 @@ impl ChatDb {
             let any_legacy = self.any_legacy.load(Ordering::Relaxed);
             let tx = conn.transaction().map_err(|e| format!("save_chat tx failed: {e}"))?;
             let start = clean_prefix.min(events.len());
-            if !save_chat_events_tx(&tx, rec, &events[start..], start, any_legacy)? {
+            if !save_chat_events_tx(&tx, rec, &events[start..], start, &[], any_legacy)? {
                 // SQLite is missing rows before `clean_prefix`, so rewrite the full history.
-                save_chat_events_tx(&tx, rec, events, 0, any_legacy)?;
+                save_chat_events_tx(&tx, rec, events, 0, &[], any_legacy)?;
             }
             tx.commit().map_err(|e| format!("save_chat commit failed: {e}"))
         });
@@ -1218,24 +1208,30 @@ impl ChatDb {
         res
     }
 
-    /// Saves a chat header plus only its tail events (`start_seq..`), avoiding a full history clone.
+    /// Saves a chat header plus only its tail events (`start_seq..`) and those of the earlier ones that were changed
+    /// (`edits`), avoiding a full history clone.
     ///
     /// Returns `Ok(false)` when SQLite has fewer than `start_seq` rows, so the caller can fall back
     /// to [`Self::save_chat`] with the complete log.
-    pub fn save_chat_tail(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize) -> Result<bool, String> {
+    pub fn save_changes(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize, edits: &[(usize, Value)]) -> Result<bool, String> {
         let res = self.with_conn(true, false, |conn| {
             let any_legacy = self.any_legacy.load(Ordering::Relaxed);
-            let tx = conn.transaction().map_err(|e| format!("save_chat_tail tx failed: {e}"))?;
-            if !save_chat_events_tx(&tx, rec, tail_events, start_seq, any_legacy)? {
+            let tx = conn.transaction().map_err(|e| format!("save_changes tx failed: {e}"))?;
+            if !save_chat_events_tx(&tx, rec, tail_events, start_seq, edits, any_legacy)? {
                 return Ok(false);
             }
-            tx.commit().map_err(|e| format!("save_chat_tail commit failed: {e}"))?;
+            tx.commit().map_err(|e| format!("save_changes commit failed: {e}"))?;
             Ok(true)
         });
         if res.as_ref().is_ok_and(|&saved| saved) {
             self.bump_gen();
         }
         res
+    }
+
+    #[cfg(test)]
+    pub fn save_chat_tail(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize) -> Result<bool, String> {
+        self.save_changes(rec, tail_events, start_seq, &[])
     }
 
     /// Saves a complete chat from a JSON object (used by `move_in` and tests).
@@ -1356,6 +1352,65 @@ impl ChatDb {
         .flatten()
     }
 
+    /// An active chat without its messages: its record, how many events it has, and its marks with their places.
+    pub fn read_outline(&self, chat_id: &str) -> Option<(ChatRecord, usize, Vec<(usize, Value)>)> {
+        let rec = self.read_meta(chat_id)?;
+        self.with_conn(false, false, |conn| {
+            let len = event_count(conn, &rec.id)?;
+            let mut stmt = conn
+                .prepare_cached(&format!("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND kind IN {MARKS} ORDER BY seq"))
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt.query(params![rec.id]).map_err(|e| e.to_string())?;
+            let mut marks = Vec::new();
+            while let Ok(Some(r)) = rows.next() {
+                if let (Ok(at), Ok(kind), Ok(payload)) = (r.get::<_, u32>(0), r.get_ref(1), r.get_ref(2))
+                    && let (Ok(kind), Ok(payload)) = (kind.as_str(), payload.as_str())
+                    && let Some(mark) = mark_of(kind, payload)
+                {
+                    marks.push((at as usize, mark));
+                }
+            }
+            Ok(Some((rec, len, marks)))
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// The events of a chat from place `from` up to `to`; one that is not there or cannot be read is null.
+    pub fn read_events(&self, chat_id: &str, from: usize, to: usize) -> Vec<Value> {
+        self.with_conn(false, false, |conn| {
+            let mut out = vec![Value::Null; to.saturating_sub(from)];
+            let mut stmt = conn
+                .prepare_cached("SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq")
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt.query(params![chat_id, from as i64, to as i64]).map_err(|e| e.to_string())?;
+            while let Ok(Some(r)) = rows.next() {
+                if let (Ok(at), Ok(payload)) = (r.get::<_, u32>(0), r.get_ref(1)) && let Ok(payload) = payload.as_str() {
+                    out[at as usize - from] = serde_json::from_str(payload).unwrap_or_default();
+                }
+            }
+            Ok(out)
+        })
+        .unwrap_or_default()
+    }
+
+    /// The `most` messages (the user's and the AI's) nearest to place `at` of a chat, on one side of it, nearest first.
+    pub fn messages_near(&self, chat_id: &str, at: usize, later: bool, most: usize) -> Vec<(usize, String, String)> {
+        let (side, order) = if later { (">", "ASC") } else { ("<", "DESC") };
+        self.with_conn(false, false, |conn| {
+            let mut stmt = conn
+                .prepare_cached(&format!("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND seq {side} ?2 AND kind IN ('user', 'text') ORDER BY seq {order}"))
+                .map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params![chat_id, at as i64], |r| Ok((r.get::<_, u32>(0)?, r.get(1)?, r.get::<_, String>(2)?))).map_err(|e| e.to_string())?;
+            let text = |payload: String| serde_json::from_str::<Value>(&payload).ok()?["text"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_string);
+            Ok(rows.flatten().filter_map(|(at, kind, payload)| Some((at as usize, kind, text(payload)?))).take(most).collect())
+        })
+        .unwrap_or_default()
+    }
+
+    /// Take in chat files that were put in the folder, or changed there, since the last look.
+    pub fn take_in_files(&self) { let _ = self.with_conn(false, true, |_| Ok(())); }
+
     pub fn sessions(&self) -> HashSet<String> {
         self.with_conn(false, true, |conn| {
             let mut stmt = conn.prepare_cached("SELECT DISTINCT session FROM chats WHERE session IS NOT NULL AND session != ''").map_err(|e| e.to_string())?;
@@ -1388,7 +1443,7 @@ impl ChatDb {
             let mut stmt = conn
                 .prepare_cached(
                     "SELECT c.id, c.updated, c.name, c.archived, c.rev, c.project,
-                            (SELECT count(*) FROM chat_events e WHERE e.chat_id = c.id)
+                            (SELECT coalesce(max(e.seq) + 1, 0) FROM chat_events e WHERE e.chat_id = c.id)
                      FROM chats c
                      WHERE c.state = 'active'",
                 )
@@ -1418,7 +1473,7 @@ impl ChatDb {
         self.with_conn(false, true, |conn| {
             conn.query_row(
                 "SELECT c.updated, c.name, c.archived, c.rev, c.project,
-                        (SELECT count(*) FROM chat_events e WHERE e.chat_id = c.id)
+                        (SELECT coalesce(max(e.seq) + 1, 0) FROM chat_events e WHERE e.chat_id = c.id)
                  FROM chats c
                  WHERE c.id = ?1 AND c.state = 'active'",
                 params![id],
@@ -1529,11 +1584,7 @@ impl ChatDb {
                         params![id, name],
                     );
                     if n.as_ref().is_ok_and(|&c| c > 0) {
-                        let _ = tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1 AND seq = -1", params![id]);
-                        let _ = tx.execute(
-                            "INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, -1, 'title', ?2)",
-                            params![id, name],
-                        );
+                        let _ = forget_words(&tx, &id, -1..=-1).and_then(|()| index_words(&tx, &id, -1, "title", name));
                     }
                     n
                 }
@@ -1607,8 +1658,7 @@ impl ChatDb {
                 if to_state == "active" {
                     rebuild_fts_for_chat_tx(&tx, &id)?;
                 } else {
-                    tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![id])
-                        .map_err(|e| e.to_string())?;
+                    forget_words(&tx, &id, ALL_ROWS)?;
                 }
                 let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![id]);
             }
@@ -1626,7 +1676,7 @@ impl ChatDb {
         let id = paths::base_name(chat_id);
         self.with_conn(false, true, |conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
-            let _ = tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![id]);
+            let _ = forget_words(&tx, &id, ALL_ROWS);
             let changed = tx
                 .execute("DELETE FROM chats WHERE id = ?1", params![id])
                 .map_err(|e| e.to_string())?;
@@ -1673,7 +1723,7 @@ impl ChatDb {
             }
             let tx = conn.transaction().map_err(|e| e.to_string())?;
             for id in &doomed {
-                let _ = tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![id]);
+                let _ = forget_words(&tx, id, ALL_ROWS);
                 let _ = tx.execute("DELETE FROM chats WHERE id = ?1", params![id]);
             }
             tx.commit().map_err(|e| e.to_string())?;

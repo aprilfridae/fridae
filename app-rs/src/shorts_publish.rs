@@ -1068,12 +1068,7 @@ pub fn watch() {
             if due {
                 run_due_once();
             }
-            for _ in 0..30 {
-                if agents::shutting() {
-                    return;
-                }
-                thread::sleep(Duration::from_secs(1));
-            }
+            thread::sleep(Duration::from_secs(30));
         }
     });
 }

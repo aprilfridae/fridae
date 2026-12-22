@@ -6,7 +6,6 @@ export const Check = <svg width="10" height="10" viewBox="0 0 12 12" fill="none"
 export const Arrow = <span class="go"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l6-6M4.5 3H9v4.5" /></svg></span>;
 export const ScriptsMark = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3.5L1.5 6 4 8.5M8 3.5L10.5 6 8 8.5M7 2L5 10" /></svg>;
 export const Pin = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Pinned"><title>Pinned: in every AI's instructions</title><path d="M4.5 1.5h3M5 1.5v3L3 7h6L7 4.5v-3M6 7v3.5" /></svg>;
-export const MoreDots = <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></svg>;
 /* Noun Project icons (credited in THIRD_PARTY.md): Change (1766505), Info (1929135) and Agent (6892250). */
 export const ChangesIcon = (
   <svg aria-hidden="true" width="16" height="16" viewBox="0 0 100 100" fill="currentColor">

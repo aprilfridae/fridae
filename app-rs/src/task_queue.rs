@@ -2577,6 +2577,7 @@ pub fn start_dispatcher() {
             }
 
             // Dispatch only real queued work. No resident chat or saved worker.
+            let waiting = with_store(|s| s.tasks.iter().any(|t| !t.state.is_terminal()));
             let pending = with_store(|s| {
                 if s.tasks.iter().any(|t| t.state.is_active()) { return Vec::new(); }
                 s.tasks.iter().filter(|t| t.state == TaskState::Queued && s.deps_satisfied(t))
@@ -2605,8 +2606,9 @@ pub fn start_dispatcher() {
             let (lock, cv) = &*DISPATCHER_WAKE;
             let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
             if !*flag {
-                let (g, _) = cv.wait_timeout(flag, Duration::from_secs(3)).unwrap_or_else(|e| e.into_inner());
-                flag = g;
+                // new work wakes it (`wake_dispatcher`); only work there is needs looking after meanwhile
+                let nap = Duration::from_secs(if waiting { 3 } else { 60 });
+                flag = cv.wait_timeout(flag, nap).unwrap_or_else(|e| e.into_inner()).0;
             }
             *flag = false;
         }

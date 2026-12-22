@@ -143,7 +143,3 @@ export function NewProject() {
     </div>
   );
 }
-
-export const newProject = {
-  open() { host.loadProjects(); setTimeout(() => (document.getElementById("np-name") as HTMLInputElement | null)?.focus(), 0); },
-};

@@ -83,7 +83,7 @@ fn a_chat_goes_back_to_a_message_and_starts_a_new_conversation_that_knows_the_ch
     let a = Agent::detached_for_test("c-rewind", None);
     {
         let mut st = a.st.lock().unwrap();
-        st.log = two_turns();
+        *st.log = two_turns();
         st.session = Some("s1".into());
         st.ai = Some("claude".into());
     }
@@ -108,7 +108,7 @@ fn a_chat_goes_back_to_a_message_and_starts_a_new_conversation_that_knows_the_ch
     drop(st);
     // only what the user typed is offered
     let b = Agent::detached_for_test("c-rewind-auto", None);
-    b.st.lock().unwrap().log = vec![json!({"kind": "user", "text": "carry on", "auto": true})];
+    *b.st.lock().unwrap().log = vec![json!({"kind": "user", "text": "carry on", "auto": true})];
     assert!(b.rewind(0, "carry on").is_err());
 }
 
@@ -118,7 +118,7 @@ fn a_fork_is_a_new_chat_with_the_conversation_up_to_there_and_the_chat_it_came_f
     {
         let mut st = a.st.lock().unwrap();
         st.name = "Doors".into();
-        st.log = two_turns();
+        *st.log = two_turns();
         st.log.insert(4, json!({"kind": "changes", "turn": 1, "files": []}));
         st.session = Some("s1".into());
     }
@@ -159,7 +159,7 @@ fn an_exported_chat_is_clean_markdown_of_who_said_what() {
     {
         let mut st = a.st.lock().unwrap();
         st.name = "Doors: v2?".into();
-        st.log = two_turns();
+        *st.log = two_turns();
     }
     let one = a.export_markdown(&dir).unwrap();
     let two = a.export_markdown(&dir).unwrap();
@@ -286,7 +286,7 @@ fn a_cursor_chat_it_no_longer_has_starts_again_with_the_chat_so_far() {
         json!({"kind": "text", "text": "Done: lava floor at the start."}),
         json!({"kind": "user", "text": "Now make it glow"}),
     ];
-    let mut st = State { session: Some("abc".into()), log: log.clone(), ..Default::default() };
+    let mut st = State { session: Some("abc".into()), log: log.clone().into(), ..Default::default() };
     stale_chat(&mut st, "Cursor", |_| true);
     assert_eq!(st.session.as_deref(), Some("abc"), "a chat Cursor still has is resumed");
     assert!(st.handover.is_none());
@@ -2065,7 +2065,7 @@ fn keys_in_the_chat_are_masked_in_what_any_writer_is_sent() {
     let a = Agent::detached_for_test("c-own-masked", None);
     {
         let mut st = a.st.lock().unwrap();
-        st.log = long_chat();
+        *st.log = long_chat();
         st.log[2] = json!({"kind": "user", "text": format!("Question 1 my key is {key} keep it")});
         st.ai = Some("gemini".into());
     }
@@ -2531,7 +2531,7 @@ fn a_fork_is_rooted_at_the_chat_it_came_from_and_starts_read_and_awake() {
     {
         let mut st = a.st.lock().unwrap();
         st.name = "Doors".into();
-        st.log = two_turns();
+        *st.log = two_turns();
         st.org = was.clone();
     }
     let n = BUS.cursor();
@@ -4608,7 +4608,7 @@ fn jj_fork_requires_a_separate_workspace_and_hands_over_the_snapshot() {
     {
         let mut st = a.lock();
         st.project = Some(dir.display().to_string());
-        st.log = two_turns();
+        *st.log = two_turns();
         st.tree = Some(one.clone());
     }
     let f = a.fork(99).unwrap();

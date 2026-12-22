@@ -227,6 +227,15 @@ pub fn build_manifest(dir: &Path) -> Value {
     })
 }
 
+/// What `dir` holds by its own `manifest.json` (written when the page was built) while every file still has the size it
+/// says; else worked out from the files. For telling a later change: no need to read every byte at each start.
+#[cfg(not(feature = "window"))]
+fn stated_manifest(dir: &Path) -> Value {
+    let said: Value = crate::store_util::read_json_or_default(&dir.join("manifest.json"));
+    let same = |(rel, file): (&String, &Value)| fs::metadata(dir.join(rel)).is_ok_and(|m| Some(m.len()) == file["size"].as_u64());
+    if said["files"].as_object().is_some_and(|files| !files.is_empty() && files.iter().all(same)) { said } else { build_manifest(dir) }
+}
+
 fn cached_manifest(dir: &Path) -> Value {
     let stamp = dir_stamp(dir);
     let mut cache = MANIFEST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -662,7 +671,7 @@ pub fn watch() {
     {
         let dir = active_dir();
         let mut prev_sig = dir_quick_sig(&dir);
-        let mut prev = build_manifest(&dir);
+        let mut prev = stated_manifest(&dir);
         let notify = crate::store_util::DirNotify::new().filter(|n| {
             let ok = n.add_dir(&dir);
             let _ = n.add_dir(&dir.join("chunks"));

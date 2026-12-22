@@ -2,6 +2,8 @@
 use serde_json::{Value, json};
 
 pub(super) const PAGE: usize = 256;
+/// The events that say how a chat stands: a page starts with the latest of each from before it.
+pub(super) const STATE: [&str; 5] = ["ai", "model", "account", "account_pick", "context"];
 
 fn failed_pair(pair: &[Value]) -> Option<&Value> {
     let [start, end] = pair else { return None };
@@ -70,46 +72,9 @@ pub(super) fn boundary(e: &Value) -> bool {
     e["kind"] == "user" && e["steered"] != true && e["auto"] != true
 }
 
-pub(super) fn window(log: &[Value]) -> Vec<Value> {
-    let edge = log.len().saturating_sub(PAGE);
-    if edge == 0 {
-        return compact(log);
-    }
-    // Use real turn boundaries, not fragments of a streaming reply. For a very
-    // large turn prefer one whole turn over splitting paired tool events.
-    let start = log[edge..]
-        .iter()
-        .position(boundary)
-        .map(|i| edge + i)
-        .or_else(|| log[..edge].iter().rposition(boundary))
-        .unwrap_or(0);
-    if start == 0 {
-        return compact(log);
-    }
-    let earlier = &log[..start];
-    let users = earlier.iter().filter(|e| e["kind"] == "user").count();
-    let mut out = vec![json!({"kind":"history_before","before":start,"users":users})];
-    // Carry state across the boundary without cloning old transcript bodies.
-    let mut state = Vec::new();
-    for kind in ["ai", "model", "account", "account_pick", "context"] {
-        if let Some(i) = earlier.iter().rposition(|e| e["kind"] == kind) {
-            state.push(i);
-        }
-    }
-    state.sort_unstable();
-    for i in state {
-        let mut e = earlier[i].clone();
-        if e["kind"] == "account" {
-            e["picked"] = json!(false);
-        }
-        if e["kind"] == "model" {
-            e["reported"] = json!(false);
-        }
-        out.push(e);
-    }
-    out.extend(compact(&log[start..]));
-    out
-}
+#[cfg(test)]
+pub(super) fn window(log: &[Value]) -> Vec<Value> { super::log::Log::from(log.to_vec()).page(log.len()) }
+
 #[cfg(test)]
 mod tests {
     use super::*;

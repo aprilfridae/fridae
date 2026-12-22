@@ -277,8 +277,9 @@ fn spawn_ipc_loop(web_for_ipc: Option<std::sync::Arc<crate::web_ui::WebState>>) 
                 });
             }
             match &notify {
-                Some(n) => { let _ = n.wait(Duration::from_secs(2)); }
-                None => thread::sleep(Duration::from_millis(500)),
+                // (watched again each time: the folder may have been put back)
+                Some(n) if n.add_dir(&dir) => { let _ = n.wait(Duration::from_secs(60)); }
+                _ => thread::sleep(Duration::from_millis(500)),
             }
         }
     });

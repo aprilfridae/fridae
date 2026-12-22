@@ -2353,10 +2353,7 @@ fn telegram_poller_loop() {
     let mut offsets = load_telegram_offsets(&offsets_path);
     while !crate::agents::shutting() {
         if !poll_telegram_once(&mut offsets, &offsets_path) {
-            for _ in 0..20 {
-                if crate::agents::shutting() { return; }
-                thread::sleep(Duration::from_millis(250));
-            }
+            thread::sleep(Duration::from_secs(5));
         }
     }
 }

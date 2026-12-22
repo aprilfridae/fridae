@@ -49,14 +49,6 @@ function toEnd(tl: Timeline, row: Row) {
   tl.rows.push(row); changed(tl);
 }
 export function toLatest(tl: Timeline) { tl.follow = true; tl.anchor = null; tl.snapSeq = (tl.snapSeq || 0) + 1; changed(tl); }
-export function putRow(p: any, k: string, more?: Record<string, any>): Row {
-  const tl = tlOf(p), row = mk(k, { p, ...more });
-  if (tl.rows[tl.rows.length - 1]?.k === "queue") tl.rows.splice(tl.rows.length - 1, 0, row);
-  else tl.rows.push(row);
-  changed(tl); toLatest(tl);
-  return row;
-}
-
 export function calm() { calmAt = performance.now(); }
 export const fresh = (born: number) => born > calmAt && performance.now() - born < 320;
 const ticks = new Set<() => void>();

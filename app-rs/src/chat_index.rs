@@ -1,24 +1,22 @@
 //! Past-chat search: BM25 ranked index over saved chats (docs/superpowers/specs/2026-12-02-learning-loop-design.md §6).
 //! Indexes user/AI messages, tool steps, tool output tails, and chat titles (2x weight) into per-chat JSON caches
-//! under `work/chat-index/<id>.json`, refreshed on save (5s debounce) and directory stat checks on search.
+//! under `work/chat-index/<id>.json`. The index is read at the first search and brought up to date by each one; the
+//! messages themselves stay in the chats' database, where the few that are shown are looked up.
 
-use crate::{paths, store_util::{Fx, FxMap}};
+use crate::{chat_db::ChatDb, paths, store_util::FxMap};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    borrow::Cow,
     fs,
-    hash::Hasher,
     ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{Condvar, LazyLock, Mutex, MutexGuard, Once},
-    time::{Duration, Instant},
+    sync::{LazyLock, Mutex, MutexGuard},
 };
 
 const K1: f64 = 1.2;
 const B: f64 = 0.75;
 const TITLE_BOOST: f64 = 2.0;
 const SECOND_BEST: f64 = 0.3;
-const DEBOUNCE: Duration = Duration::from_secs(5);
 const TOOL_OUT_CHARS: usize = 2_000;
 /// Maximum snippet length in characters.
 pub const SNIPPET_CHARS: usize = 200;
@@ -27,80 +25,6 @@ const AROUND_CHARS: usize = 1_500;
 const MAX_TERMS: usize = 32;
 const CACHE_VERSION: u64 = 4;
 const TITLE_INDEX: u32 = u32::MAX;
-const SHARDS: usize = 16;
-
-#[cfg(target_os = "linux")]
-struct DirWatch {
-    fd: libc::c_int,
-}
-
-#[cfg(target_os = "linux")]
-enum WatchDelta {
-    Clean,
-    FullRescan,
-    Changed(Vec<String>),
-}
-
-#[cfg(target_os = "linux")]
-impl DirWatch {
-    fn new(dir: &Path) -> Option<Self> {
-        use std::os::unix::ffi::OsStrExt;
-        let c_path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        if fd < 0 { return None; }
-        let watch = Self { fd };
-        let mask = libc::IN_CLOSE_WRITE | libc::IN_MODIFY | libc::IN_MOVED_TO | libc::IN_MOVED_FROM
-            | libc::IN_CREATE | libc::IN_DELETE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
-        if unsafe { libc::inotify_add_watch(fd, c_path.as_ptr(), mask) } < 0 { return None; }
-        Some(watch)
-    }
-
-    fn drain(&self) -> WatchDelta {
-        #[repr(C, align(8))]
-        struct EvBuf([u8; 4096]);
-        let mut buf = EvBuf([0u8; 4096]);
-        let mut changed: Vec<String> = Vec::new();
-        let hdr = std::mem::size_of::<libc::inotify_event>();
-        loop {
-            let n = unsafe { libc::read(self.fd, buf.0.as_mut_ptr().cast(), buf.0.len()) };
-            if n < 0 {
-                match std::io::Error::last_os_error().raw_os_error() {
-                    Some(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK => break,
-                    Some(e) if e == libc::EINTR => continue,
-                    _ => return WatchDelta::FullRescan,
-                }
-            }
-            let n = n as usize;
-            if n == 0 { break; }
-            let mut off = 0usize;
-            while off + hdr <= n {
-                let ev = unsafe { std::ptr::read_unaligned(buf.0.as_ptr().add(off).cast::<libc::inotify_event>()) };
-                let next = off + hdr + ev.len as usize;
-                if (ev.mask & (libc::IN_Q_OVERFLOW | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF | libc::IN_IGNORED | libc::IN_UNMOUNT)) != 0 {
-                    return WatchDelta::FullRescan;
-                }
-                if ev.len > 0 && next <= n {
-                    let raw = &buf.0[off + hdr..next];
-                    let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
-                    if let Ok(name) = std::str::from_utf8(&raw[..nul])
-                        && let Some(id) = name.strip_suffix(".json")
-                        && id_ok(id)
-                        && !changed.iter().any(|x| x == id)
-                    {
-                        changed.push(id.to_string());
-                    }
-                }
-                off = next;
-            }
-        }
-        if changed.is_empty() { WatchDelta::Clean } else { WatchDelta::Changed(changed) }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for DirWatch {
-    fn drop(&mut self) { unsafe { libc::close(self.fd); } }
-}
 
 /// Whose words are searched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,23 +267,6 @@ fn unit_text(e: &Value) -> Option<(Kind, String)> {
     }
 }
 
-struct Log {
-    payloads: Vec<String>,
-    byte_len: usize,
-}
-
-impl Log {
-    fn read_from_db(chats_dir: &Path, id: &str) -> Option<Log> {
-        let payloads = crate::chat_db::ChatDb::for_dir(chats_dir).read_chat_event_payloads(id)?;
-        let byte_len = payloads.iter().map(String::len).sum();
-        Some(Log { payloads, byte_len })
-    }
-    fn len(&self) -> usize { self.payloads.len() }
-    fn get(&self, i: usize) -> Option<Value> {
-        serde_json::from_str(self.payloads.get(i)?).ok()
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct Meta { title: String, project: Option<String>, updated: u64, archived: bool, helper: bool }
 
@@ -368,24 +275,28 @@ struct UnitMeta { index: u32, kind: Kind, at: u64, len: u32 }
 
 type Stamp = (u64, u64);
 
+/// One chat's words: each `terms` entry is a word (its place in `words`, which are in order) and the units it is in
+/// (its place in `posts`, see `pack`).
 #[derive(Debug)]
-struct Built {
-    stamp: Stamp,
-    meta: Meta,
-    units: Vec<UnitMeta>,
-    words: String,
-    terms: Vec<Term>,
-    posts: Vec<u32>,
-    shards: Vec<u8>,
-}
+struct Built { stamp: Stamp, meta: Meta, units: Vec<UnitMeta>, words: String, terms: Vec<Term>, posts: Vec<u32> }
 
 #[derive(Clone, Copy, Debug)]
 struct Term { at: u32, end: u32, start: u32, len: u32 }
 
-fn shard_of(word: &str) -> u8 {
-    let mut h = Fx::default();
-    h.write(word.as_bytes());
-    (h.finish() % SHARDS as u64) as u8
+impl Built {
+    fn word(&self, t: &Term) -> &str { &self.words[t.at as usize..t.end as usize] }
+    fn places(&self, word: &str) -> &[u32] {
+        self.terms.binary_search_by(|t| self.word(t).cmp(word)).map_or(&[], |i| {
+            let t = self.terms[i];
+            &self.posts[t.start as usize..(t.start + t.len) as usize]
+        })
+    }
+    fn add(&mut self, word: &str, places: impl IntoIterator<Item = u32>) {
+        let (at, start) = (self.words.len() as u32, self.posts.len() as u32);
+        self.words.push_str(word);
+        self.posts.extend(places);
+        self.terms.push(Term { at, end: self.words.len() as u32, start, len: self.posts.len() as u32 - start });
+    }
 }
 
 fn pack(unit: u32, tf: u32) -> u32 { (unit << 8) | tf.min(255) }
@@ -427,15 +338,11 @@ fn build(id: &str, d: &Value, stamp: Stamp) -> Built {
         if let Some(t) = e["t"].as_f64().filter(|t| *t > 0.0) { at = t as u64; }
         if let Some((kind, text)) = unit_text(e) { add(&mut units, i as u32, kind, at, &text); }
     }
-    let (mut words, mut terms, mut posts, mut shards) = (String::new(), Vec::with_capacity(by_word.len()), Vec::new(), Vec::with_capacity(by_word.len()));
-    for (w, list) in by_word {
-        let at = words.len() as u32;
-        words.push_str(&w);
-        terms.push(Term { at, end: words.len() as u32, start: posts.len() as u32, len: list.len() as u32 });
-        shards.push(shard_of(&w));
-        posts.extend(list);
-    }
-    Built { stamp, meta, units, words, terms, posts, shards }
+    let mut by_word: Vec<_> = by_word.into_iter().collect();
+    by_word.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut built = Built { stamp, meta, units, words: String::new(), terms: Vec::with_capacity(by_word.len()), posts: Vec::new() };
+    for (word, list) in by_word { built.add(&word, list); }
+    built
 }
 
 fn to_json(b: &Built) -> Value {
@@ -444,7 +351,7 @@ fn to_json(b: &Built) -> Value {
     for u in &b.units { let _ = write!(units, "{}.{}.{}.{},", u.index, u.kind.code(), u.at, u.len); }
     let mut terms = String::with_capacity(b.words.len() + b.posts.len() * 6);
     for t in &b.terms {
-        terms.push_str(&b.words[t.at as usize..t.end as usize]);
+        terms.push_str(b.word(t));
         terms.push(':');
         for p in &b.posts[t.start as usize..(t.start + t.len) as usize] { let _ = write!(terms, "{}.{},", p >> 8, p & 0xff); }
         terms.push(';');
@@ -453,151 +360,56 @@ fn to_json(b: &Built) -> Value {
            "archived": b.meta.archived, "helper": b.meta.helper, "units": units, "terms": terms})
 }
 
-fn numbers(s: &[u8], out: &mut Vec<u64>) {
-    out.clear();
-    let (mut n, mut any) = (0u64, false);
-    for &c in s {
-        if c.is_ascii_digit() { n = n.wrapping_mul(10).wrapping_add((c - b'0') as u64); any = true; }
-        else if any { out.push(n); n = 0; any = false; }
+/// The numbers in `text`, whatever stands between them.
+fn numbers(text: &str) -> impl Iterator<Item = u64> { text.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()) }
+
+/// A cached chat, unless it is of another version of the app or of the chat (`stamp`).
+fn from_json(raw: &[u8], stamp: Stamp) -> Option<Built> {
+    #[derive(serde::Deserialize)]
+    struct Cache<'a> {
+        v: u64, mtime: u64, len: u64, title: String, project: Option<String>, updated: u64, archived: bool, helper: bool,
+        #[serde(borrow)]
+        units: Cow<'a, str>,
+        #[serde(borrow)]
+        terms: Cow<'a, str>,
     }
-    if any { out.push(n); }
+    let c: Cache = serde_json::from_slice(raw).ok().filter(|c: &Cache| c.v == CACHE_VERSION && (c.mtime, c.len) == stamp)?;
+    let nums: Vec<u64> = numbers(&c.units).collect();
+    let units: Vec<_> = nums.chunks(4).map(|c| match *c {
+        [index, kind, at, len] => Some(UnitMeta { index: index as u32, kind: Kind::of(kind)?, at, len: len as u32 }),
+        _ => None,
+    }).collect::<Option<_>>()?;
+    let meta = Meta { title: c.title, project: c.project, updated: c.updated, archived: c.archived, helper: c.helper };
+    let mut built = Built { stamp, meta, units, words: String::new(), terms: Vec::new(), posts: Vec::with_capacity(c.terms.len() / 6) };
+    for entry in c.terms.split_terminator(';') {
+        let (word, places) = entry.split_once(':').filter(|(w, _)| !w.is_empty())?;
+        built.add(word, places.split_terminator(',').map_while(|p| {
+            let (unit, tf) = p.split_once('.')?;
+            Some(pack(unit.parse().ok()?, tf.parse().ok()?))
+        }));
+    }
+    if built.posts.iter().any(|p| (p >> 8) as usize >= built.units.len()) { return None; }
+    if !built.terms.is_sorted_by(|a, b| built.word(a) < built.word(b)) {
+        let words = &built.words;
+        built.terms.sort_unstable_by(|a, b| words[a.at as usize..a.end as usize].cmp(&words[b.at as usize..b.end as usize]));
+    }
+    Some(built)
 }
 
-fn from_json(v: &Value) -> Option<Built> {
-    if v["v"].as_u64()? != CACHE_VERSION { return None; }
-    let meta = Meta {
-        title: v["title"].as_str()?.into(), project: v["project"].as_str().map(str::to_string),
-        updated: v["updated"].as_u64()?, archived: v["archived"].as_bool()?, helper: v["helper"].as_bool()?,
-    };
-    let mut nums = Vec::new();
-    numbers(v["units"].as_str()?.as_bytes(), &mut nums);
-    if nums.len() % 4 != 0 { return None; }
-    let units: Vec<_> = nums.chunks_exact(4).map(|c| Some(UnitMeta { index: c[0] as u32, kind: Kind::of(c[1])?, at: c[2], len: c[3] as u32 })).collect::<Option<_>>()?;
-    let Value::String(words) = &v["terms"] else { return None };
-    let bytes = words.as_bytes();
-    let (mut terms, mut posts, mut shards, mut i) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
-    while i < bytes.len() {
-        let at = i;
-        while i < bytes.len() && bytes[i] != b':' { i += 1; }
-        if i == at || i == bytes.len() { return None; }
-        let (end, start) = (i, posts.len());
-        i += 1;
-        let (mut n, mut first, mut any) = (0u32, None::<u32>, false);
-        while i < bytes.len() && bytes[i] != b';' {
-            let c = bytes[i];
-            if c.is_ascii_digit() { n = n.wrapping_mul(10).wrapping_add((c - b'0') as u32); any = true; }
-            else if any {
-                match first.take() {
-                    None => first = Some(n),
-                    Some(u) if (u as usize) < units.len() => posts.push(pack(u, n)),
-                    Some(_) => return None,
-                }
-                (n, any) = (0, false);
-            }
-            i += 1;
-        }
-        if any || first.is_some() { return None; }
-        i += 1;
-        terms.push(Term { at: at as u32, end: end as u32, start: start as u32, len: (posts.len() - start) as u32 });
-        shards.push(shard_of(&words[at..end]));
-    }
-    Some(Built { stamp: (v["mtime"].as_u64()?, v["len"].as_u64()?), meta, units, words: words.clone(), terms, posts, shards })
-}
-
-fn read_json(path: &Path) -> Option<Value> { serde_json::from_slice(&fs::read(path).ok()?).ok() }
 fn id_ok(id: &str) -> bool { !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) }
 
 // ------------------------------------------------------------------------------------------------- the index
 
-struct Entry { id: String, stamp: Stamp, meta: Meta, units: Vec<UnitMeta>, posts: Vec<u32>, seen_gen: u64 }
+struct Entry { id: String, words: Built, seen_gen: u64 }
 
-#[derive(Clone, Copy)]
-struct Block { slot: u32, start: u32, len: u32 }
-
-const LOG_CACHE_MAX_ENTRIES: usize = 64;
-const LOG_CACHE_MAX_BYTES: usize = 4 * 1024 * 1024;
-
-struct CachedLog {
-    stamp: Stamp,
-    log: Log,
-    decoded: FxMap<usize, Option<(Kind, String)>>,
-    snippets: FxMap<usize, String>,
-}
-
-impl CachedLog {
-    fn unit_at(&mut self, i: usize) -> Option<&(Kind, String)> {
-        self.decoded
-            .entry(i)
-            .or_insert_with(|| self.log.get(i).and_then(|ev| unit_text(&ev)))
-            .as_ref()
-    }
-
-    fn unit_snippet(&mut self, i: usize) -> Option<(Kind, &str)> {
-        let kind = self.unit_at(i)?.0;
-        if !self.snippets.contains_key(&i) {
-            let cleaned = self.decoded.get(&i).and_then(|o| o.as_ref()).map(|(_, t)| clean_snippet_text(t)).unwrap_or_default();
-            self.snippets.insert(i, cleaned);
-        }
-        Some((kind, self.snippets.get(&i).map(String::as_str).unwrap_or("")))
-    }
-}
-
-#[derive(Default)]
-struct LogCache {
-    entries: FxMap<String, (u64, CachedLog)>,
-    total_bytes: usize,
-    tick: u64,
-}
-
-impl LogCache {
-    fn get_or_load(&mut self, id: &str, stamp: Stamp, chats_dir: &Path) -> Option<&mut CachedLog> {
-        self.tick = self.tick.wrapping_add(1);
-        let now = self.tick;
-        let hit = self.entries.get(id).is_some_and(|(_, c)| c.stamp == stamp);
-        if hit {
-            let entry = self.entries.get_mut(id).expect("checked present");
-            entry.0 = now;
-            return Some(&mut entry.1);
-        }
-        if let Some((_, old)) = self.entries.remove(id) {
-            self.total_bytes = self.total_bytes.saturating_sub(old.log.byte_len);
-        }
-        let log = Log::read_from_db(chats_dir, id)?;
-        let sz = log.byte_len;
-        while !self.entries.is_empty()
-            && (self.entries.len() >= LOG_CACHE_MAX_ENTRIES || self.total_bytes + sz > LOG_CACHE_MAX_BYTES)
-        {
-            let victim = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (used, _))| *used)
-                .map(|(k, _)| k.clone());
-            let Some(k) = victim else { break };
-            if let Some((_, evicted)) = self.entries.remove(&k) {
-                self.total_bytes = self.total_bytes.saturating_sub(evicted.log.byte_len);
-            }
-        }
-        self.total_bytes += sz;
-        self.entries.insert(id.to_string(), (now, CachedLog { stamp, log, decoded: FxMap::default(), snippets: FxMap::default() }));
-        self.entries.get_mut(id).map(|(_, c)| c)
-    }
-
-    fn remove(&mut self, id: &str) {
-        if let Some((_, old)) = self.entries.remove(id) {
-            self.total_bytes = self.total_bytes.saturating_sub(old.log.byte_len);
-        }
-    }
-}
-
-fn load_or_build(chats_dir: &Path, cache_dir: &Path, id: &str, stamp: Stamp, force: bool) -> Option<Built> {
+fn load_or_build(chats_dir: &Path, cache_dir: &Path, id: &str, stamp: Stamp) -> Option<Built> {
     let cache = cache_dir.join(format!("{id}.json"));
-    if !force
-        && let Some(b) = read_json(&cache).and_then(|v| from_json(&v)).filter(|b| b.stamp == stamp)
+    if let Some(b) = fs::read(&cache).ok().and_then(|raw| from_json(&raw, stamp))
     {
         return Some(b);
     }
-    let store = crate::chat_db::ChatDb::for_dir(chats_dir);
-    let d = store.read_chat_json(id).filter(Value::is_object)?;
+    let store = ChatDb::for_dir(chats_dir);
+    let d = store.read_chat_json(id)?;
     let b = build(id, &d, store.chat_stamp(id).unwrap_or(stamp));
     let _ = paths::write_atomic_file(&cache, to_json(&b).to_string().as_bytes(), false);
     Some(b)
@@ -610,30 +422,23 @@ fn worker_threads(count: usize) -> usize {
 fn load_many(chats_dir: &Path, cache_dir: &Path, todo: Vec<(String, Stamp)>) -> Vec<(String, Option<Built>)> {
     let threads = worker_threads(todo.len());
     if threads == 1 {
-        return todo.into_iter().map(|(id, st)| { let b = load_or_build(chats_dir, cache_dir, &id, st, false); (id, b) }).collect();
+        return todo.into_iter().map(|(id, st)| { let b = load_or_build(chats_dir, cache_dir, &id, st); (id, b) }).collect();
     }
     let per = todo.len().div_ceil(threads);
     std::thread::scope(|sc| {
         let handles: Vec<_> = todo.chunks(per)
-            .map(|c| sc.spawn(move || c.iter().map(|(id, st)| (id.clone(), load_or_build(chats_dir, cache_dir, id, *st, false))).collect::<Vec<_>>()))
+            .map(|c| sc.spawn(move || c.iter().map(|(id, st)| (id.clone(), load_or_build(chats_dir, cache_dir, id, *st))).collect::<Vec<_>>()))
             .collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
     })
 }
 
-/// The merged index over one folder of chats.
+/// The index over one folder of chats.
 pub(crate) struct Index {
     chats_dir: PathBuf,
     cache_dir: PathBuf,
     by_id: FxMap<String, u32>,
     slots: Vec<Option<Entry>>,
-    postings: Vec<FxMap<String, Vec<Block>>>,
-    log_cache: Mutex<LogCache>,
-    #[cfg(target_os = "linux")]
-    watch: Option<DirWatch>,
-    units: u64,
-    lens: u64,
-    dead: usize,
     refresh_gen: u64,
     last_db_gen: u64,
     loaded: bool,
@@ -641,165 +446,57 @@ pub(crate) struct Index {
 
 impl Index {
     pub(crate) fn new(chats_dir: PathBuf, cache_dir: PathBuf) -> Index {
-        Index {
-            chats_dir,
-            cache_dir,
-            by_id: FxMap::default(),
-            slots: Vec::new(),
-            postings: (0..SHARDS).map(|_| FxMap::default()).collect(),
-            log_cache: Mutex::new(LogCache::default()),
-            #[cfg(target_os = "linux")]
-            watch: None,
-            units: 0,
-            lens: 0,
-            dead: 0,
-            refresh_gen: 0,
-            last_db_gen: 0,
-            loaded: false,
-        }
+        Index { chats_dir, cache_dir, by_id: FxMap::default(), slots: Vec::new(), refresh_gen: 0, last_db_gen: 0, loaded: false }
     }
 
-    fn blocks(&self, word: &str) -> Option<&Vec<Block>> { self.postings[shard_of(word) as usize].get(word) }
-    fn insert(&mut self, id: &str, b: Built) { self.insert_many(vec![(id.into(), b)]); }
+    fn store(&self) -> std::sync::Arc<ChatDb> { ChatDb::for_dir(&self.chats_dir) }
+    fn entries(&self) -> impl Iterator<Item = (u32, &Entry)> { self.slots.iter().enumerate().filter_map(|(i, e)| Some((i as u32, e.as_ref()?))) }
 
-    fn insert_many(&mut self, list: Vec<(String, Built)>) {
-        let seen_gen = self.refresh_gen;
-        let mut words = Vec::with_capacity(list.len());
-        for (id, b) in list {
-            self.remove(&id);
-            let slot = self.slots.len() as u32;
-            self.units += b.units.len() as u64;
-            self.lens += b.units.iter().map(|u| u.len as u64).sum::<u64>();
-            self.slots.push(Some(Entry { id: id.clone(), stamp: b.stamp, meta: b.meta, units: b.units, posts: b.posts, seen_gen }));
-            self.by_id.insert(id, slot);
-            words.push((slot, b.words, b.terms, b.shards));
-        }
-        let fill = |maps: &mut [(usize, &mut FxMap<String, Vec<Block>>)]| {
-            let mut mine = [usize::MAX; SHARDS];
-            for (k, (shard, _)) in maps.iter().enumerate() { mine[*shard] = k; }
-            for (slot, w, terms, shards) in &words {
-                for (t, sh) in terms.iter().zip(shards) {
-                    let k = mine[*sh as usize];
-                    if k == usize::MAX { continue; }
-                    let word = &w[t.at as usize..t.end as usize];
-                    let block = Block { slot: *slot, start: t.start, len: t.len };
-                    if let Some(v) = maps[k].1.get_mut(word) { v.push(block); } else { maps[k].1.insert(word.into(), vec![block]); }
-                }
-            }
-        };
-        let threads = worker_threads(words.len());
-        let mut maps: Vec<_> = self.postings.iter_mut().enumerate().collect();
-        if threads == 1 { fill(&mut maps); }
-        else { std::thread::scope(|sc| { for chunk in maps.chunks_mut(SHARDS.div_ceil(threads)) { sc.spawn(|| fill(chunk)); } }); }
+    fn insert(&mut self, id: &str, words: Built) {
+        self.remove(id);
+        let entry = Some(Entry { id: id.into(), words, seen_gen: self.refresh_gen });
+        let slot = self.slots.iter().position(Option::is_none).unwrap_or(self.slots.len());
+        if slot == self.slots.len() { self.slots.push(entry); } else { self.slots[slot] = entry; }
+        self.by_id.insert(id.into(), slot as u32);
     }
 
     fn remove(&mut self, id: &str) {
-        self.log_cache.get_mut().unwrap_or_else(|e| e.into_inner()).remove(id);
-        let Some(slot) = self.by_id.remove(id) else { return };
-        if let Some(e) = self.slots[slot as usize].take() {
-            self.units -= e.units.len() as u64;
-            self.lens -= e.units.iter().map(|u| u.len as u64).sum::<u64>();
-            self.dead += 1;
-        }
-        if self.dead > 64 && self.dead * 4 > self.slots.len() { self.compact(); }
+        if let Some(slot) = self.by_id.remove(id) { self.slots[slot as usize] = None; }
     }
 
-    fn compact(&mut self) {
-        let slots = &self.slots;
-        for map in &mut self.postings {
-            map.retain(|_, list| { list.retain(|b| slots[b.slot as usize].is_some()); !list.is_empty() });
-        }
-        self.dead = 0;
-    }
-
-    fn slot_matches(&self, id: &str, stamp: Stamp) -> bool {
-        self.by_id.get(id).and_then(|s| self.slots[*s as usize].as_ref()).is_some_and(|e| e.stamp == stamp)
-    }
-
-    pub(crate) fn reindex(&mut self, id: &str) {
-        self.reindex_inner(id, false);
-    }
-
-    fn reindex_inner(&mut self, id: &str, force: bool) {
-        if !id_ok(id) { return; }
-        let store = crate::chat_db::ChatDb::for_dir(&self.chats_dir);
-        match store.chat_stamp(id) {
+    fn reindex(&mut self, id: &str) {
+        let found = self.store().chat_stamp(id).filter(|_| id_ok(id));
+        match found.and_then(|stamp| load_or_build(&self.chats_dir, &self.cache_dir, id, stamp)) {
+            Some(b) => self.insert(id, b),
             None => self.remove(id),
-            Some(stamp) if force || !self.slot_matches(id, stamp) => {
-                match load_or_build(&self.chats_dir, &self.cache_dir, id, stamp, force) {
-                    Some(b) => self.insert(id, b),
-                    None => self.remove(id),
-                }
-            }
-            Some(_) => {}
         }
     }
 
+    /// Take in what changed since the last look: nothing is read while no chat was saved.
     pub(crate) fn refresh(&mut self) {
-        let store = crate::chat_db::ChatDb::for_dir(&self.chats_dir);
-        #[cfg(target_os = "linux")]
-        {
-            if self.loaded && let Some(w) = &self.watch {
-                match w.drain() {
-                    WatchDelta::Clean if store.generation() == self.last_db_gen => return,
-                    WatchDelta::Clean => {}
-                    WatchDelta::Changed(ids) if store.generation() == self.last_db_gen => {
-                        for id in ids { self.reindex_inner(&id, true); }
-                        self.last_db_gen = store.generation();
-                        return;
-                    }
-                    WatchDelta::Changed(_) => {}
-                    WatchDelta::FullRescan => {
-                        self.watch = DirWatch::new(&self.chats_dir);
-                    }
-                }
-            } else {
-                self.watch = DirWatch::new(&self.chats_dir);
-            }
-        }
-        self.refresh_gen = self.refresh_gen.wrapping_add(1);
-        let scan_gen = self.refresh_gen;
-        let prev_count = self.by_id.len();
-        let mut seen_existing = 0usize;
-        let mut todo: Vec<(String, Stamp)> = Vec::new();
-        for (id, stamp) in store.list_active_stamps() {
-            if !id_ok(&id) { continue; }
-            if let Some(&slot) = self.by_id.get(&id)
-                && let Some(e) = self.slots[slot as usize].as_mut()
-            {
-                if e.seen_gen != scan_gen {
-                    e.seen_gen = scan_gen;
-                    seen_existing += 1;
-                }
-                if e.stamp != stamp {
-                    todo.push((id, stamp));
-                }
-                continue;
-            }
-            todo.push((id, stamp));
-        }
-        if seen_existing < prev_count {
-            let gone: Vec<String> = self
-                .slots
-                .iter()
-                .filter_map(|opt| opt.as_ref().filter(|e| e.seen_gen != scan_gen).map(|e| e.id.clone()))
-                .collect();
-            for id in &gone { self.remove(id); }
-        }
-        if !todo.is_empty() {
-            let mut fresh = Vec::new();
-            for (id, b) in load_many(&self.chats_dir, &self.cache_dir, todo) {
-                if let Some(b) = b { fresh.push((id, b)); } else { self.remove(&id); }
-            }
-            if !fresh.is_empty() { self.insert_many(fresh); }
-        }
+        let store = self.store();
+        store.take_in_files();
+        if self.loaded && store.generation() == self.last_db_gen { return; }
         self.last_db_gen = store.generation();
+        self.refresh_gen += 1;
+        let mut todo: Vec<(String, Stamp)> = Vec::new();
+        for (id, stamp) in store.list_active_stamps().into_iter().filter(|(id, _)| id_ok(id)) {
+            match self.by_id.get(&id).and_then(|&slot| self.slots[slot as usize].as_mut()) {
+                Some(e) if e.words.stamp == stamp => e.seen_gen = self.refresh_gen,
+                _ => todo.push((id, stamp)),
+            }
+        }
+        let gone: Vec<String> = self.entries().filter(|(_, e)| e.seen_gen != self.refresh_gen).map(|(_, e)| e.id.clone()).collect();
+        gone.iter().for_each(|id| self.remove(id));
+        for (id, b) in load_many(&self.chats_dir, &self.cache_dir, todo) {
+            if let Some(b) = b { self.insert(&id, b); }
+        }
         if !self.loaded { self.loaded = true; self.prune_cache(); }
     }
 
     fn prune_cache(&self) {
         let Ok(rd) = fs::read_dir(&self.cache_dir) else { return };
-        let store = crate::chat_db::ChatDb::for_dir(&self.chats_dir);
+        let store = self.store();
         for ent in rd.flatten() {
             let name = ent.file_name();
             let Some(name) = name.to_str() else { continue };
@@ -817,11 +514,12 @@ impl Index {
     pub(crate) fn len(&self) -> usize { self.by_id.len() }
 
     fn chat_allowed(&self, e: &Entry, q: &Query) -> bool {
-        if (e.meta.helper && !q.include_helpers) || q.exclude.iter().any(|x| x == &e.id) { return false; }
+        let meta = &e.words.meta;
+        if (meta.helper && !q.include_helpers) || q.exclude.iter().any(|x| x == &e.id) { return false; }
         match &q.project {
             None => true,
-            Some(None) => e.meta.project.is_none(),
-            Some(Some(p)) => e.meta.project.as_deref().is_some_and(|x| crate::projects::same(p, x)),
+            Some(None) => meta.project.is_none(),
+            Some(Some(p)) => meta.project.as_deref().is_some_and(|x| crate::projects::same(p, x)),
         }
     }
 
@@ -829,168 +527,97 @@ impl Index {
         u.kind.is_for(q.role) && q.since.is_none_or(|s| u.at >= s) && q.until.is_none_or(|t| u.at <= t)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn rank(&self, q: &Query) -> (Vec<(u32, f64, u32)>, bool) {
-        let terms = query_terms(&q.text);
-        self.rank_with_terms(q, &terms)
-    }
+    #[cfg(test)]
+    fn rank(&self, q: &Query) -> (Vec<(u32, f64, u32)>, bool) { self.rank_with_terms(q, &query_terms(&q.text)) }
 
+    /// The chats that match, best first, each with its score and its best unit. The second value: no chat has every
+    /// word, so these have some.
     fn rank_with_terms(&self, q: &Query, terms: &[String]) -> (Vec<(u32, f64, u32)>, bool) {
-        if terms.is_empty() || self.units == 0 { return (Vec::new(), false); }
-        #[derive(Default)]
-        struct RankScratch {
-            ok_chat: Vec<u8>,
-            ok_touched: Vec<u32>,
-            slot_off: Vec<u32>,
-            masks: Vec<u64>,
-            touched: Vec<u32>,
-            flat_scores: Vec<f64>,
+        let (mut units, mut lens) = (0usize, 0u64);
+        for (_, e) in self.entries() {
+            units += e.words.units.len();
+            lens += e.words.units.iter().map(|u| u.len as u64).sum::<u64>();
         }
-        std::thread_local! {
-            static SCRATCH: std::cell::RefCell<RankScratch> = std::cell::RefCell::new(RankScratch::default());
+        if terms.is_empty() || units == 0 { return (Vec::new(), false); }
+        let n_units = units as f64;
+        let avg = (lens as f64 / n_units).max(1.0);
+        let idf: Vec<f64> = terms.iter().map(|t| {
+            let df = self.entries().map(|(_, e)| e.words.places(t).len()).sum::<usize>() as f64;
+            (1.0 + (n_units - df + 0.5) / (df + 0.5)).ln()
+        }).collect();
+        let filter_units = q.role != Role::Any || q.since.is_some() || q.until.is_some();
+        let now = paths::now_secs() as u64;
+        // (every word is in the chat, then what is returned)
+        let mut ranked: Vec<(bool, (u32, f64, u32))> = Vec::new();
+        let mut scores: Vec<f64> = Vec::new();
+        for (slot, e) in self.entries() {
+            let places: Vec<&[u32]> = terms.iter().map(|t| e.words.places(t)).collect();
+            if places.iter().all(|p| p.is_empty()) || !self.chat_allowed(e, q) { continue; }
+            scores.clear();
+            scores.resize(e.words.units.len(), 0.0);
+            let mut words = 0;
+            for (places, idf) in places.iter().zip(&idf) {
+                let mut any = false;
+                for &p in *places {
+                    let (unit, tf) = ((p >> 8) as usize, (p & 0xff) as f64);
+                    let u = &e.words.units[unit];
+                    if filter_units && !Self::unit_allowed(u, q) { continue; }
+                    let s = idf * tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * u.len as f64 / avg));
+                    scores[unit] += if u.kind == Kind::Title { s * TITLE_BOOST } else { s };
+                    any = true;
+                }
+                words += usize::from(any);
+            }
+            let (mut best, mut second) = ((0.0f64, 0u32), 0.0f64);
+            for (u, &s) in scores.iter().enumerate() {
+                if s > best.0 { (second, best) = (best.0, (s, u as u32)); } else if s > second { second = s; }
+            }
+            if best.0 > 0.0 {
+                let updated = e.words.meta.updated;
+                let recent = if updated == 0 { 1.0 } else { 1.0 + 0.15 * (-(now.saturating_sub(updated) as f64 / 86_400.0) / 14.0).exp() };
+                ranked.push((words == terms.len(), (slot, (best.0 + SECOND_BEST * second) * recent, best.1)));
+            }
         }
-        SCRATCH.with(|cell| {
-            let mut guard = cell.borrow_mut();
-            let sc = &mut *guard;
-            if sc.ok_chat.len() < self.slots.len() {
-                sc.ok_chat.resize(self.slots.len(), 0);
-                sc.slot_off.resize(self.slots.len(), u32::MAX);
-                sc.masks.resize(self.slots.len(), 0);
-            }
-            sc.flat_scores.clear();
-            let n_units = self.units as f64;
-            let avg = (self.lens as f64 / n_units).max(1.0);
-            let filter_units = q.role != Role::Any || q.since.is_some() || q.until.is_some();
-            let k1_p1 = K1 + 1.0;
-            for (j, t) in terms.iter().enumerate() {
-                let Some(list) = self.blocks(t) else { continue };
-                let df = if self.dead == 0 {
-                    list.iter().map(|b| b.len as u64).sum::<u64>() as f64
-                } else {
-                    list.iter().filter(|b| self.slots[b.slot as usize].is_some()).map(|b| b.len as u64).sum::<u64>() as f64
-                };
-                if df == 0.0 { continue; }
-                let idf = (1.0 + (n_units - df + 0.5) / (df + 0.5)).ln();
-                let bit = 1u64 << j;
-                for b in list {
-                    let sidx = b.slot as usize;
-                    let Some(e) = self.slots[sidx].as_ref() else { continue };
-                    let flag = sc.ok_chat[sidx];
-                    if flag == 1 { continue; }
-                    if flag == 0 {
-                        let allowed = self.chat_allowed(e, q);
-                        sc.ok_chat[sidx] = if allowed { 2 } else { 1 };
-                        sc.ok_touched.push(b.slot);
-                        if !allowed { continue; }
-                    }
-                    let ulen = e.units.len();
-                    let mut base = sc.slot_off[sidx];
-                    if base == u32::MAX {
-                        base = sc.flat_scores.len() as u32;
-                        sc.flat_scores.resize(sc.flat_scores.len() + ulen, 0.0);
-                        sc.slot_off[sidx] = base;
-                        sc.touched.push(b.slot);
-                    }
-                    let scores = &mut sc.flat_scores[base as usize..base as usize + ulen];
-                    let mut matched_any = false;
-                    for &p in &e.posts[b.start as usize..(b.start + b.len) as usize] {
-                        let unit = (p >> 8) as usize;
-                        let u = &e.units[unit];
-                        if filter_units && !Self::unit_allowed(u, q) { continue; }
-                        let tf = (p & 0xff) as f64;
-                        let mut s = idf * tf * k1_p1 / (tf + K1 * (1.0 - B + B * u.len as f64 / avg));
-                        if u.kind == Kind::Title { s *= TITLE_BOOST; }
-                        scores[unit] += s;
-                        matched_any = true;
-                    }
-                    if matched_any {
-                        sc.masks[sidx] |= bit;
-                    }
-                }
-            }
-            let all = if terms.len() >= 64 { u64::MAX } else { (1u64 << terms.len()) - 1 };
-            let used_or = !sc.touched.iter().any(|&slot| sc.masks[slot as usize] == all);
-            let now = paths::now_secs() as u64;
-            let updated = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.meta.updated).unwrap_or(0);
-            let id = |slot: u32| self.slots[slot as usize].as_ref().map(|e| e.id.as_str()).unwrap_or("");
-            let mut ranked: Vec<(u32, f64, u32)> = Vec::new();
-            for &slot in &sc.touched {
-                let sidx = slot as usize;
-                if !used_or && sc.masks[sidx] != all { continue; }
-                let Some(e) = self.slots[sidx].as_ref() else { continue };
-                let base = sc.slot_off[sidx] as usize;
-                let (mut best_s, mut best_u, mut sec_s) = (0.0f64, 0u32, 0.0f64);
-                for (u, &s) in sc.flat_scores[base..base + e.units.len()].iter().enumerate() {
-                    if s <= 0.0 { continue; }
-                    if s > best_s {
-                        sec_s = best_s;
-                        best_s = s;
-                        best_u = u as u32;
-                    } else if s > sec_s {
-                        sec_s = s;
-                    }
-                }
-                if best_s > 0.0 {
-                    let rec = if e.meta.updated == 0 {
-                        1.0
-                    } else {
-                        1.0 + 0.15 * (-(now.saturating_sub(e.meta.updated) as f64 / 86_400.0) / 14.0).exp()
-                    };
-                    ranked.push((slot, (best_s + SECOND_BEST * sec_s) * rec, best_u));
-                }
-            }
-            for slot in sc.ok_touched.drain(..) { sc.ok_chat[slot as usize] = 0; }
-            for slot in sc.touched.drain(..) {
-                let sidx = slot as usize;
-                sc.slot_off[sidx] = u32::MAX;
-                sc.masks[sidx] = 0;
-            }
-            ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| updated(b.0).cmp(&updated(a.0))).then_with(|| id(b.0).cmp(id(a.0))));
-            (ranked, used_or)
-        })
+        let used_or = !ranked.iter().any(|(all, _)| *all);
+        let mut ranked: Vec<_> = ranked.into_iter().filter(|(all, _)| *all || used_or).map(|(_, hit)| hit).collect();
+        let place = |slot: u32| self.slots[slot as usize].as_ref().map(|e| (e.words.meta.updated, e.id.as_str()));
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| place(b.0).cmp(&place(a.0))));
+        (ranked, used_or)
     }
 
     pub(crate) fn find(&self, q: &Query) -> (Vec<Hit>, bool) {
         let terms = query_terms(&q.text);
         let (ranked, used_or) = self.rank_with_terms(q, &terms);
         let limit = if q.limit == 0 { 10 } else { q.limit };
+        let store = self.store();
         let mut hits = Vec::with_capacity(limit.min(ranked.len()));
-        let mut cache = self.log_cache.lock().unwrap_or_else(|e| e.into_inner());
-        for (slot, score, unit) in ranked {
-            if hits.len() >= limit { break; }
+        for (slot, score, unit) in ranked.into_iter().take(limit) {
             let Some(e) = self.slots[slot as usize].as_ref() else { continue };
-            let Some(cached_log) = cache.get_or_load(&e.id, e.stamp, &self.chats_dir) else { continue };
-            let mut u = e.units[unit as usize];
-            if u.kind == Kind::Title && let Some(other) = self.best_message(slot, e, q, &terms) { u = other; }
-            let (kind, snippet, marks) = if u.kind == Kind::Title {
-                let (sn, mk) = snippet_of_terms(&e.meta.title, &terms);
-                (Kind::Title, sn, mk)
-            } else if let Some((k, flat)) = cached_log.unit_snippet(u.index as usize) {
-                let (sn, mk) = snippet_of_clean_pred(flat, |t| terms.iter().any(|q| q == t));
-                (k, sn, mk)
-            } else {
-                let (sn, mk) = snippet_of_clean_pred("", |_| false);
-                (u.kind, sn, mk)
-            };
+            let meta = &e.words.meta;
+            let mut u = e.words.units[unit as usize];
+            if u.kind == Kind::Title && let Some(other) = self.best_message(e, q, &terms) { u = other; }
             let index = if u.kind == Kind::Title { 0 } else { u.index as usize };
-            let around = hits.is_empty().then(|| around_of(cached_log, index, u.kind != Kind::Title, &terms));
-            hits.push(Hit { chat: e.id.clone(), title: e.meta.title.clone(), project: e.meta.project.clone(), at: u.at, index, snippet, around,
-                            kind: kind.name(), archived: e.meta.archived, helper: e.meta.helper, marks, score, updated: e.meta.updated });
+            let unit = (u.kind != Kind::Title).then(|| store.read_events(&e.id, index, index + 1).first().and_then(unit_text)).flatten();
+            let (kind, text) = match &unit {
+                Some((kind, text)) => (*kind, text.as_str()),
+                None => (u.kind, if u.kind == Kind::Title { meta.title.as_str() } else { "" }),
+            };
+            let (snippet, marks) = snippet_of_terms(text, &terms);
+            let around = hits.is_empty().then(|| around_of(&store, &e.id, index, unit.as_ref(), &terms));
+            hits.push(Hit { chat: e.id.clone(), title: meta.title.clone(), project: meta.project.clone(), at: u.at, index, snippet, around,
+                            kind: kind.name(), archived: meta.archived, helper: meta.helper, marks, score, updated: meta.updated });
         }
         (hits, used_or)
     }
 
-    fn best_message(&self, slot: u32, e: &Entry, q: &Query, terms: &[String]) -> Option<UnitMeta> {
+    /// The message with the most of the words, for a chat found by its title.
+    fn best_message(&self, e: &Entry, q: &Query, terms: &[String]) -> Option<UnitMeta> {
         let mut score: FxMap<u32, u32> = FxMap::default();
-        for t in terms {
-            for b in self.blocks(t).into_iter().flatten().filter(|b| b.slot == slot) {
-                for &p in &e.posts[b.start as usize..(b.start + b.len) as usize] {
-                    let u = &e.units[(p >> 8) as usize];
-                    if u.kind != Kind::Title && Self::unit_allowed(u, q) { *score.entry(p >> 8).or_default() += 1; }
-                }
-            }
+        for &p in terms.iter().flat_map(|t| e.words.places(t)) {
+            let u = &e.words.units[(p >> 8) as usize];
+            if u.kind != Kind::Title && Self::unit_allowed(u, q) { *score.entry(p >> 8).or_default() += 1; }
         }
-        score.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|(u, _)| e.units[u as usize])
+        score.into_iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))).map(|(u, _)| e.words.units[u as usize])
     }
 }
 
@@ -1096,125 +723,45 @@ pub fn marks_in(s: &str, terms: &HashSet<String>) -> Vec<[usize; 2]> {
     marks_in_pred(s, |t| terms.contains(t))
 }
 
-fn around_of(cached: &mut CachedLog, index: usize, matched: bool, terms: &[String]) -> Vec<Value> {
-    let item = |i: usize, kind: Kind, text: &str, me: bool| {
+/// The messages before and after a match, with the match itself (`unit`) when it is not the chat's title.
+fn around_of(store: &ChatDb, id: &str, index: usize, unit: Option<&(Kind, String)>, terms: &[String]) -> Vec<Value> {
+    let item = |i: usize, kind: &str, text: &str, me: bool| {
         let (shown, truncated) = match text.char_indices().nth(AROUND_CHARS) {
             Some((cut, _)) => (&text[..cut], true),
             None => (text, false),
         };
-        let mut v = json!({"index": i, "kind": kind.name(), "role": if kind == Kind::User { "user" } else { "ai" },
-                           "text": shown, "truncated": truncated});
+        let mut v = json!({"index": i, "kind": kind, "role": if kind == "user" { "user" } else { "ai" }, "text": shown, "truncated": truncated});
         if me {
             v["match"] = json!(true);
             v["marks"] = json!(marks_in_pred(shown, |t| terms.iter().any(|q| q == t)));
         }
         v
     };
-    let total = cached.log.len();
-    let mut before: Vec<(usize, Kind, String)> = Vec::with_capacity(AROUND);
-    for i in (0..index.min(total)).rev() {
-        if let Some((k, t)) = cached.unit_at(i)
-            && matches!(k, Kind::User | Kind::Text)
-            && !t.trim().is_empty()
-        {
-            before.push((i, *k, t.clone()));
-            if before.len() >= AROUND { break; }
-        }
-    }
-    let mut after: Vec<(usize, Kind, String)> = Vec::with_capacity(AROUND);
-    for i in (index + 1)..total {
-        if let Some((k, t)) = cached.unit_at(i)
-            && matches!(k, Kind::User | Kind::Text)
-            && !t.trim().is_empty()
-        {
-            after.push((i, *k, t.clone()));
-            if after.len() >= AROUND { break; }
-        }
-    }
-    let mut out: Vec<Value> = Vec::with_capacity(before.len() + after.len() + usize::from(matched));
-    for (i, k, t) in before.into_iter().rev() {
-        out.push(item(i, k, &t, false));
-    }
-    if matched && let Some((k, t)) = cached.unit_at(index) {
-        let (k, t) = (*k, t.as_str());
-        out.push(item(index, k, t, true));
-    }
-    for (i, k, t) in after {
-        out.push(item(i, k, &t, false));
-    }
+    let near = |later: bool| store.messages_near(id, index, later, AROUND).into_iter().map(|(i, kind, text)| item(i, &kind, &text, false));
+    let mut out: Vec<Value> = near(false).collect();
+    out.reverse();
+    out.extend(unit.map(|(kind, text)| item(index, kind.name(), text, true)));
+    out.extend(near(true));
     out
 }
 
 // --------------------------------------------------------------------------------------------- the app's index
 
 static INDEX: LazyLock<Mutex<Index>> = LazyLock::new(|| Mutex::new(Index::new(paths::work("chats"), paths::work("chat-index"))));
-static PENDING: LazyLock<(Mutex<HashMap<String, Instant>>, Condvar)> =
-    LazyLock::new(|| (Mutex::new(HashMap::new()), Condvar::new()));
-static WORKER: Once = Once::new();
 
 fn index() -> MutexGuard<'static, Index> { INDEX.lock().unwrap_or_else(|e| e.into_inner()) }
-fn pending() -> MutexGuard<'static, HashMap<String, Instant>> { PENDING.0.lock().unwrap_or_else(|e| e.into_inner()) }
 
-fn start_worker() {
-    WORKER.call_once(|| {
-        let _ = std::thread::Builder::new().name("chat-index".into()).spawn(|| loop {
-            let due: Vec<String> = {
-                let mut p = pending();
-                loop {
-                    if p.is_empty() {
-                        p = PENDING.1.wait(p).unwrap_or_else(|e| e.into_inner());
-                        continue;
-                    }
-                    let now = Instant::now();
-                    let next_at = p.values().copied().min().expect("non-empty pending map");
-                    if next_at <= now {
-                        let due: Vec<String> = p.iter().filter(|(_, at)| **at <= now).map(|(id, _)| id.clone()).collect();
-                        for id in &due { p.remove(id); }
-                        break due;
-                    }
-                    let wait = next_at.saturating_duration_since(now);
-                    let (next_p, _) = PENDING.1.wait_timeout(p, wait).unwrap_or_else(|e| e.into_inner());
-                    p = next_p;
-                }
-            };
-            if due.is_empty() { continue; }
-            let mut ix = index();
-            if ix.loaded { due.iter().for_each(|id| ix.reindex(id)); }
-        });
-    });
-}
-
-/// Search every saved chat (refreshing the index first).
+/// Search every saved chat, as they are now.
 pub fn search(q: &Query) -> (Vec<Hit>, bool) { let mut ix = index(); ix.refresh(); ix.find(q) }
 
-/// Schedule a saved chat for reindexing after the debounce window.
-pub fn note_saved(id: &str) {
-    if !id_ok(id) { return; }
-    {
-        let mut p = pending();
-        p.entry(id.into()).or_insert_with(|| Instant::now() + DEBOUNCE);
-        PENDING.1.notify_one();
-    }
-    start_worker();
-}
-
 /// Remove a deleted or moved chat from the search index immediately.
-pub fn note_deleted(id: &str) {
-    { pending().remove(id); }
-    index().remove(id);
-}
+pub fn note_deleted(id: &str) { index().remove(id); }
 
 /// Reindex a restored chat immediately if the index is loaded.
 pub fn note_restored(id: &str) { let mut ix = index(); if ix.loaded { ix.reindex(id); } }
 
-/// Preload the chat index on a background thread at launch.
-pub fn warm() {
-    let _ = std::thread::Builder::new().name("chat-index-warm".into()).spawn(|| {
-        index().refresh();
-        paths::return_freed_memory();
-        start_worker();
-    });
-}
+/// Read the index on a thread of its own: the page is about to search.
+pub fn warm() { std::thread::spawn(|| index().refresh()); }
 
 /// Serialize a `Hit` for MCP tools and API responses.
 pub fn hit_json(h: &Hit) -> Value {

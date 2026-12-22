@@ -2,8 +2,6 @@
 import { projectBadge, type ProjectBadge } from "../sidebar/badge";
 import type { Project } from "../store";
 
-export const isGame = (p?: Pick<Project, "kind" | "type"> | null) => !!p && (p.kind || p.type) === "game";
-
 export const PROJECT_COLORS = [
   "#27272A", /* graphite */
   "#52525B", /* slate */

@@ -99,6 +99,15 @@ impl Bus {
         self.cond.notify_all();
     }
 
+    /// Pass over `events` that nobody listens to yet and that would not all fit: whoever asks for them is given the
+    /// open chats as they are (`replay_after`).
+    pub fn skip(&self, events: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.items.clear();
+        state.base_id = state.next_id - 1 + events;
+        state.next_id += events;
+    }
+
     pub fn wake_all(&self) {
         let _state = lock_or_recover(&self.state);
         self.cond.notify_all();
@@ -133,7 +142,7 @@ impl Bus {
 /// from live `AGENTS` + sanitized `st.log` + non-agent ring events so reloads and phones stay in sync indefinitely.
 #[cfg(test)]
 pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
-    events_after_sse(after, wait)
+    events_for_page(after, wait, false)
         .into_iter()
         .filter_map(|e| serde_json::from_str::<Value>(&e.json).ok())
         .collect()
@@ -141,10 +150,6 @@ pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
 
 /// SSE & `/api/events` fetch: the hot in-window path clones only `BusEvent` `Arc<str>` handles (zero JSON
 /// serialization); the rare eviction fallback builds the hydration snapshot and serializes each replay event once.
-pub fn events_after_sse(after: usize, wait: f64) -> Vec<BusEvent> {
-    events_for_page(after, wait, false)
-}
-
 pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
     let live = {
         let state = BUS.state.lock().unwrap();
