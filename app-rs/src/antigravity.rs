@@ -215,11 +215,6 @@ pub fn models() -> Vec<(String, String)> {
     with_lists(|lists| menu_list(lists, start.as_deref()))
 }
 
-/// Models offered to `account` (`None` = primary), with fallback.
-pub fn models_of(account: Option<&str>) -> Vec<(String, String)> {
-    with_lists(|lists| menu_list(lists, account))
-}
-
 /// Do not use a different account’s fallback menu to qualify a rollover target.
 pub fn offers_for(account: Option<&str>, model: &str) -> bool {
     with_lists(|lists| lists.get(account.unwrap_or_default()).is_none_or(|models| models.is_empty() || models.iter().any(|(id, _)| id == model)))
@@ -250,12 +245,6 @@ pub fn models_and_places() -> (Vec<(String, String)>, Value) {
         }
         (primary_menu, Value::Object(out))
     })
-}
-
-/// Model lists keyed by account slot (`"1"`, `"2"`, ...).
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn models_by_place() -> Value {
-    models_and_places().1
 }
 
 pub(crate) fn default_model_in(list: &[(String, String)]) -> Option<String> {

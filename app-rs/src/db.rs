@@ -37,8 +37,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), String> {
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -32000;
-         PRAGMA mmap_size = 268435456;",
+         PRAGMA cache_size = -4000;",
     )
     .map_err(|e| format!("sqlite pragmas failed: {e}"))
 }
@@ -65,7 +64,7 @@ pub fn fts5_quote(term: &str) -> String {
 }
 
 /// Builds a safe FTS5 `OR` query from already-tokenized terms, ignoring empty strings.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn fts5_or_query<'a>(terms: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let parts: Vec<String> = terms
         .into_iter()
@@ -77,7 +76,7 @@ pub fn fts5_or_query<'a>(terms: impl IntoIterator<Item = &'a str>) -> Option<Str
 }
 
 /// Builds a safe FTS5 `AND` query from already-tokenized terms/phrases, ignoring empty strings.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn fts5_and_query<'a>(terms: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let parts: Vec<String> = terms
         .into_iter()

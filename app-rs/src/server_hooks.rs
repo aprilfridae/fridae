@@ -1608,7 +1608,7 @@ fn finish_inbound_enqueue(resp: &Value, hook_id: String, record_hit: impl FnOnce
 }
 
 /// Testable inner inbound webhook processor operating on an explicit `HookStore` and enqueue callback.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn handle_inbound_in<F>(
     store: &mut HookStore,
     hook_id: &str,
@@ -2412,7 +2412,7 @@ pub fn extra_mcp_servers_from_with_creds(
     out
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn extra_mcp_servers_from(servers: &[McpIntegration], agent_id: &str) -> Map<String, Value> {
     extra_mcp_servers_from_with_creds(servers, agent_id, None)
 }

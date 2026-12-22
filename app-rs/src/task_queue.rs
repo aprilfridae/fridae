@@ -288,18 +288,17 @@ pub fn now_unix() -> i64 {
 
 const QUEUE_CACHE_MAX_PATHS: usize = 16;
 
-#[derive(Default)]
-struct QueueCaches {
-    json: OnceLock<Vec<Arc<Value>>>,
-    raw: OnceLock<Vec<Arc<str>>>,
-}
+/// Each task as JSON, written out when first needed and kept until it changes.
+type Written = OnceLock<Vec<Arc<str>>>;
+
+fn written(task: &TaskItem) -> Arc<str> { Arc::from(serde_json::to_string(task).expect("TaskItem serializes")) }
 
 struct CachedQueue {
     sig: FileSig,
     in_proc_rev: u64,
     tasks: Arc<Vec<Arc<TaskItem>>>,
     id_index: Arc<HashMap<String, usize>>,
-    json_cache: Arc<QueueCaches>,
+    written: Arc<Written>,
 }
 
 static QUEUE_CACHE_REV: AtomicU64 = AtomicU64::new(1);
@@ -323,7 +322,7 @@ fn cache_put(
     sig: FileSig,
     tasks: &Arc<Vec<Arc<TaskItem>>>,
     id_index: &Arc<HashMap<String, usize>>,
-    json_cache: &Arc<QueueCaches>,
+    written: &Arc<Written>,
 ) {
     let rev = QUEUE_CACHE_REV.fetch_add(1, Ordering::Relaxed);
     let mut cache = QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -340,7 +339,7 @@ fn cache_put(
             in_proc_rev: rev,
             tasks: tasks.clone(),
             id_index: id_index.clone(),
-            json_cache: json_cache.clone(),
+            written: written.clone(),
         },
     );
 }
@@ -349,74 +348,23 @@ pub struct QueueStore {
     path: PathBuf,
     tasks: Arc<Vec<Arc<TaskItem>>>,
     id_index: Arc<HashMap<String, usize>>,
-    json_cache: Arc<QueueCaches>,
+    written: Arc<Written>,
 }
 
 impl QueueStore {
-    fn invalidate_json_cache(&mut self) {
-        if self.json_cache.json.get().is_some()
-            || self.json_cache.raw.get().is_some()
-            || Arc::strong_count(&self.json_cache) > 1
-        {
-            self.json_cache = Arc::new(QueueCaches::default());
-        }
+    fn forget_written(&mut self) { self.written = Default::default(); }
+
+    /// The task at `idx` changed, or was added at the end: the others stay as they were written.
+    fn rewrite(&mut self, idx: usize, item: &TaskItem) {
+        let kept = self.written.get().filter(|list| idx <= list.len()).map(|list| {
+            let mut list = list.clone();
+            if idx == list.len() { list.push(written(item)) } else { list[idx] = written(item) }
+            list
+        });
+        self.written = Arc::new(kept.map_or_else(OnceLock::new, OnceLock::from));
     }
 
-    fn update_json_cache_at(&mut self, idx: usize, item: &TaskItem) {
-        let next_json = self.json_cache.json.get().filter(|p| idx < p.len()).map(|prev| {
-            let mut v = prev.clone();
-            v[idx] = Arc::new(item.to_json());
-            v
-        });
-        let next_raw = self.json_cache.raw.get().filter(|p| idx < p.len()).map(|prev| {
-            let mut v = prev.clone();
-            v[idx] = Arc::from(serde_json::to_string(item).expect("TaskItem serializes"));
-            v
-        });
-        if next_json.is_some() || next_raw.is_some() {
-            let next = QueueCaches::default();
-            if let Some(j) = next_json { let _ = next.json.set(j); }
-            if let Some(r) = next_raw { let _ = next.raw.set(r); }
-            self.json_cache = Arc::new(next);
-            return;
-        }
-        self.invalidate_json_cache();
-    }
-
-    fn push_json_cache(&mut self, item: &TaskItem) {
-        let next_json = self.json_cache.json.get().map(|prev| {
-            let mut v = prev.clone();
-            v.push(Arc::new(item.to_json()));
-            v
-        });
-        let next_raw = self.json_cache.raw.get().map(|prev| {
-            let mut v = prev.clone();
-            v.push(Arc::from(serde_json::to_string(item).expect("TaskItem serializes")));
-            v
-        });
-        if next_json.is_some() || next_raw.is_some() {
-            let next = QueueCaches::default();
-            if let Some(j) = next_json { let _ = next.json.set(j); }
-            if let Some(r) = next_raw { let _ = next.raw.set(r); }
-            self.json_cache = Arc::new(next);
-            return;
-        }
-        self.invalidate_json_cache();
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn ensure_json_cache(&self) -> &[Arc<Value>] {
-        self.json_cache.json.get_or_init(|| self.tasks.iter().map(|t| Arc::new(t.to_json())).collect())
-    }
-
-    fn ensure_raw_cache(&self) -> &[Arc<str>] {
-        self.json_cache.raw.get_or_init(|| {
-            self.tasks
-                .iter()
-                .map(|t| Arc::from(serde_json::to_string(&**t).expect("TaskItem serializes")))
-                .collect()
-        })
-    }
+    fn all_written(&self) -> &[Arc<str>] { self.written.get_or_init(|| self.tasks.iter().map(|t| written(t)).collect()) }
 
     fn rebuild_id_index(&mut self) {
         self.id_index = Arc::new(build_id_index(self.tasks.as_slice()));
@@ -432,7 +380,7 @@ impl QueueStore {
                 path,
                 tasks: Arc::new(Vec::new()),
                 id_index: Arc::new(HashMap::new()),
-                json_cache: Arc::new(QueueCaches::default()),
+                written: Default::default(),
             };
         }
         {
@@ -445,7 +393,7 @@ impl QueueStore {
                     path,
                     tasks: hit.tasks.clone(),
                     id_index: hit.id_index.clone(),
-                    json_cache: hit.json_cache.clone(),
+                    written: hit.written.clone(),
                 };
             }
         }
@@ -468,16 +416,16 @@ impl QueueStore {
         };
         let id_index = Arc::new(build_id_index(&tasks));
         let tasks = Arc::new(tasks);
-        let json_cache = Arc::new(QueueCaches::default());
+        let written: Arc<Written> = Default::default();
         if !corrupt {
             let disk_sig = FileSig::of(&path);
             if disk_sig.exists {
-                cache_put(&path, disk_sig, &tasks, &id_index, &json_cache);
+                cache_put(&path, disk_sig, &tasks, &id_index, &written);
             }
         } else {
             QUEUE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
         }
-        Self { path, tasks, id_index, json_cache }
+        Self { path, tasks, id_index, written }
     }
 
     pub fn get(&self, task_id: &str) -> Option<&TaskItem> {
@@ -487,14 +435,14 @@ impl QueueStore {
 
     pub fn get_mut(&mut self, task_id: &str) -> Option<&mut TaskItem> {
         let &idx = self.id_index.get(task_id)?;
-        self.invalidate_json_cache();
+        self.forget_written();
         Arc::make_mut(&mut self.tasks).get_mut(idx).map(Arc::make_mut)
     }
 
     /// Atomically persist the queue to `self.path` with `0600` permissions on Unix.
     pub fn save(&self) -> Result<(), String> {
         prepare_parent_700(&self.path)?;
-        let raw = self.ensure_raw_cache();
+        let raw = self.all_written();
         QUEUE_WRITE_BUF.with(|cell| -> Result<(), String> {
             let mut buf = cell.borrow_mut();
             buf.clear();
@@ -518,7 +466,7 @@ impl QueueStore {
         })?;
         let sig = FileSig::of(&self.path);
         if sig.exists {
-            cache_put(&self.path, sig, &self.tasks, &self.id_index, &self.json_cache);
+            cache_put(&self.path, sig, &self.tasks, &self.id_index, &self.written);
         }
         Ok(())
     }
@@ -550,7 +498,7 @@ impl QueueStore {
             let mut idx = 0usize;
             Arc::make_mut(&mut self.tasks).retain(|_| { let keep = !drop_indices.contains(&idx); idx += 1; keep });
             self.rebuild_id_index();
-            self.invalidate_json_cache();
+            self.forget_written();
         }
     }
 
@@ -587,7 +535,7 @@ impl QueueStore {
         if !self.tasks.iter().any(|t| t.state.is_active() && !t.lease_until.is_some_and(|until| until > now)) {
             return Vec::new();
         }
-        self.invalidate_json_cache();
+        self.forget_written();
         let mut affected = Vec::new();
         for slot in Arc::make_mut(&mut self.tasks) {
             if !slot.state.is_active() || slot.lease_until.is_some_and(|until| until > now) {
@@ -625,7 +573,7 @@ impl QueueStore {
         {
             return Vec::new();
         }
-        self.invalidate_json_cache();
+        self.forget_written();
         let mut blocked = Vec::new();
         for slot in Arc::make_mut(&mut self.tasks).iter_mut().filter(|t| t.state == TaskState::Queued) {
             let reasons: Vec<String> = slot
@@ -665,7 +613,7 @@ impl QueueStore {
         next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
         next.updated_at = now;
         Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
-        self.update_json_cache_at(idx, &next);
+        self.rewrite(idx, &next);
         Some(next)
     }
 
@@ -679,7 +627,7 @@ impl QueueStore {
         next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
         next.updated_at = now;
         Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
-        self.update_json_cache_at(idx, &next);
+        self.rewrite(idx, &next);
         true
     }
 
@@ -762,7 +710,7 @@ impl QueueStore {
         let arc_item = Arc::new(item.clone());
         Arc::make_mut(&mut self.tasks).push(arc_item);
         Arc::make_mut(&mut self.id_index).insert(item.id.clone(), new_idx);
-        self.push_json_cache(&item);
+        self.rewrite(new_idx, &item);
         self.prune_terminal();
         Ok(item)
     }
@@ -773,7 +721,7 @@ impl QueueStore {
         let mut next = (*self.tasks[idx]).clone();
         self.apply_task_fields(&mut next, body, false, now)?;
         Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
-        self.update_json_cache_at(idx, &next);
+        self.rewrite(idx, &next);
         Ok(next)
     }
 
@@ -807,7 +755,7 @@ impl QueueStore {
         next.error = None;
         next.updated_at = now;
         Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
-        self.update_json_cache_at(idx, &next);
+        self.rewrite(idx, &next);
         true
     }
 
@@ -819,7 +767,7 @@ impl QueueStore {
         next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
         next.updated_at = now;
         Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
-        self.update_json_cache_at(idx, &next);
+        self.rewrite(idx, &next);
         true
     }
 
@@ -831,7 +779,7 @@ impl QueueStore {
         next.last_verify_output = (!output.is_empty()).then(|| tail_utf8_bytes(output, MAX_VERIFY_OUTPUT_BYTES));
         next.updated_at = now;
         Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
-        self.update_json_cache_at(idx, &next);
+        self.rewrite(idx, &next);
         true
     }
 
@@ -923,7 +871,7 @@ impl QueueStore {
         if self.tasks[pos].state.is_active() {
             return Err("Cancel the active task before deleting it.".into());
         }
-        self.invalidate_json_cache();
+        self.forget_written();
         let tasks = Arc::make_mut(&mut self.tasks);
         let removed = (*tasks.remove(pos)).clone();
         for t in tasks.iter_mut() {
@@ -935,45 +883,9 @@ impl QueueStore {
         Ok(removed)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn list_json(&self, agent_filter: Option<&str>, state_filter: Option<&str>, project_filter: Option<&str>) -> Value {
-        fn clean_s(o: Option<&str>) -> Option<&str> { o.map(str::trim).filter(|s| !s.is_empty()) }
-        let (agent_f, state_f, project_f) = (clean_s(agent_filter), clean_s(state_filter), clean_s(project_filter));
-        let jsons = self.ensure_json_cache();
-        let mut counts = [0usize; 6];
-        let cap = if agent_f.is_none() && state_f.is_none() && project_f.is_none() { self.tasks.len() } else { 0 };
-        let mut items = Vec::with_capacity(cap);
-        for (idx, task) in self.tasks.iter().enumerate() {
-            if let Some(af) = agent_f {
-                let matched = if af.eq_ignore_ascii_case("unassigned") { task.agent_id.is_none() } else { task.agent_id.as_deref() == Some(af) };
-                if !matched {
-                    continue;
-                }
-            }
-            if state_f.is_some_and(|sf| !task.state.as_str().eq_ignore_ascii_case(sf))
-                || project_f.is_some_and(|pf| !task.project.as_deref().is_some_and(|p| paths_equal(p, pf)))
-            {
-                continue;
-            }
-            let bucket = match task.state {
-                TaskState::Queued => 0,
-                TaskState::Claimed | TaskState::Running | TaskState::Verifying => 1,
-                TaskState::Blocked => 2,
-                TaskState::Done => 3,
-                TaskState::Failed => 4,
-                TaskState::Cancelled => 5,
-            };
-            counts[bucket] += 1;
-            items.push((*jsons[idx]).clone());
-        }
-        json!({
-            "ok": true,
-            "tasks": items,
-            "counts": {
-                "total": items.len(), "queued": counts[0], "active": counts[1],
-                "blocked": counts[2], "done": counts[3], "failed": counts[4], "cancelled": counts[5],
-            }
-        })
+        serde_json::from_slice(&self.list_json_bytes(agent_filter, state_filter, project_filter)).unwrap_or_default()
     }
 
     /// Assembles the `/api/tasks` JSON payload straight from the pre-serialized per-task raw cache
@@ -983,12 +895,11 @@ impl QueueStore {
         agent_filter: Option<&str>,
         state_filter: Option<&str>,
         project_filter: Option<&str>,
-        include_capable: bool,
     ) -> Vec<u8> {
         use std::io::Write;
         fn clean_s(o: Option<&str>) -> Option<&str> { o.map(str::trim).filter(|s| !s.is_empty()) }
         let (agent_f, state_f, project_f) = (clean_s(agent_filter), clean_s(state_filter), clean_s(project_filter));
-        let raw = self.ensure_raw_cache();
+        let raw = self.all_written();
         let mut counts = [0usize; 6];
         let mut total = 0usize;
         let est_bytes = 128 + if agent_f.is_none() && state_f.is_none() && project_f.is_none() {
@@ -997,11 +908,7 @@ impl QueueStore {
             256
         };
         let mut out = Vec::with_capacity(est_bytes);
-        if include_capable {
-            out.extend_from_slice(b"{\"ok\":true,\"capable\":true,\"tasks\":[");
-        } else {
-            out.extend_from_slice(b"{\"ok\":true,\"tasks\":[");
-        }
+        out.extend_from_slice(b"{\"ok\":true,\"capable\":true,\"tasks\":[");
         for (idx, task) in self.tasks.iter().enumerate() {
             if let Some(af) = agent_f {
                 let matched = if af.eq_ignore_ascii_case("unassigned") { task.agent_id.is_none() } else { task.agent_id.as_deref() == Some(af) };
@@ -1279,19 +1186,13 @@ pub fn dependency_summaries(task: &TaskItem) -> Vec<(String, String)> {
     with_store(|s| s.dependency_summaries(task))
 }
 
-/// HTTP `GET /api/tasks` handler.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn list_json(agent_filter: Option<&str>, state_filter: Option<&str>, project_filter: Option<&str>) -> Value {
-    let mut out = with_store(|s| s.list_json(agent_filter, state_filter, project_filter));
-    if let Some(obj) = out.as_object_mut() {
-        obj.insert("capable".into(), json!(true));
-    }
-    out
+    serde_json::from_slice(&list_json_bytes(agent_filter, state_filter, project_filter)).unwrap_or_default()
 }
 
 /// Zero-clone HTTP `GET /api/tasks` JSON bytes builder.
 pub fn list_json_bytes(agent_filter: Option<&str>, state_filter: Option<&str>, project_filter: Option<&str>) -> Vec<u8> {
-    with_store(|s| s.list_json_bytes(agent_filter, state_filter, project_filter, true))
+    with_store(|s| s.list_json_bytes(agent_filter, state_filter, project_filter))
 }
 
 /// HTTP `POST /api/tasks` handler.

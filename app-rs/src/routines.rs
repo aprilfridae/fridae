@@ -2623,7 +2623,7 @@ fn resolve_routine_target_agent(agent_id: Option<&str>) -> Result<crate::server_
             }
             Ok(ag)
         }
-        None => crate::server_agents::ensure_director(),
+        None => Err("No agent is named.".into()),
     }
 }
 
@@ -3208,7 +3208,7 @@ mod tests {
             assert_eq!(res["ok"], true, "create Director: {res}");
             crate::server_agents::find_by_name_or_id("Director").expect("Director exists")
         });
-        let dir_chat = crate::server_agents::ensure_standing_chat(&dir.id).expect("director chat");
+        let dir_chat = crate::server_agents::give_standing_chat(&dir.id);
 
         let bot_name = format!("SpecBot-{suffix}");
         let created = crate::server_agents::handle_post(&json!({
@@ -3218,10 +3218,9 @@ mod tests {
         }));
         assert_eq!(created["ok"], true);
         let bot_id = created["agent"]["id"].as_str().unwrap().to_string();
-        let bot_chat = crate::server_agents::ensure_standing_chat(&bot_id).expect("bot chat");
+        let bot_chat = crate::server_agents::give_standing_chat(&bot_id);
         assert_ne!(bot_chat.id, dir_chat.id);
         assert!(crate::server_agents::is_standing_chat(&bot_chat.id));
-        assert!(!crate::server_agents::is_director_chat(&bot_chat.id));
 
         let target = resolve_routine_target_agent(Some(&bot_id)).expect("target specialist");
         assert_eq!(target.id, bot_id);

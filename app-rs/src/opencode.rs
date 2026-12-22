@@ -450,12 +450,6 @@ fn pick_from(have: &Have, chosen: Option<&str>) -> Option<String> {
     }
 }
 
-/// True if `id` is listed and billed per use.
-pub fn billed_per_use(id: &str) -> bool { with_have(|h| h.lists(id) && h.per_use(id)) }
-
-/// Returns the plan/free twin for `asked` when not listed directly.
-pub fn nearest_model(asked: &str) -> Option<String> { with_have(|h| twin(h, asked)) }
-
 fn pick_to_save(have: &Have, id: &str, known: bool, signed_in: bool) -> Result<(String, bool), &'static str> {
     if !crate::expert_ai::model_id_ok(id) || !have.lists(id) {
         return Err("That model is not in the list any more. Pick another.");

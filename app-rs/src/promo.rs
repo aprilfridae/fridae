@@ -160,13 +160,6 @@ fn save(card: &Value, extras: bool) -> Value {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn tmp_beside(path: &Path) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
-}
-
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool { paths::write_atomic_file(path, bytes, false).is_ok() }
 
 fn write_caption(card: &Value, text: &str) -> bool {
@@ -674,13 +667,6 @@ mod tests {
         assert!(changed_cards(&d, &mut seen).is_empty());
         assert!(restore_card_in(&d, "../s1", &mut seen).is_err());
         let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn temporary_names_are_unique() {
-        let d = Path::new("/x");
-        assert_ne!(tmp_beside(&d.join("caption.txt")), tmp_beside(&d.join("caption.txt")));
-        assert_eq!(tmp_beside(&d.join("caption.txt")).parent(), Some(d));
     }
 
     #[test]

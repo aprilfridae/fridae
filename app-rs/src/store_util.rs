@@ -76,18 +76,6 @@ macro_rules! str_enum {
                     _ => None,
                 }
             }
-
-            /// Serializes this variant as a JSON string value.
-            #[allow(dead_code)]
-            pub fn to_json(&self) -> serde_json::Value {
-                serde_json::Value::String(self.as_str().to_string())
-            }
-
-            /// Deserializes this variant from a JSON string value.
-            #[allow(dead_code)]
-            pub fn from_json(v: &serde_json::Value) -> Option<Self> {
-                v.as_str().and_then(Self::parse)
-            }
         }
 
         impl std::fmt::Display for $Name {
@@ -543,7 +531,6 @@ mod tests {
         assert_eq!(SampleMode::parse("  FULL_CHECK "), Some(SampleMode::FullCheck));
         assert_eq!(SampleMode::parse("unknown"), None);
         assert_eq!(SampleMode::FullCheck.to_string(), "full_check");
-        assert_eq!(SampleMode::from_json(&SampleMode::Fast.to_json()), Some(SampleMode::Fast));
     }
 
     #[test]

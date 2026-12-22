@@ -391,11 +391,6 @@ pub fn gemini_spent_in(store: &Map<String, Value>, account: &str, now: f64) -> b
     account_spent_in(store, "gemini", account, None, now)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn gemini_spent(account: Option<&str>, now: f64) -> bool {
-    gemini_spent_in(&read_arc(), account.unwrap_or(OWN), now)
-}
-
 pub fn recently_reset_at(ai: &str, account: Option<&str>, now: f64) -> f64 {
     let store = read_arc();
     let Some(ws) = store.get(&key(ai, account.unwrap_or(OWN))).and_then(|e| e["windows"].as_array()) else { return 0.0 };

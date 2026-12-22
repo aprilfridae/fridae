@@ -1950,8 +1950,6 @@ pub fn begin_shutdown() {
 }
 
 pub fn local() -> Option<(u16, String)> { LOCAL.get().cloned() }
-#[allow(dead_code)]
-pub fn web_state() -> Option<Arc<crate::web_ui::WebState>> { WEB.get().cloned() }
 
 /// Fixed-size worker pool for fast HTTP requests, avoiding per-request OS thread creation & glibc arena churn.
 struct HttpPool {

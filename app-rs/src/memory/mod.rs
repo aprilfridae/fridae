@@ -484,7 +484,7 @@ impl MemoryStore {
 
     /// Queries the embedded SQLite FTS5 index (`memory_fts`) with weighted BM25 (title 2.0, tags 1.5, content 1.0)
     /// and optional project affinity boost, returning `(id, score)` sorted highest first.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn fts_search(&self, query: &str, project: Option<&str>, limit: usize) -> Vec<(String, f64)> {
         if limit == 0 {
             return Vec::new();

@@ -4493,7 +4493,8 @@ fn purge_helper_deletes_permanently_and_never_touches_user_or_persistent_chats()
     assert!(get(&lead.id).is_some());
     assert!(chat_exists(&lead.id));
 
-    let pers = new_persistent_routine_chat("Director: stay", None, None, None).unwrap();
+    let pers = new_routine_chat("Director: stay", None, None, None).unwrap();
+    pers.set_persistent(true);
     {
         let mut st = pers.st.lock().unwrap();
         st.parent = Some(lead.id.clone());

@@ -224,7 +224,7 @@ impl ChatRecord {
     }
 
     /// Formats the compact sidebar/history summary matching `agents::SavedSummary`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn to_summary_json(&self) -> Value {
         let shown_name = if self.name.is_empty() { "Chat" } else { self.name.as_str() };
         let expert = if self.expert.is_some() {
@@ -335,7 +335,7 @@ impl ChatRecord {
 }
 
 /// Candidate match returned from `chat_fts`.
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct FtsHit {
     pub chat_id: String,
@@ -961,11 +961,6 @@ impl ChatDb {
         self.rev.fetch_add(1, Ordering::Relaxed);
     }
 
-    #[allow(dead_code)]
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
     pub fn db_path(&self) -> PathBuf {
         self.dir.join(DB_FILE)
     }
@@ -1421,7 +1416,6 @@ impl ChatDb {
     }
 
     /// Reads all active chats with their `(id, updated)` pairs, newest first.
-    #[allow(dead_code)]
     pub fn list_active_ids(&self) -> Vec<(String, f64)> {
         self.with_conn(false, true, |conn| {
             let mut stmt = conn
@@ -1495,6 +1489,7 @@ impl ChatDb {
     }
 
     /// Reads the raw ordered `payload_json` strings for one active chat's events.
+    #[cfg(test)]
     pub fn read_chat_event_payloads(&self, chat_id: &str) -> Option<Vec<String>> {
         let id = paths::base_name(chat_id);
         self.with_conn(false, false, |conn| {
@@ -1528,15 +1523,10 @@ impl ChatDb {
         .unwrap_or_default()
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn list_split_summaries(&self, open: &[String]) -> (Vec<Value>, Vec<Value>) {
-        let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
-        self.with_conn(false, true, |conn| {
-            let active = query_summaries_locked(conn, "active", &open_set, Some(false))?;
-            let archived = query_summaries_locked(conn, "active", &open_set, Some(true))?;
-            Ok((active, archived))
-        })
-        .unwrap_or_default()
+        let (active, archived, _) = self.list_history_bundle(open);
+        (active, archived)
     }
 
     /// Fetches active, archived, and deleted chat summaries in a single SQLite connection lock.
@@ -1776,31 +1766,8 @@ impl ChatDb {
         .unwrap_or_default()
     }
 
-    /// Lists top-level saved chats named `"Director"` (case-insensitive), newest first.
-    #[allow(dead_code)]
-    pub fn find_director_chats(&self) -> Vec<(f64, String)> {
-        self.with_conn(false, true, |conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT updated, id FROM chats
-                     WHERE state = 'active'
-                       AND lower(trim(name)) = 'director'
-                       AND parent IS NULL AND team IS NULL
-                     ORDER BY updated DESC",
-                )
-                .map_err(|e| e.to_string())?;
-            let out = stmt
-                .query_map([], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            Ok(out)
-        })
-        .unwrap_or_default()
-    }
-
     /// Runs an FTS5 query across `chat_fts` joined with active `chats`, returning candidate hits.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn query_fts(&self, fts_match: &str, limit: usize) -> Vec<FtsHit> {
         if limit == 0 || fts_match.trim().is_empty() {
             return Vec::new();

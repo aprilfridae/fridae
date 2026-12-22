@@ -473,10 +473,6 @@ pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicB
     }
 }
 
-#[allow(dead_code)]
-pub const LIBRARIAN_LIMITS: Limits = Limits { all: Duration::from_secs(45), one: Duration::from_secs(25), reserve: Duration::from_secs(0) };
-#[allow(dead_code)]
-pub const LIBRARIAN_CHECK_LIMITS: Limits = Limits { all: Duration::from_secs(15), one: Duration::from_secs(15), reserve: Duration::from_secs(0) };
 #[cfg_attr(test, allow(dead_code))]
 pub const ADVICE_LIMITS: Limits = Limits { all: Duration::from_secs(240), one: Duration::from_secs(120), reserve: Duration::from_secs(60) };
 #[cfg_attr(test, allow(dead_code))]
@@ -510,12 +506,6 @@ fn run_once_kept(target: &str, prompt: &str, advice_plan: bool, live_limits: &Li
     out
 }
 
-/// Answer a swarm Librarian knowledge question on the OpenCode plan.
-#[allow(dead_code)]
-pub fn librarian_answer(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, false, &LIBRARIAN_LIMITS, stop, Some("librarian answer"), false) }
-/// Verify whether quoted passages support a Librarian answer.
-#[allow(dead_code)]
-pub fn librarian_check(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, false, &LIBRARIAN_CHECK_LIMITS, stop, Some("librarian check"), false) }
 /// Generate a keep/replace/merge recommendation for overlapping skills using only free OpenCode models.
 pub fn skill_advice(prompt: &str, stop: &dyn Fn() -> bool) -> Outcome { run_once_kept("opencode", prompt, true, &ADVICE_LIMITS, stop, Some("skill advice"), true) }
 /// Generate a commit message from a masked diff prompt.
@@ -997,15 +987,6 @@ mod tests {
             assert_eq!(secret_name(name).is_some(), name == "cookies", "{name}");
         }
         assert_eq!((secret_name("DB_PASSWORD"), secret_name("pwd"), secret_name("api_key")), (Some(true), Some(true), Some(false)));
-    }
-
-    #[test]
-    fn the_librarians_answers_keep_their_brackets() {
-        let answer = "Use a table: `local spawns = {[1] = a, [2] = b}`\n[{\"part\": 1, \"supported\": true}]";
-        STAND_IN.with(|s| *s.borrow_mut() = Some((writes(answer), LIMITS)));
-        assert_eq!(librarian_answer("q", &|| false).summary.map(|s| s.text).as_deref(), Some(answer));
-        STAND_IN.with(|s| *s.borrow_mut() = Some((writes(answer), LIMITS)));
-        assert_eq!(librarian_check("q", &|| false).summary.map(|s| s.text).as_deref(), Some(answer));
     }
 
     #[test]

@@ -1092,7 +1092,7 @@ pub fn freshly_reset(ai: &str, added: &[String], slots: &[bool], since: f64, cur
     best.map(|(n, _)| n)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn mark_used_of(ai: &str, account: Option<&str>, until: f64) { mark_used_for(ai, account, None, until); }
 
 fn usage_key(ai: &str, account: Option<&str>, model: Option<&str>) -> (String, String) {

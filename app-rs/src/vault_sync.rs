@@ -128,9 +128,6 @@ struct RemoteManifest {
 #[derive(Debug, Deserialize)]
 struct RemoteManifestFile {
     sha256: String,
-    #[allow(dead_code)]
-    #[serde(default)]
-    size: u64,
 }
 
 #[derive(Clone, Debug, Default)]

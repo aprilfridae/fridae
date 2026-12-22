@@ -64,11 +64,6 @@ pub fn list_in(dir: &Path) -> Vec<Value> {
     cards.into_iter().map(|(_, _, c)| c).collect()
 }
 
-/// GET /api/promos or GET /api/shorts (optional `?agent=<chatId>` filter)
-pub fn list() -> Value {
-    list_filtered("")
-}
-
 /// List finished shorts in `dir`, optionally filtered to a single chat's `agent` id.
 pub fn list_filtered_in(dir: &Path, agent: &str) -> Vec<Value> {
     let mut cards = list_in(dir);

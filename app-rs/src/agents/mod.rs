@@ -781,11 +781,6 @@ fn turn_alive(id: &str) -> bool {
     })
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-fn account_for(was: u8, here: Option<u8>, signed_out: bool, has_conversation: bool, slots: &[bool], reset_to: Option<u8>, pinned: bool) -> u8 {
-    account_for_spent(was, here, signed_out, false, has_conversation, slots, reset_to, pinned, crate::accounts::pick(slots))
-}
-
 fn account_pick_place(ai: &str, pick: &str) -> u8 {
     if pick.is_empty() { 1 } else { crate::accounts::position(ai, pick).unwrap_or(0) }
 }
@@ -3582,6 +3577,7 @@ impl Agent {
     /// The folder the chat's AI works in (`work_of`).
     pub fn work_folder(&self) -> Option<String> { work_of(&self.lock()) }
     pub fn is_persistent(&self) -> bool { self.lock().persistent }
+    #[cfg(test)]
     pub fn set_persistent(&self, on: bool) {
         self.lock().persistent = on;
         BUS.put("agent_persistent", json!({"agent": self.id, "persistent": on}));
@@ -3916,11 +3912,6 @@ impl Agent {
         self.put("tree", state);
     }
 
-    /// Choose, before the chat's first message, whether it works in a git worktree of its own (`on`) or in the
-    /// project's folder. The first message makes the worktree.
-    pub fn want_tree(&self, on: bool) -> Result<(), String> {
-        self.want_workspace(on,None)
-    }
     pub fn want_workspace(&self,on:bool, choice: Option<&str>) -> Result<(),String>{
         let mut selected=None;
         const LATE: &str = "A chat's folder is chosen before its first message.";
@@ -4052,6 +4043,7 @@ impl Agent {
     /// The chat's worktree controls (`/api/chat-tree`): `want` or `local` before the first message, `move` afterwards, `status`, and `pr`
     /// (commit what is not committed yet, send the branch to GitHub and open a pull request into the branch it was
     /// made from, as T3 Code's "Commit, push & PR").
+    #[cfg(test)]
     pub fn tree_api(&self, action: &str) -> Value {
         self.workspace_api(action,None)
     }
@@ -7165,7 +7157,7 @@ impl Agent {
     pub fn model_note(&self) -> Option<String> { self.lock().model_note.clone() }
 
     /// Pick the account for this turn, handing over the chat if ownership moved from another account.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     fn turn_account(&self, kind: &str) -> (u8, Option<String>) {
         self.turn_account_for(kind, None)
     }
@@ -7996,18 +7988,18 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
 
 #[cfg(test)]
 pub fn spawn_helper(team_id: Option<&str>, role: &str, name: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>) -> Option<Arc<Agent>> {
-    spawn_named(team_id, Some(role), name, project, ai, None, parent, None, false)
+    spawn_named(team_id, Some(role), name, project, ai, None, parent, None)
 }
 
 /// A mirror-only chat showing one of Gemini's own helpers (`GEMINI_HELPER`).
 pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Option<Arc<Agent>> {
-    spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None, false)
+    spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None)
 }
 
 /// A mirror-only chat showing one of Claude's own helpers (`claude_helpers`): the same kind of chat as Gemini's
 /// (`GEMINI_HELPER` is the role of both: the app runs nothing for it, it takes no messages and is never kept).
 pub fn claude_helper(parent: &Arc<Agent>, name: &str) -> Option<Arc<Agent>> {
-    spawn_named(None, Some(GEMINI_HELPER), name, parent.project(), Some("claude".into()), parent.model(), Some(&parent.id), None, false)
+    spawn_named(None, Some(GEMINI_HELPER), name, parent.project(), Some("claude".into()), parent.model(), Some(&parent.id), None)
 }
 
 pub const GEMINI_HELPER: &str = "gemini-helper";
@@ -8016,7 +8008,7 @@ pub const MIRROR_ONLY: &str = "This chat shows the work of a helper the AI start
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_on(team_id: &str, role: &str, title: &str, project: Option<String>, ai: String, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
-    spawn_named(Some(team_id), Some(role), title, project, Some(ai), model, parent, expert, false)
+    spawn_named(Some(team_id), Some(role), title, project, Some(ai), model, parent, expert)
 }
 
 /// A named Studio expert (`id`, display `name`, `text`).
@@ -8028,35 +8020,30 @@ pub struct Expert {
 
 #[cfg(test)]
 pub fn spawn_expert(team_id: &str, role: &str, title: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>, expert: Expert) -> Option<Arc<Agent>> {
-    spawn_named(Some(team_id), Some(role), title, project, ai, None, parent, Some(expert), false)
+    spawn_named(Some(team_id), Some(role), title, project, ai, None, parent, Some(expert))
 }
 
 pub fn new_background_chat(name: &str, project: Option<String>) -> Option<Arc<Agent>> {
-    spawn_named(None, None, name, project, None, None, None, None, false)
+    spawn_named(None, None, name, project, None, None, None, None)
 }
 
 pub fn new_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
-    spawn_named(None, None, name, project, ai, model, None, None, false)
-}
-
-#[allow(dead_code)]
-pub fn new_persistent_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
-    spawn_named(None, None, name, project, ai, model, None, None, true)
+    spawn_named(None, None, name, project, ai, model, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, persistent: bool) -> Option<Arc<Agent>> {
-    spawn_in(team_id, role, name, project, ai, model, parent, expert, persistent, None)
+fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
+    spawn_in(team_id, role, name, project, ai, model, parent, expert, None)
 }
 
 pub(crate) const SWARM_ROLE: &str = "worktree-worker";
 
 pub(crate) fn spawn_worktree_worker(parent: &Agent, team: &str, title: &str, project: &str, ai: &str, model: Option<String>, tree: crate::chat_tree::ChatTree) -> Option<Arc<Agent>> {
-    spawn_in(Some(team), Some(SWARM_ROLE), title, Some(project.into()), Some(ai.into()), model, Some(&parent.id), None, false, Some(tree))
+    spawn_in(Some(team), Some(SWARM_ROLE), title, Some(project.into()), Some(ai.into()), model, Some(&parent.id), None, Some(tree))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, persistent: bool, owned: Option<crate::chat_tree::ChatTree>) -> Option<Arc<Agent>> {
+fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, owned: Option<crate::chat_tree::ChatTree>) -> Option<Arc<Agent>> {
     let back = paths::check_settings();
     if !back.is_empty()
         && let Some(p) = parent.and_then(get)
@@ -8082,7 +8069,6 @@ fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Opti
             st.model = model;
             st.project = project;
             st.parent = parent.map(str::to_string);
-            st.persistent = persistent;
         }
         all.push(agent.clone());
         agent
@@ -8100,7 +8086,7 @@ fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Opti
     let runs_on = lead.as_ref().and_then(|l| crate::expert_ai::runs_on(&agent.ai(), agent.model().as_deref(), &l.ai(), l.model().as_deref()));
     let mut event = json!({
         "agent": agent.id, "name": agent.name(), "role": role, "background": true,
-        "persistent": persistent, "ai": agent.ai(), "parent": parent, "team": team_id, "runs_on": runs_on,
+        "persistent": false, "ai": agent.ai(), "parent": parent, "team": team_id, "runs_on": runs_on,
     });
     if let Some(x) = &expert {
         event["expert"] = json!(x.name);
@@ -8236,7 +8222,7 @@ pub fn history() -> Vec<Value> {
 }
 
 /// Both non-archived (`listed`) and archived (`archived`) saved chats from SQLite.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn listed_and_archived() -> (Vec<Value>, Vec<Value>) {
     let open: Vec<String> = agents().iter().map(|a| a.id.clone()).collect();
     crate::chat_db::ChatDb::shared().list_split_summaries(&open)
@@ -8446,7 +8432,7 @@ pub fn unarchive_chat(chat_id: &str) -> bool {
 fn deleted_dir() -> PathBuf { paths::work("chats").join("deleted") }
 
 /// Chats that were deleted and can still be put back, newest first.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn deleted() -> Vec<Value> { crate::chat_db::ChatDb::shared().list_summaries("deleted", &[], None) }
 
 #[cfg(test)]

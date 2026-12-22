@@ -356,7 +356,6 @@ fn branch_moved(repo_top: &Path, branch: &str) -> bool {
 }
 
 struct Proof {
-    #[allow(dead_code)]
     base: String,
     head: String,
     reason: String,
@@ -578,8 +577,6 @@ struct Prepared {
     managed: Managed,
     tree: ChatTree,
     bases: Vec<String>,
-    #[allow(dead_code)]
-    base: String,
     head: String,
 }
 
@@ -684,7 +681,6 @@ fn inspect_candidate(
         managed,
         tree,
         bases,
-        base: proof.base,
         head: proof.head,
     })
 }

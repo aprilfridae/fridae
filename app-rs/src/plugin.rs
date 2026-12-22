@@ -86,8 +86,6 @@ fn no_plugin_folder(os: &str) -> &'static str {
     }
 }
 
-pub fn studio_here() -> bool { paths::STUDIO_HERE || plugin_file().is_some() }
-
 fn read_plugin_version(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()?
         .split("local VERSION = \"").nth(1)?

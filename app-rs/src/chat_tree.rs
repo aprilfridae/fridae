@@ -149,6 +149,7 @@ fn sub_of(project: &Path, top: &Path) -> String {
 }
 
 /// Make a chat's worktree: a new branch from the project's current branch, checked out in its own folder.
+#[cfg(test)]
 pub fn create(project: &Path, words: &str) -> Result<ChatTree, String> {
     create_using(project,words,&crate::extensions::method())
 }
