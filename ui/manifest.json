@@ -1,16 +1,16 @@
 {
-  "built_at": 1797929869,
+  "built_at": 1797930827,
   "files": {
     "app.css": {
       "sha256": "25669272fc0ad1f6b856666094612a1bfff77de672da0cefea93fabf10363e34",
       "size": 347559
     },
     "app.js": {
-      "sha256": "896c768e228a03d004617e8473bdb7c736c744fffb60b094215082c9a9fcffbd",
+      "sha256": "c3f2d399fe4fe0c8053d4f82513e58043dc426c26b0014945e8a6c69dc7f477d",
       "size": 112933
     },
-    "chunks/About-UTVOAKAS.js": {
-      "sha256": "e64ad81e140a6ee60601c1b8c56632e5317e2b88dcc9860ec5dce7ba6dd4dcf8",
+    "chunks/About-2GVRSW3X.js": {
+      "sha256": "ae48ce3111a1bfd477a2cc008e92259a13199f9159e8eae7234f55cc173b8b51",
       "size": 6592
     },
     "chunks/AboutYou-H6FAWKDR.js": {
@@ -97,8 +97,8 @@
       "sha256": "037d61cd54f082ff0a65ce9193f993ed19e697b660b72a739c7acd8dab28e14b",
       "size": 4591
     },
-    "chunks/Settings-2XAM7VZ5.js": {
-      "sha256": "0e0d461723b2297e5111ca3b124ff4e94337e56a3afaad58246ba555782d1d37",
+    "chunks/Settings-BJKLK2CU.js": {
+      "sha256": "692fe6f1a80537df964d244a453dffd08ea289bf2d141deb1455882bb28246f7",
       "size": 41673
     },
     "chunks/SetupWizard-4NJ4AFWQ.js": {
@@ -358,6 +358,6 @@
       "size": 21643
     }
   },
-  "hash": "ca8634362442e1f831fb1f83b1a6a4186d70e5cb148a0baf05c66887b4a94249",
-  "version": "3.0.33"
+  "hash": "f5255e8012b208337ca3b825bf3bbc4e8b0d20d08157fdf9e687770aa8600297",
+  "version": "3.0.34"
 }
