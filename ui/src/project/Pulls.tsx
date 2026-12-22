@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { known } from "../chat/appTools";
 import { H } from "../chat/host";
-import { mergeOf, openPage, plural, sizeOf, toneOf, unsettled, type Pull } from "../chat/pull";
+import { mergeOf, openPage, plural, sayOf, sizeOf, toneOf, unsettled, type Pull } from "../chat/pull";
 import { cell } from "../store";
 
 /* Counts up when the server says a project's requests changed (events.ts). */
@@ -26,7 +26,7 @@ export function Pulls({ path, merged }: { path: string; merged(): void }) {
   }, [path, mine, waiting]);
   if (!open.length && !note) return null;
 
-  const act = async (x: Pull, action: "merge" | "close", send?: object) => {
+  const act = async (x: Pull, action: "merge" | "close" | "wait_no_more", send?: object) => {
     setDoing(x.number); setNote(null);
     const r = await api("/api/pulls", { project: path, action, number: x.number, repo: x.repo, ...send }).catch(() => null);
     setDoing(0);
@@ -47,10 +47,11 @@ export function Pulls({ path, merged }: { path: string; merged(): void }) {
             <li key={x.repo + x.number}>
               <button class="repo-pull" disabled={!chat && !x.url} title={chat ? "Open its chat" : x.url ? "Open on GitHub" : x.title} onClick={visit}>
                 <b>{x.title}</b>
-                <small>#{x.number} · <span class={"tr-say " + toneOf(x)}>{x.auto ? "Merges when its checks pass" : x.say}</span>{sizeOf(x) && " · " + sizeOf(x)}{x.author && !chat ? " · " + x.author : ""}</small>
+                <small>#{x.number} · <span class={"tr-say " + toneOf(x)}>{sayOf(x)}</span>{sizeOf(x) && " · " + sizeOf(x)}{x.author && !chat ? " · " + x.author : ""}</small>
               </button>
               {/* its chat is gone and it has no page of its own: nowhere else to close it */}
               {!chat && !x.url && <button class="pd-btn sm quiet" disabled={!!doing} onClick={() => void act(x, "close")}>Close</button>}
+              {x.auto && <button class="pd-btn sm quiet" disabled={!!doing} onClick={() => void act(x, "wait_no_more")}>Don’t merge</button>}
               {go && <button class="pd-btn sm" disabled={!!doing} onClick={() => void act(x, "merge", go.send)}>
                 {doing === x.number ? "Merging…" : x.step === "ready" ? "Merge" : go.name}
               </button>}

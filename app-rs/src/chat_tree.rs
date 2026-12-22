@@ -121,6 +121,19 @@ pub(crate) fn branch_exists(top: &Path, branch: &str) -> bool {
     projects::git_in(top, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{branch}")]).0
 }
 
+/// A remote has a branch of that name, as far as the project knows.
+fn branch_there(top: &Path, branch: &str) -> bool {
+    let (ok, found) = projects::git_in(top, &["for-each-ref", "--count=1", "--format=%(refname)", &format!("refs/remotes/*/{branch}")]);
+    ok && !found.trim().is_empty()
+}
+
+/// Gives the branch checked out in `dir` a free name of the same words: GitHub has another computer's branch of this one.
+pub(crate) fn rename_branch(dir: &Path, branch: &str) -> Option<String> {
+    let words = branch.rsplit_once('-').filter(|(_, n)| n.parse::<u32>().is_ok()).map_or(branch, |(w, _)| w);
+    let name = (2..1000).map(|n| format!("{words}-{n}")).find(|b| b != branch && !branch_exists(dir, b) && !branch_there(dir, b))?;
+    projects::git_in(dir, &["branch", "-m", branch, &name]).0.then_some(name)
+}
+
 /// Whether `project` can have chats in worktrees, and if not, why not (for the choice's note).
 pub fn refusal(project: &Path) -> Option<String> {
     crate::jj::choose(project,&crate::extensions::method()).err()
@@ -154,27 +167,45 @@ pub fn create(project: &Path, words: &str) -> Result<ChatTree, String> {
 }
 pub fn create_using(project:&Path,words:&str,method:&str)->Result<ChatTree,String>{
     if crate::jj::choose(project,method)?=="jj"{return crate::jj::make(project,words)}
-    let (on_branch, name) = projects::git_in(project, &["symbolic-ref", "--short", "-q", "HEAD"]);
-    let base = if on_branch && !name.trim().is_empty() {
-        name.trim().to_string()
-    } else {
-        projects::git_in(project, &["rev-parse", "HEAD"]).1.trim().to_string()
-    };
-    if !branch_ok(&base) { return Err("Fridae cannot save a worktree for this branch name. Rename the branch first.".into()); }
+    let base = base_of(project)?;
     let tip = tip_of(project, &base);
     // (by its commit: a branch started from a remote one would be set to push there)
     let start = projects::git_in(project, &["rev-parse", "--verify", "--quiet", &format!("{tip}^{{commit}}")]);
     make(project, words, if start.0 { start.1.trim() } else { &base }, &base)
 }
 
+/// The branch the project is on, or its commit when it is on none.
+fn base_of(project: &Path) -> Result<String, String> {
+    let (on_branch, name) = projects::git_in(project, &["symbolic-ref", "--short", "-q", "HEAD"]);
+    let base = if on_branch && !name.trim().is_empty() {
+        name.trim().to_string()
+    } else {
+        projects::git_in(project, &["rev-parse", "HEAD"]).1.trim().to_string()
+    };
+    if branch_ok(&base) { Ok(base) } else { Err("Fridae cannot save a worktree for this branch name. Rename the branch first.".into()) }
+}
+
+/// The commits `rev` has that `base` doesn't, here or in GitHub's copy of it: "- " and what each says, the newest first.
+pub(crate) fn ahead_of(dir: &Path, base: &str, rev: &str) -> Option<Vec<String>> {
+    let mut not = vec![format!("refs/heads/{base}")];
+    not.extend(crate::github::remote_for(dir).map(|remote| format!("refs/remotes/{remote}/{base}")));
+    not.retain(|r| projects::git_in(dir, &["show-ref", "--verify", "--quiet", r]).0);
+    if not.is_empty() { not.push(base.to_string()); } // (made from a commit, not a branch)
+    let mut args = vec!["log", "--format=- %s", rev, "--not"];
+    args.extend(not.iter().map(String::as_str));
+    let (ok, out) = projects::git_in(dir, &args);
+    ok.then(|| out.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+}
+
 /// The newest the project knows of a branch: GitHub's copy when the project's own is simply behind it (a request was
 /// merged there while files in the project's folder were in the way), else the project's own.
 pub(crate) fn tip_of(dir: &Path, base: &str) -> String {
     let own = format!("refs/heads/{base}");
-    if !projects::git_in(dir, &["show-ref", "--verify", "--quiet", &own]).0 { return base.to_string(); }
-    crate::github::remote_on_github(dir).map(|(_, remote)| format!("refs/remotes/{remote}/{base}"))
-        .filter(|there| projects::git_in(dir, &["merge-base", "--is-ancestor", &own, there]).0)
-        .unwrap_or(own)
+    let here = projects::git_in(dir, &["show-ref", "--verify", "--quiet", &own]).0;
+    let test: &[&str] = if here { &["merge-base", "--is-ancestor", &own] } else { &["show-ref", "--verify", "--quiet"] };
+    crate::github::remote_for(dir).map(|remote| format!("refs/remotes/{remote}/{base}"))
+        .filter(|there| projects::git_in(dir, &[test, &[there.as_str()]].concat()).0)
+        .unwrap_or(if here { own } else { base.to_string() })
 }
 
 /// Only for an existing chat. Leave the source checkout and its index alone. Apply the two
@@ -194,7 +225,8 @@ pub(crate) fn copy_using(project:&Path,name:&str,method:&str)->Result<(ChatTree,
     if !checked(project, &["ls-files", "--unmerged", "-z", "--", "."])?.is_empty() {
         return Err("Resolve the project's Git conflicts before moving this chat.".into());
     }
-    let tree = create_using(project, name,"git")?;
+    // from the very commit the edits are on, however far GitHub's copy of the branch has gone since
+    let tree = make(project, name, &head, &base_of(project)?)?;
     match copy_changes(project, &top, &tree, &head) {
         Ok(digest) => Ok((tree, head, digest)),
         Err(e) => {
@@ -373,7 +405,7 @@ fn make(project: &Path, words: &str, start: &str, base: &str) -> Result<ChatTree
     for n in 1..100 {
         let leaf = if n == 1 { words.clone() } else { format!("{words}-{n}") };
         let (branch, path) = (format!("fridae/{leaf}"), home.join(&leaf));
-        if fs::symlink_metadata(&path).is_ok() || branch_exists(&top, &branch) { continue; }
+        if fs::symlink_metadata(&path).is_ok() || branch_exists(&top, &branch) || branch_there(&top, &branch) { continue; }
         let (ok, why) = projects::git_in(&top, &["worktree", "add", "-q", "-b", &branch, &path.display().to_string(), start]);
         if !ok {
             // another chat took the name a moment ago: the next one
@@ -387,6 +419,8 @@ fn make(project: &Path, words: &str, start: &str, base: &str) -> Result<ChatTree
             let from = if branch_exists(&top, start) { start } else { base };
             return Err(format!("The project's folder is not in {from}, so a worktree would not have it. Commit the project's files first."));
         }
+        // a branch of this name that was sent from here before is not this one
+        for remote in ["origin", "github"] { let _ = projects::git_in(&top, &["update-ref", "-d", &crate::github::sent_ref(remote, &branch)]); }
         return Ok(ChatTree { path: path.display().to_string(), branch, base: base.to_string(), sub });
     }
     Err("Every name for the chat's branch is taken. Rename the chat, then try again.".into())
@@ -471,14 +505,40 @@ pub fn on_branch(tree: &ChatTree) -> bool {
     ok && head.trim() == format!("refs/heads/{}", tree.branch)
 }
 
-/// The branch's work was merged (`merged`: the commit that was): it and its files go on to the newest base, unless there is
-/// something here that wasn't in the request. Files git ignores (installed packages, builds) stay.
-pub(crate) fn move_on(tree: &ChatTree, merged: &str) -> bool {
+/// The branch's work was merged (`merged`: the commit that was): it and its files go on to `tip`, a commit of the base that
+/// has the merge in it, unless there is something here that wasn't in the request. Files git ignores (installed packages,
+/// builds) stay.
+pub(crate) fn move_on(tree: &ChatTree, merged: &str, tip: &str) -> bool {
     let dir = Path::new(&tree.path);
     if !tree.present() || !on_branch(tree) || projects::changed_count(dir) > 0 { return false; }
-    let tip = tip_of(dir, &tree.base);
-    let same = projects::git_in(dir, &["rev-parse", "HEAD"]).1.trim() == merged;
-    (same || projects::git_in(dir, &["merge-base", "--is-ancestor", "HEAD", &tip]).0) && projects::git_in(dir, &["reset", "--keep", "-q", &tip]).0
+    let head = projects::git_in(dir, &["rev-parse", "HEAD"]).1.trim().to_string();
+    if head == tip { return true; }
+    (head == merged || projects::git_in(dir, &["merge-base", "--is-ancestor", "HEAD", tip]).0)
+        && covered(dir, "HEAD", tip).is_empty()
+        && projects::git_in(dir, &["reset", "--keep", "-q", tip]).0
+}
+
+/// Files on disk in the checkout `at` that going from commit `from` to `to` would write over although git keeps no copy
+/// of them. Git itself refuses only for files it doesn't ignore; an ignored one it replaces without a word.
+pub(crate) fn covered(at: &Path, from: &str, to: &str) -> Vec<String> {
+    let (ok, added) = projects::git_diff_names(at, &["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", from, to]);
+    let there = |name: &&str| {
+        let mut path = at.join(name);
+        if fs::symlink_metadata(&path).is_ok() { return true; }
+        // a file where one of its folders has to go
+        while path.pop() && path != at {
+            if let Ok(m) = fs::symlink_metadata(&path) { return !m.is_dir(); }
+        }
+        false
+    };
+    let mut found: Vec<String> = added.split('\0').filter(|n| ok && !n.is_empty()).filter(there).map(str::to_string).collect();
+    if !found.is_empty() && (cfg!(windows) || paths::case_blind()) {
+        // (a file renamed only in its capitals is the one git keeps)
+        let kept = projects::git_in(at, &["ls-tree", "-r", "--name-only", "-z", from]).1.to_lowercase();
+        let kept: std::collections::HashSet<&str> = kept.split('\0').collect();
+        found.retain(|n| !kept.contains(n.to_lowercase().as_str()));
+    }
+    found
 }
 
 /// Commits made on a detached HEAD (a rebase or checkout the chat's AI left half done) are on no branch and would go
@@ -560,7 +620,7 @@ pub fn status(tree: &ChatTree) -> Value {
     let present = tree.present();
     let changes = if present { projects::changed_count(dir) } else { 0 };
     let ahead = if present {
-        projects::git_in(dir, &["rev-list", "--count", &format!("{}..HEAD", tip_of(dir, &tree.base))]).1.trim().parse::<u64>().unwrap_or(0)
+        ahead_of(dir, &tree.base, "HEAD").map_or(0, |c| c.len() as u64)
     } else {
         0
     };

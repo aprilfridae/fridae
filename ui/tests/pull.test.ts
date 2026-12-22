@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { askOf, mergeOf, sizeOf, toneOf, unsettled, type Pull } from "../src/chat/pull";
+import { askOf, mergeOf, sayOf, sizeOf, toneOf, unsettled, type Pull } from "../src/chat/pull";
 import { back } from "../src/remote/route";
 
 const pull = (step: string, more: Partial<Pull> = {}): Pull => ({ number: 12, title: "Shine", url: "", repo: "", base: "main", state: "open", step, say: "Said", ...more });
@@ -29,6 +29,9 @@ test("a chat is asked for what is in the way, by name", () => {
 test("how it looks follows where it stands", () => {
   assert.deepEqual(["ready", "merged", "failing", "conflicts", "changes", "running", "waiting", "draft", "review"].map((s) => toneOf(pull(s))),
     ["good", "good", "bad", "bad", "bad", "quiet", "quiet", "quiet", "quiet"]);
+  assert.deepEqual([sayOf(pull("ready")), sayOf(pull("running", { auto: true })), sayOf(pull("ready", { held: "It needs the merge queue." })), sayOf(pull("merged", { state: "merged", held: "x" }))],
+    ["Said", "Merges when its checks pass", "It didn’t merge by itself. It needs the merge queue.", "Said"]);
+  assert.equal(toneOf(pull("ready", { held: "x" })), "bad");
   assert.equal(unsettled(pull("running")) && unsettled(pull("waiting")) && unsettled(pull("")), true);
   assert.equal(unsettled(pull("ready")) || unsettled(pull("running", { state: "merged" })) || unsettled(null), false);
   assert.equal(sizeOf(pull("ready", { files: 1, add: 1200, del: 3 })), "1 file +1,200 −3");

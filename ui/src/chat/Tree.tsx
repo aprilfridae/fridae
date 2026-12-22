@@ -12,7 +12,7 @@ import { TICK } from "./AccountChip";
 import { isHome } from "../remote/route";
 import { setTreePref, wantsTree } from "./treePref";
 import { multiTargets, registerTreeProbe } from "./multiModel";
-import { askOf, mergeOf, openPage, plural, sizeOf, toneOf, unsettled, type Pull } from "./pull";
+import { askOf, mergeOf, openPage, plural, sayOf, sizeOf, toneOf, unsettled, type Pull } from "./pull";
 
 const BRANCH = (
   <svg class="mc-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -83,7 +83,7 @@ export function TreeChip({ p }: { p: any }) {
   const title = multi >= 2
     ? `Sends to ${multi} models, each in its own workspace. Press to change.`
     : pull
-      ? `Pull request #${pull.number} into ${pull.base}. ${pull.auto ? "Merges when its checks pass" : pull.say}. Press to see it.`
+      ? `Pull request #${pull.number} into ${pull.base}. ${sayOf(pull).replace(/\.$/, "")}. Press to see it.`
     : t.made
       ? workspace==="jj" ? "Inspect this Jujutsu workspace." : `Works on its own branch, ${t.made.branch}, in a copy of the project. Press to open its pull request.`
       : t.on
@@ -91,7 +91,7 @@ export function TreeChip({ p }: { p: any }) {
         : "Works in the project's own folder. Press to give this chat a worktree of its own.";
   return (
     <span class="pick">
-      <button class={"chip mc tree" + (t.made ? " made" : "") + (pull ? " pull " + toneOf(pull) : "")} id="tree" aria-label={pull ? `Pull request ${label}, ${pull.say}` : label} aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}
+      <button class={"chip mc tree" + (t.made ? " made" : "") + (pull ? " pull " + toneOf(pull) : "")} id="tree" aria-label={pull ? `Pull request ${label}, ${sayOf(pull)}` : label} aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}
         onClick={(ev) => { ev.stopPropagation(); togglePop("tree"); }}>
         {pull ? PULL : BRANCH}<span>{label}</span>
       </button>
@@ -250,7 +250,7 @@ function BranchMenu({ p, proj, made }: { p: any; proj: string; made: any }) {
     return () => { live = false; clearInterval(again); };
   }, [p.id, p.busy, doing, brief?.number, brief?.step, brief?.state]);
 
-  const st = got?.status, seen: Pull | null = got?.pull && got.pull.number === brief?.number ? { ...got.pull, auto: brief!.auto } : null;
+  const st = got?.status, seen: Pull | null = got?.pull && got.pull.number === brief?.number ? { ...got.pull, auto: brief!.auto, held: brief!.held } : null;
   const pull = seen || brief, open = pull?.state === "open" ? pull : null;
   const base = open?.base || made.base, here = !!st && st.present !== false;
   // work the request doesn't have yet: not committed, or committed since it was sent
@@ -275,7 +275,7 @@ function BranchMenu({ p, proj, made }: { p: any; proj: string; made: any }) {
         <p class="mc-q">
           <span class="tr-branch">{open.title}</span><br />
           {[`#${open.number} into ${open.base}`, sizeOf(open)].filter(Boolean).join(" · ")}<br />
-          <span class={"tr-say " + toneOf(open)}>{open.auto ? "Merges when its checks pass" : open.say}</span>
+          <span class={"tr-say " + toneOf(open)}>{sayOf(open)}</span>
         </p>
       ) : (
         <p class="mc-q"><span class="tr-branch">{made.branch}</span>{` from ${made.base}`}{facts && !now?.said && <><br />{facts}</>}</p>

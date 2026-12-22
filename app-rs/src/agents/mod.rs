@@ -1348,6 +1348,15 @@ fn on_pull(project: &str, branch: &str) -> Vec<(Arc<Agent>, crate::chat_tree::Ch
     }).collect()
 }
 
+/// A chat's branch goes by another name now (`chat_tree::rename_branch`): the chat and its helpers follow.
+pub(crate) fn branch_renamed(project: &str, was: &str, name: &str) {
+    for (a, _) in on_pull(project, was) {
+        if let Some(t) = a.lock().tree.as_mut() { t.branch = name.to_string(); }
+        a.put_tree();
+        a.save();
+    }
+}
+
 /// A request changed: the branch chip of the chat it is from follows.
 pub(crate) fn pull_changed(project: &str, branch: &str) {
     for (a, _) in on_pull(project, branch) { a.put_tree(); }
@@ -1355,15 +1364,22 @@ pub(crate) fn pull_changed(project: &str, branch: &str) {
 
 /// A request was merged. The chat it is from goes on from there: its branch moves to the merged base when it is idle with
 /// nothing left over, and its AI is told at its next message (`by`: the chat whose AI merged it knows).
-pub(crate) fn pull_merged(p: &crate::pulls::Pull, by: Option<&str>) {
+/// `tip`: the base's commit with the merge in it, empty while this computer doesn't have it.
+pub(crate) fn pull_merged(p: &crate::pulls::Pull, tip: &str, by: Option<&str>) {
     for (a, tree) in on_pull(&p.project, &p.branch) {
         let asked = by == Some(a.id.as_str());
-        let (free, borrowed) = { let st = a.lock(); (asked || !working(&st), st.tree_borrowed) };
-        if borrowed { continue; }
-        let moved = free && crate::chat_tree::move_on(&tree, &p.head);
+        let helped = !working_helpers_of(&a.id).is_empty();
+        let moved = {
+            let st = a.lock(); // (held, so no turn starts in the copy meanwhile)
+            if st.tree_borrowed { continue; }
+            !helped && tip.len() >= 40 && (asked || !working(&st)) && crate::chat_tree::move_on(&tree, &p.head, tip)
+        };
+        // (told once, however the news came: from Merge here, or from GitHub a moment later)
+        let told = format!("merged pull request #{} into {}.", p.number, p.base);
+        a.lock().notes.retain(|n| !n.contains(&told));
         if !asked {
             let from = if moved { format!(" Your branch now starts from the merged {}.", tree.base) } else { String::new() };
-            a.note(&format!("The user merged pull request #{} into {}.{from} What comes next goes into a new pull request.", p.number, p.base));
+            a.note(&format!("The user {told}{from} What comes next goes into a new pull request."));
         }
         a.put_tree();
     }
@@ -2334,6 +2350,8 @@ const CLAUDE_COMPACT_RESERVE: u64 = 33_000;
 
 pub const COMPACT_BUSY: &str = "Wait for the reply to finish, then compact.";
 pub const COMPACT_EMPTY: &str = "Start a conversation before compacting this chat.";
+/// Its last worktree went with its merged request: the folder its session ran in is gone.
+const COMPACT_FRESH: &str = "This chat's next message starts fresh from a summary, so there is nothing to compact.";
 pub const COMPACT_NOT_HERE: &str = "This AI can't compact its chat here.";
 const COMPACT_LOST: &str = "The AI closed before it could compact this chat. Try again in a moment.";
 
@@ -3651,6 +3669,13 @@ impl Agent {
     pub fn project(&self) -> Option<String> { self.lock().project.clone() }
     /// The chat's own worktree, when it works in one.
     pub fn tree(&self) -> Option<crate::chat_tree::ChatTree> { self.lock().tree.clone() }
+    /// As the cleanup leaves a chat whose merged worktree went.
+    #[cfg(test)]
+    pub fn wait_for_fresh_tree_for_test(&self, session: &str) {
+        let mut st = self.lock();
+        (st.tree_wanted, st.session) = (true, Some(session.to_string()));
+        st.log.push(json!({"kind": "user", "text": "Hi"}));
+    }
     #[cfg(test)]
     pub fn set_tree_for_test(&self, tree: Option<crate::chat_tree::ChatTree>, borrowed: bool) {
         let mut st = self.lock();
@@ -4072,7 +4097,11 @@ impl Agent {
                 Ok(())=>None,
                 Err(why)=>{self.put("tree_note",json!({"text":why}));return false;}
             },
-            _ => return true,
+            Some(t) => {
+                if !self.lock().tree_borrowed && working_helpers_of(&self.id).is_empty() { crate::pulls::settle(&project, &t); }
+                return true;
+            }
+            None => return true,
         };
         self.put_tree();
         if let Some(text) = note {self.put("tree_note", json!({"text": text}));}
@@ -5545,6 +5574,9 @@ impl Agent {
         }
         if st.session.is_none() || st.handover.is_some() || !st.log.iter().any(is_user) {
             return Err(COMPACT_EMPTY);
+        }
+        if st.tree.is_none() && st.tree_wanted {
+            return Err(COMPACT_FRESH);
         }
         let ask = Ask { compact: Some(why.to_string()), shown: true, attachments: Vec::new(), kickoff: None, resend: None, wake: false, app: false, typed: None, from: Sender::App, ..st.last_ask.clone() };
         claim(&mut st);

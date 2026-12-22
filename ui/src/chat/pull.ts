@@ -4,13 +4,15 @@ import { store } from "../store";
 
 export type Pull = {
   number: number; title: string; url: string; repo: string; branch?: string; base: string; head?: string;
-  state: "open" | "merged" | "closed"; step: string; say: string; auto?: boolean; chat?: string; author?: string;
+  state: "open" | "merged" | "closed"; step: string; say: string; auto?: boolean; held?: string; chat?: string; author?: string;
   files?: number; add?: number; del?: number; conflicts?: string[]; note?: string; said?: string;
   checks?: { done: number; total: number; failed: string[] };
 };
 
 /** good: it can go in. bad: someone has to settle something first. quiet: neither yet. */
-export const toneOf = (p: Pull) => (p.step === "ready" || p.step === "merged" ? "good" : /^(failing|conflicts|changes)$/.test(p.step) ? "bad" : "quiet");
+export const toneOf = (p: Pull) => (p.held && p.state === "open" ? "bad" : p.step === "ready" || p.step === "merged" ? "good" : /^(failing|conflicts|changes)$/.test(p.step) ? "bad" : "quiet");
+/** Where it stands, in words. */
+export const sayOf = (p: Pull) => (p.state !== "open" ? p.say : p.auto ? "Merges when its checks pass" : p.held ? `It didn’t merge by itself. ${p.held}` : p.say);
 /** GitHub is still at it: worth asking again soon. */
 export const unsettled = (p?: Pull | null) => !!p && p.state === "open" && /^(running|waiting|)$/.test(p.step || "");
 export const plural = (n: number, one: string, many = one + "s") => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;

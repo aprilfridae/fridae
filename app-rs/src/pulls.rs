@@ -36,6 +36,8 @@ use crate::{
 const KEEP: Duration = Duration::from_secs(8);
 /// Checks take a moment to appear after a push: until then a request without any is not called ready.
 const CHECKS_APPEAR: u64 = 60;
+/// The same in a repository that runs checks: a busy one can keep them waiting.
+const CHECKS_APPEAR_LATE: u64 = 600;
 const WATCH_TICK: Duration = Duration::from_secs(15);
 const WATCH_SOON: Duration = Duration::from_secs(45);
 const WATCH_LATER: Duration = Duration::from_secs(300);
@@ -89,6 +91,10 @@ pub struct Pull {
     pub opened: u64,
     pub updated: u64,
     pub ended: u64,
+    /// Once merged on GitHub: the base's commit that has the merge, when this computer has it ("-" when it needn't).
+    pub tip: String,
+    /// Why it did not merge by itself although its checks passed, in GitHub's words.
+    pub held: String,
     /// Where it stood when last looked at, for the chat's chip (`step_of`).
     pub step: String,
     pub say: String,
@@ -97,6 +103,8 @@ pub struct Pull {
 impl Pull {
     fn open(&self) -> bool { self.state == "open" }
     fn here(&self) -> bool { self.repo.is_empty() }
+    /// Merged on GitHub lately, and the project here could not be brought up to date yet.
+    fn away(&self) -> bool { self.state == "merged" && !self.here() && self.tip.is_empty() && now().saturating_sub(self.ended) < 86_400 }
 }
 
 // ----------------------------------------------------------------------------------------------- what is noted
@@ -159,7 +167,7 @@ pub fn brief(project: &str, branch: &str) -> Value {
         None => Value::Null,
         Some(p) => json!({
             "number": p.number, "title": p.title, "repo": p.repo, "url": p.url, "base": p.base, "state": p.state,
-            "step": p.step, "say": p.say, "auto": p.auto, "head": p.head,
+            "step": p.step, "say": p.say, "auto": p.auto, "held": p.held, "head": p.head,
         }),
     }
 }
@@ -231,6 +239,8 @@ struct Checks {
     total: usize,
     done: usize,
     failed: Vec<String>,
+    /// This sign-in may not read them: nothing is known, which is not the same as none.
+    unread: bool,
 }
 
 /// A commit's checks as GitHub's rollup lists them: apps' check runs and older commit statuses.
@@ -271,6 +281,7 @@ fn step_of(state: &str, draft: bool, mergeable: &str, review: &str, checks: &Che
     if checks.done < checks.total { return ("running", format!("{} of {} done", checks.done, plural(checks.total, "check"))); }
     if review == "CHANGES_REQUESTED" { return ("changes", "Its review asked for changes".into()); }
     if review == "REVIEW_REQUIRED" { return ("review", "Needs an approving review".into()); }
+    if checks.unread { return ("review", "Its checks can't be read with this GitHub sign-in".into()); }
     if mergeable == "UNKNOWN" || (just_sent && checks.total == 0) { return ("waiting", "Waiting for GitHub's checks".into()); }
     ("ready", match checks.total { 0 => "Ready to merge".into(), 1 => "Its check passed".into(), n => format!("All {n} checks passed") })
 }
@@ -289,12 +300,12 @@ fn utc_seconds(s: &str) -> Option<u64> {
 }
 
 /// A request as the page shows it, from GitHub's answer.
-fn from_github(n: &Value, repo: &str) -> Value {
+fn from_github(n: &Value, repo: &str, unread: bool, appear: u64) -> Value {
     let state = match n["state"].as_str() { Some("MERGED") => "merged", Some("CLOSED") => "closed", _ => "open" };
     let text = |k: &str| n[k].as_str().unwrap_or("").to_string();
-    let c = checks_of(n);
+    let c = Checks { unread, ..checks_of(n) };
     let base = text("baseRefName");
-    let just_sent = now().saturating_sub(seconds(&n["updatedAt"])) < CHECKS_APPEAR;
+    let just_sent = now().saturating_sub(seconds(&n["updatedAt"])) < appear;
     let (step, say) = step_of(state, n["isDraft"] == true, n["mergeable"].as_str().unwrap_or(""), n["reviewDecision"].as_str().unwrap_or(""), &c, just_sent, &base);
     json!({
         "number": n["number"], "title": text("title"), "body": text("body"), "repo": repo,
@@ -305,26 +316,24 @@ fn from_github(n: &Value, repo: &str) -> Value {
         "ended": seconds(&n["mergedAt"]).max(seconds(&n["closedAt"])),
         "commits": n["commits"]["totalCount"], "files": n["changedFiles"], "add": n["additions"], "del": n["deletions"],
         "checks": {"done": c.done, "total": c.total, "failed": c.failed},
-        "auto": false, "chat": "",
+        "auto": false, "held": "", "chat": "",
     })
 }
 
-/// A request kept here, as the page shows it. Its branch merged some other way (git, by hand) counts as merged; one whose
-/// branch is gone is closed.
+/// A request kept here, as the page shows it. It holds what was there when it was opened or last updated, as on GitHub:
+/// what its chat commits afterwards waits for the next update. Merged some other way (git, by hand) counts as merged; one
+/// whose branch is gone is closed.
 fn from_here(p: &Pull) -> (Value, Pull) {
     let dir = Path::new(&p.project);
     let mut p = p.clone();
-    let mut files = Vec::new();
-    let head = commit_of(dir, &format!("refs/heads/{}", p.branch));
-    let base = format!("refs/heads/{}", p.onto);
+    let (mut files, base) = (Vec::new(), format!("refs/heads/{}", p.onto));
     if p.open() {
-        match &head {
-            None => (p.state, p.ended) = ("closed".into(), now()),
-            Some(h) if projects::git_in(dir, &["merge-base", "--is-ancestor", h, &base]).0 => (p.state, p.ended) = ("merged".into(), now()),
-            Some(h) => {
-                p.head = h.clone();
-                files = conflicts(dir, &base, h).unwrap_or_default();
-            }
+        if projects::git_in(dir, &["merge-base", "--is-ancestor", &p.head, &base]).0 {
+            (p.state, p.ended) = ("merged".into(), now());
+        } else if !chat_tree::branch_exists(dir, &p.branch) && commit_of(dir, "HEAD").is_some() {
+            (p.state, p.ended) = ("closed".into(), now());
+        } else {
+            files = conflicts(dir, &base, &p.head).unwrap_or_default();
         }
     }
     let (step, say) = step_of(&p.state, false, if files.is_empty() { "" } else { "CONFLICTING" }, "", &Checks::default(), false, &p.base);
@@ -332,10 +341,10 @@ fn from_here(p: &Pull) -> (Value, Pull) {
     let mut v = from_note(&p);
     v["conflicts"] = json!(files);
     // (what a merged one changed is in the project's history; asking git for it here would compare it with itself)
-    if p.open() && let Some(h) = &head {
-        let stat = line(dir, &["diff", "--shortstat", &format!("{base}...{h}")]).unwrap_or_default();
+    if p.open() {
+        let stat = line(dir, &["diff", "--shortstat", &format!("{base}...{}", p.head)]).unwrap_or_default();
         let n = |word: &str| stat.split(", ").find(|s| s.contains(word)).and_then(|s| s.split_whitespace().next()).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
-        (v["files"], v["add"], v["del"], v["commits"]) = (json!(n("file")), json!(n("insertion")), json!(n("deletion")), json!(count(dir, &format!("{base}..{h}"))));
+        (v["files"], v["add"], v["del"], v["commits"]) = (json!(n("file")), json!(n("insertion")), json!(n("deletion")), json!(count(dir, &format!("{base}..{}", p.head))));
     }
     (v, p)
 }
@@ -345,7 +354,7 @@ fn from_note(p: &Pull) -> Value {
     json!({
         "number": p.number, "title": p.title, "body": p.body, "repo": p.repo, "url": p.url, "state": p.state, "step": p.step, "say": p.say,
         "branch": p.branch, "base": p.base, "head": p.head, "author": "", "fork": p.fork, "opened": p.opened, "updated": p.updated, "ended": p.ended,
-        "checks": {"done": 0, "total": 0, "failed": []}, "auto": p.auto, "chat": p.chat,
+        "checks": {"done": 0, "total": 0, "failed": []}, "auto": p.auto, "held": p.held, "chat": p.chat,
     })
 }
 
@@ -373,23 +382,33 @@ fn ask(project: &str, place: &Place, fresh: bool) -> Result<Arc<Seen>, String> {
     let ours: Vec<u64> = noted(|all| all.iter().filter(|p| p.open() && p.repo == place.repo && same(&p.project, project)).map(|p| p.number).collect());
     let v = place.pulls(&ours)?;
     let mut nodes: Vec<&Value> = v["pullRequests"]["nodes"].as_array().into_iter().flatten().collect();
-    nodes.extend(ours.iter().map(|n| &v[format!("p{n}")]).filter(|x| x["number"].is_u64() && x["state"] != "OPEN"));
-    let mut pulls: Vec<Value> = nodes.into_iter().map(|n| from_github(n, &place.repo)).collect();
-    let mut over = Vec::new();
+    let listed: Vec<u64> = nodes.iter().filter_map(|x| x["number"].as_u64()).collect();
+    nodes.extend(ours.iter().filter(|n| !listed.contains(n)).map(|n| &v[format!("p{n}")]).filter(|x| x["number"].is_u64()));
+    let checked = v["defaultBranchRef"]["target"]["statusCheckRollup"].is_object() || nodes.iter().any(|n| checks_of(n).total > 0);
+    let appear = if checked { CHECKS_APPEAR_LATE } else { CHECKS_APPEAR };
+    let mut pulls: Vec<Value> = nodes.into_iter().map(|n| from_github(n, &place.repo, v["checksUnread"] == true, appear)).collect();
+    let (mut over, mut late) = (Vec::new(), 0);
     for x in &mut pulls {
         let Some(note) = note_for(project, x) else { continue };
-        let ended = note.open() && x["state"] != "open";
-        let s = |k: &str| x[k].as_str().unwrap_or("").to_string();
+        let (s, mut merged) = (|k: &str| x[k].as_str().unwrap_or("").to_string(), false);
         let kept = change(&note, |p| {
+            // it ended here a moment ago, and GitHub answered before that (its own times say so: ours may differ)
+            if p.state == "merged" || p.state == "closed" && s("state") == "open" && x["updated"].as_u64() < Some(p.ended) { return; }
+            let was = p.open();
             (p.title, p.body, p.base, p.url) = (s("title"), s("body"), s("base"), s("url"));
             (p.state, p.step, p.say, p.head) = (s("state"), s("step"), s("say"), s("head"));
-            if ended { (p.ended, p.auto) = (x["ended"].as_u64().unwrap_or_else(now), false); }
+            if p.open() { p.ended = 0; }
+            if was && !p.open() { (p.ended, p.auto, merged) = (x["ended"].as_u64().unwrap_or_else(now), false, p.state == "merged"); }
         }).unwrap_or(note);
-        (x["auto"], x["chat"]) = (json!(kept.auto), json!(kept.chat));
-        if ended && kept.state == "merged" { over.push(kept); }
+        if kept.state != s("state") {
+            (*x, late) = (from_note(&kept), late + 1);
+            continue;
+        }
+        (x["auto"], x["held"], x["chat"]) = (json!(kept.auto), json!(kept.held), json!(kept.chat));
+        if merged { over.push(kept); }
     }
     // in a repository the user can't merge in (a clone of someone's project) everyone else's requests are no list for here
-    let mut total = v["pullRequests"]["totalCount"].as_u64().unwrap_or(0);
+    let mut total = v["pullRequests"]["totalCount"].as_u64().unwrap_or(0).saturating_sub(late);
     if !matches!(v["viewerPermission"].as_str(), Some("ADMIN" | "MAINTAIN" | "WRITE")) {
         pulls.retain(|x| note_for(project, x).is_some());
         total = pulls.iter().filter(|x| x["state"] == "open").count() as u64;
@@ -432,8 +451,13 @@ pub fn list(project: &str, fresh: bool) -> Value {
     for p in noted(|all| all.iter().filter(|p| same(&p.project, project)).cloned().collect::<Vec<_>>()) {
         if p.here() && p.open() {
             let (v, looked) = from_here(&p);
-            change(&p, |x| *x = looked.clone());
-            if looked.open() { open.push(v) } else { ended.push(v) }
+            let mut by_hand = false;
+            let kept = change(&p, |x| if x.open() {
+                by_hand = looked.state == "merged";
+                (x.state, x.ended, x.step, x.say) = (looked.state.clone(), looked.ended, looked.step.clone(), looked.say.clone());
+            }).unwrap_or(looked);
+            if by_hand { after_merge(&kept, None, None); }
+            if kept.open() { open.push(v) } else { ended.push(from_note(&kept)) }
         } else if !p.open() {
             ended.push(from_note(&p));
         } else if seen.as_ref().is_none_or(|s| !s.pulls.iter().any(|x| x["number"] == p.number)) {
@@ -476,23 +500,34 @@ pub fn open(w: &Work, title: &str, body: &str, by_user: bool) -> Result<Value, S
     let title = first([&new_title, &was.title, &store_util::sanitize_single_line(&for_others(&w.name), 200)]);
     let title = if title.is_empty() { format!("Changes from {}", w.branch) } else { title };
     if w.own { chat_tree::commit_in(&w.dir, &title)?; }
-    let onto = chat_tree::tip_of(dir, &w.base);
-    let range = format!("{onto}..refs/heads/{}", w.branch);
-    if count(dir, &range) == 0 { return Err(format!("There is nothing on {} that {} doesn't have yet.", w.branch, w.base)); }
-    let commits = line(dir, &["log", "--format=- %s", "-50", &range]).unwrap_or_default();
+    if commit_of(dir, &chat_tree::tip_of(dir, &w.base)).is_none() { return Err(format!("The project has no {} branch to propose this to.", w.base)); }
+    let commits = chat_tree::ahead_of(dir, &w.base, &format!("refs/heads/{}", w.branch)).ok_or("Fridae could not read the branch to send.")?;
+    if commits.is_empty() { return Err(format!("There is nothing on {} that {} doesn't have yet.", w.branch, w.base)); }
+    let commits = commits.into_iter().take(50).collect::<Vec<_>>().join("\n");
     let body = store_util::clamp_chars(&first([&new_body, &was.body, &commits]), 60_000);
     let head = commit_of(dir, &format!("refs/heads/{}", w.branch)).ok_or("Fridae could not read the branch to send.")?;
     let mut p = Pull {
         project: w.project.clone(), chat: w.chat.clone(), branch: w.branch.clone(), base: w.base.clone(), onto: w.base.clone(), title, body, head,
         state: "open".into(), opened: known.as_ref().map_or_else(now, |k| k.opened), updated: now(), ..Pull::default()
     };
-    let (note, said) = match github::home_of(&w.project, by_user)? {
+    let (note, said) = match github::home_of(&w.project, &w.branch, by_user)? {
         Home::GitHub(place) => {
             let secrets = chat_tree::secret_files_on(&w.dir, &w.branch)?;
             if !secrets.is_empty() {
                 return Err(format!("Nothing was sent. The branch has files that may hold secrets: {}. Take them out of the branch's history and list them in .gitignore, then try again.", secrets.join(", ")));
             }
-            let o = place.request(dir, &w.branch, &w.base, (&p.title, &p.body), (&new_title, &new_body))?;
+            let mut tries = 0;
+            let o = loop {
+                match place.request(dir, &p.branch, &w.base, (&p.title, &p.body), (&new_title, &new_body)) {
+                    // another computer's chat that began with the same words has that name there: this one takes the next
+                    Err(why) if w.own && tries < 5 && why == github::taken(&p.branch) => {
+                        let name = chat_tree::rename_branch(&w.dir, &p.branch).ok_or(why)?;
+                        agents::branch_renamed(&w.project, &p.branch, &name);
+                        (p.branch, tries) = (name, tries + 1);
+                    }
+                    sent => break sent?,
+                }
+            };
             (p.repo, p.number, p.url, p.base) = (place.repo.clone(), o.number, o.url.unwrap_or_default(), o.base);
             (p.step, p.say) = ("waiting".into(), "Waiting for GitHub's checks".into());
             SEEN.lock().unwrap_or_else(|e| e.into_inner()).remove(&w.project);
@@ -542,6 +577,9 @@ pub fn look(project: &str, which: &Which, fresh: bool) -> Result<Value, String> 
         Which::Number(n, repo) => v["number"] == *n && repo.is_none_or(|r| v["repo"] == r),
         Which::Branch(b) => v["branch"] == *b && v["fork"] != true,
     };
+    if let Which::Number(n, None) = which && all["pulls"].as_array().into_iter().flatten().filter(fits).filter(|v| v["state"] == "open").count() > 1 {
+        return Err(format!("There are two open requests #{n}: one on {}, one kept in Fridae. Say which with `keptIn`.", all["repo"].as_str().unwrap_or("GitHub")));
+    }
     let found = all["pulls"].as_array().into_iter().flatten().filter(fits).max_by_key(|v| (v["state"] == "open", v["repo"] != "", v["ended"].as_u64())).cloned();
     if let Some(v) = found { return Ok(v); }
     // older than the few ended ones the list shows
@@ -573,7 +611,7 @@ pub fn merge(project: &str, which: &Which, how: How, by: Option<&str>) -> Result
             return Err(format!("#{number} conflicts with {base}{which}. Bring {base} into its branch, settle the conflicts there and update the request."));
         }
         "failing" if !how.anyway => return Err(format!("{say} on #{number}: {}.", v["checks"]["failed"].as_array().into_iter().flatten().filter_map(Value::as_str).take(8).collect::<Vec<_>>().join(", "))),
-        "changes" | "review" if !how.anyway => return Err(format!("#{number} isn't merged. {say} on GitHub.")),
+        "changes" | "review" if !how.anyway => return Err(format!("#{number} isn't merged. {say}. Look at it on GitHub.")),
         "running" | "waiting" if !how.anyway => {
             if !how.when_ready { return Err(format!("The checks on #{number} are still running ({say}). Merge it when they pass.")); }
             // (one opened elsewhere is noted from now on, so that this is remembered)
@@ -582,7 +620,7 @@ pub fn merge(project: &str, which: &Which, how: How, by: Option<&str>) -> Result
                 book(|all| all.push(p.clone()));
                 p
             });
-            change(&p, |p| p.auto = true);
+            change(&p, |p| { p.auto = true; p.held.clear(); });
             wake();
             (v["auto"], v["said"]) = (json!(true), json!(format!("#{number} merges by itself when its checks pass.")));
             return Ok(v);
@@ -603,6 +641,7 @@ pub fn merge(project: &str, which: &Which, how: How, by: Option<&str>) -> Result
     }
     let done = |x: &mut Pull| {
         (x.state, x.step, x.say, x.ended, x.auto) = ("merged".into(), "merged".into(), format!("Merged into {}", x.base), now(), false);
+        x.held.clear();
     };
     let p = match note { Some(n) => change(&n, done).unwrap_or(p), None => { let mut p = p; done(&mut p); BUS.put("pulls", json!({"project": project})); p } };
     let left = after_merge(&p, place.as_ref(), by);
@@ -615,28 +654,44 @@ pub fn merge(project: &str, which: &Which, how: How, by: Option<&str>) -> Result
 fn merge_here(p: &Pull) -> Result<(), String> {
     let dir = Path::new(&p.project);
     let message = format!("Merge #{}: {}\n\n{}", p.number, p.title, p.body);
-    let (branch, base) = (format!("refs/heads/{}", p.branch), format!("refs/heads/{}", p.onto));
+    let base = format!("refs/heads/{}", p.onto);
+    let head = commit_of(dir, &p.head).ok_or("The request's commits are gone.")?;
+    if rebasing(dir, &p.onto) { return Err(format!("The project's folder is in the middle of a rebase of {}. Finish that first, then merge.", p.onto)); }
     let Some(at) = checked_out(dir, &p.onto) else {
         let was = commit_of(dir, &base).ok_or_else(|| format!("The project has no {} branch any more.", p.onto))?;
-        let head = commit_of(dir, &branch).ok_or("The request's branch is gone.")?;
         let (ok, tree) = projects::git_in(dir, &["merge-tree", "--write-tree", "--no-messages", &was, &head]);
         if !ok { return Err(format!("Git could not merge it into {}. Check that branch out in the project, then merge again.", p.onto)); }
         let made = chat_tree::git_as(dir, &["commit-tree", tree.trim(), "-p", &was, "-p", &head, "-m", &message]);
         let moved = made.0 && projects::git_in(dir, &["update-ref", &base, made.1.trim(), &was]).0;
         return if moved { Ok(()) } else { Err(format!("Git could not move {} to the merge.", p.onto)) };
     };
-    for (mark, what) in [("MERGE_HEAD", "a merge"), ("CHERRY_PICK_HEAD", "a cherry-pick"), ("REBASE_HEAD", "a rebase")] {
+    for (mark, what) in [("MERGE_HEAD", "a merge"), ("CHERRY_PICK_HEAD", "a cherry-pick")] {
         if projects::git_in(&at, &["rev-parse", "--verify", "--quiet", mark]).0 {
             return Err(format!("The project's folder is in the middle of {what}. Finish that first, then merge."));
         }
     }
-    let (ok, why) = chat_tree::git_as(&at, &["merge", "--no-ff", "--no-edit", "--no-autostash", "-m", &message, &branch]);
+    let covered = chat_tree::covered(&at, "HEAD", &head);
+    if !covered.is_empty() { return Err(unkept(&covered, "merge")); }
+    let (ok, why) = chat_tree::git_as(&at, &["merge", "--no-ff", "--no-edit", "--no-autostash", "-m", &message, &head]);
     if ok { return Ok(()); }
     if projects::git_in(&at, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).0 { let _ = projects::git_in(&at, &["merge", "--abort"]); }
     Err(in_the_way(&why).unwrap_or_else(|| {
         let last = why.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
         format!("Git could not merge it into {}: {}", p.onto, store_util::clamp_chars(last, 200))
     }))
+}
+
+/// A rebase of `branch` under way in the project's folder. Git calls that folder detached until it is over.
+fn rebasing(dir: &Path, branch: &str) -> bool {
+    ["rebase-merge/head-name", "rebase-apply/head-name"].iter().any(|f| {
+        let file = line(dir, &["rev-parse", "--path-format=absolute", "--git-path", f]);
+        file.and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|name| name.trim() == format!("refs/heads/{branch}"))
+    })
+}
+
+/// Files of the user's own where the merge adds some: git would write over the ignored ones without a word.
+fn unkept(files: &[String], then: &str) -> String {
+    format!("The project's folder has files of its own, not kept in git, where the merge adds some: {}. Move or rename them, then {then}.", files.iter().take(8).map(String::as_str).collect::<Vec<_>>().join(", "))
 }
 
 /// Git's refusal over files with changes nobody has committed, in plain words.
@@ -646,19 +701,40 @@ fn in_the_way(why: &str) -> Option<String> {
 }
 
 /// What follows a merge: the branch goes from GitHub, the project's own copy of the base catches up, and the chat it came
-/// from moves on. What could not be done, in words; empty when all of it was.
+/// from moves on. What could not be done, in words; empty when all of it was. Done again later when GitHub could not be
+/// reached for it (`watch`): until the merge itself is here, nothing in the chat's copy moves.
 fn after_merge(p: &Pull, place: Option<&Place>, by: Option<&str>) -> String {
+    let lock = lock_of("home", &p.project);
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let dir = Path::new(&p.project);
-    let left = place.map_or(String::new(), |place| {
-        if !p.fork && p.branch.starts_with(github::OWN_BRANCHES) { place.drop_branch(dir, &p.branch); }
-        match place.fetch(dir, &p.base) {
-            Ok(tip) => catch_up(dir, &p.onto, &tip),
-            Err(why) => format!("The project here doesn't have the merge yet. {why}"),
+    let (tip, left) = match place {
+        None => (commit_of(dir, &format!("refs/heads/{}", p.onto)).unwrap_or_default(), String::new()),
+        Some(place) => {
+            // (a folder that is only linked to the repository, such as its notes, has no copy of the branch to bring up to date)
+            match place.knows(dir, "HEAD").and_then(|ours| if ours { place.fetch(dir, &p.base).map(Some) } else { Ok(None) }) {
+                Ok(Some(tip)) => {
+                    if !p.fork && p.branch.starts_with(github::OWN_BRANCHES) { place.drop_branch(dir, &p.branch, &p.head, &tip); }
+                    let left = catch_up(dir, &p.onto, &tip);
+                    (tip, left)
+                }
+                Ok(None) => ("-".to_string(), String::new()),
+                Err(why) => (String::new(), format!("The project here doesn't have the merge yet; Fridae tries again in a few minutes. {why}")),
+            }
         }
-    });
+    };
     projects::invalidate_git_state(dir);
-    if !p.fork { agents::pull_merged(p, by); }
+    change(p, |x| x.tip = tip.clone());
+    if !p.fork { agents::pull_merged(p, &tip, by); }
     left
+}
+
+/// A chat that was busy, or not open, when its request was merged goes on from the merge before its next turn. So does one
+/// that has done nothing since: every new piece of work starts from the newest base.
+pub fn settle(project: &str, tree: &chat_tree::ChatTree) {
+    let dir = Path::new(project);
+    let Some(p) = of_branch(project, &tree.branch).filter(|p| p.state == "merged" && p.tip.len() >= 40) else { return };
+    let newest = commit_of(dir, &chat_tree::tip_of(dir, &tree.base)).filter(|n| projects::git_in(dir, &["merge-base", "--is-ancestor", &p.tip, n]).0);
+    chat_tree::move_on(tree, &p.head, &newest.unwrap_or(p.tip));
 }
 
 /// The project's `base` moves forward to `tip`, with its files when it is checked out. Only ever forward, and never over
@@ -669,15 +745,18 @@ fn catch_up(dir: &Path, base: &str, tip: &str) -> String {
     if !projects::git_in(dir, &["merge-base", "--is-ancestor", &was, tip]).0 {
         return format!("{base} in the project's folder has commits GitHub doesn't, so it was left as it is.");
     }
+    let behind = |why: &str| format!("{base} in the project's folder is not up to date yet. {why}").trim().to_string();
+    if rebasing(dir, base) { return behind("Finish the rebase there, then press Pull."); }
     match checked_out(dir, base) {
         None => { projects::git_in(dir, &["update-ref", &format!("refs/heads/{base}"), tip, &was]); String::new() }
-        Some(at) => match projects::git_in(&at, &["merge", "--ff-only", "--no-autostash", "-q", tip]) {
-            (true, _) => String::new(),
-            (false, why) => {
-                let files = in_the_way(&why).map(|w| w.replace("then merge.", "then press Pull.")).unwrap_or_default();
-                format!("{base} in the project's folder is not up to date yet. {files}").trim().to_string()
+        Some(at) => {
+            let covered = chat_tree::covered(&at, "HEAD", tip);
+            if !covered.is_empty() { return behind(&unkept(&covered, "press Pull")); }
+            match projects::git_in(&at, &["merge", "--ff-only", "--no-autostash", "-q", tip]) {
+                (true, _) => String::new(),
+                (false, why) => behind(&in_the_way(&why).map(|w| w.replace("then merge.", "then press Pull.")).unwrap_or_default()),
             }
-        },
+        }
     }
 }
 
@@ -687,17 +766,18 @@ pub fn close(project: &str, which: &Which) -> Result<Value, String> {
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut v = look(project, which, true)?;
     if v["state"] != "open" { return Ok(v); }
-    let number = v["number"].as_u64().unwrap_or(0);
+    let (number, mut ended) = (v["number"].as_u64().unwrap_or(0), now());
     if v["repo"] != "" {
-        github::place_of(project).ok_or("Connect GitHub first: Setup, Connections.")?.close(number)?;
+        let place = github::place_of(project).filter(|p| v["repo"] == p.repo.as_str()).ok_or("Connect GitHub first: Setup, Connections.")?;
+        ended = utc_seconds(&place.close(number)?).unwrap_or(ended);
         SEEN.lock().unwrap_or_else(|e| e.into_inner()).remove(project);
     }
     let say = "Closed without merging";
     match note_for(project, &v) {
-        Some(p) => { change(&p, |x| (x.state, x.step, x.say, x.ended, x.auto) = ("closed".into(), "closed".into(), say.into(), now(), false)); }
+        Some(p) => { change(&p, |x| (x.state, x.step, x.say, x.ended, x.auto) = ("closed".into(), "closed".into(), say.into(), ended, false)); }
         None => BUS.put("pulls", json!({"project": project})),
     }
-    for (k, x) in [("state", json!("closed")), ("step", json!("closed")), ("say", json!(say)), ("ended", json!(now())), ("said", json!(format!("Closed #{number}. Its branch stays.")))] { v[k] = x; }
+    for (k, x) in [("state", json!("closed")), ("step", json!("closed")), ("say", json!(say)), ("ended", json!(ended)), ("said", json!(format!("Closed #{number}. Its branch stays.")))] { v[k] = x; }
     Ok(v)
 }
 
@@ -719,6 +799,7 @@ pub fn api(body: &Value) -> Value {
         "list" => list(project, body["fresh"] == true),
         "merge" => one(which().and_then(|w| merge(project, &w, how(body), None))),
         "close" => one(which().and_then(|w| close(project, &w))),
+        "wait_no_more" => one(which().and_then(|w| wait_no_more(project, &w))),
         _ => json!({"ok": false, "error": "Unknown action."}),
     }
 }
@@ -747,7 +828,7 @@ pub(crate) fn start_watcher() {
                 let (soon, _) = SOON.1.wait_timeout_while(SOON.0.lock().unwrap_or_else(|e| e.into_inner()), WATCH_TICK, |soon| !*soon).unwrap_or_else(|e| e.into_inner());
                 std::mem::take(&mut *{ soon })
             };
-            let open: Vec<Pull> = noted(|all| all.iter().filter(|p| p.open() && !p.here()).cloned().collect());
+            let open: Vec<Pull> = noted(|all| all.iter().filter(|p| (p.open() && !p.here()) || p.away()).cloned().collect());
             for project in open.iter().map(|p| p.project.clone()).collect::<std::collections::BTreeSet<_>>() {
                 let busy = open.iter().any(|p| p.project == project && (p.auto || matches!(p.step.as_str(), "running" | "waiting" | "")));
                 let wait = if busy { WATCH_SOON } else { WATCH_LATER };
@@ -762,13 +843,16 @@ pub(crate) fn start_watcher() {
 /// One look at a project's open requests, and the merges that waited for it.
 fn watch(project: &str) {
     let Some(place) = github::place_of(project) else { return };
+    for p in noted(|all| all.iter().filter(|p| p.away() && p.repo == place.repo && same(&p.project, project)).cloned().collect::<Vec<_>>()) {
+        after_merge(&p, Some(&place), None);
+    }
     let Ok(seen) = ask(project, &place, true) else { return };
     for v in seen.pulls.iter().filter(|v| v["auto"] == true && v["state"] == "open") {
         let number = v["number"].as_u64().unwrap_or(0);
         match v["step"].as_str() {
-            Some("ready") => if let Err(why) = merge(project, &Which::Number(number, Some(&place.repo)), How::default(), None) {
-                eprintln!("[pulls] #{number} did not merge by itself: {why}");
-            },
+            // refused although its checks passed (a merge queue, a rule of the repository): said once, and left to the user
+            Some("ready") => if let Err(why) = merge(project, &Which::Number(number, Some(&place.repo)), How::default(), None)
+                && let Some(p) = note_for(project, v) { change(&p, |p| (p.auto, p.held) = (false, why)); },
             Some("running" | "waiting") => {}
             // it needs someone first: a failed check, a conflict, a review
             _ => if let Some(p) = note_for(project, v) { change(&p, |p| p.auto = false); },
