@@ -7,7 +7,7 @@ import { sayChip } from "./notice";
 import { at, bare, machineOf, nameOf, withM } from "./route";
 
 export type Stage = "wait" | "copy" | "go";
-type Pending = { to: string; stage: Stage; move: string; copied?: [number, number]; held?: boolean; going?: boolean };
+type Pending = { to: string; stage: Stage; move: string; source?: string; copied?: [number, number]; held?: boolean; going?: boolean };
 const pending: Record<string, Pending> = {};
 
 export const movingTo = (id: string): string | null => (id in pending ? pending[id].to : null);
@@ -42,9 +42,10 @@ export async function moveChat(id: string, to: string) {
     : ok.signed_out ? `${ok.name || "Its AI"} isn't signed in on ${nameOf(to)}. Sign in there in Settings, Connections, first.`
     : "";
   if (why) { cut(id); sayChip(why + " The chat stays where it is."); return; }
-  const r = await call(from, { action: "hold", agent: bare(id), on: true, move: want.move });
+  const r = await call(from, { action: "hold", agent: bare(id), on: true, workspace: true, move: want.move });
   if (pending[id] !== want) return;
   if (!r?.ok) { cut(id); sayChip(r?.error || `Couldn't reach ${nameOf(from)}. The chat stays where it is.`); return; }
+  want.source = r.source;
   want.held = true;
   if (!p.busy) await go(id);
 }
@@ -62,15 +63,22 @@ async function go(id: string, tries = 0) {
   const proj = typeof p?.project?.path === "string" ? p.project.path : "";
   let there: string | null = null, replaced = 0;
 
-  if (proj) {
+  if (want.source || proj) {
     want.stage = "copy"; poke();
-    const renew = setInterval(() => call(from, { action: "hold", agent: bare(id), on: true, move: want.move }), 60000);
+    const hold = () => call(from, { action: "hold", agent: bare(id), on: true, workspace: true, move: want.move });
+    // A long reply can outlast the source lease before we even start listing files.
+    if (want.source) {
+      const fresh = await hold();
+      if (pending[id] !== want) return;
+      if (!fresh?.ok || fresh.source !== want.source) return abortMove(id, fresh?.error || "The chat’s workspace changed. Try the move again.");
+    }
+    const renew = setInterval(hold, 60000);
     const job = newMove();
     const ask = setInterval(async () => {
       const r = await api("/api/project-copy", { action: "progress", job }).catch(() => null);
       if (pending[id] === want && want.stage === "copy" && r?.ok) { want.copied = [r.done, r.total]; poke(); }
     }, 1000);
-    const c = await api("/api/project-copy", { action: "copy", from, path: bare(proj), to, job }).catch(() => null);
+    const c = await api("/api/project-copy", { action: "copy", from, path: want.source || bare(proj), to, job }).catch(() => null);
     clearInterval(renew); clearInterval(ask);
     if (pending[id] !== want) return;
     if (!c?.ok) return abortMove(id, `${c?.error || `Couldn't copy the project's files to ${nameOf(to)}.`} The chat stays on ${nameOf(from)}.`);

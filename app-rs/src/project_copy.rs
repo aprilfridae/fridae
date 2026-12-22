@@ -77,18 +77,38 @@ fn hash_of(path: &Path) -> std::io::Result<String> {
 
 /// The project's files, but for what stays behind. Links are not followed.
 pub fn list(root: &Path) -> Result<Vec<File>, String> {
+    list_files(root, false)
+}
+
+// A linked checkout contains a .git pointer to a different machine's repository.
+// Do not overwrite the receiving project's history, hooks, sign-ins or configuration.
+fn workspace_private(rel: &str) -> bool {
+    rel.split('/').any(|p| p.eq_ignore_ascii_case(".git") || p.eq_ignore_ascii_case("shared.env"))
+        || crate::chat_tree::looks_secret(&rel.to_ascii_lowercase())
+}
+
+fn list_files(root: &Path, workspace: bool) -> Result<Vec<File>, String> {
     if !root.is_dir() {
         return Err(format!("{} isn't there.", root.display()));
     }
     let mut out = Vec::new();
     let mut todo = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = todo.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for e in entries.flatten() {
-            let Ok(kind) = e.file_type() else { continue };
-            let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
+        let unreadable = || format!("Couldn't list {}.", dir.display());
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) if !workspace => continue,
+            Err(_) => return Err(unreadable()),
+        };
+        for entry in entries {
+            let Ok(e) = entry else { if workspace { return Err(unreadable()); } continue };
+            let Ok(kind) = e.file_type() else { if workspace { return Err(unreadable()); } continue };
+            let Some(name) = e.file_name().to_str().map(str::to_string) else {
+                if workspace { return Err("A workspace file name can't be copied to another computer.".into()); }
+                continue;
+            };
             let rel = format!("{prefix}{name}");
-            if kind.is_symlink() || skipped(&rel, kind.is_dir(), &dir) {
+            if kind.is_symlink() || (workspace && workspace_private(&rel)) || skipped(&rel, kind.is_dir(), &dir) {
                 continue;
             }
             if kind.is_dir() {
@@ -288,9 +308,20 @@ fn refused(why: impl Into<String>) -> Value {
 /// computer's list is read or written.
 pub fn api(body: &Value) -> Value {
     let path = body["path"].as_str().unwrap_or("").to_string();
+    // The page's coordinator may be either peer or a third computer. Only
+    // the source can resolve its local workspace lease.
+    if body["action"] == "copy" { return copy(body); }
+    if let Some(key) = path.strip_prefix("fridae-workspace:") {
+        if !matches!(body["action"].as_str(), Some("list" | "read")) {
+            return refused("A moving workspace is read-only.");
+        }
+        return match crate::agents::moving_workspace(key) {
+            Ok((project, root)) => on_root(&project, &root, body, true),
+            Err(e) => refused(e),
+        };
+    }
     let known = !path.is_empty() && projects::known(&path);
     match body["action"].as_str().unwrap_or("") {
-        "copy" => copy(body),
         // how far a copy this app is running has got (`copy` with that `job`), for the page while it waits
         "progress" => match PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).get(body["job"].as_str().unwrap_or("")) {
             Some(&(done, total)) => ok(json!({"done": done, "total": total})),
@@ -307,9 +338,12 @@ pub fn api(body: &Value) -> Value {
 
 /// `list`, `target` (its answer), `read` and `write` on the project at `path` (checked by the caller).
 pub fn on(path: &str, body: &Value) -> Value {
-    let root = Path::new(path);
+    on_root(path, Path::new(path), body, false)
+}
+
+fn on_root(path: &str, root: &Path, body: &Value, workspace: bool) -> Value {
     match body["action"].as_str().unwrap_or("") {
-        "list" | "target" => match list(root) {
+        "list" | "target" => match if workspace { list_files(root, true) } else { list(root) } {
             Ok(files) => {
                 let d = projects::describe(path);
                 // (whether this computer's folders tell capital letters apart, for `case_clash`)
@@ -326,6 +360,7 @@ pub fn on(path: &str, body: &Value) -> Value {
                 if total > PIECE {
                     return refused("Too much at once.");
                 }
+                if workspace && workspace_private(rel) { return refused("That file stays on this computer."); }
                 match read_piece(root, rel, offset, len) {
                     Ok(b) => out.push(json!(B64.encode(b))),
                     Err(e) => return refused(e),

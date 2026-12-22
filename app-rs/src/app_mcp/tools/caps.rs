@@ -40,7 +40,14 @@ fn short_list(models: &[(String, String)], search: Option<&str>) -> (Vec<Value>,
 /// tools after the app starts (empty until then).
 fn catalog(ai: &str) -> Vec<(String, String)> {
     match ai {
-        "claude" => crate::agents::MODELS.iter().map(|m| (m.to_string(), capitalized(m))).collect(),
+        "claude" => {
+            let live = crate::claude_live::models();
+            if live.is_empty() {
+                crate::agents::MODELS.iter().map(|m| (m.to_string(), capitalized(m))).collect()
+            } else {
+                live
+            }
+        }
         "gemini" => crate::antigravity::models().to_vec(),
         "chatgpt" => crate::codex::models(),
         "cursor" => crate::cursor::models(),

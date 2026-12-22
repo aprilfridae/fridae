@@ -11,6 +11,7 @@ pub mod projects;
 pub mod settings;
 pub mod theme;
 mod swarm;
+pub(super) use swarm::failure_label as swarm_failure_label;
 
 use serde_json::{Map, Value, json};
 

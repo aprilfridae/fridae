@@ -207,7 +207,13 @@ pub fn discard_copy(project: &Path, tree: &ChatTree, head: &str) {
 
 // The Git runner returns capped text. Never treat an incomplete list as all files.
 fn names(project: &Path, args: &[&str]) -> Result<String, String> {
-    let files = checked(project, args)?;
+    let files = if args.first() == Some(&"diff") {
+        let (ok, out) = projects::git_diff_names(project, args);
+        if !ok { return Err(format!("Git could not list the project changes. {out}")); }
+        out
+    } else {
+        checked(project, args)?
+    };
     if (!files.is_empty() && !files.ends_with('\0')) || files.contains('\u{fffd}') || files.len() >= 4 * 1024 * 1024 {
         return Err("Git could not list every changed file safely. Check the project before retrying.".into());
     }
@@ -262,7 +268,9 @@ fn copy_changes(project: &Path, top: &Path, tree: &ChatTree, head: &str) -> Resu
     let patch = git_dir.join("fridae-transfer.patch");
     let staged = layer(project, dest, &patch, head, true, true)?;
     let unstaged = layer(project, dest, &patch, head, false, true)?;
-    let untracked = ["ls-files", "--others", "--exclude-standard", "-z", "--", "."];
+    // A package installation can contain thousands of generated links. Leave
+    // it out of both snapshots. Tracked files still travel via the Git layers.
+    let untracked = ["ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude,glob)**/node_modules/**"];
     let files = names(project, &untracked)?;
     let mut digest = Sha256::new();
     digest.update(&staged);
@@ -551,6 +559,21 @@ mod tests {
         git(&dir, &["add", "-A"]);
         git(&dir, &["-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-q", "-m", "First"]);
         dir
+    }
+
+    #[test]
+    fn workers_skip_untracked_installations_but_keep_real_source_files() {
+        let dir = repo("swarm-installed-deps");
+        let bin = dir.join("web/node_modules/.bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(dir.join("web/index.html"), "draft").unwrap();
+        fs::write(bin.join("shim.js"), "generated").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("shim.js", bin.join("shim")).unwrap();
+        let (tree, head, _) = copy_for_worker(&dir, "site").unwrap();
+        assert!(tree.folder().join("web/index.html").is_file());
+        assert!(!tree.folder().join("web/node_modules").exists());
+        discard_copy(&dir, &tree, &head);
     }
 
     #[test]

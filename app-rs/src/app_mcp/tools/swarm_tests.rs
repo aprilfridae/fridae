@@ -31,7 +31,10 @@ fn worktree_swarm_uses_separate_owned_branches_from_the_lead_and_replays() {
     a.want_tree(true).unwrap();
     a.ready_tree("my lead");
     let lead = a.tree().unwrap();
-    fs::write(lead.folder().join("track"), "lead edits").unwrap();
+    // A Windows checkout after editing web files with LF line endings.
+    git(&["config", "core.autocrlf", "true"]);
+    git(&["config", "core.safecrlf", "warn"]);
+    fs::write(lead.folder().join("track"), "lead edits\n").unwrap();
     fs::write(lead.folder().join("notes"), "local").unwrap();
     fs::write(lead.folder().join(".env"), "private").unwrap();
     a.set_running_for_test(true);
@@ -62,8 +65,8 @@ fn worktree_swarm_uses_separate_owned_branches_from_the_lead_and_replays() {
         assert_eq!(worker.tree_api("status")["state"]["borrowed"], false);
         let path = tree.folder();
         assert_eq!(
-            fs::read_to_string(path.join("track")).unwrap(),
-            "lead edits"
+            fs::read_to_string(path.join("track")).unwrap().replace("\r\n", "\n"),
+            "lead edits\n"
         );
         assert_eq!(fs::read_to_string(path.join("notes")).unwrap(), "local");
         assert!(!path.join(".env").exists());
@@ -130,7 +133,7 @@ fn worktree_swarm_uses_separate_owned_branches_from_the_lead_and_replays() {
     assert_eq!(fs::read_to_string(root.join("track")).unwrap(), "original");
     assert_eq!(
         fs::read_to_string(lead.folder().join("track")).unwrap(),
-        "lead edits"
+        "lead edits\n"
     );
     git(&["worktree", "remove", "--force", &lead.path]);
     drop_chat(&a);
@@ -150,6 +153,8 @@ fn worktree_swarm_rejects_invalid_batches_and_never_starts_in_the_shared_folder(
             .1
             .contains("Git")
     );
+    let failed = a.log_snapshot().into_iter().rev().find(|e| e["kind"] == "apptool" && e["status"] == "failed").unwrap();
+    assert!(failed["label"].as_str().unwrap().contains("Git"), "{failed}");
     assert!(git_in(Path::new(&dir), &["init", "-q", "-b", "main"]).0);
     assert!(
         err(&call(&a, "worktree_swarm", start.clone()))

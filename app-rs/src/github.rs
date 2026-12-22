@@ -538,9 +538,13 @@ fn config_problem(dir: &Path, remote: &str) -> Option<String> {
 }
 
 fn check_target(dir: &Path, repo: &str, remote: &str) -> Result<(), String> {
-    let login = user()["login"].as_str().map(str::to_string).ok_or("Fridae doesn't know yet which GitHub account is connected. Try again in a moment.")?;
+    check_owner(dir, repo, remote, &user())
+}
+
+fn check_owner(dir: &Path, repo: &str, remote: &str, who: &Value) -> Result<(), String> {
+    let login = who["login"].as_str().ok_or("Fridae doesn't know yet which GitHub account is connected. Try again in a moment.")?;
     let owner = repo.split('/').next().unwrap_or("");
-    if !owner.eq_ignore_ascii_case(&login) {
+    if !owner.eq_ignore_ascii_case(login) {
         return Err(format!("This project's GitHub copy ({repo}) belongs to {owner}, not to the connected account ({login}), so Fridae won't push it."));
     }
     if let Some(why) = config_problem(dir, remote) { return Err(why); }
@@ -734,6 +738,42 @@ pub fn push(path: &str) -> Value {
     })
 }
 
+// A new private project may be pinned before its first push. Ask Git for
+// remote heads using the same isolated transport as push, never project config.
+fn pr_base(dir: &Path, repo: &str, branch: &str, base: &str, token: &str) -> Result<String, String> {
+    if !matches!(base, "main" | "master") { return Ok(base.into()); }
+    let commit = |name: &str| {
+        let (ok, sha) = git_out(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}^{{commit}}")]);
+        let sha = sha.trim();
+        (ok && matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_string())
+    };
+    let head = commit(branch).ok_or("Fridae could not read the branch to send.")?;
+    let own = push_repo(dir, &head).ok_or("Fridae could not prepare the branch.")?;
+    let url = format!("{}/{repo}.git", web_base());
+    let trade = open_trade(token.into()).ok_or(REFUSED)?;
+    let (ok, heads, _) = git_parts(&own.0, &["ls-remote", "--heads", "--", &url], Some(&trade.env));
+    drop(trade);
+    if !ok { return Err("Could not check the branches on GitHub. Nothing was pushed.".into()); }
+    let has = |name: &str| heads.lines().any(|line| line.ends_with(&format!("\trefs/heads/{name}")));
+    if has(base) { return Ok(base.into()); }
+    let other = if base == "master" { "main" } else { "master" };
+    if has(other) && other != branch { return Ok(other.into()); }
+    if !heads.trim().is_empty() || branch == "main" {
+        return Err(format!("GitHub doesn't have the {base} branch yet. Push the project, then try again."));
+    }
+    // Publish only a base already in the proposed history. An empty expected
+    // value requires the remote ref still to be absent if another push raced us.
+    let start = commit(base).ok_or("The project's starting branch is missing.")?;
+    if start == head || !git_out(&own.0, &["merge-base", "--is-ancestor", &start, &head]).0 {
+        return Err("The project needs a starting commit shared with the chat and new changes to propose.".into());
+    }
+    let trade = open_trade(token.into()).ok_or(REFUSED)?;
+    if !git(&own.0, &["push", "--force-with-lease=refs/heads/main:", "--", &url, &format!("{start}:refs/heads/main")], Some(&trade.env)).0 {
+        return Err("Could not create main on the empty GitHub repository. The chat branch was not sent.".into());
+    }
+    Ok("main".into())
+}
+
 /// Opens a pull request on the project's GitHub copy from `branch` into `base`: T3 Code's "Create PR", for a chat
 /// that works on a branch of its own (a chat's worktree). The branch goes up first, the same way Push sends one.
 /// When a request from that branch is already open, the new commits go to it and its page comes back instead of a
@@ -743,21 +783,33 @@ pub fn pull_request(path: &str, branch: &str, base: &str, title: &str, body: &st
     if running(path) { return json!({"ok": false, "busy": true, "text": BUSY}); }
     if !known_project(path) { return fail("That folder is not one of your projects."); }
     if !crate::projects::git_installed() { return fail("Git is not installed. Get it from https://git-scm.com and reopen the app."); }
-    let Some(token) = read_token() else { return fail(NOT_CONNECTED) };
+    let oauth = read_token();
+    let shared = oauth.is_none();
+    let Some(token) = oauth.or_else(crate::shared_env::shared_github_token) else { return fail(NOT_CONNECTED) };
     let Some((repo, remote)) = target_of(path) else { return fail(NOT_PUT) };
     if !branch_ok(branch) || !branch_ok(base) { return fail("Fridae won't send a branch with that name."); }
     if branch == base {
         return fail("This chat works on the project's own branch, so there is nothing to propose. Start a chat in its own worktree to open a pull request from it.");
     }
     let dir = PathBuf::from(path);
-    if let Err(why) = check_target(&dir, &repo, &remote) { return fail(&why); }
+    if !shared && let Err(why) = check_target(&dir, &repo, &remote) { return fail(&why); }
     let title = match crate::store_util::sanitize_single_line(title, 200) {
         t if t.trim().is_empty() => format!("Changes from {branch}"),
         t => t,
     };
     let (branch, base, body) = (branch.to_string(), base.to_string(), crate::store_util::clamp_chars(body, 60_000));
     start_linked_job(path, &format!("Opening a pull request on {repo}..."), move || {
-        if let Err(why) = check_target(&dir, &repo, &remote) { return (false, why, None); }
+        let who = if shared {
+            match api("GET", "/user", &token, None) {
+                Ok((200, who)) => who,
+                _ => return (false, "Could not verify the shared GitHub account. Nothing was pushed.".into(), None),
+            }
+        } else { user() };
+        if let Err(why) = check_owner(&dir, &repo, &remote, &who) { return (false, why, None); }
+        let base = match pr_base(&dir, &repo, &branch, &base, &token) {
+            Ok(name) => name,
+            Err(why) => return (false, why, None),
+        };
         let (sent, line) = push_branch(&dir, &repo, &remote, &branch, token.clone());
         if !sent { return (false, line, None); }
         open_pull(&repo, &branch, &base, &title, &body, &token)
@@ -1568,6 +1620,49 @@ pub(crate) mod tests {
         sh_git(dir, &if new { vec!["checkout", "-q", "-b", branch] } else { vec!["checkout", "-q", branch] });
         commit_more(dir);
         sh_git(dir, &["checkout", "-q", "main"]);
+    }
+
+    #[test]
+    fn portfolio_pr_uses_shared_login_and_existing_main_for_local_master() {
+        let (_held, s) = setup(&[], vec![]);
+        let path = project(&s);
+        let dir = Path::new(&path);
+        signed_in();
+        put(&path, "portfolio", true);
+        assert_eq!(finished(&path)["ok"], true);
+        disconnect();
+        sh_git(dir, &["branch", "master"]);
+        on_branch(dir, "fridae/site", true);
+        let file = crate::shared_env::path();
+        fs::write(&file, format!("GH_TOKEN={TOKEN}\n")).unwrap();
+        let v = pull_request(&path, "fridae/site", "master", "Site", "");
+        fs::remove_file(file).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        let last = finished(&path);
+        assert_eq!(last["ok"], true, "{last}");
+        assert!(!last.to_string().contains(TOKEN));
+        assert!(!connected(), "no extra OAuth token saved");
+        let log = s.log.lock().unwrap();
+        let body = &log.iter().find(|(_, p, _)| p == "/repos/tester/portfolio/pulls").unwrap().2;
+        assert_eq!(serde_json::from_str::<Value>(body).unwrap()["base"], "main");
+    }
+
+    #[test]
+    fn portfolio_pr_seeds_an_empty_remote_before_the_chat_branch() {
+        let (_held, s) = setup(&[], vec![]);
+        let path = project(&s);
+        let dir = Path::new(&path);
+        signed_in();
+        let bare = s.repos.join("tester/empty.git");
+        sh_git(&s.repos.join("tester"), &["init", "-q", "--bare", "empty.git"]);
+        sh_git(dir, &["remote", "add", "origin", &format!("{}/tester/empty.git", s.url)]);
+        assert!(pin(&path, "tester/empty", "origin"));
+        on_branch(dir, "fridae/site", true);
+        let v = pull_request(&path, "fridae/site", "main", "Site", "");
+        assert_eq!(v["ok"], true, "{v}");
+        let last = finished(&path);
+        assert_eq!(last["ok"], true, "{last}");
+        assert_eq!(sh_git(&bare, &["rev-parse", "main"]), sh_git(dir, &["rev-parse", "main"]));
     }
 
     #[test]

@@ -78,6 +78,33 @@ fn schema() -> Value {
     )
 }
 
+// Activity is saved and synced. Keep raw Git diagnostics, paths and task
+// arguments in the private tool response, not the visible error card.
+pub(in crate::app_mcp) fn failure_label(f: &Failure) -> &'static str {
+    let message = f.message.as_str();
+    if message.contains("no commits yet") {
+        "Git needs a first commit before workers can start."
+    } else if message.starts_with("Git or jj workspace unavailable") {
+        "The project needs an available Git or jj workspace to start workers."
+    } else if message.starts_with("Cannot safely copy") {
+        "A file, link or nested repository blocked the isolated copy."
+    } else if message.contains("changed during") {
+        "The project changed while workers were being prepared. Retry when edits finish."
+    } else if message.contains("Git conflicts") {
+        "Resolve the Git conflicts before starting workers."
+    } else if message.starts_with("Git could not") {
+        "Git could not prepare an isolated copy of the project changes."
+    } else if f.code == "cancelled" {
+        "The swarm was cancelled or the lead checkout changed."
+    } else if f.code == "run_not_found" {
+        "This chat no longer has that swarm."
+    } else if f.code == "capability_denied" {
+        "This chat cannot start the requested workers."
+    } else {
+        "Could not run the swarm. Check the project, worker settings and task details."
+    }
+}
+
 fn invalid(msg: impl Into<String>) -> Failure {
     fail("invalid_request", msg)
 }

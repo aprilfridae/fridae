@@ -422,6 +422,7 @@ fn blender_found() -> bool {
 pub(crate) fn status() -> Value {
     static CAPS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(crate::caps::table);
     static WORK_DIR_STR: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| PATHS.work.display().to_string());
+    crate::claude_live::refresh_models();
     codex::refresh_models();
     cursor::refresh_models(); // asks Cursor again while its list is empty (signed out or offline when the app started)
     opencode::refresh_models();
@@ -1366,7 +1367,7 @@ fn post(path: &str, body: Value) -> Reply {
             let (id, mv) = (text_of("agent"), text_of("move"));
             let answer = match text_of("action").as_str() {
                 "check" => Ok(agents::move_check(&text_of("ai"))),
-                "hold" => agents::hold_for_move(&id, flag("on"), &mv).map(|()| json!({})),
+                "hold" => agents::hold_for_move(&id, flag("on"), &mv, flag("workspace")).map(|source| json!({"source": source})),
                 "out" => agents::move_out(&id, &mv).map(|mut chat| {
                     chat["from"] = rc::identity()["name"].clone();
                     json!({"chat": chat})

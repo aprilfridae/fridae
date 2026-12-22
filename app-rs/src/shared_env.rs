@@ -236,6 +236,24 @@ fn discover() -> Vec<(String, String)> {
     vars
 }
 
+/// Use explicit shared credentials, then the same current sources as the managed
+/// block. Never resurrect a disconnected OAuth token from an old generated block.
+pub(crate) fn shared_github_token() -> Option<String> {
+    if let Ok(text) = fs::read_to_string(path()) {
+        let pairs = parse(&strip_managed_block(&text));
+        for key in ["GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PERSONAL_ACCESS_TOKEN"] {
+            if let Some((_, value)) = pairs.iter().rev().find(|(k, _)| k == key)
+                && !value.trim().is_empty() {
+                return Some(value.trim().to_string());
+            }
+        }
+    }
+    #[cfg(test)]
+    return None;
+    #[cfg(not(test))]
+    host_github_token().or_else(|| mcp_env("GITHUB_PERSONAL_ACCESS_TOKEN"))
+}
+
 pub(crate) fn host_github_token() -> Option<String> {
     for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Some(v) = env::var(key).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {

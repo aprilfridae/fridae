@@ -8851,8 +8851,8 @@ fn cannot_move(agent: &Agent) -> Option<&'static str> {
     if !helpers_of(&agent.id).is_empty() || agent.lock().team.is_some() {
         return Some("This chat has experts working for it, so it stays on this computer.");
     }
-    if agent.lock().tree.is_some() {
-        return Some("This chat works in its own worktree on this computer, so it stays here. Open its pull request from its branch, then carry on from there.");
+    if agent.lock().tree_borrowed {
+        return Some("A borrowed workspace stays with the chat that owns it.");
     }
     None
 }
@@ -8860,16 +8860,24 @@ fn cannot_move(agent: &Agent) -> Option<&'static str> {
 const MOVE_LEASE: f64 = 300.0;
 
 /// Hold or release a chat while it is being moved to another computer.
-pub fn hold_for_move(id: &str, on: bool, mv: &str) -> Result<(), String> {
+pub fn hold_for_move(id: &str, on: bool, mv: &str, workspace: bool) -> Result<Option<String>, String> {
     let agent = get(&paths::base_name(id)).ok_or("That chat is gone.")?;
     if on && let Some(why) = cannot_move(&agent) {
         return Err(why.into());
     }
+    let mut source = None;
     {
         let mut st = agent.lock();
         let live = st.moving && paths::now_secs() < st.move_until;
         if live && !mv.is_empty() && st.move_id.as_deref().is_some_and(|m| m != mv) {
             return Err(if on { "This chat is already moving." } else { "This chat is moving with another window." }.into());
+        }
+        if on && (st.tree.is_some() || st.tree_wanted) {
+            if !workspace || mv.is_empty() || !mv.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err("Refresh this window to move the chat with its workspace.".into());
+            }
+            // Older coordinators already forward the source path unchanged on list and read.
+            source = Some(format!("fridae-workspace:{mv}:{}", agent.id));
         }
         st.moving = on;
         st.move_id = (on && !mv.is_empty()).then(|| mv.to_string());
@@ -8886,7 +8894,30 @@ pub fn hold_for_move(id: &str, on: bool, mv: &str) -> Result<(), String> {
             agent.send_held(held);
         }
     }
-    Ok(())
+    Ok(source)
+}
+
+/// Resolve an opaque copy source only during this particular chat's live move.
+/// Never take a filesystem path from the caller or fall back to the main checkout.
+pub(crate) fn moving_workspace(key: &str) -> Result<(String, PathBuf), String> {
+    let expired = "This workspace is no longer being moved.";
+    let (mv, id) = key.split_once(':').ok_or(expired)?;
+    let agent = get(id).ok_or(expired)?;
+    let (project, tree) = {
+        let st = agent.lock();
+        if mv.is_empty() || !st.moving || st.move_id.as_deref() != Some(mv) || paths::now_secs() >= st.move_until {
+            return Err(expired.into());
+        }
+        if working(&st) { return Err("Wait for the chat to finish before copying its files.".into()); }
+        (st.project.clone().ok_or("The chat has no project.")?, st.tree.clone().ok_or("The workspace is missing.")?)
+    };
+    let root = Path::new(&tree.path);
+    let folder = root.join(&tree.sub);
+    if !crate::chat_tree::under_root(root) || !tree.present() || !folder.is_dir()
+        || !crate::chat_tree::canon(&folder).starts_with(crate::chat_tree::canon(root)) {
+        return Err("The chat's workspace folder is missing or outside its checkout.".into());
+    }
+    Ok((project, folder))
 }
 
 /// Check whether this computer can receive a moved chat on `ai` (or its fallback default AI).
@@ -8925,6 +8956,9 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value, String> {
         .collect();
     let summary = st.handover_summary.as_ref().map(Stored::json);
     let mut out = json!({"id": agent.id, "name": st.name, "ai": ai, "model": st.model, "events": st.log, "handover": handover, "handover_summary": summary, "queued": queued});
+    if st.tree.is_some() && (mv.is_empty() || paths::now_secs() >= st.move_until) {
+        return Err("Move the chat with its workspace from the computer menu.".into());
+    }
     let (session, account, waiting) = (st.session.clone(), st.account_name.clone(), st.carry.is_some());
     drop(st);
     let native = if waiting { carry::Native::load(&carried_dir(&agent.id)) } else { session.and_then(|s| carry::export(&ai, &s, account.as_deref())) };

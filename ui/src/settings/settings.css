@@ -154,6 +154,7 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .rm-left { font-variant-numeric: tabular-nums; }
 .sr-status.rm-error { color: var(--warn); }
 .field.ca-in { flex: none; width: 160px; font-variant-numeric: tabular-nums; }
+.ca-there .g-row small { font-size: 12px; }
 .sk-left p { margin: 0 0 4px; }
 .sk-left-list { margin: 0; padding-left: 18px; }
 .sk-left-list li { overflow-wrap: anywhere; }

@@ -371,7 +371,11 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cance
         Some(Ok(v)) => { row("done", format!("{} {}", labels.done, labels.detail), links); (ok_result(&v), true) }
         Some(Err(f)) => {
             let (status, word) = if f.code == "declined" { ("declined", "Declined") } else { ("failed", "Failed") };
-            row(status, format!("{word} to {} {}", lower_first(labels.action), labels.detail), links);
+            let mut label = format!("{word} to {} {}", lower_first(labels.action), labels.detail);
+            if def.name == "worktree_swarm" && status == "failed" {
+                label = tools::swarm_failure_label(&f).to_string();
+            }
+            row(status, label, links);
             (tool_failure(&f, swarm_poll), !refused)
         }
         None => { row("failed", format!("Failed to {} {}", lower_first(labels.action), labels.detail), links); (crash_result(), false) }

@@ -255,7 +255,7 @@ function BranchMenu({ p, proj, made }: { p: any; proj: string; made: any }) {
         <span class="tick" />
         <span class="mc-t">
           <b>{sending ? "Opening the pull request…" : "Commit, push & PR"}</b>
-          <small>{p.busy ? "When this reply is over." : st?.title ? `Commits what's left and opens “${st.title}” into ${made.base} on GitHub.` : `Commits what's left and opens a pull request into ${made.base} on GitHub.`}</small>
+          <small>{p.busy ? "When this reply is over." : st?.title ? `Commits remaining changes and opens “${st.title}” on GitHub.` : "Commits remaining changes and opens a pull request on GitHub."}</small>
         </span>
       </button>
     </div>

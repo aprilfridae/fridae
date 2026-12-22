@@ -108,10 +108,17 @@ fn run_git_retry_lock(dir: &Path, args: &[&str]) -> (bool, String) {
 }
 
 fn run_git_bounded(dir: &Path, args: &[&str], cap: u64) -> (bool, String) {
-    run_git_with_timeout(dir, args, cap, GIT_TIMEOUT)
+    run_git_with_timeout(dir, args, cap, GIT_TIMEOUT, false)
 }
 
-fn run_git_with_timeout(dir: &Path, args: &[&str], cap: u64, timeout: Duration) -> (bool, String) {
+/// A successful NUL-delimited diff is data, even when Git emits a line-ending
+/// warning on stderr. Never append diagnostics to the final filename.
+pub(crate) fn git_diff_names(dir: &Path, args: &[&str]) -> (bool, String) {
+    debug_assert!(args.contains(&"--name-only") && args.contains(&"-z"));
+    run_git_with_timeout(dir, args, GIT_READ_CAP, GIT_TIMEOUT, true)
+}
+
+fn run_git_with_timeout(dir: &Path, args: &[&str], cap: u64, timeout: Duration, data: bool) -> (bool, String) {
     let mut cmd = Command::new("git");
     cmd.args(GIT_SAFE).args(args).current_dir(dir)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
@@ -146,6 +153,9 @@ fn run_git_with_timeout(dir: &Path, args: &[&str], cap: u64, timeout: Duration) 
     if timed_out { return (false, "Git timed out while running.".to_string()); }
     match status {
         Ok(s) => {
+            if data && s.success() {
+                return (true, String::from_utf8_lossy(&stdout).into_owned());
+            }
             let mut text = String::from_utf8_lossy(&stdout).trim_end().to_string();
             let err = String::from_utf8_lossy(&stderr).trim().to_string();
             if !err.is_empty() { text = if text.is_empty() { err } else { format!("{text}\n{err}") }; }

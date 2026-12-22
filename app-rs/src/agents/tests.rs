@@ -2236,7 +2236,40 @@ fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
     assert_eq!(b.tree(), Some(tree.clone()));
     let told: Vec<Value> = BUS.after(n, 0.0).into_iter().filter(|e| e["agent"] == b.id.as_str() && e["kind"] == "tree").collect();
     assert_eq!(told.last().map(|e| e["tree"]["branch"].clone()), Some(json!(tree.branch)), "the page learns its branch when it opens again");
-    assert!(cannot_move(&b).is_some_and(|w| w.contains("own worktree")), "its work is in a folder on this computer");
+    assert_eq!(cannot_move(&b), None, "an independent chat can carry its own files");
+    // Old pages must never copy the unrelated project root in place of this chat.
+    assert!(hold_for_move(&b.id, true, "abc", false).is_err());
+    let src = hold_for_move(&b.id, true, "abc", true).unwrap().unwrap();
+    let dst = paths::test_dir("moved-worktree");
+    let _ = fs::remove_dir_all(&dst);
+    fs::create_dir_all(dst.join(".git")).unwrap();
+    fs::write(dst.join(".git/config"), "destination").unwrap();
+    fs::write(tree.folder().join("shop.luau"), "work in progress").unwrap();
+    fs::write(tree.folder().join("new.txt"), "untracked").unwrap();
+    fs::write(tree.folder().join(".env"), "fixture").unwrap();
+    let request = |v: Value| crate::project_copy::api(&v);
+    let receive = |v: Value| {
+        if v["action"] == "target" { assert_eq!(v["name"], paths::base_name(&project)); }
+        crate::project_copy::on(dst.to_str().unwrap(), &v)
+    };
+    let coordinator = request(json!({"action":"copy","path":src,"from":"","to":""}));
+    assert_eq!(coordinator["error"], "That's the same computer.");
+    let copied = crate::project_copy::copy_with(&request, &receive, &src);
+    assert_eq!(copied["ok"], true, "{copied}");
+    assert_eq!(fs::read_to_string(dst.join("shop.luau")).unwrap(), "work in progress");
+    assert_eq!(fs::read_to_string(dst.join("new.txt")).unwrap(), "untracked");
+    assert_eq!(fs::read_to_string(dst.join(".git/config")).unwrap(), "destination");
+    assert!(!dst.join(".env").exists());
+    assert_eq!(request(json!({"action":"write","path":src}))["ok"], false);
+    for name in [".git", "./.git", ".env"] {
+        assert_eq!(request(json!({"action":"read","path":src,"pieces":[[name,0,1]]}))["ok"], false);
+    }
+    assert!(move_out(&b.id, "abc").is_ok());
+    hold_for_move(&b.id, false, "abc", true).unwrap();
+    assert_eq!(request(json!({"action":"list","path":src}))["ok"], false);
+    fs::remove_file(tree.folder().join("new.txt")).unwrap();
+    fs::remove_file(tree.folder().join(".env")).unwrap();
+    fs::write(tree.folder().join("shop.luau"), "local price = 10\n").unwrap();
     // a pull request goes only from the chat's own branch
     let in_tree = |args: &[&str]| assert!(projects::git_in(Path::new(&tree.path), args).0, "git {args:?}");
     in_tree(&["checkout", "-q", "--detach"]);
@@ -2725,7 +2758,7 @@ fn what_waited_is_claimed_as_it_is_taken_so_a_message_meanwhile_waits_behind_it(
         st.queue.push(("q-1".into(), "first".into(), Ask::default()));
     }
     // a move that was given up: what waited for it goes now, a moment later (`send_held`)
-    hold_for_move(&a.id, false, "").unwrap();
+    hold_for_move(&a.id, false, "", false).unwrap();
     assert!(a.busy(), "claimed for what waited, in the same step it was taken");
     a.ask("second", &Ask::default());
     assert_eq!(a.st.lock().unwrap().queue.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(), ["second"], "waits behind it, never sent over it");

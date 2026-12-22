@@ -396,7 +396,7 @@ pub fn check(ai: &str, now: bool) {
             #[cfg(not(test))]
             save_boot_cache();
             #[cfg(not(test))]
-            if refresh_claude_models { crate::claude_live::refresh_models(); }
+            if refresh_claude_models { crate::claude_live::refresh_models_now(); }
             if again != Some(true) { break; }
             forced = true;
         }

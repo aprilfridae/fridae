@@ -1,15 +1,18 @@
 /* Settings, Chats: compaction thresholds, saved chats deletion/restore, and archived chats. */
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { useStore } from "../store";
+import { useStore, type Machine } from "../store";
 import { host } from "../host";
 import { aiName } from "../ai";
-import { ago, post } from "../util";
+import { at } from "../remote/route";
+import { ago, quiet } from "../util";
 import { Group } from "../ui/Group";
+import { Grow } from "../ui/MorphPane";
 import { Segmented } from "../ui/Segmented";
 import { SettingsRow } from "../ui/SettingsRow";
-import { Field, ListRow } from "../ui/controls";
+import { Field, ListRow, Press } from "../ui/controls";
 import { closeSetup } from "../windows";
+import { compactionOf, elsewhere, saveCompaction, saveOn, type Compaction } from "./compaction";
 
 const IDLE: [string, string][] = [["on_return", "When you return"], ["before_cache_expires", "Before the cache expires (beta)"], ["off", "Never"]];
 const commas = (n: number) => n.toLocaleString("en-US");
@@ -25,16 +28,35 @@ function readAfter(v: string): number | null | undefined {
   return n >= 100000 && n <= 1000000 ? n : undefined;
 }
 
+const listed = (ms: Machine[]) => ms.map((m) => m.name).join(", ").replace(/, ([^,]*)$/, " and $1");
+
+/* What each paired computer uses, asked when Settings opens and when one comes online. */
+function useSeen(machines: Machine[]) {
+  const open = useStore((s) => s.settings.open), [seen, setSeen] = useState<Record<string, Compaction | null>>({}), turn = useRef(0);
+  const online = machines.filter((m) => m.online);
+  useEffect(() => {
+    const asked = ++turn.current;
+    if (open) online.forEach(async (m) => {
+      const now = compactionOf(await quiet(at(m.id, "/api/status")));
+      if (asked === turn.current) setSeen((t) => ({ ...t, [m.id]: now }));
+    });
+  }, [open, online.map((m) => m.id).join()]);
+  // a save is newer than any answer still on its way
+  const told = (now: Record<string, Compaction>) => { turn.current++; setSeen((t) => ({ ...t, ...now })); };
+  return [seen, told] as const;
+}
+
 function LongChats() {
-  const status = useStore((s) => s.status), known = "compact_idle" in status || "compact_after" in status;
-  const idle = IDLE.some(([id]) => id === status.compact_idle) ? status.compact_idle : "on_return";
-  const after: number | null = typeof status.compact_after === "number" ? status.compact_after : null;
-  const [text, setText] = useState(after ? commas(after) : ""), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
+  const own = compactionOf(useStore((s) => s.status)), machines = useStore((s) => s.machines), known = !!own;
+  const [mine, setMine] = useState<Compaction>(own || { idle: "on_return", after: null }), [seen, told] = useSeen(machines);
+  useEffect(() => { if (own) setMine(own); }, [own?.idle, own?.after]);
+  const after = mine.after, idle = IDLE.some(([id]) => id === mine.idle) ? mine.idle : "on_return";
+  const [text, setText] = useState(after ? commas(after) : ""), [note, setNote] = useState(""), [missed, setMissed] = useState<string[]>([]), [busy, setBusy] = useState(false);
   useEffect(() => { setText(after ? commas(after) : ""); }, [after]);
-  const save = async (body: { idle?: string; after?: number | null }) => {
-    setBusy(true); const r = await post("/api/compact-settings", body); setBusy(false);
-    if (r?.error) { setNote(r.error); return false; }
-    setNote(""); await host.refresh(); return true;
+  const save = async (change: Partial<Compaction>) => {
+    setBusy(true); const r = await saveCompaction(change, machines); setBusy(false);
+    setNote(r.error); if (r.error) return false;
+    setMine((m) => ({ ...m, ...change })); told(r.saved); setMissed(r.missed); await host.refresh(); return true;
   };
   const saveAfter = async () => {
     const n = readAfter(text);
@@ -42,6 +64,19 @@ function LongChats() {
     if (n === after) { setText(n ? commas(n) : ""); setNote(""); return; }
     if (await save({ after: n })) setText(n ? commas(n) : "");
   };
+  const applyOn = async (m: Machine) => {
+    const now = await saveOn(m.id, mine);
+    if (now) told({ [m.id]: now });
+    setNote(now ? "" : `Couldn’t reach ${m.name}. Try again.`);
+  };
+  const { same, other } = elsewhere(mine, seen, machines);
+  const lost = machines.filter((m) => missed.includes(m.id) && !same.includes(m) && !other.includes(m));
+  const theirs = (c: Compaction) => [
+    c.after !== after && (c.after ? `Chats there compact after ${commas(c.after)} tokens.` : "Chats there compact at the AI’s default."),
+    c.idle !== mine.idle && `Compact idle chats: ${IDLE.find(([id]) => id === c.idle)?.[1] || c.idle}.`,
+  ].filter(Boolean).join(" ");
+  const hint = lost.length ? `Saved. Couldn’t reach ${listed(lost)}, so ${lost.length > 1 ? "they keep their" : "it keeps its"} own setting.`
+    : "Use 100,000 to 1,000,000 tokens. Leave blank for the AI’s default." + (same.length ? ` Also applies on ${listed(same)}.` : "");
   return (
     <Group id="set-compact" find="compact compaction context tokens summary idle cache long" title="Compaction">
       <SettingsRow id="set-compact-idle" title="Compact idle chats" desc="Applies to idle chats over 200,000 tokens."
@@ -50,8 +85,12 @@ function LongChats() {
       <SettingsRow id="set-compact-after" title="Compact after" labelFor="compact-after" desc="Compact sooner to use fewer tokens on long chats. The AI keeps a summary of what came before, so it may forget small details."
         ctl={<input class="field ca-in" id="compact-after" type="text" inputMode="numeric" autocomplete="off" spellcheck={false} placeholder="AI's default" disabled={!known} title="Use 100,000 to 1,000,000 tokens. Leave blank for the AI’s default." value={text}
           onInput={(e) => { setText((e.target as HTMLInputElement).value); if (note) setNote(""); }}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); saveAfter(); } }} onBlur={saveAfter} />}>
-        <p class={note ? "sr-status coffee-inline" : "sr-status"} id="compact-after-note" role="status">{note || "Use 100,000 to 1,000,000 tokens. Leave blank for the AI’s default."}</p>
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); saveAfter(); } }} onBlur={saveAfter} />}
+        after={machines.map((m) => <Grow key={m.id} cls="ca-there">{other.includes(m) ? (
+          <ListRow name={`${m.name} has its own settings`} line={theirs(seen[m.id]!)}>
+            <Press cls="pill" say={`Apply these settings on ${m.name}`} onPress={() => applyOn(m)}>Apply there too</Press>
+          </ListRow>) : null}</Grow>)}>
+        <p class={note ? "sr-status coffee-inline" : "sr-status"} id="compact-after-note" role="status">{note || hint}</p>
       </SettingsRow>
     </Group>
   );
