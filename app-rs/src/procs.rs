@@ -159,14 +159,14 @@ fn me() -> Value {
     .clone()
 }
 
-/// A process just started, once it is what it stays: a script begins as the `env` that looks its interpreter up.
+/// A process just started, once it is what it stays: for an instant it still shows the app's own command line, then none,
+/// and a script begins as the `env` that looks its interpreter up.
 fn settled(pid: u32) -> Option<(u32, String, String)> {
-    let began = Instant::now();
+    let (began, app) = (Instant::now(), me());
     loop {
-        // (right after its start Linux may have no command line for it yet)
         let found = describe(pid);
         let most = match &found {
-            Some((_, _, command)) if command.split(' ').next().is_some_and(|program| program.ends_with("/env")) => 50,
+            Some((_, _, command)) if app.str("command") == Some(command.as_str()) || command.split(' ').next().is_some_and(|program| program.ends_with("/env")) => 50,
             Some(_) => return found,
             None => 10,
         };
@@ -462,7 +462,7 @@ mod tests {
         // start time no longer matches (someone else's process now)
         let mut left = spawn("32");
         let mut other = spawn("31");
-        let (g, started, command) = describe(left.id()).unwrap();
+        let (g, started, command) = settled(left.id()).unwrap();
         let crashed = json!({"app": {"pid": 999_999, "started": "Mon Jan  1 00:00:00 2001", "command": "fridae"}, "processes": [
             {"owner": "test", "pid": left.id(), "pgid": g, "started": started, "command": command},
             {"owner": "test", "pid": other.id(), "pgid": other.id(), "started": "Mon Jan  1 00:00:00 2001", "command": "sleep 31"}]});
