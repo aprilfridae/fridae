@@ -61,6 +61,7 @@ mod signin;
 mod skills;
 mod skill_usage;
 mod paths;
+mod prelude;
 mod plugin;
 mod extensions;
 #[path = "../../official-plugins/registry.rs"]
