@@ -525,8 +525,7 @@ pub fn record_task_finished(agent_id: &str, task_id: &str, ok: bool, err: Option
         });
         Ok(Some(alert))
     })
-    .ok()
-    .flatten()
+    .unwrap_or_default()
     .flatten();
 
     if let Some((ag_id, ag_name, detail)) = tripped {
@@ -1177,31 +1176,20 @@ fn parse_text_field(
     }
 }
 
+fn given<'a>(body: &'a Value, field: &str) -> Option<&'a Value> { body.get(field).filter(|v| !v.is_null()) }
+
 fn parse_bool_field(body: &Value, field: &str, default: bool) -> Result<bool> {
-    match body.get(field) {
-        None | Some(Value::Null) => Ok(default),
-        Some(v) => v.as_bool().ok_or_else(|| format!("`{field}` must be a boolean.")),
-    }
+    given(body, field).map_or(Ok(default), |v| v.as_bool().ok_or_else(|| format!("`{field}` must be a boolean.")))
 }
 
 fn parse_u32_range(body: &Value, field: &str, default: u32, min: u32, max: u32) -> Result<u32> {
-    match body.get(field) {
-        None | Some(Value::Null) => Ok(default),
-        Some(v) => {
-            let n = v.as_i64().ok_or_else(|| format!("`{field}` must be an integer."))?;
-            if n < min as i64 || n > max as i64 {
-                bail!("`{field}` must be between {min} and {max}.");
-            }
-            Ok(n as u32)
-        }
-    }
+    let Some(v) = given(body, field) else { return Ok(default) };
+    let n = v.as_i64().ok_or_else(|| format!("`{field}` must be an integer."))?;
+    u32::try_from(n).ok().filter(|n| (min..=max).contains(n)).ok_or_else(|| format!("`{field}` must be between {min} and {max}."))
 }
 
 fn parse_u64_non_neg(body: &Value, field: &str, default: u64) -> Result<u64> {
-    match body.get(field) {
-        None | Some(Value::Null) => Ok(default),
-        Some(v) => v.as_u64().ok_or_else(|| format!("`{field}` must be a non-negative integer.")),
-    }
+    given(body, field).map_or(Ok(default), |v| v.as_u64().ok_or_else(|| format!("`{field}` must be a non-negative integer.")))
 }
 
 fn parse_request_string_list(

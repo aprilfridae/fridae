@@ -15,7 +15,7 @@ use crate::{
     cron_parse::{PipelineStage, StageResult, parse_schedule_str, parse_stages},
     limits,
     store_util::{
-        atomic_write_json, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool, set_opt_str,
+        Tick, atomic_write_json, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool, set_opt_str,
         set_u32_cap, trimmed,
     },
     task_queue::{git_run, git_stdout, run_shell_captured},
@@ -789,22 +789,11 @@ struct Store {
     routines: Vec<Routine>,
 }
 
-static STATE: LazyLock<Mutex<Store>> = LazyLock::new(|| Mutex::new(Store { loaded: false, routines: Vec::new() }));
-static WAKE: LazyLock<Condvar> = LazyLock::new(Condvar::new);
-static RUN_WAKE: LazyLock<(Mutex<u64>, Condvar)> = LazyLock::new(|| (Mutex::new(0), Condvar::new()));
+static STATE: Mutex<Store> = Mutex::new(Store { loaded: false, routines: Vec::new() });
+static WAKE: Condvar = Condvar::new();
+static RUN_WAKE: Tick = Tick::new();
 
-pub(crate) fn wake_waiters() {
-    let (mutex, cv) = &*RUN_WAKE;
-    let mut seq = lock(mutex);
-    *seq = seq.wrapping_add(1);
-    cv.notify_all();
-}
-
-fn wait_run_tick(seq: u64, timeout: Duration) {
-    let (mutex, cv) = &*RUN_WAKE;
-    let g = lock(mutex);
-    if *g == seq { let _ = cv.wait_timeout(g, timeout); }
-}
+pub(crate) fn wake_waiters() { RUN_WAKE.wake(); }
 
 fn dir() -> PathBuf {
     paths::work("routines")
@@ -2058,10 +2047,10 @@ fn start_routine_turn(
 
 fn wait_routine_owned(routine_id: &str, chat_id: &str, mut pred: impl FnMut() -> bool) -> bool {
     loop {
-        let seq = *RUN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = RUN_WAKE.now();
         if pred() { return true; }
         if agents::shutting() || !routine_still_owns_chat(routine_id, chat_id) { return false; }
-        wait_run_tick(seq, millis(250));
+        RUN_WAKE.wait(seq, millis(250));
     }
 }
 
@@ -2355,7 +2344,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
         let wait_turn = |a: &Arc<agents::Agent>, run_started: Instant| -> (&'static str, String, bool, bool) {
             let (mut last_ev, mut last_seen, mut timed_out, mut budget_hit) = (a.last_activity(), Instant::now(), false, false);
             loop {
-                let seq = *RUN_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+                let seq = RUN_WAKE.now();
                 if agents::shutting() || !routine_still_owns_chat(&routine_id, &chat_id) {
                     return ("stopped", "Stopped.".into(), false, false);
                 }
@@ -2375,7 +2364,7 @@ fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) 
                     a.stop_with_helpers();
                     break;
                 }
-                wait_run_tick(seq, secs(1));
+                RUN_WAKE.wait(seq, secs(1));
             }
             if budget_hit {
                 let clean_partial = clean_snip(&a.routine_outcome().1);

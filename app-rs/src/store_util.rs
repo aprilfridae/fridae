@@ -213,6 +213,24 @@ impl FileSig {
     }
 }
 
+/// A count that goes up when something changes, and a way to wait until it does.
+pub(crate) struct Tick(Mutex<u64>, Condvar);
+
+impl Tick {
+    pub(crate) const fn new() -> Self { Self(Mutex::new(0), Condvar::new()) }
+    pub(crate) fn now(&self) -> u64 { *lock(&self.0) }
+    pub(crate) fn wake(&self) {
+        let mut count = lock(&self.0);
+        *count = count.wrapping_add(1);
+        self.1.notify_all();
+    }
+    /// Returns at once when the count has moved on from `seen`.
+    pub(crate) fn wait(&self, seen: u64, at_most: Duration) {
+        let count = lock(&self.0);
+        if *count == seen { drop(self.1.wait_for(count, at_most)); }
+    }
+}
+
 /// Truncates `s` to at most `max` Unicode scalar values without splitting UTF-8 codepoints.
 pub fn clamp_chars(s: &str, max: usize) -> String {
     if max == 0 {

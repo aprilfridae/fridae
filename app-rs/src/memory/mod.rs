@@ -808,6 +808,14 @@ fn refresh_rules_async() {
     });
 }
 
+/// What the paired server said last. When that is a while ago it is asked again, in the background.
+#[cfg(all(feature = "window", not(test)))]
+fn servers_copy<T: Clone>(cache: &Mutex<(Option<Instant>, T)>, ask_again: fn()) -> T {
+    let (asked, copy) = lock(cache).clone();
+    if asked.is_none_or(|at| at.elapsed() >= REMOTE_PROMPT_TTL) { ask_again(); }
+    copy
+}
+
 /// Reads About You non-blockingly: on desktop builds paired with an always-on server, serves the
 /// cached server copy (refreshing asynchronously in the background when older than 60s) and
 /// falls back immediately to local unified memory / `About you.md`.
@@ -815,17 +823,7 @@ pub fn read_about_you(home: &Path) -> String {
     if home == PATHS.home {
         #[cfg(all(feature = "window", not(test)))]
         {
-            let (stale, cached) = {
-                let g = lock(&REMOTE_ABOUT_CACHE);
-                let stale = g.0.is_none_or(|at| at.elapsed() >= REMOTE_PROMPT_TTL);
-                (stale, g.1.clone())
-            };
-            if stale {
-                refresh_about_async();
-            }
-            if let Some(t) = cached {
-                return t;
-            }
+            if let Some(t) = servers_copy(&REMOTE_ABOUT_CACHE, refresh_about_async) { return t; }
         }
         if let Some(entry) = MemoryStore::shared().get("about/you") {
             return entry.content;
@@ -867,14 +865,7 @@ pub fn read_house_rules(home: &Path, project: Option<&str>) -> (Option<String>, 
     if home == PATHS.home {
         #[cfg(all(feature = "window", not(test)))]
         {
-            let (stale, cached) = {
-                let g = lock(&REMOTE_RULES_CACHE);
-                let stale = g.0.is_none_or(|at| at.elapsed() >= REMOTE_PROMPT_TTL);
-                (stale, g.1.clone())
-            };
-            if stale {
-                refresh_rules_async();
-            }
+            let cached = servers_copy(&REMOTE_RULES_CACHE, refresh_rules_async);
             if !cached.is_null() && let Some(rules) = extract_house_rules_from_json(&cached, project) {
                 return rules;
             }

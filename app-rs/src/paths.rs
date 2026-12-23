@@ -3047,6 +3047,13 @@ pub fn unix(t: SystemTime) -> Duration { t.duration_since(UNIX_EPOCH).unwrap_or_
 /// When a file was last changed, told as `unix` does; zero when the system does not say.
 pub fn changed(meta: &fs::Metadata) -> Duration { meta.modified().map_or(Duration::ZERO, unix) }
 
+/// A new key of `rounds` * 8 bytes as hex; none when the system gives no random bytes (never a guessable stand-in).
+pub fn secret_hex(rounds: usize) -> Option<String> {
+    let mut b = vec![0u8; rounds * 8];
+    getrandom::fill(&mut b).ok()?;
+    Some(hex(&b))
+}
+
 pub fn now_secs() -> f64 { unix(SystemTime::now()).as_secs_f64() }
 
 /// Local time as `YYYYMMDD-HHMMSS`, for filenames.

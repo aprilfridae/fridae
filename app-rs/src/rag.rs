@@ -50,17 +50,6 @@ pub fn set_mode(mode: &str) -> Result {
     Ok(())
 }
 
-fn new_token() -> Option<String> {
-    #[cfg(unix)]
-    {
-        let mut bytes = [0u8; 32];
-        fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).ok()?;
-        Some(paths::hex(&bytes))
-    }
-    #[cfg(not(unix))]
-    Some(paths::random_hex(4))
-}
-
 fn write_private(path: &Path, bytes: &[u8]) -> Result {
     paths::write_atomic_file(path, bytes, true)
         .map_err(|e| format!("Fridae could not write {}: {e}", path.file_name().map(|n| n.shown()).unwrap_or_default()))
@@ -421,7 +410,7 @@ fn launch_for(mode: &str) -> Result<Option<Launch>> {
     let check = check_fresh(mode);
     if let Some(e) = check.str("error") { return Err(e.to_string()); }
     if !setup_complete(mode, &check) { return Ok(None); }
-    let token = new_token().ok_or("Fridae could not make a key for the knowledge index (the system's random source could not be read), so it did not start it.")?;
+    let token = paths::secret_hex(4).ok_or("Fridae could not make a key for the knowledge index (the system's random source could not be read), so it did not start it.")?;
     let file = token_file();
     write_private(&file, token.as_bytes())?;
     let qdrant = if mode == "heavy" {
@@ -947,10 +936,10 @@ mod tests {
 
     #[test]
     fn the_token_file_is_the_users_alone() {
-        let t = new_token().unwrap();
+        let t = paths::secret_hex(4).unwrap();
         assert_eq!(t.len(), 64);
         assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(t, new_token().unwrap());
+        assert_ne!(t, paths::secret_hex(4).unwrap());
         let d = crate::paths::test_dir("rag-token");
         let _ = fs::remove_dir_all(&d);
         let file = d.join("token");

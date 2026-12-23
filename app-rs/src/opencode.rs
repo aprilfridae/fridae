@@ -1063,18 +1063,6 @@ struct Conn {
     auth: String,
 }
 
-/// 24 random bytes as hex; None if the OS random source cannot be read (refuses guessable fallback).
-fn password() -> Option<String> {
-    #[cfg(unix)]
-    {
-        let mut bytes = [0u8; 24];
-        fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).ok()?;
-        Some(paths::hex(&bytes))
-    }
-    #[cfg(not(unix))]
-    Some(paths::random_hex(3))
-}
-
 fn listening_port(line: &str) -> Option<u16> {
     line.split("listening on http://127.0.0.1:").nth(1)?.trim().trim_end_matches('/').parse().ok()
 }
@@ -1200,7 +1188,7 @@ fn abandon(child: Child, dir: &Path) {
 fn start_server_at(exe: &Path) -> Result<Server, String> { start_server_in(exe, &store()) }
 
 fn start_server_in(exe: &Path, dir: &Path) -> Result<Server> {
-    let pw = password().ok_or("Fridae could not make a password for OpenCode's server (the system's random source could not be read), so it did not start it.")?;
+    let pw = paths::secret_hex(3).ok_or("Fridae could not make a password for OpenCode's server (the system's random source could not be read), so it did not start it.")?;
     let mut cmd = Command::new(exe);
     cmd.args(["serve", "--hostname", "127.0.0.1", "--port", "0"]);
     profile_env(&mut cmd, dir);
@@ -4492,9 +4480,9 @@ mod tests {
     fn http_pieces_read_what_the_server_sends() {
         assert_eq!(listening_port("server listening on http://127.0.0.1:58866"), Some(58866));
         assert_eq!(listening_port("something else"), None);
-        let pw = password().unwrap();
+        let pw = paths::secret_hex(3).unwrap();
         assert_eq!(pw.len(), 48);
-        assert_ne!(Some(pw), password());
+        assert_ne!(Some(pw), paths::secret_hex(3));
         assert_eq!(at(Path::new("/games/Odd One/é")), "?location%5Bdirectory%5D=%2Fgames%2FOdd%20One%2F%C3%A9");
         // forgetting a chat deletes its workspace-scoped MCP servers with the same query as sync_mcp_servers
         assert_eq!(mcp_url("rbxkit-c1", "/games/Odd One/é"), "/api/experimental/mcp/rbxkit-c1?location%5Bdirectory%5D=%2Fgames%2FOdd%20One%2F%C3%A9");

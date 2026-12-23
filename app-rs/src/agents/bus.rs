@@ -34,6 +34,12 @@ impl BusState {
         Self { items: VecDeque::new(), base_id: 0, next_id: 1, errors: VecDeque::new() }
     }
 
+    /// Whether every event after `after` is still here, and few enough for a page that asked for the `recent` ones.
+    fn has_all(&self, after: usize, recent: bool) -> bool {
+        (self.base_id == 0 || after >= self.base_id) && after < self.next_id.max(1)
+            && !(recent && after == 0 && self.items.len() > super::history_window::PAGE)
+    }
+
     fn push_event(&mut self, kind: &str, data: Value) {
         let mut ev = match data {
             Value::Object(m) => m,
@@ -147,9 +153,7 @@ pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
 pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
     let live = {
         let state = BUS.state.lock().unwrap();
-        let last_id = state.next_id.saturating_sub(1);
-        let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
-        if in_window && !(recent && after == 0 && state.items.len() > super::history_window::PAGE) {
+        if state.has_all(after, recent) {
             drop(state);
             return BUS.after_events(after, wait);
         }
@@ -177,8 +181,7 @@ fn replay_after(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64, 
     let (last_id, globals) = {
         let state = bus.state.lock().unwrap();
         let last_id = state.next_id.saturating_sub(1);
-        let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
-        if in_window && !(recent && after == 0 && state.items.len() > super::history_window::PAGE) {
+        if state.has_all(after, recent) {
             drop(state);
             return bus.after(after, wait);
         }

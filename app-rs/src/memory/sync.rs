@@ -21,7 +21,7 @@ pub struct ServerPeer {
     pub name: String,
 }
 
-static WAKE: LazyLock<(Mutex<bool>, Condvar)> = LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 static LAST_STATS: Mutex<(u64, usize, usize)> = Mutex::new((0, 0, 0));
 #[cfg(feature = "window")]
 static SERVER_CACHE: Mutex<Option<(Instant, Option<ServerPeer>)>> = Mutex::new(None);
@@ -123,7 +123,7 @@ pub fn remote_post(peer_id: &str, path: &str, body: &Value) -> Option<Value> {
 
 /// Nudges the background sync loop after any local memory write or delete.
 pub fn notify() {
-    let (lock, cv) = &*WAKE;
+    let (lock, cv) = &WAKE;
     if let Ok(mut pending) = lock.lock() {
         *pending = true;
         cv.notify_all();
@@ -202,10 +202,7 @@ pub fn handle_sync_post(body: &Value) -> Value {
 }
 
 pub fn handle_sync_post_on(store: &MemoryStore, body: &Value) -> Value {
-    let incoming: Vec<MemoryEntry> = body["entries"]
-        .as_array()
-        .map(|arr| arr.iter().filter_map(MemoryEntry::from_json).collect())
-        .unwrap_or_default();
+    let incoming: Vec<MemoryEntry> = body.items("entries").filter_map(MemoryEntry::from_json).collect();
     let merged = store.merge_remote(&incoming).unwrap_or(0);
     let peer_since = body.uint("since");
     let peer_seq = body.uint("since_seq").min(u32::MAX as u64) as u32;
@@ -320,15 +317,12 @@ where
     let mut in_ms = initial_since;
     let mut in_seq = 0u32;
     let mut in_id = String::new();
-    let mut in_more = true;
-    let mut final_server_ms = None;
+    // the server's clock, once everything it had is here
+    let mut whole = None;
     let mut any_ok = false;
     let mut total_merged = 0usize;
 
     for _ in 0..MAX_SYNC_PAGES {
-        if !in_more {
-            break;
-        }
         let payload = json!({
             "node_id": local_node_id(),
             "since": in_ms,
@@ -341,10 +335,7 @@ where
             break;
         }
         any_ok = true;
-        let remote_entries: Vec<MemoryEntry> = reply["entries"]
-            .as_array()
-            .map(|a| a.iter().filter_map(MemoryEntry::from_json).collect())
-            .unwrap_or_default();
+        let remote_entries: Vec<MemoryEntry> = reply.items("entries").filter_map(MemoryEntry::from_json).collect();
         total_merged += store.merge_remote(&remote_entries).unwrap_or(0);
         let reply_more = reply["has_more"].as_bool().unwrap_or(remote_entries.len() >= SYNC_BATCH_LIMIT);
         if let Some(last_in) = remote_entries.last() {
@@ -352,24 +343,19 @@ where
             in_seq = last_in.hlc_seq;
             in_id = last_in.id.clone();
         }
-        in_more = reply_more && !remote_entries.is_empty();
-        final_server_ms = reply["server_ms"].as_u64();
+        if !reply_more || remote_entries.is_empty() {
+            whole = Some(reply["server_ms"].as_u64().unwrap_or_else(now_ms));
+            break;
+        }
     }
 
-    if any_ok {
-        let new_mark = if !in_more {
-            final_server_ms.unwrap_or_else(now_ms)
-        } else {
-            in_ms
-        };
-        if new_mark > initial_since {
-            marks.insert(peer_id.to_string(), new_mark);
-            save_watermarks(store.dir(), &marks);
-        }
-        (1, total_merged)
-    } else {
-        (0, 0)
+    if !any_ok { return (0, 0); }
+    let new_mark = whole.unwrap_or(in_ms);
+    if new_mark > initial_since {
+        marks.insert(peer_id.to_string(), new_mark);
+        save_watermarks(store.dir(), &marks);
     }
+    (1, total_merged)
 }
 
 fn sync_once() {
@@ -396,7 +382,7 @@ fn sync_once() {
 pub fn watch() {
     sleep(secs(5));
     sync_once();
-    let (lock, cv) = &*WAKE;
+    let (lock, cv) = &WAKE;
     loop {
         let mut g = match lock.lock() {
             Ok(g) => g,

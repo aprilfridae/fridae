@@ -12,7 +12,7 @@ use crate::prelude::*;
 use crate::memory::clip_bytes;
 use crate::{
     compact, headless,
-    store_util::{FileSig, atomic_write_json, backup_corrupt_file, from_json_lenient, now_unix, opt_str, trimmed},
+    store_util::{FileSig, Tick, atomic_write_json, backup_corrupt_file, from_json_lenient, now_unix, opt_str, trimmed},
     str_enum,
 };
 
@@ -588,12 +588,15 @@ impl QueueStore {
 
     /// Renews the lease on an active (`Claimed | Running | Verifying`) task.
     pub fn renew_lease(&mut self, task_id: &str, now: i64, lease_secs: i64) -> bool {
+        self.get(task_id).is_some_and(|t| t.state.is_active())
+            && self.alter(task_id, now, |next| next.lease_until = Some(now.saturating_add(lease_secs.max(1))))
+    }
+
+    /// Changes a task and writes it down; false when there is no such task.
+    fn alter(&mut self, task_id: &str, now: i64, change: impl FnOnce(&mut TaskItem)) -> bool {
         let Some(&idx) = self.id_index.get(task_id) else { return false };
-        if !self.tasks[idx].state.is_active() {
-            return false;
-        }
         let mut next = (*self.tasks[idx]).clone();
-        next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
+        change(&mut next);
         next.updated_at = now;
         Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
         self.rewrite(idx, &next);
@@ -703,52 +706,34 @@ impl QueueStore {
         now: i64,
         lease_secs: i64,
     ) -> bool {
-        let Some(&idx) = self.id_index.get(task_id) else { return false };
-        let mut next = (*self.tasks[idx]).clone();
-        next.state = TaskState::Running;
-        if next.started_at.is_none() {
-            next.started_at = Some(now);
-        }
-        if let Some(c) = chat_id.trimmed() {
-            next.chat_id = Some(c.to_string());
-        }
-        if let Some(b) = worktree_branch.trimmed() {
-            next.worktree_branch = Some(b.to_string());
-        }
-        if let Some(p) = worktree_path.trimmed() {
-            next.worktree_path = Some(p.to_string());
-            next.worktree_merged = false;
-            next.worktree_discarded = false;
-        }
-        next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
-        next.error = None;
-        next.updated_at = now;
-        Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
-        self.rewrite(idx, &next);
-        true
+        self.alter(task_id, now, |next| {
+            next.state = TaskState::Running;
+            next.started_at = next.started_at.or(Some(now));
+            if let Some(c) = chat_id.trimmed() { next.chat_id = Some(c.to_string()); }
+            if let Some(b) = worktree_branch.trimmed() { next.worktree_branch = Some(b.to_string()); }
+            if let Some(p) = worktree_path.trimmed() {
+                next.worktree_path = Some(p.to_string());
+                next.worktree_merged = false;
+                next.worktree_discarded = false;
+            }
+            next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
+            next.error = None;
+        })
     }
 
     pub fn mark_verifying(&mut self, task_id: &str, attempt: u32, now: i64, lease_secs: i64) -> bool {
-        let Some(&idx) = self.id_index.get(task_id) else { return false };
-        let mut next = (*self.tasks[idx]).clone();
-        next.state = TaskState::Verifying;
-        next.verify_attempts = attempt;
-        next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
-        next.updated_at = now;
-        Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
-        self.rewrite(idx, &next);
-        true
+        self.alter(task_id, now, |next| {
+            next.state = TaskState::Verifying;
+            next.verify_attempts = attempt;
+            next.lease_until = Some(now.saturating_add(lease_secs.max(1)));
+        })
     }
 
     pub fn record_verify_result(&mut self, task_id: &str, attempt: u32, output: &str, now: i64) -> bool {
-        let Some(&idx) = self.id_index.get(task_id) else { return false };
-        let mut next = (*self.tasks[idx]).clone();
-        next.verify_attempts = attempt;
-        next.last_verify_output = (!output.is_empty()).then(|| tail_utf8_bytes(output, MAX_VERIFY_OUTPUT_BYTES));
-        next.updated_at = now;
-        Arc::make_mut(&mut self.tasks)[idx] = Arc::new(next.clone());
-        self.rewrite(idx, &next);
-        true
+        self.alter(task_id, now, |next| {
+            next.verify_attempts = attempt;
+            next.last_verify_output = (!output.is_empty()).then(|| tail_utf8_bytes(output, MAX_VERIFY_OUTPUT_BYTES));
+        })
     }
 
     pub fn mark_done(&mut self, task_id: &str, summary: Option<&str>, diff_summary: Option<&str>, now: i64) -> bool {
@@ -1628,43 +1613,28 @@ fn is_git_repo(dir: &Path) -> bool {
     dir.is_dir() && git_run(dir, &["rev-parse", "--is-inside-work-tree"]).0
 }
 
-pub(crate) fn git_run(dir: &Path, args: &[&str]) -> (bool, String) {
+/// Runs git: whether it worked, and what it said on its output and its error output.
+fn git_says(dir: &Path, args: &[&str]) -> std::result::Result<(bool, String, String), String> {
     let mut cmd = Command::new("git");
-    cmd.args(projects::GIT_SAFE)
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0");
+    cmd.args(projects::GIT_SAFE).args(args).current_dir(dir).env("GIT_TERMINAL_PROMPT", "0");
     paths::quiet(&mut cmd);
-    match cmd.run_output() {
-        Ok(o) => {
-            let mut text = String::from_utf8_lossy(&o.stdout).trim_end().to_string();
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            if !err.is_empty() {
-                text = if text.is_empty() { err } else { format!("{text}\n{err}") };
-            }
-            (o.status.success(), text)
-        }
-        Err(e) => (false, format!("Could not run git: {e}")),
+    let o = cmd.run_output().context("Could not run git")?;
+    Ok((o.status.success(), String::from_utf8_lossy(&o.stdout).trim_end().to_string(), String::from_utf8_lossy(&o.stderr).trim().to_string()))
+}
+
+pub(crate) fn git_run(dir: &Path, args: &[&str]) -> (bool, String) {
+    match git_says(dir, args) {
+        Ok((ok, out, err)) => (ok, [out, err].into_iter().nonempty().joined("\n")),
+        Err(e) => (false, e),
     }
 }
 
 /// Like `git_run`, but returns stdout only on success so stderr warnings (e.g. Windows CRLF notices)
 /// never pollute machine-parsed output such as `status --porcelain`, `rev-parse`, or `symbolic-ref`.
 pub(crate) fn git_stdout(dir: &Path, args: &[&str]) -> (bool, String) {
-    let mut cmd = Command::new("git");
-    cmd.args(projects::GIT_SAFE)
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    paths::quiet(&mut cmd);
-    match cmd.run_output() {
-        Ok(o) if o.status.success() => (true, String::from_utf8_lossy(&o.stdout).trim_end().to_string()),
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            let out = String::from_utf8_lossy(&o.stdout).trim_end().to_string();
-            (false, if !err.is_empty() { err } else { out })
-        }
-        Err(e) => (false, format!("Could not run git: {e}")),
+    match git_says(dir, args) {
+        Ok((ok, out, err)) => (ok, if ok || err.is_empty() { out } else { err }),
+        Err(e) => (false, e),
     }
 }
 
@@ -1830,34 +1800,19 @@ fn tail_utf8_bytes(s: &str, max_bytes: usize) -> String {
 // ------------------------------------------------------------------ Autonomous Dispatcher & /goal Verifier Loop
 
 static DISPATCHER_STARTED: AtomicBool = AtomicBool::new(false);
-static DISPATCHER_WAKE: LazyLock<(Mutex<bool>, Condvar)> =
-    LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+static DISPATCHER_WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// Wake the background task dispatcher immediately (called after enqueue, retry, or agent resume).
 pub fn wake_dispatcher() {
-    let (mutex, cv) = &*DISPATCHER_WAKE;
+    let (mutex, cv) = &DISPATCHER_WAKE;
     let mut flag = lock(mutex);
     *flag = true;
     cv.notify_all();
 }
 
-static POLL_WAKE: LazyLock<(Mutex<u64>, Condvar)> =
-    LazyLock::new(|| (Mutex::new(0), Condvar::new()));
+static POLL_WAKE: Tick = Tick::new();
 
-pub(crate) fn wake_pollers() {
-    let (mutex, cv) = &*POLL_WAKE;
-    let mut seq = lock(mutex);
-    *seq = seq.wrapping_add(1);
-    cv.notify_all();
-}
-
-fn wait_poller_tick(seq: u64, timeout: Duration) {
-    let (mutex, cv) = &*POLL_WAKE;
-    let g = lock(mutex);
-    if *g == seq {
-        let _ = cv.wait_timeout(g, timeout);
-    }
-}
+pub(crate) fn wake_pollers() { POLL_WAKE.wake(); }
 
 pub(crate) fn notify_queue_changed() {
     wake_pollers();
@@ -2165,7 +2120,7 @@ fn wait_poll_with_lease<T>(
     mut poll: impl FnMut() -> Option<T>,
 ) -> Option<T> {
     loop {
-        let seq = *POLL_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+        let seq = POLL_WAKE.now();
         if let Some(v) = poll() {
             if abort_if() {
                 drop(v);
@@ -2184,7 +2139,7 @@ fn wait_poll_with_lease<T>(
             return None;
         }
         renew_lease_if_due(task_id, last_lease);
-        wait_poller_tick(seq, Duration::from_millis(250));
+        POLL_WAKE.wait(seq, Duration::from_millis(250));
     }
 }
 
@@ -2258,7 +2213,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
 
     loop {
         loop {
-            let seq = *POLL_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = POLL_WAKE.now();
             if !chat.busy() {
                 break;
             }
@@ -2285,7 +2240,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
                 last_mid_steps = steps_now;
                 spawn_trajectory_for_task(&chat, &agent_prof, &task, log_snap, chat.loaded_skills(), verify_failures.clone(), false, steps_now, false);
             }
-            wait_poller_tick(seq, millis(250));
+            POLL_WAKE.wait(seq, millis(250));
         }
         if agents::shutting() {
             return;
@@ -2426,7 +2381,7 @@ pub fn start_dispatcher() {
                 }
             }
 
-            let (mutex, cv) = &*DISPATCHER_WAKE;
+            let (mutex, cv) = &DISPATCHER_WAKE;
             let mut flag = lock(mutex);
             if !*flag {
                 // new work wakes it (`wake_dispatcher`); only work there is needs looking after meanwhile

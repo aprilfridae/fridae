@@ -2373,28 +2373,27 @@ fn run_acp_turn(
     body: &str,
     label: &str,
     resume: Option<&str>,
-    a: &Arc<Agent>,
-    live: &Arc<Live>,
-    tp: &Arc<TurnProc>,
-    text: &str,
-    last: &Mutex<(Instant, bool, bool)>,
-    first: bool,
+    run: Run<'_>,
 ) -> (TurnEnd, crate::acp::End) {
+    let Run { a, live, tp, text, last, first } = run;
     if let Some(file) = &spec.pictures {
         let _ = file.parent().map(fs::create_dir_all);
         let _ = fs::write(file, "");
     }
     let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
-    let fresh = resume.filter(|_| !prompt.is_empty() || label == "Cursor").map(|_| {
-        let st = a.lock();
-        let upto = st.log.last_user();
-        let had = st.log[..upto].iter().any(|e| matches!(e.str("kind"), Some("user") | Some("text")));
-        let chat = if had { same_ai_handover(&handover_text(&st.log[..upto], label, HANDOVER_CAP)) } else { String::new() };
-        antigravity::with_instructions(prompt, &(chat + body))
-    });
+    let fresh = resume.filter(|_| !prompt.is_empty() || label == "Cursor").map(|_| fresh_start(a, label, prompt, body));
     let end = crate::acp::turn(live, spec, resume, text, fresh.as_deref(), &mut host);
     a.drop_jobs(jobs, true);
     (host.t, end)
+}
+
+/// The message for an AI that lost its session: its instructions, what was said before, and the new message.
+fn fresh_start(a: &Agent, label: &str, prompt: &str, body: &str) -> String {
+    let st = a.lock();
+    let before = &st.log[..st.log.last_user()];
+    let had = before.iter().any(|e| matches!(e.str("kind"), Some("user" | "text")));
+    let chat = if had { same_ai_handover(&handover_text(before, label, HANDOVER_CAP)) } else { String::new() };
+    antigravity::with_instructions(prompt, &(chat + body))
 }
 
 #[derive(Clone)]
@@ -2605,12 +2604,24 @@ impl ClaudeLaunch {
     }
 }
 
+/// One turn of a kept AI: the chat, its process, that process' part in this turn, the message, what the watch of the
+/// turn goes by, and whether it is the process' first.
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    a: &'a Arc<Agent>,
+    live: &'a Arc<Live>,
+    tp: &'a Arc<TurnProc>,
+    text: &'a str,
+    last: &'a Mutex<(Instant, bool, bool)>,
+    first: bool,
+}
+
 trait Kept: Clone + Send + 'static {
     fn ai(&self) -> &'static str;
     fn key(&self) -> String;
     fn start(&self, session: Option<&str>, key: String) -> io::Result<Arc<Live>>;
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String);
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd;
+    fn turn(&self, run: Run<'_>) -> TurnEnd;
     fn alone(&self) -> bool { false }
     fn fits(&self, _a: &Arc<Agent>) -> bool { true }
     #[cfg(test)]
@@ -2632,7 +2643,8 @@ impl Kept for Woken {
     fn start(&self, session: Option<&str>, key: String) -> io::Result<Arc<Live>> { Kept::start(&self.0, session, key) }
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) { Kept::per_turn(&self.0, session, text) }
 
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, _text: &str, last: &Mutex<(Instant, bool, bool)>, _first: bool) -> TurnEnd {
+    fn turn(&self, run: Run<'_>) -> TurnEnd {
+        let Run { a, live, tp, last, .. } = run;
         tp.taken();
         let rx = live.lines();
         let mut lines = std::iter::from_fn(|| rx.recv().ok());
@@ -2659,7 +2671,8 @@ impl Kept for ClaudeLaunch {
         (self.command(false, session), text.to_string())
     }
 
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
+    fn turn(&self, run: Run<'_>) -> TurnEnd {
+        let Run { a, live, tp, text, last, first } = run;
         if !first && let Some(cs) = live.state().and_then(|s| s.downcast::<ClaudeLiveState>().ok()) {
             let mut active_m = lock(&cs.model);
             if self.model != *active_m && let Some(m) = self.model.as_deref() && live.set_model(m) {
@@ -2723,16 +2736,20 @@ impl CodexLaunch {
     }
 }
 
+impl CodexLaunch {
+    fn homes(&self, cmd: &mut Command) {
+        configure_child_cmd(cmd, "chatgpt");
+        if let Some(dir) = &self.codex_home { accounts::codex_home(cmd, dir); }
+    }
+}
+
 impl Kept for CodexLaunch {
     fn ai(&self) -> &'static str { "chatgpt" }
     fn key(&self) -> String { CodexLaunch::key(self) }
 
     fn start(&self, _session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
         let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.full, self.toolbox.as_ref());
-        configure_child_cmd(&mut cmd, "chatgpt");
-        if let Some(dir) = &self.codex_home {
-            accounts::codex_home(&mut cmd, dir);
-        }
+        self.homes(&mut cmd);
         let live = Live::start_as(cmd, key, "chatgpt", crate::codex_live::stray)?;
         live.set_state(Arc::new(crate::codex_live::CodexState::default()));
         Ok(live)
@@ -2750,22 +2767,14 @@ impl Kept for CodexLaunch {
             self.toolbox.as_ref(),
             &self.images,
         );
-        configure_child_cmd(&mut cmd, "chatgpt");
-        if let Some(dir) = &self.codex_home {
-            accounts::codex_home(&mut cmd, dir);
-        }
+        self.homes(&mut cmd);
         (cmd, text.to_string())
     }
 
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
+    fn turn(&self, run: Run<'_>) -> TurnEnd {
+        let Run { a, live, tp, text, last, first } = run;
         let resume = a.lock().session.clone();
-        let fresh = resume.as_deref().map(|_| {
-            let st = a.lock();
-            let upto = st.log.last_user();
-            let had = st.log[..upto].iter().any(|e| matches!(e.str("kind"), Some("user") | Some("text")));
-            let chat = if had { same_ai_handover(&handover_text(&st.log[..upto], "ChatGPT", HANDOVER_CAP)) } else { String::new() };
-            antigravity::with_instructions(&self.prompt, &(chat + &self.body))
-        });
+        let fresh = resume.as_deref().map(|_| fresh_start(a, "ChatGPT", &self.prompt, &self.body));
         let spec = crate::codex_live::Spec {
             workspace: self.workspace.clone(),
             model: self.model.clone(),
@@ -3094,11 +3103,12 @@ impl Kept for GeminiLaunch {
         (cmd, antigravity::message_line(&text))
     }
 
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
+    fn turn(&self, run: Run<'_>) -> TurnEnd {
+        let Run { a, live, tp, text, last, first } = run;
         let resume = a.lock().session.clone();
         let list_was = antigravity::unwrite_servers(&self.spec.cwd, &self.spec.servers);
         antigravity::write_hooks(&self.spec.cwd, &a.id);
-        let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, "Gemini", resume.as_deref(), a, live, tp, text, last, first);
+        let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, "Gemini", resume.as_deref(), run);
         if let Some(was) = list_was {
             antigravity::rewrite_list(&self.spec.cwd, &was);
         }
@@ -3251,10 +3261,11 @@ impl Kept for CursorLaunch {
         (cmd, text)
     }
 
-    fn turn(&self, a: &Arc<Agent>, live: &Arc<Live>, tp: &Arc<TurnProc>, text: &str, last: &Mutex<(Instant, bool, bool)>, first: bool) -> TurnEnd {
+    fn turn(&self, run: Run<'_>) -> TurnEnd {
+        let Run { a, live, tp, text, last, first } = run;
         let resume = a.lock().session.clone().filter(|s| self.kept_session(s));
         cursor::prepare(&self.workspace, &self.servers, &self.folders);
-        let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, "Cursor", resume.as_deref(), a, live, tp, text, last, first);
+        let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, "Cursor", resume.as_deref(), run);
         let left = end.background || (!end.ended && tp.left_running());
         if left && !a.lock().stopped {
             a.put_error("Something Cursor started in this turn was still running when the turn ended. Fridae ended it with the turn: nothing of a chat's runs on once the chat shows it has finished.");
@@ -6430,7 +6441,7 @@ impl Agent {
             self.wait_retired();
         }
         live.set_in_turn(true);
-        let mut t = launch.turn(self, &live, &tp, text, &last, first);
+        let mut t = launch.turn(Run { a: self, live: &live, tp: &tp, text, last: &last, first });
         let wakes = launch.wakes().filter(|_| {
             let st = self.lock();
             t.background_left && !t.ended && !t.result_error && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.get() && !tp.discard.get()

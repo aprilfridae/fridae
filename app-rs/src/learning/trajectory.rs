@@ -9,7 +9,7 @@
 
 use crate::prelude::*;
 use crate::agents::Writer;
-use crate::learning::{review, scan, validate};
+use crate::learning::{review, scan, validate::{self, MAX_ITEMS, NOTE_CAP, SKILL_CAP, TITLE_CAP}};
 use crate::store_util::flat_ws;
 use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, scan_clean_parts};
 
@@ -19,14 +19,6 @@ pub const DUE_AUTONOMOUS_STEPS: usize = 40;
 pub const MIN_TRAJECTORY_STEPS: usize = 15;
 /// Maximum character length for the trajectory synthesis prompt.
 pub const PROMPT_CAP: usize = 24_000;
-/// Maximum items accepted from a single trajectory synthesis pass.
-pub const MAX_ITEMS: usize = 5;
-/// Maximum characters for a trajectory note body.
-pub const NOTE_CAP: usize = 1500;
-/// Maximum characters for a title or skill name.
-pub const TITLE_CAP: usize = 80;
-/// Maximum characters for a skill body or patch replacement.
-pub const SKILL_CAP: usize = 60_000;
 /// Maximum characters for a skill description.
 pub const DESC_CAP: usize = 400;
 /// Maximum characters for a notepad update key.

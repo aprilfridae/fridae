@@ -921,7 +921,7 @@ pub fn api_post(path: &str, body: &Value, remote_device: Option<&str>) -> Value 
 use std::hash::{Hash, Hasher};
 
 #[cfg(all(feature = "window", not(test)))]
-static WAKE: LazyLock<(Mutex<bool>, Condvar)> = LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
 /// Nudges the desktop chat-relay streamer after any local chat event or lifecycle change.
 pub fn notify() {
@@ -956,7 +956,7 @@ pub fn watch() {
 #[cfg(all(feature = "window", not(test)))]
 fn stream_loop() {
     let (mut last_peer, mut sent_state): (String, HashMap<String, (usize, u64)>) = (String::new(), HashMap::new());
-    let (mutex, cv) = &*WAKE;
+    let (mutex, cv) = &WAKE;
     loop {
         if let Some(peer) = mem_sync::primary_server_peer() {
             let full_sync = peer.id != last_peer;

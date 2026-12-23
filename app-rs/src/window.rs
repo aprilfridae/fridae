@@ -126,22 +126,13 @@ fn matched_screen(p: &Place, screens: &[(f64, f64, f64, f64)]) -> Option<(f64, f
 /// Clamps restored place and size to the matched monitor so unplugging an external display never leaves an
 /// oversized window or unreachable titlebar.
 fn fit_to_screen(p: Place, screens: &[(f64, f64, f64, f64)]) -> Option<Place> {
-    if !p.has_pos {
-        let &(_, sy, sw, sh) = screens.first()?;
-        let top = if cfg!(target_os = "macos") && sy == 0.0 { sy + 24.0 } else { sy };
-        let usable_h = (sh - (top - sy)).max(480.0);
-        let w = p.w.min(sw).max(520.0_f64.min(sw));
-        let h = p.h.min(usable_h).max(480.0_f64.min(usable_h));
-        return Some(Place { x: 0.0, y: 0.0, w, h, max: p.max, has_pos: false });
-    }
-    let (sx, sy, sw, sh) = matched_screen(&p, screens)?;
+    let (sx, sy, sw, sh) = if p.has_pos { matched_screen(&p, screens)? } else { *screens.first()? };
     let top = if cfg!(target_os = "macos") && sy == 0.0 { sy + 24.0 } else { sy };
     let usable_h = (sh - (top - sy)).max(480.0);
     let w = p.w.min(sw).max(520.0_f64.min(sw));
     let h = p.h.min(usable_h).max(480.0_f64.min(usable_h));
-    let x = p.x.clamp(sx, (sx + sw - w).max(sx));
-    let y = p.y.clamp(top, (sy + sh - h).max(top));
-    Some(Place { x, y, w, h, max: p.max, has_pos: true })
+    let (x, y) = if p.has_pos { (p.x.clamp(sx, (sx + sw - w).max(sx)), p.y.clamp(top, (sy + sh - h).max(top))) } else { (0.0, 0.0) };
+    Some(Place { x, y, w, h, ..p })
 }
 
 /// The screens as `x, y, w, h`, in the units a place is kept in.
