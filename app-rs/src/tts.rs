@@ -181,11 +181,13 @@ pub(crate) fn elevenlabs_pause_text(text: &str) -> String {
 }
 
 /// POST /api/tts/elevenlabs {action: "connect"|"refresh"|"model"|"disconnect", api_key?, model_id?}
-pub fn elevenlabs_post(body: &Value) -> Value {
+pub fn elevenlabs_post(body: &Value) -> Value { elevenlabs_post_or_why(body).unwrap_or_else(err_json) }
+
+fn elevenlabs_post_or_why(body: &Value) -> Result<Value> {
     let action = body.str("action").unwrap_or("connect").trim();
     let path = elevenlabs_file();
     let env_k = env::var("ELEVENLABS_API_KEY").ok();
-    match action {
+    Ok(match action {
         "disconnect" => {
             {
                 let _g = lock(&ELEVENLABS_LOCK);
@@ -202,15 +204,13 @@ pub fn elevenlabs_post(body: &Value) -> Value {
         "model" => {
             let model_id = body.text("model_id").trim();
             if !is_valid_el_model(model_id) {
-                return err_json("Unsupported ElevenLabs model.");
+                bail!("Unsupported ElevenLabs model.");
             }
             {
                 let _g = lock(&ELEVENLABS_LOCK);
                 let mut raw = read_el_store(&path);
                 raw.set("model_id", json!(model_id));
-                if let Err(e) = write_el_store(&path, &raw) {
-                    return err_json(e);
-                }
+                write_el_store(&path, &raw)?;
             }
             BUS.put("tts", json!({"elevenlabs": true, "model_id": model_id}));
             let st = status();
@@ -224,12 +224,9 @@ pub fn elevenlabs_post(body: &Value) -> Value {
             let asked_key = body.filled("api_key").owned();
             let key = match asked_key.clone().or(existing_key).or_else(|| env_k.clone().nonblank()) {
                 Some(k) => k,
-                None => return err_json("Enter your ElevenLabs API key first."),
+                None => bail!("Enter your ElevenLabs API key first."),
             };
-            let (tier, char_count, char_limit, voices) = match fetch_elevenlabs_profile_and_voices(&key) {
-                Ok(res) => res,
-                Err(e) => return err_json(e),
-            };
+            let (tier, char_count, char_limit, voices) = fetch_elevenlabs_profile_and_voices(&key)?;
             {
                 let _g = lock(&ELEVENLABS_LOCK);
                 let mut raw = read_el_store(&path);
@@ -245,9 +242,7 @@ pub fn elevenlabs_post(body: &Value) -> Value {
                 raw.set("character_count", json!(char_count));
                 raw.set("character_limit", json!(char_limit));
                 raw.set("voices", Value::Array(voices));
-                if let Err(e) = write_el_store(&path, &raw) {
-                    return err_json(e);
-                }
+                write_el_store(&path, &raw)?;
             }
             let _ = crate::shared_env::ensure();
             BUS.put("tts", json!({"elevenlabs": true}));
@@ -255,7 +250,7 @@ pub fn elevenlabs_post(body: &Value) -> Value {
             json!({"ok": true, "elevenlabs": st["elevenlabs"].clone(), "tts": st})
         }
         _ => err_json(format!("Unknown ElevenLabs action '{action}'.")),
-    }
+    })
 }
 
 fn speak_elevenlabs(req: &SpeakReq) -> Value {

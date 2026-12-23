@@ -329,10 +329,10 @@ fn find_account_idx(accounts: &[Object], id: &str, plat: &str) -> Option<usize> 
 }
 
 pub(crate) fn post_connections_in(path: &Path, body: &Value) -> Value {
-    with_file_lock(path, || post_connections_locked(path, body))
+    with_file_lock(path, || post_connections_locked(path, body).unwrap_or_else(err_json))
 }
 
-fn post_connections_locked(path: &Path, body: &Value) -> Value {
+fn post_connections_locked(path: &Path, body: &Value) -> Result<Value> {
     let action = body.str("action").unwrap_or("connect").trim();
     let id = body.text("id").trim();
     let plat = body.text("platform").trim().to_ascii_lowercase();
@@ -342,39 +342,33 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
     match action {
         "restore" => {
             if id.is_empty() {
-                return err_json("Give an account id to restore.");
+                bail!("Give an account id to restore.");
             }
             let mut recent = lock(&RECENT);
-            let Some(pos) = recent.iter().position(|d| d.path == path && d.removed_at.elapsed() < UNDO_TTL
-                && d.entry.str("id") == Some(id)) else {
-                return err_json("That account cannot be restored.");
-            };
+            let pos = recent.iter().position(|d| d.path == path && d.removed_at.elapsed() < UNDO_TTL
+                && d.entry.str("id") == Some(id)).ok_or("That account cannot be restored.")?;
             let entry = &recent[pos].entry;
             let at = entry["at"].as_u64().unwrap_or(store.accounts.len() as u64) as usize;
-            let Some(acct) = entry["account"].as_object().cloned() else {
-                return err_json("That account cannot be restored.");
-            };
+            let acct = entry["account"].as_object().cloned().ok_or("That account cannot be restored.")?;
             let restored_id = acct.str("id").unwrap_or(id).to_string();
             if store.accounts.iter().any(|a| a.get("id") == acct.get("id")
                 || (a.contains_key("provider_id") && a.get("platform") == acct.get("platform")
                     && a.get("provider_id") == acct.get("provider_id"))) {
-                return err_json("That account has already been added.");
+                bail!("That account has already been added.");
             }
             let insert_at = at.min(store.accounts.len());
             store.accounts.insert(insert_at, acct);
-            if let Err(e) = write_conn_store(path, &store) {
-                return err_json(e);
-            }
+            write_conn_store(path, &store)?;
             recent.remove(pos);
             changed_id = Some(restored_id);
         }
         "add" => {
             if !PLATFORMS.contains(&plat.as_str()) {
-                return err_json("Unknown platform. Choose youtube, instagram, or tiktok.");
+                bail!("Unknown platform. Choose youtube, instagram, or tiktok.");
             }
             let handle = body.str("handle").map(normalize_handle).unwrap_or_default();
             if handle.is_empty() {
-                return err_json("Enter a handle for this account.");
+                bail!("Enter a handle for this account.");
             }
             let new_id = format!("{}-{}", &plat[..2], rc::random_hex(4));
             let mut rec = Map::new();
@@ -382,22 +376,20 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             rec.set("platform", json!(plat));
             apply_account_fields(&mut rec, body, true);
             store.accounts.push(rec);
-            if let Err(e) = write_conn_store(path, &store) {
-                return err_json(e);
-            }
+            write_conn_store(path, &store)?;
             changed_id = Some(new_id);
         }
         "connect" | "update" => {
             if let Some(idx) = find_account_idx(&store.accounts, id, &plat) {
                 let rec = &mut store.accounts[idx];
                 if rec.contains_key("provider_id") {
-                    return err_json("Sign in again to change this account.");
+                    bail!("Sign in again to change this account.");
                 }
                 apply_account_fields(rec, body, false);
                 changed_id = rec.owned("id");
             } else {
                 if !PLATFORMS.contains(&plat.as_str()) {
-                    return err_json("Unknown platform. Choose youtube, instagram, or tiktok.");
+                    bail!("Unknown platform. Choose youtube, instagram, or tiktok.");
                 }
                 let new_id = if !id.is_empty() { id.to_string() } else { plat.clone() };
                 let mut rec = Map::new();
@@ -407,17 +399,15 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
                 store.accounts.push(rec);
                 changed_id = Some(new_id);
             }
-            if let Err(e) = write_conn_store(path, &store) {
-                return err_json(e);
-            }
+            write_conn_store(path, &store)?;
         }
         "disconnect" => {
             let Some(idx) = find_account_idx(&store.accounts, id, &plat) else {
                 if !PLATFORMS.contains(&plat.as_str()) {
-                    return err_json("Account not found.");
+                    bail!("Account not found.");
                 }
                 let list: Vec<Value> = store.accounts.iter().map(public_account).collect();
-                return json!({"ok": true, "connection": Value::Null, "connections": list, "platforms": platform_list()});
+                return Ok(json!({"ok": true, "connection": Value::Null, "connections": list, "platforms": platform_list()}));
             };
             let rec = &mut store.accounts[idx];
             rec.set("connected", json!(false));
@@ -426,37 +416,31 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             rec.remove("refresh_token");
             rec.set("last_checked", json!(now_iso()));
             changed_id = rec.owned("id");
-            if let Err(e) = write_conn_store(path, &store) {
-                return err_json(e);
-            }
+            write_conn_store(path, &store)?;
         }
         "remove" => {
-            let Some(idx) = find_account_idx(&store.accounts, id, &plat) else {
-                return err_json("Account not found.");
-            };
+            let idx = find_account_idx(&store.accounts, id, &plat).ok_or("Account not found.")?;
             let removed = store.accounts.remove(idx);
             let rid = removed.text("id").to_string();
             store.deleted.retain(|d| d.str("id") != Some(rid.as_str()));
 
-            if let Err(e) = write_conn_store(path, &store) {
-                return err_json(e);
-            }
+            write_conn_store(path, &store)?;
             remember_removed(path, json!({"id": rid, "at": idx, "account": Value::Object(removed)}));
             changed_id = None;
         }
         "test" => {
             let ok = find_account_idx(&store.accounts, id, &plat).is_some_and(|idx| account_ready(&store.accounts[idx]));
             let list: Vec<Value> = store.accounts.iter().map(public_account).collect();
-            return json!({"ok": ok, "connected": ok, "connections": list, "platforms": platform_list()});
+            return Ok(json!({"ok": ok, "connected": ok, "connections": list, "platforms": platform_list()}));
         }
-        _ => return err_json(format!("Unknown connection action '{action}'.")),
+        _ => bail!("Unknown connection action '{action}'."),
     }
     let list: Vec<Value> = store.accounts.iter().map(public_account).collect();
     let one = changed_id
         .as_deref()
         .and_then(|cid| list.iter().find(|c| c.str("id") == Some(cid)).cloned())
         .unwrap_or(Value::Null);
-    json!({"ok": true, "connection": one, "connections": list, "platforms": platform_list()})
+    Ok(json!({"ok": true, "connection": one, "connections": list, "platforms": platform_list()}))
 }
 
 /// GET /api/shorts/connections
@@ -531,28 +515,26 @@ fn resolve_card_video(cards_root: &Path, short_id: &str) -> String {
 
 pub(crate) fn post_schedule_in(sched_path: &Path, conn_path: &Path, cards_root: &Path, body: &Value) -> Value {
     with_file_lock(sched_path, || {
-        with_file_lock(conn_path, || post_schedule_locked(sched_path, conn_path, cards_root, body))
+        with_file_lock(conn_path, || post_schedule_locked(sched_path, conn_path, cards_root, body).unwrap_or_else(err_json))
     })
 }
 
-fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, body: &Value) -> Value {
+fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, body: &Value) -> Result<Value> {
     let action = body.str("action").unwrap_or("schedule").trim();
     let mut items = read_schedules(sched_path);
-    match action {
+    Ok(match action {
         "cancel" | "delete" => {
             let id = body.text("id").trim();
             if !id.is_empty() {
-                let Some(pos) = items.iter().position(|x| x.str("id") == Some(id)) else {
-                    return err_json("Scheduled item not found.");
-                };
+                let pos = items.iter().position(|x| x.str("id") == Some(id)).ok_or("Scheduled item not found.")?;
                 if items[pos].str("status") == Some("posted") {
-                    return err_json("Posts that are already live cannot be cancelled.");
+                    bail!("Posts that are already live cannot be cancelled.");
                 }
                 items.remove(pos);
             } else {
                 let short_id = body.text("short_id").trim();
                 if short_id.is_empty() {
-                    return err_json("Give a schedule id or short_id to cancel.");
+                    bail!("Give a schedule id or short_id to cancel.");
                 }
                 let only: Option<HashSet<String>> = body["accounts"].as_array().map(|arr| {
                     arr.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).nonempty().collect()
@@ -566,16 +548,14 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                     !(same_short && waiting && matches_acct)
                 });
             }
-            if let Err(e) = write_schedules(sched_path, &items) {
-                return err_json(e);
-            }
+            write_schedules(sched_path, &items)?;
             json!({"ok": true, "items": items})
         }
         "retry" => {
             let id = body.text("id").trim();
             let short_id = body.text("short_id").trim();
             if id.is_empty() && short_id.is_empty() {
-                return err_json("Give a schedule id or short_id to retry.");
+                bail!("Give a schedule id or short_id to retry.");
             }
             let store = read_conn_store(conn_path);
             let mut retried = 0usize;
@@ -590,13 +570,11 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 }
                 let acct_id = item.text("account");
                 let plat = item.text("platform");
-                let Some(idx) = find_account_idx(&store.accounts, acct_id, plat) else {
-                    return err_json("Account is no longer connected. Reconnect it in Settings -> Connections.");
-                };
+                let idx = find_account_idx(&store.accounts, acct_id, plat).ok_or("Account is no longer connected. Reconnect it in Settings -> Connections.")?;
                 let conn = &store.accounts[idx];
                 if !account_ready(conn) {
                     let handle = conn.str("handle").nonempty().unwrap_or(acct_id);
-                    return err_json(format!("Reconnect {handle} in Settings -> Connections before retrying."));
+                    bail!("Reconnect {handle} in Settings -> Connections before retrying.");
                 }
                 item["status"] = json!("posting");
                 item["error"] = json!("");
@@ -604,23 +582,17 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 retried += 1;
             }
             if retried == 0 {
-                return err_json("No failed post found to retry.");
+                bail!("No failed post found to retry.");
             }
-            if let Err(e) = write_schedules(sched_path, &items) {
-                return err_json(e);
-            }
+            write_schedules(sched_path, &items)?;
             json!({"ok": true, "items": items})
         }
         "reschedule" => {
             let id = body.text("id").trim();
-            let Some(publish_at) = body.str("publish_at").and_then(parse_publish_at_utc) else {
-                return err_json("publish_at must be an ISO-8601 date and time.");
-            };
-            let Some(item) = items.iter_mut().find(|x| x.str("id") == Some(id)) else {
-                return err_json("Scheduled item not found.");
-            };
+            let publish_at = body.str("publish_at").and_then(parse_publish_at_utc).ok_or("publish_at must be an ISO-8601 date and time.")?;
+            let item = items.iter_mut().find(|x| x.str("id") == Some(id)).ok_or("Scheduled item not found.")?;
             if item.str("status") == Some("posted") {
-                return err_json("Posts that are already live cannot be rescheduled.");
+                bail!("Posts that are already live cannot be rescheduled.");
             }
             item["publish_at"] = json!(publish_at);
             item["status"] = json!("scheduled");
@@ -629,18 +601,14 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 item["caption"] = json!(clamp_chars(&cap.trim(), 2200));
             }
             let updated = item.clone();
-            if let Err(e) = write_schedules(sched_path, &items) {
-                return err_json(e);
-            }
+            write_schedules(sched_path, &items)?;
             json!({"ok": true, "item": updated, "items": items})
         }
         "schedule" | "publish_now" => {
             let publish_at = if action == "publish_now" {
                 now_iso()
             } else {
-                let Some(utc) = body.str("publish_at").and_then(parse_publish_at_utc) else {
-                    return err_json("Give publish_at as an ISO-8601 timestamp (e.g. 2026-12-18T17:00:00Z).");
-                };
+                let utc = body.str("publish_at").and_then(parse_publish_at_utc).ok_or("Give publish_at as an ISO-8601 timestamp (e.g. 2026-12-18T17:00:00Z).")?;
                 utc
             };
             let store = read_conn_store(conn_path);
@@ -651,24 +619,22 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                     if !seen.insert(raw_id.to_string()) {
                         continue;
                     }
-                    let Some(idx) = find_account_idx(&store.accounts, raw_id, "") else {
-                        return err_json(format!("Account '{raw_id}' is not connected. Add it in Settings -> Connections."));
-                    };
+                    let idx = find_account_idx(&store.accounts, raw_id, "").ok_or_else(|| format!("Account '{raw_id}' is not connected. Add it in Settings -> Connections."))?;
                     let conn = &store.accounts[idx];
                     if !account_ready(conn) {
                         let who = conn.str("handle").nonempty().unwrap_or(raw_id);
-                        return err_json(format!("Reconnect {who} in Settings -> Connections before scheduling."));
+                        bail!("Reconnect {who} in Settings -> Connections before scheduling.");
                     }
                     target_accounts.push(conn);
                 }
                 if target_accounts.is_empty() {
-                    return err_json("Choose at least one connected account.");
+                    bail!("Choose at least one connected account.");
                 }
             } else {
                 // Legacy single-platform caller support.
                 let plat = body.text("platform").trim().to_ascii_lowercase();
                 if !PLATFORMS.contains(&plat.as_str()) {
-                    return err_json("Unknown platform. Choose youtube, instagram, or tiktok.");
+                    bail!("Unknown platform. Choose youtube, instagram, or tiktok.");
                 }
                 let acct_id = body.text("account").trim();
                 let found = if !acct_id.is_empty() {
@@ -678,12 +644,10 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                         a.str("platform") == Some(plat.as_str()) && account_ready(a)
                     })
                 };
-                let Some(idx) = found else {
-                    return err_json(format!("Connect {} in Settings -> Connections before scheduling.", platform_meta(&plat).0));
-                };
+                let idx = found.ok_or_else(|| format!("Connect {} in Settings -> Connections before scheduling.", platform_meta(&plat).0))?;
                 let conn = &store.accounts[idx];
                 if !account_ready(conn) {
-                    return err_json(format!("Connect {} in Settings -> Connections before scheduling.", platform_meta(&plat).0));
+                    bail!("Connect {} in Settings -> Connections before scheduling.", platform_meta(&plat).0);
                 }
                 target_accounts.push(conn);
             }
@@ -743,15 +707,13 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                 items.insert(0, item.clone());
                 created.push(item);
             }
-            if let Err(e) = write_schedules(sched_path, &items) {
-                return err_json(e);
-            }
+            write_schedules(sched_path, &items)?;
             let has_youtube = created.iter().any(|c| c.str("platform") == Some("youtube"));
             let first = created.into_iter().next().unwrap_or(Value::Null);
             json!({"ok": true, "item": first, "items": items, "has_youtube": has_youtube})
         }
         _ => err_json(format!("Unknown schedule action '{action}'.")),
-    }
+    })
 }
 
 /// Remove waiting (`status != "posted"`) schedule rows for a deleted short, returning them for restore.
