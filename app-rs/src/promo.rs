@@ -468,6 +468,7 @@ pub fn stop_install() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
 
     fn scratch(name: &str) -> PathBuf {
         // inside the work folder, where promos are rendered (`promo_roots`)

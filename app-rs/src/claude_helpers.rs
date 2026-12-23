@@ -212,7 +212,7 @@ pub(crate) fn watch_with(chat: &Arc<Agent>, config: PathBuf, session: &str, sinc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::{io::Write, sync::Mutex, thread};
 
     fn until(what: &str, mut ok: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);

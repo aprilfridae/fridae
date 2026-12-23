@@ -439,6 +439,7 @@ fn new_steps_capped(path: &Path, from: Reading, cap: u64) -> (Vec<Value>, Readin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
 
     #[test]
     fn agys_own_swarm_shows_its_workers_and_its_board() {
