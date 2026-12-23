@@ -22,12 +22,11 @@
 //! or talks to Claude Code.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::HashSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    thread,
+    sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -36,6 +35,7 @@ use serde_json::Value;
 use crate::prelude::*;
 use crate::agents::{self, Agent};
 use crate::agy_helpers::{Reading, Shown, new_steps};
+use crate::helper_mirror::{self, Mirror, ShownBefore};
 
 /// One helper Claude Code started, as its files say.
 #[derive(Debug, Clone, PartialEq)]
@@ -135,48 +135,8 @@ pub fn shown(entry: &Value) -> Vec<Shown> {
 /// do after it finished).
 fn moves(entry: &Value) -> bool { matches!(entry.str("type"), Some("user" | "assistant")) }
 
-/// One helper being shown: its chat (`None` once it is closed, its work done), how far its conversation has been
-/// read, and when it last moved.
-struct Mirror {
-    chat: Option<Arc<Agent>>,
-    id: String,
-    read: Reading,
-    working: bool,
-    moved: Instant,
-}
-
-/// The sessions being looked at now (one look per session however many calls ask).
-static WATCHED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
-/// The helpers shown so far, by session and helper (oldest first, at most `MOST_SHOWN`): the chat each is shown in
-/// and how far its conversation was read, so a later look neither shows one twice nor misses its lines.
-static SHOWN: Mutex<VecDeque<(String, String, Reading)>> = Mutex::new(VecDeque::new());
-const MOST_SHOWN: usize = 500;
-
-fn shown_as(key: &str) -> Option<(String, Reading)> {
-    lock(&SHOWN).iter().find(|(k, _, _)| k == key).map(|(_, id, r)| (id.clone(), *r))
-}
-
-fn note_shown(key: &str, chat: &str, read: Reading) {
-    let mut all = lock(&SHOWN);
-    match all.iter_mut().find(|(k, _, _)| k == key) {
-        Some(e) => (e.1, e.2) = (chat.to_string(), read),
-        None => {
-            all.push_back((key.to_string(), chat.to_string(), read));
-            while all.len() > MOST_SHOWN {
-                all.pop_front();
-            }
-        }
-    }
-}
-
-/// The session is taken off `WATCHED` however its look ends, a panic included.
-struct Watching(String);
-
-impl Drop for Watching {
-    fn drop(&mut self) {
-        lock(&WATCHED).get_or_insert_with(HashSet::new).remove(&self.0);
-    }
-}
+/// The helpers shown so far, by session and helper.
+static SHOWN: ShownBefore = ShownBefore::new();
 
 /// A Claude chat's turn, in session `session` of the config folder `config`, started a helper: show the helpers of
 /// that session, from `since` on (one of an earlier turn is shown only if the app had not shown it and it is still
@@ -190,125 +150,62 @@ pub(crate) fn watch_with(chat: &Arc<Agent>, config: PathBuf, session: &str, sinc
     if !plain(session) {
         return;
     }
-    let watched = format!("{}|{session}", config.display());
-    {
-        let mut w = lock(&WATCHED);
-        if !w.get_or_insert_with(HashSet::new).insert(watched.clone()) {
-            return;
+    let (session, mut dir) = (session.to_string(), None);
+    helper_mirror::watch(format!("{}|{session}", config.display()), chat, poll, quiet_limit, move |chat, mirrors, busy| {
+        let mut changed = false;
+        // the folder is made when the first helper starts, a moment after the call that starts it is seen
+        if dir.is_none() {
+            dir = subagents_dir(&config, &session);
         }
-    }
-    let (chat, session) = (chat.clone(), session.to_string());
-    thread::spawn(move || {
-        let _watching = Watching(watched);
-        let mut dir: Option<PathBuf> = None;
-        let mut mirrors: HashMap<String, Mirror> = HashMap::new();
-        let mut quiet = 0u32;
-        loop {
-            let mut changed = false;
-            let busy = chat.busy();
-            // the folder is made when the first helper starts, a moment after the call that starts it is seen
-            if dir.is_none() {
-                dir = subagents_dir(&config, &session);
-            }
-            let mut seen = HashSet::new();
-            for h in dir.as_deref().map(helpers_in).unwrap_or_default() {
-                let (dir, key) = (dir.as_deref().unwrap_or(Path::new("")), format!("{session}/{}", h.id));
-                seen.insert(h.id.clone());
-                if !mirrors.contains_key(&h.id) {
-                    let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
-                    let lately = !h.finished && h.modified.elapsed().is_ok_and(|d| d < LATELY);
-                    let mirror = match shown_as(&key) {
-                        // shown by an earlier look: carried on from where that one stopped reading, open or closed (a
-                        // closed one opens again only if it gets more to do, never as a second copy)
-                        Some((id, read)) => Mirror { chat: agents::get(&id), id, read, working: false, moved: Instant::now() },
-                        None if fresh || lately => match agents::claude_helper(&chat, &h.name) {
-                            Some(c) => Mirror { id: c.id.clone(), chat: Some(c), read: Reading::default(), working: false, moved: Instant::now() },
-                            None => continue,
-                        },
+        let mut seen = HashSet::new();
+        for h in dir.as_deref().map(helpers_in).unwrap_or_default() {
+            let (dir, key) = (dir.as_deref().unwrap_or(Path::new("")), format!("{session}/{}", h.id));
+            seen.insert(h.id.clone());
+            if !mirrors.contains_key(&h.id) {
+                let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
+                let lately = !h.finished && h.modified.elapsed().is_ok_and(|d| d < LATELY);
+                let mirror = match SHOWN.find(&key) {
+                    // shown by an earlier look: carried on from where that one stopped reading, open or closed (a
+                    // closed one opens again only if it gets more to do, never as a second copy)
+                    Some((id, read)) => Mirror::new(id.clone(), agents::get(&id), read),
+                    None if fresh || lately => match agents::claude_helper(chat, &h.name) {
+                        Some(c) => Mirror::new(c.id.clone(), Some(c), Reading::default()),
                         None => continue,
-                    };
-                    note_shown(&key, &mirror.id, mirror.read);
-                    mirrors.insert(h.id.clone(), mirror);
-                }
-                let m = mirrors.get_mut(&h.id).unwrap();
-                let transcript = transcript_of(dir, &h.id);
-                let (entries, read) = if plain_file(&transcript).is_some() { new_steps(&transcript, m.read) } else { (Vec::new(), m.read) };
-                let moved = entries.iter().any(moves);
-                if read != m.read {
-                    m.read = read;
-                    note_shown(&key, &m.id, read);
-                }
-                if moved {
-                    m.moved = Instant::now();
-                }
-                // a closed helper given more to do opens again as a fresh chat
-                if moved && m.chat.is_none() && let Some(c) = agents::claude_helper(&chat, &h.name) {
-                    m.id = c.id.clone();
-                    note_shown(&key, &m.id, m.read);
-                    m.chat = Some(c);
-                    m.working = false;
-                }
-                // working until Claude Code says it is finished (and its last words have been up for `settle`), or it
-                // has not moved for a long while since the chat that started it went idle
-                let gone = !busy && m.moved.elapsed() >= gone_after;
-                let working = !((h.finished && m.moved.elapsed() >= settle) || gone);
-                // at work (again): its turn opens before its new steps show, so they land in it and its row says what it
-                // is doing, not the label a turn opens with
-                if working && !m.working && let Some(c) = &m.chat {
-                    m.working = true;
-                    changed = true;
-                    c.mirror_working(true);
-                }
-                if let Some(c) = &m.chat {
-                    for s in entries.iter().flat_map(shown) {
-                        changed = true;
-                        match s {
-                            Shown::Task(t) => c.mirror_task(&t),
-                            Shown::Text(t) => c.mirror_text(&t),
-                            Shown::Tool(t) => c.mirror_tool(&t),
-                        }
-                    }
-                }
-                if let Some(c) = m.chat.clone() {
-                    if !working && m.working {
-                        m.working = false;
-                        changed = true;
-                        c.mirror_working(false);
-                    }
-                    // done: its chat goes, as a finished helper's does, and is not kept on disk
-                    if !working {
-                        agents::purge_helper(&c.id);
-                        m.chat = None;
-                    }
-                }
+                    },
+                    None => continue,
+                };
+                SHOWN.note(&key, &mirror.id, mirror.read);
+                mirrors.insert(h.id.clone(), mirror);
             }
-            // a helper whose files were taken away never says it is finished
-            for (_, m) in mirrors.iter_mut().filter(|(id, m)| !seen.contains(*id) && m.moved.elapsed() >= settle) {
-                if let Some(c) = m.chat.take() {
-                    if m.working {
-                        c.mirror_working(false);
-                    }
-                    agents::purge_helper(&c.id);
-                    changed = true;
-                }
+            let m = mirrors.get_mut(&h.id).unwrap();
+            let transcript = transcript_of(dir, &h.id);
+            let (entries, read) = if plain_file(&transcript).is_some() { new_steps(&transcript, m.read) } else { (Vec::new(), m.read) };
+            let moved = entries.iter().any(moves);
+            if read != m.read {
+                m.read = read;
+                SHOWN.note(&key, &m.id, read);
+            }
+            if moved {
+                m.moved = Instant::now();
+            }
+            // a closed helper given more to do opens again as a fresh chat
+            if moved && m.chat.is_none() && let Some(c) = agents::claude_helper(chat, &h.name) {
+                m.id = c.id.clone();
+                SHOWN.note(&key, &m.id, m.read);
+                m.chat = Some(c);
                 m.working = false;
             }
-            // the look ends a minute after the chat's turn and all its helpers are over and nothing has moved, and at
-            // once when the chat is closed or the app is closing
-            let anyone = busy || mirrors.values().any(|m| m.working);
-            quiet = if changed || anyone { 0 } else { quiet + 1 };
-            if quiet >= quiet_limit || agents::get(&chat.id).is_none() || agents::shutting() {
-                break;
-            }
-            thread::sleep(poll);
+            // working until Claude Code says it is finished (and its last words have been up for `settle`), or it
+            // has not moved for a long while since the chat that started it went idle
+            let gone = !busy && m.moved.elapsed() >= gone_after;
+            let working = !((h.finished && m.moved.elapsed() >= settle) || gone);
+            changed |= m.show(working, entries.iter().flat_map(shown));
         }
-        for (_, m) in mirrors {
-            let Some(c) = m.chat else { continue };
-            if m.working {
-                c.mirror_working(false);
-            }
-            agents::purge_helper(&c.id);
+        // a helper whose files were taken away never says it is finished
+        for (_, m) in mirrors.iter_mut().filter(|(id, m)| !seen.contains(*id) && m.moved.elapsed() >= settle) {
+            changed |= m.close();
         }
+        changed
     });
 }
 

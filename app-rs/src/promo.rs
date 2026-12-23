@@ -1,13 +1,12 @@
 //! Finished promo cards, media serving, file reveal/save/caption actions, and Setup's Promo engine install.
 
 use crate::prelude::*;
-use crate::{agents::{self, BUS}, attach, paths::{self, Start}};
-use crate::store_util::read_all;
+use crate::{agents::{self, BUS}, attach, paths::{self, Start}, tool_child::{self, Install}};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, Read},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{LazyLock, Mutex},
@@ -354,11 +353,7 @@ pub fn watch() {
 
 // ---------------------------------------------------------------- the promo engine install (Setup)
 
-#[derive(Default)]
-struct Install { running: bool, step: String, fraction: f64, error: String, child: Option<Child>, stopping: bool }
-
-static INSTALL: Mutex<Install> =
-    Mutex::new(Install { running: false, step: String::new(), fraction: 0.0, error: String::new(), child: None, stopping: false });
+static INSTALL: Mutex<Install> = Mutex::new(Install::NEW);
 
 #[derive(Debug, PartialEq)]
 enum Ending { Ready, Stopped, Failed(String) }
@@ -413,7 +408,7 @@ pub(crate) fn error_tail(text: &str) -> String {
 }
 
 fn install_state() -> Value {
-    let i = INSTALL.lock().unwrap();
+    let i = lock(&INSTALL);
     json!({"running": i.running, "step": i.step, "fraction": i.fraction, "error": i.error})
 }
 
@@ -430,11 +425,7 @@ fn engine_status() -> Value {
 }
 
 fn finish(step: &str, end: Ending) {
-    {
-        let mut i = INSTALL.lock().unwrap();
-        (i.running, i.child) = (false, None);
-        i.error = match &end { Ending::Failed(e) => e.clone(), _ => String::new() };
-    }
+    lock(&INSTALL).end(false, if let Ending::Failed(e) = &end { e } else { "" });
     match end {
         Ending::Ready => BUS.put("promo_engine", json!({"done": true, "ready": true})),
         Ending::Stopped => BUS.put("promo_engine", json!({"stopped": true, "step": step})),
@@ -443,37 +434,12 @@ fn finish(step: &str, end: Ending) {
 }
 
 fn run_install() {
-    let mut child = match install_command().start() {
-        Ok(c) => c,
-        Err(e) => return finish("", Ending::Failed(format!("Could not run the tools: {e}"))),
-    };
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    {
-        let mut i = INSTALL.lock().unwrap();
-        if i.stopping { kill_tree(&mut child); }
-        i.child = Some(child);
-    }
-    let errs = read_all(stderr);
-    let (mut step, mut shown, mut done) = (String::new(), -1.0, None);
-    for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
-        match engine_line(&line) {
-            Some(EngineLine::Progress(s, f)) => {
-                { let mut i = INSTALL.lock().unwrap(); (i.step, i.fraction) = (s.clone(), f); }
-                if s != step || f >= 1.0 || f - shown >= 0.01 {
-                    BUS.put("promo_engine", json!({"step": s, "fraction": f}));
-                    shown = f;
-                }
-                step = s;
-            }
-            Some(EngineLine::Done(ready, missing)) => { done = Some((ready, missing)); break; }
-            None => {}
-        }
-    }
-    let err_text = errs.join().unwrap_or_default();
-    let child = INSTALL.lock().unwrap().child.take();
-    let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
-    let stopping = INSTALL.lock().unwrap().stopping;
-    finish(&step, ending(stopping, done, code, &err_text));
+    let end = tool_child::follow(&INSTALL, install_command(), None, |step, f| BUS.put("promo_engine", json!({"step": step, "fraction": f})));
+    let step = lock(&INSTALL).step.clone();
+    finish(&step, match end {
+        Ok(end) => ending(end.stopping, end.done.map(|(ready, missing, _)| (ready, missing)), end.code, &end.stderr),
+        Err(e) => Ending::Failed(format!("Could not run the tools: {e}")),
+    });
 }
 
 /// POST /api/promo-engine {action: "status" | "install"}
@@ -482,10 +448,8 @@ pub fn engine(body: &Value) -> Value {
         "status" => engine_status(),
         "install" => {
             let start = {
-                let mut i = INSTALL.lock().unwrap();
-                let start = !i.running && !i.stopping;
-                if start { *i = Install { running: true, ..Default::default() }; }
-                start
+                let mut i = lock(&INSTALL);
+                !i.stopping && i.begin("", "")
             };
             if start { thread::spawn(run_install); }
             json!({"ok": true, "install": install_state()})
@@ -496,9 +460,9 @@ pub fn engine(body: &Value) -> Value {
 
 /// Stop an in-progress promo engine install and its process tree on app shutdown.
 pub fn stop_install() {
-    let mut i = INSTALL.lock().unwrap();
+    let mut i = lock(&INSTALL);
     i.stopping = true;
-    if let Some(c) = i.child.as_mut() { kill_tree(c); }
+    i.kill();
 }
 
 #[cfg(test)]

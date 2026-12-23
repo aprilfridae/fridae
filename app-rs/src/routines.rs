@@ -475,35 +475,10 @@ pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8
     if t == -1 { None } else { Some(t as i64) }
 }
 
-/// Howard Hinnant's civil-from-days / days-from-civil helpers for non-Unix targets (UTC/local offset).
-#[cfg(not(unix))]
-fn days_from_civil(y: i32, m: u8, d: u8) -> i64 {
-    let y = y as i64 - if m <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m = m as i64;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-#[cfg(not(unix))]
-fn civil_from_days(z: i64) -> (i32, u8, u8) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    ((y + if m <= 2 { 1 } else { 0 }) as i32, m as u8, d as u8)
-}
-
 #[cfg(windows)]
 mod win_tz {
-    use super::{LocalCal, civil_from_days, days_from_civil};
+    use super::LocalCal;
+    use crate::civil;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -525,21 +500,20 @@ mod win_tz {
     }
 
     fn sys_to_epoch(t: &SysTime) -> i64 {
-        days_from_civil(t.y as i32, t.mo as u8, t.d as u8) * 86_400 + t.h as i64 * 3600 + t.mi as i64 * 60 + t.s as i64
+        civil::days(t.y.into(), t.mo.into(), t.d.into()) * 86_400 + t.h as i64 * 3600 + t.mi as i64 * 60 + t.s as i64
     }
 
     fn epoch_to_sys(epoch: i64) -> SysTime {
         let days = epoch.div_euclid(86_400);
-        let rem = epoch.rem_euclid(86_400);
-        let (y, mo, d) = civil_from_days(days);
+        let ((y, mo, d), (h, mi, s)) = (civil::date(days), civil::time(epoch));
         SysTime {
             y: y as u16,
             mo: mo as u16,
             dow: (days + 4).rem_euclid(7) as u16,
             d: d as u16,
-            h: (rem / 3600) as u16,
-            mi: ((rem % 3600) / 60) as u16,
-            s: (rem % 60) as u16,
+            h: h as u16,
+            mi: mi as u16,
+            s: s as u16,
             ms: 0,
         }
     }
@@ -580,15 +554,14 @@ pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8
 #[cfg(all(not(unix), not(windows)))]
 fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
     let days = epoch.div_euclid(86_400);
-    let rem = epoch.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
+    let ((year, month, day), (hour, minute, second)) = (crate::civil::date(days), crate::civil::time(epoch));
     let dow = (days + 4).rem_euclid(7) as u8;
-    Some(LocalCal { year, month, day, hour: (rem / 3600) as u8, minute: ((rem % 3600) / 60) as u8, second: (rem % 60) as u8, dow })
+    Some(LocalCal { year: year as i32, month: month as u8, day: day as u8, hour: hour as u8, minute: minute as u8, second: second as u8, dow })
 }
 
 #[cfg(all(not(unix), not(windows)))]
 pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
-    Some(days_from_civil(year, month, day) * 86_400 + hour as i64 * 3600 + minute as i64 * 60)
+    Some(crate::civil::days(year.into(), month.into(), day.into()) * 86_400 + hour as i64 * 3600 + minute as i64 * 60)
 }
 
 /// Adds `offset_days` local calendar days without assuming every day has 86,400 seconds (DST-safe).

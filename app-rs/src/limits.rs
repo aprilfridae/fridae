@@ -83,12 +83,7 @@ pub fn iso_secs(s: &str) -> Option<f64> {
         }
         _ => return None,
     };
-    let y = if mo <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
-    let days = era * 146_097 + (yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719_468;
-    Some((days * 86_400 + h * 3600 + mi * 60 + sec - offset) as f64 + frac)
+    Some((crate::civil::days(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec - offset) as f64 + frac)
 }
 
 fn share(used: &Value, limit: &Value) -> Option<f64> {

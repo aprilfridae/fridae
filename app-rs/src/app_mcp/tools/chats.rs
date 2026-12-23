@@ -248,24 +248,9 @@ fn list_inner(call: &Call, args: &Map<String, Value>, cached_remote: bool) -> Ou
     Ok(json!({"projectId": project, "currentChatId": caller.agent.id, "chats": shown, "nextCursor": next, "total": chats.len()}))
 }
 
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - i64::from(m <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
-}
-
 fn date_of(secs: u64) -> String {
-    let z = (secs / 86_400) as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + i64::from(m <= 2))
+    let (y, m, d) = crate::civil::date((secs / 86_400) as i64);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 fn date_arg(args: &Map<String, Value>, key: &str, end: bool) -> Result<Option<u64>, Failure> {
@@ -274,7 +259,7 @@ fn date_arg(args: &Map<String, Value>, key: &str, end: bool) -> Result<Option<u6
     let parts: Vec<i64> = t.trim().get(..10).ok_or_else(bad)?.split('-').map(str::parse).collect::<Result<_, _>>().map_err(|_| bad())?;
     let [y, m, d] = parts[..] else { return Err(bad()) };
     if !(1970..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) { return Err(bad()); }
-    let start = days_from_civil(y, m, d) * 86_400;
+    let start = crate::civil::days(y, m, d) * 86_400;
     Ok(Some((start + if end { 86_399 } else { 0 }) as u64))
 }
 

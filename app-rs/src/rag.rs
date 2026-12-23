@@ -19,7 +19,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::{agents::BUS, procs, promo::EngineLine};
+use crate::{agents::BUS, procs, promo::EngineLine, tool_child::{self, Install}};
 use crate::store_util::read_all;
 
 pub const MODES: [&str; 3] = ["off", "light", "heavy"];
@@ -756,21 +756,11 @@ fn withdraw_readiness_for_rebuild(url: &str) {
     }
 }
 
-struct Setup {
-    running: bool,
-    step: String,
-    detail: String,
-    fraction: f64,
-    error: String,
-    child: Option<Child>,
-    stopping: bool,
-}
-
-static SETUP: Mutex<Setup> = Mutex::new(Setup { running: false, step: String::new(), detail: String::new(), fraction: 0.0, error: String::new(), child: None, stopping: false });
+static SETUP: Mutex<Install> = Mutex::new(Install::NEW);
 
 fn setup_state() -> Value {
     let s = lock(&SETUP);
-    json!({"running": s.running, "step": s.step, "detail": s.detail, "fraction": s.fraction, "error": s.error})
+    json!({"running": s.running, "step": s.task, "detail": s.step, "fraction": s.fraction, "error": s.error})
 }
 
 pub fn setup_line(line: &str) -> Option<(EngineLine, String)> {
@@ -802,51 +792,18 @@ fn setup_end(stopping: bool, done: Option<(bool, Vec<String>, String)>, code: Op
     }
 }
 
-fn run_setup(mut cmd: Command, step: String, ready: fn()) {
-    let mut child = match cmd.start() {
-        Ok(c) => c,
-        Err(e) => return finish_setup(&step, SetupEnd::Failed(format!("Could not run the tools: {e}")), ready),
-    };
-    let pid = child.id();
-    procs::record("rag-setup", pid);
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    {
-        let mut s = lock(&SETUP);
-        if s.stopping { crate::promo::kill_tree(&mut child); }
-        s.child = Some(child);
-    }
-    let errs = read_all(stderr);
-    let (mut detail, mut shown, mut done) = (String::new(), -1.0, None);
-    for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
-        match setup_line(&line) {
-            Some((EngineLine::Progress(d, f), _)) => {
-                { let mut s = lock(&SETUP); s.detail = d.clone(); s.fraction = f; }
-                if d != detail || f >= 1.0 || f - shown >= 0.01 {
-                    BUS.put("rag_setup", json!({"step": step, "detail": d, "fraction": f}));
-                    shown = f;
-                }
-                detail = d;
-            }
-            Some((EngineLine::Done(r, missing), error)) => { done = Some((r, missing, error)); break; }
-            None => {}
-        }
-    }
-    let err_text = errs.join().unwrap_or_default();
-    let child = lock(&SETUP).child.take();
-    let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
-    procs::forget(pid);
-    let stopping = lock(&SETUP).stopping;
-    finish_setup(&step, setup_end(stopping, done, code, &err_text), ready);
+fn run_setup(cmd: Command, step: String, ready: fn()) {
+    let end = tool_child::follow(&SETUP, cmd, Some("rag-setup"), |detail, f| {
+        BUS.put("rag_setup", json!({"step": step, "detail": detail, "fraction": f}));
+    });
+    finish_setup(&step, match end {
+        Ok(end) => setup_end(end.stopping, end.done, end.code, &end.stderr),
+        Err(e) => SetupEnd::Failed(format!("Could not run the tools: {e}")),
+    }, ready);
 }
 
 fn finish_setup(step: &str, end: SetupEnd, ready: fn()) {
-    {
-        let mut s = lock(&SETUP);
-        s.running = false;
-        s.child = None;
-        s.error = match &end { SetupEnd::Failed(e) => e.clone(), _ => String::new() };
-        if end == SetupEnd::Ready { s.fraction = 1.0; }
-    }
+    lock(&SETUP).end(end == SetupEnd::Ready, if let SetupEnd::Failed(e) = &end { e } else { "" });
     forget_checks();
     match end {
         SetupEnd::Ready => { BUS.put("rag_setup", json!({"done": true, "step": step})); ready(); }
@@ -862,11 +819,7 @@ fn after_setup() {
 
 fn begin_setup(step: &str) -> bool {
     let mut s = lock(&SETUP);
-    let start = !s.running && !s.stopping;
-    if start {
-        *s = Setup { running: true, step: step.to_string(), detail: String::new(), fraction: 0.0, error: String::new(), child: None, stopping: false };
-    }
-    start
+    !s.stopping && s.begin(step, "")
 }
 
 pub fn setup(body: &Value) -> Value {
@@ -892,7 +845,7 @@ pub fn shut_down() {
     {
         let mut s = lock(&SETUP);
         s.stopping = true;
-        if let Some(c) = s.child.as_mut() { crate::promo::kill_tree(c); }
+        s.kill();
     }
     let starting = {
         let mut s = lock(&STATE);

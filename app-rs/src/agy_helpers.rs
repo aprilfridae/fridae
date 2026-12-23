@@ -19,12 +19,11 @@
 //! (`antigravity::Turn`). Only reading: nothing here writes to agy's folder or talks to agy.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    thread,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -32,6 +31,7 @@ use serde_json::{Value, json};
 
 use crate::prelude::*;
 use crate::agents::{self, Agent};
+use crate::helper_mirror::{self, Mirror, ShownBefore};
 
 /// One helper agy started, as its file says.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,7 +191,7 @@ pub(crate) fn swarm_of(dir: &Path) -> Value {
     let members: Vec<Value> = swarm_members(dir)
         .into_iter()
         .map(|h| {
-            let chat = shown_as(&h.conversation).map(|(id, _)| id);
+            let chat = SHOWN.find(&h.conversation).map(|(id, _)| id);
             let busy = chat.as_deref().and_then(agents::get).is_some_and(|a| a.busy());
             let state = if h.stopped { "stopped" } else if busy || h.working { "working" } else { "waiting" };
             json!({"name": h.role, "chat": chat, "state": state})
@@ -303,23 +303,8 @@ pub struct Reading {
     pub skipping: bool,
 }
 
-/// One helper being shown: its chat (`None` while it is closed, its work done), how far its transcript has been read,
-/// whether its last step ended its work, and when it last moved.
-struct Mirror {
-    chat: Option<Arc<Agent>>,
-    id: String,
-    read: Reading,
-    working: bool,
-    ended: bool,
-    moved: Instant,
-}
-
-/// The conversations being looked at now (one look per conversation however many turns ask).
-static WATCHED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
-/// The helpers shown so far, by their conversation (oldest first, at most `MOST_SHOWN`): the chat each is shown in and
-/// how far its transcript was read, so a later turn of the same chat neither shows one twice nor misses its steps.
-static SHOWN: Mutex<VecDeque<(String, String, Reading)>> = Mutex::new(VecDeque::new());
-const MOST_SHOWN: usize = 500;
+/// The helpers shown so far, by their conversation.
+static SHOWN: ShownBefore = ShownBefore::new();
 
 /// A helper still at work (its last step did not end it) that has not moved for this long while the chat that started
 /// it is idle is taken to be over: its helpers run inside that chat's agy, which has finished.
@@ -327,32 +312,6 @@ const GONE: Duration = Duration::from_secs(120);
 /// How long a helper whose last step ended its work stays open, nothing more coming, before its chat closes: its last
 /// words are seen, and a reply that was not its last after all never closes it.
 const SETTLE: Duration = Duration::from_secs(5);
-
-fn shown_as(conversation: &str) -> Option<(String, Reading)> {
-    lock(&SHOWN).iter().find(|(c, _, _)| c == conversation).map(|(_, id, r)| (id.clone(), *r))
-}
-
-fn note_shown(conversation: &str, chat: &str, read: Reading) {
-    let mut all = lock(&SHOWN);
-    match all.iter_mut().find(|(c, _, _)| c == conversation) {
-        Some(e) => (e.1, e.2) = (chat.to_string(), read),
-        None => {
-            all.push_back((conversation.to_string(), chat.to_string(), read));
-            while all.len() > MOST_SHOWN {
-                all.pop_front();
-            }
-        }
-    }
-}
-
-/// The conversation is taken off `WATCHED` however its look ends, a panic included.
-struct Watching(PathBuf);
-
-impl Drop for Watching {
-    fn drop(&mut self) {
-        lock(&WATCHED).get_or_insert_with(HashSet::new).remove(&self.0);
-    }
-}
 
 /// A Gemini chat's turn is in conversation `dir` (`brain/<c>`): show the helpers it starts, from `since` on (a
 /// helper started by an earlier turn is shown again only if the app had not shown it, and it is still working).
@@ -370,139 +329,69 @@ pub(crate) fn watch_with(
     gone_after: Duration,
     quiet_limit: u32,
 ) {
-    {
-        let mut w = lock(&WATCHED);
-        if !w.get_or_insert_with(HashSet::new).insert(dir.clone()) {
-            return;
-        }
-    }
-    let chat = chat.clone();
-    thread::spawn(move || {
-        let _watching = Watching(dir.clone());
-        let brain = dir.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut mirrors: HashMap<String, Mirror> = HashMap::new();
-        let mut quiet = 0u32;
-        let mut swarm_seen = swarm_sig(&dir);
-        loop {
-            let mut changed = false;
-            let busy = chat.busy();
-            let mut seen = HashSet::new();
-            for h in helpers_in(&dir) {
-                seen.insert(h.conversation.clone());
-                if !mirrors.contains_key(&h.conversation) {
-                    let known = shown_as(&h.conversation);
-                    let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
-                    let mirror = match known {
-                        // shown by an earlier look: carried on from where that one stopped reading, open or purged (a
-                        // purged one opens again as a fresh mirror only if it gets more to do, never as duplicate)
-                        Some((id, read)) => {
-                            let chat = agents::get(&id);
-                            let open = chat.is_some();
-                            Mirror { chat, id, read, working: false, ended: !open, moved: Instant::now() }
-                        }
-                        None if fresh || h.working => match agents::gemini_helper(&chat, &h.role) {
-                            Some(c) => Mirror { id: c.id.clone(), chat: Some(c), read: Reading::default(), working: false, ended: false, moved: Instant::now() },
-                            None => continue,
-                        },
+    let brain = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut swarm_seen = swarm_sig(&dir);
+    helper_mirror::watch(dir.shown(), chat, poll, quiet_limit, move |chat, mirrors, busy| {
+        let mut changed = false;
+        let mut seen = HashSet::new();
+        for h in helpers_in(&dir) {
+            seen.insert(h.conversation.clone());
+            if !mirrors.contains_key(&h.conversation) {
+                let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
+                let mirror = match SHOWN.find(&h.conversation) {
+                    // shown by an earlier look: carried on from where that one stopped reading, open or purged (a
+                    // purged one opens again as a fresh mirror only if it gets more to do, never as duplicate)
+                    Some((id, read)) => {
+                        let chat = agents::get(&id);
+                        Mirror { ended: chat.is_none(), ..Mirror::new(id, chat, read) }
+                    }
+                    None if fresh || h.working => match agents::gemini_helper(chat, &h.role) {
+                        Some(c) => Mirror::new(c.id.clone(), Some(c), Reading::default()),
                         None => continue,
-                    };
-                    note_shown(&h.conversation, &mirror.id, mirror.read);
-                    mirrors.insert(h.conversation.clone(), mirror);
-                }
-                let m = mirrors.get_mut(&h.conversation).unwrap();
-                let transcript = transcript_of(&brain, &h.conversation);
-                let (steps, read) = if plain_below(&transcript, &brain) { new_steps(&transcript, m.read) } else { (Vec::new(), m.read) };
-                if read != m.read {
-                    m.read = read;
-                    m.moved = Instant::now();
-                    note_shown(&h.conversation, &m.id, read);
-                }
-                if let Some(last) = steps.last() {
-                    m.ended = ends_turn(last);
-                }
-                // a closed/purged helper given more to do opens again as a fresh mirror
-                if !steps.is_empty() && m.chat.is_none() {
-                    if let Some(c) = agents::get(&m.id).or_else(|| agents::gemini_helper(&chat, &h.role)) {
-                        m.id = c.id.clone();
-                        note_shown(&h.conversation, &m.id, m.read);
-                        m.chat = Some(c);
-                        m.working = false;
-                    }
-                }
-                // working until it is really done: its last step (settle ago) was its reply with no call left to make,
-                // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it
-                // thinks or waits on a long call is still work.
-                let gone = !busy && m.moved.elapsed() >= gone_after;
-                let working = !(h.stopped || (m.ended && m.moved.elapsed() >= settle) || gone);
-                // at work (again): its turn opens before its new steps show, so they land in it and its row says what it
-                // is doing, not the label a turn opens with
-                if working && !m.working && let Some(c) = &m.chat {
-                    m.working = true;
-                    changed = true;
-                    c.mirror_working(true);
-                }
-                if let Some(c) = &m.chat {
-                    for step in &steps {
-                        for s in shown(step) {
-                            changed = true;
-                            match s {
-                                Shown::Task(t) => c.mirror_task(&t),
-                                Shown::Text(t) => c.mirror_text(&t),
-                                Shown::Tool(t) => c.mirror_tool(&t),
-                            }
-                        }
-                    }
-                }
-                if let Some(c) = m.chat.clone() {
-                    if !working && m.working {
-                        m.working = false;
-                        changed = true;
-                        c.mirror_working(false);
-                    }
-                    // done: purge permanently instead of saving to disk forever
-                    if !working {
-                        agents::purge_helper(&c.id);
-                        m.chat = None;
-                    }
-                }
+                    },
+                    None => continue,
+                };
+                SHOWN.note(&h.conversation, &mirror.id, mirror.read);
+                mirrors.insert(h.conversation.clone(), mirror);
             }
-            // a helper whose file agy took away never says it is done (from Neon): once it has been missing and still for
-            // gone_after it is over and its chat is permanently removed.
-            for (_, m) in mirrors.iter_mut().filter(|(conv, m)| !seen.contains(*conv) && m.moved.elapsed() >= gone_after) {
-                if let Some(c) = m.chat.take() {
-                    if m.working {
-                        c.mirror_working(false);
-                    }
-                    agents::purge_helper(&c.id);
-                }
-                if m.working {
-                    m.working = false;
-                    changed = true;
-                }
+            let m = mirrors.get_mut(&h.conversation).unwrap();
+            let transcript = transcript_of(&brain, &h.conversation);
+            let (steps, read) = if plain_below(&transcript, &brain) { new_steps(&transcript, m.read) } else { (Vec::new(), m.read) };
+            if read != m.read {
+                m.read = read;
+                m.moved = Instant::now();
+                SHOWN.note(&h.conversation, &m.id, read);
             }
-            // the look ends a minute after the chat's turn and all its helpers are over and nothing has moved, and at
-            // once when the chat is closed or the app is closing
-            // agy's own swarm board or roster moved: the window reads it again (`swarm_api`)
-            let sig = swarm_sig(&dir);
-            if sig != swarm_seen {
-                swarm_seen = sig;
-                changed = true;
-                agents::BUS.put("swarm", json!({"lead": chat.id}));
+            if let Some(last) = steps.last() {
+                m.ended = ends_turn(last);
             }
-            let anyone = busy || mirrors.values().any(|m| m.working);
-            quiet = if changed || anyone { 0 } else { quiet + 1 };
-            if quiet >= quiet_limit || agents::get(&chat.id).is_none() || agents::shutting() {
-                break;
+            // a closed/purged helper given more to do opens again as a fresh mirror
+            if !steps.is_empty() && m.chat.is_none() && let Some(c) = agents::get(&m.id).or_else(|| agents::gemini_helper(chat, &h.role)) {
+                m.id = c.id.clone();
+                SHOWN.note(&h.conversation, &m.id, m.read);
+                m.chat = Some(c);
+                m.working = false;
             }
-            thread::sleep(poll);
+            // working until it is really done: its last step (settle ago) was its reply with no call left to make,
+            // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it
+            // thinks or waits on a long call is still work.
+            let gone = !busy && m.moved.elapsed() >= gone_after;
+            let working = !(h.stopped || (m.ended && m.moved.elapsed() >= settle) || gone);
+            changed |= m.show(working, steps.iter().flat_map(shown));
         }
-        for (_, m) in mirrors {
-            let Some(c) = m.chat else { continue };
-            if m.working {
-                c.mirror_working(false);
-            }
-            agents::purge_helper(&c.id);
+        // a helper whose file agy took away never says it is done (from Neon): once it has been missing and still for
+        // gone_after it is over and its chat is permanently removed.
+        for (_, m) in mirrors.iter_mut().filter(|(conv, m)| !seen.contains(*conv) && m.moved.elapsed() >= gone_after) {
+            changed |= m.close();
         }
+        // agy's own swarm board or roster moved: the window reads it again (`swarm_api`)
+        let sig = swarm_sig(&dir);
+        if sig != swarm_seen {
+            swarm_seen = sig;
+            changed = true;
+            agents::BUS.put("swarm", json!({"lead": chat.id}));
+        }
+        changed
     });
 }
 
@@ -700,30 +589,6 @@ mod tests {
             assert!(helpers_in(&root.join("brain").join("parent-3")).is_empty());
             assert!(!plain_below(&root.join("brain").join("parent-3").join(".system_generated").join("subagents").join("x.json"), &root.join("brain")));
         }
-    }
-
-    #[test]
-    fn what_was_shown_is_bounded_and_remembers_how_far_it_was_read() {
-        note_shown("conv-keep", "c-keep", Reading { at: 42, skipping: false });
-        assert_eq!(shown_as("conv-keep"), Some(("c-keep".to_string(), Reading { at: 42, skipping: false })), "a later look carries on from there");
-        for n in 0..(MOST_SHOWN + 10) {
-            note_shown(&format!("conv-fill-{n}"), "c-x", Reading::default());
-        }
-        assert!(SHOWN.lock().unwrap().len() <= MOST_SHOWN);
-        assert_eq!(shown_as("conv-keep"), None, "the oldest went first");
-    }
-
-    #[test]
-    fn a_look_is_let_go_of_even_when_it_panics() {
-        let dir = PathBuf::from("/nowhere/brain/panicking");
-        WATCHED.lock().unwrap().get_or_insert_with(HashSet::new).insert(dir.clone());
-        let d = dir.clone();
-        let _ = thread::spawn(move || {
-            let _w = Watching(d);
-            panic!("a look that fails");
-        })
-        .join();
-        assert!(!WATCHED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().contains(&dir));
     }
 
     #[test]

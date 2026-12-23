@@ -5,17 +5,17 @@
 //! `stt/` and `rag/`, so nothing is installed system-wide and speech never leaves this computer.
 use crate::prelude::*;
 use crate::paths::{self, Start};
-use crate::{agents::BUS, procs, promo::EngineLine};
-use crate::store_util::read_all;
+use crate::{agents::BUS, tool_child::{self, Install, Silent, Worker}};
+use crate::store_util::clamp_chars;
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}, mpsc},
+    process::{Command, Stdio},
+    sync::{Mutex, atomic::{AtomicU64, Ordering}},
     thread,
     time::{Duration, Instant},
 };
@@ -475,27 +475,10 @@ pub fn set_settings(body: &Value) -> Value {
 
 // ------------------------------------------------------------------ setup & status
 
-struct Setup {
-    running: bool,
-    stopping: bool,
-    step: String,
-    fraction: f64,
-    error: String,
-    child: Option<Child>,
-}
+static SETUP: Mutex<Install> = Mutex::new(Install::NEW);
+static SUPERTONIC_SETUP: Mutex<Install> = Mutex::new(Install::NEW);
 
-const EMPTY_SETUP: Setup = Setup {
-    running: false,
-    stopping: false,
-    step: String::new(),
-    fraction: 0.0,
-    error: String::new(),
-    child: None,
-};
-static SETUP: Mutex<Setup> = Mutex::new(EMPTY_SETUP);
-static SUPERTONIC_SETUP: Mutex<Setup> = Mutex::new(EMPTY_SETUP);
-
-fn setup_state(onnx: bool) -> &'static Mutex<Setup> {
+fn setup_state(onnx: bool) -> &'static Mutex<Install> {
     if onnx { &SUPERTONIC_SETUP } else { &SETUP }
 }
 
@@ -617,16 +600,7 @@ pub fn status() -> Value {
 }
 
 fn begin_setup(onnx: bool) -> bool {
-    let mut s = lock(setup_state(onnx));
-    if s.running {
-        return false;
-    }
-    s.running = true;
-    s.stopping = false;
-    s.step = if onnx { "download" } else { "runtime" }.into();
-    s.fraction = 0.0;
-    s.error.clear();
-    true
+    lock(setup_state(onnx)).begin("", if onnx { "download" } else { "runtime" })
 }
 
 fn finish_setup(onnx: bool, end: Result<(), String>) {
@@ -634,18 +608,12 @@ fn finish_setup(onnx: bool, end: Result<(), String>) {
     let engine = if onnx { "supertonic-3" } else { MODEL_ID };
     {
         let mut s = lock(setup_state(onnx));
-        let stopped = s.stopping;
-        s.running = false;
-        s.stopping = false;
-        s.child = None;
-        if stopped {
-            s.error.clear();
-            return;
+        if std::mem::take(&mut s.stopping) {
+            return s.end(false, "");
         }
-        s.error = end.clone().err().unwrap_or_default();
+        s.end(end.is_ok(), end.as_ref().err().map_or("", String::as_str));
         if end.is_ok() {
             s.step = "weights".into();
-            s.fraction = 1.0;
         }
     }
     match end {
@@ -783,66 +751,18 @@ pub fn setup_supertonic() -> Value {
     json!({"ok":true, "running":lock(&SUPERTONIC_SETUP).running, "supertonic":supertonic_ready()})
 }
 
-fn run_setup(mut cmd: Command, onnx: bool) {
-    let mut child = match cmd.start() {
-        Ok(c) => c,
-        Err(e) => return finish_setup(onnx, Err(format!("Could not start voice setup: {e}"))),
-    };
-    let pid = child.id();
-    procs::record("tts-setup", pid);
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    {
-        let mut s = lock(setup_state(onnx));
-        if s.stopping {
-            crate::promo::kill_tree(&mut child);
-            let _ = child.wait();
-            procs::forget(pid);
-            s.running = false;
-            s.stopping = false;
-            return;
-        }
-        s.child = Some(child);
-    }
-    let errs = read_all(stderr);
-    let (mut last_step, mut shown, mut done) = (String::new(), -1.0_f64, None);
-    for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
-        match crate::rag::setup_line(&line) {
-            Some((EngineLine::Progress(step, f), _)) => {
-                {
-                    let mut s = lock(setup_state(onnx));
-                    s.step = step.clone();
-                    s.fraction = f;
-                }
-                if step != last_step || f >= 1.0 || f - shown >= 0.01 {
-                    BUS.put("tts", json!({"engine": if onnx { "supertonic-3" } else { MODEL_ID }, "step": step, "fraction": f}));
-                    shown = f;
-                    last_step = step;
-                }
-            }
-            Some((EngineLine::Done(r, _), error)) => {
-                done = Some((r, error));
-                break;
-            }
-            None => {}
-        }
-    }
-    let err_text = errs.join().unwrap_or_default();
-    let child = lock(setup_state(onnx)).child.take();
-    let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
-    procs::forget(pid);
-    if onnx {
-        return finish_setup(onnx, if code == Some(0) && supertonic_ready() { Ok(()) } else {
-            let tail = crate::promo::error_tail(&err_text);
-            Err(if tail.is_empty() { "Supertonic 3 install failed.".into() } else { format!("Supertonic 3 install failed. {tail}") })
-        });
-    }
-    finish_setup(onnx, match done {
-        Some((true, _)) if code == Some(0) && weights_present() => Ok(()),
-        Some((_, e)) if !e.trim().is_empty() => Err(e.trim().to_string()),
-        _ => Err(match crate::promo::error_tail(&err_text) {
-            why if !why.is_empty() => why,
-            _ => "Caramel-2 could not be installed. Check your internet connection and try again.".into(),
-        }),
+fn run_setup(cmd: Command, onnx: bool) {
+    let engine = if onnx { "supertonic-3" } else { MODEL_ID };
+    let end = tool_child::follow(setup_state(onnx), cmd, Some("tts-setup"), |step, f| {
+        BUS.put("tts", json!({"engine": engine, "step": step, "fraction": f}));
+    });
+    finish_setup(onnx, match end {
+        Err(e) => Err(format!("Could not start voice setup: {e}")),
+        Ok(end) if onnx => if end.code == Some(0) && supertonic_ready() { Ok(()) } else {
+            Err(format!("Supertonic 3 install failed. {}", crate::promo::error_tail(&end.stderr)).trim_end().into())
+        },
+        Ok(end) if end.code == Some(0) && end.done.as_ref().is_some_and(|d| d.0) && weights_present() => Ok(()),
+        Ok(end) => Err(end.why("Caramel-2 could not be installed. Check your internet connection and try again.")),
     });
 }
 
@@ -868,141 +788,19 @@ static ONNX_WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-struct Worker {
-    child: Child,
-    input: mpsc::Sender<String>,
-    output: mpsc::Receiver<Value>,
-    stderr: Arc<Mutex<String>>,
-    err_reader: Option<thread::JoinHandle<()>>,
-    last: Instant,
-}
-
-impl Worker {
-    fn spawn(mut cmd: Command) -> Result<Self, String> {
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        paths::own_group(&mut cmd);
-        let mut child = cmd.start().context("Could not start the Caramel-2 voice worker")?;
-        procs::record("tts", child.id());
-        let mut writer = child.stdin.take().unwrap();
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let stderr_tail = Arc::new(Mutex::new(String::new()));
-        let err_reader = child.stderr.take().map(|mut err_pipe| {
-            let tail = Arc::clone(&stderr_tail);
-            thread::spawn(move || {
-                let mut buf = [0u8; 512];
-                while let Ok(n) = err_pipe.read(&mut buf) {
-                    if n == 0 { break; }
-                    let chunk = String::from_utf8_lossy(&buf[..n]);
-                    let mut s = lock(&tail);
-                    s.push_str(&chunk);
-                    if s.len() > 2048 {
-                        let mut start = s.len() - 2048;
-                        while start < s.len() && !s.is_char_boundary(start) { start += 1; }
-                        s.drain(..start);
-                    }
-                }
-            })
-        });
-        let (input, requests) = mpsc::channel::<String>();
-        let (answers, output) = mpsc::channel();
-        thread::spawn(move || {
-            for line in requests {
-                let write_err = writer
-                    .write_all(line.as_bytes())
-                    .and_then(|_| writer.write_all(b"\n"))
-                    .and_then(|_| writer.flush())
-                    .is_err();
-                let mut reply_line = String::new();
-                if reader.read_line(&mut reply_line).is_err() || reply_line.is_empty() {
-                    break;
-                }
-                let Ok(reply) = serde_json::from_str::<Value>(&reply_line) else { break };
-                if !reply["ok"].is_boolean() || answers.send(reply).is_err() || write_err {
-                    break;
-                }
-            }
-        });
-        Ok(Self { child, input, output, stderr: stderr_tail, err_reader, last: Instant::now() })
-    }
-
-    fn stopped_message(&mut self) -> String {
-        for _ in 0..6 {
-            if matches!(self.child.try_wait(), Ok(Some(_))) { break; }
-            thread::sleep(Duration::from_millis(25));
-        }
-        if let Some(reader) = self.err_reader.take() {
-            let until = Instant::now() + Duration::from_millis(250);
-            while !reader.is_finished() && Instant::now() < until {
-                thread::sleep(Duration::from_millis(10));
-            }
-            if reader.is_finished() {
-                let _ = reader.join();
-            }
-        }
-        let detail = {
-            let raw = lock(&self.stderr);
-            raw.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().chars().take(260).collect::<String>())
-        };
-        if let Some(line) = detail {
-            return format!("Caramel-2 stopped unexpectedly: {line}");
-        }
-        "Caramel-2 stopped unexpectedly. Try again.".into()
-    }
-
-    fn call(&mut self, req: &Value, timeout: Duration) -> Result<Value, String> {
-        let line = serde_json::to_string(req).str_err()?;
-        if self.input.send(line).is_err() {
-            return Err(self.stopped_message());
-        }
-        let reply = match self.output.recv_timeout(timeout) {
-            Ok(v) => v,
-            Err(mpsc::RecvTimeoutError::Timeout) => bail!("Caramel-2 took too long to generate speech."),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.stopped_message()),
-        };
-        self.last = Instant::now();
-        Ok(reply)
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        crate::promo::kill_tree(&mut self.child);
-        let _ = self.child.wait();
-        procs::forget(self.child.id());
-    }
-}
-
-fn reap_after(slot: &mut Option<Worker>, pid: u32, now: Instant) -> Option<Duration> {
-    let worker = slot.as_ref().filter(|w| w.child.id() == pid)?;
-    let delay = IDLE.saturating_sub(now.saturating_duration_since(worker.last));
-    if delay.is_zero() {
-        *slot = None;
-        return None;
-    }
-    Some(delay)
+fn call(worker: &mut Worker, req: &Value, wait: Duration) -> Result<Value, String> {
+    worker.ask([req.to_string().into_bytes(), b"\n".to_vec()], wait).map_err(|why| match why {
+        Silent::TooSlow => "Caramel-2 took too long to generate speech.".into(),
+        Silent::Stopped(Some(line), _) => format!("Caramel-2 stopped unexpectedly: {}", clamp_chars(&line, 260)),
+        Silent::Stopped(None, _) => "Caramel-2 stopped unexpectedly. Try again.".into(),
+    })
 }
 
 fn ready(slot: &mut Option<Worker>, onnx: bool) -> Result<&mut Worker, String> {
-    if slot.as_mut().is_some_and(|w| matches!(w.child.try_wait(), Ok(None))) {
-        let w = slot.as_mut().unwrap();
-        w.last = Instant::now();
-        return Ok(w);
-    }
-    let cmd = if onnx {
-        supertonic_command("--serve")?
-    } else {
-        paths::cli(&["tts", "serve", "--data", &dir().shown()])
-    };
-    let worker = Worker::spawn(cmd)?;
-    let pid = worker.child.id();
-    thread::spawn(move || {
-        let mut delay = Some(IDLE);
-        while let Some(wait) = delay {
-            thread::sleep(wait);
-            delay = reap_after(&mut lock(if onnx { &ONNX_WORKER } else { &WORKER }), pid, Instant::now());
-        }
-    });
-    Ok(slot.insert(worker))
+    tool_child::ready(if onnx { &ONNX_WORKER } else { &WORKER }, slot, IDLE, || {
+        let cmd = if onnx { supertonic_command("--serve")? } else { paths::cli(&["tts", "serve", "--data", &dir().shown()]) };
+        Worker::spawn(cmd, "tts").context("Could not start the Caramel-2 voice worker")
+    })
 }
 
 /// Validated synthesis request parameters.
@@ -1092,7 +890,7 @@ pub fn speak(body: &Value) -> Value {
 
     let reply = {
         let mut slot = lock(if onnx { &ONNX_WORKER } else { &WORKER });
-        match ready(&mut slot, onnx).and_then(|w| w.call(&payload, SYNTH_WAIT)) {
+        match ready(&mut slot, onnx).and_then(|w| call(w, &payload, SYNTH_WAIT)) {
             Ok(v) => v,
             Err(e) => {
                 *slot = None;
@@ -1163,9 +961,7 @@ pub fn stop() {
 fn stop_engine(onnx: bool) {
     {
         let mut s = lock(setup_state(onnx));
-        if let Some(c) = s.child.as_mut() {
-            crate::promo::kill_tree(c);
-        }
+        s.kill();
         s.stopping = s.running;
         s.running = false;
         s.step.clear();
@@ -1318,12 +1114,12 @@ for i, line in enumerate(sys.stdin):
         time.sleep(5)
     print(json.dumps({"ok": True, "echo": req["text"], "n": i}), flush=True)
 "#]);
-        let mut w = Worker::spawn(c).unwrap();
-        let r0 = w.call(&json!({"text": "one"}), Duration::from_secs(5)).unwrap();
+        let mut w = Worker::spawn(c, "tts").unwrap();
+        let r0 = call(&mut w, &json!({"text": "one"}), Duration::from_secs(5)).unwrap();
         assert_eq!((r0["echo"].as_str(), r0["n"].as_i64()), (Some("one"), Some(0)));
-        let r1 = w.call(&json!({"text": "two"}), Duration::from_secs(5)).unwrap();
+        let r1 = call(&mut w, &json!({"text": "two"}), Duration::from_secs(5)).unwrap();
         assert_eq!((r1["echo"].as_str(), r1["n"].as_i64()), (Some("two"), Some(1)));
-        assert!(w.call(&json!({"text": "slow"}), Duration::from_millis(100)).unwrap_err().contains("too long"));
+        assert!(call(&mut w, &json!({"text": "slow"}), Duration::from_millis(100)).unwrap_err().contains("too long"));
     }
 
     #[cfg(unix)]
@@ -1331,14 +1127,14 @@ for i, line in enumerate(sys.stdin):
     fn idle_timer_reaps_only_matching_pid() {
         let mut c = Command::new("python3");
         c.args(["-c", "import sys; sys.stdin.read()"]);
-        let w = Worker::spawn(c).unwrap();
+        let w = Worker::spawn(c, "tts").unwrap();
         let pid = w.child.id();
         let now = w.last;
         let mut slot = Some(w);
-        assert_eq!(reap_after(&mut slot, pid + 1, now + IDLE), None);
+        assert_eq!(tool_child::reap_after(&mut slot, pid + 1, now + IDLE, IDLE), None);
         assert!(slot.is_some());
-        assert_eq!(reap_after(&mut slot, pid, now), Some(IDLE));
-        assert_eq!(reap_after(&mut slot, pid, now + IDLE), None);
+        assert_eq!(tool_child::reap_after(&mut slot, pid, now, IDLE), Some(IDLE));
+        assert_eq!(tool_child::reap_after(&mut slot, pid, now + IDLE, IDLE), None);
         assert!(slot.is_none());
     }
 
@@ -1347,10 +1143,10 @@ for i, line in enumerate(sys.stdin):
     fn worker_captures_startup_json_error_even_after_early_exit() {
         let mut c = Command::new("python3");
         c.args(["-c", r#"import json, sys; print(json.dumps({"ok": False, "error": "Caramel-2 runtime needs repair."}), flush=True); sys.exit(1)"#]);
-        let mut w = Worker::spawn(c).unwrap();
+        let mut w = Worker::spawn(c, "tts").unwrap();
         // Let the child print its startup error and exit before we write to stdin (triggers EPIPE on write_all).
         thread::sleep(Duration::from_millis(120));
-        let r = w.call(&json!({"text": "hello"}), Duration::from_secs(5)).unwrap();
+        let r = call(&mut w, &json!({"text": "hello"}), Duration::from_secs(5)).unwrap();
         assert_eq!(r["ok"], false);
         assert!(r["error"].as_str().unwrap_or("").contains("needs repair"), "{r}");
     }

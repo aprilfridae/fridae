@@ -356,27 +356,13 @@ fn parse_iso_timestamp(raw: &str) -> Option<i64> {
     }
 
     if let Some(off) = utc_offset_secs {
-        let days = civil_days_since_epoch(year, month as i32, day as i32)?;
-        Some(days * 86_400 + (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64) - off)
+        if !(1970..=2200).contains(&year) { return None; }
+        Some(crate::civil::days(year.into(), month.into(), day.into()) * 86_400 + (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64) - off)
     } else {
         // Naive timestamp -> local wall clock
         let base = crate::routines::local_to_epoch(year, month, day, hour, minute)?;
         Some(base + second as i64)
     }
-}
-
-/// Howard Hinnant's civil-from-days inverse: days since 1970-01-01 UTC.
-fn civil_days_since_epoch(y: i32, m: i32, d: i32) -> Option<i64> {
-    if !(1970..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let y = y as i64 - if m <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = m as i64 + if m > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
 }
 
 #[cfg(test)]

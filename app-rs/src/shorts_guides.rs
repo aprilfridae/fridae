@@ -36,27 +36,7 @@ fn receipts_dir(root: &Path) -> PathBuf {
     root.join(".receipts")
 }
 
-fn now_iso() -> String {
-    let secs = now_unix();
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-    let yr = if mo <= 2 { y + 1 } else { y };
-    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    format!("{yr:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
-}
-
-fn iso_secs(s: &str) -> Option<i64> {
-    crate::shorts_publish::iso_secs(s)
-}
+fn now_iso() -> String { crate::civil::iso(now_unix()) }
 
 fn normalize_saved_at(raw: i64) -> i64 {
     if raw > 10_000_000_000 { raw / 1000 } else { raw }
@@ -181,7 +161,7 @@ fn parse_ref_str(raw: &str) -> Value {
 fn normalize_guide(mut val: Value) -> Value {
     if let Some(sa) = val.get("saved_at").and_then(Value::as_i64) {
         val["saved_at"] = json!(normalize_saved_at(sa));
-    } else if let Some(secs) = val.str("created_at").and_then(iso_secs) {
+    } else if let Some(secs) = val.str("created_at").and_then(crate::shorts_publish::iso_secs) {
         val["saved_at"] = json!(secs);
     }
     val

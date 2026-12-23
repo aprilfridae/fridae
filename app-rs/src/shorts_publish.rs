@@ -105,26 +105,7 @@ fn with_file_lock<T>(target: &Path, f: impl FnOnce() -> T) -> T {
     out
 }
 
-fn secs_to_iso(secs: i64) -> String {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-    let yr = if mo <= 2 { y + 1 } else { y };
-    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    format!("{yr:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
-}
-
-fn now_iso() -> String {
-    secs_to_iso(now_unix())
-}
+fn now_iso() -> String { crate::civil::iso(now_unix()) }
 
 /// Strictly parse an ISO-8601 timestamp with UTC or numeric timezone offset into Unix seconds.
 /// Never slices raw UTF-8 byte offsets without ASCII bounds checks.
@@ -176,17 +157,11 @@ pub(crate) fn iso_secs(s: &str) -> Option<i64> {
         }
         _ => return None,
     };
-    let y2 = if mo <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + h * 3600 + mi * 60 + sec - offset)
+    Some(crate::civil::days(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec - offset)
 }
 
 fn parse_publish_at_utc(raw: &str) -> Option<String> {
-    iso_secs(raw).map(secs_to_iso)
+    iso_secs(raw).map(crate::civil::iso)
 }
 
 fn platform_meta(id: &str) -> (&'static str, &'static str, &'static str, &'static str, &'static [&'static str]) {
