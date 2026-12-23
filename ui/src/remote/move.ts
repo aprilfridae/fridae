@@ -1,5 +1,4 @@
 /* Moving a started chat between paired computers via /api/chat-move and /api/project-copy. */
-import { api } from "../api";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { poke } from "../chat/chatStore";

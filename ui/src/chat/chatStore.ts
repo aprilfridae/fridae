@@ -8,7 +8,6 @@ import { useEffect, useLayoutEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
 import { api } from "../api";
 import { at as machinePath, machineOf, eventFrom } from "../remote/route";
-import { C } from "./compose";
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
 import { foldAppTools } from "./appTools";
@@ -256,17 +255,6 @@ function xpLink(p: any, hid: string, name: string, expert: string, runsOn: strin
 }
 export function paintExpert(h: any) { const x = H.agents.get(h.parent)?.xps[h.id]; if (x?.row) { if (x.part) x.part.v++; touch(x.row); } }
 
-function approval(p: any, pt: Part) {
-  if (!H.isHelper(p)) return pt;
-  pt.approval = true; (p.approvals ||= []).push(pt);
-  if (p.replay || p.handedBack) pt.shut = true;
-  return pt;
-}
-function pastApprovals(p: any) {
-  if (!H.isHelper(p) || !p.approvals) return;
-  for (const pt of p.approvals) if (!pt.shut && !pt.said) { pt.shut = true; partChanged(pt.row, pt); }
-}
-
 export const nightSaved = (p: any) => !!(p?.night && (p.night.commit || p.night.studio));
 export const nightOpen = (p: any) => nightSaved(p) && !p.nightUndone && !p.nightUndoing && !p.busy && !p.studio && !p.night.run;
 export function paintNightTag(p: any) {
@@ -365,7 +353,7 @@ function resetPane(p: any) {
   Object.assign(p, {
     turn: null, lastTurn: null, userN: 0, lastYou: null, changes: [], compacts: {}, asks: {},
     appCalls: Object.create(null), questions: {}, asking: false, q: null, ctx: null, xps: {},
-    keepHistory: false, compacting: false, lastCompacted: false, nightRow: null, undoRow: null,
+    compacting: false, lastCompacted: false, nightRow: null, undoRow: null,
   });
 }
 
@@ -636,7 +624,7 @@ export function event(p: any, e: any): string | void {
       break;
     }
     case "context":
-      if (typeof e.used === "number") { p.ctx = { used: e.used, max: e.max ?? null, threshold: e.threshold ?? null, cache_until: e.cache_until ?? null, at: e.at || Date.now() / 1000 }; p.keepHistory = false; }
+      if (typeof e.used === "number") { p.ctx = { used: e.used, max: e.max ?? null, threshold: e.threshold ?? null, cache_until: e.cache_until ?? null, at: e.at || Date.now() / 1000 }; }
       break;
     case "compact": {
       p.compacts ||= {};
@@ -764,8 +752,8 @@ export function event(p: any, e: any): string | void {
     case "error":
       closeStreaming(p, "prose");
       add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in && live ? e.sign_in : "" }));
-      p.last = e.text === "Stopped." ? "Stopped" : "Needs attention"; pastApprovals(p); break;
-    case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; p.handedBack = true; pastApprovals(p); break;
+      p.last = e.text === "Stopped." ? "Stopped" : "Needs attention"; break;
+    case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; break;
     case "starting": {
       const was = p.now === p.startLabel, isApp = !!p.appNow && p.now === p.appNow;
       if (e.phase) { p.startLabel = startLabel(e.phase, H.aiName(H.chatAi(p))); if (was || isApp || !p.now) { p.now = p.startLabel; p.appNow = ""; } }
@@ -774,7 +762,7 @@ export function event(p: any, e: any): string | void {
     }
     case "busy":
       p.busy = !!e.value; p.startLabel = p.busy ? startLabel("start", H.aiName(H.chatAi(p))) : ""; p.now = p.startLabel || "Starting";
-      if (p.busy) { Object.assign(p, { last: "Done", since: Date.now(), replay: false, handedBack: false }); pastApprovals(p); if (live && !p.turn) newTurn(p); }
+      if (p.busy) { Object.assign(p, { last: "Done", since: Date.now(), replay: false }); if (live && !p.turn) newTurn(p); }
       break;
     case "done": {
       if (live) replyOver(p.id);

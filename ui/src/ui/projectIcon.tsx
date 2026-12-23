@@ -1,6 +1,5 @@
 /* Project icons and monogram/preset/image badge marks shared across the sidebar, switcher, top bar, palette, and inspector. */
 import { projectBadge, type ProjectBadge } from "../sidebar/badge";
-import type { Project } from "../store";
 
 export const PROJECT_COLORS = [
   "#27272A", /* graphite */

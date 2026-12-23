@@ -3,7 +3,6 @@
    it in its Markdown app showed nothing to anyone looking from another one (a server has no screen, and a paired
    computer may not open things there). */
 import "./projectDoc.css";
-import { api } from "../api";
 import { md } from "../chat/md";
 import { wireChips } from "../chat/appTools";
 import { halt, quiet } from "../util";

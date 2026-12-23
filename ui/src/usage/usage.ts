@@ -22,12 +22,12 @@ export const usageMetric = cell<UsageMetric>(readPref("usage_metric", ["new", "t
 export const setUsageWindow = (d: WindowDays) => { usageWindow.set(d); remember("usage_days", d); };
 export const setUsageMetric = (m: UsageMetric) => { const n: UsageMetric = m === "turns" ? "turns" : "new"; usageMetric.set(n); remember("usage_metric", n); };
 
-export const AI_ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
+const AI_ORDER = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
+export const aiRank = (id: string) => { const i = AI_ORDER.indexOf(id); return i < 0 ? 99 : i; };
 const MAX_DAYS = 30;
 export const usageId = (ai: string) => (ai === "codex" ? "chatgpt" : ai);
 export function usageAis(ais: string[], limited: string[], ran: string[]) {
-  const rank = (id: string) => { const i = AI_ORDER.indexOf(id); return i < 0 ? 99 : i; };
-  return [...new Set([...ais, ...limited, ...ran].map(usageId))].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  return [...new Set([...ais, ...limited, ...ran].map(usageId))].sort((a, b) => aiRank(a) - aiRank(b) || a.localeCompare(b));
 }
 
 export const emptySum = (): Sum => ({ total: 0, input: 0, output: 0, cached: 0, cacheWrite: 0, cost: 0, turns: 0, quiet: 0 });

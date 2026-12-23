@@ -3,6 +3,7 @@
    Advanced (Custom MCP & Inbound Webhooks). Routes through `at(machine, "/api/hooks")`. */
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import { api } from "../api";
+import { openPage } from "../chat/appTools";
 import { at, bare } from "../remote/route";
 import { useStore } from "../store";
 import { Segmented } from "../ui/Segmented";
@@ -68,15 +69,6 @@ export function IntegrationsTab({ machine }: { machine: string }) {
     const h = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
     return `http://${h}:6080/vnc.html?autoconnect=true&resize=scale`;
   }, [machine, machines]);
-
-  const openExternalUrl = (url: string) => {
-    const isOwn = !status?.web_mode && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
-    if (!isOwn) { window.open(url, "_blank", "noopener,noreferrer"); return; }
-    void api("/api/open-url", { url }).then(
-      (r) => { if (!r || !r.ok) window.open(url, "_blank", "noopener,noreferrer"); },
-      () => { window.open(url, "_blank", "noopener,noreferrer"); }
-    );
-  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -384,7 +376,7 @@ export function IntegrationsTab({ machine }: { machine: string }) {
                   subtitle={`${ownerText} · ${srv.description || (srv.transport === "http" ? srv.url : `${srv.command} ${(srv.args || []).join(" ")}`)}`}
                   feedback={testFb[srv.id]}
                   acts={<>
-                    {isBrowser && capable && <button type="button" class="pill sm quiet" onClick={() => openExternalUrl(liveChromeUrl)}>Live Chrome</button>}
+                    {isBrowser && capable && <button type="button" class="pill sm quiet" onClick={() => openPage(liveChromeUrl)}>Live Chrome</button>}
                     {rowActs(srv, "mcp", "mcp", busy, setMcpServers, { testing: "Testing…", ok: "Connected.", bad: "Check failed.", kept: "Could not update." })}
                   </>}
                 />
@@ -398,7 +390,7 @@ export function IntegrationsTab({ machine }: { machine: string }) {
         <div class="cn-sec-head">
           <h3 class="cn-sec-title">Website Logins ({siteCredentials.length})</h3>
           <div class="cn-sec-acts">
-            {capable && <button type="button" class="pill sm quiet" onClick={() => openExternalUrl(liveChromeUrl)}>Open Live Chrome</button>}
+            {capable && <button type="button" class="pill sm quiet" onClick={() => openPage(liveChromeUrl)}>Open Live Chrome</button>}
             <button type="button" class="pill sm main" disabled={!capable} onClick={() => openCredForm()}>+ Add login</button>
           </div>
         </div>

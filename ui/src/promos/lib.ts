@@ -21,10 +21,6 @@ export type Card = {
   summary?: string; user_note?: string; beats?: CardBeat[]; versions?: CardVersion[];
   review?: Record<string, string>;
 };
-export function qualityPassed(c: Card): boolean {
-  const check = c.check || c.checks;
-  return check?.passed ?? check?.ok ?? false;
-}
 export const lib = cell(new Map<string, Card>());
 export const libRev = cell(0);
 // Old desktop builds can retain cards after their source folder disappears.
@@ -153,12 +149,6 @@ export const chatKnown = (id?: string) => promoProj(id) !== null;
 
 export const styleName = (s?: string) => { const t = String(s || "").replace(/-/g, " "); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; };
 export const promoLen = (secs?: number) => { const s = Math.round(Number(secs) || 0); return s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : ""; };
-export const formatTimestamp = (secs: number) => {
-  const s = Math.max(0, Math.floor(Number(secs) || 0));
-  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-};
-export const cardSourceLabel = (c: Card) =>
-  c.guide_name || (c.source === "original" || c.production_id ? "Original" : styleName(c.style) || "Short");
 export const promoWhen = (c: Card) => Date.parse(c.created || "") || (c.mtime || 0) * 1000;
 
 export const promoName = (c: Card) => c.title || (c.folder ? baseName(c.folder) : c.id || "Short");

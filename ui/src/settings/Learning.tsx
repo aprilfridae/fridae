@@ -1,6 +1,5 @@
 /* Settings › Knowledge › Learning: chat learning toggle, reviewer models, synthesis, and pending approvals. */
 import { useEffect } from "preact/hooks";
-import { api } from "../api";
 import { cell } from "../store";
 import { post, quiet } from "../util";
 import { Group } from "../ui/Group";

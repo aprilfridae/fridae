@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api } from "../api";
 import { at } from "../remote/route";
 import { store } from "../store";
 import { quiet } from "../util";

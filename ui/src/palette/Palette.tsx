@@ -22,7 +22,7 @@ import { ProjectIcon } from "../ui/projectIcon";
 import { unarchive } from "../settings/Chats";
 import { bare } from "../remote/route";
 import { groupProjects } from "../sidebar/ProjectBar";
-import { stroke } from "../ui/icons";
+import { icon16 as svg } from "../ui/icons";
 import { MarkedWords } from "../ui/MarkedWords";
 import "./palette.css";
 
@@ -56,7 +56,6 @@ function marks(text: string, typed: string): [number, number][] {
 type Item = { key: string; group: string; title: string; sub?: string; icon: JSX.Element; keys?: string; score: number; go(): void; said?: { who: string; text: string; more?: string }; say?: string };
 type Hit = { id: string; name: string; project: string; where: string; role: string; snippet: string; more?: string | null; updated: number };
 
-const svg = (d: JSX.Element) => stroke(16, 16, 1.5, d);
 const I = {
   chat: svg(<path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z" />),
   plus: svg(<path d="M8 3v10M3 8h10" />),

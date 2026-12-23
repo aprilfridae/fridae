@@ -39,6 +39,12 @@ export function openLink(kind: string, id: string, from: string) {
 }
 
 const ownWindow = () => !store.get().status?.web_mode && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
+/** A web page: from the app's own window in the user's browser, else in a new tab. */
+export function openPage(url: string) {
+  const tab = () => window.open(url, "_blank", "noopener,noreferrer");
+  if (!ownWindow()) { tab(); return; }
+  api("/api/open-url", { url }).then((r) => { if (!r?.ok) tab(); }, tab);
+}
 
 export function wireChips(root: HTMLElement, from: string) {
   root.querySelectorAll<HTMLAnchorElement>("a.app-link").forEach((a) => {
@@ -51,10 +57,7 @@ export function wireChips(root: HTMLElement, from: string) {
   root.querySelectorAll<HTMLAnchorElement>("a.ext-link").forEach((a) => {
     a.onclick = (ev) => {
       halt(ev);
-      const url = a.getAttribute("href") || "";
-      const openTab = () => window.open(url, "_blank", "noopener,noreferrer");
-      if (!ownWindow()) { openTab(); return; }
-      api("/api/open-url", { url }).then((r) => { if (!r?.ok) openTab(); }, openTab);
+      openPage(a.getAttribute("href") || "");
     };
   });
   root.querySelectorAll<HTMLAnchorElement>("a.file-link").forEach((a) => {

@@ -34,7 +34,7 @@ export function socialNotes(accounts: Connection[], winDays: WindowDays) {
   return Object.fromEntries(sum.platforms.map(([p, t]) => [p, t.views])) as Record<string, number>;
 }
 
-const Stat = ({ label, value, tip }: { label: string; value: string; tip?: string }) =>
+export const Stat = ({ label, value, tip }: { label: string; value: string; tip?: string }) =>
   <div class="us-stat" title={tip}><span class="us-stat-lbl">{label}</span><strong class="us-stat-val">{value}</strong></div>;
 
 function AccountRow({ acc, tot, metric, winDays, showService, expanded, onToggle }: {

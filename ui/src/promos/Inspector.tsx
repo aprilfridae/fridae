@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useMovie } from "./Delivery";
 import { nameOf } from "../remote/route";
-import { api } from "../api";
 import { host } from "../host";
 import { useTrayMotion } from "../sidebar/useTrayMotion";
 import { Grow } from "../ui/MorphPane";

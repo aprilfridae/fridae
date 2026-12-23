@@ -1,7 +1,7 @@
 /* Plan limits merged across local and paired computers (pace math after T3 Code, MIT; THIRD_PARTY.md). */
 import { ago, clamp, clockTime, daysAway } from "../util";
 import { caps } from "../ai";
-import { AI_ORDER, usageId } from "./usage";
+import { aiRank, usageId } from "./usage";
 
 export type Win = { id: string; label: string; used: number; resets: number; length: number };
 export type Account = { ai: string; account: string; label: string; checked: number; error: string; windows: Win[] };
@@ -136,7 +136,6 @@ export function mergeLimitAccounts(sources: LimitSource[]): MergedAccount[] {
     }
   }
 
-  const aiRank = (id: string) => { const i = AI_ORDER.indexOf(id); return i < 0 ? 99 : i; };
   const healthRank = (e: Entry) => (e.acc.windows.length > 0 ? 0 : e.pending ? 1 : 2);
   list.sort((a, b) => aiRank(a.aiId) - aiRank(b.aiId) || healthRank(a) - healthRank(b) || a.seq - b.seq);
 

@@ -24,7 +24,7 @@ import { loadPromos } from "../promos/lib";
 import { PLATFORMS, platformName } from "../promos/model";
 import { PlatformIcon } from "../promos/platforms";
 import { fmtCount, isSocialPick, loadSocialStats, pickPlatform, SOCIAL, socialPick, socialStats } from "./socialStats";
-import { socialChecked, socialNotes, SocialsBody } from "./Socials";
+import { socialChecked, socialNotes, SocialsBody, Stat } from "./Socials";
 
 const ALL_ICON = stroke(15, 16, 1.5, "M3 13.5V9M8 13.5V3M13 13.5V6.5");
 const SOCIAL_ICON = stroke(15, 16, 1.5, <><circle cx="4" cy="8" r="1.8" /><circle cx="12" cy="3.8" r="1.8" /><circle cx="12" cy="12.2" r="1.8" /><path d="M5.6 7.2l4.8-2.6M5.6 8.8l4.8 2.6" /></>);
@@ -66,9 +66,6 @@ function AccountRow({ acc, showAi, expanded, onToggle, now }: { acc: MergedAccou
     </div>
   );
 }
-
-const Stat = ({ label, value, tip }: { label: string; value: string; tip: string }) =>
-  <div class="us-stat" title={tip}><span class="us-stat-lbl">{label}</span><strong class="us-stat-val">{value}</strong></div>;
 
 export function UsageWindow() {
   const status = useStore("status"), ais = useStore("ais"), usage = useStore("usage");

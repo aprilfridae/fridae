@@ -1,12 +1,11 @@
 /* Pairing in Settings › Other computers. */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { cell, store, useStore, type Machine } from "../store";
-import { host } from "../host";
-import { halt, post, quiet } from "../util";
+import { halt, post } from "../util";
 import { choose, forget, loadMachines, repaired } from "./remote";
 import { openSetup } from "../windows";
 import { Group } from "../ui/Group";
-import { at, nameOf, TROUBLE_LINE, troubleOf } from "./route";
+import { TROUBLE_LINE, troubleOf } from "./route";
 
 type Found = { id: string; name: string; addr: string; port?: number; fp?: string; paired?: boolean; saved?: string };
 type Pairing = { open: boolean; to: Found | null; found: Found[]; looked: boolean; code: string; error: string; busy: boolean; why: string; forgetting: string; mode: "ask" | "code"; waiting: any };

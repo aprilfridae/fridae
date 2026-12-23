@@ -11,7 +11,6 @@ import { Switch } from "../ui/Switch";
 import { CopyBtn, ListRow, Press } from "../ui/controls";
 import { PairGroup, pairShown } from "../remote/Pair";
 import { loadMachines } from "../remote/remote";
-import { host as appHost } from "../host";
 
 type Device = { id: string; name: string; paired_at: number; last_seen: number };
 type Host = { on: boolean; port: number | null; name: string; system_name?: string; devices: Device[]; code: { text: string; expires: number } | null; error: string | null };
@@ -63,7 +62,6 @@ function NameRow({ h }: { h: Host }) {
 
 export function Remote() {
   const _s = useStore("settings"), h = host.use();
-  const headlessHost = useStore((st) => !!st.status?.web_mode || !!st.status?.always_on_capable);
   const here = !!_s && shown("remote");
   const [pairing, setPairing] = useState(false);
   useEffect(() => {

@@ -2,7 +2,6 @@
    move into a private copy. Once there, the branch menu handles its pull request. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
-import { store } from "../store";
 import { method } from "../settings/catalog";
 import { openSetup } from "../windows";
 import { workspaceFor } from "./treePref";
@@ -10,6 +9,7 @@ import { C, closePops, togglePop } from "./compose";
 import { H } from "./host";
 import { poke } from "./chatStore";
 import { TICK } from "./AccountChip";
+import { openPage } from "./appTools";
 import { isHome } from "../remote/route";
 import { setTreePref, wantsTree } from "./treePref";
 import { multiTargets, registerTreeProbe } from "./multiModel";
@@ -214,13 +214,6 @@ async function watchJob(id: string, proj: string) {
   }
   prs.set(id, { state: "error", text: "GitHub is taking long. Look at the project's GitHub page in a moment.", url: "" });
   poke();
-}
-
-function openPage(url: string) {
-  const tab = () => window.open(url, "_blank", "noopener,noreferrer");
-  const own = !store.get().status?.web_mode && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
-  if (!own) { tab(); return; }
-  api("/api/open-url", { url }).then((r) => { if (!r?.ok) tab(); }, tab);
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

@@ -4,7 +4,7 @@ import { render, type ComponentType } from "preact";
 import { Asks } from "./remote/Asks";
 import { bootApp } from "./app/events";
 import { store, useStore } from "./store";
-import { later, laterWhen } from "./ui/later";
+import { laterWhen } from "./ui/later";
 import { host, setHost } from "./host";
 import * as ai from "./ai";
 import { zoom } from "./review/zoom";

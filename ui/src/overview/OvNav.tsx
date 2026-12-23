@@ -3,9 +3,8 @@ import { useRef } from "preact/hooks";
 import { ovMode, setMode, type Mode } from "./mode";
 import { useKnowCats } from "./Knowledge";
 import { useNavSlide } from "../ui/slide";
-import { stroke } from "../ui/icons";
+import { icon16 as I } from "../ui/icons";
 
-const I = (d: any) => stroke(16, 16, 1.5, d);
 const NODES = I(<><circle cx="4" cy="4" r="2" /><circle cx="12" cy="5" r="2" /><circle cx="7" cy="12" r="2" /><path d="M5.7 5l4.5.2M5 5.8l1.4 4.4M11 6.8l-2.8 3.6" /></>);
 const BOOK = I(<><path d="M2.5 3.5c2-.8 3.8-.6 5.5.6 1.7-1.2 3.5-1.4 5.5-.6v9c-2-.8-3.8-.6-5.5.6-1.7-1.2-3.5-1.4-5.5-.6z" /><path d="M8 4.1v9" /></>);
 const BRAIN = I(<><circle cx="8" cy="5.5" r="2.75" /><path d="M3.5 13.5c.6-2.4 2.4-3.7 4.5-3.7s3.9 1.3 4.5 3.7" /></>);

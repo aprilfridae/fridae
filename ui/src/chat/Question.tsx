@@ -1,5 +1,4 @@
 import { useRef, useState } from "preact/hooks";
-import { api } from "../api";
 import { H } from "./host";
 import { fresh, useChatStatusTick, type Part, type Row } from "./chatStore";
 import type { ComponentChildren } from "preact";

@@ -1,6 +1,5 @@
 /* Assistant deliveries are immutable chat attachments. Index links, never project
    directories, user uploads, or account data. No scheduling or media copies here. */
-import { api } from "../api";
 import { cell, store, type Project } from "../store";
 import { at, eventFrom, withM } from "../remote/route";
 import type { Card } from "./lib";

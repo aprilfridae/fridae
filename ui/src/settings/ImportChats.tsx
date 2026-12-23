@@ -19,7 +19,7 @@ import { SearchBar } from "../sidebar/SearchBar";
 import { closeSetup } from "../windows";
 import { machineOf } from "../remote/route";
 import { Fold } from "./Fold";
-import { again, broke, button, ended, fresh, hint, landed, newest, opened, outcome, placeOf, plainly, plural, seen, tabsOf, type Job, type Listed, type Look, type Place, type Row, type Source } from "./importJob";
+import { again, broke, button, ended, fresh, hint, landed, names, newest, opened, outcome, placeOf, plainly, plural, seen, tabsOf, type Job, type Listed, type Look, type Place, type Row, type Source } from "./importJob";
 
 const URL = "/api/chat-import", FILE = "export";
 const PLACES: [Place, string][] = [["own", "Project per folder"], ["one", "One project"], ["none", "No project"]];
@@ -193,8 +193,6 @@ function FromFile() {
   );
 }
 
-const several = (all: string[]) => all.join(", ").replace(/, ([^,]*)$/, " and $1");
-
 export function ImportChats({ onReady }: { onReady?: () => void }) {
   const { sources, why, job } = page.use(), running = !!job?.running, web = useStore((s) => !!s.status.web_mode);
   useEffect(() => { void begin(); return () => { if (!page.get().job?.running) put({ job: null }); }; }, []);
@@ -214,9 +212,9 @@ export function ImportChats({ onReady }: { onReady?: () => void }) {
     <Group id="set-import-chats" title="This computer" bare>
       <div class="sg">
         {here.map((s) => <App key={s.id} s={s} />)}
-        {!here.length && <SettingsRow title="No other AI apps found" desc={`fridae looks for ${several(gone)}.`} />}
+        {!here.length && <SettingsRow title="No other AI apps found" desc={`fridae looks for ${names(gone)}.`} />}
       </div>
-      {here.length > 0 && gone.length > 0 && <p class="st-note">Also reads {several(gone)} when {gone.length === 1 ? "it is" : "they are"} on this computer.</p>}
+      {here.length > 0 && gone.length > 0 && <p class="st-note">Also reads {names(gone)} when {gone.length === 1 ? "it is" : "they are"} on this computer.</p>}
     </Group>
     {!web && <FromFile />}
   </>;

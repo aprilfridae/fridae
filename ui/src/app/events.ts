@@ -12,14 +12,13 @@ import { withOrgEvent } from "../sidebar/org";
 import { eventFrom } from "../remote/route";
 import { readStatus } from "../remote/remote";
 import { onProjectScriptsEvent } from "../project/scripts";
-import { addClips, attachedHere, bindBoardAndGlobalListeners, paintBoard, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
+import { addClips, attachedHere, bindBoardAndGlobalListeners, panelClosed, panelOpened, stepsSoon, swarmPrime, swarmSoon } from "./board";
 import {
   allowCommands, chatPoke, closePops, closeProject, closeWindows, ensureChat, helloNeeds,
   loadHistory, loadProjects, loadReview, loadUsage, openChatById, openProject, openSaved, openSetup,
   openWaiting, paintNeeds, paintProject, paintSideSoon, projectDeleted, projectRenamed, refresh,
   reloadReview, reloadSaved, runState, rvAnswered, savePlace, say, sayTop, select, setView, showAll,
-  showDraft, showNewProject, showProject, sideToStore, statusToStore,
-} from "./nav";
+  showDraft, showNewProject, showProject, sideToStore } from "./nav";
 import { listen } from "../util";
 
 function overviewNote(e: any) {

@@ -431,9 +431,6 @@ export function kickoffChat(p: any, kind: string) {
   const said = kind === "new" ? "This is a new game. Interview me about the idea before building anything." : "This is a game I am already working on. Read through it and get up to speed.";
   api("/api/send", { agent: p.id, text: said, kickoff: kind, model: modelOf(p) || null, effort: effortOf(p), selftest: false, gemini: false, attachments: [], client_request_id: reqId() });
 }
-export function sendApp(p: any, said: string) {
-  api("/api/send", { agent: p.id, text: said, app: true, ...sendOpts(p), attachments: [], client_request_id: reqId() });
-}
 
 function offline() {
   const m = boxMachine(), t = troubleOf(m);

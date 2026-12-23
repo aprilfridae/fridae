@@ -1,6 +1,6 @@
 import { api, reqId } from "../api";
 import { H } from "./host";
-import { C, sendOpts } from "./compose";
+import { sendOpts } from "./compose";
 
 export const canRewind = (p: any) => !!p?.id && !p.busy && !H.isHelper(p) && !H.leadsRun(p) && !p.studio;
 
