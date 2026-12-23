@@ -11,7 +11,7 @@ def _setup(a):
     from rbxrag import setup
     hooks = {"url": a.ollama_url} if a.ollama_url else {}
     if a.json_progress:
-        done = setup.run_cli(a.step, a.mode, a.data, _say, **hooks)
+        done = setup.run_cli(a.step, a.mode, a.data, say, **hooks)
     else:
         seen = {}
         def progress(step, fraction):
