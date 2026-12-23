@@ -1,9 +1,46 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
+import { host } from "../host";
+import { useStore } from "../store";
+import { post } from "../util";
+import { tell } from "./compaction";
 import { SlideTabs } from "../ui/SlideTabs";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import {changePlugin} from "./pluginActions";
 import { method, pluginHost, saving } from "./catalog";
+
+type Way = "pull" | "direct";
+/* One choice for all your computers: a chat follows the computer it runs on, so it is saved on each paired one too. */
+function FinishedWork() {
+  const saved = useStore((s) => s.status?.finished_work) as Way | undefined, machines = useStore((s) => s.machines);
+  const [way, setWay] = useState<Way>(saved || "pull"), [note, setNote] = useState(""), [busy, setBusy] = useState(false);
+  useEffect(() => { if (saved) setWay(saved); }, [saved]);
+  if (!saved) return null; // this computer's app is older than the choice
+  const pick = async (to: Way) => {
+    if (busy || to === way) return;
+    const was = way;
+    setWay(to); setNote(""); setBusy(true);
+    const r = await post("/api/finished-work", { to });
+    if (!r?.ok) { setWay(was); setBusy(false); setNote(r?.error || "Could not save this setting."); return; }
+    const got = await Promise.all(machines.map(async (m) => (m.online && (await tell(m.id, "/api/finished-work", { to })) ? "" : m.name)));
+    const missed = got.filter(Boolean);
+    setBusy(false);
+    setNote(missed.length ? `Saved. Couldn’t reach ${missed.join(", ")}, so chats there keep their own setting.` : "");
+    await host.refresh();
+  };
+  return (
+    <Group id="finished-work" title="Finished work">
+      <SettingsRow title="How it reaches the main branch"
+        desc={way === "pull"
+          ? "A chat opens a pull request when its work is done. You merge it."
+          : "Work stays on the chat’s branch until you open its pull request."}
+        ctl={<SlideTabs<Way> id="finished-choice" label="How finished work reaches the main branch" value={way} busy={busy} onChange={(to) => void pick(to)}
+          items={[{ id: "pull", label: "Pull request" }, { id: "direct", label: "When I ask" }]} />}>
+        {note && <p role="status">{note}</p>}
+      </SettingsRow>
+    </Group>
+  );
+}
 
 export function Workspaces() {
   const choice = method.use(), service=pluginHost.use(), busy=saving.use();
@@ -22,6 +59,7 @@ export function Workspaces() {
         ]}/> : <span>Git worktrees</span>}/>
       <SettingsRow title="Per-chat choice" desc="Use the folder menu in the composer before your first message to override this setting for one chat."/>
     </Group>
+    <FinishedWork/>
     <Group title="Example project" act={<span class="us-sec-aside">Field Notes</span>}>
       <div class="ws-compact" aria-label="Two agents work from the same starting point">
         <strong>Starting revision</strong><div>{words.map((word,i)=><span><b>Agent {i+1}</b>{word}</span>)}</div>

@@ -44,11 +44,6 @@ def tearDownModule():
     _PATCH.stop()
     shutil.rmtree(_HOME, True)
 
-try:
-    from qdrant_client import QdrantClient
-except ImportError:  # pragma: no cover
-    QdrantClient = None
-
 TOKEN = "s3cret-token"
 
 
@@ -110,13 +105,12 @@ class Kit:
             self.gate.wait(10)
         return list(self.files)
 
-    def engine(self, client=None, emb=None):
-        return Engine(client or QdrantClient(":memory:"), emb or FakeEmbedders(),
+    def engine(self, store=None, emb=None):
+        return Engine(store or SqliteStore(os.path.join(self.tmp, "rag", "light")), emb or FakeEmbedders(),
                       os.path.join(self.tmp, "rag", "manifest.json"), corpus=self.corpus,
                       project_files=lambda p: set())
 
 
-@unittest.skipIf(QdrantClient is None, "qdrant-client not installed")
 @unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class ServiceTests(unittest.TestCase):
     def start(self, service, token=TOKEN):
@@ -456,7 +450,6 @@ class LightDenseTests(unittest.TestCase):
         self.assertTrue(emb.model.endswith("/%d" % emb.dense_tokens), "the cut is part of the model name: an old index rebuilds")
 
 
-@unittest.skipIf(QdrantClient is None, "qdrant-client not installed")
 @unittest.skipUnless(HAS_NUMPY, "needs numpy")
 class NoNetworkTests(unittest.TestCase):
     def test_no_network_in_query(self):

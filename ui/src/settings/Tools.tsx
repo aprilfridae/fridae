@@ -19,10 +19,10 @@ function GitHub() {
   return (
     <div class="sg-list" id="gh-row">
       <DotRow dot={gh.connected ? "ok" : p ? "live" : ""} name="GitHub">
-        {gh.connected ? <small>{gh.avatar_url && /^https:\/\//.test(gh.avatar_url) && <img class="gh-avatar" alt="" src={gh.avatar_url} />}{"Connected as " + (gh.login || "your GitHub account") + ". Fridae only uses it when you press Put on GitHub or Push now in a project."}</small>
+        {gh.connected ? <small>{gh.avatar_url && /^https:\/\//.test(gh.avatar_url) && <img class="gh-avatar" alt="" src={gh.avatar_url} />}{"Connected as " + (gh.login || "your GitHub account") + ". fridae uses it for your chats' pull requests, and when you press Put on GitHub or Push in a project."}</small>
           : <small>{p ? "Enter this code on GitHub's page, then press Authorize. fridae carries on by itself once you have."
             : gh.configured === false ? "GitHub sign-in isn't set up in this copy of fridae yet."
-            : "Not connected. Connect to put your projects on GitHub and send your work there when you press a button. fridae asks GitHub to let it make and update your repositories (private ones too) and to see your username."}</small>}
+            : "Not connected. Connect to put your projects on GitHub and to have your chats open their pull requests there. fridae asks GitHub to let it make and update your repositories (private ones too) and to see your username."}</small>}
         <div class="gh-code" hidden={gh.connected || !p}>{!gh.connected && p ? p.user_code : ""}</div>
         <small class="gh-note">{gh.configured !== false ? "An AI runs commands as you and could read this sign-in." : ""}</small>
         <div class={gh.error ? "notice coffee-inline" : "notice"}>{note || gh.error ? note || gh.error : gh.forgot ? <><span>fridae forgot your sign-in. To fully remove access, revoke Fridae Studios on GitHub.</span>{act("Open GitHub settings", () => api("/api/github/open", { what: "settings" }))}</> : null}</div>

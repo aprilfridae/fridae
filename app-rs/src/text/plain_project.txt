@@ -11,4 +11,4 @@ THIS CHAT BELONGS TO A PROJECT. Its folder is your working directory: {path}
   needs for each thing only the user can do. Look at it at the start of a job: cards in todo are the user's wishes.
 - The vault (rbx_vault) holds the user's own notes and how they like things: search it for questions about their
   preferences or past decisions, and save their corrections as notes (scope game for this project, all for everything).
-- Project files you write go in this folder. Commit to git only when the user asks.
+- Project files you write go in this folder. {git}

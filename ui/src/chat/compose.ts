@@ -437,6 +437,11 @@ export function kickoffChat(p: any, kind: string) {
   api("/api/send", { agent: p.id, text: said, kickoff: kind, model: modelOf(p) || null, effort: effortOf(p), selftest: false, gemini: false, attachments: [], client_request_id: reqId() });
 }
 
+/** Send words the app wrote for the user, such as an answer picked in a menu. */
+export function sendApp(p: any, said: string) {
+  api("/api/send", { agent: p.id, text: said, app: true, ...sendOpts(p), attachments: [], client_request_id: reqId() });
+}
+
 function offline() {
   const m = boxMachine(), t = troubleOf(m);
   if (t) {

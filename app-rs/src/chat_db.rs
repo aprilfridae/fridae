@@ -1068,10 +1068,11 @@ impl ChatDb {
     }
 
     /// Drops a chat's stale worktree pointer after that worktree was cleaned up (any chat state).
-    pub fn clear_tree_pointer(&self, chat_id: &str, expected: &str) -> bool {
+    /// `again`: the chat's next message gets a fresh worktree (one that worked in its lead's doesn't ask for its own).
+    pub fn clear_tree_pointer(&self, chat_id: &str, expected: &str, again: bool) -> bool {
         self.change(chat_id, |tx, id| {
-            let sql = "UPDATE chats SET tree_json = NULL, tree_borrowed = 0, tree_wanted = 0, rev = rev + 1 WHERE id = ?1 AND tree_json = ?2";
-            let changed = tx.execute(sql, params![id, expected]).str_err()?;
+            let sql = "UPDATE chats SET tree_json = NULL, tree_wanted = (?3 AND tree_borrowed = 0), tree_borrowed = 0, rev = rev + 1 WHERE id = ?1 AND tree_json = ?2";
+            let changed = tx.execute(sql, params![id, expected, again]).str_err()?;
             Ok(touched(tx, id, changed))
         })
     }

@@ -304,6 +304,44 @@ server, direct and deferred MCP calls, overlapping writes, retries, rollback, ca
 project selection, nested worktrees and source edits made during preparation.
 It uses temporary Git repositories and local CLI stand-ins, with no AI account required.
 
+### Finished work goes through a pull request
+
+A chat that works in its own worktree ends its work in a pull request into the branch it started from. Its AI opens
+the request when the work is done, with the Fridae MCP tool `pull_request`; the user can open it from the branch chip
+under the message box. Nothing goes into the main branch except by merging a request, and an AI merges only when the
+user says so. **Settings, Workspaces, Finished work** has the choice: *Pull request* (the default) or *When I ask*. It is
+the guarded setting `finished_work` (`pull` or `direct`) and is saved on every paired computer.
+
+- **Where a request is** (`github::home_of`). On GitHub when the project was put there from Fridae, or when its `origin`
+  is a GitHub repository the connected account can push to. A repository that belongs to someone else (an organisation,
+  say) gets its first request only from the user's own press; after that, chats may open theirs. Any other project keeps
+  its requests in Fridae (`work/pulls.json`), and Merge makes an ordinary merge commit there. So does one linked to a
+  repository that doesn't have its first commits (`Place::knows`): a new branch would put the project's whole history
+  there, such as private notes linked to a public source.
+- **What a request holds.** What was sent when it was opened or last updated, as on GitHub: commits a chat makes later
+  wait for the next update. Uncommitted work in the chat's own worktree is committed first. Files that look like secrets
+  stop it, known secrets are masked in its text, and the path of the home folder becomes `~`.
+- **Where it stands** (`pulls::step_of`). GitHub is asked when a page looks and every few minutes while a request is open.
+  *Merge when checks pass* is Fridae's own: it needs no auto-merge or branch protection on the repository.
+- **What goes over what.** A push never replaces commits someone else put on the branch. A branch that was rebased goes
+  over exactly the commit Fridae sent last (`refs/fridae/sent/…`). When another computer already has a branch of that
+  name on GitHub, the chat's own takes the next free one.
+- **After a merge**, pressed in Fridae or on GitHub's page: a `fridae/` branch is removed from GitHub unless someone went
+  on from it (it stays here), the project's main moves forward if no uncommitted or ignored file is in the way, and the
+  chat's worktree moves on to it. Once the merged worktree is cleaned up, the chat's next message starts a fresh one. If
+  something is in the way, main stays as it is and the message says what to do; new worktrees start from GitHub's newer
+  main all the same. If GitHub can't be reached right then, this is done at a later look (`pulls::watch`).
+- **Which chats.** Scheduled and queued jobs with a worktree open their own request. Swarm workers and other helpers
+  don't: their lead brings their work into its own. A chat in the project's own folder is told to put its work on a branch
+  first. jj workspaces have no Git branch, so they have no request.
+
+`app-rs/src/pulls.rs` is the core, `github.rs` (`Place`) talks to GitHub, and `ui/src/chat/pull.ts` holds what the page
+offers for each state. Run `cargo test --manifest-path app-rs/Cargo.toml --no-default-features pulls::`, which uses real
+repositories and a stand-in for GitHub. On Linux, `python3 tests/pull_requests.py /path/to/fridae-headless` runs the whole
+flow in the real app with an offline stand-in for Claude: two chats change the same file, one is merged, the other
+settles its conflict, and the first goes on in a fresh worktree. Add `--stay-open` to leave it running with two open
+requests and print its address.
+
 ## What the agent gets
 
 | Tool | Does |

@@ -171,10 +171,10 @@ fn an_exported_chat_is_clean_markdown_of_who_said_what() {
 
 #[test]
 fn only_a_roblox_project_gets_the_roblox_part() {
-    let game = project_prompt(SYSTEM_PROMPT.to_string(), "/g/Lake", true);
+    let game = project_prompt(SYSTEM_PROMPT.to_string(), "/g/Lake", true, COMMIT_ASKED);
     assert!(game.contains("THIS IS A ROBLOX PROJECT") && game.contains("THIS CHAT BELONGS TO A ROBLOX GAME PROJECT"));
     assert!(game.contains("Roblox_Studio") && game.contains("Load the `workflow` guide"), "the routing table is filled in");
-    let plain = project_prompt(SYSTEM_PROMPT.to_string(), "/p/Tool", false);
+    let plain = project_prompt(SYSTEM_PROMPT.to_string(), "/p/Tool", false, COMMIT_ASKED);
     assert!(plain.contains("THIS CHAT BELONGS TO A PROJECT.") && plain.contains("/p/Tool") && plain.contains("PROJECT.md"));
     assert!(plain.starts_with("You are running inside the Fridae desktop app, helping the user with their work."));
     // nothing about Roblox, Studio or games reaches a project that is not a Roblox one

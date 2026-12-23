@@ -75,12 +75,23 @@
 .repo-note { margin:12px 3px 0 }
 .repo-panel .pd-clean-bar { flex-direction:column; justify-content:center; padding:36px; gap:12px }
 .repo-panel .pd-commit:focus { background:var(--hover); outline:none }
+.repo-pulls { padding:12px var(--inset); border-bottom:1px solid var(--line) }
+.repo-pulls .repo-caption { margin-bottom:2px }
+.repo-pulls ul { list-style:none; margin:0; padding:0; max-height:232px; overflow:auto; scrollbar-width:thin }
+.repo-pulls li { display:flex; align-items:center; gap:12px; min-height:46px }
+.repo-pull { flex:1; min-width:0; display:grid; gap:2px; padding:5px 0; text-align:left }
+.repo-pull :is(b,small) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.repo-pull b { font-size:13px; font-weight:500; color:var(--text) }
+.repo-pull:hover:not(:disabled) b { text-decoration:underline; text-underline-offset:3px }
+.repo-pull small { font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums }
+.repo-pull-note { margin:0 0 8px; font-size:12.5px; line-height:1.45; color:var(--text) }
+.repo-pull-note.bad { color:var(--bad-ink) }
 .repo-sync { padding:14px var(--inset); border-top:1px solid var(--line); flex-wrap:wrap }
 .repo-sync .pd-sync-pair { display:flex }
 .repo-sync .pd-btn.quiet { padding:0; min-width:0; max-width:100% }
 .repo-panel :is(.pd-remote-body,.pd-commits) { padding-inline:var(--inset) }
 @container (max-width:660px) {
-  .sky-heading,.project-strip .pd-quick,.repo-sync,.repo-columns,.repo-panel .pd-card-head,.changes-panel .cd-head { padding-inline:14px }
+  .sky-heading,.project-strip .pd-quick,.repo-sync,.repo-pulls,.repo-columns,.repo-panel .pd-card-head,.changes-panel .cd-head { padding-inline:14px }
   .changes-panel .wg-tabs,.ps-settings { margin-inline:12px }
   .repo-columns,.cd-split { grid-template-columns:minmax(0,1fr); gap:8px }
   .cd-split .cd-files { border:0; max-height:130px }

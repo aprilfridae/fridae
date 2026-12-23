@@ -157,12 +157,12 @@ pub fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     Failure { code, message: message.into() }
 }
 
-/// T3's failure codes (contracts/orchestratorMcp.ts) and Fridae's card's three.
-pub const CODES: [&str; 18] = [
+/// T3's failure codes (contracts/orchestratorMcp.ts), Fridae's card's three, and a pull request that did not go through.
+pub const CODES: [&str; 19] = [
     "capability_denied", "parent_not_active", "provider_unavailable", "model_unavailable", "runtime_mode_escalation_denied",
     "task_not_found", "task_not_cancellable", "thread_not_found", "run_not_found", "thread_not_sendable",
     "thread_not_interruptible", "invalid_request", "orchestration_error", "thread_credential_required",
-    "target_required", "declined", "cancelled", "timed_out",
+    "target_required", "declined", "cancelled", "timed_out", "pull_request_failed",
 ];
 
 /// A tool's answer: both forms, since clients differ in which they read.
@@ -480,7 +480,7 @@ mod tests {
         let text: Value = serde_json::from_str(f["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(text, json!({"_tag": "FridaeToolFailure", "code": "thread_not_found", "message": "x"}));
         assert_eq!(crash_result()["content"][0]["text"], "Tool execution failed due to an internal server error.");
-        assert_eq!(CODES.len(), 18);
+        assert_eq!(CODES.len(), 19);
         assert!(CODES.contains(&"timed_out") && CODES.contains(&"target_required"));
     }
 
