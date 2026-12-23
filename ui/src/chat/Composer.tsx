@@ -530,7 +530,6 @@ export function Dock() {
   }, [H.current, H.curProj, H.view]);
   useEffect(() => listen(window, "pagehide", cancelVoice), []);
   const extras = [C.selfTest ? "Self-test" : "", C.geminiMode ? "Gemini textures" : ""].filter(Boolean);
-  const gap = (C.fullAuto && st.ai?.gaps?.[ai]?.full) || "";
 
   const copying = !p && isDraftCopying();
   const uploading = C.pending.some(a => !a.name && !a.failed);
@@ -784,7 +783,6 @@ export function Dock() {
           {popOn && <div class="pop-in" key={C.pop}>{menu(C.pop)}</div>}
         </ComposerPopup>
       </div>
-      <p class="aigap" id="ai-gap" hidden={!gap}>{gap}</p>
     </div>
   );
 }

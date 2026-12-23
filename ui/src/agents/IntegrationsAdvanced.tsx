@@ -176,7 +176,7 @@ export function IntegrationsAdvanced({ capable, machineProjects, inbound, postHo
               return (
                 <ConnectedRow key={wh.id} dot={wh.enabled ? "ok" : "paused"}
                   title={`${wh.name} · ${PRIORITIES[wh.priority || "normal"]}`}
-                  subtitle={`${ep} · ${wh.hits ?? wh.hit_count ?? 0} hits`}
+                  subtitle={`${ep} · ${wh.hits ?? 0} hits`}
                   acts={<>
                     <button type="button" class="pill sm quiet" onClick={() => void copyText(ep)}>Copy path</button>
                     <Switch label={`Enable ${wh.name}`} on={!!wh.enabled} onChange={(on) => void postHook({ action: "toggle_inbound", id: wh.id, enabled: on }).then(() => void onReload())} />

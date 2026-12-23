@@ -32,7 +32,6 @@ export type Att = {
 };
 
 export const C = {
-  runMode: "full", autoPilot: false, overNight: false, fullAuto: true,
   selfTest: remembered("selftest") === "1", geminiMode: remembered("gemini") === "1",
   chosenModel: rememberedObject("models") as Record<string, string>, chosenEffort: rememberedObject("efforts") as Record<string, string>,
   pending: [] as Att[], box: null as HTMLTextAreaElement | null,
@@ -424,7 +423,7 @@ export const sendOpts = (p: any) => {
   holdChatPick(p, model, effort);
   /* a Shorts project's chat also says which voice and style guide its shorts use */
   const shorts = shortsSendOpts(projectOf(p));
-  return { selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model, effort, ...shorts };
+  return { selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: false, full: true, model, effort, ...shorts };
 };
 
 export function kickoffChat(p: any, kind: string) {

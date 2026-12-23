@@ -76,7 +76,7 @@ export function xpState(h: Chat): [string, string] {
   return [words, h.busy ? " live" : h.started && h.last !== "Stopped" && h.last !== "Needs attention" ? " ok" : ""];
 }
 
-export type ExpertRow = { t: "expert"; key: string; id: string; of: string; cls: string; dot: string; ai: string; who: string; job: string; small: string; turnTip: string; tip: string; on: boolean; tab: number };
+export type ExpertRow = { t: "expert"; key: string; id: string; of: string; cls: string; dot: string; ai: string; who: string; job: string; small: string; tip: string; on: boolean; tab: number };
 export type MoreRow = { t: "more"; key: string; id: string; text: string; open: boolean; tip: string };
 export type BoxRow = { t: "box"; key: string; id: string; domId: string; cls: string; label: string; inert: boolean; rows: Row[] };
 export type ThreadCardRow = {
@@ -119,13 +119,12 @@ export function rowsOf(s: Slice): Row[] {
     const state: [string, string] = sw && !doing ? [sw.word, sw.dot] : h ? xpState(h) : [x.when ? ago(x.when / 1000) : "closed", ""];
     const aiId = m?.ai || (h ? chatAi(h) : x.ai || (lead ? chatAi(lead) : s.defaultAi));
     const ai = x.runsOn || (m?.ai ? aiName(m.ai) + (m.model ? " · " + m.model : "") : aiName(aiId));
-    const turn = !!m?.studio_turn, thing = thingOf(projects, lead ? lead.project : nav.proj);
+    const thing = thingOf(projects, lead ? lead.project : nav.proj);
     return {
       t: "expert", key, id: x.id, of: lead ? lead.id : "", on, dot: state[1], ai: aiId,
-      cls: (on ? " on" : "") + (doing ? " busy" : "") + (turn ? " st-turn" : ""), who, job,
+      cls: (on ? " on" : "") + (doing ? " busy" : ""), who, job,
       small: `${state[0]} · ${ai}`,
-      turnTip: turn ? "It has the Studio turn: the only one changing the live place right now. The others carry on with their own copies." : "",
-      tip: [[who, job, state[0], ai].filter(Boolean).join(" · ") + ".", sw ? swTip(m!.status, thing, m!.role) : "", turn ? "It has the Studio turn." : "", lead ? "" : "The chat that started it is closed."].filter(Boolean).join(" "),
+      tip: [[who, job, state[0], ai].filter(Boolean).join(" · ") + ".", sw ? swTip(m!.status, thing, m!.role) : "", lead ? "" : "The chat that started it is closed."].filter(Boolean).join(" "),
       tab: !lead || tab === key ? 0 : -1,
     };
   };

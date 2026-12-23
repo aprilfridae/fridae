@@ -19,7 +19,7 @@ export type Chat = {
   /** the chat's own worktree branch, when it works in one */ branch?: string;
 };
 export type Steps = { n: number; recent: { label: string; t: number }[] };
-export type Member = { id: string; name?: string; role?: string; status?: string; ai?: string; model?: string; studio_turn?: boolean };
+export type Member = { id: string; name?: string; role?: string; status?: string; ai?: string; model?: string };
 export type Team = { run: string | null; members: Member[] };
 export type Ai = [string, string, string, string];
 export type FollowUp = "queue" | "steer";

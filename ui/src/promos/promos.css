@@ -7,16 +7,12 @@ body.setup .pr-side, body.usage .pr-side { visibility: hidden; }
 .pr-spin { border-top-color: var(--accent); animation: pr-spin 900ms linear infinite; }
 @keyframes pr-spin { to { transform: rotate(360deg); } }
 @keyframes pr-pop { from { opacity: 0; transform: scale(0.9); } }
-.pr-clips-n { min-width: 0; overflow-wrap: anywhere; font-size: 12px; color: var(--dim); }
 .top:has(> nav > .st-crumb) { padding-left: 20px; }
 .top > nav { min-width: 0; }
 
 /* Studio Home & Composer */
 .studio { padding: 18px 0 32px; }
 .studio h1 { font-size: 26px; line-height: 1.25; letter-spacing: -0.03em; font-weight: 560; margin: 0 0 20px; color: var(--text); }
-.films { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
-.draft-title { min-width: 0; }
-.draft-title h1 { margin: 0; font-size: 24px; overflow-wrap: anywhere; }
 
 .cut { display: grid; grid-template-columns: minmax(0, 316px) minmax(0, 1fr); gap: 34px; align-items: start; }
 .movie { position: relative; border-radius: var(--r-l); overflow: hidden; border: 1px solid var(--outline); background: #000; }
@@ -39,9 +35,7 @@ body.setup .pr-side, body.usage .pr-side { visibility: hidden; }
 
 .markers { display: flex; flex-direction: column; width: 100%; border-bottom: 1px solid var(--line); }
 .pr-side .wg-tabs.seg .wg-tab.on { background: none; }
-.pr-title, .pr-voices, .pr-listen { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.pr-title { justify-content: space-between; gap: 12px; }
-.pr-title .act { justify-content: flex-end; }
+.pr-voices, .pr-listen { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pr-listen { display: inline-flex; gap: 5px; }
 .pr-voices .r-sel { min-width: 0; max-width: 100%; }
 .turn-acts:has(.pr-listen[aria-pressed="true"]) { opacity: 1; visibility: visible; }
@@ -62,5 +56,4 @@ body.setup .pr-side, body.usage .pr-side { visibility: hidden; }
 @container shorts (max-width: 560px) {
   .studio { padding-top: 8px; }
   .studio h1 { font-size: 21px; margin-bottom: 16px; }
-  .films { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 }

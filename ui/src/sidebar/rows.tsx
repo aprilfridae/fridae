@@ -28,7 +28,6 @@ export const ExpertRowView = memo(function ExpertRowView(x: Omit<ExpertRow, "t" 
         onClick={() => host.openChatById(x.id)}
       >
         <span class="s-t"><b><em>{x.who}</em>{" "}<span>{x.job}</span></b><small>{x.small}</small></span>
-        <span class="s-turn" key={x.turnTip ? "turn" : "none"} title={x.turnTip || undefined}>Studio</span>
         <span class="s-ind">{x.dot === " live" ? <Stars variant="mini" size={16} /> : <span class={"dot" + x.dot} />}</span>
         <span class="s-ai" title={AI_NAME[x.ai] || x.ai}><AiLogo ai={x.ai} size={12} /></span>
       </button>

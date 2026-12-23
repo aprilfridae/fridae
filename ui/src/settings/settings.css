@@ -35,9 +35,6 @@ html[data-slide="on"] .st-nav-in .slide-hi { animation: scr-fade 300ms cubic-bez
 .su-body > section.on { display: block; }
 .st-page { display: flex; flex-direction: column; gap: 28px; width: 100%; max-width: 896px; margin: 0 auto; padding: 76px 24px 48px; }
 .st-page.wide { max-width: 1024px; }
-.st-title { display: flex; flex-direction: column; gap: 6px; margin-bottom: 2px; padding: 0 4px; }
-.st-title h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
-.st-title p { margin: 0; max-width: 640px; font-size: 13px; line-height: 1.5; color: var(--dim); text-wrap: pretty; }
 .sr-text .moreinfo :is(summary, p) { font-size: 12px; }
 .st-note { margin: 0; padding: 0 16px; font-size: 12px; line-height: 1.5; color: var(--dim); }
 .st-sec { display: flex; flex-direction: column; gap: 8px; min-width: 0; outline: none; }
