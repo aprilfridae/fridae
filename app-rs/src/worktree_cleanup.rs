@@ -521,11 +521,23 @@ fn is_clean(worktree: &Path) -> Result {
     }
 }
 
+/// Windows refuses to delete a folder a program that just ended still had open: Git has then emptied the worktree and
+/// left its folder. That goes a moment later. A folder with anything in it stays.
+fn remove_emptied(folder: &Path) -> bool {
+    let until = Instant::now() + secs(3);
+    while fs::read_dir(folder).is_ok_and(|mut left| left.next().is_none()) {
+        if fs::remove_dir(folder).is_ok() { return true; }
+        if Instant::now() >= until { break; }
+        sleep(millis(100));
+    }
+    false
+}
+
 /// Remove through Git without `--force`, prune stale registrations and keep the branch.
 fn remove_worktree_nonforce(managed: &Managed) -> Result {
     let path_str = managed.path_canon.shown();
     let (ok, why) = projects::git_in(&managed.repo_top, &["worktree", "remove", &path_str]);
-    if !ok {
+    if !ok && !remove_emptied(&managed.path_canon) {
         bail!(
             "Git refused to remove the worktree: {}",
             why.trim()
@@ -1090,6 +1102,17 @@ mod tests {
                 .contains("ignored")
         );
         dispose_repo(&dir);
+    }
+
+    #[test]
+    fn only_a_folder_git_has_emptied_is_removed_after_it_refused() {
+        let dir = paths::test_dir("emptied").join(paths::random_hex(4));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("work.txt"), "x").unwrap();
+        assert!(!remove_emptied(&dir) && dir.join("work.txt").exists(), "one with work in it stays");
+        fs::remove_file(dir.join("work.txt")).unwrap();
+        assert!(remove_emptied(&dir) && !dir.exists());
+        assert!(!remove_emptied(&dir), "nothing there");
     }
 
     #[test]
