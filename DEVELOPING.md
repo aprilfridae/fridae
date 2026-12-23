@@ -20,7 +20,7 @@ You need:
 
 Then unzip this folder somewhere permanent and double-click **`install/install.bat`**
 (or run `python python/install.py`). It installs the required Python libraries
-(`numpy`, `pillow`, `opencv-python`, `fastembed`, `qdrant-client`, `graphifyy`), finds
+(`numpy`, `pillow`, `opencv-python`, `fastembed`, `graphifyy`), finds
 Blender, and connects rbxkit to the agents it finds on your computer. Restart
 your agent afterwards.
 
