@@ -12,6 +12,7 @@ import { openShort, openShorts } from "../promos/library";
 import { connectionId, connectionReady, platformName, PLATFORMS, type Connection } from "../promos/model";
 import { PlatformIcon } from "../promos/platforms";
 import { DayChart, seriesColor, ShareBar, type Series } from "./Charts";
+import { PostFacts } from "./PostFacts";
 import {
   engagement, fmtCount, fmtRate, METRIC_WORD, setSocialMetric, socialMetric, socialPick, socialStats, socialUnavailable,
   summarizeSocials, type SocialMetric, type Tot,
@@ -64,11 +65,7 @@ function AccountRow({ acc, tot, metric, winDays, showService, expanded, onToggle
       <Grow open={expanded} cls="us-grow">
         <div class="us-detail">
           {hasStats ? <dl class="ss-facts">
-            <div><dt>Views</dt><dd>{fmtCount(tot.views)}</dd></div>
-            <div><dt>Likes</dt><dd>{fmtCount(tot.likes)}</dd></div>
-            <div><dt>Comments</dt><dd>{fmtCount(tot.comments)}</dd></div>
-            <div><dt>Shares</dt><dd>{fmtCount(tot.shares)}</dd></div>
-            <div><dt>Engagement</dt><dd>{fmtRate(engagement(tot))}</dd></div>
+            <PostFacts tot={tot} />
           </dl> : <p class="us-note">Nothing posted to {who(acc)} in the last {winDays} days.</p>}
           <div class="ss-meta">
             <p class="us-detail-meta">{[acc.account_name, name, hasStats ? `Last ${winDays} days` : ""].filter(Boolean).join(" · ")}</p>

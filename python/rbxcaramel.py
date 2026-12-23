@@ -157,6 +157,21 @@ def _guidance_schedule(n_steps: int, name: str = "cosine125_180") -> Tuple[np.nd
     return t, np.array(w, dtype=np.float32), zero
 
 
+def gated_loudness(power, block: int, hop: int) -> float:
+    """ITU-R BS.1770-4: the mean of the K-weighted power over blocks, without the silent and the quiet ones."""
+    csum = np.concatenate([[0.0], np.cumsum(power)])
+    starts = np.arange(0, len(power) - block + 1, hop)
+    z = (csum[starts + block] - csum[starts]) / block
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lk = -0.691 + 10.0 * np.log10(z)
+    z = z[lk > -70.0]
+    if not len(z):
+        return float("-inf")
+    rel = -0.691 + 10.0 * np.log10(z.mean()) - 10.0
+    z = z[-0.691 + 10.0 * np.log10(z) > rel]
+    return float(-0.691 + 10.0 * np.log10(z.mean())) if len(z) else float("-inf")
+
+
 def _integrated_lufs(samples: np.ndarray, rate: int = SAMPLE_RATE) -> float:
     padded = np.pad(samples, (0, max(0, round(rate * 0.4) - len(samples))))
     try:
@@ -174,18 +189,7 @@ def _integrated_lufs(samples: np.ndarray, rate: int = SAMPLE_RATE) -> float:
         block, hop = int(0.4 * rate), int(0.1 * rate)
         if len(kw) < block:
             kw = np.pad(kw, (0, block - len(kw)))
-        power = kw * kw
-        csum = np.concatenate([[0.0], np.cumsum(power)])
-        starts = np.arange(0, len(power) - block + 1, hop)
-        z = (csum[starts + block] - csum[starts]) / block
-        with np.errstate(divide="ignore", invalid="ignore"):
-            lk = -0.691 + 10.0 * np.log10(z)
-        z = z[lk > -70.0]
-        if not len(z):
-            return float("-inf")
-        rel = -0.691 + 10.0 * np.log10(z.mean()) - 10.0
-        z = z[-0.691 + 10.0 * np.log10(z) > rel]
-        return float(-0.691 + 10.0 * np.log10(z.mean())) if len(z) else float("-inf")
+        return gated_loudness(kw * kw, block, hop)
 
 
 def _find_ffmpeg() -> Optional[str]:

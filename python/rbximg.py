@@ -6,23 +6,13 @@ from rbxpaths import WORK
 
 _WORK_AT_START = WORK
 MIN_SIZE, MAX_SIZE = 16, 4096
-IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")
 
 def _work():
     return WORK if WORK != _WORK_AT_START else rbxpaths.WORK
 
 def _confine_input(src):
-    roots = list(dict.fromkeys([_work()] + rbxpaths.write_roots()))
-    try:
-        real = rbxpaths.confine(src, *roots)
-    except rbxpaths.KitError:
-        import rbximage
-        real = rbximage.source_file(src)
-    if not real.lower().endswith(IMAGE_EXT):
-        raise rbxpaths.KitError("Only an image file can be cut as an icon (.png, .jpg, .jpeg or .webp).")
-    if not os.path.isfile(real):
-        raise rbxpaths.KitError("There is no such image file: %s" % str(src)[:200])
-    return real
+    import rbximage
+    return rbximage.checked_file(src, _work(), "Only an image file can be cut as an icon (.png, .jpg, .jpeg or .webp).")
 
 def cut_icon(src, out, size=512, pad=0.04):
     import numpy as np

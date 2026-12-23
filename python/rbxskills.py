@@ -1135,6 +1135,7 @@ def _aside(d, name):
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         os.rename(d, dst)
         _invalidate_skills_cache()
+        return dst
 
 def _mark(d, updates):
     path = os.path.join(d, "SKILL.md")
@@ -1287,12 +1288,7 @@ def decide(id, choice, merged_text=None):
                 elif choice == "replace":
                     aside_to = None
                     if not a_kit:
-                        if not _mine(a_dir):
-                            raise ValueError(NOT_MINE)
-                        if os.path.isdir(a_dir):
-                            aside_to = _free(os.path.join(user_dir(), REPLACED), _safe(a), " ")
-                            os.makedirs(os.path.dirname(aside_to), exist_ok=True)
-                            os.rename(a_dir, aside_to)
+                        aside_to = _aside(a_dir, a)
                     try:
                         bm = side_meta(b_dir)
                         target, _ = skill_home(root, b, bm["description"] if bm else "", near=a_dir if (a_mine or a_kit) else None)

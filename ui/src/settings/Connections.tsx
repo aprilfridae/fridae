@@ -16,7 +16,7 @@ import { AiLogo } from "../ui/AiLogo";
 import { SlideTabs } from "../ui/SlideTabs";
 import { Grow, hueOf, initialOf, MorphPane } from "../ui/MorphPane";
 import { at, nameOf, troubleOf } from "../remote/route";
-import { halt } from "../util";
+import { halt, valOf } from "../util";
 
 const accBusy = cell(false);
 const SignIn = ({ ai, label, action, busy, main }: { ai: string; label: string; action: string; busy?: boolean; main?: boolean }) => {
@@ -34,7 +34,7 @@ function PasteBox({ done }: { done: (text: string) => unknown }) {
   return (
     <span class="wg-paste">
       <input class="field" type="text" autocomplete="off" spellcheck={false} maxLength={4096} placeholder="Paste it here" aria-label="What the sign-in page showed" value={text}
-        onInput={(e) => setText((e.target as HTMLInputElement).value)} onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
+        onInput={(e) => setText(valOf(e))} onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
       <Press disabled={!text.trim()} onPress={send}>Done</Press>
     </span>
   );

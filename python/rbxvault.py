@@ -1339,6 +1339,13 @@ def resolve(title, shelf, docs):
     raise KitError("No file called '%s'%s. Search first: rbx_vault action 'search'." % (
         title, "" if shelf in (None, "all") else " on the %s shelf" % shelf))
 
+def section_text(p, s):
+    """The words of one section (the file's description above its opening), and the headings inside it."""
+    body = p["body"][s["start"]:s["end"]].rstrip()
+    if not s["level"] and p["description"]:
+        body = "> " + p["description"] + "\n\n" + body.lstrip()
+    return body, [(x["level"], x["heading"]) for x in p["sections"] if s["start"] < x["start"] < s["end"]]
+
 def read_file_section(shelf, key, heading, docs):
     d = next(d for d in docs if d["shelf"] == shelf and d["title"] == key)
     text = _reader_text(d)
@@ -1350,11 +1357,7 @@ def read_file_section(shelf, key, heading, docs):
     s = find_section(p, heading or "") if heading is not None else (p["sections"][0] if p["sections"] else None)
     if s is None:
         raise KitError("No heading like '%s' in %s. Its sections:\n%s" % (heading, key, "\n".join(lines)))
-    body = p["body"][s["start"]:s["end"]].rstrip()
-    if not s["level"] and p["description"]:
-        body = "> " + p["description"] + "\n\n" + body.lstrip()
-    sub = [(x["level"], x["heading"]) for x in p["sections"] if s["start"] < x["start"] < s["end"]]
-    out = "%s › %s (%s)\n\n%s" % (head, s["heading"], size_text(s_size(p, s)), cap_text(body, sub, key, shelf))
+    out = "%s › %s (%s)\n\n%s" % (head, s["heading"], size_text(s_size(p, s)), cap_text(*section_text(p, s), key, shelf))
     return out + ("\n\n" + guide_excerpt_tag(key) if shelf == "guides" else "")
 
 def personal_match(q, d):

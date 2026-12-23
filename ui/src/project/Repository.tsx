@@ -6,6 +6,7 @@ import { ghAct, ghProj, loadGithub, setPanelPath } from "./github";
 import { projOf, baseName } from "./kind";
 import { turnDone } from "./strip";
 import { solid, stroke } from "../ui/icons";
+import { valOf } from "../util";
 type Git = {
   installed: boolean;
   repo: boolean;
@@ -172,6 +173,16 @@ function RemoteCard({ st, pr, remote, showRemote }: { st: Git; pr: Project; remo
   const outWarn = said ? true : !running && last ? !last.ok : false;
 
   const repoLabel = hasGhRepo ? info.repo : st.remote ? "Remote repository" : "Set up remote";
+  const remoteForm = (cls: string) => (
+    <div class={cls + "pd-field-grp"}>
+      <label class="pd-field-lbl" for="pd-remote">Custom remote URL</label>
+      <div class="pd-keyrow">
+        <input type="text" class="pd-input" id="pd-remote" ref={remoteField} placeholder="https://github.com/you/project.git" autocomplete="off" spellcheck={false} />
+        <button type="button" class="pd-btn" id="pd-remote-save" onClick={() => git("remote", { url: remoteField.current!.value })}>Save</button>
+      </div>
+    </div>
+  );
+
   return (
     <>
       <div hidden={!remote}>
@@ -227,7 +238,7 @@ function RemoteCard({ st, pr, remote, showRemote }: { st: Git; pr: Project; remo
                         spellcheck={false}
                         value={ghName[path]}
                         onInput={(e) => {
-                          ghName[path] = (e.target as HTMLInputElement).value;
+                          ghName[path] = valOf(e);
                         }}
                       />
                       <button
@@ -256,27 +267,7 @@ function RemoteCard({ st, pr, remote, showRemote }: { st: Git; pr: Project; remo
               </span>
             )}
 
-            {!showDisclosure && (
-              <div class="pd-field-grp">
-                <label class="pd-field-lbl" for="pd-remote">
-                  Custom remote URL
-                </label>
-                <div class="pd-keyrow">
-                  <input
-                    type="text"
-                    class="pd-input"
-                    id="pd-remote"
-                    ref={remoteField}
-                    placeholder="https://github.com/you/project.git"
-                    autocomplete="off"
-                    spellcheck={false}
-                  />
-                  <button type="button" class="pd-btn" id="pd-remote-save" onClick={() => git("remote", { url: remoteField.current!.value })}>
-                    Save
-                  </button>
-                </div>
-              </div>
-            )}
+            {!showDisclosure && remoteForm("")}
           </div>
 
           {showDisclosure && (
@@ -293,25 +284,7 @@ function RemoteCard({ st, pr, remote, showRemote }: { st: Git; pr: Project; remo
               </button>
               <div class={"pd-grow" + (urlExpanded ? " open" : "")} inert={!urlExpanded}>
                 <div class="pd-in">
-                  <div class="pd-remote-extra pd-field-grp">
-                    <label class="pd-field-lbl" for="pd-remote">
-                      Custom remote URL
-                    </label>
-                    <div class="pd-keyrow">
-                      <input
-                        type="text"
-                        class="pd-input"
-                        id="pd-remote"
-                        ref={remoteField}
-                        placeholder="https://github.com/you/project.git"
-                        autocomplete="off"
-                        spellcheck={false}
-                      />
-                      <button type="button" class="pd-btn" id="pd-remote-save" onClick={() => git("remote", { url: remoteField.current!.value })}>
-                        Save
-                      </button>
-                    </div>
-                  </div>
+                  {remoteForm("pd-remote-extra ")}
                 </div>
               </div>
             </>

@@ -21,7 +21,7 @@ import {
   cacheGet, cacheUrl, changesClose, chatHasChanges, fetchDiff, listOf, missedNote, projectPath, sheet, type FileDiff, type FileStat, type Range, type TurnChanges,
 } from "./state";
 import "./changes.css";
-import { halt, noSlash, still } from "../util";
+import { halt, noSlash, still, valOf } from "../util";
 
 type Line = { t: " " | "-" | "+" | "@" | "\\"; text: string; old?: number; neu?: number };
 function parse(diff: string): Line[] {
@@ -315,7 +315,7 @@ function Snapshot({
     <div class="cd-sheet">
       <div class="cd-head">
         <label class="cd-pick">
-          <select value={String(pick)} onChange={(e) => sheet.set({ ...sheet.get(), pick: +(e.target as HTMLSelectElement).value })} aria-label="Which changes">
+          <select value={String(pick)} onChange={(e) => sheet.set({ ...sheet.get(), pick: +valOf(e) })} aria-label="Which changes">
             {list
               .map((t, i) => ({ t, i }))
               .reverse()

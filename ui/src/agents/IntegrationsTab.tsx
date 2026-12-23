@@ -8,12 +8,12 @@ import { useStore } from "../store";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { Lens, X } from "../ui/icons";
-import { ago, quiet } from "../util";
+import { ago, quiet, valOf } from "../util";
 import { openSetup } from "../windows";
 import "./agents.css";
 import {
   APP_ICONS, APPS, CATS, ConnectedRow, DEFAULT_EVENTS, EMPTY_CRED, FieldList,
-  uniqueMcpName, valOf,
+  uniqueMcpName,
   type AppCat, type AppSpec, type CredDraft, type HooksReply, type InboundWebhook,
   type McpIntegration, type OutboundChannel, type SiteCredential,
 } from "./integrationsCatalog";
@@ -294,6 +294,15 @@ export function IntegrationsTab({ machine }: { machine: string }) {
 
   const connectedCount = outbound.length + mcpServers.length;
 
+  /* Test, on or off, and remove: what every connection's row can do. */
+  const rowActs = (x: { id: string; name: string; enabled?: boolean }, key: string, kind: string, busy: boolean, show: (fn: (cur: any[]) => any[]) => void, say: { testing: string; ok: string; bad: string; kept: string }) => <>
+    <button type="button" class="pill sm quiet" disabled={busy} onClick={() => testTarget(key + "-test:" + x.id, "test_" + kind, x.id, say.ok, say.bad)}>
+      {pending[key + "-test:" + x.id] ? say.testing : "Test"}
+    </button>
+    <Switch label={`Enable ${x.name}`} on={!!x.enabled} disabled={busy} onChange={(on) => toggleTarget(key + ":" + x.id, "toggle_" + kind, x.id, on, show, say.kept)} />
+    <button type="button" class="pill sm ag-danger-btn" disabled={busy} onClick={() => deleteTarget(key + "-del:" + x.id, "delete_" + kind, x.id, show, "Could not remove.")}>Remove</button>
+  </>;
+
   const credFields: Array<{ id: string; key: keyof CredDraft; label: string; placeholder: string; secret?: boolean }> = [
     { id: "cn-cr-label", key: "label", label: "Site name", placeholder: "Instagram" },
     { id: "cn-cr-dom", key: "domain", label: "Domain", placeholder: "instagram.com" },
@@ -358,18 +367,7 @@ export function IntegrationsTab({ machine }: { machine: string }) {
                     ? `${mine ? "Restricted" : "Server default"} · Chat ${ch.telegram_chat_id || ""}${ch.telegram_inbound ? " · 2-way active" : ""}`
                     : `${mine ? "Restricted" : "Shared"} · ${ch.last_error || (ch.last_sent_at ? `Last sent ${ago(ch.last_sent_at)}` : "Alert channel · Ready")}`}
                   feedback={testFb[ch.id]}
-                  acts={<>
-                    <button type="button" class="pill sm quiet" disabled={busy}
-                      onClick={() => testTarget("ch-test:" + ch.id, "test_outbound", ch.id, "Test sent.", "Test failed.")}>
-                      {pending["ch-test:" + ch.id] ? "Sending…" : "Test"}
-                    </button>
-                    <Switch label={`Enable ${ch.name}`} on={!!ch.enabled} disabled={busy}
-                      onChange={(on) => toggleTarget("ch:" + ch.id, "toggle_outbound", ch.id, on, setOutbound, "Could not update channel.")} />
-                    <button type="button" class="pill sm ag-danger-btn" disabled={busy}
-                      onClick={() => deleteTarget("ch-del:" + ch.id, "delete_outbound", ch.id, setOutbound, "Could not remove.")}>
-                      Remove
-                    </button>
-                  </>}
+                  acts={rowActs(ch, "ch", "outbound", busy, setOutbound, { testing: "Sending…", ok: "Test sent.", bad: "Test failed.", kept: "Could not update channel." })}
                 />
               );
             })}
@@ -387,16 +385,7 @@ export function IntegrationsTab({ machine }: { machine: string }) {
                   feedback={testFb[srv.id]}
                   acts={<>
                     {isBrowser && capable && <button type="button" class="pill sm quiet" onClick={() => openExternalUrl(liveChromeUrl)}>Live Chrome</button>}
-                    <button type="button" class="pill sm quiet" disabled={busy}
-                      onClick={() => testTarget("mcp-test:" + srv.id, "test_mcp", srv.id, "Connected.", "Check failed.")}>
-                      {pending["mcp-test:" + srv.id] ? "Testing…" : "Test"}
-                    </button>
-                    <Switch label={`Enable ${srv.name}`} on={!!srv.enabled} disabled={busy}
-                      onChange={(on) => toggleTarget("mcp:" + srv.id, "toggle_mcp", srv.id, on, setMcpServers, "Could not update.")} />
-                    <button type="button" class="pill sm ag-danger-btn" disabled={busy}
-                      onClick={() => deleteTarget("mcp-del:" + srv.id, "delete_mcp", srv.id, setMcpServers, "Could not remove.")}>
-                      Remove
-                    </button>
+                    {rowActs(srv, "mcp", "mcp", busy, setMcpServers, { testing: "Testing…", ok: "Connected.", bad: "Check failed.", kept: "Could not update." })}
                   </>}
                 />
               );

@@ -3,9 +3,9 @@ import { useState } from "preact/hooks";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
 import { stroke } from "../ui/icons";
-import { copyText } from "../util";
-import { ConnectedRow, valOf, type InboundWebhook, type McpTransport, type TaskPriority } from "./integrationsCatalog";
-import { FormField } from "./shared";
+import { copyText, valOf } from "../util";
+import { ConnectedRow, type InboundWebhook, type McpTransport, type TaskPriority } from "./integrationsCatalog";
+import { FormField, TextField } from "./shared";
 
 const PRIORITIES: Record<TaskPriority, string> = { urgent: "Urgent", high: "High", normal: "Normal", low: "Low" };
 const COPY = stroke(16, 16, 1.45, <><rect x="5.2" y="5.2" width="8" height="8" rx="1.4" /><path d="M10.5 5.2V3.3A1.3 1.3 0 0 0 9.2 2H3.3A1.3 1.3 0 0 0 2 3.3v5.9a1.3 1.3 0 0 0 1.3 1.3h1.9" /></>);
@@ -112,24 +112,16 @@ export function IntegrationsAdvanced({ capable, machineProjects, inbound, postHo
           </div>
           {customErr && <div class="ag-err-banner">{customErr}</div>}
           <div class="tq-form-grid">
-            <FormField id="cn-cmcp-name" label="Name (lowercase)">
-              <input id="cn-cmcp-name" class="field" placeholder="my-tool" value={customMcp.name}
-                onInput={(e) => setCustomMcp((c) => ({ ...c, name: valOf(e) }))} />
-            </FormField>
+            <TextField id="cn-cmcp-name" label="Name (lowercase)" placeholder="my-tool" value={customMcp.name}
+                onText={(v) => setCustomMcp((c) => ({ ...c, name: v }))} />
             {customMcp.transport === "stdio" ? <>
-              <FormField id="cn-cmcp-cmd" label="Command">
-                <input id="cn-cmcp-cmd" class="field ag-mono-in" placeholder="npx" value={customMcp.cmd}
-                  onInput={(e) => setCustomMcp((c) => ({ ...c, cmd: valOf(e) }))} />
-              </FormField>
-              <FormField id="cn-cmcp-args" label="Arguments">
-                <input id="cn-cmcp-args" class="field ag-mono-in" placeholder="-y @scope/mcp-server" value={customMcp.args}
-                  onInput={(e) => setCustomMcp((c) => ({ ...c, args: valOf(e) }))} />
-              </FormField>
+              <TextField id="cn-cmcp-cmd" label="Command" mono placeholder="npx" value={customMcp.cmd}
+                  onText={(v) => setCustomMcp((c) => ({ ...c, cmd: v }))} />
+              <TextField id="cn-cmcp-args" label="Arguments" mono placeholder="-y @scope/mcp-server" value={customMcp.args}
+                  onText={(v) => setCustomMcp((c) => ({ ...c, args: v }))} />
             </> : (
-              <FormField id="cn-cmcp-url" label="HTTP / SSE URL">
-                <input id="cn-cmcp-url" class="field ag-mono-in" placeholder="https://..." value={customMcp.url}
-                  onInput={(e) => setCustomMcp((c) => ({ ...c, url: valOf(e) }))} />
-              </FormField>
+              <TextField id="cn-cmcp-url" label="HTTP / SSE URL" mono placeholder="https://..." value={customMcp.url}
+                  onText={(v) => setCustomMcp((c) => ({ ...c, url: v }))} />
             )}
           </div>
           {customMcp.transport === "stdio" && (
@@ -145,10 +137,8 @@ export function IntegrationsAdvanced({ capable, machineProjects, inbound, postHo
           <div class="tq-form-head"><h3>Inbound webhooks ({inbound.length})</h3></div>
           {whErr && <div class="ag-err-banner">{whErr}</div>}
           <div class="tq-form-grid">
-            <FormField id="cn-wh-name" label="Name">
-              <input id="cn-wh-name" class="field" placeholder="GitHub CI Failure" value={whForm.name}
-                onInput={(e) => setWhForm((w) => ({ ...w, name: valOf(e) }))} />
-            </FormField>
+            <TextField id="cn-wh-name" label="Name" placeholder="GitHub CI Failure" value={whForm.name}
+                onText={(v) => setWhForm((w) => ({ ...w, name: v }))} />
             <FormField id="cn-wh-prio" label="Priority">
               <Segmented id="cn-wh-prio" label="Priority" value={whForm.priority}
                 onPick={(p) => setWhForm((w) => ({ ...w, priority: p }))}

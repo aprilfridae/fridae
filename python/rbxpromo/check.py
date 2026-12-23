@@ -90,6 +90,7 @@ def _k_weight(x):
 
 def integrated_loudness(samples, rate=_RATE):
     import numpy as np
+    from rbxcaramel import gated_loudness
     if rate != _RATE:
         raise ValueError("loudness is only implemented for %d Hz" % _RATE)
     block, hop = int(0.4 * rate), int(0.1 * rate)
@@ -99,17 +100,7 @@ def integrated_loudness(samples, rate=_RATE):
     if len(x) < block:
         x = np.vstack([x, np.zeros((block - len(x), x.shape[1]))])
     power = sum(_k_weight(np.ascontiguousarray(x[:, c])) ** 2 for c in range(x.shape[1]))
-    csum = np.concatenate([[0.0], np.cumsum(power)])
-    starts = np.arange(0, len(power) - block + 1, hop)
-    z = (csum[starts + block] - csum[starts]) / block
-    with np.errstate(divide="ignore"):
-        lk = -0.691 + 10 * np.log10(z)
-    z = z[lk > -70.0]
-    if not len(z):
-        return float("-inf")
-    rel = -0.691 + 10 * np.log10(z.mean()) - 10.0
-    z = z[-0.691 + 10 * np.log10(z) > rel]
-    return float(-0.691 + 10 * np.log10(z.mean())) if len(z) else float("-inf")
+    return gated_loudness(power, block, hop)
 
 def _decode_audio(video, *, strict=False):
     import numpy as np

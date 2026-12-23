@@ -215,3 +215,10 @@ def _voice_from_app(text, out_wav, key, speak, silent, said_by, covered=False):
         _check_covered(text, words)
     rbxpaths.copy_atomic(cached_wav, out_wav)
     return {"file": out_wav, "duration": words["duration"], "words": align_to_script(_strip_pause_tags(text), words["words"]), **said_by}
+
+def voice_options(said, voice="voice", tone="tone", seed="seed", best_of="best_of"):
+    """What `voice` takes besides the text, out of `said`, under the names it has there."""
+    kw = {"voice": said.get(voice), "tone": said.get(tone)}
+    kw = {k: v for k, v in kw.items() if v}
+    kw.update((k, int(said[name])) for k, name in (("seed", seed), ("best_of", best_of)) if said.get(name) is not None)
+    return kw

@@ -5,6 +5,7 @@ import { api } from "../api";
 import { stroke } from "../ui/icons";
 import { patchEntry, refreshScripts, useProjectScripts, type ProjectScript } from "./scripts";
 import "./projectScripts.css";
+import { valOf } from "../util";
 
 const ICONS = ["play", "test", "lint", "configure", "build", "debug"] as const;
 
@@ -212,6 +213,12 @@ export function ProjectScripts({ project, chatId }: { project: string; chatId?: 
   };
 
   const setField = (patch: Partial<FormState>) => setForm((cur) => ({ ...cur, ...patch }));
+  const toggle = (key: "runOnWorktreeCreate" | "wait" | "stopOnSettle" | "runOnSettle", label: string, dim = false, title?: string) => (
+    <label class={"pds-toggle" + (dim ? " dim" : "")} title={title}>
+      <input type="checkbox" checked={form[key]} disabled={dim} onChange={(e) => setField({ [key]: e.currentTarget.checked })} />
+      <span>{label}</span>
+    </label>
+  );
 
   if (!project) return null;
 
@@ -330,7 +337,7 @@ export function ProjectScripts({ project, chatId }: { project: string; chatId?: 
                     maxLength={60}
                     required
                     placeholder="Dev server"
-                    onInput={(e) => setField({ name: (e.currentTarget as HTMLInputElement).value })}
+                    onInput={(e) => setField({ name: valOf(e) })}
                   />
                 </label>
                 <label class="pds-field">
@@ -341,12 +348,12 @@ export function ProjectScripts({ project, chatId }: { project: string; chatId?: 
                     maxLength={2000}
                     required
                     placeholder="npm run dev"
-                    onInput={(e) => setField({ command: (e.currentTarget as HTMLInputElement).value })}
+                    onInput={(e) => setField({ command: valOf(e) })}
                   />
                 </label>
                 <label class="pds-field pds-field-sm">
                   <span>Icon</span>
-                  <select class="pd-input" value={form.icon} onChange={(e) => setField({ icon: (e.currentTarget as HTMLSelectElement).value })}>
+                  <select class="pd-input" value={form.icon} onChange={(e) => setField({ icon: valOf(e) })}>
                     {ICONS.map((i) => (
                       <option value={i}>{i}</option>
                     ))}
@@ -361,44 +368,15 @@ export function ProjectScripts({ project, chatId }: { project: string; chatId?: 
                     type="url"
                     value={form.previewUrl}
                     placeholder="http://localhost:3000"
-                    onInput={(e) => setField({ previewUrl: (e.currentTarget as HTMLInputElement).value })}
+                    onInput={(e) => setField({ previewUrl: valOf(e) })}
                   />
                 </label>
               </div>
               <div class="pds-toggles">
-                <label class="pds-toggle">
-                  <input
-                    type="checkbox"
-                    checked={form.runOnWorktreeCreate}
-                    onChange={(e) => setField({ runOnWorktreeCreate: (e.currentTarget as HTMLInputElement).checked })}
-                  />
-                  <span>Run on new worktree</span>
-                </label>
-                <label class={"pds-toggle" + (form.runOnWorktreeCreate ? "" : " dim")} title="Wait for this script to finish before the AI starts">
-                  <input
-                    type="checkbox"
-                    checked={form.wait}
-                    disabled={!form.runOnWorktreeCreate}
-                    onChange={(e) => setField({ wait: (e.currentTarget as HTMLInputElement).checked })}
-                  />
-                  <span>Wait before AI starts</span>
-                </label>
-                <label class="pds-toggle">
-                  <input
-                    type="checkbox"
-                    checked={form.stopOnSettle}
-                    onChange={(e) => setField({ stopOnSettle: (e.currentTarget as HTMLInputElement).checked })}
-                  />
-                  <span>Stop on settle</span>
-                </label>
-                <label class="pds-toggle">
-                  <input
-                    type="checkbox"
-                    checked={form.runOnSettle}
-                    onChange={(e) => setField({ runOnSettle: (e.currentTarget as HTMLInputElement).checked })}
-                  />
-                  <span>Run on settle</span>
-                </label>
+                {toggle("runOnWorktreeCreate", "Run on new worktree")}
+                {toggle("wait", "Wait before AI starts", !form.runOnWorktreeCreate, "Wait for this script to finish before the AI starts")}
+                {toggle("stopOnSettle", "Stop on settle")}
+                {toggle("runOnSettle", "Run on settle")}
               </div>
               <div class="pds-form-foot">
                 <button type="submit" class="pd-btn primary sm" disabled={!!busy || !form.name.trim() || !form.command.trim()}>

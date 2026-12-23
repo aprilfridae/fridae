@@ -1,7 +1,7 @@
 /* Shared settings/list controls: DotRow, ListRow, Press, More, and Field. */
 import type { ComponentChildren, Ref } from "preact";
 import { useState } from "preact/hooks";
-import { copyText } from "../util";
+import { copyText, valOf } from "../util";
 
 export function CopyBtn({ text, label = "Copy", disabled }: { text: string; label?: string; disabled?: boolean }) {
   const [copied, setCopied] = useState("");
@@ -38,7 +38,7 @@ export function Field(p: {
   return (
     <div class="keyrow">
       <input type={(p.type || "text") as any} id={p.id} ref={p.inputRef} value={p.value} placeholder={p.placeholder} autocomplete="off" spellcheck={false} aria-label={p.label}
-        onInput={p.onInput && ((e) => p.onInput!((e.target as HTMLInputElement).value))}
+        onInput={p.onInput && ((e) => p.onInput!(valOf(e)))}
         onKeyDown={p.onEnter && ((e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); p.onEnter!(); } })} />
       {p.children}
     </div>

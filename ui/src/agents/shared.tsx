@@ -1,6 +1,7 @@
 /* Small parts and async helpers of the Integrations screen. */
 import type { ComponentChildren } from "preact";
 import { useCallback, useState } from "preact/hooks";
+import { valOf } from "../util";
 
 export function usePending() {
   const [pending, setPending] = useState<Record<string, boolean>>({});
@@ -38,3 +39,11 @@ export function Banners(p: { err?: string; ok?: string }) {
   );
 }
 
+/** One labelled line of text; `mono` for what a computer reads. */
+export function TextField(p: { id: string; label: string; mono?: boolean; placeholder: string; value: string; onText: (text: string) => void }) {
+  return (
+    <FormField id={p.id} label={p.label}>
+      <input id={p.id} class={"field" + (p.mono ? " ag-mono-in" : "")} placeholder={p.placeholder} value={p.value} onInput={(e) => p.onText(valOf(e))} />
+    </FormField>
+  );
+}

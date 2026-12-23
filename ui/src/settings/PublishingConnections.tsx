@@ -13,7 +13,7 @@ import { useShortsLogin, type Login } from "./shortsLogin";
 import { useStore } from "../store";
 import { at, nameOf } from "../remote/route";
 import { loadVoice, tts, type Tts } from "../promos/voice";
-import { quiet, still } from "../util";
+import { quiet, still, valOf } from "../util";
 
 /* How each service takes a scheduled post, said once under its name. */
 const SERVICE: Record<string, string> = { youtube: "YouTube", instagram: "Instagram Reels", tiktok: "TikTok" };
@@ -198,7 +198,7 @@ function ElevenLabsRow({login,machine}: {login:Login;machine:string}) {
             {open ? (
               <div class="pub-creds">
                 <input class="field" type="password" autocomplete="off" placeholder="ElevenLabs API key" aria-label="ElevenLabs API key"
-                  value={key} onInput={(e) => setKey((e.target as HTMLInputElement).value)}
+                  value={key} onInput={(e) => setKey(valOf(e))}
                   onKeyDown={(e) => { if (e.key === "Enter" && key.trim()) void act({ action: "connect", api_key: key.trim() }).then(ok => { if (ok) { setKey(""); setOpen(false); } }); }} />
                 <button class="pill sm main" disabled={busy || !key.trim()}
                   onClick={async () => { if (await act({ action: "connect", api_key: key.trim() })) { setKey(""); setOpen(false); } }}>
@@ -214,7 +214,7 @@ function ElevenLabsRow({login,machine}: {login:Login;machine:string}) {
         <SettingsRow title="Default model" labelFor="el-model-conn"
           ctl={
             <select id="el-model-conn" class="r-sel" disabled={busy} value={el.model_id}
-              onChange={(e) => void act({ action: "model", model_id: (e.target as HTMLSelectElement).value })}>
+              onChange={(e) => void act({ action: "model", model_id: valOf(e) })}>
               {el.models.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
             </select>
           } />

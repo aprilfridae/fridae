@@ -9,7 +9,8 @@ import { useTrayMotion } from "../sidebar/useTrayMotion";
 import { Grow } from "../ui/MorphPane";
 import { openSetup, openUsage } from "../windows";
 import { usagePick } from "../usage/usage";
-import { engagement, fmtCount, fmtRate, SOCIAL } from "../usage/socialStats";
+import { fmtCount, SOCIAL } from "../usage/socialStats";
+import { PostFacts } from "../usage/PostFacts";
 import { connections, schedule } from "./data";
 import { chatKnown, hideLocal, lib, libRev, promoLen, promoName, promoSrc, promoWhen, type Card } from "./lib";
 import { dayOf, dayTime, postTotals, say, shortsOpen, whenOf, type Posts } from "./library";
@@ -292,11 +293,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
           {state === "ready" ? <div class="sg sh-box-in"><PostForm card={c} posts={posts} preset={preset} /></div> : <>
             <div class="sg">
               {state === "posted" && <dl class="sh-stats">
-                <div><dt>Views</dt><dd>{fmtCount(tot.views)}</dd></div>
-                <div><dt>Likes</dt><dd>{fmtCount(tot.likes)}</dd></div>
-                <div><dt>Comments</dt><dd>{fmtCount(tot.comments)}</dd></div>
-                <div><dt>Shares</dt><dd>{fmtCount(tot.shares)}</dd></div>
-                <div><dt>Engagement</dt><dd>{fmtRate(engagement(tot))}</dd></div>
+                <PostFacts tot={tot} />
                 <div><dt>Posts</dt><dd>{tot.posts}</dd></div>
               </dl>}
               <div class="sh-posts">{list.map((x) => <PostRow key={x.id} x={x} />)}</div>

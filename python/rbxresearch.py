@@ -1,6 +1,7 @@
 """Public Roblox charts summarised into genres, market signals, rising games, and full chart listings."""
 import datetime, statistics, time, uuid
 
+import rbxmarket
 from rbxmarket import GAMES, MarketError, _get
 
 EXPLORE = "https://apis.roblox.com/explore-api/v1/get-sorts"
@@ -117,13 +118,7 @@ def snapshot():
             "players_in_top": sum(g["players"] for g in charts["top-playing-now"]["games"]), "median_likes": overall,
             "genres": genres, "signals": _signals(genres, overall), "rising": rising[:40], "charts": charts}
 
-def _count(n):
-    if n is None:
-        return "?"
-    for size, unit in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if n >= size:
-            return "%.1f%s" % (n / size, unit)
-    return str(int(n))
+def _count(n): return rbxmarket._count(n, "?")
 
 def _age(days):
     return "?" if days is None else ("%dd" % days if days < 60 else "%dmo" % (days // 30) if days < 730 else "%dy" % (days // 365))

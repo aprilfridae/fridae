@@ -4,7 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { useAgain, useStore } from "../store";
 import { host } from "../host";
 import { api } from "../api";
-import { listen, post } from "../util";
+import { listen, post, valOf } from "../util";
 import { BASE, MIN, setSideW } from "../sidebar/width";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
@@ -112,7 +112,7 @@ export function Appearance() {
         <SettingsRow id="set-text-size" find="zoom font bigger smaller scale" title="Text size"
           ctl={<div class="scale-row">
             <button class="pill sm" id="sc-down" aria-label="Smaller text" disabled={scale <= 70} onClick={() => host.setScale(scale - 10)}>A&minus;</button>
-            <input type="range" id="sc-range" min="70" max="200" step="5" aria-label="Text size" value={scale} onInput={(e) => host.setScale(+(e.target as HTMLInputElement).value)} />
+            <input type="range" id="sc-range" min="70" max="200" step="5" aria-label="Text size" value={scale} onInput={(e) => host.setScale(+valOf(e))} />
             <button class="pill sm" id="sc-up" aria-label="Larger text" disabled={scale >= 200} onClick={() => host.setScale(scale + 10)}>A+</button>
             <output id="sc-val">{scale + "%"}</output>
             <button class="pill sm" id="sc-reset" disabled={scale === 100} onClick={() => host.setScale(100)}>Reset</button>

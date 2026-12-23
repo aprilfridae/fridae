@@ -103,17 +103,8 @@ def _prepare(recipe, folder, report):
     if text and not audio.get("voice"):
         report(0.02)
         wav = os.path.join(folder, "voice.wav")
-        v_kw = {}
-        vm = audio.get("voice_model") or audio.get("voice_name")
-        if vm:
-            v_kw["voice"] = vm
-        if audio.get("voice_tone"):
-            v_kw["tone"] = audio["voice_tone"]
-        if audio.get("voice_seed") is not None:
-            v_kw["seed"] = int(audio["voice_seed"])
-        if audio.get("voice_best_of") is not None:
-            v_kw["best_of"] = int(audio["voice_best_of"])
-        v = audio_mod.voice(text, wav, **v_kw)
+        model = "voice_model" if audio.get("voice_model") else "voice_name"
+        v = audio_mod.voice(text, wav, **audio_mod.voice_options(audio, model, "voice_tone", "voice_seed", "voice_best_of"))
         audio["voice"], words = wav, v["words"]
         if v.get("voice"):
             audio["voice_model"] = v["voice"]

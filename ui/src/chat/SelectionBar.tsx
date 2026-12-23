@@ -243,6 +243,12 @@ export function SelectionBar({ p }: { p?: any }) {
   const showSide = shown.canAsk && canAsk;
   const activeIdx = hoverIdx !== null ? (showSide ? hoverIdx : 0) : (showSide ? lastIdx : 0);
   const hoverAt = (idx: number) => { setLastIdx(idx); setHoverIdx(idx); };
+  const button = (idx: number, label: string, icon: any, act: () => void) => (
+    <button type="button" class={"sel-btn" + (hoverIdx === idx ? " hot" : "")} aria-label={label}
+      onMouseEnter={() => hoverAt(idx)} onFocus={() => hoverAt(idx)} onBlur={() => setHoverIdx(null)} onMouseDown={(e) => e.preventDefault()} onClick={act}>
+      {icon}
+    </button>
+  );
 
   return (
     <div
@@ -259,33 +265,9 @@ export function SelectionBar({ p }: { p?: any }) {
         aria-hidden="true"
         style={{ transform: `translate3d(0, ${activeIdx * 31}px, 0)` }}
       />
-      <button
-        type="button"
-        class={"sel-btn" + (hoverIdx === 0 ? " hot" : "")}
-        aria-label="Quote"
-        onMouseEnter={() => hoverAt(0)}
-        onFocus={() => hoverAt(0)}
-        onBlur={() => setHoverIdx(null)}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={quoteSelection}
-      >
-        {QUOTE_ICON}
-      </button>
+      {button(0, "Quote", QUOTE_ICON, quoteSelection)}
       {showSide && <span class="sel-sep" aria-hidden="true" />}
-      {showSide && (
-        <button
-          type="button"
-          class={"sel-btn" + (hoverIdx === 1 ? " hot" : "")}
-          aria-label="Ask in side chat"
-          onMouseEnter={() => hoverAt(1)}
-          onFocus={() => hoverAt(1)}
-          onBlur={() => setHoverIdx(null)}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={askSelection}
-        >
-          {SIDE_ICON}
-        </button>
-      )}
+      {showSide && button(1, "Ask in side chat", SIDE_ICON, askSelection)}
     </div>
   );
 }

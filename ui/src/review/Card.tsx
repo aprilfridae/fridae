@@ -8,7 +8,7 @@ import { store } from "../store";
 import { zoom } from "./zoom";
 import { isClip, mediaUrl, useKept, type Answer, type Kept, type Thing } from "./model";
 import { stroke } from "../ui/icons";
-import { halt } from "../util";
+import { halt, valOf } from "../util";
 
 const Tick = stroke(14, 14, 2, <path d="M2.5 7.4 5.6 10.4 11.5 3.8" pathLength="1" />, "b-ico tick");
 const Pencil = stroke(14, 14, 1.5, <><path d="M9.6 2.2a1.4 1.4 0 0 1 2 2L5 10.8l-2.8.8.8-2.8z" /><path d="M8.4 3.4l2 2" /></>, "b-ico pen");
@@ -45,7 +45,7 @@ function Decide({ thing, kept, keep, onAnswered }: { thing: Thing; kept: Kept; k
       </div>
       <div class="rv-change" hidden={!kept.open}>
         <input class="field" type="text" maxLength={600} placeholder="What should change?" aria-label="What should change" ref={input} value={kept.note}
-          onInput={(e) => keep({ note: (e.target as HTMLInputElement).value, err: "" })}
+          onInput={(e) => keep({ note: valOf(e), err: "" })}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); sendChange(); }
             else if (e.key === "Escape") { halt(e); ask.current!.focus(); keep({ note: "", open: false }); }

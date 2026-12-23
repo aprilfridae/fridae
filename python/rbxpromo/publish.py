@@ -542,6 +542,12 @@ def upload_tiktok(video_path: str, title: str, access_token: str, mode: str = "i
 
 # ------------------------------------------------------------------ real platform stats fetchers
 
+def _counts(said: dict, views, likes, comments, shares=None) -> dict[str, int]:
+    """A post's numbers, under the names a platform gives them."""
+    names = {"views": views, "likes": likes, "comments": comments, "shares": shares}
+    return {k: int(said.get(name) or 0) for k, name in names.items()}
+
+
 def fetch_youtube_stats(video_ids: list[str], access_token: str) -> dict[str, dict[str, int]]:
     if not video_ids or not access_token:
         return {}
@@ -558,12 +564,7 @@ def fetch_youtube_stats(video_ids: list[str], access_token: str) -> dict[str, di
             vid = str(item.get("id") or "")
             st = item.get("statistics") or {}
             if vid:
-                out[vid] = {
-                    "views": int(st.get("viewCount") or 0),
-                    "likes": int(st.get("likeCount") or 0),
-                    "comments": int(st.get("commentCount") or 0),
-                    "shares": 0,
-                }
+                out[vid] = _counts(st, "viewCount", "likeCount", "commentCount")
     return out
 
 
@@ -589,12 +590,7 @@ def fetch_instagram_stats(media_ids: list[str], access_token: str) -> dict[str, 
             raise
         except Exception:
             pass
-        out[mid] = {
-            "views": views,
-            "likes": int(base.get("like_count") or 0),
-            "comments": int(base.get("comments_count") or 0),
-            "shares": shares,
-        }
+        out[mid] = dict(_counts(base, None, "like_count", "comments_count"), views=views, shares=shares)
     return out
 
 
@@ -613,12 +609,7 @@ def fetch_tiktok_stats(video_ids: list[str], access_token: str) -> dict[str, dic
         for item in (body.get("data") or {}).get("videos") or []:
             vid = str(item.get("id") or "")
             if vid:
-                out[vid] = {
-                    "views": int(item.get("view_count") or 0),
-                    "likes": int(item.get("like_count") or 0),
-                    "comments": int(item.get("comment_count") or 0),
-                    "shares": int(item.get("share_count") or 0),
-                }
+                out[vid] = _counts(item, "view_count", "like_count", "comment_count", "share_count")
     return out
 
 
@@ -642,10 +633,7 @@ def _record_baseline_post_stats(posted_items: list[dict]) -> None:
                 "t": _iso_to_secs(item.get("posted_at") or item.get("publish_at") or _now_iso()),
                 "account": account,
                 "short": short,
-                "views": int(st.get("views") or 0),
-                "likes": int(st.get("likes") or 0),
-                "comments": int(st.get("comments") or 0),
-                "shares": int(st.get("shares") or 0),
+                **_counts(st, "views", "likes", "comments", "shares"),
                 "posts": 1,
             })
             changed = True

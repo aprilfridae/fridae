@@ -442,6 +442,18 @@ def _generated_by_agy(real):
     return (os.path.dirname(conversation) == brain and bool(rbxgen.CONVERSATION_ID.match(os.path.basename(conversation)))
             and not os.path.basename(real).startswith("."))
 
+def checked_file(path, work, refusal):
+    """The image file at `path`, from the app's own folders or one the user may keep; `refusal` for any other kind."""
+    try:
+        real = rbxpaths.confine(path, *dict.fromkeys([work] + rbxpaths.write_roots()))
+    except KitError:
+        real = source_file(path)
+    if not real.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        raise KitError(refusal)
+    if not os.path.isfile(real):
+        raise KitError("There is no such image file: %s" % str(path)[:200])
+    return real
+
 def source_file(source):
     raw = str(source or "").strip().strip('"')
     if not raw: raise ImageError("Give 'source': the full path of the image file to keep (for example the file your generate_image tool made).")

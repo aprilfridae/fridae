@@ -5,7 +5,7 @@ import { fresh, useChatStatusTick, type Part, type Row } from "./chatStore";
 import type { ComponentChildren } from "preact";
 import { CardFold, CardWaits } from "./CardFold";
 import "./cards.css";
-import { quiet } from "../util";
+import { quiet, valOf } from "../util";
 
 type Opt = { label: string; description?: string };
 
@@ -63,7 +63,7 @@ export function Question({ pt, p, waiting }: { waiting: boolean; pt: Part; row: 
         {pt.other && (
           <form class="q-other" onSubmit={(e) => { e.preventDefault(); const t = text.trim(); t ? send({ text: t }) : box.current?.focus(); }}>
             <input ref={box} type="text" maxLength={4000} placeholder="Or say it your way…" aria-label="Your own answer" value={text}
-              onInput={(e) => setText((e.target as HTMLInputElement).value)} disabled={busy} />
+              onInput={(e) => setText(valOf(e))} disabled={busy} />
             <button class="pill sm" type="submit" disabled={busy || !text.trim()}>Send</button>
           </form>
         )}

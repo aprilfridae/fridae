@@ -3,6 +3,7 @@ import type { Part } from "./chatStore";
 import { known, openLink, type Link } from "./appTools";
 import { findOpen } from "./finder";
 import { stroke } from "../ui/icons";
+import { MarkedWords } from "../ui/MarkedWords";
 
 export type Past = { q: string; index: number; role: string; snippet: string; marks: [number, number][]; project: string | null; at: number; archived: boolean; some: boolean;
   around?: { role: string; text: string; match: boolean }[] };
@@ -10,15 +11,6 @@ type PastLink = Link & { past: Past };
 
 export const isPastChats = (pt: Part) => Array.isArray(pt.links) && pt.links.some((l: any) => l?.past);
 const FOLD = stroke(9, 9, 1.5, "M3 1.5l3 3-3 3");
-
-export function MarkedWords({ text, marks }: { text: string; marks: [number, number][] }) {
-  if (!marks?.length) return <>{text}</>;
-  const out: any[] = [];
-  let at = 0;
-  marks.forEach(([a, b], i) => { if (a > at) out.push(text.slice(at, a)); out.push(<mark key={i}>{text.slice(a, b)}</mark>); at = b; });
-  if (at < text.length) out.push(text.slice(at));
-  return <>{out}</>;
-}
 
 export function shortDate(secs: number) {
   if (!secs) return "";

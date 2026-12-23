@@ -24,7 +24,7 @@ import { openProject } from "../project/strip";
 import { needsCount, needsStrong } from "../review/model";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
 import { solid, stroke } from "../ui/icons";
-import { halt, listen, noSlash } from "../util";
+import { halt, listen, noSlash, quiet, valOf } from "../util";
 
 export type ProjectGroup = {
   key: string; name: string; primary: any; paths: string[]; badge: ProjectBadge; where: string;
@@ -92,11 +92,11 @@ const IconGlyph = stroke(13, 16, 1.4, <><rect x="2.5" y="2.5" width="11" height=
 const ExtIcon = stroke(13, 16, 1.4, <><path d="M6.5 3.5H3.8A1.3 1.3 0 0 0 2.5 4.8v7.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9.5" /><path d="M9.5 2.5h4v4M13.3 2.7 7.5 8.5" /></>);
 const TrashIcon = stroke(13, 16, 1.4, "M2.8 4.5h10.4M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.2");
 
-async function moveProjectBox(path: string, box: string, label: string) {
-  let r: any;
-  try { r = await api("/api/project", { action: "box", path, box }); } catch { r = null; }
+export async function moveProjectBox(path: string, box: string, label: string) {
+  const r: any = await api("/api/project", { action: "box", path, box }).catch(quiet);
   if (!r?.ok) { host.sayTop(r?.error || "Could not move the project to " + label + "."); return; }
   await host.loadProjects();
+  return true;
 }
 
 export function ProjectBar() {
@@ -354,7 +354,7 @@ export function ProjectBar() {
                 maxLength={80}
                 value={renameVal}
                 aria-label="Project name"
-                onInput={(e) => setRenameVal((e.target as HTMLInputElement).value)}
+                onInput={(e) => setRenameVal(valOf(e))}
                 onKeyDown={(e) => {
                   e.stopPropagation();
                   if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void commitInlineRename(); }

@@ -90,3 +90,6 @@ export function installCopyClean() {
     ev.preventDefault();
   });
 }
+
+/** What a field holds, from one of its events. */
+export const valOf = (e: Event) => (e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).value;

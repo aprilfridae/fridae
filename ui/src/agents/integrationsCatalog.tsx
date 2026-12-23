@@ -1,6 +1,7 @@
 /* Types, app catalog, icons, and shared form/row primitives for IntegrationsTab. */
 import type { ComponentChildren, JSX } from "preact";
 import { stroke } from "../ui/icons";
+import { valOf } from "../util";
 import { FormField } from "./shared";
 
 export type McpTransport = "stdio" | "http";
@@ -266,7 +267,6 @@ export function uniqueMcpName(base: string, existing: McpIntegration[]): string 
   return `${base}-${Date.now() % 1000}`;
 }
 
-export const valOf = (e: Event) => (e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).value;
 
 export function ConnectedRow(p: {
   dot: string; icon?: JSX.Element; title: ComponentChildren; subtitle: ComponentChildren;
@@ -297,13 +297,8 @@ export function FieldList(p: {
         const fid = f.id || p.prefix + f.key;
         return (
           <FormField key={f.key} id={fid} label={f.label}>
-            {f.secret ? (
-              <input id={fid} type="password" class="field" placeholder={f.placeholder}
-                value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
-            ) : (
-              <input id={fid} type="text" class="field" placeholder={f.placeholder}
-                value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
-            )}
+            <input id={fid} type={(f.secret ? "password" : "text") as "text"} class="field" placeholder={f.placeholder}
+              value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
           </FormField>
         );
       })}

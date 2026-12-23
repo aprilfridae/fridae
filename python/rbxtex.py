@@ -13,15 +13,8 @@ def _save_image_atomic(img, path, fmt="PNG", **kw): rbxpaths._atomic_to(path, la
 def _read_meta(path): return rbxpaths.read_json(path[:-4] + ".json", {}) if os.path.exists(path[:-4] + ".json") else {}
 
 def _confine_input(path):
-    roots = list(dict.fromkeys([_work()] + rbxpaths.write_roots()))
-    try: real = rbxpaths.confine(path, *roots)
-    except rbxpaths.KitError:
-        import rbximage
-        real = rbximage.source_file(path)
-    if not real.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-        raise rbxpaths.KitError("Only image files (.png, .jpg, .jpeg or .webp) can be checked.")
-    if not os.path.isfile(real): raise rbxpaths.KitError("There is no such image file: %s" % str(path)[:200])
-    return real
+    import rbximage
+    return rbximage.checked_file(path, _work(), "Only image files (.png, .jpg, .jpeg or .webp) can be checked.")
 
 # ------------------------------------------------------------ building blocks
 def tex_coords(size):

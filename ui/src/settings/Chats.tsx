@@ -5,7 +5,7 @@ import { useStore, type Machine } from "../store";
 import { host } from "../host";
 import { aiName } from "../ai";
 import { at } from "../remote/route";
-import { ago, quiet } from "../util";
+import { ago, quiet, valOf } from "../util";
 import { Group } from "../ui/Group";
 import { Grow } from "../ui/MorphPane";
 import { Segmented } from "../ui/Segmented";
@@ -84,7 +84,7 @@ function LongChats() {
           onPick={(v) => save({ idle: v })} options={IDLE.map(([id, name]) => ({ value: id, label: name }))} />} />
       <SettingsRow id="set-compact-after" title="Compact after" labelFor="compact-after" desc="Compact sooner to use fewer tokens on long chats. The AI keeps a summary of what came before, so it may forget small details."
         ctl={<input class="field ca-in" id="compact-after" type="text" inputMode="numeric" autocomplete="off" spellcheck={false} placeholder="AI's default" disabled={!known} title="Use 100,000 to 1,000,000 tokens. Leave blank for the AI’s default." value={text}
-          onInput={(e) => { setText((e.target as HTMLInputElement).value); if (note) setNote(""); }}
+          onInput={(e) => { setText(valOf(e)); if (note) setNote(""); }}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); saveAfter(); } }} onBlur={saveAfter} />}
         after={machines.map((m) => <Grow key={m.id} cls="ca-there">{other.includes(m) ? (
           <ListRow name={`${m.name} has its own settings`} line={theirs(seen[m.id]!)}>

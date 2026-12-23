@@ -7,7 +7,7 @@ import { canMark, mark } from "./marks";
 import { MAC, label, labelOf } from "../palette/keys";
 import { stroke } from "../ui/icons";
 import "./find.css";
-import { halt, listen } from "../util";
+import { halt, listen, valOf } from "../util";
 
 function lower(s: string) {
   const l = s.toLowerCase();
@@ -127,7 +127,7 @@ export function FindBar() {
     <div class="find-bar" role="search" aria-label="Find in this chat">
       {stroke(14, 16, 1.6, <><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></>, "find-ico")}
       <input ref={input} value={q} maxLength={200} placeholder={`Find in this chat  ·  ${labelOf("searchAll")} for every chat`} spellcheck={false} aria-label="Find in this chat"
-        onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(-1); }} onKeyDown={key} />
+        onInput={(e) => { setQ(valOf(e)); setAt(-1); }} onKeyDown={key} />
       <span class={"find-n" + (none ? " none" : "")} aria-live="polite">{!q.trim() ? "" : earlier && !earlier.failed ? "Searching…" : none ? "None" : `${at >= 0 ? at + 1 : 0} of ${hits.length}`}</span>
       <button class="find-b" title={`Previous (${MAC ? "⇧↵" : "Shift+Enter"})`} aria-label="Previous match" disabled={!hits.length} onClick={() => step(-1)}>{UP}</button>
       <button class="find-b" title="Next (↵)" aria-label="Next match" disabled={!hits.length} onClick={() => step(1)}>{DN}</button>

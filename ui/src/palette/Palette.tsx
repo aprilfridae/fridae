@@ -7,7 +7,7 @@ import { store, useStore } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { api } from "../api";
-import { ago, halt, still } from "../util";
+import { ago, halt, still, valOf } from "../util";
 import { openSetup } from "../windows";
 import { PAGES } from "../settings/nav";
 import { OLDER, SHORTCUTS, label, labelOf, type Cmd } from "./keys";
@@ -23,6 +23,7 @@ import { unarchive } from "../settings/Chats";
 import { bare } from "../remote/route";
 import { groupProjects } from "../sidebar/ProjectBar";
 import { stroke } from "../ui/icons";
+import { MarkedWords } from "../ui/MarkedWords";
 import "./palette.css";
 
 const fold = (s: string) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -149,15 +150,7 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
   return groups.concat(said.length ? [{ group: "In messages", items: said }] : []);
 }
 
-function Marked({ text, q }: { text: string; q: string }) {
-  const m = q.trim() ? marks(text, q) : [];
-  if (!m.length) return <>{text}</>;
-  const out: (string | JSX.Element)[] = [];
-  let at = 0;
-  m.forEach(([a, b], i) => { if (a > at) out.push(text.slice(at, a)); out.push(<mark key={i}>{text.slice(a, b)}</mark>); at = b; });
-  if (at < text.length) out.push(text.slice(at));
-  return <>{out}</>;
-}
+const Marked = ({ text, q }: { text: string; q: string }) => <MarkedWords text={text} marks={q.trim() ? marks(text, q) : []} />;
 
 const PLACE: Record<Mode, string> = { all: "Go to a chat, project, setting or action", messages: "Search every chat", keys: "Find a shortcut" };
 
@@ -228,7 +221,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
       <div class="pal-in">
         {st.mode === "keys" ? I.keys : I.find}
         <button class={"pal-chip" + (st.mode !== "all" ? " on" : "")} ref={chip} tabIndex={-1} aria-hidden={st.mode === "all" ? "true" : undefined} title="Back to everything" onClick={() => openPalette("all")}><span>{chipText.current}</span></button>
-        <input ref={input} value={q} aria-label={PLACE[st.mode]} placeholder={PLACE[st.mode]} spellcheck={false} autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list" readOnly={!st.open} aria-activedescendant={flat[sel] ? "pal-" + sel : undefined} onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
+        <input ref={input} value={q} aria-label={PLACE[st.mode]} placeholder={PLACE[st.mode]} spellcheck={false} autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list" readOnly={!st.open} aria-activedescendant={flat[sel] ? "pal-" + sel : undefined} onInput={(e) => { setQ(valOf(e)); setAt(0); }} onKeyDown={key} />
         {looking && <span class="pal-spin" aria-label="Looking in every chat" />}
         <kbd>{label("esc")}</kbd>
       </div>

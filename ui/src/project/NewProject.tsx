@@ -25,6 +25,7 @@ export async function openCreatedProject(project: any) {
 }
 
 import { installs } from "../settings/catalog";
+import { valOf } from "../util";
 export function NewProject() {
   const local=installs.use();
   const here = useStore("projReply"), machines = useStore("machines"), st = useStore("status") || {};
@@ -128,7 +129,7 @@ export function NewProject() {
         <p class="sub where" id="np-where">{"It goes in " + where + " \u00a0"}{!m && <button class="linkish" id="np-where-b" onClick={changeParent}>Change</button>}</p>
         {webMode && !m && webPick && (
           <div class="keyrow" id="np-web-path-row">
-            <input type="text" id="np-web-path" placeholder={webPick === "parent" ? "Server parent folder (e.g. /home/user/projects)" : "Existing folder path on server (e.g. /home/user/my-app)"} autocomplete="off" aria-label="Server folder path" value={webPath} onInput={(e) => setWebPath((e.target as HTMLInputElement).value)}
+            <input type="text" id="np-web-path" placeholder={webPick === "parent" ? "Server parent folder (e.g. /home/user/projects)" : "Existing folder path on server (e.g. /home/user/my-app)"} autocomplete="off" aria-label="Server folder path" value={webPath} onInput={(e) => setWebPath(valOf(e))}
               onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitWebPath(); } else if (e.key === "Escape") setWebPick(""); }} />
             <button type="button" class="pill" disabled={busy} onClick={submitWebPath}>{webPick === "parent" ? "Set folder" : "Add folder"}</button>
           </div>

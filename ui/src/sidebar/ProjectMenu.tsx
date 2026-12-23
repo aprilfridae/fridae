@@ -14,6 +14,7 @@ import { apps, loadApps, openIn } from "../project/apps";
 import { openProject } from "../project/strip";
 import { moveChat, moveTargets } from "./moveChat";
 import { stroke } from "../ui/icons";
+import { moveProjectBox } from "./ProjectBar";
 
 type At = Element | { x: number; y: number };
 /** Project, chat, expert or no project. A chat can open the group or move panel. */
@@ -82,11 +83,7 @@ export const archiveChat = (id: string, name: string) =>
   runChatOp("arch:" + id, "/api/chat-archive", { id }, "Could not archive the chat.", `“${name}” is archived. To open it again or put it back, go to Settings › Chats.`);
 
 async function moveToBox(path: string, box: string, label: string) {
-  let r: any;
-  try { r = await api("/api/project", { action: "box", path, box }); } catch { r = null; }
-  if (!r?.ok) { host.sayTop(r?.error || "Could not move the project to " + label + "."); return; }
-  await host.loadProjects();
-  const row = projRow(path);
+  const row = await moveProjectBox(path, box, label) && projRow(path);
   if (row) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
 }
 

@@ -345,10 +345,7 @@ def _guide_section(topic, heading):
     s = rbxvault.find_section(p, heading)
     if s is None:
         raise KitError("No section like '%s' in the %s guide. Its sections:\n%s" % (heading, topic, "\n".join(lines)))
-    body = p["body"][s["start"]:s["end"]].rstrip()
-    if not s["level"] and p["description"]:
-        body = "> " + p["description"] + "\n\n" + body.lstrip()
-    sub = [(x["level"], x["heading"]) for x in p["sections"] if s["start"] < x["start"] < s["end"]]
+    body, sub = rbxvault.section_text(p, s)
     return "Section '%s' (%s)\n\n%s" % (s["heading"], rbxvault.size_text(len(body.encode("utf-8"))),
                                         rbxvault.cap_text(body, sub, topic, "guides"))
 
@@ -362,8 +359,12 @@ def guide_text(topic, whole=False, outline=False):
     out = _guide_outline(topic, _read_filled(path))
     return text if out is None else out + _guide_extras(topic)
 
+def _role():
+    """What this chat was made to do for another one; empty in a chat the user is talking to."""
+    return (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip()
+
 def _guide_cap():
-    return GUIDE_CAP if (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip() else GUIDE_CAP_CHAT
+    return GUIDE_CAP if _role() else GUIDE_CAP_CHAT
 
 def _category_hint():
     try:
@@ -409,17 +410,14 @@ def t_skill(a):
                 return result("kind must be game or plain.", False)
             return result(rbxvault.skills_answer(q, _search_k(a), kind), True, False)
         if action == "load":
-            res = _load(a.get("name"), a.get("names"), a, "rbx_skill")
-            if not res.get("isError"):
-                _note_read([a.get("name")] + (a.get("names") if isinstance(a.get("names"), list) else []), project)
-            return res
+            return _load(a.get("name"), a.get("names"), a, "rbx_skill")
         if action == "read":
             name = _canonical(str(a.get("name") or "").strip())
             res = result(rbxskills.read_file(name, str(a.get("path") or ""), project), True, False)
             _note_read([name], project)
             return res
         if action == "patch":
-            if (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip():
+            if _role():
                 return result("Only a chat the user is talking to changes skills; tell your Lead what you learned.", False)
             import rbxlearn
             skill = _canonical(str(a.get("skill") or a.get("name") or "").strip())
@@ -431,7 +429,7 @@ def t_skill(a):
                 return result(out["why"], False)
             return result("Skill '%s' patched: %s.%s" % (skill, out["path"], rbxlearn.flagged_text(out.get("flag") or [])), True, False)
         if action == "save":
-            if (os.environ.get("RBXKIT_AGENT_ROLE") or "").strip():
+            if _role():
                 return result("Only a chat the user is talking to saves skills; tell your Lead what you learned.", False)
             import rbxlearn
             with rbxlearn.watching([(rbxskills, "_write_text")]) as seen:
@@ -444,11 +442,7 @@ def t_skill(a):
         return result(str(e), False)
     return result("Unknown action '%s': use list, search, load, read, save or patch." % action, False)
 
-def t_guide(a):
-    res = _load(a.get("topic"), a.get("topics"), a, "rbx_guide")
-    if not res.get("isError"):
-        _note_read([a.get("topic")] + (a.get("topics") if isinstance(a.get("topics"), list) else []), _project())
-    return res
+def t_guide(a): return _load(a.get("topic"), a.get("topics"), a, "rbx_guide")
 
 def _framed(topic, text):
     import rbxskills
@@ -460,6 +454,12 @@ def _framed(topic, text):
     return lead + "\n\n---\n\n" + text + rbxskills.LOAD_TAIL, False
 
 def _load(name, names, a, tool):
+    res = _loaded(name, names, a, tool)
+    if not res.get("isError"):
+        _note_read([name] + (names if isinstance(names, list) else []), _project())
+    return res
+
+def _loaded(name, names, a, tool):
     wanted = [str(t).strip().lower() for t in (names if isinstance(names, list) else [])]
     if name:
         wanted.insert(0, str(name).strip().lower())

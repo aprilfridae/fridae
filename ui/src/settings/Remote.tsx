@@ -4,7 +4,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, useStore } from "../store";
 import { shown } from "./state";
-import { ago, halt } from "../util";
+import { ago, halt, valOf } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
@@ -55,7 +55,7 @@ function NameRow({ h }: { h: Host }) {
     <SettingsRow id="set-remote-name" title="Name" labelFor="remote-name"
       desc={sys ? `How this computer shows here and on your other computers. Leave it empty to use its own name, ${sys}.` : "How this computer shows here and on your other computers."}
       ctl={<input class="field" id="remote-name" type="text" autocomplete="off" spellcheck={false} maxLength={60} placeholder={sys || "Name"} value={text}
-        onInput={(e) => { setTyping(true); setText((e.target as HTMLInputElement).value); }}
+        onInput={(e) => { setTyping(true); setText(valOf(e)); }}
         onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { halt(e); setText(given); setTyping(false); } }}
         onBlur={save} />} />
   );
