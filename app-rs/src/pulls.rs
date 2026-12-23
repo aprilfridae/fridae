@@ -223,13 +223,14 @@ pub fn job_tree(folder: &Path) -> Option<(PathBuf, String, String)> {
     Some((project, branch, base))
 }
 
-/// The files that would conflict, or none; None when this git is too old to say (before 2.38).
-fn conflicts(dir: &Path, base: &str, branch: &str) -> Option<Vec<String>> {
+/// What merging `branch` into `base` comes to, with no file touched: its tree, or the files that conflict. None when this
+/// git is too old to say (before 2.38).
+fn merged(dir: &Path, base: &str, branch: &str) -> Option<Result<String, Vec<String>>> {
     let (clean, out) = projects::git_in(dir, &["merge-tree", "--write-tree", "--name-only", "--no-messages", base, branch]);
-    if clean { return Some(Vec::new()); }
     let mut lines = out.lines();
-    let tree = lines.next().unwrap_or("").trim();
-    (tree.len() >= 40 && tree.bytes().all(|b| b.is_ascii_hexdigit())).then(|| lines.take_while(|l| !l.is_empty()).map(str::to_string).collect())
+    let tree = lines.next().unwrap_or("").trim().to_string();
+    if tree.len() < 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit()) { return None; }
+    Some(if clean { Ok(tree) } else { Err(lines.take_while(|l| !l.is_empty()).map(str::to_string).collect()) })
 }
 
 // -------------------------------------------------------------------------------------------------- where it stands
@@ -333,7 +334,7 @@ fn from_here(p: &Pull) -> (Value, Pull) {
         } else if !chat_tree::branch_exists(dir, &p.branch) && commit_of(dir, "HEAD").is_some() {
             (p.state, p.ended) = ("closed".into(), now());
         } else {
-            files = conflicts(dir, &base, &p.head).unwrap_or_default();
+            files = merged(dir, &base, &p.head).and_then(Result::err).unwrap_or_default();
         }
     }
     let (step, say) = step_of(&p.state, false, if files.is_empty() { "" } else { "CONFLICTING" }, "", &Checks::default(), false, &p.base);
@@ -606,9 +607,7 @@ pub fn merge(project: &str, which: &Which, how: How, by: Option<&str>) -> Result
         "closed" => return Err(format!("#{number} was closed without merging. Open it again first.")),
         "draft" => return Err(format!("#{number} is still a draft on GitHub. Mark it ready for review there first.")),
         "conflicts" => {
-            let files: Vec<&str> = v["conflicts"].as_array().into_iter().flatten().filter_map(Value::as_str).take(8).collect();
-            let which = if files.is_empty() { String::new() } else { format!(" in {}", files.join(", ")) };
-            return Err(format!("#{number} conflicts with {base}{which}. Bring {base} into its branch, settle the conflicts there and update the request."));
+            return Err(conflicting(number, &base, &v["conflicts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>()));
         }
         "failing" if !how.anyway => return Err(format!("{say} on #{number}: {}.", v["checks"]["failed"].as_array().into_iter().flatten().filter_map(Value::as_str).take(8).collect::<Vec<_>>().join(", "))),
         "changes" | "review" if !how.anyway => return Err(format!("#{number} isn't merged. {say}. Look at it on GitHub.")),
@@ -649,30 +648,47 @@ pub fn merge(project: &str, which: &Which, how: How, by: Option<&str>) -> Result
     Ok(v)
 }
 
+fn conflicting(number: u64, base: &str, files: &[&str]) -> String {
+    let which = if files.is_empty() { String::new() } else { format!(" in {}", files.iter().take(8).copied().collect::<Vec<_>>().join(", ")) };
+    format!("#{number} conflicts with {base}{which}. Bring {base} into its branch, settle the conflicts there and update the request.")
+}
+
 /// A request kept here becomes a merge commit on its base, in whichever folder has that branch checked out, or without a
-/// checkout when none has. Changes not saved in a commit there are never touched: git refuses, and so does this.
+/// checkout when none has. The commit is made beside the files, and the folder then takes one step forward to it: git
+/// refuses that when changes nobody has committed are in the way, and touches none of them. (`git merge` by itself puts
+/// all such changes away and writes them again, also when it refuses in the end.)
 fn merge_here(p: &Pull) -> Result<(), String> {
     let dir = Path::new(&p.project);
     let message = format!("Merge #{}: {}\n\n{}", p.number, p.title, p.body);
     let base = format!("refs/heads/{}", p.onto);
     let head = commit_of(dir, &p.head).ok_or("The request's commits are gone.")?;
+    let was = commit_of(dir, &base).ok_or_else(|| format!("The project has no {} branch any more.", p.onto))?;
     if rebasing(dir, &p.onto) { return Err(format!("The project's folder is in the middle of a rebase of {}. Finish that first, then merge.", p.onto)); }
-    let Some(at) = checked_out(dir, &p.onto) else {
-        let was = commit_of(dir, &base).ok_or_else(|| format!("The project has no {} branch any more.", p.onto))?;
-        let (ok, tree) = projects::git_in(dir, &["merge-tree", "--write-tree", "--no-messages", &was, &head]);
-        if !ok { return Err(format!("Git could not merge it into {}. Check that branch out in the project, then merge again.", p.onto)); }
-        let made = chat_tree::git_as(dir, &["commit-tree", tree.trim(), "-p", &was, "-p", &head, "-m", &message]);
-        let moved = made.0 && projects::git_in(dir, &["update-ref", &base, made.1.trim(), &was]).0;
-        return if moved { Ok(()) } else { Err(format!("Git could not move {} to the merge.", p.onto)) };
-    };
+    let at = checked_out(dir, &p.onto);
     for (mark, what) in [("MERGE_HEAD", "a merge"), ("CHERRY_PICK_HEAD", "a cherry-pick")] {
-        if projects::git_in(&at, &["rev-parse", "--verify", "--quiet", mark]).0 {
+        if at.as_ref().is_some_and(|at| projects::git_in(at, &["rev-parse", "--verify", "--quiet", mark]).0) {
             return Err(format!("The project's folder is in the middle of {what}. Finish that first, then merge."));
         }
     }
-    let covered = chat_tree::covered(&at, "HEAD", &head);
+    let made = match merged(dir, &was, &head) {
+        Some(Ok(tree)) => match chat_tree::git_as(dir, &["commit-tree", &tree, "-p", &was, "-p", &head, "-m", &message]) {
+            (true, made) => Some(made.trim().to_string()),
+            (false, why) => return Err(format!("Git could not make the merge: {}", store_util::sanitize_single_line(&why, 200))),
+        },
+        Some(Err(files)) => return Err(conflicting(p.number, &p.onto, &files.iter().map(String::as_str).collect::<Vec<_>>())),
+        None => None,
+    };
+    let Some(at) = at else {
+        let made = made.ok_or_else(|| format!("Git could not merge it into {}. Check that branch out in the project, then merge again.", p.onto))?;
+        return if projects::git_in(dir, &["update-ref", &base, &made, &was]).0 { Ok(()) } else { Err(format!("Git could not move {} to the merge.", p.onto)) };
+    };
+    let covered = chat_tree::covered(&at, "HEAD", made.as_deref().unwrap_or(&head));
     if !covered.is_empty() { return Err(unkept(&covered, "merge")); }
-    let (ok, why) = chat_tree::git_as(&at, &["merge", "--no-ff", "--no-edit", "--no-autostash", "-m", &message, &head]);
+    let (ok, why) = match &made {
+        Some(made) => projects::git_in(&at, &["merge", "--ff-only", "--no-autostash", "-q", made]),
+        // (a git that can't make it beside the files is one that doesn't put them away either)
+        None => chat_tree::git_as(&at, &["merge", "--no-ff", "--no-edit", "--no-autostash", "-m", &message, &head]),
+    };
     if ok { return Ok(()); }
     if projects::git_in(&at, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]).0 { let _ = projects::git_in(&at, &["merge", "--abort"]); }
     Err(in_the_way(&why).unwrap_or_else(|| {

@@ -111,11 +111,15 @@ fn a_merge_never_touches_changes_nobody_committed_and_conflicts_stay_out_of_main
     save(&tree(&a).folder(), "GAME.md", "# One\n", "One");
     save(&tree(&b).folder(), "GAME.md", "# Two\n", "Two");
     for c in [&a, &b] { open(&c.pull_work().unwrap(), "", "", false).unwrap(); }
-    // the user's own unsaved edit in the way: refused, named, and still there
+    // the user's own unsaved edit in the way: refused, named, and nothing of the user's is even written again
     write(dir, "GAME.md", "# Mine\n");
+    write(dir, "todo.txt", "buy milk\n");
+    sh_git(dir, &["add", "todo.txt"]);
+    let written = || ["GAME.md", "todo.txt"].map(|f| fs::metadata(dir.join(f)).unwrap().modified().unwrap());
+    let before = written();
     let why = merge(&path, &Which::Number(1, None), How::default(), None).unwrap_err();
     assert_eq!(why, "The project's folder has changes in the way that aren't committed: GAME.md. Commit or undo them, then merge.");
-    assert_eq!(fs::read_to_string(dir.join("GAME.md")).unwrap(), "# Mine\n");
+    assert_eq!((fs::read_to_string(dir.join("GAME.md")).unwrap(), written()), ("# Mine\n".into(), before));
     assert!(!git_ok(dir, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"]));
     // nor a file git ignores where the request adds one: git alone would write over it
     sh_git(dir, &["checkout", "-q", "--", "GAME.md"]);
@@ -128,10 +132,9 @@ fn a_merge_never_touches_changes_nobody_committed_and_conflicts_stay_out_of_main
     assert_eq!(why, "The project's folder has files of its own, not kept in git, where the merge adds some: local.json. Move or rename them, then merge.");
     assert_eq!(fs::read_to_string(dir.join("local.json")).unwrap(), "mine\n");
     fs::remove_file(dir.join("local.json")).unwrap();
-    // an unsaved file that is not in the way stays as it is
-    write(dir, "todo.txt", "buy milk\n");
+    // an unsaved file that is not in the way stays as it is, ready for the user's own commit
     merge(&path, &Which::Number(1, None), How::default(), None).unwrap();
-    assert_eq!((fs::read_to_string(dir.join("GAME.md")).unwrap(), fs::read_to_string(dir.join("todo.txt")).unwrap()), ("# One\n".into(), "buy milk\n".into()));
+    assert_eq!((fs::read_to_string(dir.join("GAME.md")).unwrap(), sh_git(dir, &["status", "--porcelain", "todo.txt"]), written()[1]), ("# One\n".into(), "A  todo.txt".into(), before[1]));
     // the other one conflicts now: said, with the file, and main is left alone, also when asked to go ahead anyway
     let v = look(&path, &Which::Number(2, None), true).unwrap();
     assert_eq!((say(&v, "step"), say(&v, "say"), v["conflicts"].clone()), ("conflicts".into(), "Conflicts with main".into(), json!(["GAME.md"])), "{v}");

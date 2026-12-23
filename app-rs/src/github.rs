@@ -1744,6 +1744,8 @@ pub(crate) mod tests {
         let dir = s.repos.parent().unwrap().join(format!("game-{}", paths::random_hex(1)));
         fs::create_dir_all(&dir).unwrap();
         sh_git(&dir, &["init", "-q", "-b", "main"]);
+        // the tests' git reads no settings of the computer's, the app's does: on Windows it would turn line ends around
+        sh_git(&dir, &["config", "core.autocrlf", "false"]);
         fs::write(dir.join("GAME.md"), "# A game\n").unwrap();
         sh_git(&dir, &["add", "-A"]);
         sh_git(&dir, &["commit", "-q", "-m", "first"]);
