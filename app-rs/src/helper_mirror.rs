@@ -41,9 +41,9 @@ impl Mirror {
     }
 
     /// A closed helper that was given more to do opens again, in the chat `open` finds or makes for it.
-    pub(crate) fn reopen(&mut self, shown: &ShownBefore, helper: &str, open: impl FnOnce() -> Option<Arc<Agent>>) {
+    pub(crate) fn reopen(&mut self, shown: &ShownBefore, helper: &str, open: impl FnOnce() -> Arc<Agent>) {
         if self.chat.is_some() { return; }
-        let Some(chat) = open() else { return };
+        let chat = open();
         self.id = chat.id.clone();
         shown.note(helper, &self.id, self.read);
         (self.chat, self.working) = (Some(chat), false);

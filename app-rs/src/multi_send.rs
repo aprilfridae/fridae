@@ -211,10 +211,7 @@ fn execute(plan: &Plan) -> Value {
 
     let mut prepared: Vec<(Arc<agents::Agent>, agents::Ask, Launch, String)> = Vec::with_capacity(plan.targets.len());
     for target in &plan.targets {
-        let Some(agent) = agents::new_agent(Some(&target.ai)) else {
-            abort_created(&prepared);
-            return err_json(format!("Could not start a chat for {}.", ai_title(&target.ai)));
-        };
+        let agent = agents::new_agent(Some(&target.ai));
         if !agent.set_project(&project) {
             agents::remove_agent(&agent.id);
             abort_created(&prepared);

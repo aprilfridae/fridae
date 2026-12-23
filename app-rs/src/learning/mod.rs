@@ -293,7 +293,7 @@ mod tests {
         assert!(!may_review(&End { compaction: true, ..ok }, false, true));
         assert!(!may_review(&ok, false, false), "learning off");
         // through the hook: an expert's chat never starts one
-        let x = crate::agents::spawn_helper(None, "worker", "Helper: learn", None, None, None).unwrap();
+        let x = crate::agents::spawn_helper(None, "worker", "Helper: learn", None, None, None);
         for i in 0..10 {
             x.put("user", you(&format!("m{i}")));
         }
@@ -333,7 +333,7 @@ mod tests {
     #[test]
     fn learn_command_reviews_now() {
         assert_eq!(decide(&[], 0, true), Some(review::Why::Asked), "whatever the counts");
-        let a = crate::agents::new_agent(Some("claude")).unwrap();
+        let a = crate::agents::new_agent(Some("claude"));
         if paths::learning_on() {
             assert_eq!(ask_now(&a), json!({"ok": true, "now": true}));
         }

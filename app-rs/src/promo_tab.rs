@@ -343,9 +343,7 @@ pub fn start(body: &Value) -> Value {
                 }
                 return json!({"ok": true, "agent": agent.id, "in_chat": true});
             }
-            let Some(agent) = agents::new_background_chat(&title(&s.brief), project) else {
-                return err_json("Could not start the short chat. Try again.");
-            };
+            let agent = agents::new_background_chat(&title(&s.brief), project);
             let id = agent.id.clone();
             thread::spawn(move || agent.send(&text, &Ask::default()));
             json!({"ok": true, "agent": id, "in_chat": false})

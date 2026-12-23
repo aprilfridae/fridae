@@ -4046,7 +4046,7 @@ impl Agent {
         } else {
             None
         };
-        let chat = new_agent(Some(&ai)).ok_or("Could not start a forked chat.")?;
+        let chat = new_agent(Some(&ai));
         {
             let mut st = chat.lock();
             st.name = named.clone();
@@ -7690,7 +7690,7 @@ pub(crate) fn next_chat_id() -> String {
 }
 
 /// Start another chat the user can give its own task to.
-pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
+pub fn new_agent(ai: Option<&str>) -> Arc<Agent> {
     let agent = {
         let mut all = AGENTS.lock().unwrap();
         let agent = Agent::new(next_chat_id(), "New chat");
@@ -7705,22 +7705,22 @@ pub fn new_agent(ai: Option<&str>) -> Option<Arc<Agent>> {
     if ai == Some("gemini") && cfg!(not(test)) {
         thread::spawn(warm_gemini_standby);
     }
-    Some(agent)
+    agent
 }
 
 #[cfg(test)]
-pub fn spawn_helper(team_id: Option<&str>, role: &str, name: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>) -> Option<Arc<Agent>> {
+pub fn spawn_helper(team_id: Option<&str>, role: &str, name: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>) -> Arc<Agent> {
     spawn_named(team_id, Some(role), name, project, ai, None, parent, None)
 }
 
 /// A mirror-only chat showing one of Gemini's own helpers (`GEMINI_HELPER`).
-pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Option<Arc<Agent>> {
+pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Arc<Agent> {
     spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None)
 }
 
 /// A mirror-only chat showing one of Claude's own helpers (`claude_helpers`): the same kind of chat as Gemini's
 /// (`GEMINI_HELPER` is the role of both: the app runs nothing for it, it takes no messages and is never kept).
-pub fn claude_helper(parent: &Arc<Agent>, name: &str) -> Option<Arc<Agent>> {
+pub fn claude_helper(parent: &Arc<Agent>, name: &str) -> Arc<Agent> {
     spawn_named(None, Some(GEMINI_HELPER), name, parent.project(), Some("claude".into()), parent.model(), Some(&parent.id), None)
 }
 
@@ -7729,7 +7729,7 @@ pub const MIRROR_ONLY: &str = "This chat shows the work of a helper the AI start
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_on(team_id: &str, role: &str, title: &str, project: Option<String>, ai: String, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
+pub fn spawn_on(team_id: &str, role: &str, title: &str, project: Option<String>, ai: String, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Arc<Agent> {
     spawn_named(Some(team_id), Some(role), title, project, Some(ai), model, parent, expert)
 }
 
@@ -7741,31 +7741,31 @@ pub struct Expert {
 }
 
 #[cfg(test)]
-pub fn spawn_expert(team_id: &str, role: &str, title: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>, expert: Expert) -> Option<Arc<Agent>> {
+pub fn spawn_expert(team_id: &str, role: &str, title: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>, expert: Expert) -> Arc<Agent> {
     spawn_named(Some(team_id), Some(role), title, project, ai, None, parent, Some(expert))
 }
 
-pub fn new_background_chat(name: &str, project: Option<String>) -> Option<Arc<Agent>> {
+pub fn new_background_chat(name: &str, project: Option<String>) -> Arc<Agent> {
     spawn_named(None, None, name, project, None, None, None, None)
 }
 
-pub fn new_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Option<Arc<Agent>> {
+pub fn new_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Arc<Agent> {
     spawn_named(None, None, name, project, ai, model, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Option<Arc<Agent>> {
+fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Arc<Agent> {
     spawn_in(team_id, role, name, project, ai, model, parent, expert, None)
 }
 
 pub(crate) const SWARM_ROLE: &str = "worktree-worker";
 
-pub(crate) fn spawn_worktree_worker(parent: &Agent, team: &str, title: &str, project: &str, ai: &str, model: Option<String>, tree: crate::chat_tree::ChatTree) -> Option<Arc<Agent>> {
+pub(crate) fn spawn_worktree_worker(parent: &Agent, team: &str, title: &str, project: &str, ai: &str, model: Option<String>, tree: crate::chat_tree::ChatTree) -> Arc<Agent> {
     spawn_in(Some(team), Some(SWARM_ROLE), title, Some(project.into()), Some(ai.into()), model, Some(&parent.id), None, Some(tree))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, owned: Option<crate::chat_tree::ChatTree>) -> Option<Arc<Agent>> {
+fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, owned: Option<crate::chat_tree::ChatTree>) -> Arc<Agent> {
     let back = paths::check_settings();
     if !back.is_empty()
         && let Some(p) = parent.and_then(get)
@@ -7825,7 +7825,7 @@ fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Opti
     if role.is_none() {
         crate::skills::warm(agent.project().as_deref());
     }
-    Some(agent)
+    agent
 }
 
 /// Prevent system sleep while any chat is running in overnight mode.

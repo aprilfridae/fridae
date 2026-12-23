@@ -49,7 +49,7 @@ fn a_helper_claude_starts_with_its_agent_tool_is_shown_as_a_chat_under_the_chat(
     let session = format!("sess-hook-{}", std::process::id());
     let dir = crate::accounts::users_claude().join("projects").join("-home-me-game").join(&session).join("subagents");
     fs::create_dir_all(&dir).unwrap();
-    let lead = new_background_chat("Claude Lead", None).unwrap();
+    let lead = new_background_chat("Claude Lead", None);
     // any other call starts no look; the Agent call does, in the session the event names
     let call = |name: &str| json!({"type": "assistant", "session_id": session, "parent_tool_use_id": null, "message": {"content": [{"type": "tool_use", "id": "toolu_9", "name": name, "input": {"description": "Critic", "prompt": "Review it."}}]}}).to_string() + "\n";
     let last = Mutex::new((Instant::now(), false, false));
@@ -114,7 +114,7 @@ fn a_chat_goes_back_to_a_message_and_starts_a_new_conversation_that_knows_the_ch
 
 #[test]
 fn a_fork_is_a_new_chat_with_the_conversation_up_to_there_and_the_chat_it_came_from_is_left_alone() {
-    let a = new_agent(Some("claude")).unwrap();
+    let a = new_agent(Some("claude"));
     {
         let mut st = a.st.lock().unwrap();
         st.name = "Doors".into();
@@ -137,7 +137,7 @@ fn a_fork_is_a_new_chat_with_the_conversation_up_to_there_and_the_chat_it_came_f
     // past the end: all of it; and a fork of a fork is not "(fork) (fork)"
     let g = f.fork(99).unwrap();
     assert_eq!(g.name(), "Doors (fork)");
-    let e = new_agent(None).unwrap();
+    let e = new_agent(None);
     assert!(e.fork(0).is_err(), "nothing to fork yet");
     for x in [&a, &f, &g, &e] {
         remove_agent(&x.id);
@@ -329,9 +329,9 @@ fn helpers_are_not_reopened_as_chats() {
 
 #[test]
 fn closing_a_lead_closes_its_experts() {
-    let lead = new_background_chat("Lead: close test", None).unwrap();
+    let lead = new_background_chat("Lead: close test", None);
     let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
-    let e = spawn_expert("w-close-test", "worker", "Coder: close test", None, None, Some(&lead.id), x).unwrap();
+    let e = spawn_expert("w-close-test", "worker", "Coder: close test", None, None, Some(&lead.id), x);
     assert_eq!(helpers_of(&lead.id).len(), 1);
     remove_agent(&lead.id);
     assert!(get(&e.id).is_none(), "the expert went with its Lead");
@@ -340,10 +340,10 @@ fn closing_a_lead_closes_its_experts() {
 #[test]
 fn reopening_a_chat_never_drops_a_lead_that_has_not_spoken_yet() {
     // the race behind the flaky test above: a chat reopened elsewhere took a silent Lead for a placeholder
-    let lead = new_background_chat("Lead: reopen race", None).unwrap();
+    let lead = new_background_chat("Lead: reopen race", None);
     let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
-    let e = spawn_expert("w-reopen-race", "worker", "Coder: reopen race", None, None, Some(&lead.id), x).unwrap();
-    let saved = new_background_chat("Saved: reopen race", None).unwrap();
+    let e = spawn_expert("w-reopen-race", "worker", "Coder: reopen race", None, None, Some(&lead.id), x);
+    let saved = new_background_chat("Saved: reopen race", None);
     saved.put("user", json!({"text": "hello"}));
     let id = saved.id.clone();
     remove_agent(&id);
@@ -1145,7 +1145,7 @@ fn end_finds_the_leads_working_helpers() {
 
 #[test]
 fn opening_and_moving_more_than_eight_chats_has_no_cap() {
-    let made: Vec<Arc<Agent>> = (0..12).map(|_| new_agent(Some("claude")).expect("no open chat cap")).collect();
+    let made: Vec<Arc<Agent>> = (0..12).map(|_| new_agent(Some("claude"))).collect();
     assert_eq!(move_check("claude")["room"], true);
     let target = &made[0];
     target.put("user", json!({"text": "keep me"}));
@@ -1161,7 +1161,7 @@ fn opening_and_moving_more_than_eight_chats_has_no_cap() {
 
 #[test]
 fn a_finished_helper_stays_finished_after_a_restart() {
-    let a = new_background_chat("Designer: restart", None).unwrap();
+    let a = new_background_chat("Designer: restart", None);
     {
         let mut st = a.st.lock().unwrap();
         st.team = Some("w-restart".into());
@@ -1361,7 +1361,7 @@ fn finished_experts_free_their_slots_one_after_another() {
     let mut made = Vec::new();
     for n in 0..12 {
         let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
-        let a = spawn_expert(&format!("w-slots-{n}"), "worker", &format!("Coder: task {n}"), None, None, Some("c-slots-lead"), x).expect("a free slot");
+        let a = spawn_expert(&format!("w-slots-{n}"), "worker", &format!("Coder: task {n}"), None, None, Some("c-slots-lead"), x);
         assert!(a.holds_slot());
         a.mark_result();
         assert!(!a.holds_slot());
@@ -1375,7 +1375,7 @@ fn finished_experts_free_their_slots_one_after_another() {
 #[test]
 fn an_expert_keeps_its_instructions_when_reopened() {
     let x = Expert { id: "ui".into(), name: "UI builder".into(), text: "Build the HUD é.".into() };
-    let a = spawn_expert("w-reopen", "worker", "UI builder: HUD", None, None, None, x).unwrap();
+    let a = spawn_expert("w-reopen", "worker", "UI builder: HUD", None, None, None, x);
     a.put("user", json!({"text": "Make the HUD"}));
     let id = a.id.clone();
     remove_agent(&id); // saved to the (temporary) work folder
@@ -1388,7 +1388,7 @@ fn an_expert_keeps_its_instructions_when_reopened() {
 #[test]
 fn a_chat_moves_to_another_computer_whole_and_is_put_away_here() {
     let _one = one_move_at_a_time();
-    let a = new_background_chat("Moving: castle gates", None).unwrap();
+    let a = new_background_chat("Moving: castle gates", None);
     a.put("project", json!({"path": "/elsewhere/castle", "name": "Castle"}));
     a.put("user", json!({"text": "Build the castle gates"}));
     a.put("text", json!({"text": "The gates are up."}));
@@ -1448,7 +1448,7 @@ fn a_moving_chat_takes_its_pictures_and_attached_files_along() {
     fs::write(att.join("mv-test-photo.png"), b"photo here").unwrap();
     fs::write(att.join("mv-test-notes.txt"), b"notes here").unwrap();
     fs::write(img.join("mv-test-shot.png"), b"shot here").unwrap();
-    let a = new_background_chat("Moving: files", None).unwrap();
+    let a = new_background_chat("Moving: files", None);
     a.put("user", json!({"text": "Look", "images": ["/att/mv-test-photo.png"], "files": ["notes.txt"], "att": ["mv-test-photo.png", "mv-test-notes.txt"]}));
     a.put("images", json!({"urls": ["/img/mv-test-shot.png", "/img/../../evil.png"]}));
     a.put("done", json!({}));
@@ -2239,7 +2239,7 @@ fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
     assert!(b.tree_api("pr")["error"].as_str().unwrap().contains("not on its branch"));
     in_tree(&["checkout", "-q", &tree.branch]);
     assert_eq!(crate::chat_db::ChatDb::shared().read_meta(&b.id).unwrap().to_summary_json()["branch"], tree.branch.as_str(), "the sidebar shows its branch");
-    let helper = spawn_helper(None, "worker", "Helper: prices", Some(project.clone()), None, Some(&b.id)).unwrap();
+    let helper = spawn_helper(None, "worker", "Helper: prices", Some(project.clone()), None, Some(&b.id));
     assert_eq!(helper.work_folder().as_deref(), Some(here.as_str()));
     assert!(own_tree(Some(&helper), &helper.id).is_none(), "the lead's, not the helper's");
     assert!(helper.tree_api("pr")["error"].as_str().unwrap().contains("lead"));
@@ -2488,7 +2488,7 @@ fn the_routes_for_unread_snooze_and_group_take_only_what_they_can_keep() {
 
 #[test]
 fn a_fork_is_rooted_at_the_chat_it_came_from_and_starts_read_and_awake() {
-    let a = new_agent(Some("claude")).unwrap();
+    let a = new_agent(Some("claude"));
     let later = in_an_hour();
     let was = Org { unread: true, snooze_until: later, group: Some("Lava stage".into()), root: None };
     {
@@ -2714,7 +2714,7 @@ fn a_compaction_that_fails_before_it_starts_lets_go_of_the_chat() {
 
 #[test]
 fn what_waited_is_claimed_as_it_is_taken_so_a_message_meanwhile_waits_behind_it() {
-    let a = new_background_chat("Held claim", None).unwrap();
+    let a = new_background_chat("Held claim", None);
     {
         let mut st = a.st.lock().unwrap();
         st.ai = Some("claude".into());
@@ -2852,7 +2852,7 @@ fn deleting_a_project_closes_its_open_chats_as_the_user_would_and_leaves_the_oth
     let (path, other_path) = (dir.display().to_string(), other_dir.display().to_string());
     crate::projects::add(&path, Some("plain")).unwrap();
     let chat_in = |p: &str| {
-        let a = new_agent(None).expect("a slot");
+        let a = new_agent(None);
         a.st.lock().unwrap().project = Some(p.to_string());
         a.put("user", json!({"text": "Make a door"}));
         a
@@ -2875,7 +2875,7 @@ fn deleting_a_project_closes_its_open_chats_as_the_user_would_and_leaves_the_oth
 
 #[test]
 fn a_turn_that_failed_as_signed_out_carries_the_ai_for_its_sign_in_button() {
-    let a = new_agent(Some("cursor")).unwrap();
+    let a = new_agent(Some("cursor"));
     let last = |a: &Arc<Agent>| a.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "error").cloned().unwrap();
     // Cursor's and Gemini's signed-out lines are the app's own (said by `acp` and by `explain`): the same line,
     // with the AI named for the button
@@ -3570,7 +3570,7 @@ fn a_side_question_to_a_chatgpt_chat_is_answered_and_frees_its_place() {
 #[test]
 fn btw_is_answered_aside_and_never_joins_the_chat() {
     let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let a = new_background_chat("Side question", None).unwrap();
+    let a = new_background_chat("Side question", None);
     a.st.lock().unwrap().ai = Some("gemini".into());
     a.put("user", json!({"text": "Build the shop"}));
     a.put("tool", json!({"label": "Reading a file"}));
@@ -3621,7 +3621,7 @@ fn btw_prompt_with_quote_includes_the_selected_passage() {
 #[test]
 fn btw_with_quote_emits_the_quote_and_never_joins_the_chat() {
     let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let a = new_background_chat("Side question with quote", None).unwrap();
+    let a = new_background_chat("Side question with quote", None);
     a.st.lock().unwrap().ai = Some("gemini".into());
     a.put("user", json!({"text": "Build the shop"}));
     a.put("text", json!({"text": "Working on it."}));
@@ -3654,7 +3654,7 @@ fn send_now_steers_claude_and_gemini_and_puts_it_first_for_the_others() {
     // OpenCode is steered through its server, during a turn that really runs there: with none (tests start no
     // AI), its message is first in line like the others'
     for (ai, steers) in [("claude", true), ("gemini", true), ("chatgpt", false), ("opencode", false)] {
-        let a = new_background_chat(&format!("Send now {ai}"), None).unwrap();
+        let a = new_background_chat(&format!("Send now {ai}"), None);
         // Gemini's turn runs in a folder whose hooks file holds the board's hook
         let ws = paths::test_dir("send-now-ws").join(ai);
         let _ = fs::remove_dir_all(&ws);
@@ -3688,7 +3688,7 @@ fn send_now_steers_claude_and_gemini_and_puts_it_first_for_the_others() {
 #[test]
 fn send_now_steers_only_a_turn_that_really_runs_with_its_hook_in_place() {
     let chat = |name: &str, ai: &str| {
-        let a = new_background_chat(name, None).unwrap();
+        let a = new_background_chat(name, None);
         let mut st = a.st.lock().unwrap();
         st.ai = Some(ai.into());
         st.queue.push(("q-1".into(), "Use blue instead".into(), Ask::default()));
@@ -3745,7 +3745,7 @@ fn send_now_steers_only_a_turn_that_really_runs_with_its_hook_in_place() {
 fn what_was_kept_for_the_next_step_comes_back_when_the_turn_ends_before_its_ai_ran() {
     // a kept process died before it began, and the process per message that was to take over would not start
     // (`spawn_turn` ends it early): what Send now had kept for the hook is back first in the queue
-    let a = new_background_chat("Steered then ended early", None).unwrap();
+    let a = new_background_chat("Steered then ended early", None);
     a.st.lock().unwrap().ai = Some("claude".into());
     assert!(crate::steer::steer_now(&a.id, "Use blue instead", &Ask::default()));
     a.st.lock().unwrap().queue.push(("q-older".into(), "older".into(), Ask::default()));
@@ -3763,7 +3763,7 @@ fn what_was_kept_for_the_next_step_comes_back_when_the_turn_ends_before_its_ai_r
 #[test]
 fn stop_keeps_what_send_now_put_first() {
     for (how, compact_then, wake) in [("compact and send", true, false), ("a wake", false, true)] {
-        let a = new_background_chat(&format!("Send now kept {how}"), None).unwrap();
+        let a = new_background_chat(&format!("Send now kept {how}"), None);
         {
             let mut st = a.st.lock().unwrap();
             st.ai = Some("chatgpt".into());
@@ -3784,8 +3784,8 @@ fn stop_keeps_what_send_now_put_first() {
 
 #[test]
 fn nothing_is_sent_to_a_chat_that_shows_a_gemini_helper() {
-    let lead = new_background_chat("Lead of a helper", None).unwrap();
-    let h = gemini_helper(&lead, "Frontend UI Auditor").unwrap();
+    let lead = new_background_chat("Lead of a helper", None);
+    let h = gemini_helper(&lead, "Frontend UI Auditor");
     assert!(!h.holds_slot(), "it takes no slot");
     assert_eq!(h.refuses_messages(), Some(MIRROR_ONLY));
     assert_eq!(lead.refuses_messages(), None);
@@ -3802,8 +3802,8 @@ fn nothing_is_sent_to_a_chat_that_shows_a_gemini_helper() {
 
 #[test]
 fn mirrored_helpers_never_use_up_the_slots() {
-    let lead = new_background_chat("Lead of many helpers", None).unwrap();
-    let helpers: Vec<Arc<Agent>> = (0..10).map(|n| gemini_helper(&lead, &format!("Helper {n}")).expect("a helper's chat is always made")).collect();
+    let lead = new_background_chat("Lead of many helpers", None);
+    let helpers: Vec<Arc<Agent>> = (0..10).map(|n| gemini_helper(&lead, &format!("Helper {n}"))).collect();
     for h in &helpers {
         h.mirror_working(true);
     }
@@ -3817,7 +3817,7 @@ static BTW_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[test]
 fn side_questions_are_one_at_a_time_in_a_chat_and_stop_ends_one() {
     let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let a = new_background_chat("Btw one at a time", None).unwrap();
+    let a = new_background_chat("Btw one at a time", None);
     BTW_HOLD.store(true, Ordering::SeqCst);
     *BTW_STAND_IN.lock().unwrap() = Some(Ok("an answer".into()));
     let first = a.btw("first?").unwrap();
@@ -3844,7 +3844,7 @@ fn side_questions_are_one_at_a_time_in_a_chat_and_stop_ends_one() {
 
 #[test]
 fn a_compaction_the_app_was_closed_in_is_stopped_when_the_chat_reopens() {
-    let a = new_background_chat("Compacting at quit", None).unwrap();
+    let a = new_background_chat("Compacting at quit", None);
     a.put("user", json!({"text": "Build the shop"}));
     a.show_row(&CompactRow { cid: "r-quit".into(), why: "idle".into(), before: Some(250_000), state: "running" }, None, None);
     a.show_row(&CompactRow { cid: "r-old".into(), why: "manual".into(), before: Some(90_000), state: "done" }, Some(20_000), None);
@@ -3980,7 +3980,7 @@ fn explicit_steer_and_send_now_steer_live_codex_without_stopping() {
     state.set_active_for_test("th-live-1", "tu-live-1");
     live.set_state(state);
 
-    let a = new_background_chat("Codex live steer", None).unwrap();
+    let a = new_background_chat("Codex live steer", None);
     {
         let mut st = a.st.lock().unwrap();
         st.ai = Some("chatgpt".into());
@@ -4053,7 +4053,7 @@ fn a_parents_stop_cascades_to_its_helpers() {
     let _serial = crate::app_mcp::tools::testing::serial();
     // Non-Studio parent stops its running helper.
     let parent = crate::app_mcp::test_chat("claude");
-    let helper = spawn_helper(Some("team-1"), "worker", "Worker", None, None, Some(&parent.id)).unwrap();
+    let helper = spawn_helper(Some("team-1"), "worker", "Worker", None, None, Some(&parent.id));
     {
         let mut st = helper.st.lock().unwrap();
         st.phase = TurnPhase::Running;
@@ -4168,7 +4168,7 @@ fn old_events_read_by_their_marks() {
 
 #[test]
 fn rapid_deltas_coalesce_on_registered_agent_and_flush_before_put() {
-    let a = new_agent(None).unwrap();
+    let a = new_agent(None);
     // Any other test's new_agent drops idle, empty, unnamed chats as placeholders, and an unregistered chat flushes
     // every delta at once. Name this one so it is never pruned, and put it back if it was pruned before that.
     a.lock().named = true;
@@ -4322,7 +4322,7 @@ fn spent_current_account_switches_proactively_and_chat_rename_keeps_gemini_key()
 #[test]
 fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
     let _one = one_move_at_a_time();
-    let a = new_background_chat("Roundtrip move", None).unwrap();
+    let a = new_background_chat("Roundtrip move", None);
     a.put("user", json!({"text": "Roundtrip start"}));
     a.put("done", json!({}));
     let id = a.id.clone();
@@ -4348,7 +4348,7 @@ fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
 #[test]
 fn move_in_retires_stale_closed_duplicate_and_keeps_original_id() {
     let _one = one_move_at_a_time();
-    let a = new_background_chat("Stale closed move", None).unwrap();
+    let a = new_background_chat("Stale closed move", None);
     a.put("user", json!({"text": "Hello server"}));
     a.put("done", json!({}));
     let id = a.id.clone();
@@ -4394,8 +4394,8 @@ fn fast_saved_summary_and_claude_transcript_validation_cover_edge_cases() {
 
 #[test]
 fn purge_helper_deletes_permanently_and_never_touches_user_or_persistent_chats() {
-    let lead = new_background_chat("Lead: purge parent", None).unwrap();
-    let h = spawn_helper(Some("w-purge-1"), "worker", "Worker: one", None, None, Some(&lead.id)).unwrap();
+    let lead = new_background_chat("Lead: purge parent", None);
+    let h = spawn_helper(Some("w-purge-1"), "worker", "Worker: one", None, None, Some(&lead.id));
     let hid = h.id.clone();
     h.put("user", json!({"text": "Work"}));
     assert!(chat_exists(&hid), "helper saved during work");
@@ -4428,7 +4428,7 @@ fn purge_helper_deletes_permanently_and_never_touches_user_or_persistent_chats()
     assert!(get(&lead.id).is_some());
     assert!(chat_exists(&lead.id));
 
-    let pers = new_routine_chat("Director: stay", None, None, None).unwrap();
+    let pers = new_routine_chat("Director: stay", None, None, None);
     pers.set_persistent(true);
     {
         let mut st = pers.st.lock().unwrap();
@@ -4447,27 +4447,27 @@ fn purge_helper_deletes_permanently_and_never_touches_user_or_persistent_chats()
 #[test]
 fn purge_stale_helpers_respects_done_settle_active_swarm_and_idle_ttl() {
     let now = 10_000.0;
-    let lead = new_background_chat("Lead: stale sweep", None).unwrap();
+    let lead = new_background_chat("Lead: stale sweep", None);
 
     // 1. Done Gemini mirror (settled > 5s) -> purged
-    let g = gemini_helper(&lead, "Mirror").unwrap();
+    let g = gemini_helper(&lead, "Mirror");
     g.set_last_used_for_test(now - 10.0);
 
     // 2. Done team helper (result_written, not in swarm::RUNS, settled > 5s) -> purged
-    let done_h = spawn_helper(Some("w-done"), "worker", "Done Worker", None, None, Some(&lead.id)).unwrap();
+    let done_h = spawn_helper(Some("w-done"), "worker", "Done Worker", None, None, Some(&lead.id));
     done_h.mark_result();
     done_h.set_last_used_for_test(now - 10.0);
 
     // 3. Recently idle parked helper (< 15m, !result_written) -> kept
-    let fresh_h = spawn_helper(Some("w-fresh"), "worker", "Fresh Worker", None, None, Some(&lead.id)).unwrap();
+    let fresh_h = spawn_helper(Some("w-fresh"), "worker", "Fresh Worker", None, None, Some(&lead.id));
     fresh_h.set_last_used_for_test(now - 60.0);
 
     // 4. Unused helper (>= 15m idle, even !result_written) -> purged
-    let old_h = spawn_helper(Some("w-old"), "worker", "Old Worker", None, None, Some(&lead.id)).unwrap();
+    let old_h = spawn_helper(Some("w-old"), "worker", "Old Worker", None, None, Some(&lead.id));
     old_h.set_last_used_for_test(now - HELPER_IDLE_TTL_SECS - 1.0);
 
     // 5. Currently working helper even with old timestamp -> kept
-    let busy_h = spawn_helper(Some("w-busy"), "worker", "Busy Worker", None, None, Some(&lead.id)).unwrap();
+    let busy_h = spawn_helper(Some("w-busy"), "worker", "Busy Worker", None, None, Some(&lead.id));
     {
         let mut st = busy_h.st.lock().unwrap();
         st.phase = TurnPhase::Running;
@@ -4540,7 +4540,7 @@ fn jj_fork_requires_a_separate_workspace_and_hands_over_the_snapshot() {
     fs::write(dir.join("file"),"original").unwrap();
     let one = crate::jj::make(&dir, "lead").unwrap();
     fs::write(one.folder().join("file"),"edited").unwrap();
-    let a = new_agent(Some("claude")).unwrap();
+    let a = new_agent(Some("claude"));
     {
         let mut st = a.lock();
         st.project = Some(dir.display().to_string());

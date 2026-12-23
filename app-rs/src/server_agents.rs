@@ -1386,7 +1386,7 @@ fn build_agent_from_body(
 #[cfg(test)]
 pub(crate) fn give_standing_chat(agent_id: &str) -> std::sync::Arc<agents::Agent> {
     let agent = get(agent_id).expect("agent");
-    let chat = agents::new_routine_chat(&agent.name, agent.projects.first().cloned(), agent.ai.clone(), agent.model.clone()).expect("chat");
+    let chat = agents::new_routine_chat(&agent.name, agent.projects.first().cloned(), agent.ai.clone(), agent.model.clone());
     chat.set_agent_owner(Some(&agent.id));
     chat.set_persistent(is_director_agent(&agent));
     crate::server_hooks::register_chat_agent(&chat.id, &agent.id);
@@ -2002,7 +2002,7 @@ mod tests {
     }
 
     fn chat_of(agent_id: &str, name: &str) -> std::sync::Arc<agents::Agent> {
-        let chat = agents::new_routine_chat(name, None, None, None).expect("chat");
+        let chat = agents::new_routine_chat(name, None, None, None);
         assert_eq!(handle_post(&json!({"action": "attach_chat", "id": agent_id, "chat_id": chat.id}))["ok"], true);
         chat
     }
@@ -2159,7 +2159,7 @@ mod tests {
         assert_eq!(standing.agent_owner().as_deref(), Some(dir_id.as_str()));
 
         // Live chat attached via handle_post("attach_chat") receives agent_owner and shows under Director
-        let wake_live = agents::new_agent(Some("claude")).expect("wake live");
+        let wake_live = agents::new_agent(Some("claude"));
         wake_live.rename("Wake · Claude");
         wake_live.put("user", json!({"text": "Wake now", "from": "you"}));
         let res_live = handle_post(&json!({
@@ -2172,7 +2172,7 @@ mod tests {
         assert!(get(&dir_id).unwrap().chat_ids.contains(&wake_live.id));
 
         // Saved-on-disk chat (closed) also updates agent_owner via attach_chat
-        let wake_saved = agents::new_agent(Some("gemini")).expect("wake saved");
+        let wake_saved = agents::new_agent(Some("gemini"));
         let wake_saved_id = wake_saved.id.clone();
         wake_saved.rename("Wake · Gemini");
         wake_saved.put("user", json!({"text": "Saved wake", "from": "you"}));
@@ -2207,10 +2207,10 @@ mod tests {
         let dir = handle_post(&json!({"action": "create", "name": "Director"}));
         assert_eq!(dir["ok"], true);
         let dir_id = dir["agent"]["id"].as_str().unwrap().to_string();
-        let standing = agents::new_routine_chat("Main Orchestrator", None, None, None).expect("standing chat");
+        let standing = agents::new_routine_chat("Main Orchestrator", None, None, None);
         set_standing_chat(&dir_id, &standing.id);
 
-        let spawned = agents::new_agent(Some("claude")).expect("spawned chat");
+        let spawned = agents::new_agent(Some("claude"));
         spawned.rename("Worker thread");
         let attached = handle_post(&json!({
             "action": "attach_chat",
@@ -2236,7 +2236,7 @@ mod tests {
         let created = handle_post(&json!({"action": "create", "name": "PlannerDeadlockTest"}));
         assert_eq!(created["ok"], true, "{created}");
         let aid = created["agent"]["id"].as_str().unwrap().to_string();
-        let chat = agents::new_agent(Some("opencode")).expect("planner chat");
+        let chat = agents::new_agent(Some("opencode"));
         let cid = chat.id.clone();
         set_standing_chat(&aid, &cid);
         // Simulate a fresh server restart where CHAT_SERVER_AGENT does not yet cache `cid`.

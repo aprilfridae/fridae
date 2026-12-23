@@ -2034,13 +2034,12 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
         let key = paths::sha256(&format!("{bot_token}:{chat_id}:{}", ag.id));
         let path = paths::private_dir().join(format!("telegram-chat-{key}.json"));
         let saved = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok());
-        saved.as_deref().and_then(agents::open_chat).or_else(|| {
-            let chat = agents::new_routine_chat("Telegram", None, ag.ai.clone(), ag.model.clone())?;
+        saved.as_deref().and_then(agents::open_chat).unwrap_or_else(|| {
+            let chat = agents::new_routine_chat("Telegram", None, ag.ai.clone(), ag.model.clone());
             let _ = write_private_json_700(&path, &chat.id);
-            Some(chat)
+            chat
         })
     };
-    let Some(chat) = chat else { return send("Fridae is busy. Try again shortly."); };
     if ag.id != "chat-jobs" { register_chat_agent(&chat.id, &ag.id); }
     let Some(_standing_guard) = wait_with_typing(
         &bot_token, &chat_id, started, max_wait, &mut last_typing, 250,

@@ -2137,21 +2137,13 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         (task.project.clone(), None, None)
     };
 
-    let chat_opt = agents::new_routine_chat(&task.title, work_dir_opt.clone(), agent_prof.ai.clone(), agent_prof.model.clone());
+    let chat = agents::new_routine_chat(&task.title, work_dir_opt.clone(), agent_prof.ai.clone(), agent_prof.model.clone());
     // Nothing is persisted on the task until `mark_running`, so a return before it must remove the worktree and
     // branch itself or they leak on disk with no `worktree_path` in the queue to ever clean them up.
     let discard_wt = || {
         if let (Some(proj), Some(branch), Some(path)) = (task.project.as_deref(), wt_branch.as_deref(), wt_path.as_deref()) {
             let _ = discard_task_worktree(Path::new(proj), branch, Path::new(path));
         }
-    };
-    let Some(chat) = chat_opt else {
-        // Release claim cleanly back to queue when all agent slots are temporarily busy.
-        with_store(|s| { let _ = s.requeue(&task_id, now_unix()); let _ = s.save(); });
-        discard_wt();
-        active_guard.release();
-        notify_queue_changed();
-        return;
     };
     let mut last_lease = Instant::now();
     active_guard.set_chat(chat.id.clone());

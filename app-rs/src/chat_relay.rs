@@ -571,7 +571,7 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
                 let name = launch_name(payload)?;
                 mine.iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(&name))).and_then(|p| p.str("path")).owned()
             });
-            let chat = agents::new_agent(ai).ok_or_else(|| ("capability_denied".into(), "Remote computer is at its chat limit.".into()))?;
+            let chat = agents::new_agent(ai);
             chat.rename(title);
             if let Some(p) = &project_path {
                 chat.set_project(p);
@@ -1283,7 +1283,7 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         let hub = RelayHub::open(&tmp);
 
-        let local = agents::new_background_chat("Moved here", None).unwrap();
+        let local = agents::new_background_chat("Moved here", None);
         let local_id = local.id.clone();
 
         hub.handle_push(

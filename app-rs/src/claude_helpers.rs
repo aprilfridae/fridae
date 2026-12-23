@@ -154,7 +154,7 @@ pub(crate) fn watch_with(chat: &Arc<Agent>, config: PathBuf, session: &str, sinc
                 let fresh = h.modified >= since.checked_sub(secs(5)).unwrap_or(since);
                 let lately = !h.finished && h.modified.elapsed().is_ok_and(|d| d < LATELY);
                 // (a closed one opens again only if it gets more to do, never as a second copy)
-                let open = || if fresh || lately { agents::claude_helper(chat, &h.name) } else { None };
+                let open = || (fresh || lately).then(|| agents::claude_helper(chat, &h.name));
                 let Some(mirror) = Mirror::meet(&SHOWN, &key, open) else { continue };
                 mirrors.insert(h.id.clone(), mirror);
             }
@@ -239,7 +239,7 @@ mod tests {
         let config = crate::paths::test_dir("claude-helpers-watch");
         let _ = fs::remove_dir_all(&config);
         let session = "sess-watch-1";
-        let lead = agents::new_background_chat("Claude Lead Watch", None).unwrap();
+        let lead = agents::new_background_chat("Claude Lead Watch", None);
         // the look starts at the call, before Claude Code has written anything
         watch_with(&lead, config.clone(), session, SystemTime::now(), Duration::from_millis(20), Duration::from_millis(80), Duration::from_secs(30), 100);
         thread::sleep(Duration::from_millis(60));

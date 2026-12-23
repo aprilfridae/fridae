@@ -200,7 +200,8 @@ fn reply_server_request(live: &Live, msg: &Value) {
 }
 
 enum CallErr {
-    Rpc(#[allow(dead_code)] String),
+    /// It answered with an error.
+    Rpc,
     Closed,
     Stopped,
     Timeout,
@@ -230,9 +231,8 @@ fn rpc_call(
             Ok(Some(raw)) => {
                 let Ok(msg) = serde_json::from_slice::<Value>(&raw) else { continue };
                 if msg.get("id").and_then(Value::as_u64) == Some(id as u64) && msg.get("method").is_none() {
-                    if let Some(err) = msg.get("error").filter(|v| !v.is_null()) {
-                        let why = err.str("message").unwrap_or("Codex request failed.").to_string();
-                        return Err(CallErr::Rpc(why));
+                    if msg.get("error").is_some_and(|v| !v.is_null()) {
+                        return Err(CallErr::Rpc);
                     }
                     return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
                 }
@@ -490,7 +490,7 @@ pub fn turn(
                 match open(Some(sid)) {
                     Ok(id) => thread = id,
                     // Thread missing or incompatible on disk — start a fresh thread with handover context.
-                    Err(CallErr::Rpc(_)) => if let Some(h) = fresh_handover.nonempty() { prompt_text = h.to_string(); }
+                    Err(CallErr::Rpc) => if let Some(h) = fresh_handover.nonempty() { prompt_text = h.to_string(); }
                     Err(_) => return End { ended: true, ..Default::default() },
                 }
             }

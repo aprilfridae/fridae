@@ -1953,28 +1953,18 @@ fn update_routine_and_notify(root: &Path, id: &str, f: impl FnOnce(&mut Routine)
     updated
 }
 
-fn set_error_status(r: &mut Routine, err: &str, finished_at: f64, count_failure: bool) {
-    if count_failure {
-        record_outcome_in(r, "error", err, finished_at);
-    } else {
-        r.last_status = Some("error".into());
-        r.last_error = Some(err.to_string());
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn abort_pending_run(
     root: &Path, id: &str, pending_tag: &str, run_id: String,
     started_at: f64, finished_at: f64, trigger: &str, err: &str,
-    wt_branch: Option<String>, count_failure: bool,
 ) {
     update_routine_and_notify(root, id, |r| {
         if r.running_chat_id.as_deref() != Some(pending_tag) { return false; }
         r.running_chat_id = None;
-        set_error_status(r, err, finished_at, count_failure);
+        record_outcome_in(r, "error", err, finished_at);
         r.push_run(RunRecord {
             id: run_id, started_at, finished_at: Some(finished_at), status: "error".into(),
-            trigger: trigger.into(), error: Some(err.to_string()), worktree_branch: wt_branch,
+            trigger: trigger.into(), error: Some(err.to_string()),
             ..Default::default()
         });
         true
@@ -2216,7 +2206,7 @@ fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Re
                 Some(format!("[Monitored URL Snapshot: {url}]\n{}", frame_untrusted("", "monitor_url", &excerpt)))
             }
             Err(err) => {
-                abort_pending_run(&root, id, &pending_tag, run_id, now, paths::now_secs(), trigger, &err, None, true);
+                abort_pending_run(&root, id, &pending_tag, run_id, now, paths::now_secs(), trigger, &err);
                 return Err(err);
             }
         }
@@ -2228,13 +2218,13 @@ fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Re
     let (chat_project, worktree_info) = if routine_copy.worktree {
         let Some(proj) = routine_copy.project.as_deref() else {
             let err = "Isolated worktrees require a project folder.";
-            abort_pending_run(&root, id, &pending_tag, run_id, now, paths::now_secs(), trigger, err, None, true);
+            abort_pending_run(&root, id, &pending_tag, run_id, now, paths::now_secs(), trigger, err);
             return Err(err.into());
         };
         match prepare_worktree_in(&routine_trees_dir(), &routine_copy.id, Path::new(proj)) {
             Ok((tree, branch, preserved)) => (Some(tree.shown()), Some((branch, preserved))),
             Err(err) => {
-                abort_pending_run(&root, id, &pending_tag, run_id, now, paths::now_secs(), trigger, &err, None, true);
+                abort_pending_run(&root, id, &pending_tag, run_id, now, paths::now_secs(), trigger, &err);
                 return Err(err);
             }
         }
@@ -2243,13 +2233,7 @@ fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Re
     };
     let wt_branch_opt = worktree_info.as_ref().map(|(b, _)| b.clone());
 
-    let agent_opt = agents::new_routine_chat(&routine_copy.name, chat_project.clone(), routine_copy.ai.clone(), routine_copy.model.clone());
-    let Some(agent) = agent_opt else {
-        let err = "All agent slots are busy right now.";
-        abort_pending_run(&root, id, &pending_tag, run_id, now, now, trigger, err, wt_branch_opt, false);
-        return Err(err.into());
-    };
-
+    let agent = agents::new_routine_chat(&routine_copy.name, chat_project.clone(), routine_copy.ai.clone(), routine_copy.model.clone());
     let chat_id = agent.id.clone();
     let still_claimed = update_routine_and_notify(&root, id, |r| {
         if r.running_chat_id.as_deref() != Some(&pending_tag) { return false; }

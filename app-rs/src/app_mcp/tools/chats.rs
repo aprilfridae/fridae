@@ -543,7 +543,7 @@ fn launch(call: &Call, args: &Object) -> Outcome {
     let same_ai = ai == caller.agent.ai();
     let model = model.or_else(|| same_ai.then(|| caller.agent.model()).flatten());
     let effort = effort.or_else(|| same_ai.then(|| caller.agent.last_ask().effort).flatten());
-    let chat = agents::new_agent(Some(&ai)).ok_or_else(|| fail("capability_denied", "Fridae is at its chat limit. Close a chat first."))?;
+    let chat = agents::new_agent(Some(&ai));
     chat.rename(&title);
     if let Some(p) = &project { chat.set_project(p); }
     chat.set_pick(model.as_deref(), effort.as_deref());
@@ -851,7 +851,7 @@ mod tests {
         gone.put("user", json!({"text": "hello there"})); // a chat with a message is kept when closed
         let gone_id = gone.id.clone();
         drop_chat(&gone);
-        let helper = agents::spawn_expert("team-list", "worker", "Helper: job", Some(dir.clone()), Some("claude".into()), Some(&a.id), agents::Expert { id: "x".into(), name: "X".into(), text: String::new() }).unwrap();
+        let helper = agents::spawn_expert("team-list", "worker", "Helper: job", Some(dir.clone()), Some("claude".into()), Some(&a.id), agents::Expert { id: "x".into(), name: "X".into(), text: String::new() });
         let got = ok(&call(&a, "chat_list", json!({})));
         let ids: Vec<&str> = got["chats"].as_array().unwrap().iter().map(|c| c["chatId"].as_str().unwrap()).collect();
         assert!(ids.contains(&gone_id.as_str()) && !ids.contains(&helper.id.as_str()), "{ids:?}");
@@ -1230,8 +1230,8 @@ mod tests {
         // a helper's or an expert's chat, a standing chat and an agent's chat are not in the user's lists: no root
         type Make = fn(&Arc<agents::Agent>) -> Arc<agents::Agent>;
         let cases: [(&str, Make, Value); 5] = [
-            ("a helper", |lead| agents::spawn_helper(None, "builder", "Helper", None, Some("claude".into()), Some(&lead.id)).unwrap(), json!({"title": "By a helper", "scratch": true})),
-            ("a team member", |_| agents::spawn_helper(Some("t-root"), "member", "Member", None, Some("claude".into()), None).unwrap(), json!({"title": "By a member", "scratch": true})),
+            ("a helper", |lead| agents::spawn_helper(None, "builder", "Helper", None, Some("claude".into()), Some(&lead.id)), json!({"title": "By a helper", "scratch": true})),
+            ("a team member", |_| agents::spawn_helper(Some("t-root"), "member", "Member", None, Some("claude".into()), None), json!({"title": "By a member", "scratch": true})),
             ("a standing chat", |_| { let c = caller(false); c.set_persistent(true); c }, json!({"title": "By a standing chat", "scratch": true})),
             ("an agent's chat, for the agent", |_| { let c = caller(false); c.set_agent_owner(Some("dir-test-owner")); c }, json!({"title": "Wake Worker"})),
             ("an agent's chat, for the user", |_| { let c = caller(false); c.set_agent_owner(Some("dir-test-owner")); c }, json!({"title": "Personal Check", "userChat": true})),
@@ -1264,7 +1264,7 @@ mod tests {
         let _serial = serial();
         let a = caller(true);
         let lead = test_chat("gemini");
-        let h = agents::gemini_helper(&lead, "Helper").unwrap();
+        let h = agents::gemini_helper(&lead, "Helper");
         let (code, msg) = err(&call(&a, "chat_send", json!({"chatId": h.id, "message": "hi", "mode": "restart"})));
         assert_eq!((code.as_str(), msg.as_str()), ("invalid_request", agents::MIRROR_ONLY));
         assert_eq!(h.queued(), 0);
@@ -1447,7 +1447,7 @@ mod tests {
     fn subagent_follows_the_same_rules() {
         let _serial = serial();
         let parent = test_chat("claude");
-        let helper = agents::spawn_expert("team-sub", "worker", "Sub: job", None, Some("claude".into()), Some(&parent.id), agents::Expert { id: "z".into(), name: "Z".into(), text: String::new() }).unwrap();
+        let helper = agents::spawn_expert("team-sub", "worker", "Sub: job", None, Some("claude".into()), Some(&parent.id), agents::Expert { id: "z".into(), name: "Z".into(), text: String::new() });
         helper.set_running_for_test(true);
         assert!(scope(&helper).subagent);
         let got = launch_ok(&helper, json!({"title": "Wider", "scratch": true, "runtimeMode": "full-access"}));

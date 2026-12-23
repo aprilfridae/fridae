@@ -386,7 +386,7 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Object, cancelled: &Atomi
 /// Tests: a new open chat on `ai`.
 #[cfg(test)]
 pub(crate) fn test_chat(ai: &str) -> std::sync::Arc<crate::agents::Agent> {
-    crate::agents::new_agent(Some(ai)).expect("new chat")
+    crate::agents::new_agent(Some(ai))
 }
 
 /// Tests: close a test chat and revoke its key.

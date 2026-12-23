@@ -1049,34 +1049,25 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
                     if let Err(e)=crate::jj::choose(Path::new(p),&method){return Some(err_json(e))}
                 }
             }
-            let agent = agents::new_agent(body.str("ai"));
-            let (mut proj_json, mut account_num, mut tree) = (None, None, None);
-            if let Some(a) = &agent {
-                if let Some(proj) = body.filled("project")
-                    && let Ok(p) = {
-                        // Never silently run `git init` on an already-known project (e.g. a Shorts project created without git).
-                        let init_git = !projects::known(proj) && body["git"].as_bool().unwrap_or(true);
-                        projects::add_with_git(proj, body.str("kind"), init_git)
-                    }
-                {
-                    if let Some(pp) = p.str("path") {
-                        a.set_project(pp);
-                    }
-                    proj_json = Some(p);
-                    if body["tree"] == true {
-                        tree = Some(match a.want_workspace(true,body.str("method")) {
-                            Ok(()) => json!({"ok": true}),
-                            Err(e) => err_json(e),
-                        });
-                    }
+            let a = agents::new_agent(body.str("ai"));
+            let (mut proj_json, mut tree) = (None, None);
+            if let Some(proj) = body.filled("project")
+                && let Ok(p) = {
+                    // Never silently run `git init` on an already-known project (e.g. a Shorts project created without git).
+                    let init_git = !projects::known(proj) && body["git"].as_bool().unwrap_or(true);
+                    projects::add_with_git(proj, body.str("kind"), init_git)
                 }
-                if let Some(acct) = body.filled("account")
-                    && let Ok(n) = a.pick_account(acct)
-                {
-                    account_num = Some(n);
+            {
+                if let Some(pp) = p.str("path") {
+                    a.set_project(pp);
+                }
+                proj_json = Some(p);
+                if body["tree"] == true {
+                    tree = Some(ok_err(a.want_workspace(true, body.str("method"))));
                 }
             }
-            json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "project": proj_json, "account": account_num, "tree": tree})
+            let account_num = body.filled("account").and_then(|acct| a.pick_account(acct).ok());
+            json!({"ok": true, "agent": a.id, "project": proj_json, "account": account_num, "tree": tree})
         }
         "/api/project-scripts" => {
             let mut b = body.clone();

@@ -330,7 +330,7 @@ pub(crate) fn watch_with(
             if !mirrors.contains_key(&h.conversation) {
                 let fresh = h.modified >= since.checked_sub(secs(5)).unwrap_or(since);
                 // (a purged one opens again as a fresh mirror only if it gets more to do, never as duplicate)
-                let open = || if fresh || h.working { agents::gemini_helper(chat, &h.role) } else { None };
+                let open = || (fresh || h.working).then(|| agents::gemini_helper(chat, &h.role));
                 let Some(mirror) = Mirror::meet(&SHOWN, &h.conversation, open) else { continue };
                 mirrors.insert(h.conversation.clone(), mirror);
             }
@@ -348,7 +348,7 @@ pub(crate) fn watch_with(
             // a closed/purged helper given more to do opens again as a fresh mirror
             if !steps.is_empty() {
                 let was = m.id.clone();
-                m.reopen(&SHOWN, &h.conversation, || agents::get(&was).or_else(|| agents::gemini_helper(chat, &h.role)));
+                m.reopen(&SHOWN, &h.conversation, || agents::get(&was).unwrap_or_else(|| agents::gemini_helper(chat, &h.role)));
             }
             // working until it is really done: its last step (settle ago) was its reply with no call left to make,
             // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it
@@ -612,7 +612,7 @@ mod tests {
         fs::create_dir_all(&subs).unwrap();
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
 
-        let lead = agents::new_background_chat("Gemini Lead Watch", None).unwrap();
+        let lead = agents::new_background_chat("Gemini Lead Watch", None);
         let since = SystemTime::now();
         let sub_file = subs.join("h1.json");
         fs::write(

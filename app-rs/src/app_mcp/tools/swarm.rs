@@ -315,8 +315,7 @@ fn start(call: &Call, lead: &Agent, args: &Args) -> Outcome {
                 &task.ai,
                 task.model.clone(),
                 tree.clone(),
-            )
-            .ok_or_else(|| fail("capability_denied", "Cannot allocate a worker."))?;
+            );
             workers.push(w.clone());
             w.set_pick(task.model.as_deref(), task.effort.as_deref());
             if let Some(acc) = &task.account {
