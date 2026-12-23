@@ -492,13 +492,7 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     }
     let (out, err) = (read(child.stdout.take()), read(child.stderr.take()));
     let until = Instant::now() + limit;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) if Instant::now() < until && !stop() => sleep(millis(50)),
-            _ => { paths::end_trees(&[pid]); let _ = child.wait(); break None; }
-        }
-    };
+    let status = paths::wait_by(&mut child, until, stop);
     procs::forget(pid);
     lock(&RUNNING).retain(|p| *p != pid);
     let drain = until.min(Instant::now() + millis(300));

@@ -132,7 +132,13 @@ pub static APPLY_STAND_IN: std::sync::Mutex<Option<(Value, Option<Value>)>> = st
 pub(crate) type PartitionedSkills = (Vec<(String, String)>, Vec<(String, String)>, Vec<String>);
 
 pub(crate) fn ask_fast(writer: &Writer, prompt: &str, limit: Duration) -> Result<(String, crate::usage::Turn)> {
-    #[cfg(test)] { let _ = limit; ask(writer, prompt) }
+    #[cfg(test)] {
+        let _ = (limit, prompt);
+        let mut g = STAND_IN.lock().unwrap();
+        let Some((answer, asked)) = g.as_mut() else { bail!("no AI in tests") };
+        *asked = Some(writer.clone());
+        Ok((answer.clone(), crate::usage::Turn::default()))
+    }
     #[cfg(not(test))] {
         let cancel = AtomicBool::new(false);
         agents::own_writes_within(writer, None, prompt, &cancel, limit).map_err(|f| f.why)
@@ -183,22 +189,6 @@ pub fn summarize_recall(agent: &agents::Agent, query: &str, matches: &[Value]) -
     crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), &agent.id, agent.project().as_deref(), &used, None, Some("recall"));
     let trimmed = text.trim();
     (!trimmed.is_empty() && crate::learning::scan::scan(trimmed).is_empty()).then(|| cut_end(trimmed, 2_400))
-}
-
-fn ask(writer: &Writer, prompt: &str) -> Result<(String, crate::usage::Turn)> {
-    #[cfg(test)] {
-        let mut g = STAND_IN.lock().unwrap();
-        if let Some((answer, asked)) = g.as_mut() {
-            *asked = Some(writer.clone());
-            let _ = prompt;
-            return Ok((answer.clone(), crate::usage::Turn::default()));
-        }
-        Err("no AI in tests".into())
-    }
-    #[cfg(not(test))] {
-        let cancel = AtomicBool::new(false);
-        agents::own_writes_within(writer, None, prompt, &cancel, LIMIT).map_err(|f| f.why)
-    }
 }
 
 pub(crate) fn apply_cli(propose: bool, input: &Value) -> Option<Value> {
@@ -436,7 +426,7 @@ pub fn run(agent_id: &str, why: Why) -> Option<Value> {
     let rules = [("For everything", rules_all), ("For this project", rules_game)].iter()
         .filter(|(_, t)| !t.trim().is_empty()).map(|(w, t)| format!("{w}:\n{}", t.trim())).joined("\n\n");
     let prompt = build_prompt_with(&span, &about, &rules, &notes_for(project.as_deref(), &span), &loaded, &nearby(project.as_deref(), &span, &loaded_names), &extra, &categories_line(&know));
-    let answer = match ask(&writer, &prompt) {
+    let answer = match ask_fast(&writer, &prompt, LIMIT) {
         Ok((text, used)) => { crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), agent_id, project.as_deref(), &used, None, Some("reviewer")); text }
         Err(e) => return finish(base(json!({"by": by, "quiet": why == Why::Due, "error": format!("The review did not finish: {e}")}))),
     };
@@ -521,7 +511,7 @@ pub fn merge() {
     let Some(writer) = reviewer_writer_with(&Writer::default(), &paths::default_ai(), &reviewer_model) else { return };
     for g in overlapping(&skills, 0.7).into_iter().take(2) {
         let these: Vec<_> = g.iter().map(|&i| skills[i].clone()).collect();
-        let Ok((answer, used)) = ask(&writer, &merge_prompt(&these, &categories_line(&know))) else { continue };
+        let Ok((answer, used)) = ask_fast(&writer, &merge_prompt(&these, &categories_line(&know)), LIMIT) else { continue };
         crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), "", None, &used, None, Some("reviewer"));
         let Some(item) = validate::parse_items(&answer).and_then(|v| v.into_iter().find(|i| i["kind"] == "skill_new")) else { continue };
         if !merge_item_valid(&item) { continue; }

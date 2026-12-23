@@ -43,12 +43,10 @@ pub fn steer_left(agent: &Agent) {
     }
 }
 
-
 /// An agent id as the app makes them: letters, digits, '-' and '_' only (it names a file).
 fn plain(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.is_plain("-_")
 }
-
 
 fn steer_file(agent: &str) -> Option<PathBuf> {
     plain(agent).then(|| paths::work("steer").join(format!("{agent}.jsonl")))
@@ -77,7 +75,6 @@ pub fn take_steer(agent: &str) -> Vec<String> {
     let _ = fs::remove_file(&mine);
     text.lines().filter_map(|l| parse_json(l)).filter_map(|v| v.owned("text")).nonblank().collect()
 }
-
 
 /// What the user wrote to this chat while it worked and has not been shown yet ("" when nothing). Takes it, so it
 /// is shown once.

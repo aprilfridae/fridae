@@ -916,37 +916,15 @@ impl HookStore {
         })
     }
 
-    fn save_kind(&self, creds: bool) -> Result {
-        if creds { self.save_credentials() } else { self.save() }
-    }
-
-    fn push_and_save<T>(
-        &mut self,
-        item: T,
-        creds: bool,
-        get_list: fn(&mut Self) -> &mut Vec<T>,
-    ) -> Result {
-        get_list(self).push(item);
-        if let Err(e) = self.save_kind(creds) {
-            get_list(self).pop();
+    /// Makes a change and saves it; one that cannot be saved is taken back.
+    fn keep<R>(&mut self, creds: bool, change: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
+        let before = self.clone();
+        let made = change(self)?;
+        if let Err(e) = if creds { self.save_credentials() } else { self.save() } {
+            *self = before;
             return Err(e);
         }
-        Ok(())
-    }
-
-    fn replace_and_save<T>(
-        &mut self,
-        idx: usize,
-        next: T,
-        creds: bool,
-        get_list: fn(&mut Self) -> &mut Vec<T>,
-    ) -> Result {
-        let prev = mem::replace(&mut get_list(self)[idx], next);
-        if let Err(e) = self.save_kind(creds) {
-            get_list(self)[idx] = prev;
-            return Err(e);
-        }
-        Ok(())
+        Ok(made)
     }
 
     fn remove_and_save<T>(
@@ -959,15 +937,11 @@ impl HookStore {
         id_of: fn(&T) -> &str,
     ) -> Result<Value> {
         let id = opt_str(&body["id"]).ok_or(missing)?;
-        let list = get_list(self);
-        let idx = list.iter().position(|x| id_of(x) == id).ok_or(not_found)?;
-        let removed = list.remove(idx);
-        let deleted_id = id_of(&removed).to_string();
-        if let Err(e) = self.save_kind(creds) {
-            get_list(self).insert(idx, removed);
-            return Err(e);
-        }
-        Ok(json!({"ok": true, "deleted": deleted_id}))
+        self.keep(creds, |s| {
+            let list = get_list(s);
+            let idx = list.iter().position(|x| id_of(x) == id).ok_or(not_found)?;
+            Ok(json!({"ok": true, "deleted": id_of(&list.remove(idx))}))
+        })
     }
 
     fn toggle_and_save<T>(
@@ -982,16 +956,12 @@ impl HookStore {
         to_api: fn(&T) -> Value,
     ) -> Result<Value> {
         let id = opt_str(&body["id"]).ok_or(missing)?;
-        let list = get_list(self);
-        let idx = list.iter().position(|x| id_of(x) == id).ok_or(not_found)?;
-        let prev = *enabled_mut(&mut list[idx]);
-        *enabled_mut(&mut list[idx]) = body.get("enabled").and_then(Value::as_bool).unwrap_or(!prev);
-        let api_val = to_api(&list[idx]);
-        if let Err(e) = self.save() {
-            *enabled_mut(&mut get_list(self)[idx]) = prev;
-            return Err(e);
-        }
-        Ok(json!({"ok": true, resp_key: api_val}))
+        self.keep(false, |s| {
+            let item = get_list(s).iter_mut().find(|x| id_of(x) == id).ok_or(not_found)?;
+            let on = enabled_mut(item);
+            *on = body["enabled"].as_bool().unwrap_or(!*on);
+            Ok(json!({"ok": true, resp_key: to_api(item)}))
+        })
     }
 
     /// Handles store-mutating API actions (`create_*`, `update_*`, `delete_*`, `toggle_*`, `rotate_secret`).
@@ -1030,10 +1000,11 @@ impl HookStore {
         creds: bool,
         get_list: fn(&mut Self) -> &mut Vec<T>,
     ) -> Result {
-        match idx {
-            Some(i) => self.replace_and_save(i, item, creds, get_list),
-            None => self.push_and_save(item, creds, get_list),
-        }
+        self.keep(creds, |s| {
+            let list = get_list(s);
+            match idx { Some(i) => list[i] = item, None => list.push(item) }
+            Ok(())
+        })
     }
 
     fn prepare_upsert<T: Clone>(
@@ -1125,15 +1096,11 @@ impl HookStore {
 
     fn rotate_secret(&mut self, body: &Value) -> Result<Value> {
         let id = opt_str(&body["id"]).ok_or("Missing webhook id.")?;
-        let idx = self.inbound.iter().position(|h| h.id == id).ok_or("Inbound webhook not found.")?;
-        let prev = mem::replace(&mut self.inbound[idx].secret, rc::random_hex(32));
-        let secret_plain = self.inbound[idx].secret.clone();
-        let api_val = self.inbound[idx].to_api_json(true);
-        if let Err(e) = self.save() {
-            self.inbound[idx].secret = prev;
-            return Err(e);
-        }
-        Ok(json!({"ok": true, "hook": api_val, "secret": secret_plain}))
+        self.keep(false, |s| {
+            let hook = s.inbound.iter_mut().find(|h| h.id == id).ok_or("Inbound webhook not found.")?;
+            hook.secret = rc::random_hex(32);
+            Ok(json!({"ok": true, "hook": hook.to_api_json(true), "secret": hook.secret}))
+        })
     }
 
     fn upsert_outbound(&mut self, body: &Value, create_now: Option<i64>) -> Result<Value> {
@@ -2383,11 +2350,10 @@ fn preset_stdio(id: &str, label: &str, name: &str, command: &str, args: &[&str],
 }
 
 fn preset_http(id: &str, label: &str, name: &str, url: &str, headers: &[(&str, &str)], description: &str) -> Value {
-    let hdr_map: Object = headers.iter().map(|(k, v)| ((*k).into(), json!(v))).collect();
-    json!({
-        "id": id, "label": label, "name": name, "transport": "http",
-        "command": "", "args": [], "env": {}, "url": url, "headers": hdr_map, "description": description,
-    })
+    let mut preset = preset_stdio(id, label, name, "", &[], headers, description);
+    (preset["transport"], preset["url"], preset["headers"]) = (json!("http"), json!(url), preset["env"].take());
+    preset["env"] = json!({});
+    preset
 }
 
 /// Returns 1-click MCP integration preset definitions for the Server UI.

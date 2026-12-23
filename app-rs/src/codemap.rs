@@ -171,22 +171,12 @@ fn build(project: &str) {
     let pid = child.id();
     crate::procs::record("codemap", pid); // ended at the next start if the app stops meanwhile
     let until = Instant::now() + LIMIT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < until && !agents::shutting() => sleep(millis(200)),
-            _ => {
-                paths::end_trees(&[pid]);
-                let _ = child.wait();
-                // only a build that really ran out of time is marked so (and left for hours); one ended because the
-                // app is closing is simply built again next time
-                if Instant::now() >= until {
-                    let _ = fs::create_dir_all(&out);
-                    let _ = fs::write(out.join("state.json"), timed_out_state(project).to_string());
-                }
-                break;
-            }
-        }
+    let ended = paths::wait_by(&mut child, until, agents::shutting);
+    // only a build that really ran out of time is marked so (and left for hours); one ended because the app is closing
+    // is simply built again next time
+    if ended.is_none() && Instant::now() >= until {
+        let _ = fs::create_dir_all(&out);
+        let _ = fs::write(out.join("state.json"), timed_out_state(project).to_string());
     }
     crate::procs::forget(pid);
 }

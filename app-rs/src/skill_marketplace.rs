@@ -640,13 +640,7 @@ fn infer_hermes_category(segs: &[&str]) -> String {
 }
 
 fn validate_github_segment(seg: &str, label: &str) -> Result<String> {
-    if seg.is_empty()
-        || seg.len() > 100
-        || seg.starts_with('.')
-        || seg.ends_with('.')
-        || seg.contains("..")
-        || !seg.is_plain("-_.")
-    {
+    if !crate::vault_sync::github_name_ok(seg) {
         bail!("Invalid GitHub {label} `{seg}`.");
     }
     Ok(seg.into())

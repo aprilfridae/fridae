@@ -11,7 +11,7 @@ use crate::app_mcp::{
     Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum,
     prop_int, prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
 };
-use super::{opt_bool, opt_choice, opt_int, opt_text, text, words};
+use super::{check_ok, need, opt_bool, opt_choice, opt_int, opt_text, put_opt, text, words};
 
 const ACTIONS: [&str; 9] = ["list", "get", "create", "update", "pause", "resume", "run", "cancel", "remove"];
 const PRE_CHECK_MODES: [&str; 2] = ["on_change", "on_nonzero"];
@@ -140,31 +140,33 @@ fn resolve_job(id_or_name: &str) -> Result<crate::routines::Routine, Failure> {
 }
 
 fn find_in_snapshot(snap: &Value, id: Option<&str>) -> Value {
-    let arr = snap["routines"].as_array();
-    match id {
-        Some(want) => arr.and_then(|a| a.iter().find(|r| r.str("id") == Some(want))).cloned().unwrap_or(Value::Null),
-        None => arr.and_then(|a| a.first()).cloned().unwrap_or(Value::Null),
-    }
+    snap.items("routines").find(|r| id.is_none_or(|want| r.str("id") == Some(want))).cloned().unwrap_or(Value::Null)
 }
 
-fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
-    if res["ok"].as_bool() == Some(true) {
-        Ok(res)
-    } else {
-        Err(fail("invalid_request", res.str("error").unwrap_or(fallback)))
-    }
-}
-
-fn put_opt<T: serde::Serialize>(body: &mut Object, key: &str, val: Option<T>) {
-    if let Some(v) = val {
-        body.insert(key.into(), json!(v));
-    }
+/// What is said about a job, as it is sent on to be saved.
+fn sent(args: &Object) -> Result<Object, Failure> {
+    let mut body = Map::new();
+    for key in ["schedule", "stages"] { put_opt(&mut body, key, args.get(key).filter(|v| !v.is_null())); }
+    put_opt(&mut body, "prompt", opt_text(args, "prompt")?);
+    for key in ["name", "project", "monitor_url", "deliver", "ai", "model"] { put_opt(&mut body, key, trim_opt_str(args, key)?); }
+    put_opt(&mut body, "pre_check", trim_opt_str(args, "script")?.or(trim_opt_str(args, "pre_check")?));
+    for key in ["skills", "context_from"] { put_opt(&mut body, key, opt_str_list(args, key)?); }
+    put_opt(&mut body, "pre_check_mode", opt_choice(args, "pre_check_mode", &PRE_CHECK_MODES)?);
+    put_opt(&mut body, "effort", opt_choice(args, "effort", &EFFORTS)?);
+    for key in ["no_agent", "worktree", "catch_up", "full_auto", "notify", "enabled"] { put_opt(&mut body, key, opt_bool(args, key)?); }
+    for (key, least, most) in [("repeat", 1, 100_000), ("grace_minutes", 0, 1440), ("max_run_minutes", 0, 480)] { put_opt(&mut body, key, opt_int(args, key, least, most)?); }
+    Ok(body)
 }
 
 fn run_cronjob(call: &Call, args: &Object) -> Outcome {
     let action = opt_choice(args, "action", &ACTIONS)?
         .ok_or_else(|| fail("invalid_request", "Pass `action` (list, get, create, update, pause, resume, run, cancel, or remove)."))?;
 
+    let job = |missing: &str| resolve_job(need(args, "id", missing)?);
+    let change = |body: Value, failed: &str| {
+        let res = check_ok(crate::routines::api_post(&body), failed)?;
+        Ok(json!({"ok": true, "job": find_in_snapshot(&res, body.str("id"))}))
+    };
     match action.as_str() {
         "list" => {
             access::read_caller(call.scope)?;
@@ -174,141 +176,52 @@ fn run_cronjob(call: &Call, args: &Object) -> Outcome {
         }
         "get" => {
             access::read_caller(call.scope)?;
-            let raw = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` (or exact name) for `get`."))?;
-            let found = resolve_job(raw)?;
-            let snap = crate::routines::api_get();
-            Ok(json!({"ok": true, "job": find_in_snapshot(&snap, Some(&found.id))}))
+            let found = job("Pass `id` (or exact name) for `get`.")?;
+            Ok(json!({"ok": true, "job": find_in_snapshot(&crate::routines::api_get(), Some(&found.id))}))
         }
         "create" => {
             let caller = check_writer(call, None)?;
-            let full_auto = opt_bool(args, "full_auto")?.unwrap_or(true);
-            let script = trim_opt_str(args, "script")?.or(trim_opt_str(args, "pre_check")?);
-            let no_agent = opt_bool(args, "no_agent")?.unwrap_or(false);
-            let stages_v = args.get("stages").filter(|v| !v.is_null());
-            let deliver = trim_opt_str(args, "deliver")?;
-
-            let name = text(args, "name").ok_or_else(|| fail("invalid_request", "Pass `name` to create a cronjob."))?;
-            let mut body = Map::new();
+            need(args, "name", "Pass `name` to create a cronjob.")?;
+            let mut body = sent(args)?;
+            let mut unless_said = |key: &str, usual: Value| { body.entry(key).or_insert(usual); };
+            unless_said("schedule", json!("manual"));
+            for (key, usual) in [("full_auto", true), ("enabled", true), ("notify", true), ("no_agent", false)] { unless_said(key, json!(usual)); }
+            if let Some(project) = caller.agent.project() { unless_said("project", json!(project)); }
+            unless_said("ai", json!(caller.agent.ai()));
+            if body.str("ai") == Some(&caller.agent.ai()) && let Some(model) = caller.agent.model() { body.entry("model").or_insert(json!(model)); }
+            body.set("chat_id", json!(caller.agent.id));
             body.set("action", json!("create"));
-            body.set("name", json!(name));
-            body.set("full_auto", json!(full_auto));
-            body.set("enabled", json!(opt_bool(args, "enabled")?.unwrap_or(true)));
-            body.set("notify", json!(opt_bool(args, "notify")?.unwrap_or(true)));
-            if let Some(sched) = args.get("schedule").filter(|v| !v.is_null()) {
-                body.set("schedule", sched.clone());
-            } else {
-                body.set("schedule", json!("manual"));
-            }
-            if let Some(p) = opt_text(args, "prompt")? {
-                body.set("prompt", json!(p));
-            }
-            if let Some(sv) = stages_v {
-                body.set("stages", sv.clone());
-            }
-            let project = trim_opt_str(args, "project")?.or_else(|| caller.agent.project());
-            put_opt(&mut body, "project", project);
-            let mut ai = trim_opt_str(args, "ai")?;
-            let mut model = trim_opt_str(args, "model")?;
-            {
-                body.set("chat_id", json!(caller.agent.id));
-                let provider = caller.agent.ai();
-                if model.is_none() && ai.as_ref().is_none_or(|requested| requested == &provider) {
-                    model = caller.agent.model();
-                }
-                ai.get_or_insert(provider);
-            }
-            put_opt(&mut body, "skills", opt_str_list(args, "skills")?);
-            put_opt(&mut body, "pre_check", script);
-            put_opt(&mut body, "pre_check_mode", opt_choice(args, "pre_check_mode", &PRE_CHECK_MODES)?);
-            body.set("no_agent", json!(no_agent));
-            put_opt(&mut body, "monitor_url", trim_opt_str(args, "monitor_url")?);
-            put_opt(&mut body, "context_from", opt_str_list(args, "context_from")?);
-            put_opt(&mut body, "worktree", opt_bool(args, "worktree")?);
-            put_opt(&mut body, "repeat", opt_int(args, "repeat", 1, 100_000)?);
-            put_opt(&mut body, "catch_up", opt_bool(args, "catch_up")?);
-            put_opt(&mut body, "grace_minutes", opt_int(args, "grace_minutes", 0, 1440)?);
-            put_opt(&mut body, "max_run_minutes", opt_int(args, "max_run_minutes", 0, 480)?);
-            put_opt(&mut body, "deliver", deliver);
-            put_opt(&mut body, "ai", ai);
-            put_opt(&mut body, "model", model);
-            put_opt(&mut body, "effort", opt_choice(args, "effort", &EFFORTS)?);
-
-            let res = check_ok(crate::routines::api_post(&Value::Object(body)), "Could not create cronjob.")?;
-            Ok(json!({"ok": true, "job": find_in_snapshot(&res, None)}))
+            change(Value::Object(body), "Could not create cronjob.")
         }
         "update" => {
-            let raw = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` (or exact name) to update."))?;
-            let existing = resolve_job(raw)?;
-            let script = trim_opt_str(args, "script")?.or(trim_opt_str(args, "pre_check")?);
-            let stages_v = args.get("stages").filter(|v| !v.is_null());
+            let existing = job("Pass `id` (or exact name) to update.")?;
             check_writer(call, None)?;
-
-            let mut body = Map::new();
+            let mut body = sent(args)?;
             body.set("action", json!("update"));
             body.set("id", json!(existing.id));
-            put_opt(&mut body, "name", trim_opt_str(args, "name")?);
-            if let Some(sched) = args.get("schedule").filter(|v| !v.is_null()) {
-                body.set("schedule", sched.clone());
-            }
-            put_opt(&mut body, "prompt", opt_text(args, "prompt")?);
-            if let Some(sv) = stages_v {
-                body.set("stages", sv.clone());
-            }
-            put_opt(&mut body, "project", trim_opt_str(args, "project")?);
-            put_opt(&mut body, "skills", opt_str_list(args, "skills")?);
-            put_opt(&mut body, "pre_check", script);
-            put_opt(&mut body, "pre_check_mode", opt_choice(args, "pre_check_mode", &PRE_CHECK_MODES)?);
-            put_opt(&mut body, "no_agent", opt_bool(args, "no_agent")?);
-            put_opt(&mut body, "monitor_url", trim_opt_str(args, "monitor_url")?);
-            put_opt(&mut body, "context_from", opt_str_list(args, "context_from")?);
-            put_opt(&mut body, "worktree", opt_bool(args, "worktree")?);
-            put_opt(&mut body, "repeat", opt_int(args, "repeat", 1, 100_000)?);
-            put_opt(&mut body, "catch_up", opt_bool(args, "catch_up")?);
-            put_opt(&mut body, "grace_minutes", opt_int(args, "grace_minutes", 0, 1440)?);
-            put_opt(&mut body, "max_run_minutes", opt_int(args, "max_run_minutes", 0, 480)?);
-            put_opt(&mut body, "deliver", trim_opt_str(args, "deliver")?);
-            put_opt(&mut body, "ai", trim_opt_str(args, "ai")?);
-            put_opt(&mut body, "model", trim_opt_str(args, "model")?);
-            put_opt(&mut body, "effort", opt_choice(args, "effort", &EFFORTS)?);
-            put_opt(&mut body, "full_auto", opt_bool(args, "full_auto")?);
-            put_opt(&mut body, "notify", opt_bool(args, "notify")?);
-            put_opt(&mut body, "enabled", opt_bool(args, "enabled")?);
-
-            let res = check_ok(crate::routines::api_post(&Value::Object(body)), "Could not update cronjob.")?;
-            Ok(json!({"ok": true, "job": find_in_snapshot(&res, Some(&existing.id))}))
+            change(Value::Object(body), "Could not update cronjob.")
         }
         "pause" | "resume" => {
-            let raw = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` (or exact name)."))?;
-            let existing = resolve_job(raw)?;
-            let enabling = action == "resume";
+            let existing = job("Pass `id` (or exact name).")?;
             check_writer(call, None)?;
-            let res = check_ok(
-                crate::routines::api_post(&json!({"action": "toggle", "id": existing.id, "enabled": enabling})),
-                "Could not toggle cronjob.",
-            )?;
-            Ok(json!({"ok": true, "job": find_in_snapshot(&res, Some(&existing.id))}))
+            change(json!({"action": "toggle", "id": existing.id, "enabled": action == "resume"}), "Could not toggle cronjob.")
         }
         "run" => {
-            let raw = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` (or exact name) to run."))?;
-            let existing = resolve_job(raw)?;
+            let existing = job("Pass `id` (or exact name) to run.")?;
             check_writer(call, None)?;
             let mut body = json!({"action": "run_now", "id": existing.id});
             if let Some(extra) = trim_opt_str(args, "prompt")? {
                 body["prompt"] = json!(extra);
             }
-            let res = check_ok(crate::routines::api_post(&body), "Could not start cronjob.")?;
-            Ok(json!({"ok": true, "job": find_in_snapshot(&res, Some(&existing.id))}))
+            change(body, "Could not start cronjob.")
         }
         "cancel" => {
-            let raw = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` (or exact name) to cancel."))?;
-            let existing = resolve_job(raw)?;
+            let existing = job("Pass `id` (or exact name) to cancel.")?;
             check_writer(call, None)?;
-            let res = check_ok(crate::routines::api_post(&json!({"action": "cancel", "id": existing.id})), "Could not cancel cronjob.")?;
-            Ok(json!({"ok": true, "job": find_in_snapshot(&res, Some(&existing.id))}))
+            change(json!({"action": "cancel", "id": existing.id}), "Could not cancel cronjob.")
         }
         "remove" => {
-            let raw = text(args, "id").ok_or_else(|| fail("invalid_request", "Pass `id` (or exact name) to remove."))?;
-            let existing = resolve_job(raw)?;
+            let existing = job("Pass `id` (or exact name) to remove.")?;
             let card = CardSpec {
                 title: "Remove scheduled job".into(),
                 text: format!("Permanently remove scheduled job \"{}\" ({})?", existing.name, existing.id),

@@ -146,14 +146,7 @@ fn run(mut cmd: Command, limit: Option<Duration>, read_on: Option<&Path>) -> Res
                         let repo = repo.to_path_buf();
                         *lock(&READING).entry(repo.clone()).or_default() += 1;
                         thread::spawn(move || {
-                            let end = Instant::now() + SETTLE;
-                            let ok = loop {
-                                match child.try_wait() {
-                                    Ok(Some(s)) => break Some(s.success()),
-                                    Ok(None) if Instant::now() < end => sleep(millis(100)),
-                                    _ => { let _ = child.kill(); let _ = child.wait(); break None; }
-                                }
-                            };
+                            let ok = paths::wait_by(&mut child, Instant::now() + SETTLE, || false).map(|s| s.success());
                             let _ = out.join();
                             let why = String::from_utf8_lossy(&err.join().unwrap_or_default()).trim().to_string();
                             read_done(&repo, ok.is_none() || (ok == Some(false) && fatal(&why)));

@@ -111,38 +111,13 @@ fn run_git_with_timeout(dir: &Path, args: &[&str], cap: u64, timeout: Duration, 
     };
     let out_h = child.stdout.take().map(|r| thread::spawn(move || read_capped(r, cap)));
     let err_h = child.stderr.take().map(|r| thread::spawn(move || read_capped(r, 64 * 1024)));
-    let deadline = Instant::now() + timeout;
-    let (mut polls, mut timed_out) = (0u8, false);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Ok(s),
-            Ok(None) if Instant::now() >= deadline => {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait();
-            }
-            Ok(None) => {
-                polls = polls.saturating_add(1);
-                sleep(millis(match polls { 1..=5 => 4, 6..=20 => 15, _ => 50 }));
-            }
-            Err(e) => break Err(e),
-        }
-    };
+    let ended = paths::wait_by(&mut child, Instant::now() + timeout, || false);
     let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
     let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    if timed_out { return (false, "Git timed out while running.".to_string()); }
-    match status {
-        Ok(s) => {
-            if data && s.success() {
-                return (true, String::from_utf8_lossy(&stdout).into_owned());
-            }
-            let mut text = String::from_utf8_lossy(&stdout).trim_end().to_string();
-            let err = String::from_utf8_lossy(&stderr).trim().to_string();
-            if !err.is_empty() { text = if text.is_empty() { err } else { format!("{text}\n{err}") }; }
-            (s.success(), text)
-        }
-        Err(e) => (false, format!("Git failed while running: {e}")),
-    }
+    let Some(ended) = ended else { return (false, "Git timed out while running.".to_string()) };
+    let (out, err) = (String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+    let text = if data && ended.success() { out.into_owned() } else { [out.trim_end(), err.trim()].into_iter().nonempty().joined("\n") };
+    (ended.success(), text)
 }
 
 pub fn bible_path(dir: &Path) -> Option<PathBuf> {

@@ -288,7 +288,6 @@ impl Pairing {
     }
 }
 
-
 // ------------------------------------------------------------------------------------------------- certificate
 
 /// The host's certificate, made once and kept. Its private key is a key Windows keeps for this user (CNG, the Microsoft

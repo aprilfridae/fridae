@@ -133,31 +133,20 @@ impl Log {
         }
     }
 
-    pub fn text(&mut self, text: &str) {
-        if !text.trim().is_empty() {
-            self.events.push(json!({"kind": "text", "text": text.trim()}));
-        }
-    }
-
-    pub fn tool(&mut self, name: &str, input: &Value, call: &str) {
-        if let Some(mut e) = agents::step_event(name, input, false, Some(call)) {
-            e["kind"] = json!("tool");
+    fn push(&mut self, kind: &str, event: Option<Value>) {
+        if let Some(mut e) = event {
+            e["kind"] = json!(kind);
             self.events.push(e);
         }
     }
 
-    pub fn tool_out(&mut self, call: &str, content: &Value, error: bool) {
-        if let Some(mut e) = agents::step_out_event(call, content, error) {
-            e["kind"] = json!("tool_out");
-            self.events.push(e);
-        }
-    }
+    pub fn text(&mut self, text: &str) { self.push("text", Some(text).trimmed().map(|t| json!({"text": t}))); }
 
-    pub fn error(&mut self, text: &str) {
-        if !text.trim().is_empty() {
-            self.events.push(json!({"kind": "error", "text": text.trim()}));
-        }
-    }
+    pub fn tool(&mut self, name: &str, input: &Value, call: &str) { self.push("tool", agents::step_event(name, input, false, Some(call))); }
+
+    pub fn tool_out(&mut self, call: &str, content: &Value, error: bool) { self.push("tool_out", agents::step_out_event(call, content, error)); }
+
+    pub fn error(&mut self, text: &str) { self.push("error", Some(text).trimmed().map(|t| json!({"text": t}))); }
 
     fn end_turn(&mut self) {
         if self.events.last().is_some_and(|e| e["kind"] != "done") {

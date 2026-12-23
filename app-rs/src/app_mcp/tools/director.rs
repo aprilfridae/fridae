@@ -5,7 +5,7 @@ use crate::app_mcp::{
     Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum,
     prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
 };
-use super::{opt_bool, opt_choice, opt_text, text, words};
+use super::{check_ok, need, opt_bool, opt_choice, opt_text, put_opt, text, words};
 
 const VALID_JOB_STATES: [&str; 8] = ["queued", "claimed", "running", "verifying", "blocked", "done", "failed", "cancelled"];
 
@@ -61,20 +61,6 @@ fn opt_string_list(args: &Object, key: &str) -> Result<Option<Vec<String>>, Fail
     }
 }
 
-fn req_text<'a>(args: &'a Object, key: &str, msg: &str) -> Result<&'a str, Failure> {
-    text(args, key).ok_or_else(|| fail("invalid_request", msg))
-}
-
-fn put_opt<T: serde::Serialize>(body: &mut Object, k: &str, v: Option<T>) {
-    if let Some(val) = v {
-        body.insert(k.to_string(), json!(val));
-    }
-}
-
-fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
-    if res["ok"] != true { Err(fail("invalid_request", res.str("error").unwrap_or(fallback))) } else { Ok(res) }
-}
-
 fn post_job_checked(body: Value, fallback: &str) -> Outcome {
     let res = check_ok(crate::task_queue::handle_post(&body), fallback)?;
     crate::task_queue::wake_dispatcher();
@@ -94,8 +80,8 @@ fn jobs_tool(call: &Call, args: &Object) -> Outcome {
         "enqueue" => {
             let verify_cmd = trim_opt_str(args, "verify_cmd")?;
             let caller = check_writer(call)?;
-            let title = req_text(args, "title", "Pass `title` to enqueue a job.")?;
-            let prompt = req_text(args, "prompt", "Pass `prompt` to enqueue a job.")?;
+            let title = need(args, "title", "Pass `title` to enqueue a job.")?;
+            let prompt = need(args, "prompt", "Pass `prompt` to enqueue a job.")?;
             let mut body = json!({"action": "enqueue", "title": title, "prompt": prompt}).as_object().cloned().unwrap_or_default();
             put_opt(&mut body, "project", opt_text(args, "project")?.or_else(|| caller.agent.project()));
             put_opt(&mut body, "priority", opt_choice(args, "priority", &["urgent", "high", "normal", "low"])?);
@@ -107,11 +93,11 @@ fn jobs_tool(call: &Call, args: &Object) -> Outcome {
         }
         "cancel" => {
             check_writer(call)?;
-            let id = req_text(args, "id", "Pass `id` for the target job.")?;
+            let id = need(args, "id", "Pass `id` for the target job.")?;
             post_job_checked(json!({"action": action, "id": id}), "Job action failed.")
         }
         "retry" => {
-            let id = req_text(args, "id", "Pass `id` for the target job.")?;
+            let id = need(args, "id", "Pass `id` for the target job.")?;
             check_writer(call)?;
             post_job_checked(json!({"action": action, "id": id}), "Job action failed.")
         }

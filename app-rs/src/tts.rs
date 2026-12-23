@@ -144,14 +144,11 @@ pub fn elevenlabs_get() -> Value {
 }
 
 fn fetch_elevenlabs_profile_and_voices(api_key: &str) -> Result<(String, u64, u64, Vec<Value>)> {
-    let agent = crate::github::http();
-    let (u_code, u_val) = crate::github::answer(
-        agent.get(&format!("{ELEVENLABS_API}/user"))
-            .header("xi-api-key", api_key)
-            .header("Accept", "application/json")
-            .header("User-Agent", "fridae-studios")
-            .call(),
-    ).map_err(|_| "Could not reach ElevenLabs. Check your internet connection.".to_string())?;
+    let get = |what: &str| {
+        let asked = crate::github::http().get(&format!("{ELEVENLABS_API}/{what}"));
+        crate::github::answer(asked.header("xi-api-key", api_key).header("Accept", "application/json").header("User-Agent", "fridae-studios").call())
+    };
+    let (u_code, u_val) = get("user").map_err(|_| "Could not reach ElevenLabs. Check your internet connection.".to_string())?;
     if u_code == 401 || u_code == 403 {
         bail!("ElevenLabs rejected that API key. Check the key and try again.");
     }
@@ -164,13 +161,7 @@ fn fetch_elevenlabs_profile_and_voices(api_key: &str) -> Result<(String, u64, u6
     let char_count = sub.uint("character_count");
     let char_limit = sub.uint("character_limit");
 
-    let (v_code, v_val) = crate::github::answer(
-        agent.get(&format!("{ELEVENLABS_API}/voices"))
-            .header("xi-api-key", api_key)
-            .header("Accept", "application/json")
-            .header("User-Agent", "fridae-studios")
-            .call(),
-    ).map_err(|_| "Connected to ElevenLabs, but could not fetch voices.".to_string())?;
+    let (v_code, v_val) = get("voices").map_err(|_| "Connected to ElevenLabs, but could not fetch voices.".to_string())?;
     let mut voices = Vec::new();
     if (200..300).contains(&v_code) {
         for v in v_val.items("voices").take(60) {

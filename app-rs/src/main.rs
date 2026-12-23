@@ -120,7 +120,6 @@ mod window;
 
 use crate::prelude::*;
 
-
 use paths::{APP, PATHS, VERSION};
 
 /// Developer aid: send one message with no window, write the events to a file, and quit.

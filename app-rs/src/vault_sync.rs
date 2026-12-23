@@ -168,18 +168,15 @@ pub fn validate_repo(raw: &str) -> Result<String> {
     let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
         bail!("Vault repository must be in `owner/repo` format.");
     };
-    let ok_seg = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 100
-            && !s.starts_with('.')
-            && !s.ends_with('.')
-            && !s.contains("..")
-            && s.is_plain("-_.")
-    };
-    if !ok_seg(owner) || !ok_seg(repo) {
+    if !github_name_ok(owner) || !github_name_ok(repo) {
         bail!("Vault repository name contains invalid characters.");
     }
     Ok(format!("{owner}/{repo}"))
+}
+
+/// Whether this can be an owner or a repository on GitHub.
+pub(crate) fn github_name_ok(s: &str) -> bool {
+    (1..=100).contains(&s.len()) && !s.starts_with('.') && !s.ends_with('.') && !s.contains("..") && s.is_plain("-_.")
 }
 
 /// Strictly validate a Git branch name.

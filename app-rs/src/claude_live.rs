@@ -3,7 +3,6 @@
 #[cfg(test)]
 use std::time::Duration;
 
-
 pub use crate::live::{CLOSE_WAIT, IDLE, KEEP, Line, Live};
 use crate::prelude::*;
 use crate::catalog::{Catalog, Efforts, Models};

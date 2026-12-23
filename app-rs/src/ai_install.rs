@@ -186,19 +186,8 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
     let (said, erred) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(String::new())));
     let out = child.stdout.take().map(|p| keep_tail(p, said.clone(), 8_192));
     let err = child.stderr.take().map(|p| keep_tail(p, erred.clone(), 8_192));
-    let began = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            // (the app closing ends it too, with all it started)
-            Ok(None) if began.elapsed() < limit && !agents::shutting() => sleep(millis(200)),
-            _ => {
-                paths::end_trees(&[child.id()]);
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
+    // (the app closing ends it too, with all it started)
+    let status = paths::wait_by(&mut child, Instant::now() + limit, agents::shutting);
     crate::procs::forget(child.id());
     // A helper started by the installer can inherit its pipes and outlive the installer.
     let drain = Instant::now() + millis(400);

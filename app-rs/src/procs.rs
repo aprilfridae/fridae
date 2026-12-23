@@ -161,12 +161,16 @@ fn me() -> Value {
 
 /// A process just started, once it is what it stays: a script begins as the `env` that looks its interpreter up.
 fn settled(pid: u32) -> Option<(u32, String, String)> {
-    let until = Instant::now() + millis(50);
+    let began = Instant::now();
     loop {
-        let found = describe(pid)?;
-        if !found.2.split(' ').next().is_some_and(|program| program.ends_with("/env")) || Instant::now() > until {
-            return Some(found);
-        }
+        // (right after its start Linux may have no command line for it yet)
+        let found = describe(pid);
+        let most = match &found {
+            Some((_, _, command)) if command.split(' ').next().is_some_and(|program| program.ends_with("/env")) => 50,
+            Some(_) => return found,
+            None => 10,
+        };
+        if began.elapsed() > millis(most) { return found; }
         sleep(Duration::from_micros(300));
     }
 }

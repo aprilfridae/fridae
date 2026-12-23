@@ -1257,31 +1257,9 @@ pub(crate) fn run_shell_captured(
     let rx_out = spawn_reader(child.stdout.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
     let rx_err = spawn_reader(child.stderr.take().map(|r| Box::new(r) as Box<dyn Read + Send>));
 
-    let (mut timed_out, mut exit_code, mut killed_group) = (false, None, false);
-    let kill_child = |child: &mut Child, killed: &mut bool| {
-        *killed = true;
-        paths::end_trees(&[pid]);
-        let _ = child.kill();
-        let _ = child.wait();
-    };
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                exit_code = status.code();
-                break;
-            }
-            Ok(None) if started.elapsed() >= timeout => {
-                timed_out = true;
-                kill_child(&mut child, &mut killed_group);
-                break;
-            }
-            Ok(None) => sleep(millis(25)),
-            Err(_) => {
-                kill_child(&mut child, &mut killed_group);
-                break;
-            }
-        }
-    }
+    let ended = paths::wait_by(&mut child, started + timeout, || false);
+    let (mut timed_out, mut killed_group) = (ended.is_none(), ended.is_none());
+    let exit_code = ended.and_then(|s| s.code());
 
     let deadline = started + timeout;
     let recv_pipe = |rx: mpsc::Receiver<Vec<u8>>, killed: &mut bool, timed: &mut bool| -> Vec<u8> {

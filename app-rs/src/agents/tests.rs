@@ -1217,7 +1217,6 @@ fn a_finished_helper_stays_finished_after_a_restart() {
     remove_agent(&id);
 }
 
-
 #[test]
 fn nothing_starts_once_the_app_is_quitting() {
     let a = Agent::detached_for_test("quitting", None);

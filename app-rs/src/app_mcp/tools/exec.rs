@@ -374,38 +374,14 @@ fn run_exec(call: &Call, args: &Object) -> Outcome {
     let stdout_handle = child.stdout.take().map(|r| thread::spawn(move || read_bounded_pipe(r, MAX_STDOUT_BYTES)));
     let stderr_handle = child.stderr.take().map(|r| thread::spawn(move || read_bounded_pipe(r, MAX_STDERR_BYTES)));
 
-    let mut timed_out = false;
-    let mut was_cancelled = false;
-    let exit_code: i32 = loop {
-        if call.cancelled.get() {
-            cancelled.set(true);
-            was_cancelled = true;
-            paths::end_trees(&[pid]);
-            let _ = child.kill();
-            let _ = child.wait();
-            break -1;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status.code().unwrap_or(-1),
-            Ok(None) => {
-                if started.elapsed() >= timeout {
-                    timed_out = true;
-                    cancelled.set(true);
-                    paths::end_trees(&[pid]);
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break -1;
-                }
-                sleep(millis(20));
-            }
-            Err(_) => {
-                paths::end_trees(&[pid]);
-                let _ = child.kill();
-                let _ = child.wait();
-                break -1;
-            }
-        }
-    };
+    let ended = paths::wait_by(&mut child, started + timeout, || {
+        // (the tool calls it has under way are told at once)
+        if call.cancelled.get() || started.elapsed() >= timeout { cancelled.set(true); }
+        cancelled.get()
+    });
+    let was_cancelled = ended.is_none() && call.cancelled.get();
+    let timed_out = ended.is_none() && !was_cancelled;
+    let exit_code = ended.and_then(|s| s.code()).unwrap_or(-1);
 
     stop.set(true);
     let _ = TcpStream::connect(("127.0.0.1", port));

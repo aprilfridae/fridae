@@ -718,6 +718,25 @@ pub fn quiet_gemini_updater(home: &Path) {
     let _ = home;
 }
 
+/// Waits for a child until `until`, or until `stop` says to give up. One that is still running then is ended with all it
+/// started, and the answer is none.
+pub fn wait_by(child: &mut Child, until: Instant, stop: impl Fn() -> bool) -> Option<process::ExitStatus> {
+    let began = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            // a short wait looks often, a long one is in no hurry
+            Ok(None) if Instant::now() < until && !stop() => sleep((began.elapsed() / 16).clamp(millis(2), millis(200))),
+            _ => {
+                end_trees(&[child.id()]);
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// End each process group (Unix) or process tree (`taskkill /T /F` on Windows), skipping pids 0, 1, and self.
 pub fn end_trees(pids: &[u32]) {
     let me = process::id();

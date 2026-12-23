@@ -217,18 +217,7 @@ pub(crate) fn output_within(mut child: Child, limit: Duration) -> Option<(String
     } else {
         let _ = done_tx.send(());
     }
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < end => sleep(millis(100)),
-            _ => {
-                paths::end_trees(&[child.id()]);
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    };
+    let status = paths::wait_by(&mut child, end, || false)?;
     let wait = end.saturating_duration_since(Instant::now()).max(secs(1));
     if done.recv_timeout(wait).is_err() {
         paths::end_trees(&[child.id()]);
@@ -2823,16 +2812,9 @@ pub fn login_start() -> Value {
         let until = Instant::now() + secs(600);
         // A standalone helper may inherit stdout. Wait for the actual login
         // process, not EOF from every descendant.
-        let (ok, message) = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break (s.success(), "OpenCode did not confirm the sign-in."),
-                Ok(None) if Instant::now() < until => sleep(millis(100)),
-                _ => {
-                    paths::end_trees(&[pid]);
-                    let _ = child.wait();
-                    break (false, "The device sign-in timed out.");
-                }
-            }
+        let (ok, message) = match paths::wait_by(&mut child, until, || false) {
+            Some(s) => (s.success(), "OpenCode did not confirm the sign-in."),
+            None => (false, "The device sign-in timed out."),
         };
         procs::forget(pid);
         if finish_device(&mut lock(&LOGIN), pid, ok, message.to_string()) { login_ended(ok); }

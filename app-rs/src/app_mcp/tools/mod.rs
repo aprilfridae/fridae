@@ -179,6 +179,20 @@ pub(crate) fn opt_text(args: &Object, key: &str) -> Result<Option<String>, Failu
 }
 
 /// A true/false argument that must be one when given.
+/// The text that `key` must hold; `missing` says so.
+pub(crate) fn need<'a>(args: &'a Object, key: &str, missing: &str) -> Result<&'a str, Failure> {
+    text(args, key).ok_or_else(|| fail("invalid_request", missing))
+}
+
+pub(crate) fn put_opt<T: serde::Serialize>(body: &mut Object, key: &str, val: Option<T>) {
+    if let Some(v) = val { body.set(key, json!(v)); }
+}
+
+/// An answer of the app's own API, or its error (`fallback` when it gives none).
+pub(crate) fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
+    if res["ok"] == true { Ok(res) } else { Err(fail("invalid_request", res.str("error").unwrap_or(fallback))) }
+}
+
 pub(crate) fn opt_bool(args: &Object, key: &str) -> Result<Option<bool>, Failure> {
     match args.get(key) {
         None => Ok(None),

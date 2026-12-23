@@ -125,12 +125,8 @@ fn listed_project(project: Option<&str>) -> Option<String> {
     canonical_project(project).filter(|p| [".claude/skills", ".agents/skills"].iter().any(|own| Path::new(p).join(own).is_dir()))
 }
 
-fn users_claude() -> PathBuf {
-    env::var_os("CLAUDE_CONFIG_DIR").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
-}
-
 fn watched(project: Option<&str>) -> Vec<PathBuf> {
-    let (claude, home) = (users_claude(), paths::home_dir());
+    let (claude, home) = (accounts::said_or_home("CLAUDE_CONFIG_DIR", ".claude"), paths::home_dir());
     let mut out = vec![claude.join("skills"), claude.join("settings.json"), claude.join("plugins/installed_plugins.json")];
     for base in [claude.join("plugins/synced"), claude.join("skills/synced")] {
         out.push(base.clone());
@@ -255,14 +251,8 @@ fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>) -> Option<S
         let mut out = String::new();
         io::Read::read_to_string(&mut stdout, &mut out).ok().map(|_| out)
     });
-    let began = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success().then(|| reader.join().ok().flatten()).flatten(),
-            Ok(None) if began.elapsed() < limit => sleep(millis(15)),
-            _ => { let _ = child.kill(); let _ = child.wait(); return None; }
-        }
-    }
+    let ended = paths::wait_by(&mut child, Instant::now() + limit, || false)?;
+    if ended.success() { reader.join().ok().flatten() } else { None }
 }
 
 pub fn catalog(ai: &str, kind: &'static str, project: Option<&str>, claude_config: Option<&Path>) -> String {

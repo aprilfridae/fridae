@@ -7,7 +7,6 @@ pub mod synthesis;
 pub mod trajectory;
 pub mod validate;
 
-
 use crate::prelude::*;
 use crate::agents::{Agent, Sender, sender_of};
 

@@ -548,7 +548,6 @@ fn account_limit(msg: &str) -> bool {
         || low.contains("out of extra usage")
 }
 
-
 fn result_ok(e: &Value) -> bool { !e.flag("is_error") }
 
 fn next_step(mode: Mode, got_result: bool, said: &str, state: &mut LoopState) -> Step {
@@ -599,7 +598,6 @@ fn drop_wakes(queue: &mut Vec<(String, String, Ask)>) -> bool {
     queue.retain(|(_, _, a)| !a.wake);
     queue.len() < before
 }
-
 
 /// Every turn runs Full auto (never asks, keeps going until done): fridae has no ask-me mode. The user, 2026-12-12:
 /// "The program should not have an ask me mode its just Full … auto … thats it." So a message from the app, from another

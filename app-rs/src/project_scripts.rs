@@ -748,18 +748,7 @@ pub fn on_worktree_created(project: &Path, worktree_folder: &Path, chat_id: Opti
 /// When a chat settles: stop its running `stopOnSettle` scripts, and in a worktree run its `runOnSettle` scripts
 /// sequentially in the background.
 pub fn on_chat_settled(chat_id: &str, project: Option<&Path>, worktree_folder: Option<&Path>, is_worktree: bool) {
-    let to_stop: Vec<String> = {
-        let map = lock_runs();
-        map.iter()
-            .filter_map(|(id, arc)| {
-                let r = lock(&arc);
-                (r.status == "running" && r.chat_id.as_deref() == Some(chat_id) && r.stop_on_settle).then(|| id.clone())
-            })
-            .collect()
-    };
-    for id in to_stop {
-        stop_run(&id);
-    }
+    stop_runs(chat_id, |r| r.stop_on_settle);
     if !is_worktree {
         return;
     }
@@ -773,21 +762,15 @@ pub fn on_chat_settled(chat_id: &str, project: Option<&Path>, worktree_folder: O
     });
 }
 
-/// Stop every running script started by this chat (when the chat is deleted).
-pub fn stop_for_chat(chat_id: &str) {
-    let to_stop: Vec<String> = {
-        let map = lock_runs();
-        map.iter()
-            .filter_map(|(id, arc)| {
-                let r = lock(&arc);
-                (r.status == "running" && r.chat_id.as_deref() == Some(chat_id)).then(|| id.clone())
-            })
-            .collect()
-    };
-    for id in to_stop {
-        stop_run(&id);
-    }
+/// Stops the running scripts this chat started, of those that `which` picks.
+fn stop_runs(chat_id: &str, which: fn(&ScriptRun) -> bool) {
+    let picked = |run: &ScriptRun| run.status == "running" && run.chat_id.as_deref() == Some(chat_id) && which(run);
+    let ids: Vec<String> = lock_runs().iter().filter(|(_, run)| picked(&lock(run))).map(|(id, _)| id.clone()).collect();
+    for id in ids { stop_run(&id); }
 }
+
+/// Stop every running script started by this chat (when the chat is deleted).
+pub fn stop_for_chat(chat_id: &str) { stop_runs(chat_id, |_| true); }
 
 // ------------------------------------------------------------------------------------------------ HTTP API
 

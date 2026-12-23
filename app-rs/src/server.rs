@@ -889,7 +889,6 @@ fn build_ask(body: &Value) -> agents::Ask {
     }
 }
 
-
 fn synthesize_patterns(body: &Value) -> Reply {
     static SYNTH_BUSY: AtomicBool = AtomicBool::new(false);
     if SYNTH_BUSY.replace(true) {

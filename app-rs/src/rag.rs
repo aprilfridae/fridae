@@ -92,14 +92,8 @@ fn run_json(mut cmd: Command, limit: Duration) -> Result<Value> {
     paths::own_group(&mut cmd);
     let mut child = cmd.start().context("Could not run the tools")?;
     let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
-    let until = Instant::now() + limit;
-    let code = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s.code(),
-            Ok(None) if Instant::now() < until => sleep(millis(50)),
-            _ => { paths::end_trees(&[child.id()]); let _ = child.wait(); bail!("The tools took too long to answer."); }
-        }
-    };
+    let Some(ended) = paths::wait_by(&mut child, Instant::now() + limit, || false) else { bail!("The tools took too long to answer.") };
+    let code = ended.code();
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     match serde_json::from_str::<Value>(out.trim()) {
         Ok(v) if v.is_object() && code == Some(0) => Ok(v),

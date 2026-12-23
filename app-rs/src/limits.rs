@@ -544,10 +544,7 @@ pub(crate) fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) ->
         }
     };
     drop(stdin);
-    let closed = Instant::now() + secs(3);
-    while Instant::now() < closed && matches!(child.try_wait(), Ok(None)) { sleep(millis(50)); }
-    if matches!(child.try_wait(), Ok(None)) { paths::end_trees(&[pid]); }
-    let _ = child.wait();
+    paths::wait_by(&mut child, Instant::now() + secs(3), || false);
     crate::procs::forget(pid);
     let read_by = Instant::now() + millis(500);
     while Instant::now() < read_by && Arc::strong_count(&err_text) > 1 { sleep(millis(20)); }

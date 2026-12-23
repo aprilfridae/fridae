@@ -442,14 +442,19 @@ pub(crate) fn users_claude() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("users-claude");
     #[allow(unreachable_code)]
-    env::var_os("CLAUDE_CONFIG_DIR").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
+    said_or_home("CLAUDE_CONFIG_DIR", ".claude")
+}
+
+/// The folder an environment variable names, else this one in the user's home folder.
+pub(crate) fn said_or_home(var: &str, usual: &str) -> PathBuf {
+    env::var_os(var).nonempty().map_or_else(|| paths::home_dir().join(usual), PathBuf::from)
 }
 
 pub(crate) fn users_codex() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("users-codex");
     #[allow(unreachable_code)]
-    env::var_os("CODEX_HOME").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
+    said_or_home("CODEX_HOME", ".codex")
 }
 
 pub fn prepare_of(ai: &str, name: &str) -> Option<PathBuf> {

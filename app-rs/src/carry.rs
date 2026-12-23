@@ -398,7 +398,7 @@ fn codex_home() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("codex-home");
     #[allow(unreachable_code)]
-    env::var_os("CODEX_HOME").nonempty().map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
+    accounts::said_or_home("CODEX_HOME", ".codex")
 }
 
 /// The Codex home folder of an account: an added one's (made ready when `prepare`), or the user's own.
