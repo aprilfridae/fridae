@@ -6,7 +6,6 @@ Adapted from Caramel-2 by Cloudy Softwares Inc. (https://cloudy.so), Apache Lice
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import math
 import os
@@ -63,6 +62,10 @@ _SENTENCE_RE = re.compile(r"[^.!?]+[.!?]*[\"'”’)\]]*\s*")
 # ---------------------------------------------------------------------------
 # Text helpers & Tokenizer
 # ---------------------------------------------------------------------------
+
+def strip_pause_tokens(text: str) -> str:
+    """Remove <p:200>/<p:500>/<p:900> markers for ASR alignment or display."""
+    return re.sub(r"\s+", " ", PAUSE_RE.sub(" ", str(text or ""))).strip()
 
 
 def chunk_script(text: str, max_words: int = 28) -> List[str]:
@@ -405,282 +408,48 @@ def detect_backend_detail() -> Tuple[Optional[str], str]:
     return None, "; ".join(reasons)
 
 
-# ---------------------------------------------------------------------------
-# What the two frameworks do in their own way
-# ---------------------------------------------------------------------------
-
-class _MlxKit:
-    """MLX: Apple Silicon Metal and Linux MLX-CUDA. Sound is laid out as (batch, time, channel), as in the weight files."""
-
-    name = "mlx"
-    time_axis = 1
-
-    def __init__(self):
-        import mlx.core as mx
-        import mlx.nn as nn
-
-        class Module(nn.Module):
-            def __call__(self, *args, **kwargs):
-                return self.forward(*args, **kwargs)
-
-        if sys.platform == "darwin":
-            if hasattr(mx, "set_memory_limit"):
-                mx.set_memory_limit(6 * 1024**3)
-            if hasattr(mx, "set_cache_limit"):
-                mx.set_cache_limit(256 * 1024**2)
-        self.xp, self.nn, self.Module, self.Norm, self.silu = mx, nn, Module, nn.RMSNorm, nn.silu
-        self.float32, self.dtype = mx.float32, mx.bfloat16
-        self.layers, self.param, self.compile, self.eval = list, self.zeros, mx.compile, mx.eval
-        self.inference, self.free = contextlib.nullcontext, mx.clear_cache
-
-    def load(self, path: Path) -> dict:
-        return self.xp.load(str(path))
-
-    def fill(self, model, weights: dict) -> None:
-        model.load_weights(list(weights.items()), strict=True)
-        self.eval(model.parameters())
-
-    def cast(self, x, dtype):
-        return x.astype(dtype)
-
-    def array(self, values: np.ndarray, dtype=None):
-        return self.xp.array(values, dtype=dtype or self.float32)
-
-    def tokens(self, ids: List[int]):
-        return self.xp.array(np.array(ids, dtype=np.int32)[None, :], dtype=self.xp.int32)
-
-    def zeros(self, shape: tuple):
-        return self.xp.zeros(shape, dtype=self.dtype)
-
-    def noise(self, seed: int, shape: tuple):
-        self.xp.random.seed(seed)
-        return self.xp.random.normal(shape, dtype=self.dtype)
-
-    def numpy(self, x) -> np.ndarray:
-        return np.array(x.astype(self.float32), dtype=np.float32)
-
-    def repeat(self, x, times: int):
-        return self.xp.repeat(x, times, axis=0)
-
-    def split(self, x, sizes: List[int]):
-        return self.xp.split(x, np.cumsum(sizes)[:-1].tolist(), axis=-1)
-
-    # attention
-    def attend(self, q, k, v, causal: bool):
-        return self.xp.fast.scaled_dot_product_attention(q, k, v, scale=q.shape[-1] ** -0.5, mask="causal" if causal else None)
-
-    def attend_cached(self, q, k, v, kc, vc, pos, mask):
-        here = self.xp.arange(kc.shape[2], dtype=self.xp.int32)[None, None, :, None] == pos
-        kc, vc = self.xp.where(here, k, kc), self.xp.where(here, v, vc)
-        return self.xp.fast.scaled_dot_product_attention(q, kc, vc, scale=q.shape[-1] ** -0.5, mask=mask), kc, vc
-
-    def grow_cache(self, x, by: int):
-        return self.xp.pad(x, [(0, 0), (0, 0), (0, by), (0, 0)])
-
-    def position(self, i: int):
-        return self.xp.array(i, dtype=self.xp.int32)
-
-    def cache_mask(self, cache_len: int, pos):
-        seen = self.xp.arange(cache_len, dtype=self.xp.int32) <= pos
-        return self.xp.where(seen, self.xp.array(0.0, dtype=self.dtype), self.xp.array(-1e9, dtype=self.dtype))[None, None, None, :]
-
-    # sound
-    def sound(self, x):
-        return x.astype(self.float32)
-
-    def per_channel(self, weight):
-        return weight
-
-    bias = conv_weight = upsample_weight = per_channel
-
-    def lead_in(self, x, steps: int):
-        return self.xp.pad(x, [(0, 0), (steps, 0), (0, 0)])
-
-    def span(self, x, start: Optional[int], stop: Optional[int]):
-        return x[:, start:stop, :]
-
-    def tail(self, x, steps: int):
-        return x[:, -steps:, :]
-
-    def conv(self, x, weight, bias, dilation: int = 1, groups: int = 1):
-        return self.xp.conv1d(x, weight, stride=1, padding=0, dilation=dilation, groups=groups) + bias
-
-    def upsample(self, x, weight, stride: int):
-        return self.xp.conv_transpose1d(x, weight, stride=stride, padding=0)
-
-
-class _TorchKit:
-    """PyTorch: CUDA, MPS or CPU on Windows, Linux and Intel Macs. Sound is laid out as (batch, channel, time)."""
-
-    time_axis = 2
-
-    def __init__(self, device_name: Optional[str] = None):
-        import torch
-        import torch.nn as nn
-        import torch.nn.functional as F
-        from safetensors.torch import load_file
-
-        class RMSNorm(nn.Module):
-            def __init__(self, hidden: int, eps: float):
-                super().__init__()
-                self.eps = eps
-                self.weight = nn.Parameter(torch.ones(hidden))
-
-            def forward(self, x):
-                xf = x.float()
-                out = xf * torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + self.eps)
-                return out.to(x.dtype) * self.weight
-
-        mps = hasattr(torch.backends, "mps") and torch.backends.mps.is_available()
-        self.device = torch.device(device_name or ("cuda" if torch.cuda.is_available() else "mps" if mps else "cpu"))
-        self.name = f"torch:{self.device.type}"
-        self.xp, self.nn, self.F, self.Module, self.Norm, self.silu = torch, nn, F, nn.Module, RMSNorm, F.silu
-        # bfloat16 on CUDA/MPS; float32 on CPU for clean numeric & operator support
-        self.float32, self.dtype = torch.float32, torch.bfloat16 if self.device.type in ("cuda", "mps") else torch.float32
-        self.layers, self.inference, self.load_file = nn.ModuleList, torch.inference_mode, load_file
-
-    def compile(self, step):
-        return step
-
-    def eval(self, *_tensors) -> None:
-        """PyTorch has worked everything out already."""
-
-    def free(self) -> None:
-        if self.device.type == "cuda":
-            self.xp.cuda.empty_cache()
-
-    def load(self, path: Path) -> dict:
-        return self.load_file(str(path), device=str(self.device))
-
-    def fill(self, model, weights: dict) -> None:
-        model.load_state_dict(weights, strict=True)
-        model.to(device=self.device, dtype=self.dtype)
-        model.eval()
-
-    def cast(self, x, dtype):
-        return x.to(dtype)
-
-    def array(self, values: np.ndarray, dtype=None):
-        return self.xp.from_numpy(values).to(device=self.device, dtype=dtype or self.float32)
-
-    def tokens(self, ids: List[int]):
-        return self.xp.tensor(ids, dtype=self.xp.long, device=self.device)[None, :]
-
-    def zeros(self, shape: tuple):
-        return self.xp.zeros(shape, device=self.device, dtype=self.dtype)
-
-    def param(self, shape: tuple):
-        return self.nn.Parameter(self.xp.zeros(shape), requires_grad=False)
-
-    def noise(self, seed: int, shape: tuple):
-        source = self.xp.Generator(device="cpu").manual_seed(seed)
-        return self.xp.randn(shape, generator=source, dtype=self.float32).to(device=self.device, dtype=self.dtype)
-
-    def numpy(self, x) -> np.ndarray:
-        return x.detach().cpu().float().numpy().astype(np.float32)
-
-    def repeat(self, x, times: int):
-        return x.repeat(times, *[1] * (x.dim() - 1))
-
-    def split(self, x, sizes: List[int]):
-        return x.split(sizes, dim=-1)
-
-    # attention
-    def _heads(self, q, k, v):
-        """Keys and values as often as there are query heads for each."""
-        times = q.shape[1] // k.shape[1]
-        return (k, v) if times == 1 else (k.repeat_interleave(times, dim=1), v.repeat_interleave(times, dim=1))
-
-    def attend(self, q, k, v, causal: bool):
-        length, past = q.shape[2], k.shape[2] - q.shape[2]
-        mask = None
-        if causal and past:
-            # Bottom-right causal mask matching prefix + new query tokens
-            seen = self.xp.arange(past + length, device=q.device)[None, :] <= self.xp.arange(length, device=q.device)[:, None] + past
-            mask = self.xp.where(seen, 0.0, float("-inf")).to(q.dtype)[None, None, :, :]
-        return self.F.scaled_dot_product_attention(q, *self._heads(q, k, v), attn_mask=mask, is_causal=causal and not past)
-
-    def attend_cached(self, q, k, v, kc, vc, pos: int, _mask):
-        kc[:, :, pos:pos + 1, :] = k
-        vc[:, :, pos:pos + 1, :] = v
-        return self.F.scaled_dot_product_attention(q, *self._heads(q, kc[:, :, :pos + 1, :], vc[:, :, :pos + 1, :])), kc, vc
-
-    def grow_cache(self, x, by: int):
-        return self.F.pad(x, (0, 0, 0, by))
-
-    def position(self, i: int) -> int:
-        return i
-
-    def cache_mask(self, _cache_len: int, _pos: int) -> None:
-        """The cache is cut to what is filled instead."""
-
-    # sound: the weight files are laid out for MLX
-    def sound(self, x):
-        return x.float().transpose(1, 2).contiguous()
-
-    def per_channel(self, weight):
-        return weight.reshape(1, -1, 1).contiguous()
-
-    def bias(self, weight):
-        return weight.reshape(-1)
-
-    def conv_weight(self, weight):
-        """(C_out, K, C_in//g) -> (C_out, C_in//g, K)"""
-        return weight.permute(0, 2, 1).contiguous()
-
-    def upsample_weight(self, weight):
-        """(C_out, K, C_in) -> (C_in, C_out, K)"""
-        return weight.permute(2, 0, 1).contiguous()
-
-    def lead_in(self, x, steps: int):
-        return self.F.pad(x, (steps, 0))
-
-    def span(self, x, start: Optional[int], stop: Optional[int]):
-        return x[:, :, start:stop]
-
-    def tail(self, x, steps: int):
-        return x[:, :, -steps:].clone()
-
-    def conv(self, x, weight, bias, dilation: int = 1, groups: int = 1):
-        return self.F.conv1d(x, weight, bias=bias, stride=1, padding=0, dilation=dilation, groups=groups)
-
-    def upsample(self, x, weight, stride: int):
-        return self.F.conv_transpose1d(x, weight, bias=None, stride=stride, padding=0)
+def detect_backend() -> Optional[str]:
+    """Return 'mlx' when MLX is usable on this host, 'torch' when PyTorch is usable, else None."""
+    backend, _ = detect_backend_detail()
+    return backend
 
 
 # ---------------------------------------------------------------------------
-# The model, on either framework
+# Backend 1: MLX (Apple Silicon Metal & Linux MLX-CUDA)
 # ---------------------------------------------------------------------------
 
-class _RotaryTable:
-    def __init__(self, kit, head_dim: int, theta: float, max_pos: int, orig_max_pos: int,
-                 short_factor: List[float], long_factor: List[float], cache_len: int):
-        scale = max_pos / orig_max_pos
-        factor = math.sqrt(1.0 + math.log(scale) / math.log(orig_max_pos))
-        inv_freq = 1.0 / (theta ** (np.arange(0, head_dim, 2, dtype=np.float32) / head_dim))
-        ext = np.array(long_factor if max_pos > orig_max_pos else short_factor, dtype=np.float32)
-        freqs = np.outer(np.arange(cache_len, dtype=np.float32), 1.0 / ext) * inv_freq
-        angles = np.concatenate([freqs, freqs], axis=-1)
-        self.cos = kit.array(np.cos(angles) * factor)
-        self.sin = kit.array(np.sin(angles) * factor)
+def _build_mlx_engine(weights_dir: Path):
+    import mlx.core as mx
+    import mlx.nn as nn
 
-    def slice(self, length: int, offset: int = 0):
-        return self.cos[offset:offset + length], self.sin[offset:offset + length]
+    def _rotate_half(x: mx.array) -> mx.array:
+        half = x.shape[-1] // 2
+        return mx.concatenate([-x[..., half:], x[..., :half]], axis=-1)
 
-    def at(self, pos):
-        return self.cos[pos][None, None, None, :], self.sin[pos][None, None, None, :]
+    def _apply_rope(q: mx.array, k: mx.array, cos: mx.array, sin: mx.array):
+        dtype = q.dtype
+        qf, kf = q.astype(mx.float32), k.astype(mx.float32)
+        return ((qf * cos) + (_rotate_half(qf) * sin)).astype(dtype), ((kf * cos) + (_rotate_half(kf) * sin)).astype(dtype)
 
+    class RotaryTable:
+        def __init__(self, head_dim: int, theta: float, max_pos: int, orig_max_pos: int,
+                     short_factor: List[float], long_factor: List[float], cache_len: int):
+            scale = max_pos / orig_max_pos
+            factor = math.sqrt(1.0 + math.log(scale) / math.log(orig_max_pos))
+            inv_freq = 1.0 / (theta ** (np.arange(0, head_dim, 2, dtype=np.float32) / head_dim))
+            ext = np.array(long_factor if max_pos > orig_max_pos else short_factor, dtype=np.float32)
+            freqs = np.outer(np.arange(cache_len, dtype=np.float32), 1.0 / ext) * inv_freq
+            angles = np.concatenate([freqs, freqs], axis=-1)
+            self.cos = mx.array(np.cos(angles) * factor, dtype=mx.float32)
+            self.sin = mx.array(np.sin(angles) * factor, dtype=mx.float32)
 
-def _acoustic_model(kit, cfg: dict):
-    xp, nn, Module = kit.xp, kit.nn, kit.Module
+        def slice(self, length: int, offset: int = 0):
+            return self.cos[offset:offset + length], self.sin[offset:offset + length]
 
-    def apply_rope(q, k, cos, sin):
-        def turned(x):
-            xf, half = kit.cast(x, kit.float32), x.shape[-1] // 2
-            return kit.cast((xf * cos) + (xp.concatenate([-xf[..., half:], xf[..., :half]], axis=-1) * sin), x.dtype)
-        return turned(q), turned(k)
+        def at(self, pos: mx.array):
+            return self.cos[pos][None, None, None, :], self.sin[pos][None, None, None, :]
 
-    class Attention(Module):
+    class Attention(nn.Module):
         def __init__(self, hidden: int, heads: int, kv_heads: int, head_dim: int):
             super().__init__()
             self.heads = heads
@@ -688,50 +457,60 @@ def _acoustic_model(kit, cfg: dict):
             self.head_dim = head_dim
             self.q_dim = heads * head_dim
             self.kv_dim = kv_heads * head_dim
+            self.scale = head_dim ** -0.5
             self.qkv_proj = nn.Linear(hidden, self.q_dim + 2 * self.kv_dim, bias=False)
             self.o_proj = nn.Linear(self.q_dim, hidden, bias=False)
 
-        def _qkv(self, x, rope):
+        def __call__(self, x, rope, causal: bool, past_kv=None):
             B, L, _ = x.shape
-            parts = kit.split(self.qkv_proj(x), [self.q_dim, self.kv_dim, self.kv_dim])
-            q, k, v = (part.reshape(B, L, -1, self.head_dim).swapaxes(1, 2) for part in parts)
-            return (q, k, v) if rope is None else (*apply_rope(q, k, *rope), v)
-
-        def _joined(self, out):
-            B, _, L, _ = out.shape
-            return self.o_proj(out.swapaxes(1, 2).reshape(B, L, self.q_dim))
-
-        def forward(self, x, rope, causal: bool, past_kv=None):
-            q, k, v = self._qkv(x, rope)
+            q, k, v = mx.split(self.qkv_proj(x), [self.q_dim, self.q_dim + self.kv_dim], axis=-1)
+            q = q.reshape(B, L, self.heads, self.head_dim).transpose(0, 2, 1, 3)
+            k = k.reshape(B, L, self.kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+            v = v.reshape(B, L, self.kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+            if rope is not None:
+                q, k = _apply_rope(q, k, *rope)
             if past_kv is not None:
-                k = xp.concatenate([past_kv[0], k], axis=2)
-                v = xp.concatenate([past_kv[1], v], axis=2)
-            return self._joined(kit.attend(q, k, v, causal and (x.shape[1] > 1 or past_kv is not None))), (k, v)
+                k = mx.concatenate([past_kv[0], k], axis=2)
+                v = mx.concatenate([past_kv[1], v], axis=2)
+            mask = "causal" if (causal and (L > 1 or past_kv is not None)) else None
+            out = mx.fast.scaled_dot_product_attention(q, k, v, scale=self.scale, mask=mask)
+            return self.o_proj(out.transpose(0, 2, 1, 3).reshape(B, L, self.q_dim)), (k, v)
 
         def step(self, x, rope, kc, vc, pos, mask):
-            out, kc, vc = kit.attend_cached(*self._qkv(x, rope), kc, vc, pos, mask)
-            return self._joined(out), kc, vc
+            B = x.shape[0]
+            q, k, v = mx.split(self.qkv_proj(x), [self.q_dim, self.q_dim + self.kv_dim], axis=-1)
+            q = q.reshape(B, 1, self.heads, self.head_dim).transpose(0, 2, 1, 3)
+            k = k.reshape(B, 1, self.kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+            v = v.reshape(B, 1, self.kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+            if rope is not None:
+                q, k = _apply_rope(q, k, *rope)
+            idx = mx.arange(kc.shape[2], dtype=mx.int32)[None, None, :, None]
+            w = idx == pos
+            kc = mx.where(w, k, kc)
+            vc = mx.where(w, v, vc)
+            out = mx.fast.scaled_dot_product_attention(q, kc, vc, scale=self.scale, mask=mask)
+            return self.o_proj(out.transpose(0, 2, 1, 3).reshape(B, 1, self.q_dim)), kc, vc
 
-    class SwiGLU(Module):
+    class SwiGLU(nn.Module):
         def __init__(self, hidden: int, intermediate: int):
             super().__init__()
             self.intermediate = intermediate
             self.gate_up_proj = nn.Linear(hidden, 2 * intermediate, bias=False)
             self.down_proj = nn.Linear(intermediate, hidden, bias=False)
 
-        def forward(self, x):
-            g, u = kit.split(self.gate_up_proj(x), [self.intermediate, self.intermediate])
-            return self.down_proj(kit.silu(g) * u)
+        def __call__(self, x):
+            g, u = mx.split(self.gate_up_proj(x), [self.intermediate], axis=-1)
+            return self.down_proj(nn.silu(g) * u)
 
-    class TransformerBlock(Module):
+    class TransformerBlock(nn.Module):
         def __init__(self, hidden: int, intermediate: int, heads: int, kv_heads: int, head_dim: int, eps: float):
             super().__init__()
             self.self_attn = Attention(hidden, heads, kv_heads, head_dim)
             self.mlp = SwiGLU(hidden, intermediate)
-            self.input_layernorm = kit.Norm(hidden, eps=eps)
-            self.post_attention_layernorm = kit.Norm(hidden, eps=eps)
+            self.input_layernorm = nn.RMSNorm(hidden, eps=eps)
+            self.post_attention_layernorm = nn.RMSNorm(hidden, eps=eps)
 
-        def forward(self, x, rope, causal: bool, past_kv=None):
+        def __call__(self, x, rope, causal: bool, past_kv=None):
             h, kv = self.self_attn(self.input_layernorm(x), rope, causal, past_kv)
             x = x + h
             return x + self.mlp(self.post_attention_layernorm(x)), kv
@@ -741,20 +520,17 @@ def _acoustic_model(kit, cfg: dict):
             x = x + h
             return x + self.mlp(self.post_attention_layernorm(x)), kc, vc
 
-    class TransformerStack(Module):
-        def __init__(self, part: dict, layers: int, kv_heads: int, eps: float, vocab_size: int = 0, rope=None):
+    class TransformerStack(nn.Module):
+        def __init__(self, hidden: int, intermediate: int, layers: int, heads: int, kv_heads: int,
+                     head_dim: int, eps: float, vocab_size: int = 0, rope=None):
             super().__init__()
-            hidden = part["hidden_size"]
             if vocab_size > 0:
                 self.embed_tokens = nn.Embedding(vocab_size, hidden)
-            self.layers = kit.layers([
-                TransformerBlock(hidden, part["intermediate_size"], part["num_heads"], kv_heads, part["head_dim"], eps)
-                for _ in range(layers)
-            ])
-            self.norm = kit.Norm(hidden, eps=eps)
+            self.layers = [TransformerBlock(hidden, intermediate, heads, kv_heads, head_dim, eps) for _ in range(layers)]
+            self.norm = nn.RMSNorm(hidden, eps=eps)
             self._rope = rope
 
-        def forward(self, x, causal: bool = True, past_kvs=None, pos_offset: int = 0):
+        def __call__(self, x, causal: bool = True, past_kvs=None, pos_offset: int = 0):
             rope = self._rope.slice(x.shape[1], pos_offset) if self._rope is not None else None
             kvs = []
             for i, layer in enumerate(self.layers):
@@ -772,310 +548,960 @@ def _acoustic_model(kit, cfg: dict):
                 nvs.append(vc)
             return self.norm(x), nks, nvs
 
-    class BottleneckQuantizer(Module):
+    class BottleneckQuantizer(nn.Module):
         def __init__(self, dim: int, latent_dim: int, scale: int):
             super().__init__()
             self.scale = float(scale)
-            self.in_proj = nn.Linear(dim, latent_dim)
-            self.out_proj = nn.Linear(latent_dim, dim)
+            self.in_proj = nn.Linear(dim, latent_dim, bias=True)
+            self.out_proj = nn.Linear(latent_dim, dim, bias=True)
 
-        def forward(self, x):
-            return self.out_proj(xp.round(xp.tanh(self.in_proj(x)) * self.scale) / self.scale)
+        def __call__(self, x):
+            h = mx.tanh(self.in_proj(x))
+            return self.out_proj(mx.round(h * self.scale) / self.scale)
 
-    class PatchEncoder(Module):
-        def __init__(self, part: dict, kv_heads: int, eps: float, rope, feat_dim: int):
+    class PatchEncoder(nn.Module):
+        def __init__(self, cfg: dict, kv_heads: int, eps: float, rope, feat_dim: int):
             super().__init__()
-            h = part["hidden_size"]
-            self.special_token = kit.param((1, 1, 1, h))
-            self.in_proj = nn.Linear(feat_dim, h)
-            self.encoder = TransformerStack(part, part["num_layers"], kv_heads, eps, rope=rope)
+            h = cfg["hidden_size"]
+            self.special_token = mx.zeros((1, 1, 1, h), dtype=mx.bfloat16)
+            self.in_proj = nn.Linear(feat_dim, h, bias=True)
+            self.encoder = TransformerStack(h, cfg["intermediate_size"], cfg["num_layers"],
+                                            cfg["num_heads"], kv_heads, cfg["head_dim"], eps, rope=rope)
 
-        def forward(self, x):
+        def __call__(self, x):
             B, T, P, _ = x.shape
             h = self.in_proj(x)
-            cls = xp.broadcast_to(kit.cast(self.special_token, h.dtype), (B, T, 1, h.shape[-1]))
-            out, _ = self.encoder(xp.concatenate([cls, h], axis=2).reshape(B * T, P + 1, h.shape[-1]), causal=False)
+            cls = mx.broadcast_to(self.special_token.astype(h.dtype), (B, T, 1, h.shape[-1]))
+            out, _ = self.encoder(mx.concatenate([cls, h], axis=2).reshape(B * T, P + 1, h.shape[-1]), causal=False)
             return out[:, 0, :].reshape(B, T, -1)
 
-    class TimeMLP(Module):
+    class TimeMLP(nn.Module):
         def __init__(self, dim: int):
             super().__init__()
-            self.linear_1 = nn.Linear(dim, dim)
-            self.linear_2 = nn.Linear(dim, dim)
+            self.linear_1 = nn.Linear(dim, dim, bias=True)
+            self.linear_2 = nn.Linear(dim, dim, bias=True)
 
-        def forward(self, x):
-            return self.linear_2(kit.silu(self.linear_1(x)))
+        def __call__(self, x):
+            return self.linear_2(nn.silu(self.linear_1(x)))
 
-    class FlowEstimator(Module):
-        def __init__(self, part: dict, kv_heads: int, eps: float, rope, feat_dim: int):
+    class FlowEstimator(nn.Module):
+        def __init__(self, cfg: dict, kv_heads: int, eps: float, rope, feat_dim: int):
             super().__init__()
-            h = part["hidden_size"]
+            h = cfg["hidden_size"]
             self.hidden = h
-            self.in_proj = nn.Linear(feat_dim, h)
-            self.cond_proj = nn.Linear(feat_dim, h)
-            self.out_proj = nn.Linear(h, feat_dim)
+            self.in_proj = nn.Linear(feat_dim, h, bias=True)
+            self.cond_proj = nn.Linear(feat_dim, h, bias=True)
+            self.out_proj = nn.Linear(h, feat_dim, bias=True)
             self.time_mlp = TimeMLP(h)
             self.delta_time_mlp = TimeMLP(h)
-            self.decoder = TransformerStack(part, part["num_layers"], kv_heads, eps, rope=rope)
+            self.decoder = TransformerStack(h, cfg["intermediate_size"], cfg["num_layers"],
+                                            cfg["num_heads"], kv_heads, cfg["head_dim"], eps, rope=rope)
 
         def _sin_emb(self, val: float):
             half = self.hidden // 2
             freq = np.exp(np.arange(half, dtype=np.float32) * -(math.log(10000.0) / (half - 1)))
             ang = 1000.0 * float(val) * freq
-            return kit.array(np.concatenate([np.sin(ang), np.cos(ang)])[None, :], kit.dtype)
+            return mx.array(np.concatenate([np.sin(ang), np.cos(ang)])[None, :], dtype=mx.bfloat16)
 
         def time_table(self, t_span: np.ndarray):
             dt0 = self.delta_time_mlp(self._sin_emb(0.0))
-            return xp.stack([self.time_mlp(self._sin_emb(float(t))) + dt0 for t in t_span[:-1]], axis=0)[:, :, None, :]
+            table = mx.stack([self.time_mlp(self._sin_emb(float(t))) + dt0 for t in t_span[:-1]], axis=0)[:, :, None, :]
+            mx.eval(table)
+            return table
 
         def velocity(self, x, both_mu, t_emb, both_cond):
-            noisy = self.in_proj(x)
-            seq = xp.concatenate([both_mu, xp.broadcast_to(t_emb, (both_mu.shape[0], 1, self.hidden)), both_cond,
-                                  xp.concatenate([noisy, noisy], axis=0)], axis=1)
+            xp = self.in_proj(x)
+            seq = mx.concatenate([both_mu, mx.broadcast_to(t_emb, (both_mu.shape[0], 1, self.hidden)), both_cond,
+                                  mx.concatenate([xp, xp], axis=0)], axis=1)
             hidden, _ = self.decoder(seq, causal=False)
             return self.out_proj(hidden[:, both_cond.shape[1] + both_mu.shape[1] + 1:, :])
 
-    class CaramelAcousticModel(Module):
-        def __init__(self):
+    class CaramelAcousticModel(nn.Module):
+        def __init__(self, cfg: dict):
             super().__init__()
-            b, flow, encoder, feat_dim = cfg["backbone"], cfg["flow"], cfg["encoder"], cfg["feat_dim"]
-            hidden, kv_heads, eps = b["hidden_size"], b["num_kv_heads"], b["rms_eps"]
+            b = cfg["backbone"]
+            lm_rope = RotaryTable(b["head_dim"], b["rope_theta"], b["max_pos"], b["rope_orig_max_pos"],
+                                  b["rope_short_factor"], b["rope_long_factor"], cfg["max_length"])
+            local_rope = RotaryTable(cfg["flow"]["head_dim"], b["rope_theta"], b["max_pos"], b["rope_orig_max_pos"],
+                                     b["rope_short_factor"], b["rope_long_factor"], 64)
+            self.base_lm = TransformerStack(b["hidden_size"], b["intermediate_size"], b["num_layers"],
+                                            b["num_heads"], b["num_kv_heads"], b["head_dim"], b["rms_eps"],
+                                            vocab_size=b["vocab_size"], rope=lm_rope)
+            self.residual_lm = TransformerStack(b["hidden_size"], b["intermediate_size"], b["residual_layers"],
+                                                b["num_heads"], b["num_kv_heads"], b["head_dim"], b["rms_eps"],
+                                                rope=None if b["residual_no_rope"] else lm_rope)
+            self.feat_encoder = PatchEncoder(cfg["encoder"], b["num_kv_heads"], b["rms_eps"], local_rope, cfg["feat_dim"])
+            self.estimator = FlowEstimator(cfg["flow"], b["num_kv_heads"], b["rms_eps"], local_rope, cfg["feat_dim"])
+            self.fsq_layer = BottleneckQuantizer(b["hidden_size"], cfg["fsq_dim"], cfg["fsq_scale"])
+            self.enc_to_lm_proj = nn.Linear(cfg["encoder"]["hidden_size"], b["hidden_size"], bias=True)
+            self.lm_to_dit_proj = nn.Linear(b["hidden_size"], cfg["flow"]["hidden_size"], bias=True)
+            self.res_to_dit_proj = nn.Linear(b["hidden_size"], cfg["flow"]["hidden_size"], bias=True)
+            self.fusion_concat_proj = nn.Linear(b["hidden_size"] * 2, b["hidden_size"], bias=True)
+            self.stop_proj = nn.Linear(b["hidden_size"], b["hidden_size"], bias=True)
+            self.stop_head = nn.Linear(b["hidden_size"], 2, bias=False)
 
-            def rotary(head_dim: int, cache_len: int):
-                return _RotaryTable(kit, head_dim, b["rope_theta"], b["max_pos"], b["rope_orig_max_pos"],
-                                    b["rope_short_factor"], b["rope_long_factor"], cache_len)
+        def load_checkpoint(self, path: Path) -> None:
+            raw = mx.load(str(path))
+            renamed = {(k[len("feat_decoder."):] if k.startswith("feat_decoder.estimator.") else k): v.astype(mx.bfloat16)
+                       for k, v in raw.items()}
+            fused, consumed = {}, set()
+            for k in list(renamed.keys()):
+                if k in consumed:
+                    continue
+                if k.endswith(".self_attn.q_proj.weight"):
+                    pre = k[:-len("q_proj.weight")]
+                    qk, kk, vk = pre + "q_proj.weight", pre + "k_proj.weight", pre + "v_proj.weight"
+                    fused[pre + "qkv_proj.weight"] = mx.concatenate([renamed[qk], renamed[kk], renamed[vk]], axis=0)
+                    consumed.update((qk, kk, vk))
+                elif k.endswith(".mlp.gate_proj.weight"):
+                    pre = k[:-len("gate_proj.weight")]
+                    gk, uk = pre + "gate_proj.weight", pre + "up_proj.weight"
+                    fused[pre + "gate_up_proj.weight"] = mx.concatenate([renamed[gk], renamed[uk]], axis=0)
+                    consumed.update((gk, uk))
+                elif not k.endswith((".self_attn.k_proj.weight", ".self_attn.v_proj.weight", ".mlp.up_proj.weight")):
+                    fused[k] = renamed[k]
+            self.load_weights(list(fused.items()), strict=True)
+            mx.eval(self.parameters())
 
-            lm_rope, local_rope = rotary(b["head_dim"], cfg["max_length"]), rotary(flow["head_dim"], 64)
-            self.base_lm = TransformerStack(b, b["num_layers"], kv_heads, eps, vocab_size=b["vocab_size"], rope=lm_rope)
-            self.residual_lm = TransformerStack(b, b["residual_layers"], kv_heads, eps, rope=None if b["residual_no_rope"] else lm_rope)
-            self.feat_encoder = PatchEncoder(encoder, kv_heads, eps, local_rope, feat_dim)
-            self.estimator = FlowEstimator(flow, kv_heads, eps, local_rope, feat_dim)
-            self.fsq_layer = BottleneckQuantizer(hidden, cfg["fsq_dim"], cfg["fsq_scale"])
-            self.enc_to_lm_proj = nn.Linear(encoder["hidden_size"], hidden)
-            self.lm_to_dit_proj = nn.Linear(hidden, flow["hidden_size"])
-            self.res_to_dit_proj = nn.Linear(hidden, flow["hidden_size"])
-            self.fusion_concat_proj = nn.Linear(hidden * 2, hidden)
-            self.stop_proj = nn.Linear(hidden, hidden)
-            self.stop_head = nn.Linear(hidden, 2, bias=False)
+    def _snake(x, a):
+        s = mx.sin(a * x)
+        return x + (1.0 / (a + 1e-9)) * (s * s)
 
-    return CaramelAcousticModel()
+    def _cconv(x, w, b, pad: int, dil: int = 1, groups: int = 1):
+        if pad > 0:
+            x = mx.pad(x, [(0, 0), (pad, 0), (0, 0)])
+        return mx.conv1d(x, w, stride=1, padding=0, dilation=dil, groups=groups) + b
 
+    class CaramelVocoder:
+        def __init__(self, path: Path, rates: List[int]):
+            sd = {k: v.astype(mx.float32) for k, v in mx.load(str(path)).items()}
+            self.rates = rates
+            self.in0_w, self.in0_b, self.in0_g = sd["in0.w"], sd["in0.b"], int(sd["in0.w"].shape[0])
+            self.in1_w, self.in1_b = sd["in1.w"], sd["in1.b"]
+            self.blocks = []
+            for bi, stride in enumerate(rates):
+                bp = f"b{bi}"
+                pad = math.ceil(stride / 2)
+                rus = []
+                for ri, dil in enumerate((1, 3, 9)):
+                    rp = f"{bp}.r{ri}"
+                    rus.append((sd[f"{rp}.a0"], sd[f"{rp}.w1"], sd[f"{rp}.b1"], int(sd[f"{rp}.w1"].shape[0]),
+                                dil, 6 * dil, sd[f"{rp}.a2"], sd[f"{rp}.w3"], sd[f"{rp}.b3"]))
+                self.blocks.append((sd[f"{bp}.sr_scale"], sd[f"{bp}.sr_bias"], sd[f"{bp}.up_a"],
+                                    sd[f"{bp}.up_w"], sd[f"{bp}.up_b"], stride, pad * 2 - (stride % 2), rus))
+            self.out_a, self.out_w, self.out_b = sd["out.a"], sd["out.w"], sd["out.b"]
+            mx.eval(*sd.values())
 
-def _load_checkpoint(kit, model, path: Path) -> None:
-    """Fills the model from its file, where queries, keys and values, and gates and ups, are still apart."""
-    weights = {(k[len("feat_decoder."):] if k.startswith("feat_decoder.estimator.") else k): kit.cast(v, kit.dtype)
-               for k, v in kit.load(path).items()}
-    for joined, *apart in (("self_attn.qkv_proj", "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"),
-                           ("mlp.gate_up_proj", "mlp.gate_proj", "mlp.up_proj")):
-        for pre in [k[:-len(f"{apart[0]}.weight")] for k in weights if k.endswith(f".{apart[0]}.weight")]:
-            weights[f"{pre}{joined}.weight"] = kit.xp.concatenate([weights.pop(f"{pre}{name}.weight") for name in apart], axis=0)
-    kit.fill(model, weights)
+        def decode(self, latents, state: Optional[dict] = None) -> np.ndarray:
+            def causal(key, x, w, b, pad, groups=1, dil=1):
+                if state is not None:
+                    if key in state:
+                        x = mx.concatenate([state[key], x], axis=1)
+                    else:
+                        x = mx.pad(x, [(0, 0), (pad, 0), (0, 0)])
+                    state[key] = x[:, -pad:, :]
+                    pad = 0
+                return _cconv(x, w, b, pad=pad, dil=dil, groups=groups)
 
-
-class _Vocoder:
-    def __init__(self, kit, path: Path, rates: List[int]):
-        self.kit = kit
-        sd = {k: kit.cast(v, kit.float32) for k, v in kit.load(path).items()}
-
-        def conv(at: str, n: str = ""):
-            return kit.conv_weight(sd[f"{at}w{n}"]), kit.bias(sd[f"{at}b{n}"])
-
-        self.start, self.start_groups, self.widen, self.out = conv("in0."), int(sd["in0.w"].shape[0]), conv("in1."), conv("out.")
-        self.out_a = kit.per_channel(sd["out.a"])
-        self.blocks = []
-        for i, stride in enumerate(rates):
-            scale, shift, up_a, up_b = (kit.per_channel(sd[f"b{i}.{name}"]) for name in ("sr_scale", "sr_bias", "up_a", "up_b"))
-            units = [
-                (kit.per_channel(sd[f"{at}a0"]), conv(at, "1"), int(sd[f"{at}w1"].shape[0]), dilation, kit.per_channel(sd[f"{at}a2"]), conv(at, "3"))
-                for at, dilation in ((f"b{i}.r{ri}.", dilation) for ri, dilation in enumerate((1, 3, 9)))
-            ]
-            self.blocks.append((scale, shift, up_a, kit.upsample_weight(sd[f"b{i}.up_w"]), up_b, stride,
-                                math.ceil(stride / 2) * 2 - (stride % 2), units))
-        kit.eval(*sd.values())
-
-    def decode(self, latents, state: Optional[dict] = None) -> np.ndarray:
-        """The sound of some patches. `state` carries what the next call needs to go on without a seam."""
-        kit, xp, axis = self.kit, self.kit.xp, self.kit.time_axis
-
-        def snake(x, a):
-            s = xp.sin(a * x)
-            return x + (1.0 / (a + 1e-9)) * (s * s)
-
-        def causal(key, x, weights, groups: int = 1, dilation: int = 1):
-            pad = 6 * dilation
-            x = xp.concatenate([state[key], x], axis=axis) if state and key in state else kit.lead_in(x, pad)
-            if state is not None:
-                state[key] = kit.tail(x, pad)
-            return kit.conv(x, *weights, dilation, groups)
-
-        with kit.inference():
-            x = kit.conv(causal("in", kit.sound(latents), self.start, self.start_groups), *self.widen)
-            for i, (scale, shift, up_a, up_w, up_b, stride, trim, units) in enumerate(self.blocks):
-                x = kit.upsample(snake(x * scale + shift, up_a), up_w, stride)
-                tail = kit.tail(x, trim) if trim and state is not None else None
-                if trim:
-                    x = kit.span(x, None, -trim)
-                if tail is not None:
+            x = causal("in", latents.astype(mx.float32), self.in0_w, self.in0_b, 6, self.in0_g)
+            x = _cconv(x, self.in1_w, self.in1_b, pad=0)
+            for i, (sr_s, sr_b, up_a, up_w, up_b, stride, trim, rus) in enumerate(self.blocks):
+                x = _snake(x * sr_s + sr_b, up_a)
+                x = mx.conv_transpose1d(x, up_w, stride=stride, padding=0)
+                if state is not None and trim:
+                    tail = x[:, -trim:, :]
+                    x = x[:, :-trim, :]
                     if i in state:
-                        x = xp.concatenate([kit.span(x, None, trim) + state[i], kit.span(x, trim, None)], axis=axis)
+                        x = mx.concatenate([x[:, :trim, :] + state[i], x[:, trim:, :]], axis=1)
                     state[i] = tail
+                elif trim:
+                    x = x[:, :-trim, :]
                 x = x + up_b
-                for j, (a0, first, groups, dilation, a2, second) in enumerate(units):
-                    y = causal((i, j), snake(x, a0), first, groups, dilation)
-                    x = x + kit.conv(snake(y, a2), *second)
+                for j, (a0, w1, b1, g1, dil, pad, a2, w3, b3) in enumerate(rus):
+                    y = causal((i, j), _snake(x, a0), w1, b1, pad, g1, dil)
+                    x = x + _cconv(_snake(y, a2), w3, b3, pad=0)
                 if state is None:
-                    kit.eval(x)
-            x = xp.tanh(causal("out", snake(x, self.out_a), self.out))
-            kit.eval(x, state or {})
-            return kit.numpy(x.reshape(-1))
+                    mx.eval(x)
+            x = mx.tanh(causal("out", _snake(x, self.out_a), self.out_w, self.out_b, 6))
+            mx.eval(x, state or {})
+            return np.array(x[0, :, 0], dtype=np.float32)
 
+    class _MlxBackend:
+        backend_name = "mlx"
 
-class _Synthesizer:
-    def __init__(self, kit, wdir: Path):
-        self.kit, self.backend_name = kit, kit.name
-        self.cfg = json.loads((wdir / "config.json").read_text(encoding="utf-8"))
-        self.patch_size = int(self.cfg["patch_size"])
-        self.feat_dim = int(self.cfg["feat_dim"])
-        self.max_length = int(self.cfg["max_length"])
-        self.tokenizer = CaramelTokenizer(wdir / "tokenizer.json")
-        raw = kit.load(wdir / "voices.safetensors")
-        self.voices: Dict[str, Dict[str, object]] = {
-            v: {**{part: kit.cast(raw[f"{v}.{part}"], kit.dtype) for part in ("bk", "bv", "rk", "rv")}, "vec": kit.numpy(raw[f"{v}.vec"])}
-            for v in VOICES if f"{v}.bk" in raw
-        }
-        self.model = _acoustic_model(kit, self.cfg)
-        _load_checkpoint(kit, self.model, wdir / "model.safetensors")
-        self.vocoder = _Vocoder(kit, wdir / "vocoder.safetensors", self.cfg["vocoder_rates"])
-        self._steps: Dict[tuple, object] = {}
+        def __init__(self, wdir: Path):
+            if sys.platform == "darwin":
+                if hasattr(mx, "set_memory_limit"):
+                    mx.set_memory_limit(6 * 1024**3)
+                if hasattr(mx, "set_cache_limit"):
+                    mx.set_cache_limit(256 * 1024**2)
+            self.cfg = json.loads((wdir / "config.json").read_text(encoding="utf-8"))
+            self.patch_size = int(self.cfg["patch_size"])
+            self.feat_dim = int(self.cfg["feat_dim"])
+            self.max_length = int(self.cfg["max_length"])
+            self.tokenizer = CaramelTokenizer(wdir / "tokenizer.json")
+            raw_voices = mx.load(str(wdir / "voices.safetensors"))
+            self.voices: Dict[str, Dict[str, object]] = {
+                v: {
+                    "bk": raw_voices[f"{v}.bk"].astype(mx.bfloat16),
+                    "bv": raw_voices[f"{v}.bv"].astype(mx.bfloat16),
+                    "rk": raw_voices[f"{v}.rk"].astype(mx.bfloat16),
+                    "rv": raw_voices[f"{v}.rv"].astype(mx.bfloat16),
+                    "vec": np.array(raw_voices[f"{v}.vec"], dtype=np.float32),
+                }
+                for v in VOICES if f"{v}.bk" in raw_voices
+            }
+            self.model = CaramelAcousticModel(self.cfg)
+            self.model.load_checkpoint(wdir / "model.safetensors")
+            self.vocoder = CaramelVocoder(wdir / "vocoder.safetensors", self.cfg["vocoder_rates"])
+            self._flow_steps: Dict[int, object] = {}
+            self._ar_steps: Dict[Tuple[int, int], object] = {}
+            self._sched_cache: Dict[Tuple[int, str], tuple] = {}
 
-    def _kept(self, key: tuple, make):
-        """What `make` makes, once for each key."""
-        if key not in self._steps:
-            self._steps[key] = make()
-        return self._steps[key]
+        def _get_schedule(self, n_steps: int, schedule: str):
+            key = (n_steps, schedule)
+            if key not in self._sched_cache:
+                t_span, w_np, zero = _guidance_schedule(n_steps, schedule)
+                dts = mx.array(t_span[:-1] - t_span[1:], dtype=mx.float32)
+                ws = mx.array(w_np, dtype=mx.float32)
+                t_embs = self.model.estimator.time_table(t_span)
+                mx.eval(dts, ws, t_embs)
+                self._sched_cache[key] = (dts, ws, t_embs, zero)
+            return self._sched_cache[key]
 
-    def _schedule(self, n_steps: int, schedule: str) -> tuple:
-        kit = self.kit
-        t_span, weights, zero = _guidance_schedule(n_steps, schedule)
-        with kit.inference():
-            table = kit.array(t_span[:-1] - t_span[1:]), kit.array(weights), self.model.estimator.time_table(t_span)
-            kit.eval(*table)
-        return *table, zero
+        def _get_flow_step(self, batch_size: int = 1):
+            if batch_size not in self._flow_steps:
+                est, b = self.model.estimator, int(batch_size)
 
-    def _flow_step(self, b: int):
-        kit, xp, est = self.kit, self.kit.xp, self.model.estimator
+                def step(x, both_mu, t_emb, both_cond, w_s, dt_s):
+                    vel = est.velocity(x, both_mu, t_emb, both_cond)
+                    pos_v, neg_v = vel[:b], vel[b:]
+                    pf, nf = pos_v.astype(mx.float32).reshape(b, -1), neg_v.astype(mx.float32).reshape(b, -1)
+                    st = mx.sum(pf * nf, axis=1, keepdims=True) / (mx.sum(nf * nf, axis=1, keepdims=True) + 1e-8)
+                    base = neg_v * st.reshape(b, 1, 1).astype(pos_v.dtype)
+                    guided = base + (w_s * (pos_v - base).astype(mx.float32)).astype(pos_v.dtype)
+                    return x - dt_s.astype(x.dtype) * guided
 
-        def step(x, both_mu, t_emb, both_cond, w_s, dt_s):
-            vel = est.velocity(x, both_mu, t_emb, both_cond)
-            pos_v, neg_v = vel[:b], vel[b:]
-            pf, nf = kit.cast(pos_v, kit.float32).reshape(b, -1), kit.cast(neg_v, kit.float32).reshape(b, -1)
-            st = xp.sum(pf * nf, axis=1, keepdims=True) / (xp.sum(nf * nf, axis=1, keepdims=True) + 1e-8)
-            base = neg_v * kit.cast(st.reshape(b, 1, 1), pos_v.dtype)
-            guided = base + kit.cast(w_s * kit.cast(pos_v - base, kit.float32), pos_v.dtype)
-            return x - kit.cast(dt_s, x.dtype) * guided
+                self._flow_steps[batch_size] = mx.compile(step)
+            return self._flow_steps[batch_size]
 
-        return kit.compile(step)
+        def _get_ar_step(self, cache_len: int, batch_size: int = 1):
+            key = (cache_len, batch_size)
+            if key not in self._ar_steps:
+                m = self.model
+                nb, nr = len(m.base_lm.layers), len(m.residual_lm.layers)
 
-    def _frame_step(self, cache_len: int):
-        kit, xp, m = self.kit, self.kit.xp, self.model
-        nb, nr = len(m.base_lm.layers), len(m.residual_lm.layers)
+                def step(lm_h, pred_feat, pos, *caches):
+                    bk, bv = list(caches[:nb]), list(caches[nb:2 * nb])
+                    rk, rv = list(caches[2 * nb:2 * nb + nr]), list(caches[2 * nb + nr:])
+                    stop = mx.argmax(m.stop_head(nn.silu(m.stop_proj(lm_h))), axis=-1)
+                    emb = m.enc_to_lm_proj(m.feat_encoder(pred_feat[:, None, :, :]))
+                    idx = mx.arange(cache_len, dtype=mx.int32)
+                    mask = mx.where(idx <= pos, mx.array(0.0, dtype=mx.bfloat16),
+                                    mx.array(-1e9, dtype=mx.bfloat16))[None, None, None, :]
+                    nlm, nbk, nbv = m.base_lm.step(emb, bk, bv, pos, mask)
+                    nlm_q = m.fsq_layer(nlm)
+                    rin = m.fusion_concat_proj(mx.concatenate([nlm_q, emb], axis=-1))
+                    nres, nrk, nrv = m.residual_lm.step(rin, rk, rv, pos, mask)
+                    return (stop, nlm_q[:, 0, :], nres[:, 0, :], *nbk, *nbv, *nrk, *nrv)
 
-        def step(lm_h, patch, pos, *caches):
-            bk, bv = list(caches[:nb]), list(caches[nb:2 * nb])
-            rk, rv = list(caches[2 * nb:2 * nb + nr]), list(caches[2 * nb + nr:])
-            stop = xp.argmax(m.stop_head(kit.silu(m.stop_proj(lm_h))), axis=-1)
-            emb = m.enc_to_lm_proj(m.feat_encoder(patch[:, None, :, :]))
-            mask = kit.cache_mask(cache_len, pos)
-            nlm, nbk, nbv = m.base_lm.step(emb, bk, bv, pos, mask)
-            nlm_q = m.fsq_layer(nlm)
-            rin = m.fusion_concat_proj(xp.concatenate([nlm_q, emb], axis=-1))
-            nres, nrk, nrv = m.residual_lm.step(rin, rk, rv, pos, mask)
-            return (stop, nlm_q[:, 0, :], nres[:, 0, :], *nbk, *nbv, *nrk, *nrv)
+                self._ar_steps[key] = mx.compile(step)
+            return self._ar_steps[key]
 
-        return kit.compile(step)
+        def _prepare_prefix(self, text: str, voice: str, style: str, schedule: str):
+            prompt_text = f"({STYLES[style]}){text}" if STYLES[style] else text
+            text_ids = self.tokenizer.encode(prompt_text) + [AUDIO_START_ID]
+            v = self.voices[voice]
+            ref_prefix_len = int(v["bk"].shape[3])
+            prefix_len = ref_prefix_len + len(text_ids)
+            cap = min(4096, 6 * (len(text_ids) - 1) + 10)
+            cache_len = 512
+            while cache_len < prefix_len + cap + 4:
+                cache_len *= 2
+            cache_len = min(cache_len, self.max_length)
+            cap = min(cap, max(1, cache_len - prefix_len - 1))
 
-    def _prefix(self, text: str, voice: str, style: str):
-        kit, xp, m, v = self.kit, self.kit.xp, self.model, self.voices[voice]
-        text_ids = self.tokenizer.encode(f"({STYLES[style]}){text}" if STYLES[style] else text) + [AUDIO_START_ID]
-        ref_prefix_len = int(v["bk"].shape[3])
-        prefix_len = ref_prefix_len + len(text_ids)
-        cap = min(4096, 6 * (len(text_ids) - 1) + 10)
-        cache_len = 512
-        while cache_len < prefix_len + cap + 4:
-            cache_len *= 2
-        cache_len = min(cache_len, self.max_length)
-        cap = min(cap, max(1, cache_len - prefix_len - 1))
+            m = self.model
+            tok_mx = mx.array(np.array(text_ids, dtype=np.int32)[None, :], dtype=mx.int32)
+            text_emb = m.base_lm.embed_tokens(tok_mx)
+            enc_out, base_kvs = m.base_lm(text_emb, causal=True, past_kvs=(v["bk"], v["bv"]), pos_offset=ref_prefix_len)
+            lm_h = enc_out[:, -1, :]
 
-        text_emb = m.base_lm.embed_tokens(kit.tokens(text_ids))
-        enc_out, base_kvs = m.base_lm(text_emb, causal=True, past_kvs=(v["bk"], v["bv"]), pos_offset=ref_prefix_len)
-        res_in = m.fusion_concat_proj(xp.concatenate([enc_out, xp.zeros_like(enc_out)], axis=-1))
-        res_out, res_kvs = m.residual_lm(res_in, causal=True, past_kvs=(v["rk"], v["rv"]), pos_offset=ref_prefix_len)
-        caches = [kit.grow_cache(kv[part], cache_len - prefix_len) for kvs in (base_kvs, res_kvs) for part in (0, 1) for kv in kvs]
-        return enc_out[:, -1, :], res_out[:, -1, :], caches, prefix_len, cap, cache_len
+            res_in = m.fusion_concat_proj(mx.concatenate([enc_out, mx.zeros_like(enc_out)], axis=-1))
+            res_out, res_kvs = m.residual_lm(res_in, causal=True, past_kvs=(v["rk"], v["rv"]), pos_offset=ref_prefix_len)
+            res_h = res_out[:, -1, :]
 
-    def _frames(self, text: str, voice: str, seed: int, steps: int, style: str, schedule: str, b: int = 1):
-        """Frame after frame, the next patch of each of `b` takes and whether that take stops with it."""
-        kit, xp, m = self.kit, self.kit.xp, self.model
-        with kit.inference():
-            lm_h, res_h, caches, prefix_len, cap, cache_len = self._prefix(text, voice, style)
-            shape = 1, self.patch_size, self.feat_dim
-            prefix_cond = kit.zeros(shape)
-            if b > 1:
-                lm_h, res_h, prefix_cond, *caches = (kit.repeat(x, b) for x in (lm_h, res_h, prefix_cond, *caches))
-            noise = xp.concatenate([kit.noise(seed + k, (cap, *shape)) for k in range(b)], axis=1)
-            dts, ws, t_embs, zero = self._kept((steps, schedule), lambda: self._schedule(steps, schedule))
-            flow_step = self._kept(("flow", b), lambda: self._flow_step(b))
-            frame_step = self._kept(("frame", cache_len, b), lambda: self._frame_step(cache_len))
-            kit.eval(lm_h, res_h, prefix_cond, noise, *caches)
+            pad = cache_len - prefix_len
+            caches = (
+                *[mx.pad(kv[0], [(0, 0), (0, 0), (0, pad), (0, 0)]) for kv in base_kvs],
+                *[mx.pad(kv[1], [(0, 0), (0, 0), (0, pad), (0, 0)]) for kv in base_kvs],
+                *[mx.pad(kv[0], [(0, 0), (0, 0), (0, pad), (0, 0)]) for kv in res_kvs],
+                *[mx.pad(kv[1], [(0, 0), (0, 0), (0, pad), (0, 0)]) for kv in res_kvs],
+            )
+            prefix_cond = mx.zeros((1, self.patch_size, self.feat_dim), dtype=mx.bfloat16)
+            return lm_h, res_h, prefix_cond, caches, prefix_len, cap, cache_len
+
+        def _patches(self, text: str, voice: str, seed: int, steps: int, style: str, schedule: str):
+            lm_h, res_h, prefix_cond, caches, prefix_len, cap, cache_len = self._prepare_prefix(text, voice, style, schedule)
+            m = self.model
+            mx.random.seed(int(seed))
+            dts, ws, t_embs, zero = self._get_schedule(steps, schedule)
+            flow_step = self._get_flow_step(1)
+            ar_step = self._get_ar_step(cache_len, 1)
+            noise = mx.random.normal((cap, 1, self.patch_size, self.feat_dim), dtype=mx.bfloat16)
+            mx.eval(lm_h, res_h, prefix_cond, noise, *caches)
 
             for i in range(cap):
-                mu = xp.concatenate([m.lm_to_dit_proj(lm_h), m.res_to_dit_proj(res_h)], axis=-1).reshape(b, 2, -1)
-                both_mu = xp.concatenate([mu, xp.zeros_like(mu)], axis=0)
+                mu = mx.concatenate([m.lm_to_dit_proj(lm_h), m.res_to_dit_proj(res_h)], axis=-1).reshape(1, 2, -1)
+                both_mu = mx.concatenate([mu, mx.zeros_like(mu)], axis=0)
                 cp = m.estimator.cond_proj(prefix_cond)
-                both_cond = xp.concatenate([cp, cp], axis=0)
+                both_cond = mx.concatenate([cp, cp], axis=0)
                 x = noise[i]
                 for j in range(zero, steps):
                     x = flow_step(x, both_mu, t_embs[j], both_cond, ws[j], dts[j])
-                stop, lm_h, res_h, *caches = frame_step(lm_h, x, kit.position(prefix_len + i), *caches)
-                prefix_cond = x
-                kit.eval(stop, x, lm_h, res_h, *caches)
-                yield x, [i > 2 and flag == 1 for flag in stop.tolist()]
-
-    def synthesize_single(self, text: str, voice: str, seed: int, steps: int, style: str, schedule: str, best_of: int) -> np.ndarray:
-        kit, b = self.kit, max(1, min(4, int(best_of)))
-        with kit.inference():
-            takes, done, ends = [[] for _ in range(b)], [False] * b, []
-            for i, (patch, stops) in enumerate(self._frames(text, voice, seed, steps, style, schedule, b)):
-                for k in range(b):
-                    if not done[k]:
-                        takes[k].append(patch[k:k + 1])
-                        if stops[k]:
-                            done[k] = True
-                            ends.append(i + 1)
-                # once half of them are done, one that goes on for much longer has run away
-                if all(done) or len(ends) >= (b + 1) // 2 and i + 1 >= int(np.median(ends) * 1.35) + 4:
+                pred = x
+                out = ar_step(lm_h, pred, mx.array(prefix_len + i, dtype=mx.int32), *caches)
+                stop, lm_h, res_h, caches = out[0], out[1], out[2], out[3:]
+                prefix_cond = pred
+                mx.eval(stop, pred, lm_h, res_h, *caches)
+                yield pred
+                if i > 2 and int(stop[0].item()) == 1:
                     break
+
+        def synthesize_single(self, text: str, voice: str, seed: int, steps: int, style: str,
+                              schedule: str, best_of: int) -> np.ndarray:
+            b = max(1, min(4, int(best_of)))
+            if b == 1:
+                seq = list(self._patches(text, voice, seed, steps, style, schedule))
+                raw_cands = [(mx.concatenate(seq, axis=1), True)]
+            else:
+                lm_h, res_h, prefix_cond, caches, prefix_len, cap, cache_len = self._prepare_prefix(text, voice, style, schedule)
+                m = self.model
+                lm_h = mx.repeat(lm_h, b, axis=0)
+                res_h = mx.repeat(res_h, b, axis=0)
+                prefix_cond = mx.repeat(prefix_cond, b, axis=0)
+                caches = tuple(mx.repeat(c, b, axis=0) for c in caches)
+                noises = []
+                for k in range(b):
+                    mx.random.seed(int(seed) + k)
+                    noises.append(mx.random.normal((cap, 1, self.patch_size, self.feat_dim), dtype=mx.bfloat16))
+                noise = mx.concatenate(noises, axis=1)
+                dts, ws, t_embs, zero = self._get_schedule(steps, schedule)
+                flow_step = self._get_flow_step(b)
+                ar_step = self._get_ar_step(cache_len, b)
+                mx.eval(lm_h, res_h, prefix_cond, noise, *caches)
+
+                seqs = [[] for _ in range(b)]
+                done = [False] * b
+                finish_lens = []
+                runaway_cap = cap
+                for i in range(cap):
+                    mu = mx.concatenate([m.lm_to_dit_proj(lm_h), m.res_to_dit_proj(res_h)], axis=-1).reshape(b, 2, -1)
+                    both_mu = mx.concatenate([mu, mx.zeros_like(mu)], axis=0)
+                    cp = m.estimator.cond_proj(prefix_cond)
+                    both_cond = mx.concatenate([cp, cp], axis=0)
+                    x = noise[i]
+                    for j in range(zero, steps):
+                        x = flow_step(x, both_mu, t_embs[j], both_cond, ws[j], dts[j])
+                    pred = x
+                    out = ar_step(lm_h, pred, mx.array(prefix_len + i, dtype=mx.int32), *caches)
+                    stop, lm_h, res_h, caches = out[0], out[1], out[2], out[3:]
+                    prefix_cond = pred
+                    mx.eval(stop, pred, lm_h, res_h, *caches)
+                    stops = stop.tolist()
+                    for k in range(b):
+                        if not done[k]:
+                            seqs[k].append(pred[k:k + 1])
+                            if i > 2 and int(stops[k]) == 1:
+                                done[k] = True
+                                finish_lens.append(i + 1)
+                    if all(done):
+                        break
+                    if len(finish_lens) >= (b + 1) // 2:
+                        runaway_cap = min(cap, int(np.median(finish_lens) * 1.35) + 4)
+                    if i + 1 >= runaway_cap:
+                        break
+                raw_cands = [(mx.concatenate(seqs[k], axis=1), done[k]) for k in range(b)]
+
             decoded = []
-            for patches, stopped in zip(takes, done):
-                joined = kit.xp.concatenate(patches, axis=1)
-                wav = self.vocoder.decode(joined)
-                decoded.append((kit.numpy(joined), wav, stopped))
-            wav = decoded[_score_candidates(decoded, self.voices[voice]["vec"], SAMPLE_RATE)][1]
-            kit.free()
+            for patches_mx, stopped in raw_cands:
+                wav = self.vocoder.decode(patches_mx)
+                decoded.append((np.array(patches_mx.astype(mx.float32), dtype=np.float32), wav, stopped))
+            best_idx = _score_candidates(decoded, self.voices[voice]["vec"], SAMPLE_RATE)
+            wav = decoded[best_idx][1]
+            mx.clear_cache()
             return wav
 
-    def stream_single(self, text: str, voice: str, seed: int, steps: int, style: str, schedule: str) -> Iterator[np.ndarray]:
-        state: dict = {}
-        pending = []
-        for patch, stops in self._frames(text, voice, seed, steps, style, schedule):
-            pending.append(patch)
-            if len(pending) == 2:
-                yield self.vocoder.decode(self.kit.xp.concatenate(pending, axis=1), state)
-                pending.clear()
-            if stops[0]:
-                break
-        if pending:
-            yield self.vocoder.decode(pending[0], state)
+        def stream_single(self, text: str, voice: str, seed: int, steps: int, style: str, schedule: str) -> Iterator[np.ndarray]:
+            state: dict = {}
+            pending = []
+            for patch in self._patches(text, voice, seed, steps, style, schedule):
+                pending.append(patch)
+                if len(pending) == 2:
+                    yield self.vocoder.decode(mx.concatenate(pending, axis=1), state)
+                    pending.clear()
+            if pending:
+                yield self.vocoder.decode(pending[0], state)
+
+    return _MlxBackend(weights_dir)
+
+
+# ---------------------------------------------------------------------------
+# Backend 2: PyTorch (CUDA / MPS / CPU — Windows, Linux, Intel Mac)
+# ---------------------------------------------------------------------------
+
+def _build_torch_engine(weights_dir: Path, device_name: Optional[str] = None):
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    from safetensors.torch import load_file as st_load
+
+    if device_name:
+        device = torch.device(device_name)
+    elif torch.cuda.is_available():
+        device = torch.device("cuda")
+    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        device = torch.device("mps")
+    else:
+        device = torch.device("cpu")
+
+    # bfloat16 on CUDA/MPS; float32 on CPU for clean numeric & operator support
+    dtype = torch.bfloat16 if device.type in ("cuda", "mps") else torch.float32
+
+    def _rotate_half(x: torch.Tensor) -> torch.Tensor:
+        half = x.shape[-1] // 2
+        return torch.cat([-x[..., half:], x[..., :half]], dim=-1)
+
+    def _apply_rope(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor):
+        orig = q.dtype
+        qf, kf = q.float(), k.float()
+        return ((qf * cos) + (_rotate_half(qf) * sin)).to(orig), ((kf * cos) + (_rotate_half(kf) * sin)).to(orig)
+
+    class RMSNorm(nn.Module):
+        def __init__(self, hidden: int, eps: float):
+            super().__init__()
+            self.eps = eps
+            self.weight = nn.Parameter(torch.ones(hidden))
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            xf = x.float()
+            out = xf * torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + self.eps)
+            return out.to(x.dtype) * self.weight
+
+    class RotaryTable:
+        def __init__(self, head_dim: int, theta: float, max_pos: int, orig_max_pos: int,
+                     short_factor: List[float], long_factor: List[float], cache_len: int):
+            scale = max_pos / orig_max_pos
+            factor = math.sqrt(1.0 + math.log(scale) / math.log(orig_max_pos))
+            inv_freq = 1.0 / (theta ** (np.arange(0, head_dim, 2, dtype=np.float32) / head_dim))
+            ext = np.array(long_factor if max_pos > orig_max_pos else short_factor, dtype=np.float32)
+            freqs = np.outer(np.arange(cache_len, dtype=np.float32), 1.0 / ext) * inv_freq
+            angles = np.concatenate([freqs, freqs], axis=-1)
+            self.cos = torch.from_numpy(np.cos(angles) * factor).to(device=device, dtype=torch.float32)
+            self.sin = torch.from_numpy(np.sin(angles) * factor).to(device=device, dtype=torch.float32)
+
+        def slice(self, length: int, offset: int = 0):
+            return self.cos[offset:offset + length], self.sin[offset:offset + length]
+
+        def at(self, pos: int):
+            return self.cos[pos][None, None, None, :], self.sin[pos][None, None, None, :]
+
+    class Attention(nn.Module):
+        def __init__(self, hidden: int, heads: int, kv_heads: int, head_dim: int):
+            super().__init__()
+            self.heads = heads
+            self.kv_heads = kv_heads
+            self.head_dim = head_dim
+            self.q_dim = heads * head_dim
+            self.kv_dim = kv_heads * head_dim
+            self.repeat_kv = heads // kv_heads
+            self.qkv_proj = nn.Linear(hidden, self.q_dim + 2 * self.kv_dim, bias=False)
+            self.o_proj = nn.Linear(self.q_dim, hidden, bias=False)
+
+        def _expand_kv(self, k: torch.Tensor, v: torch.Tensor):
+            if self.repeat_kv == 1:
+                return k, v
+            return k.repeat_interleave(self.repeat_kv, dim=1), v.repeat_interleave(self.repeat_kv, dim=1)
+
+        def forward(self, x: torch.Tensor, rope, causal: bool, past_kv=None):
+            B, L, _ = x.shape
+            q, k, v = self.qkv_proj(x).split([self.q_dim, self.kv_dim, self.kv_dim], dim=-1)
+            q = q.view(B, L, self.heads, self.head_dim).transpose(1, 2)
+            k = k.view(B, L, self.kv_heads, self.head_dim).transpose(1, 2)
+            v = v.view(B, L, self.kv_heads, self.head_dim).transpose(1, 2)
+            if rope is not None:
+                q, k = _apply_rope(q, k, *rope)
+            if past_kv is not None:
+                k = torch.cat([past_kv[0], k], dim=2)
+                v = torch.cat([past_kv[1], v], dim=2)
+            ke, ve = self._expand_kv(k, v)
+            if causal and (L > 1 or past_kv is not None):
+                if past_kv is None:
+                    out = F.scaled_dot_product_attention(q, ke, ve, is_causal=True)
+                else:
+                    # Bottom-right causal mask matching prefix + L new query tokens
+                    k_len = ke.shape[2]
+                    past_len = k_len - L
+                    q_idx = torch.arange(L, device=x.device)[:, None] + past_len
+                    k_idx = torch.arange(k_len, device=x.device)[None, :]
+                    mask = torch.where(k_idx <= q_idx, 0.0, float("-inf")).to(q.dtype)[None, None, :, :]
+                    out = F.scaled_dot_product_attention(q, ke, ve, attn_mask=mask)
+            else:
+                out = F.scaled_dot_product_attention(q, ke, ve, is_causal=False)
+            return self.o_proj(out.transpose(1, 2).reshape(B, L, self.q_dim)), (k, v)
+
+        def step(self, x: torch.Tensor, rope, kc: torch.Tensor, vc: torch.Tensor, pos: int, mask: torch.Tensor):
+            B = x.shape[0]
+            q, k, v = self.qkv_proj(x).split([self.q_dim, self.kv_dim, self.kv_dim], dim=-1)
+            q = q.view(B, 1, self.heads, self.head_dim).transpose(1, 2)
+            k = k.view(B, 1, self.kv_heads, self.head_dim).transpose(1, 2)
+            v = v.view(B, 1, self.kv_heads, self.head_dim).transpose(1, 2)
+            if rope is not None:
+                q, k = _apply_rope(q, k, *rope)
+            kc[:, :, pos:pos + 1, :] = k
+            vc[:, :, pos:pos + 1, :] = v
+            ke, ve = self._expand_kv(kc[:, :, :pos + 1, :], vc[:, :, :pos + 1, :])
+            out = F.scaled_dot_product_attention(q, ke, ve, is_causal=False)
+            return self.o_proj(out.transpose(1, 2).reshape(B, 1, self.q_dim)), kc, vc
+
+    class SwiGLU(nn.Module):
+        def __init__(self, hidden: int, intermediate: int):
+            super().__init__()
+            self.intermediate = intermediate
+            self.gate_up_proj = nn.Linear(hidden, 2 * intermediate, bias=False)
+            self.down_proj = nn.Linear(intermediate, hidden, bias=False)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            g, u = self.gate_up_proj(x).split([self.intermediate, self.intermediate], dim=-1)
+            return self.down_proj(F.silu(g) * u)
+
+    class TransformerBlock(nn.Module):
+        def __init__(self, hidden: int, intermediate: int, heads: int, kv_heads: int, head_dim: int, eps: float):
+            super().__init__()
+            self.self_attn = Attention(hidden, heads, kv_heads, head_dim)
+            self.mlp = SwiGLU(hidden, intermediate)
+            self.input_layernorm = RMSNorm(hidden, eps=eps)
+            self.post_attention_layernorm = RMSNorm(hidden, eps=eps)
+
+        def forward(self, x, rope, causal: bool, past_kv=None):
+            h, kv = self.self_attn(self.input_layernorm(x), rope, causal, past_kv)
+            x = x + h
+            return x + self.mlp(self.post_attention_layernorm(x)), kv
+
+        def step(self, x, rope, kc, vc, pos: int, mask: torch.Tensor):
+            h, kc, vc = self.self_attn.step(self.input_layernorm(x), rope, kc, vc, pos, mask)
+            x = x + h
+            return x + self.mlp(self.post_attention_layernorm(x)), kc, vc
+
+    class TransformerStack(nn.Module):
+        def __init__(self, hidden: int, intermediate: int, layers: int, heads: int, kv_heads: int,
+                     head_dim: int, eps: float, vocab_size: int = 0, rope=None):
+            super().__init__()
+            if vocab_size > 0:
+                self.embed_tokens = nn.Embedding(vocab_size, hidden)
+            self.layers = nn.ModuleList(
+                [TransformerBlock(hidden, intermediate, heads, kv_heads, head_dim, eps) for _ in range(layers)]
+            )
+            self.norm = RMSNorm(hidden, eps=eps)
+            self._rope = rope
+
+        def forward(self, x, causal: bool = True, past_kvs=None, pos_offset: int = 0):
+            rope = self._rope.slice(x.shape[1], pos_offset) if self._rope is not None else None
+            kvs = []
+            for i, layer in enumerate(self.layers):
+                past = (past_kvs[0][i], past_kvs[1][i]) if past_kvs is not None else None
+                x, kv = layer(x, rope, causal, past)
+                kvs.append(kv)
+            return self.norm(x), kvs
+
+        def step(self, x, kcs, vcs, pos: int, mask: torch.Tensor):
+            rope = self._rope.at(pos) if self._rope is not None else None
+            nks, nvs = [], []
+            for i, layer in enumerate(self.layers):
+                x, kc, vc = layer.step(x, rope, kcs[i], vcs[i], pos, mask)
+                nks.append(kc)
+                nvs.append(vc)
+            return self.norm(x), nks, nvs
+
+    class BottleneckQuantizer(nn.Module):
+        def __init__(self, dim: int, latent_dim: int, scale: int):
+            super().__init__()
+            self.scale = float(scale)
+            self.in_proj = nn.Linear(dim, latent_dim, bias=True)
+            self.out_proj = nn.Linear(latent_dim, dim, bias=True)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            h = torch.tanh(self.in_proj(x))
+            return self.out_proj(torch.round(h * self.scale) / self.scale)
+
+    class PatchEncoder(nn.Module):
+        def __init__(self, cfg: dict, kv_heads: int, eps: float, rope, feat_dim: int):
+            super().__init__()
+            h = cfg["hidden_size"]
+            self.special_token = nn.Parameter(torch.zeros(1, 1, 1, h), requires_grad=False)
+            self.in_proj = nn.Linear(feat_dim, h, bias=True)
+            self.encoder = TransformerStack(h, cfg["intermediate_size"], cfg["num_layers"],
+                                            cfg["num_heads"], kv_heads, cfg["head_dim"], eps, rope=rope)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            B, T, P, _ = x.shape
+            h = self.in_proj(x)
+            cls = self.special_token.to(h.dtype).expand(B, T, 1, h.shape[-1])
+            out, _ = self.encoder(torch.cat([cls, h], dim=2).reshape(B * T, P + 1, h.shape[-1]), causal=False)
+            return out[:, 0, :].reshape(B, T, -1)
+
+    class TimeMLP(nn.Module):
+        def __init__(self, dim: int):
+            super().__init__()
+            self.linear_1 = nn.Linear(dim, dim, bias=True)
+            self.linear_2 = nn.Linear(dim, dim, bias=True)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.linear_2(F.silu(self.linear_1(x)))
+
+    class FlowEstimator(nn.Module):
+        def __init__(self, cfg: dict, kv_heads: int, eps: float, rope, feat_dim: int):
+            super().__init__()
+            h = cfg["hidden_size"]
+            self.hidden = h
+            self.in_proj = nn.Linear(feat_dim, h, bias=True)
+            self.cond_proj = nn.Linear(feat_dim, h, bias=True)
+            self.out_proj = nn.Linear(h, feat_dim, bias=True)
+            self.time_mlp = TimeMLP(h)
+            self.delta_time_mlp = TimeMLP(h)
+            self.decoder = TransformerStack(h, cfg["intermediate_size"], cfg["num_layers"],
+                                            cfg["num_heads"], kv_heads, cfg["head_dim"], eps, rope=rope)
+
+        def _sin_emb(self, val: float) -> torch.Tensor:
+            half = self.hidden // 2
+            freq = np.exp(np.arange(half, dtype=np.float32) * -(math.log(10000.0) / (half - 1)))
+            ang = 1000.0 * float(val) * freq
+            return torch.from_numpy(np.concatenate([np.sin(ang), np.cos(ang)])[None, :]).to(device=device, dtype=dtype)
+
+        def time_table(self, t_span: np.ndarray) -> torch.Tensor:
+            dt0 = self.delta_time_mlp(self._sin_emb(0.0))
+            return torch.stack([self.time_mlp(self._sin_emb(float(t))) + dt0 for t in t_span[:-1]], dim=0)[:, :, None, :]
+
+        def velocity(self, x: torch.Tensor, both_mu: torch.Tensor, t_emb: torch.Tensor, both_cond: torch.Tensor) -> torch.Tensor:
+            xp = self.in_proj(x)
+            seq = torch.cat([both_mu, t_emb.expand(both_mu.shape[0], 1, self.hidden), both_cond,
+                             torch.cat([xp, xp], dim=0)], dim=1)
+            hidden, _ = self.decoder(seq, causal=False)
+            return self.out_proj(hidden[:, both_cond.shape[1] + both_mu.shape[1] + 1:, :])
+
+    class CaramelAcousticModel(nn.Module):
+        def __init__(self, cfg: dict):
+            super().__init__()
+            b = cfg["backbone"]
+            lm_rope = RotaryTable(b["head_dim"], b["rope_theta"], b["max_pos"], b["rope_orig_max_pos"],
+                                  b["rope_short_factor"], b["rope_long_factor"], cfg["max_length"])
+            local_rope = RotaryTable(cfg["flow"]["head_dim"], b["rope_theta"], b["max_pos"], b["rope_orig_max_pos"],
+                                     b["rope_short_factor"], b["rope_long_factor"], 64)
+            self.base_lm = TransformerStack(b["hidden_size"], b["intermediate_size"], b["num_layers"],
+                                            b["num_heads"], b["num_kv_heads"], b["head_dim"], b["rms_eps"],
+                                            vocab_size=b["vocab_size"], rope=lm_rope)
+            self.residual_lm = TransformerStack(b["hidden_size"], b["intermediate_size"], b["residual_layers"],
+                                                b["num_heads"], b["num_kv_heads"], b["head_dim"], b["rms_eps"],
+                                                rope=None if b["residual_no_rope"] else lm_rope)
+            self.feat_encoder = PatchEncoder(cfg["encoder"], b["num_kv_heads"], b["rms_eps"], local_rope, cfg["feat_dim"])
+            self.estimator = FlowEstimator(cfg["flow"], b["num_kv_heads"], b["rms_eps"], local_rope, cfg["feat_dim"])
+            self.fsq_layer = BottleneckQuantizer(b["hidden_size"], cfg["fsq_dim"], cfg["fsq_scale"])
+            self.enc_to_lm_proj = nn.Linear(cfg["encoder"]["hidden_size"], b["hidden_size"], bias=True)
+            self.lm_to_dit_proj = nn.Linear(b["hidden_size"], cfg["flow"]["hidden_size"], bias=True)
+            self.res_to_dit_proj = nn.Linear(b["hidden_size"], cfg["flow"]["hidden_size"], bias=True)
+            self.fusion_concat_proj = nn.Linear(b["hidden_size"] * 2, b["hidden_size"], bias=True)
+            self.stop_proj = nn.Linear(b["hidden_size"], b["hidden_size"], bias=True)
+            self.stop_head = nn.Linear(b["hidden_size"], 2, bias=False)
+
+        def load_checkpoint(self, path: Path) -> None:
+            raw = st_load(str(path), device=str(device))
+            renamed = {(k[len("feat_decoder."):] if k.startswith("feat_decoder.estimator.") else k): v.to(dtype=dtype)
+                       for k, v in raw.items()}
+            fused, consumed = {}, set()
+            for k in list(renamed.keys()):
+                if k in consumed:
+                    continue
+                if k.endswith(".self_attn.q_proj.weight"):
+                    pre = k[:-len("q_proj.weight")]
+                    qk, kk, vk = pre + "q_proj.weight", pre + "k_proj.weight", pre + "v_proj.weight"
+                    fused[pre + "qkv_proj.weight"] = torch.cat([renamed[qk], renamed[kk], renamed[vk]], dim=0)
+                    consumed.update((qk, kk, vk))
+                elif k.endswith(".mlp.gate_proj.weight"):
+                    pre = k[:-len("gate_proj.weight")]
+                    gk, uk = pre + "gate_proj.weight", pre + "up_proj.weight"
+                    fused[pre + "gate_up_proj.weight"] = torch.cat([renamed[gk], renamed[uk]], dim=0)
+                    consumed.update((gk, uk))
+                elif not k.endswith((".self_attn.k_proj.weight", ".self_attn.v_proj.weight", ".mlp.up_proj.weight")):
+                    fused[k] = renamed[k]
+            self.load_state_dict(fused, strict=True)
+            self.to(device=device, dtype=dtype)
+            self.eval()
+
+    def _ch(t: torch.Tensor) -> torch.Tensor:
+        """Reshape a 1D or (1, 1, C) MLX channel parameter into PyTorch (1, C, 1)."""
+        return t.reshape(1, -1, 1).contiguous()
+
+    def _w_conv(t: torch.Tensor) -> torch.Tensor:
+        """Convert MLX conv1d weight (C_out, K, C_in//g) -> PyTorch (C_out, C_in//g, K)."""
+        return t.permute(0, 2, 1).contiguous()
+
+    def _w_deconv(t: torch.Tensor) -> torch.Tensor:
+        """Convert MLX conv_transpose1d weight (C_out, K, C_in) -> PyTorch (C_in, C_out, K)."""
+        return t.permute(2, 0, 1).contiguous()
+
+    def _snake(x: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+        s = torch.sin(a * x)
+        return x + (1.0 / (a + 1e-9)) * (s * s)
+
+    def _cconv(x: torch.Tensor, w: torch.Tensor, b: torch.Tensor, pad: int, dil: int = 1, groups: int = 1) -> torch.Tensor:
+        if pad > 0:
+            x = F.pad(x, (pad, 0))
+        return F.conv1d(x, w, bias=b, stride=1, padding=0, dilation=dil, groups=groups)
+
+    class CaramelVocoder:
+        def __init__(self, path: Path, rates: List[int]):
+            sd = {k: v.to(device=device, dtype=torch.float32) for k, v in st_load(str(path), device=str(device)).items()}
+            self.rates = rates
+            self.in0_w, self.in0_b, self.in0_g = _w_conv(sd["in0.w"]), sd["in0.b"].reshape(-1), int(sd["in0.w"].shape[0])
+            self.in1_w, self.in1_b = _w_conv(sd["in1.w"]), sd["in1.b"].reshape(-1)
+            self.blocks = []
+            for bi, stride in enumerate(rates):
+                bp = f"b{bi}"
+                pad = math.ceil(stride / 2)
+                rus = []
+                for ri, dil in enumerate((1, 3, 9)):
+                    rp = f"{bp}.r{ri}"
+                    rus.append((_ch(sd[f"{rp}.a0"]), _w_conv(sd[f"{rp}.w1"]), sd[f"{rp}.b1"].reshape(-1),
+                                int(sd[f"{rp}.w1"].shape[0]), dil, 6 * dil,
+                                _ch(sd[f"{rp}.a2"]), _w_conv(sd[f"{rp}.w3"]), sd[f"{rp}.b3"].reshape(-1)))
+                self.blocks.append((_ch(sd[f"{bp}.sr_scale"]), _ch(sd[f"{bp}.sr_bias"]), _ch(sd[f"{bp}.up_a"]),
+                                    _w_deconv(sd[f"{bp}.up_w"]), _ch(sd[f"{bp}.up_b"]),
+                                    stride, pad * 2 - (stride % 2), rus))
+            self.out_a, self.out_w, self.out_b = _ch(sd["out.a"]), _w_conv(sd["out.w"]), sd["out.b"].reshape(-1)
+
+        def decode(self, latents: torch.Tensor, state: Optional[dict] = None) -> np.ndarray:
+            def causal(key, x, w, b, pad, groups=1, dil=1):
+                if state is not None:
+                    if key in state:
+                        x = torch.cat([state[key], x], dim=2)
+                    else:
+                        x = F.pad(x, (pad, 0))
+                    state[key] = x[:, :, -pad:].clone()
+                    pad = 0
+                return _cconv(x, w, b, pad=pad, dil=dil, groups=groups)
+
+            with torch.inference_mode():
+                # Input latents are (B, T, C) -> transpose to (B, C, T)
+                x = latents.float().transpose(1, 2).contiguous()
+                x = causal("in", x, self.in0_w, self.in0_b, 6, self.in0_g)
+                x = _cconv(x, self.in1_w, self.in1_b, pad=0)
+                for i, (sr_s, sr_b, up_a, up_w, up_b, stride, trim, rus) in enumerate(self.blocks):
+                    x = _snake(x * sr_s + sr_b, up_a)
+                    x = F.conv_transpose1d(x, up_w, bias=None, stride=stride, padding=0)
+                    if state is not None and trim:
+                        tail = x[:, :, -trim:].clone()
+                        x = x[:, :, :-trim]
+                        if i in state:
+                            x = torch.cat([x[:, :, :trim] + state[i], x[:, :, trim:]], dim=2)
+                        state[i] = tail
+                    elif trim:
+                        x = x[:, :, :-trim]
+                    x = x + up_b
+                    for j, (a0, w1, b1, g1, dil, pad, a2, w3, b3) in enumerate(rus):
+                        y = causal((i, j), _snake(x, a0), w1, b1, pad, g1, dil)
+                        x = x + _cconv(_snake(y, a2), w3, b3, pad=0)
+                x = torch.tanh(causal("out", _snake(x, self.out_a), self.out_w, self.out_b, 6))
+                return x[0, 0, :].detach().cpu().numpy().astype(np.float32)
+
+    class _TorchBackend:
+        backend_name = f"torch:{device.type}"
+
+        def __init__(self, wdir: Path):
+            self.cfg = json.loads((wdir / "config.json").read_text(encoding="utf-8"))
+            self.patch_size = int(self.cfg["patch_size"])
+            self.feat_dim = int(self.cfg["feat_dim"])
+            self.max_length = int(self.cfg["max_length"])
+            self.tokenizer = CaramelTokenizer(wdir / "tokenizer.json")
+            raw_voices = st_load(str(wdir / "voices.safetensors"), device=str(device))
+            self.voices: Dict[str, Dict[str, object]] = {
+                v: {
+                    "bk": raw_voices[f"{v}.bk"].to(dtype=dtype),
+                    "bv": raw_voices[f"{v}.bv"].to(dtype=dtype),
+                    "rk": raw_voices[f"{v}.rk"].to(dtype=dtype),
+                    "rv": raw_voices[f"{v}.rv"].to(dtype=dtype),
+                    "vec": raw_voices[f"{v}.vec"].detach().cpu().float().numpy().astype(np.float32),
+                }
+                for v in VOICES if f"{v}.bk" in raw_voices
+            }
+            self.model = CaramelAcousticModel(self.cfg)
+            self.model.load_checkpoint(wdir / "model.safetensors")
+            self.vocoder = CaramelVocoder(wdir / "vocoder.safetensors", self.cfg["vocoder_rates"])
+            self._sched_cache: Dict[Tuple[int, str], tuple] = {}
+
+        def _get_schedule(self, n_steps: int, schedule: str):
+            key = (n_steps, schedule)
+            if key not in self._sched_cache:
+                t_span, w_np, zero = _guidance_schedule(n_steps, schedule)
+                dts = torch.from_numpy(t_span[:-1] - t_span[1:]).to(device=device, dtype=torch.float32)
+                ws = torch.from_numpy(w_np).to(device=device, dtype=torch.float32)
+                with torch.inference_mode():
+                    t_embs = self.model.estimator.time_table(t_span)
+                self._sched_cache[key] = (dts, ws, t_embs, zero)
+            return self._sched_cache[key]
+
+        def _flow_step(self, x: torch.Tensor, both_mu: torch.Tensor, t_emb: torch.Tensor,
+                       both_cond: torch.Tensor, w_s: torch.Tensor, dt_s: torch.Tensor, b: int) -> torch.Tensor:
+            vel = self.model.estimator.velocity(x, both_mu, t_emb, both_cond)
+            pos_v, neg_v = vel[:b], vel[b:]
+            pf, nf = pos_v.float().reshape(b, -1), neg_v.float().reshape(b, -1)
+            st = (pf * nf).sum(dim=1, keepdim=True) / ((nf * nf).sum(dim=1, keepdim=True) + 1e-8)
+            base = neg_v * st.reshape(b, 1, 1).to(pos_v.dtype)
+            guided = base + (w_s * (pos_v - base).float()).to(pos_v.dtype)
+            return x - dt_s.to(x.dtype) * guided
+
+        def _ar_step(self, lm_h: torch.Tensor, pred_feat: torch.Tensor, pos: int,
+                     bk: list, bv: list, rk: list, rv: list, mask: torch.Tensor):
+            m = self.model
+            stop = torch.argmax(m.stop_head(F.silu(m.stop_proj(lm_h))), dim=-1)
+            emb = m.enc_to_lm_proj(m.feat_encoder(pred_feat[:, None, :, :]))
+            nlm, nbk, nbv = m.base_lm.step(emb, bk, bv, pos, mask)
+            nlm_q = m.fsq_layer(nlm)
+            rin = m.fusion_concat_proj(torch.cat([nlm_q, emb], dim=-1))
+            nres, nrk, nrv = m.residual_lm.step(rin, rk, rv, pos, mask)
+            return stop, nlm_q[:, 0, :], nres[:, 0, :], nbk, nbv, nrk, nrv
+
+        def _prepare_prefix(self, text: str, voice: str, style: str, schedule: str):
+            prompt_text = f"({STYLES[style]}){text}" if STYLES[style] else text
+            text_ids = self.tokenizer.encode(prompt_text) + [AUDIO_START_ID]
+            v = self.voices[voice]
+            ref_prefix_len = int(v["bk"].shape[3])
+            prefix_len = ref_prefix_len + len(text_ids)
+            cap = min(4096, 6 * (len(text_ids) - 1) + 10)
+            cache_len = 512
+            while cache_len < prefix_len + cap + 4:
+                cache_len *= 2
+            cache_len = min(cache_len, self.max_length)
+            cap = min(cap, max(1, cache_len - prefix_len - 1))
+
+            m = self.model
+            tok_t = torch.tensor(text_ids, dtype=torch.long, device=device)[None, :]
+            text_emb = m.base_lm.embed_tokens(tok_t)
+            enc_out, base_kvs = m.base_lm(text_emb, causal=True, past_kvs=(v["bk"], v["bv"]), pos_offset=ref_prefix_len)
+            lm_h = enc_out[:, -1, :]
+
+            res_in = m.fusion_concat_proj(torch.cat([enc_out, torch.zeros_like(enc_out)], dim=-1))
+            res_out, res_kvs = m.residual_lm(res_in, causal=True, past_kvs=(v["rk"], v["rv"]), pos_offset=ref_prefix_len)
+            res_h = res_out[:, -1, :]
+
+            pad = cache_len - prefix_len
+            bk = [F.pad(kv[0], (0, 0, 0, pad)) for kv in base_kvs]
+            bv = [F.pad(kv[1], (0, 0, 0, pad)) for kv in base_kvs]
+            rk = [F.pad(kv[0], (0, 0, 0, pad)) for kv in res_kvs]
+            rv = [F.pad(kv[1], (0, 0, 0, pad)) for kv in res_kvs]
+            prefix_cond = torch.zeros((1, self.patch_size, self.feat_dim), device=device, dtype=dtype)
+            return lm_h, res_h, prefix_cond, bk, bv, rk, rv, prefix_len, cap, cache_len
+
+        def _patches(self, text: str, voice: str, seed: int, steps: int, style: str, schedule: str):
+            with torch.inference_mode():
+                lm_h, res_h, prefix_cond, bk, bv, rk, rv, prefix_len, cap, cache_len = self._prepare_prefix(text, voice, style, schedule)
+                m = self.model
+                gen = torch.Generator(device="cpu").manual_seed(int(seed))
+                noise = torch.randn((cap, 1, self.patch_size, self.feat_dim), generator=gen, dtype=torch.float32).to(device=device, dtype=dtype)
+                dts, ws, t_embs, zero = self._get_schedule(steps, schedule)
+                dummy_mask = torch.empty(0, device=device)
+
+                for i in range(cap):
+                    mu = torch.cat([m.lm_to_dit_proj(lm_h), m.res_to_dit_proj(res_h)], dim=-1).reshape(1, 2, -1)
+                    both_mu = torch.cat([mu, torch.zeros_like(mu)], dim=0)
+                    cp = m.estimator.cond_proj(prefix_cond)
+                    both_cond = torch.cat([cp, cp], dim=0)
+                    x = noise[i]
+                    for j in range(zero, steps):
+                        x = self._flow_step(x, both_mu, t_embs[j], both_cond, ws[j], dts[j], 1)
+                    pred = x
+                    stop, lm_h, res_h, bk, bv, rk, rv = self._ar_step(lm_h, pred, prefix_len + i, bk, bv, rk, rv, dummy_mask)
+                    prefix_cond = pred
+                    yield pred
+                    if i > 2 and int(stop[0].item()) == 1:
+                        break
+
+        def synthesize_single(self, text: str, voice: str, seed: int, steps: int, style: str,
+                              schedule: str, best_of: int) -> np.ndarray:
+            b = max(1, min(4, int(best_of)))
+            with torch.inference_mode():
+                if b == 1:
+                    seq = list(self._patches(text, voice, seed, steps, style, schedule))
+                    raw_cands = [(torch.cat(seq, dim=1), True)]
+                else:
+                    lm_h, res_h, prefix_cond, bk, bv, rk, rv, prefix_len, cap, cache_len = self._prepare_prefix(text, voice, style, schedule)
+                    m = self.model
+                    lm_h = lm_h.repeat(b, 1)
+                    res_h = res_h.repeat(b, 1)
+                    prefix_cond = prefix_cond.repeat(b, 1, 1)
+                    bk = [c.repeat(b, 1, 1, 1).clone() for c in bk]
+                    bv = [c.repeat(b, 1, 1, 1).clone() for c in bv]
+                    rk = [c.repeat(b, 1, 1, 1).clone() for c in rk]
+                    rv = [c.repeat(b, 1, 1, 1).clone() for c in rv]
+                    noises = []
+                    for k in range(b):
+                        gen = torch.Generator(device="cpu").manual_seed(int(seed) + k)
+                        noises.append(torch.randn((cap, 1, self.patch_size, self.feat_dim), generator=gen, dtype=torch.float32))
+                    noise = torch.cat(noises, dim=1).to(device=device, dtype=dtype)
+                    dts, ws, t_embs, zero = self._get_schedule(steps, schedule)
+                    dummy_mask = torch.empty(0, device=device)
+
+                    seqs = [[] for _ in range(b)]
+                    done = [False] * b
+                    finish_lens = []
+                    runaway_cap = cap
+                    for i in range(cap):
+                        mu = torch.cat([m.lm_to_dit_proj(lm_h), m.res_to_dit_proj(res_h)], dim=-1).reshape(b, 2, -1)
+                        both_mu = torch.cat([mu, torch.zeros_like(mu)], dim=0)
+                        cp = m.estimator.cond_proj(prefix_cond)
+                        both_cond = torch.cat([cp, cp], dim=0)
+                        x = noise[i]
+                        for j in range(zero, steps):
+                            x = self._flow_step(x, both_mu, t_embs[j], both_cond, ws[j], dts[j], b)
+                        pred = x
+                        stop, lm_h, res_h, bk, bv, rk, rv = self._ar_step(lm_h, pred, prefix_len + i, bk, bv, rk, rv, dummy_mask)
+                        prefix_cond = pred
+                        stops = stop.detach().cpu().tolist()
+                        for k in range(b):
+                            if not done[k]:
+                                seqs[k].append(pred[k:k + 1])
+                                if i > 2 and int(stops[k]) == 1:
+                                    done[k] = True
+                                    finish_lens.append(i + 1)
+                        if all(done):
+                            break
+                        if len(finish_lens) >= (b + 1) // 2:
+                            runaway_cap = min(cap, int(np.median(finish_lens) * 1.35) + 4)
+                        if i + 1 >= runaway_cap:
+                            break
+                    raw_cands = [(torch.cat(seqs[k], dim=1), done[k]) for k in range(b)]
+
+                decoded = []
+                for patches_t, stopped in raw_cands:
+                    wav = self.vocoder.decode(patches_t)
+                    decoded.append((patches_t.detach().cpu().float().numpy().astype(np.float32), wav, stopped))
+                best_idx = _score_candidates(decoded, self.voices[voice]["vec"], SAMPLE_RATE)
+                wav = decoded[best_idx][1]
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+                return wav
+
+        def stream_single(self, text: str, voice: str, seed: int, steps: int, style: str, schedule: str) -> Iterator[np.ndarray]:
+            state: dict = {}
+            pending = []
+            for patch in self._patches(text, voice, seed, steps, style, schedule):
+                pending.append(patch)
+                if len(pending) == 2:
+                    yield self.vocoder.decode(torch.cat(pending, dim=1), state)
+                    pending.clear()
+            if pending:
+                yield self.vocoder.decode(pending[0], state)
+
+    return _TorchBackend(weights_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -1095,9 +1521,9 @@ class CaramelEngine:
         else:
             chosen, detail = backend, ""
         if chosen == "mlx":
-            self._impl = _Synthesizer(_MlxKit(), self.weights_dir)
+            self._impl = _build_mlx_engine(self.weights_dir)
         elif chosen == "torch":
-            self._impl = _Synthesizer(_TorchKit(device), self.weights_dir)
+            self._impl = _build_torch_engine(self.weights_dir, device_name=device)
         else:
             suffix = f" ({detail})" if detail else ""
             raise RuntimeError(f"No Caramel-2 backend available. Install MLX (Apple Silicon) or PyTorch.{suffix}")
