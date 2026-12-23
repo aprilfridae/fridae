@@ -1,22 +1,12 @@
 //! Plan usage limits per (AI, account), persisted in `<work>/limits.json` via background probes and turn events.
 
 use std::{
-    collections::HashSet,
-    io::{BufRead, BufReader, Write},
-    path::PathBuf,
-    process::{Command, Stdio},
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    time::{Duration, Instant, SystemTime},
+    io::{BufRead, BufReader},
+    sync::mpsc,
 };
 
-use serde_json::{Map, Value, json};
 
 use crate::prelude::*;
-use crate::paths;
 
 static LOCK: Mutex<()> = Mutex::new(());
 

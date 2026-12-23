@@ -16,24 +16,10 @@
 //! says a version is out and opens the release page.
 
 use crate::prelude::*;
-use crate::paths::Start;
-use std::{
-    fs,
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::paths::{self, EXE_NAME, FORMER_REPO, OLD_EXE_NAME, PATHS, UPDATE_PUBKEY, UPDATE_REPO, VERSION};
+use crate::paths::{EXE_NAME, FORMER_REPO, OLD_EXE_NAME, UPDATE_PUBKEY, UPDATE_REPO, VERSION};
 
 /// The program in an unpacked update: `Fridae.exe`, `Fridae`, `Fridae.app/Contents/MacOS/Fridae`, or pre-rename names.
 fn program_in(folder: &Path) -> Option<PathBuf> {
@@ -264,7 +250,6 @@ pub fn pick_asset<'a>(assets: &'a [Value], build: Build, arch: &str) -> Option<&
 }
 
 fn http(seconds: u64) -> ureq::Agent {
-    use std::{collections::HashMap, sync::{LazyLock, Mutex}};
     use ureq::tls::{TlsConfig, TlsProvider};
     static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(Default::default);
     let mut map = lock(&AGENTS);

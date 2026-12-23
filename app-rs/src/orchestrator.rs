@@ -8,14 +8,7 @@
 //!    forks, and reverts await any in-flight capture (`awaitsCheckpointCapture`).
 
 use crate::prelude::*;
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Condvar, LazyLock, Mutex},
-    thread,
-    time::{Duration, Instant},
-};
 
-use serde_json::{Value, json};
 
 // ------------------------------------------------------------------ command receipt idempotency
 

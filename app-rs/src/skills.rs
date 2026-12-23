@@ -1,20 +1,7 @@
 //! Cross-AI skills catalog, per-message suggestions, import/note decisions, and weekly upkeep.
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-    process::Stdio,
-    sync::{
-        Arc, Condvar, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant, SystemTime},
-};
-
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::paths::{self, PATHS};
 
 const KEEP: Duration = secs(600);
 const LIMIT: Duration = secs(8);
@@ -259,7 +246,6 @@ fn catalog_args(ai: &str, kind: &str, project: Option<&str>, claude_config: Opti
 fn run(cmd: Command, limit: Duration) -> Option<String> { run_fed(cmd, limit, None) }
 
 fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>) -> Option<String> {
-    use crate::paths::Start;
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = cmd.start().ok()?;
     if let (Some(mut pipe), Some(input)) = (child.stdin.take(), input) {

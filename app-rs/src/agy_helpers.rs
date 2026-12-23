@@ -18,19 +18,11 @@
 //! working until agy says it stopped. Its image helper is not one of these: that is shown as the picture it makes
 //! (`antigravity::Turn`). Only reading: nothing here writes to agy's folder or talks to agy.
 
-use std::{
-    collections::{HashSet, VecDeque},
-    fs,
-    io::{Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime},
-};
+use std::io::{Seek, SeekFrom};
 
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::agents::{self, Agent};
+use crate::agents::Agent;
 use crate::helper_mirror::{self, Mirror, ShownBefore};
 
 /// One helper agy started, as its file says.

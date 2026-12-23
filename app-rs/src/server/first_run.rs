@@ -2,12 +2,10 @@
 //! empty start. It is decided once, the first time the app can tell: a brand-new install (no AI signed in, no project
 //! and no chat) gets the card, and any other install never does. The answer is kept in the settings file
 //! (`first_run`: "open" while the card shows, "done" once it is finished or skipped), so the card goes away for good.
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{agents, opencode, paths, projects};
+use crate::opencode;
 
 const KEY: &str = "first_run";
 static DONE: AtomicBool = AtomicBool::new(false);

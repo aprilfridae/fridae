@@ -4,31 +4,17 @@
 //! Stored atomically with `0600` permissions at `paths::private_dir().join("task-queue.json")`.
 //! All external commands run through `crate::paths::Start` to honour Fridae's global spawn lock.
 
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    fs,
-    io::Read,
-    path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        Arc, Condvar, LazyLock, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
-    thread,
-    time::{Duration, Instant},
-};
+use std::{path::Component, sync::mpsc};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::prelude::*;
 use crate::memory::clip_bytes;
 use crate::{
-    compact, headless,
-    paths::{self, Start},
-    projects, remote_common as rc,
-    store_util::{FileSig, atomic_write_json, backup_corrupt_file, clamp_chars, from_json_lenient, now_unix, opt_str, trimmed},
+    compact,
+    headless,
+    remote_common as rc,
+    store_util::{FileSig, atomic_write_json, backup_corrupt_file, from_json_lenient, now_unix, opt_str, trimmed},
     str_enum,
 };
 
@@ -887,7 +873,6 @@ impl QueueStore {
         state_filter: Option<&str>,
         project_filter: Option<&str>,
     ) -> Vec<u8> {
-        use std::io::Write;
         fn clean_s(o: Option<&str>) -> Option<&str> { o.trimmed() }
         let (agent_f, state_f, project_f) = (clean_s(agent_filter), clean_s(state_filter), clean_s(project_filter));
         let raw = self.all_written();

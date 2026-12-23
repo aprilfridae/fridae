@@ -28,17 +28,10 @@
 //! - Antigravity (`gemini`): not carried. Its conversation is a SQLite file whose workspace sits in a protobuf
 //!   inside it, which the app cannot rewrite without a SQLite library; it goes over as the text hand-over.
 
-use std::{
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
 
 use base64::Engine;
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::paths;
 
 /// The most a conversation's files may come to: a moving chat goes in one request of at most 64 MB
 /// (`remote_host::BODY_LIMIT`), base64 makes these a third bigger, and the chat's own events go too.

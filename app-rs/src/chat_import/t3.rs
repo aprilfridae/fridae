@@ -1,11 +1,6 @@
 use crate::prelude::*;
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-};
 
 use rusqlite::Connection;
-use serde_json::{Value, json};
 
 use super::{Found, Log, Roots, Session, claude_code, codex, has_table, name_or, read_only, time_of};
 

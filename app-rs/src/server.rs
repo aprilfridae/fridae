@@ -1,26 +1,29 @@
 //! The local server the window's page talks to. It only listens on 127.0.0.1
 //! and only answers requests that carry this run's secret token.
 
-use std::{
-    collections::HashMap,
-    fs,
-    io::{Cursor, Read, Write},
-    net::TcpListener,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{io::Cursor, net::TcpListener};
 
-use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::prelude::*;
 use crate::{
-    agents::{self, MODELS},
-    antigravity, attach, board, codex, cursor, expert_ai, media, opencode,
-    paths::{self, PATHS, VERSION},
-    plugin, projects, promo, promo_tab, remote_common as rc, textures, update, usage,
+    agents::MODELS,
+    antigravity,
+    attach,
+    board,
+    codex,
+    cursor,
+    expert_ai,
+    media,
+    opencode,
+    paths::VERSION,
+    plugin,
+    promo,
+    promo_tab,
+    remote_common as rc,
+    textures,
+    update,
+    usage,
 };
 
 // the diagnostic report (Settings › About) and the first run's welcome card
@@ -427,7 +430,6 @@ fn qplus(url: &str, key: &str) -> String { rc::query_param(url, key).map(|v| rc:
 /// Stale-While-Revalidate cache for Blender discovery (60s TTL, single-flight off-thread refresh so `/api/status`
 /// never stalls holding a global mutex across disk probes).
 fn blender_found() -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
     static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
     static REFRESHING: AtomicBool = AtomicBool::new(false);
     let cached = *lock(&CACHE);
@@ -1935,7 +1937,6 @@ static SERVING: AtomicUsize = AtomicUsize::new(0);
 struct Busy;
 impl Busy {
     fn take() -> Option<Busy> {
-        use std::sync::atomic::Ordering;
         SERVING.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| (n < MOST_AT_ONCE).then_some(n + 1)).ok().map(|_| Busy)
     }
 }

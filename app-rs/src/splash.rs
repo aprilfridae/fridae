@@ -7,14 +7,6 @@
 //! console window can appear. It uses nothing from `paths`, which would point at the download folder here.
 
 use crate::prelude::*;
-use crate::paths::Start;
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-    thread,
-    time::Duration,
-};
 
 use tao::{
     dpi::LogicalSize,

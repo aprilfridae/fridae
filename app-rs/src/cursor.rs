@@ -3,12 +3,24 @@
 //! Runs in an isolated per-chat workspace (`work/cursor/chats/<chat>`) with app-owned `CURSOR_CONFIG_DIR` /
 //! `CURSOR_DATA_DIR`, rebuilt allowlist/deny rules (`cli-config.json`), and disabled user MCP servers.
 
-use std::{collections::HashSet, env, fs, path::{Path, PathBuf}, process::Command, sync::{Mutex, atomic::{AtomicBool, Ordering}}, time::Instant};
-
-use serde_json::{Map, Value, json};
 
 use crate::prelude::*;
-use crate::{antigravity::Out, live::{app_data_dir, backoff_secs, debug_path, flush_thought, is_picture_tool, push_blocked, push_tool_out, push_unique, read_json_obj, run_captured}, paths, store_util::atomic_write_json_pretty};
+use crate::{
+    antigravity::Out,
+    live::{
+        app_data_dir,
+        backoff_secs,
+        debug_path,
+        flush_thought,
+        is_picture_tool,
+        push_blocked,
+        push_tool_out,
+        push_unique,
+        read_json_obj,
+        run_captured,
+    },
+    store_util::atomic_write_json_pretty,
+};
 
 /// Cached Cursor models, last probe time, and consecutive empty/failed probe count.
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));

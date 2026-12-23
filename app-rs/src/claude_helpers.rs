@@ -21,19 +21,9 @@
 //! shown working until Claude Code says it is finished. Only reading: nothing here writes to Claude Code's folder
 //! or talks to Claude Code.
 
-use std::{
-    collections::HashSet,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, Instant, SystemTime},
-};
-
-use serde_json::Value;
 
 use crate::prelude::*;
-use crate::agents::{self, Agent};
+use crate::agents::Agent;
 use crate::agy_helpers::{Reading, Shown, new_steps};
 use crate::helper_mirror::{self, Mirror, ShownBefore};
 

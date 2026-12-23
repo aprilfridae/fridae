@@ -12,14 +12,10 @@
 //! - Stopping: SIGTERM, SIGINT or SIGHUP (on Windows Ctrl+C, the console closed, signing out or shutting down) end it
 //!   as quitting the app does (`agents::shut_down`: every agent's turn ended, nothing left running).
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Seek, Write},
-    path::Path,
-    thread,
-    time::{Duration, Instant},
+    fs::{File, OpenOptions},
+    io::Seek,
 };
 
-use serde_json::{Value, json};
 
 use crate::prelude::*;
 use crate::remote_common as rc;
@@ -344,7 +340,6 @@ pub fn run(version: &str, args: &[String]) -> i32 {
 /// looks a few times a second. Elsewhere it waits for ever.
 #[cfg(unix)]
 pub(crate) fn sleep_until_stopped() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     static STOP: AtomicBool = AtomicBool::new(false);
     extern "C" fn on_stop(_: libc::c_int) {
         STOP.set(true);
@@ -362,7 +357,6 @@ pub(crate) fn sleep_until_stopped() {
 
 #[cfg(windows)]
 fn wait_for_done() {
-    use std::sync::atomic::Ordering;
     for _ in 0..200 {
         if DONE.get() {
             break;
@@ -381,7 +375,6 @@ fn wait_for_done() {
 /// way.
 #[cfg(windows)]
 pub(crate) fn sleep_until_stopped() {
-    use std::sync::atomic::Ordering;
     #[link(name = "kernel32", kind = "raw-dylib")]
     unsafe extern "system" {
         fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
@@ -410,7 +403,6 @@ pub(crate) fn sleep_until_stopped() {
 /// for `stopped`. Unbuilt here: written for Windows from its documented calls, and to be tried on Windows.
 #[cfg(windows)]
 fn watch_session_end() {
-    use std::sync::atomic::Ordering;
     type WndProc = extern "system" fn(isize, u32, usize, isize) -> isize;
     #[repr(C)]
     struct WndClassW {

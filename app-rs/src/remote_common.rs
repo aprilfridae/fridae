@@ -9,17 +9,10 @@
 //! against every code in the five minutes a code lasts.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
-    fs,
-    io::{self, BufRead},
+    io::BufRead,
     net::{IpAddr, TcpListener, TcpStream},
-    path::{Path, PathBuf},
-    sync::Mutex,
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub(crate) use crate::store_util::err_json;

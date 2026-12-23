@@ -5,12 +5,9 @@
 //! itself: it moves to "doing" when the chat starts working, and to "done" or "needs" when it stops. The window
 //! shows each working card's current step live.
 
-use std::{fs, path::PathBuf, sync::Mutex};
-
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{fridae_lock, paths};
+use crate::fridae_lock;
 
 pub const COLUMNS: [&str; 4] = ["todo", "doing", "needs", "done"];
 /// Reads and writes of the board file from this app go one at a time.

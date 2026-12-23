@@ -4,7 +4,6 @@
 //! Linux need no system `libsqlite3` headers and always ship with FTS5 enabled.
 
 use crate::prelude::*;
-use std::{fs, path::Path, time::Duration};
 
 use rusqlite::Connection;
 

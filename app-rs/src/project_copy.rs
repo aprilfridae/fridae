@@ -13,19 +13,14 @@
 //!   stay behind; the project's git history goes, but never over the other computer's own `.git/config` (its line
 //!   endings and file modes are that system's).
 use std::{
-    collections::HashMap,
-    fs,
-    io::{Read, Seek, SeekFrom, Write},
-    path::{Component, Path, PathBuf},
-    sync::Mutex,
+    io::{Seek, SeekFrom},
+    path::Component,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::prelude::*;
-use crate::projects;
 
 /// Folders that are downloaded or built again on each computer: never copied.
 const SKIP_DIRS: &[&str] = &["node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".gradle", ".next", ".turbo", ".parcel-cache", "build-out"];

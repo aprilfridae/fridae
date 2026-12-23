@@ -1,10 +1,9 @@
 //! The AIs and models experts and helpers run on: their names, the user's Setup > Experts table, and what a chat is told
 //! when a turn ran on another model than the one set.
 
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{agents, antigravity, codex, cursor, opencode, paths};
+use crate::{antigravity, codex, cursor, opencode};
 
 /// Settings key for "The Lead may pick an AI for a job".
 pub const LEAD_PICKS: &str = "lead_picks_ai";

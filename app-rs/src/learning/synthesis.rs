@@ -4,15 +4,10 @@
 //! the learning change history (`Knowledge/.fridae-learning/ledger.jsonl`), and recent notes
 //! without any external database. Every candidate passes `learning::scan::scan`.
 
-use std::collections::HashSet;
-use std::fs;
-use std::path::Path;
-
-use serde_json::{json, Value};
 
 use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, read_tail_text, scan_clean_parts};
 use crate::prelude::*;
-use crate::{categories, paths};
+use crate::categories;
 use crate::store_util::flat_ws;
 
 /// Maximum synthesized reflection patterns returned in a single pass.

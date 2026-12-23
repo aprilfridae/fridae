@@ -3,15 +3,8 @@
 //! user, the Dock icon bounces or the taskbar button flashes. Clicking a Mac notification brings the window forward
 //! and opens that chat. The setting `alerts` (on unless switched off) turns them off.
 
-use std::sync::{
-    Mutex, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
-
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::paths;
 
 /// The setting's key in the settings file: on unless set to false.
 pub const KEY: &str = "alerts";
@@ -126,7 +119,6 @@ fn notify(title: &str, body: &str, chat: &str) {
 /// Linux: `notify-send`, when the desktop has it.
 #[cfg(target_os = "linux")]
 fn notify(title: &str, body: &str, _chat: &str) {
-    use crate::paths::Start;
     let Some(exe) = paths::which("notify-send") else { return };
     let mut cmd = Command::new(exe);
     // (`--`: a title that starts with "-" is the title, never an option)
@@ -170,7 +162,6 @@ fn win_toast_script() -> &'static str {
 
 #[cfg(windows)]
 fn notify(title: &str, body: &str, _chat: &str) {
-    use crate::paths::Start;
     let (title, body) = (title.to_string(), body.to_string());
     thread::spawn(move || {
         let mut cmd = Command::new("powershell.exe");

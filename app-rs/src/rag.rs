@@ -1,23 +1,12 @@
 //! Knowledge index (RAG) service lifecycle, Light/Heavy mode management, setup steps, and query API.
 
 use crate::prelude::*;
-use crate::paths::{self, Start};
 use std::{
-    collections::HashMap,
-    fs,
-    io::{BufRead, BufReader, Read},
-    path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{
-        Arc, Condvar, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread,
-    time::{Duration, Instant},
+    io::{BufRead, BufReader},
+    process::ChildStdin,
+    sync::mpsc,
 };
 
-use serde_json::{Value, json};
 
 use crate::{agents::BUS, procs, promo::EngineLine, tool_child::{self, Install}};
 use crate::store_util::read_all;

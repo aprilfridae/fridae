@@ -4,7 +4,6 @@
 //! occurs exactly once. Each failure drops that item only. Checks 5 and 6 (duplicates, near-copies, names and
 //! categories) need the Python side and run in `rbx learn apply`.
 
-use serde_json::{json, Value};
 
 use super::{char_len as chars, parse_json_object};
 use crate::prelude::*;

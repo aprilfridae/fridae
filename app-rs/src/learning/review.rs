@@ -6,12 +6,9 @@ use crate::prelude::*;
 use crate::{
     agents::Writer,
     learning::validate::{self, Span},
-    paths::{self, PATHS},
     skill_usage::knowledge,
     store_util::flat_ws,
 };
-use serde_json::{Value, json};
-use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}, time::Duration};
 
 /// Reviewer system rules and output schema.
 pub const RULES: &str = include_str!("../text/reviewer.txt");

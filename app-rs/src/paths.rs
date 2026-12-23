@@ -5,18 +5,7 @@
 //! WORK  everything the tools and chats produce
 
 use crate::prelude::*;
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{
-        Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
 
-use serde_json::{Map, Value, json};
 
 /// The system's file and folder dialogs (rfd, or zenity/kdialog on Linux).
 pub mod dialog;
@@ -487,7 +476,6 @@ impl Start for Command {
     }
 
     fn run_output(&mut self) -> io::Result<process::Output> {
-        use std::process::Stdio;
         self.captured();
         self.start()?.wait_with_output()
     }
@@ -1628,18 +1616,15 @@ where
 
 /// Atomic temp+rename write of raw bytes without blocking `sync_all()`.
 pub(crate) fn write_atomic_fast_bytes(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
-    use std::io::Write;
     write_atomic_inner(path, private, false, false, |f| f.write_all(bytes))
 }
 
 /// Crash-safe atomic write of `bytes` to `path`.
 pub fn write_atomic_file(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
-    use std::io::Write;
     write_atomic_with(path, private, false, |f| f.write_all(bytes))
 }
 
 fn write_config(path: &Path, cfg: &Object) {
-    use std::io::Write;
     let is_main = path == config_file_ref();
     if let Ok(text) = serde_json::to_string_pretty(cfg)
         && write_atomic_with(path, false, true, |f| f.write_all(text.as_bytes())).is_ok()
@@ -1786,8 +1771,6 @@ pub const BROWSERS: [&str; 7] = ["msedge", "chrome", "google-chrome", "google-ch
 #[cfg(unix)]
 #[allow(clippy::disallowed_methods)] // single-threaded at boot before Start initializes
 pub fn capture_login_env() -> Vec<(String, String)> {
-    use std::io::Read;
-    use std::process::Stdio;
 
     const BEGIN: &str = "__FRIDAE_ENV_BEGIN__";
     const END: &str = "__FRIDAE_ENV_END__";

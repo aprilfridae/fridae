@@ -4,21 +4,9 @@
 //! (PyTorch). Weights (~2.4 GB) and an isolated runtime live under `<app_data>/tts/caramel-2/` beside
 //! `stt/` and `rag/`, so nothing is installed system-wide and speech never leaves this computer.
 use crate::prelude::*;
-use crate::paths::{self, Start};
 use crate::{agents::BUS, tool_child::{self, Install, Silent, Worker}};
-use crate::store_util::clamp_chars;
 use base64::Engine as _;
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Mutex, atomic::{AtomicU64, Ordering}},
-    thread,
-    time::{Duration, Instant},
-};
 
 pub const MODEL_ID: &str = "caramel-2";
 pub const MODEL_NAME: &str = "Caramel-2";

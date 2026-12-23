@@ -3,26 +3,16 @@
 //! `fridae.<tool>(...)` straight through Fridae's own permission-checked MCP dispatcher.
 
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
-    process::{Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
 };
 
-use serde_json::{Map, Value, json};
 
 use super::{max_len, opt_int, text, words, writes_threads};
 use crate::prelude::*;
 use crate::app_mcp::{
     Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, call_tool, exposure, fail, keys, listable, obj_schema, prop_int, prop_str_max, registry, tool_def,
 };
-use crate::paths::{self, Start};
 
 const MAX_CODE_CHARS: usize = 65_536;
 const DEFAULT_TIMEOUT_SECS: i64 = 30;

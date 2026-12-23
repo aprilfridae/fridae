@@ -4,21 +4,13 @@
 //! `Knowledge/<Category>/Skills/<slug>/SKILL.md`, with atomic writes, `.marketplace.json`
 //! provenance, `.archive/` uninstallation, a 6-hour disk cache, and an offline fallback catalog.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
-use std::io::{self, Read};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::prelude::*;
 use crate::categories;
 use crate::learning::scan::{self, Finding};
-use crate::paths::{self, PATHS};
 use crate::remote_common;
 use crate::store_util::opt_str;
 

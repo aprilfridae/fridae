@@ -7,23 +7,11 @@
 //! macOS `.app` code signing), verify every file's SHA-256 and size, and swap atomically.
 //! Upgrading the native binary automatically invalidates `ui-live` via `kit_hash`.
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
 
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::prelude::*;
-use crate::paths::{self, PATHS, VERSION};
+use crate::paths::VERSION;
 
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;

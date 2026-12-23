@@ -3,18 +3,10 @@
 use crate::prelude::*;
 use crate::{
     agents::BUS,
-    paths,
     plugin_registry::{
         dispatch,
         sdk::{Context, Event, Reply},
     },
-};
-use serde_json::{Value, json};
-use std::{
-    fs,
-    sync::{LazyLock, Mutex},
-    thread,
-    time::Duration,
 };
 
 const FEED: &str =

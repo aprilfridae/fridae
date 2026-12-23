@@ -6,18 +6,10 @@ pub(crate) use intent::{Access, turn_picks};
 
 use crate::prelude::*;
 use crate::paths::Start as _;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Mutex,
-    thread,
-};
 
-use serde_json::{Value, json};
 
 use crate::{
-    agents::{self, Ask},
-    paths, projects,
+    agents::Ask,
     promo::{self, AUDIO_EXT, VIDEO_EXT},
 };
 

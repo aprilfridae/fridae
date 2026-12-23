@@ -2,17 +2,11 @@
 //! system, each AI's program (found or not, its version as its own files say, and whether it is signed in), Roblox
 //! Studio and the plugin, Blender and git, and the errors chats showed since the app started. Every line is cleaned
 //! first: no keys or tokens, no email addresses, no home folder and no user name. No AI program is run to make it.
-use std::{collections::HashMap, fs, path::Path, sync::{LazyLock, Mutex}};
 
 use regex::Regex;
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{
-    agents::BUS,
-    paths::{self, VERSION},
-    plugin, store_util,
-};
+use crate::{agents::BUS, paths::VERSION, plugin, store_util};
 
 /// The most recent errors the report lists, and how much of each.
 const ERRORS: usize = 15;

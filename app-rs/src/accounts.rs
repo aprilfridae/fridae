@@ -1,17 +1,7 @@
 //! Secondary AI accounts: isolated config/home folders, per-account macOS keychains, and limit rollover.
 
-use std::{
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, LazyLock, Mutex},
-    time::{Duration, SystemTime},
-};
-
-use serde_json::{Map, Value, json};
 
 use crate::prelude::*;
-use crate::paths;
 
 pub const AIS: [&str; 5] = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
 pub const SETTING: &str = "second_accounts";
@@ -867,9 +857,6 @@ fn parent_its_own(dir: &Path, to: &Path) -> bool {
 
 #[cfg(windows)]
 fn junction(target: &Path, link: &Path) -> Result {
-    use crate::paths::Start;
-    use std::io::Read;
-    use std::time::Instant;
     let plain = |p: &Path| {
         let s = p.to_string_lossy().replace('/', "\\");
         s.strip_prefix(r"\\?\").owned().unwrap_or(s)

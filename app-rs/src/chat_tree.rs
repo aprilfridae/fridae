@@ -14,16 +14,11 @@
 //! - deleting the chat removes the folder and keeps the branch. T3 Code drops uncommitted changes there; Fridae
 //!   commits them on the branch first, so nothing a chat did is lost.
 
-use std::{
-    fs,
-    path::{Component, Path, PathBuf},
-};
+use std::path::Component;
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::prelude::*;
-use crate::{paths, projects};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatTree {

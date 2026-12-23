@@ -4,15 +4,9 @@
 //! own folder: a Roblox game's `Knowledge/Roblox/Games/<Game>`, any other project's `.fridae/notes`
 //! (categories.rs). Before the move into Knowledge the old `<home>/notes` is read.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
-
-use serde_json::{json, Value};
 
 use crate::prelude::*;
-use crate::{categories, paths::PATHS, projects};
+use crate::categories;
 
 const RULES_FILE: &str = "House rules.md";
 

@@ -1,12 +1,10 @@
 //! settings_read and settings_update: the app's identity and a short fixed list of app-wide preferences, each changed
 //! through the same code its Setup control runs (port of T3's environment_read and environment_preferences_update).
 
-use serde_json::{Map, Value, json};
 
 use super::{ai_name, opt_bool, opt_text, reads, words, writes_environment};
 use crate::prelude::*;
 use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, fail, tool_def};
-use crate::paths;
 
 /// The settings an agent may change: (argument, config key, Setup's words, guarded so always a card).
 const SETTABLE: [(&str, &str, &str, bool); 5] = [

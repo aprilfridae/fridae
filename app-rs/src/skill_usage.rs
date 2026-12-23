@@ -1,16 +1,9 @@
 //! Skill usage tracking, outcome telemetry, and idle cleanup (`Knowledge/.fridae-learning/skills.json`).
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    path::{MAIN_SEPARATOR_STR, Path, PathBuf},
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::path::MAIN_SEPARATOR_STR;
 
 use crate::prelude::*;
-use crate::paths;
 
 const STALE_AFTER: f64 = 14.0 * 86400.0;
 const ARCHIVE_AFTER: f64 = 30.0 * 86400.0;

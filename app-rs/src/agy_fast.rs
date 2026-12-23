@@ -6,19 +6,10 @@
 //! and exposes read-only tools only (`batch_search`, `quick_outline`, `read_slices`) in Ask-me mode or on sandboxed
 //! backends (Cursor, Codex).
 
-use std::{
-    fs,
-    io::{BufRead, BufReader, Write},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+use std::io::{BufRead, BufReader};
 
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::paths::{self, PATHS, Start};
 
 /// Key used inside every agent's `mcpServers` config and `--allowedTools` (`mcp__agy_fast`).
 pub const SERVER_NAME: &str = "agy_fast";

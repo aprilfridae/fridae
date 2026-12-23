@@ -3,13 +3,10 @@
 //! AI is told to end its turn, and the user's answer comes as their next message, sent by `answer` (the page's
 //! `POST /api/chat/answer`). One card at a time: while one is open, another is refused.
 
-use std::sync::Arc;
-
-use serde_json::{Map, Value, json};
 
 use super::{cut, opt_bool, opt_text, words, writes_threads};
 use crate::prelude::*;
-use crate::agents::{self, Agent, Ask, Sender};
+use crate::agents::{Agent, Ask, Sender};
 use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, fail, tool_def};
 use crate::store_util::flat_ws;
 

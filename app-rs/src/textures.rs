@@ -1,17 +1,12 @@
 //! Texture requests: a tool asks the user to make an image in their own Gemini
 //! chat, the window shows the prompt, and the copied image is handed back.
 
-use std::{collections::HashMap, fs, path::PathBuf, thread, time::Duration};
 
 use image::DynamicImage;
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::prelude::*;
-use crate::{
-    agents::{self, BUS},
-    paths,
-};
+use crate::agents::BUS;
 
 fn dir() -> PathBuf {
     paths::work("texture-requests")

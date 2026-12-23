@@ -1,18 +1,8 @@
 //! Running CLI turn process handle (`TurnProc`): PID/process group, lifecycle flags, and reap gate.
-use std::{
-    collections::HashSet,
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
-};
 
-use serde_json::Value;
 
 use crate::prelude::*;
-use crate::{live::Live, paths};
+use crate::live::Live;
 
 use super::{Agent, TurnPhase, lock_or_recover, working_helpers_of};
 

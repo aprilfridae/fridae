@@ -1,10 +1,6 @@
 //! Chat tools: chat_list, chat_search, chat_read, chat_launch, chat_send, chat_wait, chat_interrupt,
 //! chat_update, chat_organize, chat_configure, and chat_queue.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-use serde_json::{Map, Value, json};
 
 use super::projects::{not_found as project_not_found, path_of};
 use super::{
@@ -13,13 +9,13 @@ use super::{
     reads, starts_threads, text, words, writes_threads,
 };
 use crate::prelude::*;
-use crate::agents::{self, Agent, Ask, Sender};
+use crate::agents::{Agent, Ask, Sender};
 use crate::app_mcp::{
     Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, chat_link,
     fail, obj_schema, project_id, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, run_id,
     tool_def, trim_opt_str,
 };
-use crate::{chat_index, paths, projects};
+use crate::chat_index;
 use crate::store_util::flat_ws;
 
 const MAX_MESSAGE: usize = 120_000;

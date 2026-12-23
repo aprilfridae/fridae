@@ -1,24 +1,10 @@
 //! Local HTTP bridge to the Fridae Roblox Studio plugin (`studio/plugin/FridaeStudios.lua`).
 
 use crate::prelude::*;
-use crate::paths::Start;
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
-    thread,
-    time::{Duration, Instant},
-};
 
-use serde_json::{Value, json};
 use tiny_http::{Method, Server};
 
-use crate::{
-    agents,
-    paths::{self, PATHS},
-    server::{body_json, forbidden, head, is_local, send_json},
-};
+use crate::server::{body_json, forbidden, head, is_local, send_json};
 
 pub const PORT: u16 = 34931;
 const FILE_NAME: &str = "FridaeStudios.rbxmx";

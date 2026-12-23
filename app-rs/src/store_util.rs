@@ -2,20 +2,13 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
-    ffi::OsString,
-    fs,
     hash::{BuildHasherDefault, Hasher},
-    io::{BufReader, Read, Write},
-    path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    io::BufReader,
 };
 
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
 
 use crate::prelude::*;
-use crate::paths;
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Fx(u64);

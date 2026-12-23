@@ -1,18 +1,7 @@
 //! Single BM25 retrieval path across unified user memory and (for Roblox projects) bundled read-only guides.
 
-use std::{
-    cell::RefCell,
-    fs,
-    hash::Hasher,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::UNIX_EPOCH,
-};
+use std::{cell::RefCell, hash::Hasher};
 
-use serde_json::{Value, json};
 
 use super::MemoryStore;
 use crate::prelude::*;

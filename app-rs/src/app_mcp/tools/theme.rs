@@ -1,7 +1,6 @@
 //! theme_read and theme_set: Fridae's own built-in themes and its light, dark or system mode, applied to the open window
 //! at once (port of T3's appearance tools, without theme authoring).
 
-use serde_json::{Map, Value, json};
 
 use super::{opt_choice, reads, words, writes_environment};
 use crate::prelude::*;

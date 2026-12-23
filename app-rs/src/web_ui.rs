@@ -15,15 +15,8 @@
 //!   across `/api/web-auth`, `GET /?t=...`, and failed `X-Token` probes.
 //! - `/mcp` is strictly isolated on a dedicated internal `127.0.0.1:0` listener and NEVER served on the web listener.
 
-use std::{
-    collections::VecDeque,
-    net::{IpAddr, Ipv6Addr},
-    path::Path,
-    sync::RwLock,
-    time::Duration,
-};
+use std::net::{IpAddr, Ipv6Addr};
 
-use serde_json::Value;
 
 use crate::prelude::*;
 use crate::remote_common as rc;

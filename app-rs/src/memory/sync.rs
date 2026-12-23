@@ -4,15 +4,6 @@
 //! network (`primary_server_peer` + `remote_get` / `remote_post`) and keep a read-only local
 //! fallback cache updated via cursor-paginated pull-only sync (`entries: []`) for offline use.
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::Path,
-    sync::{Condvar, LazyLock, Mutex},
-    time::Duration,
-};
-
-use serde_json::{Map, Value, json};
 
 use super::{MemoryEntry, MemoryStore, local_node_id, now_ms};
 use crate::prelude::*;

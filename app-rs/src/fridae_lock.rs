@@ -5,13 +5,7 @@
 //! when its holder is gone (`is_stale`): never just because it looks old. Not re-entrant.
 
 use crate::prelude::*;
-use std::{
-    fs::{self, OpenOptions},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
-};
+use std::fs::OpenOptions;
 
 pub const WAIT: Duration = secs(5);
 pub const STALE: Duration = secs(10);

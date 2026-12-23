@@ -2,18 +2,7 @@
 //! int8 on the CPU). The model is fetched once, on the first voice message, into the app's own `stt` folder beside
 //! the knowledge index; the recording never leaves the computer.
 use crate::prelude::*;
-use crate::paths;
 use crate::{agents::BUS, attach, tool_child::{self, Install, Silent, Worker}};
-use crate::store_util::clamp_chars;
-use serde_json::{Value, json};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::Mutex,
-    thread,
-    time::Duration,
-};
 
 const MODEL: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 const MODEL_FILES: [&str; 4] = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"];

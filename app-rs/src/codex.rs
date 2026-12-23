@@ -3,27 +3,14 @@
 //!
 //! Tool servers and Fridae's toolbox are passed per-turn via `-c` overrides rather than workspace files.
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
-    io::{Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Instant, SystemTime},
-};
+use std::io::{Seek, SeekFrom};
 
-use serde_json::{Map, Value, json};
 
 use crate::prelude::*;
 use crate::claude_live::{binary_fingerprint, refresh_due};
 use crate::{
     antigravity::{Out, pictures_in},
     live::{is_http_server, is_link, is_picture_tool, push_tool_out, run_captured},
-    paths,
 };
 
 const BEGIN: &str = "# fridae-studios:begin (written by Fridae Studios; edit outside these two lines)";

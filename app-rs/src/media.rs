@@ -3,9 +3,7 @@
 
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
+    io::{Seek, SeekFrom},
 };
 
 use tiny_http::{Header, Response, StatusCode};

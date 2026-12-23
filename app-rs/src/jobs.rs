@@ -14,15 +14,8 @@
 //!   ends every job with all it started and answers `{"dropped": [..]}`. From the same lines the app knows which
 //!   tools' work was thrown away, and says so in the chat in one line.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::paths::{self, PATHS};
 
 /// How long the app waits for a kept process's tool server to say its jobs are gone. The server looks at the file
 /// five times a second and kills a job's processes 0.3 s after asking them to end.
@@ -58,7 +51,7 @@ const WHOLE_CAP: u64 = 4 * 1024 * 1024;
 
 /// As `read_from`, up to `cap`, and whether that was the whole file.
 fn read_capped(file: &Path, from: u64, cap: u64) -> Option<(String, u64, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     let mut bytes = Vec::new();
     let mut f = fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
@@ -175,7 +168,7 @@ static BEFORE_LEAVING: Mutex<Option<(PathBuf, Box<dyn Fn() + Send>)>> = Mutex::n
 /// rewrite. The handle holds the file's own lock while it does (a Mac and Linux: a tool server that takes it as it
 /// writes waits for it; Windows' lock would make that server's write fail instead, so none is taken there).
 fn leave(file: &Path, seen: u64, whole: bool, ours: &str) {
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::{Seek, SeekFrom};
     #[cfg(test)]
     if let Some((f, hook)) = BEFORE_LEAVING.lock().unwrap().as_ref()
         && f == file

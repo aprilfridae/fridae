@@ -15,30 +15,26 @@
 //! Runtime side effects (inbound HTTP webhook triggering, outbound delivery, Telegram polling,
 //! and live MCP injection) run on both desktop and headless builds when configured.
 
-use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    fs,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
-};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(test)]
 use std::ffi::OsString;
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::prelude::*;
 use crate::{
-    agents, paths, remote_common as rc, server_agents,
-    store_util::{backup_corrupt_bytes, clamp_chars, clean_opt_line, from_json_lenient, opt_str, parse_string_list, sanitize_single_line, set_bool},
+    remote_common as rc,
+    server_agents,
+    store_util::{
+        backup_corrupt_bytes,
+        clean_opt_line,
+        from_json_lenient,
+        opt_str,
+        parse_string_list,
+        sanitize_single_line,
+        set_bool,
+    },
     task_queue::{self, write_private_json_700},
 };
 
@@ -2446,10 +2442,8 @@ pub fn mcp_presets_json() -> Value {
 
 /// Runs a live MCP handshake + `tools/list` probe on a configured `McpIntegration`.
 pub fn test_mcp_integration(id: &str) -> Value {
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
+    use std::io::{BufRead, BufReader};
     use std::sync::mpsc;
-    use crate::paths::Start;
 
     let Some(srv) = with_store(|s| s.mcp_servers.iter().find(|m| m.id == id).cloned()) else {
         return err_json("MCP integration not found.");

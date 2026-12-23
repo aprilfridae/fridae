@@ -118,8 +118,6 @@ mod tray;
 mod window;
 
 use crate::prelude::*;
-use crate::paths::Start;
-use std::{env, fs, thread, time::Duration};
 
 
 use paths::{APP, PATHS, VERSION};

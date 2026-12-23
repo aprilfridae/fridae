@@ -2,10 +2,8 @@
 //! asks the table instead of naming AIs. Each entry is as measured or read for that AI's integration; DEVELOPING.md
 //! has the evidence. Tests pin the table, so a change to it is a decision, not a side effect.
 
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::paths;
 
 /// The run modes an AI keeps to by its own rules (its permission settings and flags), without the app watching.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -15,9 +15,7 @@ pub mod tools;
 mod e2e_tests;
 
 use crate::prelude::*;
-use std::sync::{Mutex, atomic::AtomicBool};
 
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 /// The toolbox's server name, as every AI is handed it (tools read `mcp__fridae__chat_launch`, etc.).

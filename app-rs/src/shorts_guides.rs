@@ -4,18 +4,8 @@
 //! Shares the exact JSON format with `python/rbxpromo/guides.py` so UI actions and AI MCP tool calls
 //! stay in lockstep, and watches `.receipts/` for MCP-created guides to emit the chat receipt card.
 use crate::prelude::*;
-use crate::{
-    agents::{self, BUS},
-    paths,
-};
+use crate::agents::BUS;
 use crate::store_util::now_unix;
-use serde_json::{Map, Value, json};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Mutex,
-    thread,
-};
 
 static LOCK: Mutex<()> = Mutex::new(());
 

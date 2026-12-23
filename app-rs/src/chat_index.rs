@@ -4,15 +4,8 @@
 //! messages themselves stay in the chats' database, where the few that are shown are looked up.
 
 use crate::prelude::*;
-use crate::{chat_db::ChatDb, paths, store_util::FxMap};
-use serde_json::{Value, json};
-use std::{
-    borrow::Cow,
-    fs,
-    ops::ControlFlow,
-    path::{Path, PathBuf},
-    sync::{LazyLock, Mutex, MutexGuard},
-};
+use crate::{chat_db::ChatDb, store_util::FxMap};
+use std::{borrow::Cow, ops::ControlFlow};
 
 const K1: f64 = 1.2;
 const B: f64 = 0.75;

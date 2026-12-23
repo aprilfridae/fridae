@@ -7,16 +7,11 @@
 //! scratchpad/notepad updates. Every output field passes `learning::scan::scan` before anything is
 //! applied or proposed through `rbx learn apply|propose`.
 
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex};
-
-use serde_json::{json, Value};
 
 use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, scan_clean_parts};
 use crate::prelude::*;
 use crate::agents::Writer;
 use crate::learning::{review, scan, validate};
-use crate::paths;
 use crate::store_util::flat_ws;
 
 /// Trigger mid-run trajectory consolidation after this many autonomous tool steps.

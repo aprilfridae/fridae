@@ -2,20 +2,9 @@
 //! leaving the user's `.git` untouched while honoring project `.gitignore` files.
 
 use crate::prelude::*;
-use crate::paths::{self, Start};
 use crate::store_util::read_capped;
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    fs,
-    io::Read,
-    path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Arc, Condvar, LazyLock, Mutex, Weak},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{path::Component, sync::Weak};
 
 const LIMIT: Duration = secs(15);
 const REST: Duration = secs(3600);

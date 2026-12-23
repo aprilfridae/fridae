@@ -2,9 +2,7 @@
 //! stands in the text it is said to come from.
 
 use crate::prelude::*;
-use crate::paths::{self, Start};
-use serde_json::{Value, json};
-use std::{io::{Read, Write}, process::Stdio, sync::mpsc, thread, time::Duration};
+use std::sync::mpsc;
 
 pub const PER_PART: usize = 3;
 const SEARCH_LIMIT: Duration = secs(15);

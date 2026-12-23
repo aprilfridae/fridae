@@ -4,20 +4,9 @@
 //! The card goes to the page as an `appcard` event on the chat; the answer comes back from the page over
 //! `POST /api/app-card`, never through the agent. A card's id is 16 random bytes and is bound to its chat.
 
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
-
-use serde_json::json;
 
 use super::{Failure, fail};
 use crate::prelude::*;
-use crate::agents;
 
 /// What the card says: a title naming the action ("Rename project"), one plain sentence, and the allow button's words
 /// ("Rename it"; the quieter button is always "Don't").

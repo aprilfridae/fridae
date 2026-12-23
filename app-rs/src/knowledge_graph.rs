@@ -2,15 +2,10 @@
 //! `{notes, links, categories}`, resolves `[[wikilinks]]`, and safely serves/opens note files.
 
 use crate::prelude::*;
-use crate::{paths::PATHS, projects};
-use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet, hash_map::DefaultHasher},
-    fs,
+    collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    path::{Component, Path, PathBuf},
-    sync::{Mutex, MutexGuard},
-    time::UNIX_EPOCH,
+    path::Component,
 };
 
 const NOTE_CAP: u64 = 4 * 1024 * 1024;

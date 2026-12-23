@@ -7,12 +7,9 @@ pub mod synthesis;
 pub mod trajectory;
 pub mod validate;
 
-use std::{collections::{HashMap, HashSet}, path::Path, sync::{Arc, LazyLock, Mutex}};
-
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{agents::{Agent, Sender, sender_of}, paths};
+use crate::agents::{Agent, Sender, sender_of};
 
 /// Review due thresholds and `/learn <source>` prompt template.
 pub const DUE_MESSAGES: usize = 10;
@@ -77,7 +74,7 @@ pub(crate) fn parse_json_object(raw_json: &str, allow_fallback: bool, matches: i
 }
 
 pub(crate) fn read_tail_text(path: &Path, max_bytes: u64) -> Option<(String, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     let mut f = fs::File::open(path).ok()?;
     let from = f.metadata().map(|m| m.len()).unwrap_or(0).saturating_sub(max_bytes);
     f.seek(SeekFrom::Start(from)).ok()?;

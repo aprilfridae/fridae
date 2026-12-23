@@ -4,10 +4,8 @@
 //! of each answer is written to stdout as one line. The key arrives in the environment only and is never printed.
 
 use crate::prelude::*;
-use std::io::{BufRead, Read, Write};
-use std::sync::{Arc, Condvar, Mutex};
+use std::io::BufRead;
 
-use serde_json::{Value, json};
 
 /// Request or answer headers, as (name, value).
 pub type Headers = Vec<(String, String)>;

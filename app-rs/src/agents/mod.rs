@@ -1,34 +1,22 @@
 //! Event bus, live/per-turn agent processes (`Kept`), and persisted chat lifecycle.
 
 use crate::prelude::*;
-use crate::paths::Start;
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    ffi::OsString,
-    fs,
-    io::{BufRead, BufReader, Write},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        Arc, Condvar, LazyLock, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
-};
+use std::io::{BufRead, BufReader};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
 
 use crate::{
     antigravity::{self, Out},
-    attach, board, carry,
+    attach,
+    board,
+    carry,
     claude_live::{self, Live},
-    codex, cursor, opencode,
-    paths::{self, PATHS},
-    plugin, projects,
-    store_util::clamp_chars,
-    textures, usage,
+    codex,
+    cursor,
+    opencode,
+    plugin,
+    textures,
+    usage,
 };
 
 pub const MAX_ATTACH: usize = 10;

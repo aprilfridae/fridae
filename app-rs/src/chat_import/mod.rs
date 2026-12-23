@@ -1,20 +1,12 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
     fs::File,
-    io::{self, BufRead, BufReader, Read},
-    path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
+    io::{BufRead, BufReader},
 };
 
 use rusqlite::{Connection, OpenFlags};
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{agents, chat_db::ChatDb, paths, projects};
+use crate::chat_db::ChatDb;
 
 mod claude_code;
 mod codex;

@@ -1,18 +1,12 @@
 //! Loss-free idempotent migration from legacy Knowledge/Vault/Notepad stores into unified memory.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::{Path, PathBuf},
-    sync::Once,
-};
+use std::{collections::BTreeSet, sync::Once};
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{MemoryEntry, MemoryKind, MemoryStore, clean_legacy_content, clip_bytes, clip_chars, local_node_id, now_ms};
 use crate::prelude::*;
-use crate::{categories, paths::{self, PATHS}, projects, remote_common};
+use crate::{categories, remote_common};
 
 const MARKER_FILE: &str = "migration.json";
 

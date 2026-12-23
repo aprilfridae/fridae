@@ -2,9 +2,7 @@
 //! Roblox Studio's scripts back by time through the Fridae plugin (saving the scripts as they are to disk first).
 
 use crate::prelude::*;
-use crate::{paths::{self, Start}, plugin, projects};
-use serde_json::Value;
-use std::{fs, path::{Path, PathBuf}};
+use crate::plugin;
 
 const MISSING_COMMIT: &str = "The checkpoint's commit is not in the project's git history any more, so nothing was undone.";
 pub const STUDIO_RESTARTED: &str = "Roblox Studio was restarted since that checkpoint, so its scripts cannot be put back";

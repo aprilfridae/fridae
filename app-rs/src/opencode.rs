@@ -7,21 +7,33 @@ use crate::prelude::*;
 #[cfg(test)]
 use crate::paths::Start;
 use std::{
-    collections::{HashMap, HashSet, VecDeque, hash_map::DefaultHasher},
-    env, fs, hash::{Hash, Hasher}, io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpStream}, path::{Path, PathBuf}, process::{Child, Command, Stdio},
-    sync::{Arc, LazyLock, Mutex, MutexGuard, atomic::{AtomicBool, Ordering}, mpsc},
-    time::{Duration, Instant},
+    collections::hash_map::DefaultHasher,
+    hash::{Hash, Hasher},
+    io::{BufRead, BufReader},
+    net::{SocketAddr, TcpStream},
+    sync::mpsc,
 };
 
 use base64::Engine;
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    antigravity::Out, compact::Failed,
-    live::{app_data_dir, backoff_secs, debug_env, is_http_server, is_picture_tool, push_blocked, push_tool_out, push_unique, run_captured, under_key},
-    paths, procs, store_util::{atomic_write_json_fast, atomic_write_json_pretty, clamp_chars},
+    antigravity::Out,
+    compact::Failed,
+    live::{
+        app_data_dir,
+        backoff_secs,
+        debug_env,
+        is_http_server,
+        is_picture_tool,
+        push_blocked,
+        push_tool_out,
+        push_unique,
+        run_captured,
+        under_key,
+    },
+    procs,
+    store_util::{atomic_write_json_fast, atomic_write_json_pretty},
 };
 
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));

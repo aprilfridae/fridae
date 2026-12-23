@@ -2,12 +2,19 @@
 //!
 //! Handles initialize/session lifecycle, permission gating (`decide`), turn update translation (`Turn`), and cancellation.
 
-use std::{collections::{HashMap, HashSet}, path::{Component, Path, PathBuf}, sync::{Arc, Mutex, Weak, mpsc}, time::{Duration, Instant, SystemTime}};
+use std::{
+    path::Component,
+    sync::{Weak, mpsc},
+};
 
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{antigravity::{self, Out}, live::{Line, Live, flush_thought, push_blocked, push_tool_out, push_unique, under_key}, opencode, paths, store_util::clamp_chars, usage};
+use crate::{
+    antigravity::{self, Out},
+    live::{Line, Live, flush_thought, push_blocked, push_tool_out, push_unique, under_key},
+    opencode,
+    usage,
+};
 
 /// ACP protocol version supported by Fridae.
 pub const PROTOCOL: u64 = 1;

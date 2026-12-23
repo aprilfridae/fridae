@@ -1,15 +1,7 @@
 use crate::prelude::*;
-use std::{
-    cell::Cell,
-    collections::{HashMap, HashSet},
-    fmt,
-    fs::File,
-    io::{BufReader, Read},
-    path::Path,
-};
+use std::{cell::Cell, fmt, fs::File, io::BufReader};
 
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
-use serde_json::{Value, json};
 
 use super::{Found, Log, Thread, by_id, name_or, time_of};
 

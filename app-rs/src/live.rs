@@ -4,17 +4,17 @@
 //! guards PID signalling/reaping under `ending`, and ends or hands over (`adopt_strays`) stray turns.
 
 use crate::prelude::*;
-use crate::paths::Start;
 use std::{
-    collections::VecDeque, ffi::OsString, io::{BufReader, Write}, path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU32, Ordering}, mpsc},
-    thread, time::{Duration, Instant},
+    io::BufReader,
+    process::ChildStdin,
+    sync::{
+        atomic::AtomicU32,
+        mpsc,
+    },
 };
 
-use serde_json::{Value, json};
 
-use crate::{antigravity::Out, paths, procs, store_util::clamp_chars};
+use crate::{antigravity::Out, procs};
 
 pub const CLOSE_WAIT: Duration = secs(5);
 pub const IDLE: Duration = secs(30 * 60);

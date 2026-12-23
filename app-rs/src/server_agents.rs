@@ -5,21 +5,15 @@
 //! worktree & concurrency policies, daily token budgets, circuit breakers, durable key-value
 //! Notepads, dialectic Reflections, and standing conversation threads.
 
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    fs, io,
-    path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
-};
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::prelude::*;
 use crate::{
-    agents, expert_ai, learning, paths, remote_common,
-    store_util::{atomic_write_json, clamp_chars, from_json_lenient, notepad_bytes, trim_opt},
+    expert_ai,
+    learning,
+    remote_common,
+    store_util::{atomic_write_json, from_json_lenient, notepad_bytes, trim_opt},
 };
 
 const FILE_NAME: &str = "server-agents.json";

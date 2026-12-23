@@ -1,23 +1,12 @@
 //! GitHub OAuth device sign-in and isolated git push (`PushRepo` + one-time `GIT_ASKPASS` `Trade`).
 
 use std::{
-    collections::HashMap,
-    fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader},
     net::{TcpListener, TcpStream},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
 };
 
-use serde_json::{Map, Value, json};
 
 use crate::prelude::*;
-use crate::paths;
 
 pub const GITHUB_CLIENT_ID: &str = "Ov23lioOCcFrnPqpNYTr";
 const SCOPES: &str = "repo read:user";

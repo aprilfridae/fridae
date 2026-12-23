@@ -1,18 +1,12 @@
 //! Finished promo cards, media serving, file reveal/save/caption actions, and Setup's Promo engine install.
 
 use crate::prelude::*;
-use crate::{agents::{self, BUS}, attach, paths::{self, Start}, tool_child::{self, Install}};
-use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    fs,
-    io::{BufRead, Read},
-    path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{LazyLock, Mutex},
-    thread,
-    time::{SystemTime, UNIX_EPOCH},
+use crate::{
+    agents::BUS,
+    attach,
+    tool_child::{self, Install},
 };
+use std::{io::BufRead, path::Component};
 
 pub const VIDEO_EXT: [&str; 4] = ["mp4", "mov", "mkv", "webm"];
 pub const AUDIO_EXT: [&str; 4] = ["mp3", "wav", "m4a", "ogg"];

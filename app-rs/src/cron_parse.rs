@@ -10,11 +10,10 @@
 //! - Manual: `"manual"`
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::prelude::*;
 use crate::routines::{Schedule, parse_cron};
-use crate::store_util::{clamp_chars, sanitize_single_line, trimmed};
+use crate::store_util::{sanitize_single_line, trimmed};
 
 pub const MAX_PIPELINE_STAGES: usize = 16;
 pub const MAX_STAGE_NAME_CHARS: usize = 100;

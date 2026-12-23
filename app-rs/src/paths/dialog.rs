@@ -6,7 +6,6 @@
 //! neither is installed the picker says so in the log and returns nothing (the window's typed path fields still work).
 
 use crate::prelude::*;
-use std::path::PathBuf;
 
 /// What the dialog asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,7 +92,6 @@ impl Dialog {
 
     #[cfg(target_os = "linux")]
     fn show(self, kind: Kind) -> Vec<PathBuf> {
-        use crate::paths::Start;
         let programs: [(&str, Vec<String>); 2] = [("zenity", zenity_args(&self, kind)), ("kdialog", kdialog_args(&self, kind))];
         for (name, args) in programs {
             let Some(program) = paths::which(name) else { continue };

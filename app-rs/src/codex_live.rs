@@ -4,14 +4,6 @@
 //! supports clean `turn/interrupt`, and delivers true mid-turn steering via `turn/steer` (with automatic
 //! recovery of any steer that races with `turn/completed`).
 
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
-
-use serde_json::{Value, json};
 
 use crate::prelude::*;
 use crate::acp::rpc_req;
@@ -19,7 +11,6 @@ use crate::{
     acp::Host,
     antigravity::{Out, pictures_in},
     live::{Live, is_picture_tool, push_tool_out},
-    paths,
 };
 
 const INIT_WAIT: Duration = secs(30);

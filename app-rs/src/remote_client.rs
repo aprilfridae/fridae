@@ -15,21 +15,12 @@
 //! app signed as Fridae is (ad hoc, not with an Apple Developer ID).
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader},
     net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
-    path::{Path, PathBuf},
-    sync::{
-        Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use native_tls::{TlsConnector, TlsStream};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::prelude::*;

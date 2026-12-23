@@ -1,13 +1,9 @@
 //! Per-turn token and cost usage logged to `work/usage.jsonl` (Claude, Gemini, ChatGPT, Cursor).
 
-use std::{
-    collections::HashMap, fs, io::{BufRead, BufReader, Write}, path::PathBuf, sync::{LazyLock, Mutex}, time::SystemTime,
-};
+use std::io::{BufRead, BufReader};
 
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::paths;
 
 static LOCK: Mutex<()> = Mutex::new(());
 static SESSION_COST: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);

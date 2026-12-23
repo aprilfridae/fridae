@@ -5,11 +5,6 @@
 //! handed the same key again, and is never written anywhere. App restart: all keys are new.
 
 use crate::prelude::*;
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant, SystemTime},
-};
 
 use base64::Engine;
 use sha2::{Digest, Sha256};
@@ -245,7 +240,6 @@ fn redact_with(raws: &[String], text: &str) -> Option<String> {
 }
 
 fn redact_value_with(raws: &[String], v: &mut Value) -> bool {
-    use serde_json::Value;
     match v {
         Value::String(s) => match redact_with(raws, s) {
             Some(r) => {

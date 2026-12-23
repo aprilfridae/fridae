@@ -1,14 +1,10 @@
 use crate::prelude::*;
 use std::{
-    collections::{HashMap, HashSet},
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
-    sync::LazyLock,
+    fs::File,
+    io::{Seek, SeekFrom},
 };
 
 use regex::Regex;
-use serde_json::{Value, json};
 
 use super::{Found, Log, PEEK_MOST, Session, each_line, from_fridae, has, in_parallel, modified, name_or, time_of};
 

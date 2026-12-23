@@ -15,17 +15,7 @@
 //! hooks already written into workspaces keep working): it starts in milliseconds and opens no console window.
 
 use crate::prelude::*;
-use crate::{
-    agents::{Agent, Ask},
-    paths,
-};
-use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{Read, Write},
-    path::PathBuf,
-    sync::Mutex,
-};
+use crate::agents::{Agent, Ask};
 
 static STEERED: Mutex<Vec<(String, String, Ask)>> = Mutex::new(Vec::new());
 
@@ -60,9 +50,6 @@ fn plain(id: &str) -> bool {
 }
 
 
-
-
-
 fn steer_file(agent: &str) -> Option<PathBuf> {
     plain(agent).then(|| paths::work("steer").join(format!("{agent}.jsonl")))
 }
@@ -90,7 +77,6 @@ pub fn take_steer(agent: &str) -> Vec<String> {
     let _ = fs::remove_file(&mine);
     text.lines().filter_map(|l| parse_json(l)).filter_map(|v| v.owned("text")).nonblank().collect()
 }
-
 
 
 /// What the user wrote to this chat while it worked and has not been shown yet ("" when nothing). Takes it, so it

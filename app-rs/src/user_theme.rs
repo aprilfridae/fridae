@@ -7,21 +7,9 @@
 //! - Window-level preferences in `appearance.json` (`transparent` WebView, `frameless_linux` for tiling WMs)
 //! - Instant reload on file save or Unix `SIGUSR2` (`pkill -i -USR2 fridae`)
 
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, UNIX_EPOCH},
-};
-
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{agents::BUS, paths};
+use crate::agents::BUS;
 
 /// Maximum bytes read from any single user stylesheet (guards against accidentally symlinking a huge file).
 const MAX_CSS_BYTES: u64 = 256 * 1024;

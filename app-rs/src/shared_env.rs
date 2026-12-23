@@ -5,16 +5,8 @@
 //! computer (GitHub CLI login, Fridae GitHub sign-in/PAT, provider keys in the environment or settings); anything
 //! the user adds below overrides it. The file is readable from every directory by design, but agents may not edit it.
 
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
-
-use serde_json::Value;
 
 use crate::prelude::*;
-use crate::paths;
 
 /// Environment variable naming the shared file in every agent process.
 pub const ENV_VAR: &str = "FRIDAE_SHARED_ENV";

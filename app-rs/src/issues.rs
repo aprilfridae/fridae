@@ -61,11 +61,9 @@ mod tests {
 
 mod providers;
 use crate::prelude::*;
-use crate::{github, paths, projects};
+use crate::github;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path};
 
 #[derive(Serialize, Deserialize, Default)]
 struct Connection {

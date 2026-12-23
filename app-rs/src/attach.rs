@@ -1,17 +1,11 @@
 //! Files the user pastes, drops or picks, and pictures shown in the chat.
 
-use std::{
-    collections::HashMap, fs, io::{Cursor, Read, Seek, SeekFrom, Write}, path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, atomic::{AtomicUsize, Ordering}},
-    time::{Duration, Instant, SystemTime},
-};
+use std::io::{Cursor, Seek, SeekFrom};
 
 use base64::Engine;
 use regex::Regex;
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::paths;
 
 /// Maximum attachment size (10 GB) — creative workflows routinely handle huge stems, renders, PSDs, and videos.
 pub const MAX_BYTES: u64 = 10_000_000_000;

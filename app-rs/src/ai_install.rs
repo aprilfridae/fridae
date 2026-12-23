@@ -6,13 +6,7 @@
 //! installer's exit code, says whether it worked. Signing in stays the AI's own, as before.
 
 use crate::prelude::*;
-use crate::paths::{self, Start};
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
-use std::io::Read;
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::process::ExitStatus;
 
 /// Each maker's installer on a Mac or Linux, as its install page gives it (checked 2026-11-30): Anthropic's
 /// (code.claude.com/docs/en/setup), Google's (antigravity.google/docs/cli/install), OpenAI's (the Codex README),

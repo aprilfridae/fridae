@@ -1,23 +1,12 @@
 //! Claude Code stream-json protocol layer over `live::Live`.
 
-use std::{
-    fs,
-    path::PathBuf,
-    process::Command,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Instant, SystemTime},
-};
 #[cfg(test)]
 use std::time::Duration;
 
-use serde_json::{Value, json};
 
 pub use crate::live::{CLOSE_WAIT, IDLE, KEEP, Line, Live};
 use crate::prelude::*;
-use crate::{live::backoff_secs, paths};
+use crate::live::backoff_secs;
 
 const REFRESH_TTL_SECS: u64 = 5 * 60;
 const BINARY_CHECK_SECS: u64 = 30;

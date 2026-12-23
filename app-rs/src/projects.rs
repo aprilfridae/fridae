@@ -1,21 +1,8 @@
 //! Project registry, kind/box detection, safe git operations, checkpoints, and Trash removal.
 
 use crate::prelude::*;
-use crate::paths::Start;
-use std::{
-    collections::HashMap,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{LazyLock, Mutex},
-    thread,
-    time::{Duration, Instant, SystemTime},
-};
 
-use serde_json::{Value, json};
 
-use crate::paths::{self, PATHS};
 use crate::store_util::read_capped;
 
 /// Safe git flags: disable hooks, fsmonitor, gpg signing, pager, and `ext::` transport helpers.
@@ -35,7 +22,6 @@ pub const BIBLE: &str = "PROJECT.md";
 pub const OLD_BIBLE: &str = "GAME.md";
 
 pub fn git_installed() -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
     static FOUND: AtomicBool = AtomicBool::new(false);
     static LAST_MISS: Mutex<Option<Instant>> = Mutex::new(None);
     if FOUND.load(Ordering::Relaxed) {

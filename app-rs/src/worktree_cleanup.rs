@@ -15,26 +15,13 @@
 //! The sweep runs from a background watcher started by the app (desktop and headless), wakes after a chat turn
 //! ends, and can also be called directly with [`sweep_merged`] (used by regression tests).
 
-use std::{
-    collections::HashSet,
-    fs,
-    path::{Component, Path, PathBuf},
-    sync::{
-        Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
-};
+use std::path::Component;
 
-use serde_json::json;
 
 use crate::prelude::*;
 use crate::{
-    agents,
     chat_db::{ChatDb, ChatRecord},
     chat_tree::{self, ChatTree},
-    projects,
 };
 
 const DEFAULT_INTERVAL: Duration = secs(300);

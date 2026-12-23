@@ -7,22 +7,9 @@
 //! without ever overwriting user-authored skills or personal notes.
 
 use crate::prelude::*;
-use crate::{agents, paths};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    io::{self, Read, Write},
-    path::{Component, Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
+use std::{collections::BTreeSet, path::Component};
 
 pub const DEFAULT_REPO: &str = "aprilfridae/fridae-vault";
 pub const DEFAULT_BRANCH: &str = "main";

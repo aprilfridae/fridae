@@ -10,19 +10,7 @@
 //! processes there are ended with `taskkill /T` as before).
 
 use crate::prelude::*;
-#[cfg(any(not(target_os = "linux"), test))]
-use crate::paths::Start;
-#[cfg(any(not(target_os = "linux"), test))]
-use std::process::Command;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Mutex,
-    thread,
-    time::{Duration, Instant},
-};
 
-use serde_json::{Value, json};
 
 static LOCK: Mutex<()> = Mutex::new(());
 

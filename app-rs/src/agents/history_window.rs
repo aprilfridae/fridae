@@ -1,6 +1,5 @@
 //! Presentation only. Cursors and rewind indices refer to the original log.
 use crate::prelude::*;
-use serde_json::{Value, json};
 
 pub(super) const PAGE: usize = 256;
 /// The events that say how a chat stands: a page starts with the latest of each from before it.

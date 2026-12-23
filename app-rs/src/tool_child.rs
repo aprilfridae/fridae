@@ -1,19 +1,14 @@
 //! The Python tools' children that run for a while: installs that report their steps, and workers that stay loaded
 //! between requests.
 use std::{
-    io::{self, BufRead, BufReader, Read, Write},
-    process::{Child, Command, ExitStatus, Stdio},
-    sync::{Arc, Mutex, mpsc},
-    thread,
-    time::{Duration, Instant},
+    io::{BufRead, BufReader},
+    process::ExitStatus,
+    sync::mpsc,
 };
 
-use serde_json::Value;
 
 use crate::prelude::*;
 use crate::{
-    paths::{self, Start},
-    prelude::*,
     procs,
     promo::{EngineLine, kill_tree},
     store_util::read_all,

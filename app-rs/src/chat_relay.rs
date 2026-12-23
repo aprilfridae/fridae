@@ -6,28 +6,19 @@
 //! agents running on the server OR on any other paired computer can list, read, message, wait for,
 //! launch, or interrupt chats across computers — even behind NAT or without inbound ports.
 
-use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    path::{Path, PathBuf},
-    sync::{
-        Arc, Condvar, LazyLock, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
 #[cfg(test)]
 use std::fs;
 
 use serde::Serialize;
-use serde_json::{Map, Value, json};
 
 use crate::prelude::*;
 use crate::app_mcp::tools::chats::{NOT_IN_VIEW, Part, read_part};
 use crate::{
-    agents::{self, Agent, Ask, Sender},
+    agents::{Agent, Ask, Sender},
     app_mcp::{access, chat_link, project_id, run_id},
     memory::{encode_query_component, local_node_id, now_ms, sync as mem_sync},
-    paths, remote_common as rc, store_util,
+    remote_common as rc,
+    store_util,
 };
 
 pub const SEP: char = '~';

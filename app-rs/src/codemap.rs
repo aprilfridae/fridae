@@ -11,16 +11,6 @@
 //! in the map's `state.json`, and a chat goes on without the map.
 
 use crate::prelude::*;
-use crate::paths::{self, Start};
-use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    process::Stdio,
-    sync::{LazyLock, Mutex},
-    thread,
-    time::{Duration, Instant},
-};
 
 /// A project built this recently is not built again for a turn's end (a chat that answers quickly, many chats at once).
 const AGAIN_AFTER: Duration = secs(60);

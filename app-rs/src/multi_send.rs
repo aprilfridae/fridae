@@ -6,12 +6,9 @@
 //! Planning (validation, prompt text, titles, flags) is kept separate from launching, so the rules can be tested
 //! without starting any AI, and the whole request is idempotent through `orchestrator::RECEIPTS`.
 
-use std::{collections::HashSet, path::Path, sync::Arc, thread};
-
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{agents, orchestrator::CommandReceipts, paths, projects};
+use crate::orchestrator::CommandReceipts;
 use crate::store_util::trim_opt;
 
 const MIN_TARGETS: usize = 2;

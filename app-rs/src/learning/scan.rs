@@ -4,12 +4,9 @@
 
 use crate::prelude::*;
 use crate::store_util::flat_ws;
-use std::sync::LazyLock;
 
 use regex::Regex;
 
-use std::collections::HashMap;
-use std::sync::Mutex;
 
 /// One thing the scan found: its `kind` ("secret", "injection" or "exfil") and `what`, in a few words (a secret is
 /// never repeated in it).

@@ -11,23 +11,12 @@
 //!   background), `on_chat_settled` stops `stopOnSettle` scripts and starts `runOnSettle` ones in a worktree, and
 //!   `stop_for_chat` ends every script a deleted chat left running.
 
-use std::{
-    collections::{HashMap, VecDeque},
-    fs,
-    io::{BufRead, BufReader},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Arc, LazyLock, Mutex, OnceLock},
-    thread,
-    time::{Duration, Instant},
-};
+use std::io::{BufRead, BufReader};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::paths::Start;
 
 pub const MAX_SCRIPTS: usize = 50;
 pub const MAX_NAME: usize = 60;

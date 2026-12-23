@@ -4,14 +4,7 @@
 
 use crate::prelude::*;
 use crate::remote_common::header_val;
-use std::{
-    collections::HashMap,
-    io::Read,
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
-    time::Instant,
-};
 
-use serde_json::{Value, json};
 
 use super::{PROTOCOL, SERVER_NAME, ToolDef, call_tool, exposure, keys, listable};
 
@@ -55,7 +48,6 @@ fn unsupported_version(id: &Value, requested: &str) -> Reply {
 }
 
 fn log_refusal(r: keys::Refusal) {
-    use std::io::Write;
     if let Ok(log) = env::var("FRIDAE_LOG")
         && let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(log)
     {

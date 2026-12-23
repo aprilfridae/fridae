@@ -3,20 +3,12 @@
 //! Stores chats in `<chats_dir>/chats.db` (WAL mode) with automatic, non-destructive import of any
 //! legacy `<id>.json`, `deleted/<id>.json`, `moved/<id>.json`, and `_open.txt` files on disk.
 
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    hash::{Hash, Hasher},
-    path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
-    time::UNIX_EPOCH,
-};
+use std::hash::{Hash, Hasher};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Map, Value, json};
 
 use crate::prelude::*;
-use crate::{db, paths};
+use crate::db;
 
 pub const DB_FILE: &str = "chats.db";
 

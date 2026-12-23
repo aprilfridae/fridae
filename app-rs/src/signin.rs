@@ -1,21 +1,13 @@
 //! Sign-in status checks, interactive/link-based login flows, and user-requested sign-out for Claude, Cursor, Gemini, and ChatGPT.
 
 use std::{
-    collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
-    process::{ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    io::{BufRead, BufReader},
+    process::ChildStdin,
 };
 
-use serde_json::{Value, json};
 
 use crate::prelude::*;
-use crate::{
-    antigravity,
-    paths::{self, Start},
-    procs,
-};
+use crate::{antigravity, procs};
 
 pub const AIS: [&str; 4] = ["claude", "cursor", "gemini", "chatgpt"];
 const AGAIN_SIGNED_IN: Duration = secs(30 * 60);

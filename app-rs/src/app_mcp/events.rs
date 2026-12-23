@@ -1,9 +1,6 @@
 //! What the toolbox tells the open window, so it changes at once as if the user had clicked (BUS events), and the
 //! theme the window last reported.
 
-use std::sync::Mutex;
-
-use serde_json::{Map, Value, json};
 
 use crate::prelude::*;
 use crate::agents::BUS;

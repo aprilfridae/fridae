@@ -2,14 +2,8 @@
 //! skill advice, and commit messages) with secret masking, strict timeouts, and cancellation.
 
 use crate::prelude::*;
-use crate::{paths, usage};
-use serde_json::Value;
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
-    time::{Duration, Instant},
-};
+use crate::usage;
+use std::sync::mpsc;
 
 #[cfg(test)]
 use {regex::Regex, std::sync::LazyLock};

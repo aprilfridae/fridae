@@ -9,23 +9,12 @@ pub mod migrate;
 pub mod search;
 pub mod sync;
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
-    },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::prelude::*;
-use crate::{categories, db, learning, paths::{self, PATHS}, remote_common};
+use crate::{categories, db, learning, remote_common};
 
 const STORE_DIR: &str = "memory";
 const DB_FILE: &str = "memory.db";

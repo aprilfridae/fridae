@@ -1,15 +1,7 @@
 //! Jujutsu uses the same managed directory boundary as Git, with a separate
 //! namespace. Never initialize a repository automatically or infer a Git branch.
 use crate::prelude::*;
-use crate::{
-    chat_tree::{self, ChatTree, canon},
-    paths::{self, Start},
-};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use crate::chat_tree::{self, ChatTree, canon};
 
 fn run(dir: &Path, args: &[&str]) -> Result<String> {
     let exe = paths::which("jj").ok_or("Install jj on this computer to use Jujutsu workspaces.")?;
