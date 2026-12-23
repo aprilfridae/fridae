@@ -329,20 +329,9 @@ pub(crate) fn watch_with(
             seen.insert(h.conversation.clone());
             if !mirrors.contains_key(&h.conversation) {
                 let fresh = h.modified >= since.checked_sub(secs(5)).unwrap_or(since);
-                let mirror = match SHOWN.find(&h.conversation) {
-                    // shown by an earlier look: carried on from where that one stopped reading, open or purged (a
-                    // purged one opens again as a fresh mirror only if it gets more to do, never as duplicate)
-                    Some((id, read)) => {
-                        let chat = agents::get(&id);
-                        Mirror { ended: chat.is_none(), ..Mirror::new(id, chat, read) }
-                    }
-                    None if fresh || h.working => match agents::gemini_helper(chat, &h.role) {
-                        Some(c) => Mirror::new(c.id.clone(), Some(c), Reading::default()),
-                        None => continue,
-                    },
-                    None => continue,
-                };
-                SHOWN.note(&h.conversation, &mirror.id, mirror.read);
+                // (a purged one opens again as a fresh mirror only if it gets more to do, never as duplicate)
+                let open = || if fresh || h.working { agents::gemini_helper(chat, &h.role) } else { None };
+                let Some(mirror) = Mirror::meet(&SHOWN, &h.conversation, open) else { continue };
                 mirrors.insert(h.conversation.clone(), mirror);
             }
             let m = mirrors.get_mut(&h.conversation).unwrap();
@@ -357,11 +346,9 @@ pub(crate) fn watch_with(
                 m.ended = ends_turn(last);
             }
             // a closed/purged helper given more to do opens again as a fresh mirror
-            if !steps.is_empty() && m.chat.is_none() && let Some(c) = agents::get(&m.id).or_else(|| agents::gemini_helper(chat, &h.role)) {
-                m.id = c.id.clone();
-                SHOWN.note(&h.conversation, &m.id, m.read);
-                m.chat = Some(c);
-                m.working = false;
+            if !steps.is_empty() {
+                let was = m.id.clone();
+                m.reopen(&SHOWN, &h.conversation, || agents::get(&was).or_else(|| agents::gemini_helper(chat, &h.role)));
             }
             // working until it is really done: its last step (settle ago) was its reply with no call left to make,
             // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it

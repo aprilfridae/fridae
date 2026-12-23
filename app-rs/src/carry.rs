@@ -287,10 +287,14 @@ fn newest(list: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 /// The Claude Code config folder of an account: an added one's (made ready for a command when `prepare`, as a turn
 /// does), or the user's own.
 pub(crate) fn claude_config(account: Option<&str>, prepare: bool) -> Option<PathBuf> {
+    config_of("claude", account, prepare, own_claude)
+}
+
+fn config_of(ai: &str, account: Option<&str>, prepare: bool, own: fn() -> PathBuf) -> Option<PathBuf> {
     match account {
-        Some(name) if prepare => accounts::prepare_of("claude", name),
-        Some(name) => accounts::folder_of("claude", name),
-        None => Some(own_claude()),
+        Some(name) if prepare => accounts::prepare_of(ai, name),
+        Some(name) => accounts::folder_of(ai, name),
+        None => Some(own()),
     }
 }
 
@@ -403,11 +407,7 @@ fn codex_home() -> PathBuf {
 
 /// The Codex home folder of an account: an added one's (made ready when `prepare`), or the user's own.
 fn codex_config(account: Option<&str>, prepare: bool) -> Option<PathBuf> {
-    match account {
-        Some(name) if prepare => accounts::prepare_of("chatgpt", name),
-        Some(name) => accounts::folder_of("chatgpt", name),
-        None => Some(codex_home()),
-    }
+    config_of("chatgpt", account, prepare, codex_home)
 }
 
 pub(crate) fn codex_rollout(session: &str, codex_dir: Option<&Path>) -> Option<PathBuf> {

@@ -130,48 +130,38 @@ pub(crate) fn expand_feature_command(raw: &str, _ai: &str) -> String {
         Some(idx) => (&rest_after_slash[..idx], rest_after_slash[idx..].trim()),
         None => (rest_after_slash, ""),
     };
-    match cmd.to_ascii_lowercase().as_str() {
+    // (alone, with something said after it, and what that is called)
+    let (alone, with, what) = match cmd.to_ascii_lowercase().as_str() {
         "swarm" => {
             let how = "Split independent coding tasks in a Git project with Fridae MCP worktree_swarm (action start), one task per isolated worker. Wait with the swarmId, inspect each folder, integrate only the intended edits and test. If isolation fails, report it and never switch to shared workers. For other parallel tasks use built-in subagents.";
-            if arg.is_empty() { how.into() } else { format!("{how}\n\nRequest: {arg}") }
+            (how, how, "Request: ")
         }
         "goal" => {
-            if arg.is_empty() {
-                "Execute this as a Fridae `/goal` verified run: work autonomously end-to-end and loop with real build/test/verification checks until everything passes cleanly before concluding.".into()
-            } else {
-                format!("Execute this as a Fridae `/goal` verified run: work autonomously end-to-end and loop with real build/test/verification checks until everything passes cleanly before concluding.\n\nGoal: {arg}")
-            }
+            let how = "Execute this as a Fridae `/goal` verified run: work autonomously end-to-end and loop with real build/test/verification checks until everything passes cleanly before concluding.";
+            (how, how, "Goal: ")
         }
-        "remember" => {
-            if arg.is_empty() {
-                "The user invoked `/remember`. Summarize and save the key decisions, facts, or preferences from our recent conversation into Fridae's Knowledge Vault using `rbx_vault` (`action: \"note\"`) and tell them where you saved it.".into()
-            } else {
-                format!("The user invoked `/remember`. Immediately organize and save this into Fridae's permanent Knowledge Vault using `rbx_vault` (`action: \"note\"`) in the right category or project note (never save raw passwords/secrets), and confirm concisely where it was stored.\n\nInformation to remember:\n{arg}")
-            }
-        }
-        "recall" => {
-            if arg.is_empty() {
-                "The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and recent chats (`chat_list` / `chat_read` with `summarize: true`) to summarize our key active context and decisions.".into()
-            } else {
-                format!("The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`) to answer accurately with citations.\n\nQuery: {arg}")
-            }
-        }
+        "remember" => (
+            "The user invoked `/remember`. Summarize and save the key decisions, facts, or preferences from our recent conversation into Fridae's Knowledge Vault using `rbx_vault` (`action: \"note\"`) and tell them where you saved it.",
+            "The user invoked `/remember`. Immediately organize and save this into Fridae's permanent Knowledge Vault using `rbx_vault` (`action: \"note\"`) in the right category or project note (never save raw passwords/secrets), and confirm concisely where it was stored.",
+            "Information to remember:\n",
+        ),
+        "recall" => (
+            "The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and recent chats (`chat_list` / `chat_read` with `summarize: true`) to summarize our key active context and decisions.",
+            "The user invoked `/recall`. Search Fridae's Knowledge Vault (`rbx_vault` `action: \"search\"`) and past chats (`chat_list` / `chat_read` with `summarize: true`) to answer accurately with citations.",
+            "Query: ",
+        ),
         "plan" => {
-            if arg.is_empty() {
-                "The user invoked `/plan`. Inspect the relevant files first and present a clear, step-by-step implementation plan (architecture, files, risks, verification) before making edits.".into()
-            } else {
-                format!("The user invoked `/plan`. Inspect the relevant files first and present a clear, step-by-step implementation plan (architecture, files, risks, verification) before making edits.\n\nTask: {arg}")
-            }
+            let how = "The user invoked `/plan`. Inspect the relevant files first and present a clear, step-by-step implementation plan (architecture, files, risks, verification) before making edits.";
+            (how, how, "Task: ")
         }
-        "review" => {
-            if arg.is_empty() {
-                "The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review of the recent changes (using a read-only subagent critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.".into()
-            } else {
-                format!("The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review (using a read-only subagent critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.\n\nScope: {arg}")
-            }
-        }
-        _ => raw.to_string(),
-    }
+        "review" => (
+            "The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review of the recent changes (using a read-only subagent critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.",
+            "The user invoked `/review`. Perform an adversarial correctness, edge-case, and security review (using a read-only subagent critic if helpful), reporting concrete Blockers, Majors, and Minors with file and line numbers.",
+            "Scope: ",
+        ),
+        _ => return raw.to_string(),
+    };
+    if arg.is_empty() { alone.into() } else { format!("{with}\n\n{what}{arg}") }
 }
 
 fn null_to_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
@@ -1655,11 +1645,11 @@ fn handover_text(log: &[Value], from: &str, cap: usize) -> String {
     handover_frame(from, &handover_body(&newest.kept), newest.cut(), None)
 }
 
-fn handover_before_last_user(st: &mut State, from: &str, same_ai: bool, only_if_none: bool) -> bool {
+fn handover_before_last_user(st: &mut State, from: &str, only_if_none: bool) -> bool {
     let upto = st.log.last_user();
     let had = st.log[..upto].iter().any(|e| is_user(e) || e["kind"] == "text");
     if had && (!only_if_none || st.handover.is_none()) {
-        hand_over(st, upto, from, same_ai);
+        hand_over(st, upto, from, true);
     }
     had
 }
@@ -3288,7 +3278,7 @@ impl Kept for CursorLaunch {
                 return Some(self.per_turn(session.as_deref(), text));
             }
             st.session = None;
-            handover_before_last_user(&mut st, "Cursor", true, true)
+            handover_before_last_user(&mut st, "Cursor", true)
         };
         if !a.compact_handover("cursor") {
             return None;
@@ -5834,7 +5824,7 @@ impl Agent {
             let project = self.project().filter(|p| Path::new(p).is_dir());
             // the checkpoint is where the chat's AI works: its worktree when it has one
             let here = self.work_folder().filter(|p| Path::new(p).is_dir());
-            let commit = here.as_deref().and_then(|p| projects::night_checkpoint(p, false));
+            let commit = here.as_deref().and_then(|p| projects::checkpoint(p, projects::night_message(false)));
             let studio = plugin::connected() && roblox_for(&self.id, project.as_deref());
             self.put("night", json!({"start": start, "commit": commit, "project": here, "studio": studio}));
         }
@@ -5935,7 +5925,7 @@ impl Agent {
                 st.account = 1;
                 st.account_name = None;
                 st.session = None;
-                if handover_before_last_user(&mut st, ai_label(&kind), true, true) {
+                if handover_before_last_user(&mut st, ai_label(&kind), true) {
                     st.compact = None;
                 }
             }
@@ -7209,7 +7199,7 @@ impl Agent {
             };
             if owner.is_some_and(|o| o != account) {
                 let only_if_none = picked.is_some() && st.session.is_none();
-                handover_before_last_user(&mut st, ai_label(kind), true, only_if_none);
+                handover_before_last_user(&mut st, ai_label(kind), only_if_none);
                 st.session = None;
             }
             st.account = account;
@@ -7520,7 +7510,7 @@ impl Agent {
             let Some(to) = accounts::next_best(kind, &list, &slots, model.as_deref(), now, from.unwrap_or(0), &tried) else { return false };
             let upto = st.log.last_user();
             let no_session = st.session.is_none();
-            handover_before_last_user(&mut st, ai_label(kind), true, no_session);
+            handover_before_last_user(&mut st, ai_label(kind), no_session);
             if st.log[upto..].iter().any(|e| e["kind"] == "tool" && e["app"] != true)
                 && let Some(h) = st.handover.as_mut()
             {

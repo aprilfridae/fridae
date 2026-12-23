@@ -23,6 +23,32 @@ impl Mirror {
         Self { chat, id, read, working: false, ended: false, moved: Instant::now() }
     }
 
+    /// The mirror of a helper met now: one shown by an earlier look is carried on from where that one stopped reading, its
+    /// chat open or closed; another gets a chat of its own from `open`, or no mirror.
+    pub(crate) fn meet(shown: &ShownBefore, helper: &str, open: impl FnOnce() -> Option<Arc<Agent>>) -> Option<Self> {
+        let mirror = match shown.find(helper) {
+            Some((id, read)) => {
+                let chat = agents::get(&id);
+                Self { ended: chat.is_none(), ..Self::new(id, chat, read) }
+            }
+            None => {
+                let chat = open()?;
+                Self::new(chat.id.clone(), Some(chat), Reading::default())
+            }
+        };
+        shown.note(helper, &mirror.id, mirror.read);
+        Some(mirror)
+    }
+
+    /// A closed helper that was given more to do opens again, in the chat `open` finds or makes for it.
+    pub(crate) fn reopen(&mut self, shown: &ShownBefore, helper: &str, open: impl FnOnce() -> Option<Arc<Agent>>) {
+        if self.chat.is_some() { return; }
+        let Some(chat) = open() else { return };
+        self.id = chat.id.clone();
+        shown.note(helper, &self.id, self.read);
+        (self.chat, self.working) = (Some(chat), false);
+    }
+
     /// Shows the helper's new steps and whether it is at work. One that is done loses its chat, which is not kept on
     /// disk. Returns whether anything changed.
     pub(crate) fn show(&mut self, working: bool, new: impl Iterator<Item = Shown>) -> bool {

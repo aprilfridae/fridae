@@ -204,12 +204,6 @@ fn read<T>(f: impl FnOnce(&Value) -> T) -> Option<T> {
         .ok()
         .map(f)
 }
-fn provides(s: &Value, id: &str, capability: &str) -> bool {
-    s["installs"][id] == "on"
-        && s["active"][id]["capabilities"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|v| v == capability))
-}
 pub fn enabled(id: &str) -> bool {
     read(|s| s["installs"][id] == "on" && s["active"][id].is_object()).unwrap_or(false)
 }
@@ -226,7 +220,7 @@ pub fn option(id: &str) -> bool {
     read(|s| s["options"][id] == true).unwrap_or(false)
 }
 pub fn publishing() -> bool {
-    read(|s| provides(s, "shorts", "publish") && s["paused"] == false).unwrap_or(false)
+    read(|s| s["installs"]["shorts"] == "on" && s["active"]["shorts"].items("capabilities").any(|c| c == "publish") && s["paused"] == false).unwrap_or(false)
 }
 pub fn method() -> String {
     read(|s| s.str("method").unwrap_or("auto").to_owned()).unwrap_or_else(|| "auto".into())

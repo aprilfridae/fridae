@@ -382,7 +382,8 @@ fn serve_media(path: &str, range: &str, if_range: &str, head_only: bool) -> Opti
 }
 
 fn qp(url: &str, key: &str) -> String { rc::query_param(url, key).map(|v| rc::unescape_url(v, false)).unwrap_or_default() }
-fn qplus(url: &str, key: &str) -> String { rc::query_param(url, key).map(|v| rc::unescape_url(v, true)).unwrap_or_default() }
+/// The words of a search, where "+" is a space.
+fn typed(url: &str) -> String { rc::query_param(url, "q").map(|v| rc::unescape_url(v, true)).unwrap_or_default() }
 
 /// Stale-While-Revalidate cache for Blender discovery (60s TTL, single-flight off-thread refresh so `/api/status`
 /// never stalls holding a global mutex across disk probes).
@@ -605,7 +606,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
                 .map(|a| a.history_before(offset("before"), offset("users")))
                 .unwrap_or_else(|| json!({"ok":false}))
         }
-        "/api/search" => crate::search::search(&qplus(url, "q")),
+        "/api/search" => crate::search::search(&typed(url)),
         "/api/changes" => {
             let chat = qp(url, "chat");
             let project = agents::get(&chat).and_then(|a| a.work_folder()).or_else(|| crate::turns::saved_project(&chat));
@@ -687,7 +688,7 @@ fn learning_get(path: &str, url: &str) -> Option<Value> {
             crate::skill_marketplace::catalog_json(q.as_deref(), cat.as_deref(), refresh)
         }
         "/api/chats/search" => {
-            let q = qplus(url, "q");
+            let q = typed(url);
             let limit = number(url, "limit").unwrap_or(20).clamp(1, 50);
             past_chats(q.trim(), limit)
         }
@@ -899,7 +900,7 @@ fn synthesize_patterns(body: &Value) -> Value {
         .filter_map(|e| fs::read_to_string(e.path()).ok())
         .map(|t| t.chars().take(400).collect()).collect();
     let reflections = ag.as_ref().map(|a| a.reflections.clone()).unwrap_or_default();
-    let prompt = crate::learning::synthesis::build_synthesis_prompt(&crate::memory::read_about_you(&PATHS.home), &crate::learning::synthesis::read_change_history_tail(80), &recent_notes, ag.as_ref().map(|a| a.name.as_str()), &reflections);
+    let prompt = crate::learning::synthesis::build_synthesis_prompt(&crate::memory::read_about_you(&PATHS.home), &crate::learning::synthesis::read_change_history_tail_in(&crate::categories::knowledge(&PATHS.home), 80), &recent_notes, ag.as_ref().map(|a| a.name.as_str()), &reflections);
     let base = agents::Writer { ai: paths::default_ai(), account: 1, account_name: None, model: None, session: None, folder: None };
     let Some(writer) = crate::learning::review::reviewer_writer(&base) else { return err_json("No reviewer model is configured for synthesis.") };
     match crate::learning::review::ask_fast(&writer, &prompt, secs(45)) {
@@ -1787,7 +1788,7 @@ fn handle_with_web(mut req: Request, token: &str, web: Option<&crate::web_ui::We
     } else if *req.method() == Method::Post && path == "/api/attach" && head_str(&req, "Content-Type").to_ascii_lowercase().starts_with("application/octet-stream") {
         let fname = qp(&url, "filename");
         let fname_opt = (!fname.is_empty()).then_some(fname.as_str());
-        let val = match attach::save_stream(req.as_reader(), fname_opt, None) {
+        let val = match attach::save_stream(req.as_reader(), fname_opt) {
             Ok(v) => v,
             Err(e) => json!({"ok": false, "url": null, "error": e}),
         };

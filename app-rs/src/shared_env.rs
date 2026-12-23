@@ -204,7 +204,7 @@ fn discover() -> Vec<(String, String)> {
         set("GH_TOKEN", t.clone());
         set("GITHUB_TOKEN", t.clone());
     }
-    let pat = mcp_env("GITHUB_PERSONAL_ACCESS_TOKEN").or_else(|| host_token.clone());
+    let pat = mcp_github_token().or_else(|| host_token.clone());
     if let Some(t) = pat {
         set("GITHUB_PERSONAL_ACCESS_TOKEN", t);
     }
@@ -243,7 +243,7 @@ pub(crate) fn shared_github_token() -> Option<String> {
     #[cfg(test)]
     return None;
     #[cfg(not(test))]
-    host_github_token().or_else(|| mcp_env("GITHUB_PERSONAL_ACCESS_TOKEN"))
+    host_github_token().or_else(|| mcp_github_token())
 }
 
 pub(crate) fn host_github_token() -> Option<String> {
@@ -334,8 +334,9 @@ fn mcp_envs() -> Vec<(String, String)> {
     out
 }
 
-fn mcp_env(key: &str) -> Option<String> {
-    mcp_envs().into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
+/// The GitHub token a connected tool server was given.
+fn mcp_github_token() -> Option<String> {
+    mcp_envs().into_iter().find(|(k, _)| k == "GITHUB_PERSONAL_ACCESS_TOKEN").map(|(_, v)| v)
 }
 
 fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {

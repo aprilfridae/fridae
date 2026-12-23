@@ -120,14 +120,16 @@ pub fn verify_hmac_sha256(secret: &str, body: &[u8], sig_header: &str) -> bool {
 }
 
 /// Returns a safely masked display version of a secret string (e.g. `ab12••••ef89`).
-pub fn secret_masked(secret: &str) -> String {
-    let trimmed = secret.trim();
-    if trimmed.is_empty() { return String::new(); }
-    let chars: Vec<char> = trimmed.chars().collect();
-    if chars.len() <= 8 { return "••••".to_string(); }
-    let prefix: String = chars[..4].iter().collect();
-    let suffix: String = chars[chars.len() - 4..].iter().collect();
-    format!("{prefix}••••{suffix}")
+pub fn secret_masked(secret: &str) -> String { masked(secret, 4, "••••") }
+
+/// The first `head` and the last 4 characters of a secret with `between` in the middle; a short one shows none.
+pub(crate) fn masked(secret: &str, head: usize, between: &str) -> String {
+    let chars: Vec<char> = secret.trim().chars().collect();
+    match chars.len() {
+        0 => String::new(),
+        1..=8 => "••••".into(),
+        n => format!("{}{between}{}", String::from_iter(&chars[..head]), String::from_iter(&chars[n - 4..])),
+    }
 }
 
 fn looks_masked(s: &str) -> bool {

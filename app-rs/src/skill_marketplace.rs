@@ -247,16 +247,8 @@ fn gh_blob_url(repo: &str, branch: &str, path: &str) -> String {
 
 // ------------------------------------------------------------------ built-in fallback catalog
 
-fn hermes_entry(
-    category: &str,
-    slug: &str,
-    name: &str,
-    description: &str,
-    tags: &[&str],
-    optional: bool,
-) -> MarketSkill {
-    let prefix = if optional { "optional-skills" } else { "skills" };
-    let path = format!("{prefix}/{category}/{slug}/SKILL.md");
+fn hermes_entry(&(category, slug, name, description, tags): &(&str, &str, &str, &str, &[&str])) -> MarketSkill {
+    let path = format!("skills/{category}/{slug}/SKILL.md");
     MarketSkill {
         id: format!("hermes:{category}/{slug}"), slug: slug.into(), name: name.into(), description: description.into(),
         category: category.into(), fridae_category: map_fridae_category(category).into(), source: "hermes-official".into(),
@@ -288,7 +280,7 @@ pub fn builtin_fallback_catalog() -> Vec<MarketSkill> {
         ("creative", "technical-diagramming", "Technical Diagramming", "Produce clear Mermaid flowcharts, sequence diagrams, and system architecture visuals for docs and specs.", &["mermaid", "diagrams", "architecture"]),
         ("social-media", "release-notes-writer", "Release Notes Writer", "Turn commit histories and changelogs into crisp user-facing release notes and launch announcements.", &["release-notes", "writing", "changelog"]),
     ];
-    BUILTIN.iter().map(|&(cat, slug, name, desc, tags)| hermes_entry(cat, slug, name, desc, tags, false)).collect()
+    BUILTIN.iter().map(hermes_entry).collect()
 }
 
 // ------------------------------------------------------------------ frontmatter parser

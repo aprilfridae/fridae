@@ -324,7 +324,7 @@ pub fn finish_upload(id: &str, preview_b64: Option<&str>) -> Result<Value> {
 }
 
 /// Stream a raw binary upload directly to disk in 256 KB chunks and finalize it.
-pub fn save_stream(reader: &mut dyn Read, filename: Option<&str>, preview_b64: Option<&str>) -> Result<Value> {
+pub fn save_stream(reader: &mut dyn Read, filename: Option<&str>) -> Result<Value> {
     let dir = paths::work("attachments");
     fs::create_dir_all(&dir).context("Could not prepare attachments folder")?;
     prune_stale_uploads(&dir);
@@ -347,7 +347,7 @@ pub fn save_stream(reader: &mut dyn Read, filename: Option<&str>, preview_b64: O
     match copy_res {
         Ok(0) => { let _ = fs::remove_file(&part); Err("File is empty.".into()) }
         Ok(_) => {
-            let res = finalize_part(&part, filename, preview_b64);
+            let res = finalize_part(&part, filename, None);
             if res.is_err() { let _ = fs::remove_file(&part); }
             res
         }
@@ -406,15 +406,10 @@ fn safe_filename(label: &str) -> String {
     if safe.is_empty() { "file".to_string() } else { safe }
 }
 
-fn save_vision_preview(dir: &Path, stamp: &str, preview_b64: &str) -> Option<(String, PathBuf)> {
-    let raw = decode(preview_b64)?;
-    if raw.len() > MAX_PREVIEW_BYTES { return None; }
-    let mut img = image::load_from_memory(&raw).ok()?;
-    if img.width().max(img.height()) > 2400 { img = img.thumbnail(2400, 2400); }
-    let pname = format!("{stamp}-preview.png");
-    let ppath = dir.join(&pname);
-    img.to_rgba8().save(&ppath).ok()?;
-    Some((pname, ppath))
+/// Saves a picture small enough for every AI's eyes: at most 2400 pixels a side.
+fn save_for_eyes(img: image::DynamicImage, path: &Path) -> Option<()> {
+    let img = if img.width().max(img.height()) > 2400 { img.thumbnail(2400, 2400) } else { img };
+    img.to_rgba8().save(path).ok()
 }
 
 fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>) -> Result<Value> {
@@ -429,73 +424,61 @@ fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>)
     let ext = label.rfind('.').map(|i| label[i..].to_lowercase()).unwrap_or_default();
     let is_image = filename.is_none() || IMAGE_EXT.contains(&ext.as_str());
 
+    let name = format!("{stamp}-{}", safe_filename(&label));
+    let path = dir.join(&name);
+    let size_s = human_size(len);
+    let info = |name: &str, kind: &str, read: &Path, note: String| Info { name: name.into(), kind: kind.into(), label: label.clone(), read: read.shown(), note };
+
     if is_image {
-        // If the browser supplied a downscaled vision preview for a large image, keep BOTH:
-        // 1) the untouched full-resolution original on disk, and
-        // 2) a crisp <=2400px preview so every AI vision API can inspect it without hitting size caps.
-        if let Some(prev) = preview_b64.nonempty()
-            && let Some((pname, ppath)) = save_vision_preview(&dir, &stamp, prev)
-        {
-            let orig_name = format!("{stamp}-{}", safe_filename(&label));
-            let orig_path = dir.join(&orig_name);
-            fs::rename(part, &orig_path).context("Could not save attachment")?;
-            let size_s = human_size(len);
-            let note = format!("image preview of {label} ({size_s}); untouched full-resolution original is at {}", orig_path.display());
-            remember(&Info { name: pname.clone(), kind: "image".into(), label: label.clone(), read: ppath.shown(), note });
-            remember(&Info { name: orig_name.clone(), kind: "doc".into(), label: label.clone(), read: orig_path.shown(), note: format!("full-resolution original image {label} ({size_s})") });
-            return Ok(json!({
+        // An untouched full-resolution original on disk beside a crisp <=2400px preview, so every AI vision API can
+        // inspect it without hitting size caps.
+        let (pname, ppath) = (format!("{stamp}-preview.png"), dir.join(format!("{stamp}-preview.png")));
+        let with_preview = || {
+            remember(&info(&pname, "image", &ppath, format!("image preview of {label} ({size_s}); untouched full-resolution original is at {}", path.display())));
+            json!({
                 "ok": true, "name": pname, "kind": "image", "label": label,
-                "url": format!("/att/{pname}"), "original_url": format!("/att/{orig_name}"),
-                "original_name": orig_name, "bytes": len
-            }));
+                "url": format!("/att/{pname}"), "original_url": format!("/att/{name}"),
+                "original_name": name, "bytes": len
+            })
+        };
+        // (the browser sends such a preview with a large image)
+        if let Some(raw) = preview_b64.nonempty().and_then(decode).filter(|raw| raw.len() <= MAX_PREVIEW_BYTES)
+            && let Ok(img) = image::load_from_memory(&raw)
+            && save_for_eyes(img, &ppath).is_some()
+        {
+            fs::rename(part, &path).context("Could not save attachment")?;
+            let made = with_preview();
+            remember(&info(&name, "doc", &path, format!("full-resolution original image {label} ({size_s})")));
+            return Ok(made);
         }
         // Small-to-medium images without a separate preview: keep the existing fast decode-to-PNG path.
         if len <= 24_000_000
             && let Ok(raw) = fs::read(part)
-            && let Ok(mut img) = image::load_from_memory(&raw)
+            && let Ok(img) = image::load_from_memory(&raw)
         {
-            if img.width().max(img.height()) > 2400 { img = img.thumbnail(2400, 2400); }
             let name = format!("{stamp}.png");
             let path = dir.join(&name);
-            if img.to_rgba8().save(&path).is_ok() {
+            if save_for_eyes(img, &path).is_some() {
                 let _ = fs::remove_file(part);
-                remember(&Info { name: name.clone(), kind: "image".into(), label: label.clone(), read: path.shown(), note: "image".into() });
+                remember(&info(&name, "image", &path, "image".into()));
                 return Ok(json!({"ok": true, "name": name, "kind": "image", "label": label, "url": format!("/att/{name}"), "bytes": len}));
             }
         }
         if filename.is_none() { bail!("Could not decode pasted image."); }
-        // Enormous image (>24 MB) without browser preview: keep the untouched full-res file on disk.
-        let orig_name = format!("{stamp}-{}", safe_filename(&label));
-        let orig_path = dir.join(&orig_name);
-        fs::rename(part, &orig_path).context("Could not save attachment")?;
-        let size_s = human_size(len);
-        // If <=64 MB and Rust can decode it, generate a companion vision preview so AIs can see it cleanly.
-        if len <= MAX_INLINE_DECODE && let Ok(mut img) = image::open(&orig_path) {
-            if img.width().max(img.height()) > 2400 { img = img.thumbnail(2400, 2400); }
-            let pname = format!("{stamp}-preview.png");
-            let ppath = dir.join(&pname);
-            if img.to_rgba8().save(&ppath).is_ok() {
-                let note = format!("image preview of {label} ({size_s}); untouched full-resolution original is at {}", orig_path.display());
-                remember(&Info { name: pname.clone(), kind: "image".into(), label: label.clone(), read: ppath.shown(), note });
-                return Ok(json!({
-                    "ok": true, "name": pname, "kind": "image", "label": label,
-                    "url": format!("/att/{pname}"), "original_url": format!("/att/{orig_name}"),
-                    "original_name": orig_name, "bytes": len
-                }));
-            }
+        // Enormous image (>24 MB) without browser preview: keep the untouched full-res file on disk. If <=64 MB and
+        // Rust can decode it, generate a companion vision preview so AIs can see it cleanly.
+        fs::rename(part, &path).context("Could not save attachment")?;
+        if len <= MAX_INLINE_DECODE && let Ok(img) = image::open(&path) && save_for_eyes(img, &ppath).is_some() {
+            return Ok(with_preview());
         }
         let kind = if BROWSER_IMAGE_EXT.contains(&ext.as_str()) { "image" } else { "doc" };
-        let note = format!("large image file {label} ({size_s})");
-        remember(&Info { name: orig_name.clone(), kind: kind.into(), label: label.clone(), read: orig_path.shown(), note });
-        return Ok(json!({"ok": true, "name": orig_name, "kind": kind, "label": label, "url": format!("/att/{orig_name}"), "bytes": len}));
+        remember(&info(&name, kind, &path, format!("large image file {label} ({size_s})")));
+        return Ok(json!({"ok": true, "name": name, "kind": kind, "label": label, "url": format!("/att/{name}"), "bytes": len}));
     }
 
-    let name = format!("{stamp}-{}", safe_filename(&label));
-    let path = dir.join(&name);
     fs::rename(part, &path).context("Could not save attachment")?;
     let shown = path.shown();
-    let size_s = human_size(len);
-    let mut info = Info { name: name.clone(), kind: "doc".into(), label: label.clone(), read: shown.clone(), note: format!("document ({size_s})") };
+    let mut info = info(&name, "doc", &path, format!("document ({size_s})"));
     if OFFICE_EXT.contains(&ext.as_str()) && len <= MAX_INLINE_DECODE {
         match fs::read(&path).str_err().and_then(|raw| extract_office_text(&raw, &ext)) {
             Ok(text) if fs::write(format!("{shown}.txt"), &text).is_ok() => {
@@ -520,7 +503,7 @@ fn finalize_part(part: &Path, filename: Option<&str>, preview_b64: Option<&str>)
 fn save_raw(raw: Vec<u8>, filename: Option<&str>) -> Option<Value> {
     if raw.is_empty() || raw.len() as u64 > MAX_BYTES { return None; }
     let mut cur = Cursor::new(raw);
-    save_stream(&mut cur, filename, None).ok()
+    save_stream(&mut cur, filename).ok()
 }
 
 static UNESCAPE_RE: Pattern = Pattern::new(r"&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos);");

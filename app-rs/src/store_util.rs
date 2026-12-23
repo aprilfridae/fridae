@@ -94,7 +94,7 @@ fn write_json_inner<T: Serialize>(path: &Path, val: &T, private: bool, pretty: b
         let io_res = if durable {
             paths::write_atomic_with(path, private, false, write)
         } else {
-            paths::write_atomic_fast_with(path, private, false, write)
+            paths::write_atomic_fast_with(path, private, write)
         };
         let res = io_res.map_err(|e| format!("write {} failed: {e}", path.display()));
         if buf.capacity() > 512 * 1024 {

@@ -423,13 +423,13 @@ impl QueueStore {
                 buf.extend_from_slice(entry.as_bytes());
             }
             buf.extend_from_slice(b"]}");
-            match paths::write_atomic_fast_bytes(&self.path, &buf, true) {
+            match paths::write_atomic_fast_with(&self.path, true, |f| f.write_all(&buf)) {
                 Ok(()) => Ok(()),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     #[cfg(unix)]
                     forget_dir_700(&self.path);
                     prepare_parent_700(&self.path)?;
-                    paths::write_atomic_fast_bytes(&self.path, &buf, true)
+                    paths::write_atomic_fast_with(&self.path, true, |f| f.write_all(&buf))
                         .context("Could not write JSON")
                 }
                 Err(e) => Err(format!("Could not write JSON: {e}")),
@@ -1343,27 +1343,13 @@ pub fn format_retry_feedback(attempt: u32, max_attempts: u32, outcome: &VerifyOu
     )
 }
 
-fn read_tail<R: Read>(mut reader: R, cap: usize) -> Vec<u8> {
-    let mut ring: VecDeque<u8> = VecDeque::with_capacity(cap.min(16_384));
-    let mut buf = [0u8; 4096];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if n >= cap {
-                    ring.clear();
-                    ring.extend(&buf[n - cap..n]);
-                } else {
-                    let overflow = (ring.len() + n).saturating_sub(cap);
-                    if overflow > 0 {
-                        ring.drain(..overflow);
-                    }
-                    ring.extend(&buf[..n]);
-                }
-            }
-        }
+fn read_tail(mut reader: impl Read, cap: usize) -> Vec<u8> {
+    let (mut tail, mut part) = (Vec::new(), [0u8; 4096]);
+    while let Ok(n @ 1..) = reader.read(&mut part) {
+        tail.extend_from_slice(&part[..n]);
+        if tail.len() > cap { tail.drain(..tail.len() - cap); }
     }
-    ring.into_iter().collect()
+    tail
 }
 
 // ------------------------------------------------------------------ Worktree Diff / Merge / Discard Helpers
@@ -1400,22 +1386,28 @@ pub fn create_task_worktree(project: &Path, task_id: &str) -> Result<(String, St
         if tree.join(".git").exists() {
             return Ok((branch, tree.shown()));
         }
-        if tree.is_dir() && fs::read_dir(&tree).ok().is_some_and(|mut it| it.next().is_none()) {
-            let _ = fs::remove_dir(&tree);
-        } else {
-            bail!("Task worktree path already exists and is not a git worktree.");
-        }
+        make_way(&tree, "Task")?;
     }
 
     fs::create_dir_all(&trees_root).context("Could not create worktrees directory")?;
     check_worktree_path_safe(project, &tree)?;
 
-    let _ = git_run(project, &["worktree", "prune"]);
-    let (ok_add, why) = git_run(project, &["worktree", "add", "-q", "-B", &branch, &tree.shown(), head]);
-    if !ok_add {
-        bail!("Could not create task worktree: {why}");
-    }
+    add_worktree(project, &tree, &branch, head, "task")?;
     Ok((branch, tree.shown()))
+}
+
+/// Takes an empty folder away from where a worktree is to go. Anything else there stays, and is an error.
+pub(crate) fn make_way(tree: &Path, whose: &str) -> Result {
+    if !fs::read_dir(tree).is_ok_and(|mut entries| entries.next().is_none()) { bail!("{whose} worktree path already exists and is not a git worktree."); }
+    let _ = fs::remove_dir(tree);
+    Ok(())
+}
+
+/// Adds a worktree at `tree` on `branch`, which starts (again) from the commit `head`.
+pub(crate) fn add_worktree(project: &Path, tree: &Path, branch: &str, head: &str, whose: &str) -> Result {
+    let _ = git_run(project, &["worktree", "prune"]);
+    let (ok, why) = git_run(project, &["worktree", "add", "-q", "-B", branch, &tree.shown(), head]);
+    if ok { Ok(()) } else { Err(format!("Could not create {whose} worktree: {why}")) }
 }
 
 /// Resolves the best diff base for `worktree_path`: prefers `merge-base` against the repo's main

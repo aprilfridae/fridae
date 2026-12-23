@@ -246,8 +246,8 @@ impl RelayHub {
         }
     }
 
-    fn persist_locked(&self, st: &mut RelayState, force: bool) {
-        if !st.dirty || (!force && st.last_persist.elapsed() < PERSIST_MIN_INTERVAL) { return; }
+    fn persist_locked(&self, st: &mut RelayState) {
+        if !st.dirty || st.last_persist.elapsed() < PERSIST_MIN_INTERVAL { return; }
         let machines: Vec<Value> = st.machines.values().map(|m| json!({"machine_id": m.machine_id, "machine_name": m.machine_name, "last_seen_ms": m.last_seen_ms, "projects": m.projects, "chats": m.chats.values().map(StreamedChat::to_json).collect::<Vec<_>>()})).collect();
         let payload = json!({"version": 1, "updated_at": now_ms(), "machines": machines});
         if rc::ensure_private_dir(&self.dir).is_ok() && let Ok(raw) = serde_json::to_string(&payload) {
@@ -297,7 +297,7 @@ impl RelayHub {
         }
         entry.trim_chats();
         st.dirty = true;
-        self.persist_locked(&mut st, false);
+        self.persist_locked(&mut st);
         self.stream_cv.notify_all();
         json!({"ok": true, "machine": raw_id, "updated": updated})
     }

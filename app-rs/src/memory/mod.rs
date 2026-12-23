@@ -421,8 +421,8 @@ impl MemoryStore {
     }
 
     /// Generates a monotonic HLC pair `(hlc_ms, hlc_seq)` strictly greater than any local tick seen so far.
-    pub fn next_hlc(&self, min_ms: u64) -> (u64, u32) {
-        let wall = now_ms().max(min_ms).max(1);
+    pub fn next_hlc(&self) -> (u64, u32) {
+        let wall = now_ms().max(1);
         let mut g = lock(&self.hlc_last);
         let next = if wall > g.0 {
             (wall, 0)
@@ -561,7 +561,7 @@ impl MemoryStore {
         let title = clip_chars(if title.trim().is_empty() { &id } else { title }, MAX_TITLE_CHARS);
         let content = clip_bytes(content.trim_end(), MAX_CONTENT_BYTES);
         validate_safe(&title, &content)?;
-        let (hlc_ms, hlc_seq) = self.next_hlc(0);
+        let (hlc_ms, hlc_seq) = self.next_hlc();
         let entry = MemoryEntry {
             id: id.clone(),
             kind,
@@ -599,7 +599,7 @@ impl MemoryStore {
             return Ok(false);
         }
         if entry.hlc_ms == 0 {
-            let (ms, seq) = self.next_hlc(0);
+            let (ms, seq) = self.next_hlc();
             entry.hlc_ms = ms;
             entry.hlc_seq = seq;
         } else {
@@ -614,7 +614,7 @@ impl MemoryStore {
     /// Marks an entry deleted with a CRDT tombstone so peers converge without resurrecting old copies.
     pub fn delete(&self, id: &str) -> Result<bool> {
         let Some(clean_id) = sanitize_id(id) else { return Ok(false) };
-        let (hlc_ms, hlc_seq) = self.next_hlc(0);
+        let (hlc_ms, hlc_seq) = self.next_hlc();
         let mut g = lock(&self.entries);
         let Some(prev) = g.get(&clean_id).cloned() else {
             return Ok(false);

@@ -354,15 +354,10 @@ fn make_state(id: &str, name: &str) -> Value {
 }
 
 fn checked_text(body: &Value, key: &str) -> Result<Option<String>> {
-    match body.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => {
-            if s.len() > MAX_INPUT_TEXT {
-                Err("Text field is too long.".into())
-            } else {
-                Ok(Some(s.clone()))
-            }
-        }
+    match &body[key] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.len() > MAX_INPUT_TEXT => Err("Text field is too long.".into()),
+        Value::String(s) => Ok(Some(s.clone())),
         _ => Err("Invalid text field.".into()),
     }
 }
@@ -378,39 +373,18 @@ fn required_text(body: &Value, key: &str, missing: &str, max: usize) -> Result<S
     Ok(value)
 }
 
-fn query_text(body: &Value) -> Result<Option<String>> {
-    match body.get("query") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => {
-            let t = s.trim();
-            if t.is_empty() {
-                Ok(None)
-            } else if t.len() > MAX_QUERY {
-                Err("Search query is too long.".into())
-            } else {
-                Ok(Some(t.to_string()))
-            }
-        }
-        _ => Err("Invalid search query.".into()),
+/// The trimmed words under `key`, if there are any; `long` and `wrong` say what is the matter with others.
+fn short_text(body: &Value, key: &str, max: usize, long: &str, wrong: &str) -> Result<Option<String>> {
+    match &body[key] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.trim().len() > max => Err(long.into()),
+        Value::String(s) => Ok(Some(s.trim().to_string()).nonempty()),
+        _ => Err(wrong.into()),
     }
 }
 
-fn state_text(body: &Value) -> Result<Option<String>> {
-    match body.get("state") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => {
-            let t = s.trim();
-            if t.is_empty() {
-                Ok(None)
-            } else if t.len() > 256 {
-                Err("State name is too long.".into())
-            } else {
-                Ok(Some(t.to_string()))
-            }
-        }
-        _ => Err("Invalid state.".into()),
-    }
-}
+fn query_text(body: &Value) -> Result<Option<String>> { short_text(body, "query", MAX_QUERY, "Search query is too long.", "Invalid search query.") }
+fn state_text(body: &Value) -> Result<Option<String>> { short_text(body, "state", 256, "State name is too long.", "Invalid state.") }
 
 fn id_text(body: &Value) -> Result<String> {
     let value = match body.get("id") {

@@ -18,7 +18,7 @@ use crate::{
         Tick, atomic_write_json, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool,
         set_opt_str, set_u32_cap, trimmed,
     },
-    task_queue::{git_run, git_stdout, run_shell_captured},
+    task_queue::{add_worktree, git_run, git_stdout, make_way, run_shell_captured},
 };
 
 /// Maximum run records stored per routine (newest first).
@@ -89,8 +89,8 @@ impl Schedule {
                 every_minutes: v["every_minutes"].as_u64().unwrap_or(60).clamp(1, 43_200) as u32,
             }),
             "daily" | "weekly" => {
-                let hour = parse_u8(&v["hour"], 9, 0, 23)?;
-                let minute = parse_u8(&v["minute"], 0, 0, 59)?;
+                let hour = parse_u8(&v["hour"], 9, 23)?;
+                let minute = parse_u8(&v["minute"], 0, 59)?;
                 let mut days = normalize_days(&v["days"]);
                 if kind == "weekly" && days.is_empty() {
                     days.push(1); // Monday fallback when none picked
@@ -135,13 +135,10 @@ fn de_schedule<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Schedule, D::Er
     Ok(Schedule::from_json(&v).unwrap_or(Schedule::Manual))
 }
 
-fn parse_u8(v: &Value, default: u8, min: u8, max: u8) -> Result<u8> {
+fn parse_u8(v: &Value, default: u8, max: u8) -> Result<u8> {
     if v.is_null() { return Ok(default); }
     let n = v.as_i64().ok_or("Expected an integer value.")?;
-    if n < min as i64 || n > max as i64 {
-        bail!("Value {n} is out of range ({min}..={max}).");
-    }
-    Ok(n as u8)
+    u8::try_from(n).ok().filter(|n| *n <= max).ok_or_else(|| format!("Value {n} is out of range (0..={max})."))
 }
 
 fn normalize_days(v: &Value) -> Vec<u8> {
@@ -1542,20 +1539,14 @@ pub fn prepare_worktree_in(trees_root: &Path, routine_id: &str, project_dir: &Pa
                 }
                 return Ok((tree, branch, true));
             }
-        } else if tree.is_dir() && fs::read_dir(&tree).ok().is_some_and(|mut it| it.next().is_none()) {
-            let _ = fs::remove_dir(&tree);
         } else {
-            bail!("Routine worktree path already exists and is not a git worktree.");
+            make_way(&tree, "Routine")?;
         }
     }
 
     if let Some(parent) = tree.parent() { let _ = fs::create_dir_all(parent); }
     check_tree_path_safe(trees_root, &tree)?;
-    let _ = git_run(project_dir, &["worktree", "prune"]);
-    let (ok_add, why) = git_run(project_dir, &["worktree", "add", "-q", "-B", &branch, &tree.shown(), head]);
-    if !ok_add {
-        bail!("Could not create routine worktree: {why}");
-    }
+    add_worktree(project_dir, &tree, &branch, head, "routine")?;
     Ok((tree, branch, false))
 }
 
@@ -1994,8 +1985,8 @@ fn abort_pending_run(
     });
 }
 
-fn fail_started_run(root: &Path, id: &str, chat_id: &str, run_id: &str, err: &str) {
-    let end = paths::now_secs();
+fn fail_started_run(root: &Path, id: &str, chat_id: &str, run_id: &str) {
+    let (err, end) = ("Could not start routine turn.", paths::now_secs());
     update_routine_and_notify(root, id, |r| {
         if r.running_chat_id.as_deref() == Some(chat_id) {
             r.running_chat_id = None;
@@ -2038,7 +2029,7 @@ fn start_routine_turn(
     pre_check: Option<&PreCheckResult>,
 ) -> bool {
     if !agent.try_ask_with(prompt, ask, || {}) {
-        fail_started_run(root, routine_id, chat_id, run_id, "Could not start routine turn.");
+        fail_started_run(root, routine_id, chat_id, run_id);
         return false;
     }
     if let Some(pc) = pre_check { commit_pre_check_started(root, routine_id, pc); }

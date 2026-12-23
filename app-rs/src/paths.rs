@@ -1617,16 +1617,11 @@ where
 }
 
 /// Atomic temp+rename write without blocking `sync_all()` (for high-frequency metadata/queue stores).
-pub(crate) fn write_atomic_fast_with<F>(path: &Path, private: bool, follow_symlink: bool, write_fn: F) -> io::Result<()>
+pub(crate) fn write_atomic_fast_with<F>(path: &Path, private: bool, write_fn: F) -> io::Result<()>
 where
     F: FnOnce(&mut fs::File) -> io::Result<()>,
 {
-    write_atomic_inner(path, private, follow_symlink, false, write_fn)
-}
-
-/// Atomic temp+rename write of raw bytes without blocking `sync_all()`.
-pub(crate) fn write_atomic_fast_bytes(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
-    write_atomic_inner(path, private, false, false, |f| f.write_all(bytes))
+    write_atomic_inner(path, private, false, false, write_fn)
 }
 
 /// Crash-safe atomic write of `bytes` to `path`.

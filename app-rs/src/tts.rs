@@ -85,15 +85,7 @@ pub fn elevenlabs_api_key() -> Option<String> {
     saved.or_else(|| env::var("ELEVENLABS_API_KEY").ok().map(|s| s.trim().to_string()).nonempty())
 }
 
-fn mask_api_key(key: &str) -> String {
-    let t = key.trim();
-    if t.is_empty() { return String::new(); }
-    let chars: Vec<char> = t.chars().collect();
-    if chars.len() <= 8 { return "••••".into(); }
-    let head: String = chars.iter().take(3).collect();
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("{head}…{tail}")
-}
+fn mask_api_key(key: &str) -> String { crate::server_hooks::masked(key, 3, "…") }
 
 fn el_model_list_json() -> Value {
     Value::Array(ELEVENLABS_MODELS.iter().map(|(id, label)| json!({"id": id, "label": label})).collect())
@@ -637,10 +629,14 @@ fn supertonic_command(mode: &str) -> Result<Command> {
 }
 
 fn supertonic_pack_name() -> Result<&'static str> {
-    let name = SUPERTONIC_PACK.text("pack");
-    let mut comps = Path::new(name).components();
-    match (comps.next(), comps.next()) {
-        (Some(std::path::Component::Normal(_)), None) if !name.is_empty() => Ok(name),
+    one_name(SUPERTONIC_PACK.text("pack"))
+}
+
+/// A pack's name is the name of one folder, never a way to another.
+fn one_name(name: &str) -> Result<&str> {
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(name),
         _ => Err("Invalid Supertonic 3 pack name.".into()),
     }
 }
@@ -659,23 +655,12 @@ fn supertonic_ready() -> bool {
 }
 
 fn remove_supertonic_in(engine_root: &Path, pack_name: &str) -> Result {
-    let mut comps = Path::new(pack_name).components();
-    if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) || pack_name.is_empty() {
-        bail!("Invalid Supertonic 3 pack name.");
-    }
+    let pack_name = one_name(pack_name)?;
     let voices = engine_root.join("voices");
-    let Ok(v_meta) = fs::symlink_metadata(&voices) else {
-        return Ok(());
-    };
-    if v_meta.file_type().is_symlink() || !v_meta.is_dir() {
-        bail!("Refusing to remove Supertonic 3 files through an unexpected link.");
-    }
     let target = voices.join(pack_name);
-    let Ok(t_meta) = fs::symlink_metadata(&target) else {
-        return Ok(());
-    };
-    if t_meta.file_type().is_symlink() || !t_meta.is_dir() {
-        bail!("Refusing to remove Supertonic 3 files through an unexpected link.");
+    for dir in [&voices, &target] {
+        let Ok(meta) = fs::symlink_metadata(dir) else { return Ok(()) };
+        if !meta.is_dir() { bail!("Refusing to remove Supertonic 3 files through an unexpected link."); }
     }
     let real_engine = engine_root.canonicalize().context("Could not resolve engine folder")?;
     let real_voices = voices.canonicalize().context("Could not resolve voices folder")?;

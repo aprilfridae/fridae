@@ -5,7 +5,6 @@
 //! without any external database. Every candidate passes `learning::scan::scan`.
 
 use crate::prelude::*;
-use crate::categories;
 use crate::store_util::flat_ws;
 use super::{
     char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, read_tail_text,
@@ -167,11 +166,6 @@ pub fn validate_patterns(raw_json: &str) -> Vec<PatternCandidate> {
 
 /// Reads up to `max_lines` trailing non-empty lines from Fridae's learning change history file
 /// (`Knowledge/.fridae-learning/ledger.jsonl`, falling back to `history.jsonl` if absent).
-pub fn read_change_history_tail(max_lines: usize) -> Vec<String> {
-    read_change_history_tail_in(&categories::knowledge(&paths::PATHS.home), max_lines)
-}
-
-/// Testable core of `read_change_history_tail` rooted at `know`.
 pub fn read_change_history_tail_in(know: &Path, max_lines: usize) -> Vec<String> {
     if max_lines == 0 { return Vec::new(); }
     let learn_dir = know.join(".fridae-learning");

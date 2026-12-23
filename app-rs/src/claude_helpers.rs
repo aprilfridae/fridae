@@ -23,7 +23,7 @@
 
 use crate::prelude::*;
 use crate::agents::Agent;
-use crate::agy_helpers::{Reading, Shown, new_steps};
+use crate::agy_helpers::{Shown, new_steps};
 use crate::helper_mirror::{self, Mirror, ShownBefore};
 
 /// One helper Claude Code started, as its files say.
@@ -153,17 +153,9 @@ pub(crate) fn watch_with(chat: &Arc<Agent>, config: PathBuf, session: &str, sinc
             if !mirrors.contains_key(&h.id) {
                 let fresh = h.modified >= since.checked_sub(secs(5)).unwrap_or(since);
                 let lately = !h.finished && h.modified.elapsed().is_ok_and(|d| d < LATELY);
-                let mirror = match SHOWN.find(&key) {
-                    // shown by an earlier look: carried on from where that one stopped reading, open or closed (a
-                    // closed one opens again only if it gets more to do, never as a second copy)
-                    Some((id, read)) => Mirror::new(id.clone(), agents::get(&id), read),
-                    None if fresh || lately => match agents::claude_helper(chat, &h.name) {
-                        Some(c) => Mirror::new(c.id.clone(), Some(c), Reading::default()),
-                        None => continue,
-                    },
-                    None => continue,
-                };
-                SHOWN.note(&key, &mirror.id, mirror.read);
+                // (a closed one opens again only if it gets more to do, never as a second copy)
+                let open = || if fresh || lately { agents::claude_helper(chat, &h.name) } else { None };
+                let Some(mirror) = Mirror::meet(&SHOWN, &key, open) else { continue };
                 mirrors.insert(h.id.clone(), mirror);
             }
             let m = mirrors.get_mut(&h.id).unwrap();
@@ -178,12 +170,7 @@ pub(crate) fn watch_with(chat: &Arc<Agent>, config: PathBuf, session: &str, sinc
                 m.moved = Instant::now();
             }
             // a closed helper given more to do opens again as a fresh chat
-            if moved && m.chat.is_none() && let Some(c) = agents::claude_helper(chat, &h.name) {
-                m.id = c.id.clone();
-                SHOWN.note(&key, &m.id, m.read);
-                m.chat = Some(c);
-                m.working = false;
-            }
+            if moved { m.reopen(&SHOWN, &key, || agents::claude_helper(chat, &h.name)); }
             // working until Claude Code says it is finished (and its last words have been up for `settle`), or it
             // has not moved for a long while since the chat that started it went idle
             let gone = !busy && m.moved.elapsed() >= gone_after;

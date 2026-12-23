@@ -1073,8 +1073,6 @@ fn commit_all(dir: &Path, message: &str) -> Option<String> {
     ok.then(|| id.trim().to_string()).nonempty()
 }
 
-pub fn night_checkpoint(path: &str, studio: bool) -> Option<String> { checkpoint(path, night_message(studio)) }
-
 pub fn night_message(studio: bool) -> &'static str {
     if studio { "Before the studio run (Fridae checkpoint)" } else { "Before the overnight run (Fridae checkpoint)" }
 }

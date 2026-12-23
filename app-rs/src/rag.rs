@@ -447,19 +447,19 @@ fn alive_for(mode: &str) -> bool {
     s.running.as_mut().is_some_and(|r| r.mode == mode && exited(&mut r.rag).is_none() && r.qdrant.as_mut().is_none_or(|q| exited(q).is_none()))
 }
 
-fn apply_chosen_with(retry_of: Option<&str>, force: bool, launch: impl FnOnce(&str) -> Result<Option<Launch>>) -> bool {
+fn apply_chosen_with(retry_of: Option<&str>, launch: impl FnOnce(&str) -> Result<Option<Launch>>) -> bool {
     let _one = lock(&APPLY);
     let chosen = paths::rag_mode();
     if retry_of.is_some_and(|m| m != chosen) {
         lock(&STATE).restart = None;
         return false;
     }
-    if !force && chosen != "off" && alive_for(&chosen) { return true; }
+    if chosen != "off" && alive_for(&chosen) { return true; }
     apply_locked(&chosen, retry_of.is_some(), launch)
 }
 
 pub fn apply_mode(_mode: &str) {
-    apply_chosen_with(None, false, launch_for);
+    apply_chosen_with(None, launch_for);
     forget_checks();
 }
 
@@ -562,7 +562,7 @@ fn tick(now: Instant) {
         let s = lock(&STATE);
         s.restart.clone().filter(|_| may_restart(s.last_start, now))
     };
-    if let Some(mode) = again { apply_chosen_with(Some(&mode), false, launch_for); }
+    if let Some(mode) = again { apply_chosen_with(Some(&mode), launch_for); }
     probe(now);
     let unready = { lock(&STATE).running.as_ref().filter(|r| !r.ready).map(|r| (r.url.clone(), r.token.clone())) };
     if let Some((url, token)) = unready { let _ = service_status(&url, &token); }

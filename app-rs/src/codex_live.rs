@@ -111,10 +111,6 @@ pub fn stray(line: &[u8]) -> bool {
     serde_json::from_slice::<Value>(line).is_ok_and(|e| e["method"] == "turn/started")
 }
 
-fn rpc_notif(method: &str, params: Value) -> Value {
-    json!({"jsonrpc": "2.0", "method": method, "params": params})
-}
-
 fn user_input(text: &str, images: &[PathBuf]) -> Value {
     let mut items = Vec::with_capacity(1 + images.len());
     items.push(json!({"type": "text", "text": text}));
@@ -485,7 +481,7 @@ pub fn turn(
         });
         match rpc_call(live, &rx, host, spec.full, "initialize", init_params, INIT_WAIT) {
             Ok(_) => {
-                if live.write(&rpc_notif("initialized", json!({}))).is_err() {
+                if live.write(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})).is_err() {
                     return End { ended: true, ..Default::default() };
                 }
                 lock(&state.inner).initialized = true;
