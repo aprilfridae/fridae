@@ -104,12 +104,8 @@ impl Log {
         }
     }
 
-    /// The whole log in memory, without what the chat's file no longer has.
-    pub fn rescue(&mut self) -> &[Value] {
-        self.load();
-        self.kept.retain(|e| !e.is_null());
-        &self.kept
-    }
+    /// The whole log in memory, without what the chat's file no longer has, and all of it to be written again.
+    pub fn rescue(&mut self) { self.deref_mut().retain(|e| !e.is_null()); }
 
     pub fn len(&self) -> usize { self.first() + self.kept.len() }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
@@ -127,7 +123,11 @@ impl Log {
         let mut out = Vec::with_capacity(range.len());
         if let Some(o) = self.older.as_ref().filter(|_| range.start < first) {
             let end = range.end.min(first);
-            out = ChatDb::shared().read_events(&o.chat, range.start, end);
+            // (a read that failed is tried again: what is missing here would be missing from what the AI is told)
+            for tries in 0..4 {
+                if tries > 0 { sleep(millis(50 << tries)); }
+                if let Ok(read) = ChatDb::shared().read_events(&o.chat, range.start, end) { out = read; break; }
+            }
             out.resize(end - range.start, Value::Null);
             for &at in self.edited.range(range.start..end) {
                 out[at - range.start] = self.peek(at).cloned().unwrap_or_default();

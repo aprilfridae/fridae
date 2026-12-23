@@ -2668,6 +2668,64 @@ fn a_chat_deleted_while_its_save_is_under_way_is_not_brought_back() {
     crate::chat_db::ChatDb::shared().purge_chat(&a.id);
 }
 
+/// A saved chat of 900 events, opened with only its latest turns in memory.
+fn reopened_long_chat(id: &str) -> (Arc<Agent>, Vec<Value>) {
+    let mut all = vec![json!({"kind": "context", "used": 1})];
+    for n in 0..299 {
+        all.extend([json!({"kind": "user", "text": format!("message {n}")}), json!({"kind": "text", "text": format!("reply {n}")}), json!({"kind": "done"})]);
+    }
+    let a = Agent::new(id.into(), "Long chat");
+    a.lock().log = log::Log::from(all.clone());
+    a.save();
+    let (_, len, marks) = crate::chat_db::ChatDb::shared().read_outline(id).unwrap();
+    assert_eq!(len, all.len());
+    a.lock().log = log::Log::open(id, len, marks);
+    (a, all)
+}
+
+fn on_disk(id: &str) -> Vec<Value> { crate::chat_db::ChatDb::shared().read_events(id, 0, crate::chat_db::ChatDb::shared().read_outline(id).unwrap().1).unwrap() }
+
+#[test]
+fn a_chat_whose_file_lost_its_end_is_written_whole_again() {
+    let (a, mut all) = reopened_long_chat("c-lost-end");
+    let db = crate::chat_db::ChatDb::shared();
+    let rec = crate::chat_db::ChatRecord::from_json("c-lost-end", "active", &json!({"id": "c-lost-end", "name": "Long chat"}));
+    db.save_changes(&rec, &[], 800, &[]).unwrap();
+    assert_eq!(on_disk("c-lost-end").len(), 800);
+    a.save(); // (a pin or a rename: nothing new in the log)
+    assert!(on_disk("c-lost-end") == all, "{} of {} events", on_disk("c-lost-end").len(), all.len());
+    db.save_changes(&rec, &[], 800, &[]).unwrap();
+    all.push(json!({"kind": "user", "text": "one more"}));
+    a.lock().log.push(all.last().unwrap().clone());
+    a.save();
+    assert!(on_disk("c-lost-end") == all, "{} of {} events", on_disk("c-lost-end").len(), all.len());
+    db.purge_chat("c-lost-end");
+}
+
+#[test]
+fn a_save_overtaken_by_a_newer_one_takes_nothing_from_it() {
+    let (a, mut all) = reopened_long_chat("c-overtaken");
+    let (other, first) = (a.clone(), json!({"kind": "user", "text": "first"}));
+    a.lock().log.push(first.clone());
+    BEFORE_SAVE_LOCK_FOR_TEST.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move || {
+            {
+                let mut st = other.lock();
+                st.log.replace(0, json!({"kind": "context", "used": 2}));
+                st.log.push(json!({"kind": "text", "text": "second"}));
+            }
+            other.save();
+        }))
+    });
+    a.save();
+    all[0]["used"] = json!(2);
+    all.extend([first, json!({"kind": "text", "text": "second"})]);
+    assert!(on_disk("c-overtaken") == all, "{} of {} events", on_disk("c-overtaken").len(), all.len());
+    a.save();
+    assert!(on_disk("c-overtaken") == all);
+    crate::chat_db::ChatDb::shared().purge_chat("c-overtaken");
+}
+
 #[test]
 fn a_message_sent_while_a_turn_is_being_ended_waits_for_its_done() {
     let a = Agent::new("c-ending-race".into(), "Ending");

@@ -1111,21 +1111,20 @@ impl ChatDb {
     }
 
     /// The events of a chat from place `from` up to `to`; one that is not there or cannot be read is null.
-    pub fn read_events(&self, chat_id: &str, from: usize, to: usize) -> Vec<Value> {
+    pub fn read_events(&self, chat_id: &str, from: usize, to: usize) -> Result<Vec<Value>> {
         self.with_conn(false, false, |conn| {
             let mut out = vec![Value::Null; to.saturating_sub(from)];
             let mut stmt = conn
                 .prepare_cached("SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq")
                 .str_err()?;
             let mut rows = stmt.query(params![chat_id, from as i64, to as i64]).str_err()?;
-            while let Ok(Some(r)) = rows.next() {
+            while let Some(r) = rows.next().str_err()? {
                 if let (Ok(at), Ok(payload)) = (r.get::<_, u32>(0), r.get_ref(1)) && let Ok(payload) = payload.as_str() {
                     out[at as usize - from] = serde_json::from_str(payload).unwrap_or_default();
                 }
             }
             Ok(out)
         })
-        .unwrap_or_default()
     }
 
     /// The `most` messages (the user's and the AI's) nearest to place `at` of a chat, on one side of it, nearest first.

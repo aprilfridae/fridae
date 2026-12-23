@@ -4718,7 +4718,7 @@ impl Agent {
     }
 
     pub fn save(&self) {
-        let (rec, unsaved, closed) = {
+        let (rec, closed) = {
             let st = self.lock();
             let user_count = st.log.user_count();
             if st.purged || st.role.as_deref() == Some(GEMINI_HELPER) || (!st.persistent && user_count == 0) {
@@ -4777,33 +4777,44 @@ impl Agent {
                 queued_json,
                 extra_json: st.workspace_method.as_ref().map(|m|json!({"workspace_method":m}).to_string()).unwrap_or_else(||"{}".into()),
             };
-            (rec, st.log.unsaved(), st.closed)
+            (rec, st.closed)
         };
         #[cfg(test)]
         if let Some(f) = BEFORE_SAVE_LOCK_FOR_TEST.with(|f| f.borrow_mut().take()) {
             f();
         }
         let _guard = lock(&self.save_lock);
-        let (closed, purged) = {
+        // (what to write is read here, with no other save of the chat under way: one that overtook this has written more)
+        let (closed, purged, mut unsaved) = {
             let st = self.lock();
-            (closed || st.closed, st.purged)
+            (closed || st.closed, st.purged, st.log.unsaved())
         };
         if purged || (closed && !chat_exists(&self.id)) {
             return;
         }
         let db = crate::chat_db::ChatDb::shared();
-        let saved = match db.save_changes(&rec, &unsaved.tail, unsaved.from, &unsaved.edits) {
-            Ok(true) => Some(unsaved),
-            Ok(false) => {
-                // Rare fallback: SQLite had fewer rows than `from` (e.g. fresh DB); write the full log once.
-                let full = {
-                    let mut st = self.lock();
-                    st.log.rescue();
-                    st.log.unsaved()
-                };
-                db.save_chat(&rec, &full.tail, 0).is_ok().then_some(full)
+        let whole = || {
+            let full = {
+                let mut st = self.lock();
+                st.log.rescue();
+                st.log.unsaved()
+            };
+            db.save_chat(&rec, &full.tail, 0).is_ok().then_some(full)
+        };
+        // Events that could not be read into memory are still in the file: never written over with nothing.
+        if unsaved.tail.iter().any(Value::is_null) {
+            let Ok(there) = db.read_events(&self.id, unsaved.from, unsaved.from + unsaved.tail.len()) else { return };
+            for (e, there) in unsaved.tail.iter_mut().zip(there) {
+                if e.is_null() { *e = there; }
             }
-            Err(_) => None,
+        }
+        let saved = if unsaved.tail.iter().any(Value::is_null) { whole() } else {
+            match db.save_changes(&rec, &unsaved.tail, unsaved.from, &unsaved.edits) {
+                Ok(true) => Some(unsaved),
+                // Rare fallback: SQLite had fewer rows than `from` (e.g. fresh DB); write the full log once.
+                Ok(false) => whole(),
+                Err(_) => None,
+            }
         };
         if let Some(saved) = saved {
             let mut st = self.lock();

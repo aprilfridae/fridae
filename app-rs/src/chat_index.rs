@@ -592,7 +592,7 @@ impl Index {
             let mut u = e.words.units[unit as usize];
             if u.kind == Kind::Title && let Some(other) = self.best_message(e, q, &terms) { u = other; }
             let index = if u.kind == Kind::Title { 0 } else { u.index as usize };
-            let unit = (u.kind != Kind::Title).then(|| store.read_events(&e.id, index, index + 1).first().and_then(unit_text)).flatten();
+            let unit = (u.kind != Kind::Title).then(|| store.read_events(&e.id, index, index + 1).unwrap_or_default().first().and_then(unit_text)).flatten();
             let (kind, text) = match &unit {
                 Some((kind, text)) => (*kind, text.as_str()),
                 None => (u.kind, if u.kind == Kind::Title { meta.title.as_str() } else { "" }),
