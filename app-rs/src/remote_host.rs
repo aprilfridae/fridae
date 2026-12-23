@@ -382,7 +382,7 @@ pub mod cert {
         let ctx = CertContext::new(der)?;
         ctx.set_key_prov_info().container(key_name).provider(PROVIDER).silent(true).set()?;
         ctx.private_key().silent(true).compare_key(true).acquire()?;
-        Ok(Cert { fp: rc::hex(&Sha256::digest(der)), ctx })
+        Ok(Cert { fp: crate::paths::sha256(der), ctx })
     }
 
     /// The kept certificate. A new key is made only when Windows has no key of that name (the first time, or after a
@@ -509,7 +509,7 @@ pub mod cert {
     #[cfg(not(target_os = "macos"))]
     fn with_key(_dir: &Path, der: &[u8], key: &[u8]) -> io::Result<Cert> {
         let identity = Identity::from_pkcs8(pem_of(der).as_bytes(), key).map_err(|e| io::Error::other(e.to_string()))?;
-        Ok(Cert { identity, fp: rc::hex(&Sha256::digest(der)) })
+        Ok(Cert { identity, fp: crate::paths::sha256(der) })
     }
 
     /// The certificate with its key, for the Mac's TLS, as PKCS#12 (see the module's note: never PKCS#8 here). Read in
@@ -519,8 +519,8 @@ pub mod cert {
     fn with_key(dir: &Path, der: &[u8], key: &[u8]) -> io::Result<Cert> {
         use std::sync::Mutex;
         static READ: Mutex<Vec<(String, Identity)>> = Mutex::new(Vec::new());
-        let fp = rc::hex(&Sha256::digest(der));
-        let which = format!("{fp}:{}", rc::hex(&Sha256::digest(key)));
+        let fp = crate::paths::sha256(der);
+        let which = format!("{fp}:{}", crate::paths::sha256(key));
         let mut read = crate::prelude::lock(&READ);
         if let Some((_, identity)) = read.iter().find(|(w, _)| *w == which) {
             return Ok(Cert { identity: identity.clone(), fp });

@@ -239,12 +239,7 @@ fn read_conn_store(path: &Path) -> ConnStore {
 
 fn write_conn_store(path: &Path, store: &ConnStore) -> Result {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).context("Could not create private folder")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
+        crate::remote_common::ensure_private_dir(parent).context("Could not create private folder")?;
     }
     let accounts: Vec<Value> = store.accounts.iter().cloned().map(Value::Object).collect();
     let deleted: Vec<Value> = store.deleted.iter().take(20).cloned().collect();

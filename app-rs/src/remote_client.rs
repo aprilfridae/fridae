@@ -21,7 +21,7 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use native_tls::{TlsConnector, TlsStream};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::prelude::*;
 use crate::{
@@ -385,7 +385,7 @@ impl Write for Timed {
 }
 
 fn fingerprint(tls: &TlsStream<Timed>) -> Option<String> {
-    Some(rc::hex(&Sha256::digest(tls.peer_certificate().ok()??.to_der().ok()?)))
+    Some(paths::sha256(tls.peer_certificate().ok()??.to_der().ok()?))
 }
 
 /// Open TLS to `addr:port`. With `pin`, the certificate must be that one; without (only while pairing), whatever

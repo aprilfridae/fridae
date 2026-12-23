@@ -301,7 +301,7 @@ static DEV_DIGESTS: Mutex<Option<HashMap<PathBuf, (String, String)>>> = Mutex::n
 static DEV_HASHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn file_stamp(meta: &fs::Metadata) -> String {
-    let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    let mtime = paths::changed(meta).as_nanos();
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

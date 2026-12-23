@@ -21,7 +21,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ffi::OsString;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::prelude::*;
 use crate::{
@@ -116,7 +116,7 @@ pub fn verify_hmac_sha256(secret: &str, body: &[u8], sig_header: &str) -> bool {
         return false;
     };
     if hex_part.len() != 64 || !hex_part.is_hex() { return false; }
-    let expected = rc::hex(&hmac_sha256(secret.as_bytes(), body));
+    let expected = paths::hex(&hmac_sha256(secret.as_bytes(), body));
     rc::same(&expected, &hex_part.to_ascii_lowercase())
 }
 
@@ -2208,7 +2208,7 @@ fn telegram_offsets_path() -> PathBuf {
 }
 
 fn telegram_token_key(bot_token: &str) -> String {
-    rc::hex(&Sha256::digest(bot_token.as_bytes()))
+    paths::sha256(bot_token)
 }
 
 fn load_telegram_offsets(path: &Path) -> HashMap<String, i64> {

@@ -847,15 +847,11 @@ fn query_summaries_locked(
     Ok(out)
 }
 
+fn mtime_ns(meta: &fs::Metadata) -> i64 { paths::changed(meta).as_nanos().min(i64::MAX as u128) as i64 }
+
 fn file_sig(path: &Path) -> Option<(i64, i64)> {
     let meta = fs::metadata(path).ok()?;
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
-        .unwrap_or(0);
-    Some((mtime_ns, meta.len().min(i64::MAX as u64) as i64))
+    Some((mtime_ns(&meta), meta.len().min(i64::MAX as u64) as i64))
 }
 
 #[cfg(unix)]
@@ -881,12 +877,7 @@ struct ConnSlot {
 }
 
 fn dir_mtime_ns(path: &Path) -> i64 {
-    fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
-        .unwrap_or(-1)
+    fs::metadata(path).map_or(-1, |m| mtime_ns(&m))
 }
 
 /// Thread-safe handle to `<dir>/chats.db`.

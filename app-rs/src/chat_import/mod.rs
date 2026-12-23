@@ -191,7 +191,7 @@ pub fn name_or(name: Option<&str>, said: &str) -> String {
 }
 
 pub fn modified(path: &Path) -> f64 {
-    path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    path.metadata().map_or(0.0, |m| paths::changed(&m).as_secs_f64())
 }
 
 pub fn time_of(v: &Value) -> Option<f64> {

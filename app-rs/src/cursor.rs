@@ -449,11 +449,7 @@ pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, prof
     if src_auth.is_file() {
         let dst_auth = aside.0.join("auth.json");
         let _ = fs::copy(&src_auth, &dst_auth);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&dst_auth, fs::Permissions::from_mode(0o600));
-        }
+        paths::set_mode(&dst_auth, 0o600);
     }
     let mut cmd = Command::new(exe);
     cmd.args(["-p", "--output-format", "stream-json", "--trust", "--workspace"]).arg(workspace);

@@ -164,28 +164,20 @@ static VERIFIED_DIRS_700: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Defa
 #[cfg(unix)]
 fn ensure_dir_700(parent: &Path) -> Result {
     use std::os::unix::fs::PermissionsExt;
-    {
-        if lock(&VERIFIED_DIRS_700).contains(parent) {
-            return Ok(());
-        }
-    }
-    match fs::set_permissions(parent, fs::Permissions::from_mode(0o700)) {
-        Ok(()) => {
-            let mut set = lock(&VERIFIED_DIRS_700);
-            if set.len() > 256 { set.clear(); }
-            set.insert(parent.to_path_buf());
-            Ok(())
-        }
+    if lock(&VERIFIED_DIRS_700).contains(parent) { return Ok(()); }
+    let close = || fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    match close() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::create_dir_all(parent).context("Could not create store directory")?;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-            let mut set = lock(&VERIFIED_DIRS_700);
-            if set.len() > 256 { set.clear(); }
-            set.insert(parent.to_path_buf());
-            Ok(())
+            let _ = close();
         }
-        Err(_) => Ok(()),
+        Err(_) => return Ok(()),
+        Ok(()) => {}
     }
+    let mut set = lock(&VERIFIED_DIRS_700);
+    if set.len() > 256 { set.clear(); }
+    set.insert(parent.to_path_buf());
+    Ok(())
 }
 
 #[cfg(unix)]

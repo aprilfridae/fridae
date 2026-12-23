@@ -3,7 +3,7 @@
 
 use std::{path::Component, sync::Weak};
 
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::prelude::*;
 use crate::store_util::read_capped;
@@ -83,8 +83,7 @@ fn text(b: Vec<u8>) -> String { String::from_utf8_lossy(&b).trim().into() }
 /// Snapshot repository path for `project` under `root`.
 pub fn repo_for(root: &Path, project: &Path) -> PathBuf {
     let canon = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
-    let key: String = Sha256::digest(canon.to_string_lossy().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
-    root.join(format!("{key}.git"))
+    root.join(format!("{}.git", &paths::sha256(canon.shown())[..16]))
 }
 
 fn too_wide(project: &Path) -> bool {
@@ -244,7 +243,7 @@ fn ensure(repo: &Path) -> Result {
 }
 
 fn short_key(s: &str) -> String {
-    Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
+    paths::sha256(s)[..12].to_string()
 }
 
 /// Embedded git repositories (`160000` gitlink entries) indexed by `git add -A` on `project`.

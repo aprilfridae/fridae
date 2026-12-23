@@ -165,7 +165,7 @@ fn category_order(notes: &[Found]) -> Vec<String> {
 fn hash_meta(path: &Path, h: &mut DefaultHasher) {
     if let Ok(m) = fs::metadata(path) {
         m.len().hash(h);
-        m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).hash(h);
+        paths::changed(&m).hash(h);
     }
 }
 

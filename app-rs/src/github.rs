@@ -85,11 +85,7 @@ fn targets_file() -> PathBuf { folder().join("targets.json") }
 
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     paths::write_atomic_file(path, text.as_bytes(), true)?;
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-    }
+    if let Some(dir) = path.parent() { paths::set_mode(dir, 0o700); }
     Ok(())
 }
 

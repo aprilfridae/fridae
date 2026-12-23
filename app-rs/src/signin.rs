@@ -778,7 +778,7 @@ fn stand_in_dir(dir: &Path) -> Option<PathBuf> {
     if fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) { let _ = fs::remove_file(dir); }
     let _ = fs::create_dir_all(dir);
     if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return None; }
-    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    paths::set_mode(dir, 0o700);
     for entry in fs::read_dir(dir).ok()?.flatten() {
         let name = entry.file_name();
         if STAND_INS.iter().any(|s| name == *s) { continue; }

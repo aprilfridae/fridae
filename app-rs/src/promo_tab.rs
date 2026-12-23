@@ -361,7 +361,7 @@ fn start_once(
     receipts: &crate::orchestrator::CommandReceipts,
     launch: impl FnOnce() -> Value,
 ) -> Value {
-    use sha2::{Digest, Sha256};
+    
 
     if let Err(error) = access.check_start(s.original()) {
         return err_json(error);
@@ -376,7 +376,7 @@ fn start_once(
         return err_json("Invalid request id.");
     };
     // Bind the receipt to the whole request so changed inputs cannot replay a different production.
-    let scope = paths::hex(&Sha256::digest(body.to_string().as_bytes()));
+    let scope = paths::sha256(body.to_string());
     receipts.check_or_record(Some(id), &scope, "shorts-start", launch)
 }
 

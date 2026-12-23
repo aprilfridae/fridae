@@ -193,7 +193,7 @@ impl FileSig {
             (m.creation_time(), m.last_write_time())
         };
         let mtime = m.modified().ok();
-        let mtime_ns = mtime.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+        let mtime_ns = paths::changed(&m).as_nanos() as u64;
         Self {
             exists: true, len: m.len(), mtime, mtime_ns, ino,
             #[cfg(unix)] ctime, #[cfg(unix)] ctime_nsec,
@@ -204,7 +204,7 @@ impl FileSig {
     /// True if mtime lacks sub-second precision and is recent enough that a same-second write could collide.
     pub(crate) fn coarse_and_recent(self) -> bool {
         let Some(mtime) = self.mtime else { return self.exists; };
-        let subsec = mtime.duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let subsec = paths::unix(mtime).subsec_nanos();
         #[cfg(unix)]
         let coarse = subsec == 0 && self.ctime_nsec == 0;
         #[cfg(not(unix))]

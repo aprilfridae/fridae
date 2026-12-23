@@ -63,7 +63,7 @@ mod providers;
 use crate::prelude::*;
 use crate::github;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 #[derive(Serialize, Deserialize, Default)]
 struct Connection {
@@ -120,7 +120,7 @@ fn remote_scope(provider: &str, url: &str) -> Option<String> {
 
 const TRACKERS: [&str; 4] = ["github", "gitlab", "linear", "jira"];
 fn tracker_file(project: &str, provider: &str) -> PathBuf {
-    let hash = paths::hex(&Sha256::digest(project.as_bytes()));
+    let hash = paths::sha256(project);
     paths::private_dir()
         .join("issue-trackers")
         .join(format!("{hash}-{provider}.json"))

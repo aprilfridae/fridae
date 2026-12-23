@@ -74,11 +74,7 @@ fn write_el_store(path: &Path, obj: &Object) -> Result {
     if !crate::promo::write_atomic(path, &bytes) {
         bail!("Could not save ElevenLabs settings.");
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
+    paths::set_mode(path, 0o600);
     Ok(())
 }
 

@@ -429,13 +429,7 @@ pub fn handle_post(body: &Value) -> Value {
 
 fn file_sig(path: &Path) -> (u128, u64) {
     let Ok(m) = fs::metadata(path) else { return (0, 0); };
-    let mt = m
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    (mt, m.len())
+    (paths::changed(&m).as_nanos(), m.len())
 }
 
 fn dir_fingerprint(dir: &Path) -> Vec<(String, u128, u64)> {

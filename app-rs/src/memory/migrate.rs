@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, sync::Once};
 
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::prelude::*;
 use crate::{categories, remote_common};
@@ -32,13 +32,6 @@ pub fn ensure_migrated() {
         let routines_file = paths::work("routines").join("routines.json");
         let _ = migrate_from(store, &PATHS.home, &priv_dir, &proj_paths, Some(&routines_file));
     });
-}
-
-fn sha256_file(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    let mut h = Sha256::new();
-    h.update(&bytes);
-    Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn read_json_file(path: &Path) -> Option<Value> {
@@ -165,7 +158,7 @@ fn walk_knowledge_notes(
         }
         // Check SHA-256 against shipped.json / base.json so stock untouched guides are NOT duplicated
         if let Some(stock_shas) = recorded.get(&rel) {
-            let cur_sha = sha256_file(&path).unwrap_or_default().to_ascii_lowercase();
+            let cur_sha = paths::sha256_file(&path).unwrap_or_default().to_ascii_lowercase();
             if !cur_sha.is_empty() && stock_shas.contains(&cur_sha) {
                 report.skipped_stock += 1;
                 continue;

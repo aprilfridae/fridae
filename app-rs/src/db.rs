@@ -13,11 +13,7 @@ use crate::prelude::*;
 pub fn open_db(path: &Path, private: bool) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("could not create db dir {}: {e}", parent.display()))?;
-        #[cfg(unix)]
-        if private {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
+        if private { paths::set_mode(parent, 0o700); }
     }
     let conn = Connection::open(path).map_err(|e| format!("could not open sqlite db {}: {e}", path.display()))?;
     configure_connection(&conn)?;
@@ -44,15 +40,13 @@ pub fn configure_connection(conn: &Connection) -> Result {
 
 #[cfg(unix)]
 pub fn set_private_db_perms(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = fs::Permissions::from_mode(0o600);
-    let _ = fs::set_permissions(path, mode.clone());
+    paths::set_mode(path, 0o600);
     for suffix in ["-wal", "-shm"] {
         let mut s = path.as_os_str().to_os_string();
         s.push(suffix);
         let sidecar = PathBuf::from(s);
         if sidecar.exists() {
-            let _ = fs::set_permissions(&sidecar, mode.clone());
+            paths::set_mode(&sidecar, 0o600);
         }
     }
 }

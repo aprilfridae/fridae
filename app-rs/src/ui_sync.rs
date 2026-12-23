@@ -68,46 +68,18 @@ pub fn safe_ui_rel(rel: &str) -> bool {
     false
 }
 
-fn sha256_bytes(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    paths::hex(&h.finalize())
-}
-
 fn sha256_file(path: &Path) -> Option<(String, u64)> {
     let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_FILE_BYTES {
-        return None;
-    }
-    let mut f = fs::File::open(path).ok()?;
-    let mut h = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-        total += n as u64;
-    }
-    Some((paths::hex(&h.finalize()), total))
+    if !meta.file_type().is_file() || meta.len() > MAX_FILE_BYTES { return None; }
+    Some((paths::sha256_file(path).ok()?, meta.len()))
 }
 
-fn mtime_secs(path: &Path) -> u64 {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
+fn mtime_secs(path: &Path) -> u64 { fs::metadata(path).map_or(0, |m| paths::changed(&m).as_secs()) }
 
 #[allow(dead_code)]
 fn file_quick_sig(path: &Path) -> (u128, u64) {
     let Ok(m) = fs::symlink_metadata(path) else { return (0, 0) };
-    let mt = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-    (mt, m.len())
+    (paths::changed(&m).as_nanos(), m.len())
 }
 
 /// Fast metadata-only fingerprint over all allowlisted UI files (zero file reads, zero SHA-256).
@@ -419,12 +391,7 @@ where
     let staging = parent.join("ui-live.staging");
     let prev = parent.join("ui-live.prev");
     let _ = fs::remove_dir_all(&staging);
-    fs::create_dir_all(&staging).str_err()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&staging, fs::Permissions::from_mode(0o700));
-    }
+    crate::remote_common::ensure_private_dir(&staging).str_err()?;
 
     let mut downloaded = 0usize;
     let mut reused = 0usize;
@@ -458,7 +425,7 @@ where
             if raw.len() as u64 != *want_size {
                 bail!("Size mismatch for {rel}.");
             }
-            let got_sha = sha256_bytes(&raw);
+            let got_sha = paths::sha256(&raw);
             if !got_sha.eq_ignore_ascii_case(want_sha) {
                 bail!("Checksum mismatch for {rel}.");
             }
@@ -474,7 +441,7 @@ where
         if built.text("hash") != remote_hash {
             bail!("Staged UI bundle hash mismatch.");
         }
-        let synced_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let synced_at = crate::remote_common::unix_now();
         let manifest_out = json!({
             "version": remote.str("version").unwrap_or(VERSION),
             "built_at": remote_built,
@@ -587,7 +554,7 @@ pub fn sync_now() -> Value {
         })
     })();
 
-    let now_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now_s = crate::remote_common::unix_now();
     match outcome {
         Ok(SyncOutcome::Synced { hash, downloaded, css_only, .. }) => {
             with_state(|s| {

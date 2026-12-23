@@ -16,7 +16,7 @@ use std::{
 };
 
 use base64::Engine;
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::{
     antigravity::Out,
@@ -105,11 +105,7 @@ fn shell_wrapper() -> PathBuf {
         let _ = fs::create_dir_all(path.parent().unwrap());
         let tmp = path.with_extension(format!("{}.{}.tmp", process::id(), paths::random_hex(1)));
         if fs::write(&tmp, &text).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700));
-            }
+            paths::set_mode(&tmp, 0o700);
             let _ = fs::rename(&tmp, &path);
         }
     }
@@ -130,11 +126,7 @@ fn environment(cmd: &mut Command) { profile_env(cmd, &store()); }
 /// Apply the same isolated data and configuration paths to login, probes and serve.
 pub fn profile_env(cmd: &mut Command, s: &Path) {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::create_dir_all(s);
-        let _ = fs::set_permissions(s, fs::Permissions::from_mode(0o700));
-    }
+    let _ = crate::remote_common::ensure_private_dir(s);
     for (k, _) in env::vars_os() {
         let ks = k.to_string_lossy();
         if ks.starts_with("OPENCODE_") || paths::shell_injected(&ks) {
@@ -754,8 +746,7 @@ fn push_tree(r: &mut Vec<Value>, action: &str, path: &str, effect: &str) { r.ext
 
 /// Per-chat tool server name prefix (`fr<8 hex>-`) isolating each chat's MCP tools.
 pub fn chat_prefix(agent_id: &str) -> String {
-    let h = Sha256::digest(agent_id.as_bytes());
-    format!("fr{}-", h.iter().take(4).map(|b| format!("{b:02x}")).collect::<String>())
+    format!("fr{}-", &paths::sha256(agent_id)[..8])
 }
 
 fn server_name(agent_id: &str, server: &str) -> String {
@@ -1079,7 +1070,7 @@ fn password() -> Option<String> {
     {
         let mut bytes = [0u8; 24];
         fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).ok()?;
-        Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+        Some(paths::hex(&bytes))
     }
     #[cfg(not(unix))]
     Some(paths::random_hex(3))

@@ -262,8 +262,6 @@ fn skill_in_knowledge(know: &Path, name: &str) -> Option<(String, String, PathBu
     None
 }
 
-fn sha256_bytes(bytes: &[u8]) -> String { use sha2::Digest; paths::hex(&sha2::Sha256::digest(bytes)) }
-
 fn skill_tree(dir: &Path) -> Vec<(String, PathBuf)> {
     const SKIP: &[&str] = &["__pycache__", "node_modules"];
     let (mut out, mut stack) = (Vec::new(), vec![(dir.to_path_buf(), String::new())]);
@@ -309,7 +307,7 @@ fn is_untouched_shipped_or_vault(know: &Path, skill_dir: &Path) -> bool {
     let Some(local_name_os) = skill_dir.file_name() else { return false };
     let local_skill_name = local_name_os.to_string_lossy();
     let tree = skill_tree(skill_dir);
-    let have: BTreeMap<String, String> = tree.iter().map(|(r, p)| (r.clone(), sha256_bytes(&fs::read(p).unwrap_or_default()))).collect();
+    let have: BTreeMap<String, String> = tree.iter().map(|(r, p)| (r.clone(), paths::sha256(fs::read(p).unwrap_or_default()))).collect();
 
     let shipped = read_vault_record(know, "shipped.json");
     if shipped["skills"].as_object()
@@ -331,7 +329,7 @@ fn is_untouched_shipped_or_vault(know: &Path, skill_dir: &Path) -> bool {
         let local_name = renamed.and_then(|m| m.get(&up_name)).and_then(Value::as_str).unwrap_or(&up_name);
         if !local_name.eq_ignore_ascii_case(&local_skill_name) { continue; }
         let base_copy = know.join(crate::categories::STATE).join("base").join(p.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let expected = fs::read(&base_copy).ok().map(|b| sha256_bytes(&b)).unwrap_or_else(|| sha.to_ascii_lowercase());
+        let expected = fs::read(&base_copy).ok().map(|b| paths::sha256(b)).unwrap_or_else(|| sha.to_ascii_lowercase());
         let sub = &p[unit.len() + 1..];
         base_by_unit.entry(unit).or_default().insert(sub.into(), expected);
     }
@@ -680,13 +678,13 @@ mod tests {
         )
         .unwrap();
         // base.json: record file sha for vault-one (matching) and vault-two (stale)
-        let h_vault_one = sha256_bytes(b"# Vault\nOriginal.");
+        let h_vault_one = paths::sha256(b"# Vault\nOriginal.");
         std::fs::write(
             state.join("base.json"),
             json!({
                 "files": {
                     "UI and UX/Skills/vault-one/SKILL.md": h_vault_one,
-                    "UI and UX/Skills/vault-two/SKILL.md": sha256_bytes(b"# Vault\nBefore edit.")
+                    "UI and UX/Skills/vault-two/SKILL.md": paths::sha256(b"# Vault\nBefore edit.")
                 }
             })
             .to_string(),

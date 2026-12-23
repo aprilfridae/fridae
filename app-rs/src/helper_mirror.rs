@@ -5,7 +5,6 @@ use crate::prelude::*;
 use crate::{
     agents::Agent,
     agy_helpers::{Reading, Shown},
-    prelude::*,
 };
 
 /// One helper being shown: its chat (`None` while it is closed, its work done), how far its transcript has been read,

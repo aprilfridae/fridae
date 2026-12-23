@@ -328,35 +328,6 @@ fn download_archive_to_file(repo: &str, git_ref: &str, dest: &Path) -> Result {
     Err("Too many redirects.".into())
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex_lower(&hasher.finalize())
-}
-
-fn sha256_file(path: &Path) -> Option<String> {
-    let mut f = fs::File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Some(hex_lower(&hasher.finalize()))
-}
-
 /// Check the remote GitHub repository's HEAD commit SHA for `repo`/`branch`.
 /// Returns `(sha, new_etag)` or `Ok((prev_sha, prev_etag))` on HTTP 304 Not Modified.
 pub fn fetch_remote_sha(repo: &str, branch: &str, prev_etag: Option<&str>, prev_sha: Option<&str>) -> Result<(String, Option<String>)> {
@@ -379,7 +350,7 @@ pub fn fetch_remote_sha(repo: &str, branch: &str, prev_etag: Option<&str>, prev_
         let raw_url = format!("https://raw.githubusercontent.com/{repo}/{branch}/vault-manifest.json");
         let (rstat, _, rbody) = fetch_url_to_bytes(&raw_url, "application/json", None, 4 * 1024 * 1024, API_TIMEOUT_SECS)?;
         if rstat == 200 && !rbody.is_empty() {
-            return Ok((format!("manifest-{}", &sha256_hex(&rbody)[..16]), None));
+            return Ok((format!("manifest-{}", &paths::sha256(&rbody)[..16]), None));
         }
     }
     Err(format!("Could not check {repo} updates (GitHub HTTP {status})."))
@@ -579,7 +550,7 @@ pub fn apply_archive_in(
         }
         drop(out_file);
 
-        let digest = hex_lower(&hasher.finalize());
+        let digest = paths::hex(&hasher.finalize());
         if !expected.sha256.eq_ignore_ascii_case(&digest) {
             bail!("Integrity check failed for `{rel_under_know}`.");
         }
@@ -621,7 +592,7 @@ pub fn apply_archive_in(
             {
                 let target = confined_path_no_symlinks(&canon_know, &item.rel_under_know)?;
                 if target.is_file()
-                    && let Some(current_sha) = sha256_file(&target)
+                    && let Ok(current_sha) = paths::sha256_file(&target)
                     && current_sha != *prev_sha
                     && current_sha != item.digest
                 {
@@ -647,7 +618,7 @@ pub fn apply_archive_in(
             continue;
         }
         let target = confined_path_no_symlinks(&canon_know, &item.rel_under_know)?;
-        let on_disk_sha = if target.is_file() { sha256_file(&target) } else { None };
+        let on_disk_sha = if target.is_file() { paths::sha256_file(&target).ok() } else { None };
         let unchanged = on_disk_sha.as_deref() == Some(item.digest.as_str());
         if !unchanged {
             if let Some(parent) = target.parent() {
@@ -698,7 +669,7 @@ pub fn apply_archive_in(
         }
         if let Ok(target) = confined_path_no_symlinks(&canon_know, old_rel)
             && target.is_file()
-            && sha256_file(&target).as_deref() == Some(old_sha.as_str())
+            && paths::sha256_file(&target).ok().as_deref() == Some(old_sha.as_str())
             && fs::remove_file(&target).is_ok()
         {
             removed_files += 1;
@@ -785,7 +756,7 @@ pub fn uninstall_in(know: &Path) -> Result<(VaultSyncState, usize)> {
 
     for (rel, expected_sha) in &prev.files {
         let Ok(target) = confined_path_no_symlinks(&canon_know, rel) else { continue };
-        if !target.is_file() || sha256_file(&target).as_deref() != Some(expected_sha.as_str()) {
+        if !target.is_file() || paths::sha256_file(&target).ok().as_deref() != Some(expected_sha.as_str()) {
             continue;
         }
         let Ok(dest) = confined_path_no_symlinks(&canon_know, &format!("{trash_rel_prefix}/{rel}")) else { continue };
@@ -1094,7 +1065,7 @@ mod tests {
             zw.start_file(format!("fridae-vault-main/{name}"), opts).unwrap();
             zw.write_all(data).unwrap();
             if let Some(rel) = name.strip_prefix("vault/") {
-                manifest_files.insert(rel.to_string(), json!({"sha256": sha256_hex(data), "size": data.len()}));
+                manifest_files.insert(rel.to_string(), json!({"sha256": paths::sha256(data), "size": data.len()}));
             }
         }
         if include_manifest {

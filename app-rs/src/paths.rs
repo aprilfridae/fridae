@@ -4,6 +4,8 @@
 //! HOME  settings and the update staging folder
 //! WORK  everything the tools and chats produce
 
+use sha2::{Digest, Sha256};
+
 use crate::prelude::*;
 
 /// The system's file and folder dialogs (rfd, or zenity/kdialog on Linux).
@@ -1033,9 +1035,7 @@ fn real_home(home: &Path) -> String {
 
 /// Guarded-settings copy path for `home`, keyed by a hash of its real path.
 pub fn guard_copy_for(home: &Path) -> PathBuf {
-    use sha2::Digest;
-    let h = sha2::Sha256::digest(real_home(home).as_bytes());
-    guard_dir().join(format!("settings-guard-{}.json", hex(&h[..8])))
+    guard_dir().join(format!("settings-guard-{}.json", &sha256(real_home(home))[..16]))
 }
 
 pub fn guard_copy() -> PathBuf {
@@ -1075,11 +1075,7 @@ fn write_copy(st: &Store, version: u64, settings: &Object) {
     v.set("version", Value::from(version));
     v.set("settings", Value::Object(settings.clone()));
     write_config(&st.copy, &v);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&st.copy, fs::Permissions::from_mode(0o600));
-    }
+    set_mode(&st.copy, 0o600);
 }
 
 fn apply_guarded_keys(dst: &mut Object, src: &Object) {
@@ -1574,11 +1570,7 @@ where
     let opened = match open.open(&tmp) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::create_dir_all(dir)?;
-            #[cfg(unix)]
-            if private {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-            }
+            if private { set_mode(dir, 0o700); }
             open.open(&tmp)
         }
         r => r,
@@ -3009,6 +3001,30 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The SHA-256 of some bytes, as lowercase hex.
+pub fn sha256(bytes: impl AsRef<[u8]>) -> String { hex(&Sha256::digest(bytes)) }
+
+/// The same of a file, which is never in memory as a whole.
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    let (mut file, mut hash, mut part) = (fs::File::open(path)?, Sha256::new(), vec![0u8; 256 * 1024]);
+    loop {
+        let n = file.read(&mut part)?;
+        if n == 0 { return Ok(hex(&hash.finalize())); }
+        hash.update(&part[..n]);
+    }
+}
+
+/// Who may use a file or folder, where files have modes. One that cannot be changed stays as it is.
+pub fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
 /// Guard that clears an `AtomicBool` on drop, even on panic.
 pub struct Lowers(pub &'static AtomicBool);
 
@@ -3025,9 +3041,13 @@ pub fn random_hex(rounds: usize) -> String {
     hex(&b)
 }
 
-pub fn now_secs() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
-}
+/// The time from 1970 to `t`.
+pub fn unix(t: SystemTime) -> Duration { t.duration_since(UNIX_EPOCH).unwrap_or_default() }
+
+/// When a file was last changed, told as `unix` does; zero when the system does not say.
+pub fn changed(meta: &fs::Metadata) -> Duration { meta.modified().map_or(Duration::ZERO, unix) }
+
+pub fn now_secs() -> f64 { unix(SystemTime::now()).as_secs_f64() }
 
 /// Local time as `YYYYMMDD-HHMMSS`, for filenames.
 pub fn stamp() -> String {

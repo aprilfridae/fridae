@@ -175,9 +175,7 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
     let effective_ctype = if scriptable { "text/plain; charset=utf-8" } else { ctype };
     let Some(meta) = fs::metadata(&path).ok().filter(|m| m.is_file()) else { return media::missing() };
     let len = meta.len();
-    let mtime_ns = meta.modified().ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0u128, |d| d.as_nanos());
+    let mtime_ns = paths::changed(&meta).as_nanos();
     let compressible = len >= 1024 && is_compressible_type(effective_ctype);
     let want_gzip = !head_only && compressible && accepts_gzip(accept_encoding);
     let cacheable = len <= STATIC_CACHE_MAX_SRC_BYTES;
@@ -302,10 +300,7 @@ fn cached_static_bytes(path: &Path, len: u64, mtime_ns: u128, tag: &str, last_mo
     let file = fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
     let cur_len = meta.len();
-    let cur_mtime = meta.modified().ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0u128, |d| d.as_nanos());
-    if !meta.is_file() || cur_len > STATIC_CACHE_MAX_SRC_BYTES || cur_len != len || cur_mtime != mtime_ns {
+    if !meta.is_file() || cur_len > STATIC_CACHE_MAX_SRC_BYTES || cur_len != len || paths::changed(&meta).as_nanos() != mtime_ns {
         return None;
     }
     let mut raw_bytes = Vec::with_capacity(cur_len as usize);

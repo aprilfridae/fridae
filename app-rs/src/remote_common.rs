@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 
 pub(crate) use crate::store_util::err_json;
 use crate::prelude::*;
+pub(crate) use crate::paths::hex;
 use crate::store_util;
 
 /// The port the host listens on (TLS); when it is taken, the next free one up to `LISTEN_PORT + 9`.
@@ -59,11 +60,7 @@ pub fn no_delay(listener: &TcpListener) {
 /// Ensures `d` exists and, on Unix, is readable/writable only by this user (`0o700`).
 pub(crate) fn ensure_private_dir(d: &Path) -> io::Result<()> {
     fs::create_dir_all(d)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o700));
-    }
+    paths::set_mode(d, 0o700);
     Ok(())
 }
 
@@ -114,7 +111,6 @@ fn private_tmp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 /// Fill `buf` from the system's secure random source.
 pub fn random(buf: &mut [u8]) { getrandom::fill(buf).expect("the system's secure random source failed"); }
 pub fn random_hex(bytes: usize) -> String { let mut b = vec![0u8; bytes]; random(&mut b); hex(&b) }
-pub fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 
 /// A new pairing code: `CODE_LEN` letters from `CODE_ALPHABET` (shown as two groups of five with a dash).
 pub fn new_code() -> String {
@@ -184,7 +180,7 @@ pub fn proof(code: &str, fingerprint: &str, client_id: &str) -> Proof {
 /// Compare two strings in time that does not depend on where they differ.
 pub fn same(a: &str, b: &str) -> bool { a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0 }
 /// The SHA-256 of a device token, as the host keeps it (lowercase hex): the token itself is never stored there.
-pub fn token_hash(token: &str) -> String { hex(&Sha256::digest(token.as_bytes())) }
+pub fn token_hash(token: &str) -> String { paths::sha256(token) }
 /// This computer: `{id, name, system_name}`. The id is made once and kept (`identity.json`); the name is the one
 /// the user gave it in Settings › Other computers (kept there too), or else the computer's own (`system_name`).
 pub fn identity() -> Value { identity_at(&dir()) }
@@ -268,7 +264,7 @@ fn host_name() -> Option<String> {
 
 // ------------------------------------------------------------------ shared HTTP / remote / IPC helpers
 
-pub(crate) fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+pub(crate) fn unix_now() -> u64 { paths::unix(SystemTime::now()).as_secs() }
 /// Validates a device or machine identifier: 1..=64 ASCII alphanumerics, `-`, or `_`.
 pub(crate) fn id_ok(id: &str) -> bool { (1..=64).contains(&id.len()) && id.is_plain("-_") }
 /// Strips control characters, trims, clamps to `max` chars, and substitutes `fallback` when empty.

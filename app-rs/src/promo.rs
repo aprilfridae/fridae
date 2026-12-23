@@ -303,7 +303,7 @@ fn show(card: &Value) {
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> { fs::metadata(path).and_then(|m| m.modified()).ok() }
-fn secs(t: SystemTime) -> f64 { t.duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
+fn secs(t: SystemTime) -> f64 { paths::unix(t).as_secs_f64() }
 
 pub(crate) fn card_files(dir: &Path) -> Vec<(String, PathBuf, SystemTime)> {
     fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())

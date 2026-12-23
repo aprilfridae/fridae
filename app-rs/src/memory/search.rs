@@ -261,12 +261,7 @@ fn fingerprint_guides(dir: &Path, depth: usize, fp: &mut DirFingerprint) {
         } else if ft.is_file() && bytes.ends_with(b".md") {
             let Ok(meta) = entry.metadata() else { continue };
             fp.file_count = fp.file_count.wrapping_add(1);
-            let mtime_ns = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
+            let mtime_ns = paths::changed(&meta).as_nanos() as u64;
             #[cfg(unix)]
             let ino = std::os::unix::fs::MetadataExt::ino(&meta);
             #[cfg(not(unix))]

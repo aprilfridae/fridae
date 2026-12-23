@@ -394,7 +394,7 @@ fn remove_all(path: &Path) {
     {
         use std::os::unix::fs::PermissionsExt;
         fn open_up(dir: &Path) {
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            paths::set_mode(dir, 0o700);
             for e in fs::read_dir(dir).into_iter().flatten().flatten() {
                 if e.file_type().is_ok_and(|t| t.is_dir()) { open_up(&e.path()); }
             }
@@ -666,11 +666,7 @@ fn list_its_own(home: &Path) -> bool {
     let preferences = library.join("Preferences");
     for dir in [&library, &library.join("Keychains"), &preferences] {
         if fs::symlink_metadata(dir).is_err() && fs::create_dir(dir).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-            }
+            paths::set_mode(dir, 0o700);
         }
         if !real_folder(dir) { return false; }
     }
@@ -791,7 +787,7 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        paths::set_mode(dir, 0o700);
         for name in names {
             let (from, to) = (users.join(name), dir.join(name));
             if fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink()) && !to.exists() {
@@ -846,7 +842,7 @@ fn parent_its_own(dir: &Path, to: &Path) -> bool {
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if fs::create_dir(&cur).is_err() { return false; }
-                let _ = fs::set_permissions(&cur, fs::Permissions::from_mode(0o700));
+                paths::set_mode(&cur, 0o700);
             }
             Err(_) => return false,
         }

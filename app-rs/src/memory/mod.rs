@@ -11,7 +11,7 @@ pub mod sync;
 
 
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::prelude::*;
 use crate::{categories, db, learning, remote_common};
@@ -128,7 +128,7 @@ impl MemoryEntry {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    paths::unix(SystemTime::now()).as_millis() as u64
 }
 
 pub fn local_node_id() -> String {
@@ -140,13 +140,7 @@ pub fn store_dir() -> PathBuf {
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> Result {
-    fs::create_dir_all(dir).context("could not create memory directory")?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-    }
-    Ok(())
+    crate::remote_common::ensure_private_dir(dir).context("could not create memory directory")
 }
 
 pub fn clip_chars(s: &str, max_chars: usize) -> String {
@@ -719,9 +713,7 @@ pub fn normalize_or_hash_id(prefix: &str, rest: &str) -> String {
     if let Some(valid) = sanitize_id(&candidate) {
         return valid;
     }
-    let mut h = Sha256::new();
-    h.update(rest.as_bytes());
-    let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let hex = &paths::sha256(rest)[..16];
     if clean_prefix.is_empty() {
         format!("h-{hex}")
     } else {

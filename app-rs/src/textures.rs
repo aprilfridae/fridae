@@ -2,7 +2,7 @@
 //! chat, the window shows the prompt, and the copied image is handed back.
 
 use image::DynamicImage;
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::prelude::*;
 use crate::agents::BUS;
@@ -172,8 +172,7 @@ fn clipboard_image() -> Option<DynamicImage> {
 /// A fingerprint, to tell a newly copied image from the one that was already there.
 fn mark(img: &DynamicImage) -> String {
     let small = img.resize_exact(32, 32, image::imageops::FilterType::Triangle).to_rgb8();
-    let hash = Sha256::digest(small.as_raw());
-    format!("{}-{}x{}", paths::hex(&hash), img.width(), img.height())
+    format!("{}-{}x{}", paths::sha256(small.as_raw()), img.width(), img.height())
 }
 
 /// Show texture requests in the window, and pick the image up when the user copies it.

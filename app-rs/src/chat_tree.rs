@@ -109,8 +109,7 @@ pub(crate) fn repo_key(top: &Path) -> String {
     let name: String = top.file_name().map(|n| n.shown()).unwrap_or_default()
         .chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '-' }).collect();
     let name = clamp_chars(&name.trim_matches(['-', '.']), 40);
-    let hash = Sha256::digest(canon(top).shown().as_bytes());
-    format!("{}-{:02x}{:02x}{:02x}", if name.is_empty() { "project" } else { &name }, hash[0], hash[1], hash[2])
+    format!("{}-{}", if name.is_empty() { "project" } else { &name }, &paths::sha256(canon(top).shown())[..6])
 }
 
 pub(crate) fn branch_exists(top: &Path, branch: &str) -> bool {

@@ -6,7 +6,7 @@
 
 use std::net::IpAddr;
 
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::prelude::*;
 use crate::categories;
@@ -236,10 +236,6 @@ fn title_from_slug(slug: &str) -> String {
             }
         })
         .joined(" ")
-}
-
-fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn gh_raw_url(repo: &str, branch: &str, path: &str) -> String {
@@ -887,7 +883,7 @@ fn set_mem_cache(cat: CachedCatalog) {
 }
 
 fn load_catalog(refresh: bool) -> (Vec<MarketSkill>, &'static str, u64) {
-    let now = now_unix();
+    let now = crate::remote_common::unix_now();
     let disk_path = paths::work(CACHE_FILE);
 
     if !refresh {
@@ -1059,7 +1055,7 @@ pub fn install_skill_in(
     fs::create_dir_all(&skill_dir).context("Failed creating skill directory")?;
     ensure_no_symlink_in_chain(&[&skill_dir, &skill_md_path, &prov_path])?;
 
-    let sha256 = remote_common::hex(&Sha256::digest(final_content.as_bytes()));
+    let sha256 = paths::sha256(&final_content);
     let (fm_name, fm_desc, fm_tags) = parse_frontmatter(&final_content);
     let display_name = fm_name.or_else(|| opt_str(&meta["name"])).unwrap_or_else(|| title_from_slug(slug));
     let display_desc = fm_desc.or_else(|| opt_str(&meta["description"])).unwrap_or_default();
@@ -1071,7 +1067,7 @@ pub fn install_skill_in(
     let provenance = json!({
         "schema_version": 1, "managed_by": "fridae-marketplace", "slug": slug,
         "name": display_name, "description": display_desc, "tags": fm_tags,
-        "fridae_category": category, "installed_at": now_unix(), "sha256": sha256,
+        "fridae_category": category, "installed_at": crate::remote_common::unix_now(), "sha256": sha256,
         "allow_flagged": allow_flagged, "scan_findings": findings_json, "meta": meta,
     });
     let prov_bytes = serde_json::to_vec_pretty(&provenance).context("Failed serializing provenance")?;
@@ -1155,7 +1151,7 @@ pub fn uninstall_skill_in(know: &Path, slug: &str) -> Result<Value> {
     let mut dest_name = slug.to_string();
     let mut dest = archive_dir.join(&dest_name);
     if dest.exists() || fs::symlink_metadata(&dest).is_ok() {
-        dest_name = format!("{slug}-{}-{}", now_unix(), remote_common::random_hex(3));
+        dest_name = format!("{slug}-{}-{}", crate::remote_common::unix_now(), remote_common::random_hex(3));
         dest = archive_dir.join(&dest_name);
     }
 

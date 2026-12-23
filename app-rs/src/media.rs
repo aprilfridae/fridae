@@ -15,7 +15,7 @@ pub type Streamed = Response<Box<dyn Read + Send>>;
 
 /// Format a `SystemTime` as an HTTP-date (`IMF-fixdate`, RFC 9110 §5.6.7) with zero external crates.
 pub fn http_date(t: SystemTime) -> String {
-    let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let secs = paths::unix(t).as_secs() as i64;
     let days = secs.div_euclid(86_400);
     let ((y, mo, d), (h, m, s)) = (civil::date(days), civil::time(secs));
     let wday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days.rem_euclid(7) as usize];
@@ -25,8 +25,7 @@ pub fn http_date(t: SystemTime) -> String {
 
 /// Strong ETag derived from mtime nanos + byte length.
 pub fn file_etag(meta: &fs::Metadata) -> String {
-    let nanos = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-    format!("\"{nanos:x}-{:x}\"", meta.len())
+    format!("\"{:x}-{:x}\"", paths::changed(meta).as_nanos(), meta.len())
 }
 
 /// RFC 9110 byte-range parser distinguishing malformed/multipart headers (`None` -> serve full 200) from

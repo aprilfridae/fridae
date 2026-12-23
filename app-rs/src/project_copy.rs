@@ -19,7 +19,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::prelude::*;
 
@@ -56,20 +56,6 @@ fn skipped(rel: &str, is_dir: bool, parent: &Path) -> bool {
         return SKIP_DIRS.contains(&name) || (name == "target" && parent.join("Cargo.toml").is_file());
     }
     SKIP_FILES.contains(&name) || name.ends_with(PART) || (rel.starts_with(".git/") && name.ends_with(".lock"))
-}
-
-fn hash_of(path: &Path) -> io::Result<String> {
-    let mut f = fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(crate::remote_common::hex(&h.finalize()))
 }
 
 /// The project's files, but for what stays behind. Links are not followed.
@@ -115,7 +101,7 @@ fn list_files(root: &Path, workspace: bool) -> Result<Vec<File>> {
                     bail!("This project has too many files to copy to another computer.");
                 }
                 let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-                let hash = hash_of(&e.path()).map_err(|_| format!("Couldn't read {rel}."))?;
+                let hash = paths::sha256_file(&e.path()).map_err(|_| format!("Couldn't read {rel}."))?;
                 out.push(File { rel, size, hash });
             }
         }
@@ -211,7 +197,7 @@ pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8],
         f.sync_all().map_err(|_| format!("Couldn't write {rel}."))?;
         drop(f);
         if let Some(want) = hash.nonempty() {
-            if hash_of(&part).ok().as_deref() != Some(want) {
+            if paths::sha256_file(&part).ok().as_deref() != Some(want) {
                 let _ = fs::remove_file(&part);
                 bail!("{rel} changed while it was being copied. Try again once nothing is writing to it.");
             }
@@ -651,7 +637,7 @@ mod tests {
         assert!(write_piece(&b, "notes.txt", 0, 5, b"other", Some(&wrong), None).unwrap_err().contains("changed while"));
         assert_eq!(fs::read(b.join("notes.txt")).unwrap(), b"mine");
         assert!(!b.join(format!("notes.txt{PART}")).exists());
-        let right = hash_of(&{ put(&a, "x.txt", b"other"); a.join("x.txt") }).unwrap();
+        let right = paths::sha256_file(&{ put(&a, "x.txt", b"other"); a.join("x.txt") }).unwrap();
         assert!(write_piece(&b, "notes.txt", 0, 5, b"other", Some(&right), None).is_ok());
         // capital letters
         let f = |rel: &str| File { rel: rel.into(), size: 1, hash: String::new() };

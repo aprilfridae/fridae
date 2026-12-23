@@ -7,13 +7,13 @@
 //! session interactively in place.
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Digest;
 
 use crate::prelude::*;
 use crate::{
     alerts,
     cron_parse::{PipelineStage, StageResult, parse_schedule_str, parse_stages},
-    limits, remote_common as rc,
+    limits,
     store_util::{
         atomic_write_json, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool, set_opt_str,
         set_u32_cap, trimmed,
@@ -1438,7 +1438,7 @@ pub struct PreCheckResult {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    rc::hex(&Sha256::digest(bytes))
+    paths::sha256(bytes)
 }
 
 /// Runs a zero-token pre-check command safely in `cwd` with stripped secrets/shell-hook envs, bounded stdout/stderr
