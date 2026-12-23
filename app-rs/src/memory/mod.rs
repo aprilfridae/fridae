@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::Digest;
 
 use crate::prelude::*;
-use crate::{categories, db, learning, remote_common};
+use crate::{categories, db, learning};
 
 const STORE_DIR: &str = "memory";
 const DB_FILE: &str = "memory.db";
@@ -132,7 +132,7 @@ pub fn now_ms() -> u64 {
 }
 
 pub fn local_node_id() -> String {
-    remote_common::identity().str("id").nonblank().unwrap_or("local").to_string()
+    rc::identity().str("id").nonblank().unwrap_or("local").to_string()
 }
 
 pub fn store_dir() -> PathBuf {
@@ -140,7 +140,7 @@ pub fn store_dir() -> PathBuf {
 }
 
 pub(crate) fn ensure_private_dir(dir: &Path) -> Result {
-    crate::remote_common::ensure_private_dir(dir).context("could not create memory directory")
+    rc::ensure_private_dir(dir).context("could not create memory directory")
 }
 
 pub fn clip_chars(s: &str, max_chars: usize) -> String {
@@ -1009,8 +1009,8 @@ pub fn api_post(body: &Value) -> Value {
             let id = body.filled("id").owned().unwrap_or_else(|| match kind {
                 MemoryKind::About => "about/you".into(),
                 MemoryKind::Rule => project.map(project_rule_id).unwrap_or_else(|| "rule/global".into()),
-                MemoryKind::Note => format!("note/{}", remote_common::random_hex(6)),
-                MemoryKind::Reflection => format!("reflection/{}", remote_common::random_hex(6)),
+                MemoryKind::Note => format!("note/{}", rc::random_hex(6)),
+                MemoryKind::Reflection => format!("reflection/{}", rc::random_hex(6)),
             });
             let tags: Vec<String> = body["tags"]
                 .as_array()

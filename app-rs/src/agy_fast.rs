@@ -208,7 +208,7 @@ pub fn check_live() -> Value {
         return err_json("Failed to send MCP handshake.");
     }
 
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut tools: Vec<String> = Vec::new();
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {

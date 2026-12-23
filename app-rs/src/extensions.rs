@@ -54,7 +54,7 @@ fn verify(c: &Value) -> Result {
 }
 
 fn download() -> Result<Value> {
-    let http = crate::vault_sync::build_http_agent(12);
+    let http: ureq::Agent = rc::http_client(12).max_redirects(0).build().into();
     let mut req = http
         .get(FEED)
         .header("User-Agent", "Fridae-Plugins")

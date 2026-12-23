@@ -139,7 +139,7 @@ impl Registry {
         }
         revoke_in(&mut inner, chat);
         let mut bytes = [0u8; 32];
-        crate::remote_common::random(&mut bytes);
+        rc::random(&mut bytes);
         let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         let scope = Scope { chat: chat.to_string(), ai: ai.to_string(), subagent, namespace: super::uuid_v4() };
         inner.by_hash.insert(hash(&raw), Record { scope: scope.clone(), alive: now, expired: false });

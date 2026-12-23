@@ -264,6 +264,12 @@ fn host_name() -> Option<String> {
 
 // ------------------------------------------------------------------ shared HTTP / remote / IPC helpers
 
+/// An HTTP client that trusts whom the system trusts. Any status is an answer, not an error.
+pub(crate) fn http_client(limit_secs: u64) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
+    ureq::Agent::config_builder().timeout_global(Some(secs(limit_secs))).http_status_as_error(false).tls_config(tls)
+}
+
 pub(crate) fn unix_now() -> u64 { paths::unix(SystemTime::now()).as_secs() }
 /// Validates a device or machine identifier: 1..=64 ASCII alphanumerics, `-`, or `_`.
 pub(crate) fn id_ok(id: &str) -> bool { (1..=64).contains(&id.len()) && id.is_plain("-_") }

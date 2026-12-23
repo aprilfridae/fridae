@@ -11,7 +11,6 @@ use sha2::Digest;
 use crate::prelude::*;
 use crate::categories;
 use crate::learning::scan::{self, Finding};
-use crate::remote_common;
 use crate::store_util::opt_str;
 
 /// Official Hermes Agent repository.
@@ -733,58 +732,23 @@ fn validate_github_https_parts(url: &str, allow_api_and_objects: bool) -> Result
 
 // ------------------------------------------------------------------ HTTP client
 
-fn http_agent() -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(secs(HTTP_TIMEOUT_SECS)))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
-            .build()
-            .into()
-    });
-    AGENT.clone()
-}
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(HTTP_TIMEOUT_SECS).max_redirects(0).build().into());
 
 /// Bounded HTTPS GET against strictly validated GitHub hosts, manually checking every redirect hop.
 fn fetch_github_bytes(url: &str, accept: &str, max_bytes: usize, allow_api: bool) -> Result<(u16, Vec<u8>)> {
-    let mut current = url.to_string();
-    validate_github_https_parts(&current, allow_api)?;
-
-    for hop in 0..=MAX_REDIRECTS {
-        let mut req = http_agent().get(&current).header("User-Agent", USER_AGENT).header("Accept", accept);
-        if allow_api && current.starts_with("https://api.github.com/") {
+    validate_github_https_parts(url, allow_api)?;
+    let again = |to: &str| validate_github_https_parts(to, true).map(drop);
+    let mut page = crate::vault_sync::follow(url, MAX_REDIRECTS, "Too many HTTP redirects while fetching from GitHub.", again, |at| {
+        let mut req = AGENT.get(at).header("User-Agent", USER_AGENT).header("Accept", accept);
+        if allow_api && at.starts_with("https://api.github.com/") {
             req = req.header("X-GitHub-Api-Version", "2022-11-28");
         }
-        let mut resp = req.call().context("Network request failed")?;
-        let status = resp.status().as_u16();
-
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            if hop == MAX_REDIRECTS { bail!("Too many HTTP redirects while fetching from GitHub."); }
-            let loc = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| format!("Redirect ({status}) missing Location header."))?;
-            validate_github_https_parts(loc, true)?;
-            current = loc.to_string();
-            continue;
-        }
-
-        let mut buf = Vec::new();
-        resp.body_mut()
-            .as_reader()
-            .take((max_bytes as u64).saturating_add(1))
-            .read_to_end(&mut buf)
-            .context("Failed reading response body")?;
-        if buf.len() > max_bytes {
-            bail!("Response exceeded maximum allowed size of {} KB.", max_bytes / 1024);
-        }
-        return Ok((status, buf));
-    }
-
-    Err("Redirect limit exceeded.".into())
+        req.call().context("Network request failed")
+    })?;
+    let mut buf = Vec::new();
+    page.body_mut().as_reader().take((max_bytes as u64).saturating_add(1)).read_to_end(&mut buf).context("Failed reading response body")?;
+    if buf.len() > max_bytes { bail!("Response exceeded maximum allowed size of {} KB.", max_bytes / 1024); }
+    Ok((page.status().as_u16(), buf))
 }
 
 fn fetch_skill_markdown(raw_url: &str) -> Result<(String, String)> {
@@ -875,7 +839,7 @@ fn write_disk_cache(path: &Path, catalog: &CachedCatalog) -> io::Result<()> {
         "skills": catalog.skills.iter().map(MarketSkill::to_json).collect::<Vec<_>>(),
     });
     let bytes = serde_json::to_vec_pretty(&payload).map_err(io::Error::other)?;
-    remote_common::write_private(path, &bytes)
+    rc::write_private(path, &bytes)
 }
 
 fn set_mem_cache(cat: CachedCatalog) {
@@ -883,7 +847,7 @@ fn set_mem_cache(cat: CachedCatalog) {
 }
 
 fn load_catalog(refresh: bool) -> (Vec<MarketSkill>, &'static str, u64) {
-    let now = crate::remote_common::unix_now();
+    let now = rc::unix_now();
     let disk_path = paths::work(CACHE_FILE);
 
     if !refresh {
@@ -1067,7 +1031,7 @@ pub fn install_skill_in(
     let provenance = json!({
         "schema_version": 1, "managed_by": "fridae-marketplace", "slug": slug,
         "name": display_name, "description": display_desc, "tags": fm_tags,
-        "fridae_category": category, "installed_at": crate::remote_common::unix_now(), "sha256": sha256,
+        "fridae_category": category, "installed_at": rc::unix_now(), "sha256": sha256,
         "allow_flagged": allow_flagged, "scan_findings": findings_json, "meta": meta,
     });
     let prov_bytes = serde_json::to_vec_pretty(&provenance).context("Failed serializing provenance")?;
@@ -1151,7 +1115,7 @@ pub fn uninstall_skill_in(know: &Path, slug: &str) -> Result<Value> {
     let mut dest_name = slug.to_string();
     let mut dest = archive_dir.join(&dest_name);
     if dest.exists() || fs::symlink_metadata(&dest).is_ok() {
-        dest_name = format!("{slug}-{}-{}", crate::remote_common::unix_now(), remote_common::random_hex(3));
+        dest_name = format!("{slug}-{}-{}", rc::unix_now(), rc::random_hex(3));
         dest = archive_dir.join(&dest_name);
     }
 
@@ -1380,7 +1344,7 @@ mod tests {
     fn temp_knowledge(name: &str) -> PathBuf {
         let dir = paths::test_dir(&format!(
             "marketplace-{name}-{}",
-            remote_common::random_hex(4)
+            rc::random_hex(4)
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();

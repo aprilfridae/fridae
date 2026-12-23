@@ -5,7 +5,6 @@
 //! fallback cache updated via cursor-paginated pull-only sync (`entries: []`) for offline use.
 
 use crate::prelude::*;
-use crate::remote_common;
 use super::{MemoryEntry, MemoryStore, local_node_id, now_ms};
 
 const SYNC_STATE_FILE: &str = "sync_state.json";
@@ -171,7 +170,7 @@ const MAX_SYNC_PAGES: usize = 40;
 fn save_watermarks(dir: &Path, map: &BTreeMap<String, u64>) {
     let obj: Object = map.iter().map(|(k, v)| (k.clone(), json!(*v))).collect();
     let _ = super::ensure_private_dir(dir);
-    let _ = remote_common::write_private(
+    let _ = rc::write_private(
         &dir.join(SYNC_STATE_FILE),
         serde_json::to_string_pretty(&json!({"watermarks": Value::Object(obj)})).unwrap_or_default().as_bytes(),
     );

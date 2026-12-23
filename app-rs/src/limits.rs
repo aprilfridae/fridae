@@ -1,9 +1,6 @@
 //! Plan usage limits per (AI, account), persisted in `<work>/limits.json` via background probes and turn events.
 
-use std::{
-    io::{BufRead, BufReader},
-    sync::mpsc,
-};
+use std::io::{BufRead, BufReader};
 
 use crate::prelude::*;
 

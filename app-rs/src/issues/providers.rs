@@ -88,21 +88,7 @@ fn request_with_base(
 // ----------------------------------------------------------------------------- common helpers
 
 fn http_agent() -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(secs(20)))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .build(),
-            )
-            .build()
-            .into()
-    });
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(20).max_redirects(0).proxy(None).build().into());
     AGENT.clone()
 }
 

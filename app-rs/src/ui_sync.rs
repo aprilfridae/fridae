@@ -391,7 +391,7 @@ where
     let staging = parent.join("ui-live.staging");
     let prev = parent.join("ui-live.prev");
     let _ = fs::remove_dir_all(&staging);
-    crate::remote_common::ensure_private_dir(&staging).str_err()?;
+    rc::ensure_private_dir(&staging).str_err()?;
 
     let mut downloaded = 0usize;
     let mut reused = 0usize;
@@ -441,7 +441,7 @@ where
         if built.text("hash") != remote_hash {
             bail!("Staged UI bundle hash mismatch.");
         }
-        let synced_at = crate::remote_common::unix_now();
+        let synced_at = rc::unix_now();
         let manifest_out = json!({
             "version": remote.str("version").unwrap_or(VERSION),
             "built_at": remote_built,
@@ -554,7 +554,7 @@ pub fn sync_now() -> Value {
         })
     })();
 
-    let now_s = crate::remote_common::unix_now();
+    let now_s = rc::unix_now();
     match outcome {
         Ok(SyncOutcome::Synced { hash, downloaded, css_only, .. }) => {
             with_state(|s| {

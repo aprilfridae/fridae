@@ -230,7 +230,7 @@ enum CallErr {
 
 fn rpc_call(
     live: &Live,
-    rx: &std::sync::mpsc::Receiver<crate::live::Line>,
+    rx: &mpsc::Receiver<crate::live::Line>,
     host: &mut dyn Host,
     full: bool,
     method: &str,
@@ -264,8 +264,8 @@ fn rpc_call(
                 }
             }
             Ok(None) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(CallErr::Closed),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(CallErr::Closed),
         }
     }
 }
@@ -696,13 +696,13 @@ pub fn turn(
                 }
             }
             Ok(None) => continue,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
                 if host.stopped() && active_turn.is_none() {
                     ended = true;
                     break;
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
                 ended = true;
                 break;
             }

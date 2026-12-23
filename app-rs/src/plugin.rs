@@ -412,11 +412,11 @@ fn chats_now() {
 
 pub fn start() {
     let Ok(bound) = std::net::TcpListener::bind(("127.0.0.1", PORT)) else { return };
-    crate::remote_common::no_delay(&bound);
+    rc::no_delay(&bound);
     let Ok(server) = Server::from_listener(bound, None) else { return };
     with(|l| l.listening = true);
     let server = Arc::new(server);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<tiny_http::Request>(32);
+    let (tx, rx) = mpsc::sync_channel::<tiny_http::Request>(32);
     let rx = Arc::new(Mutex::new(rx));
     for _ in 0..8 {
         let rx = rx.clone();
@@ -426,7 +426,7 @@ pub fn start() {
             let secret = token();
             let url = req.url().to_string();
             let path = url.split('?').next().unwrap_or("");
-            let allowed = studio_allowed() && is_local(&req) && secret.len() >= 32 && crate::remote_common::same(&head(&req, "X-Fridae"), &secret)
+            let allowed = studio_allowed() && is_local(&req) && secret.len() >= 32 && rc::same(&head(&req, "X-Fridae"), &secret)
                 && *req.method() == Method::Post && path == "/plugin/sync";
             let resp = if allowed {
                 let body = body_json(&mut req, BODY_MOST);

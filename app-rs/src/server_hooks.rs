@@ -25,7 +25,6 @@ use sha2::Digest;
 
 use crate::prelude::*;
 use crate::{
-    remote_common as rc,
     server_agents,
     store_util::{
         backup_corrupt_bytes,
@@ -1673,20 +1672,8 @@ pub fn clear_webhook_failures(peer: &str) { WEBHOOK_RATE.clear(peer); }
 // ------------------------------------------------------------------ Outbound Notifications
 
 fn http_agent(timeout_secs: u64) -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(Default::default);
-    let mut map = lock(&AGENTS);
-    map.entry(timeout_secs)
-        .or_insert_with(|| {
-            ureq::Agent::config_builder()
-                .timeout_global(Some(secs(timeout_secs)))
-                .http_status_as_error(false)
-                .max_redirects(0)
-                .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
-                .build()
-                .into()
-        })
-        .clone()
+    static AGENTS: Mutex<BTreeMap<u64, ureq::Agent>> = Mutex::new(BTreeMap::new());
+    lock(&AGENTS).entry(timeout_secs).or_insert_with(|| rc::http_client(timeout_secs).max_redirects(0).build().into()).clone()
 }
 
 fn event_badge(event: &str) -> String {
@@ -2444,7 +2431,6 @@ pub fn mcp_presets_json() -> Value {
 /// Runs a live MCP handshake + `tools/list` probe on a configured `McpIntegration`.
 pub fn test_mcp_integration(id: &str) -> Value {
     use std::io::{BufRead, BufReader};
-    use std::sync::mpsc;
 
     let Some(srv) = with_store(|s| s.mcp_servers.iter().find(|m| m.id == id).cloned()) else {
         return err_json("MCP integration not found.");

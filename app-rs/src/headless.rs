@@ -18,7 +18,6 @@ use std::{
 };
 
 use crate::prelude::*;
-use crate::remote_common as rc;
 
 pub const NOT_RUNNING: &str = "Fridae isn't running here (start it with --headless).";
 /// Distinct exit code when another Fridae instance already owns the state directory (mirrors Ferrum/sysexits EX_CONFIG=78).

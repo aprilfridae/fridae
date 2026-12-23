@@ -119,28 +119,11 @@ pub fn who(id: &str) -> Option<String> {
 
 pub fn same_as_first(id: &str) -> bool {
     let Some((ai, name)) = extra(id) else { return false };
-    let identity = |id: &str| {
-        with(id, |e| {
-            let w = match &e.known {
-                Known::In(Some(w)) => {
-                    let t = w.trim().to_lowercase();
-                    (!t.is_empty()).then_some(t)
-                }
-                _ => None,
-            };
-            let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).nonempty();
-            (w, aid)
-        })
-        .unwrap_or((None, None))
-    };
-    let same = |a: &(Option<String>, Option<String>), b: &(Option<String>, Option<String>)| match (&a.1, &b.1) {
-        (Some(id_a), Some(id_b)) => id_a == id_b,
-        _ => matches!((&a.0, &b.0), (Some(wa), Some(wb)) if wa == wb),
-    };
+    let identity = |id: &str| with(id, |e| entry_identity(e)).unwrap_or_default();
     let mine = identity(id);
     if mine.0.is_none() && mine.1.is_none() { return false; }
     let earlier: Vec<String> = accounts::list(ai).into_iter().take_while(|n| n != name).map(|n| accounts::id_of(ai, &n)).collect();
-    same(&identity(ai), &mine) || earlier.iter().any(|e| same(&identity(e), &mine))
+    same_identity(&identity(ai), &mine) || earlier.iter().any(|e| same_identity(&identity(e), &mine))
 }
 
 pub fn known_out(id: &str) -> bool { with(id, |e| e.known == Known::Out).unwrap_or(false) }
@@ -490,7 +473,7 @@ pub fn run_fed(mut cmd: Command, limit: Duration, input: Option<String>, what: &
     fn read(pipe: Option<impl Read + Send + 'static>) -> impl FnOnce(Instant) -> String {
         let bytes = Arc::new(Mutex::new(Vec::new()));
         let got = bytes.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             if let Some(mut p) = pipe {
                 let mut chunk = [0u8; 8192];
@@ -957,34 +940,30 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         child
     };
     let pid = child.id();
-    let (said_tx, said_rx) = std::sync::mpsc::channel::<String>();
-    if let Some(err) = child.stderr.take() {
-        thread::spawn(move || {
-            let mut last = String::new();
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if capture_url { note_link(ai, pid, &line); }
-                if let Some(r) = reason(&line) { last = r; }
-            }
-            let _ = said_tx.send(last);
-        });
+    // The last reason a pipe of the tool gave, once it closes.
+    fn last_reason(pipe: Option<impl Read + Send + 'static>, mut each: impl FnMut(&str) + Send + 'static) -> mpsc::Receiver<String> {
+        let (tx, rx) = mpsc::channel();
+        if let Some(pipe) = pipe {
+            thread::spawn(move || {
+                let mut last = String::new();
+                for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                    each(&line);
+                    if let Some(r) = reason(&line) { last = r; }
+                }
+                let _ = tx.send(last);
+            });
+        }
+        rx
     }
+    let look_for_link = move |line: &str| if capture_url { note_link(ai, pid, line) };
+    let said_rx = last_reason(child.stderr.take(), look_for_link);
     thread::spawn(move || {
         sleep(LOGIN_WAIT);
         if with(ai, |e| e.login.pid == Some(pid) && e.login.state == "waiting") == Some(true) { login_cancel(ai); }
     });
     let (mut stdin, mut stdout) = (child.stdin.take(), child.stdout.take());
     // Only the Gemini ACP exchange requires stdin and stdout to drive completion.
-    let (out_tx, out_rx) = std::sync::mpsc::channel();
-    if !acp && let Some(pipe) = stdout.take() {
-        thread::spawn(move || {
-            let mut last = String::new();
-            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
-                if capture_url { note_link(ai, pid, &line); }
-                if let Some(r) = reason(&line) { last = r; }
-            }
-            let _ = out_tx.send(last);
-        });
-    }
+    let out_rx = last_reason(if acp { None } else { stdout.take() }, look_for_link);
     thread::spawn(move || {
         let mut answered = None;
         if acp && let Some(input) = stdin.as_mut() { let _ = writeln!(input, "{}", acp_initialize()); let _ = input.flush(); }
@@ -1170,19 +1149,16 @@ fn state_for(ai: &str) -> Value {
     v
 }
 
-fn entry_identity(e: &Entry) -> (Option<String>, Option<String>) {
-    let w = match &e.known {
-        Known::In(Some(w)) => {
-            let t = w.trim().to_lowercase();
-            (!t.is_empty()).then_some(t)
-        }
-        _ => None,
-    };
-    let aid = e.account_id.as_deref().map(|s| s.trim().to_lowercase()).nonempty();
-    (w, aid)
+/// Who is signed in: the name the tool shows, and the account's own id where it tells one.
+type Identity = (Option<String>, Option<String>);
+
+fn entry_identity(e: &Entry) -> Identity {
+    let who = if let Known::In(Some(w)) = &e.known { Some(w) } else { None };
+    let plain = |s: Option<&String>| s.map(|s| s.trim().to_lowercase()).nonempty();
+    (plain(who), plain(e.account_id.as_ref()))
 }
 
-fn same_identity(a: &(Option<String>, Option<String>), b: &(Option<String>, Option<String>)) -> bool {
+fn same_identity(a: &Identity, b: &Identity) -> bool {
     match (&a.1, &b.1) {
         (Some(id_a), Some(id_b)) => id_a == id_b,
         _ => matches!((&a.0, &b.0), (Some(wa), Some(wb)) if wa == wb),
@@ -1237,11 +1213,11 @@ pub fn state() -> Value {
             v["by_key"] = json!(e.by_key && matches!(e.known, Known::In(_)));
             v
         };
-        let mine = map.get(key).map(entry_identity).unwrap_or((None, None));
+        let mine = map.get(key).map(entry_identity).unwrap_or_default();
         let same = if mine.0.is_none() && mine.1.is_none() {
             false
         } else {
-            let first = map.get(ai).map(entry_identity).unwrap_or((None, None));
+            let first = map.get(ai).map(entry_identity).unwrap_or_default();
             same_identity(&first, &mine)
                 || all_accounts[ai_idx]
                     .iter()

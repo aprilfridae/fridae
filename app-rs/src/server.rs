@@ -8,7 +8,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 use crate::prelude::*;
 use crate::{
     agents::MODELS, antigravity, attach, board, codex, cursor, expert_ai, media, opencode, paths::VERSION, plugin,
-    promo, promo_tab, remote_common as rc, textures, update, usage,
+    promo, promo_tab, textures, update, usage,
 };
 
 // the diagnostic report (Settings › About) and the first run's welcome card
@@ -497,7 +497,7 @@ pub(crate) fn status() -> Value {
     })
 }
 
-static BOOT: LazyLock<String> = LazyLock::new(|| crate::remote_common::random_hex(8));
+static BOOT: LazyLock<String> = LazyLock::new(|| rc::random_hex(8));
 
 /// Writes the initial SSE response headers onto a raw `tiny_http` writer so chunks flush immediately with zero 8 KB buffering.
 pub(crate) fn write_sse_head(w: &mut dyn io::Write, web_mode: bool) -> io::Result<()> {

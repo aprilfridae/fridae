@@ -239,7 +239,7 @@ fn read_conn_store(path: &Path) -> ConnStore {
 
 fn write_conn_store(path: &Path, store: &ConnStore) -> Result {
     if let Some(parent) = path.parent() {
-        crate::remote_common::ensure_private_dir(parent).context("Could not create private folder")?;
+        rc::ensure_private_dir(parent).context("Could not create private folder")?;
     }
     let accounts: Vec<Value> = store.accounts.iter().cloned().map(Value::Object).collect();
     let deleted: Vec<Value> = store.deleted.iter().take(20).cloned().collect();
@@ -376,7 +376,7 @@ fn post_connections_locked(path: &Path, body: &Value) -> Value {
             if handle.is_empty() {
                 return err_json("Enter a handle for this account.");
             }
-            let new_id = format!("{}-{}", &plat[..2], crate::remote_common::random_hex(4));
+            let new_id = format!("{}-{}", &plat[..2], rc::random_hex(4));
             let mut rec = Map::new();
             rec.set("id", json!(new_id));
             rec.set("platform", json!(plat));
@@ -719,7 +719,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
                     });
                 }
                 let mut item = json!({
-                    "id": format!("sch-{}", crate::remote_common::random_hex(5)),
+                    "id": format!("sch-{}", rc::random_hex(5)),
                     "short_id": short_id,
                     "short_title": clamp_chars(&short_title, 100),
                     "title": clamp_chars(&title, 100),

@@ -70,7 +70,7 @@ fn pending<R>(f: impl FnOnce(&mut HashMap<String, (String, Option<bool>)>) -> R)
 /// Shows the card in the chat and holds the call until the user answers, the run ends, the call is cancelled, or the
 /// wait runs out. Always closes the card (`appcard_done`).
 pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &AtomicBool) -> Answer {
-    let card = crate::remote_common::random_hex(16);
+    let card = rc::random_hex(16);
     pending(|p| p.insert(card.clone(), (agent.id.clone(), None)));
     agent.put("appcard", json!({"card": card, "title": spec.title, "text": spec.text, "allow": spec.allow}));
     let (started, wait, turn) = (Instant::now(), wait_for(ai), turn_of(agent));

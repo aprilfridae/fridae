@@ -4,14 +4,14 @@
 //! Stored atomically with `0600` permissions at `paths::private_dir().join("task-queue.json")`.
 //! All external commands run through `crate::paths::Start` to honour Fridae's global spawn lock.
 
-use std::{path::Component, sync::mpsc};
+use std::path::Component;
 
 use serde::{Deserialize, Serialize};
 
 use crate::prelude::*;
 use crate::memory::clip_bytes;
 use crate::{
-    compact, headless, remote_common as rc,
+    compact, headless,
     store_util::{FileSig, atomic_write_json, backup_corrupt_file, from_json_lenient, now_unix, opt_str, trimmed},
     str_enum,
 };

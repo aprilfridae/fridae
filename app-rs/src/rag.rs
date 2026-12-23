@@ -3,7 +3,6 @@
 use std::{
     io::{BufRead, BufReader},
     process::ChildStdin,
-    sync::mpsc,
 };
 
 use crate::prelude::*;

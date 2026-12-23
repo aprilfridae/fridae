@@ -2,10 +2,7 @@
 //!
 //! Handles initialize/session lifecycle, permission gating (`decide`), turn update translation (`Turn`), and cancellation.
 
-use std::{
-    path::Component,
-    sync::{Weak, mpsc},
-};
+use std::{path::Component, sync::Weak};
 
 use crate::prelude::*;
 use crate::{

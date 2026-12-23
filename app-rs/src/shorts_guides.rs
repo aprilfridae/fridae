@@ -93,7 +93,7 @@ fn make_id(name: &str) -> String {
     }
     let slug = slug.trim_matches('-');
     let short = if slug.is_empty() { "style" } else { &slug[..slug.len().min(32)] };
-    format!("sg-{short}-{}", crate::remote_common::random_hex(3))
+    format!("sg-{short}-{}", rc::random_hex(3))
 }
 
 fn default_rules() -> Object {

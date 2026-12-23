@@ -6,7 +6,10 @@
 use std::io::{Seek, SeekFrom};
 
 use crate::prelude::*;
-use crate::claude_live::{binary_fingerprint, refresh_due};
+use crate::catalog::{Catalog, Efforts, Models};
+
+#[cfg(test)]
+use crate::catalog::{BINARY_CHECK_SECS, REFRESH_TTL_SECS, refresh_due};
 use crate::{
     antigravity::{Out, pictures_in},
     live::{is_http_server, is_link, is_picture_tool, push_tool_out, run_captured},
@@ -16,35 +19,11 @@ const BEGIN: &str = "# fridae-studios:begin (written by Fridae Studios; edit out
 const END: &str = "# fridae-studios:end";
 const BUILTIN_SERVERS: [&str; 5] = ["rbxkit", "Roblox_Studio", "agy_fast", "fridae", "fridae-direct"];
 
-const REFRESH_TTL_SECS: u64 = 5 * 60;
-const BINARY_CHECK_SECS: u64 = 30;
-
-type BinaryFp = (PathBuf, Option<SystemTime>);
-
-#[derive(Default)]
-struct ModelCache {
-    models: Vec<(String, String)>,
-    efforts: BTreeMap<String, Vec<String>>,
-    last_probe: Option<Instant>,
-    last_fp_check: Option<Instant>,
-    failures: u32,
-    binary_fp: Option<BinaryFp>,
-}
-
-/// Cached Codex models, per-model reasoning efforts, probe timestamps, and binary fingerprint.
-static MODELS: Mutex<ModelCache> = Mutex::new(ModelCache {
-    models: Vec::new(),
-    efforts: BTreeMap::new(),
-    last_probe: None,
-    last_fp_check: None,
-    failures: 0,
-    binary_fp: None,
-});
-static LOADING: AtomicBool = AtomicBool::new(false);
+static CATALOG: Catalog = Catalog::new(paths::find_codex);
 
 /// Parses `codex debug models` JSON into priority-ordered `(slug, display_name)` pairs and per-model effort lists.
-pub fn parse_catalog(raw: &str) -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
-    let Ok(d) = serde_json::from_str::<Value>(raw) else { return (Vec::new(), BTreeMap::new()) };
+pub fn parse_catalog(raw: &str) -> (Models, Efforts) {
+    let Some(d) = parse_json(raw) else { return Default::default() };
     let mut list: Vec<(i64, String, String, Vec<String>)> = d.items("models")
         .filter(|m| m["visibility"] == "list")
         .filter_map(|m| {
@@ -83,120 +62,57 @@ pub fn parse_models(raw: &str) -> Vec<(String, String)> {
 
 /// Fetches Codex's model catalog (`codex debug models`) in the background (with backoff via `refresh_models`).
 pub fn load_models() {
-    if LOADING.replace(true) {
-        return;
-    }
-    {
-        let mut m = lock(&MODELS);
-        let now = Instant::now();
-        m.last_probe = Some(now);
-        m.last_fp_check = Some(now);
-    }
-    thread::spawn(|| {
-        let fp = binary_fingerprint(paths::find_codex());
-        let probe_with = |exe: &Path, account: Option<&str>| -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
-            let mut cmd = Command::new(exe);
+    if !CATALOG.begin() { return; }
+    thread::spawn(|| CATALOG.ask(|exe| {
+        let probe_with = |account: Option<&str>| {
+            let mut cmd = Command::new(&exe);
             cmd.args(["debug", "models"]);
             paths::child_env(&mut cmd, "chatgpt");
-            if !accounts::env_of(&mut cmd, "chatgpt", account) {
-                return (Vec::new(), BTreeMap::new());
-            }
-            run_captured(&mut cmd, secs(60), false)
-                .map(|(out, _)| parse_catalog(&out))
-                .unwrap_or_default()
+            if !accounts::env_of(&mut cmd, "chatgpt", account) { return Default::default(); }
+            run_captured(&mut cmd, secs(60), false).map(|(out, _)| parse_catalog(&out)).unwrap_or_default()
         };
-        let (list, efforts) = paths::find_codex()
-            .map(|exe| {
-                let first = if crate::signin::known_out("chatgpt") { (Vec::new(), BTreeMap::new()) } else { probe_with(&exe, None) };
-                if !first.0.is_empty() {
-                    return first;
-                }
-                for name in accounts::list("chatgpt") {
-                    if accounts::ready("chatgpt", &name) {
-                        let got = probe_with(&exe, Some(&name));
-                        if !got.0.is_empty() {
-                            return got;
-                        }
-                    }
-                }
-                if crate::signin::known_out("chatgpt") { probe_with(&exe, None) } else { first }
-            })
-            .unwrap_or_default();
-        let mut m = lock(&MODELS);
-        let now = Instant::now();
-        m.last_probe = Some(now);
-        m.last_fp_check = Some(now);
-        if !list.is_empty() {
-            m.models = list;
-            m.efforts = efforts;
-            m.failures = 0;
-            m.binary_fp = fp;
-        } else {
-            m.failures = m.failures.saturating_add(1);
+        let first = if crate::signin::known_out("chatgpt") { Default::default() } else { probe_with(None) };
+        if !first.0.is_empty() { return first; }
+        for name in accounts::list("chatgpt") {
+            if accounts::ready("chatgpt", &name) {
+                let got = probe_with(Some(&name));
+                if !got.0.is_empty() { return got; }
+            }
         }
-        LOADING.set(false);
-    });
+        if crate::signin::known_out("chatgpt") { probe_with(None) } else { first }
+    }));
 }
 
-/// Refreshes Codex's model catalog: retries with backoff when empty, every 5 minutes once loaded,
-/// or immediately after `codex` is upgraded on disk.
+/// Refreshes Codex's model catalog, when that is due.
 pub fn refresh_models() {
-    let (empty, elapsed, failures, check_fp, prev_fp) = {
-        let mut m = lock(&MODELS);
-        let empty = m.models.is_empty();
-        let elapsed = m.last_probe.map(|t| t.elapsed().as_secs());
-        let check_fp = !empty
-            && elapsed.is_some_and(|e| e >= BINARY_CHECK_SECS && e < REFRESH_TTL_SECS)
-            && m.last_fp_check.is_none_or(|t| t.elapsed().as_secs() >= BINARY_CHECK_SECS);
-        if check_fp {
-            m.last_fp_check = Some(Instant::now());
-        }
-        (empty, elapsed, m.failures, check_fp, if check_fp { m.binary_fp.clone() } else { None })
-    };
-    let binary_changed = check_fp && binary_fingerprint(paths::find_codex()) != prev_fp;
-    if refresh_due(empty, elapsed, failures, binary_changed) {
-        load_models();
-    }
+    if CATALOG.due() { load_models(); }
 }
 
 /// Models Codex offers as `(id, name)`, best first (empty until loaded).
-pub fn models() -> Vec<(String, String)> {
-    lock(&MODELS).models.clone()
-}
+pub fn models() -> Models { CATALOG.models() }
 
 /// Supported reasoning efforts per Codex model slug (only models whose catalog lists efforts).
-pub fn model_efforts() -> BTreeMap<String, Vec<String>> {
-    lock(&MODELS).efforts.clone()
-}
+pub fn model_efforts() -> Efforts { CATALOG.with(|_, efforts| efforts.clone()) }
 
 /// Supported reasoning efforts for `model` (or the default Codex model when `None`), if known from the catalog.
 pub fn efforts_for(model: Option<&str>) -> Option<Vec<String>> {
-    let m = lock(&MODELS);
-    let key = model.owned().or_else(|| {
-        m.models.iter().find(|(id, _)| id.contains("astra")).or(m.models.first()).map(|(id, _)| id.clone())
-    })?;
-    m.efforts.get(&key).cloned()
+    CATALOG.with(|models, efforts| efforts.get(model.or_else(|| default_of(models))?).cloned())
 }
 
 /// Union of reasoning efforts supported across loaded Codex models (in canonical order), falling back to base efforts.
 pub fn all_efforts() -> Vec<String> {
-    let m = lock(&MODELS);
-    let mut out: Vec<String> = agents::ALL_EFFORTS
-        .iter()
-        .filter(|e| m.efforts.values().any(|list| list.iter().any(|x| x == **e)))
-        .map(|e| (*e).to_string())
-        .collect();
-    if out.is_empty() {
-        out = agents::EFFORTS.iter().map(|e| (*e).to_string()).collect();
-    }
-    out
+    let known: Vec<String> = CATALOG.with(|_, efforts| {
+        agents::ALL_EFFORTS.iter().filter(|e| efforts.values().any(|list| list.iter().any(|x| x == **e))).map(|e| (*e).to_string()).collect()
+    });
+    if known.is_empty() { agents::EFFORTS.map(str::to_string).to_vec() } else { known }
+}
+
+fn default_of(models: &Models) -> Option<&str> {
+    models.iter().find(|(id, _)| id.contains("astra")).or(models.first()).map(|(id, _)| id.as_str())
 }
 
 /// Default ChatGPT model: newest Astra, else first listed.
-pub fn default_model() -> Option<String> {
-    let list = models();
-    list.iter().find(|(id, _)| id.contains("astra")).or(list.first()).map(|(id, _)| id.clone())
-}
+pub fn default_model() -> Option<String> { CATALOG.with(|models, _| default_of(models).owned()) }
 
 /// What a step of Codex's own tools is called in the chat, and what it was given. `codex exec` and the app server name
 /// the same steps in their own way.

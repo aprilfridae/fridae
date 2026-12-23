@@ -335,7 +335,7 @@ fn run_exec(call: &Call, args: &Object) -> Outcome {
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| fail("orchestration_error", format!("Failed to bind local RPC port: {e}")))?;
     let port = listener.local_addr().map_err(|e| fail("orchestration_error", format!("Failed to read RPC port: {e}")))?.port();
-    let token = crate::remote_common::random_hex(16);
+    let token = rc::random_hex(16);
     let stop = Arc::new(AtomicBool::new(false));
     let cancelled = Arc::new(AtomicBool::new(call.cancelled.get()));
     let call_log = Arc::new(Mutex::new(Vec::new()));

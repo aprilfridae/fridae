@@ -21,6 +21,7 @@ mod attach;
 mod board;
 mod caps;
 mod carry;
+mod catalog;
 mod categories;
 mod chat_db;
 mod chat_import;
@@ -205,7 +206,7 @@ fn app_services() -> String {
 
 fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, Option<Arc<web_ui::WebState>>)> {
     let token = if web_cfg.as_ref().is_some_and(|c| c.enabled) {
-        remote_common::random_hex(32)
+        rc::random_hex(32)
     } else {
         paths::random_hex(3)
     };

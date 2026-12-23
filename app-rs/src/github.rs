@@ -104,7 +104,7 @@ struct Trade {
     thread: Option<thread::JoinHandle<()>>,
 }
 
-fn same(a: &str, b: &str) -> bool { crate::remote_common::same(a, b) }
+fn same(a: &str, b: &str) -> bool { rc::same(a, b) }
 
 fn open_trade(token: String) -> Option<Trade> {
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
@@ -213,16 +213,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 pub(crate) fn http() -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(secs(30)))
-            .http_status_as_error(false)
-            .proxy(None)
-            .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
-            .build()
-            .into()
-    });
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(30).proxy(None).build().into());
     AGENT.clone()
 }
 
@@ -299,7 +290,7 @@ pub fn connect() -> Value {
         with(|s| s.error = NOT_SET_UP.to_string());
         return reply(false);
     }
-    if with(|s| s.pending.as_ref().is_some_and(|p| p.expires_at > crate::remote_common::unix_now())) { return reply(true); }
+    if with(|s| s.pending.as_ref().is_some_and(|p| p.expires_at > rc::unix_now())) { return reply(true); }
     let flow = with(|s| { s.forgot = false; s.reset_flow() });
     let fail = |e: String| {
         with(|s| if s.flow == flow { s.error = e; });
@@ -321,7 +312,7 @@ pub fn connect() -> Value {
     let current = with(|s| {
         let ok = s.flow == flow;
         if ok {
-            s.pending = Some(Pending { user_code: user_code.chars().take(20).collect(), verification_uri: page.clone(), expires_at: crate::remote_common::unix_now() + expires_in });
+            s.pending = Some(Pending { user_code: user_code.chars().take(20).collect(), verification_uri: page.clone(), expires_at: rc::unix_now() + expires_in });
         }
         ok
     });
@@ -624,14 +615,14 @@ fn start_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String) + Se
 fn start_linked_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String, Option<String>) + Send + 'static) -> Value {
     let started = with(|s| {
         if s.jobs.get(path).is_some_and(|j| j.state == "running") { return false; }
-        s.jobs.insert(path.to_string(), Job { state: "running", at: crate::remote_common::unix_now(), text: first.to_string(), url: None });
+        s.jobs.insert(path.to_string(), Job { state: "running", at: rc::unix_now(), text: first.to_string(), url: None });
         true
     });
     if !started { return json!({"ok": false, "busy": true, "text": BUSY, "github": project_info(path)}); }
     let key = path.to_string();
     thread::spawn(move || {
         let (ok, text, url) = work();
-        with(|s| s.jobs.insert(key, Job { state: if ok { "ok" } else { "error" }, at: crate::remote_common::unix_now(), text, url }));
+        with(|s| s.jobs.insert(key, Job { state: if ok { "ok" } else { "error" }, at: rc::unix_now(), text, url }));
     });
     json!({"ok": true, "running": true, "text": first, "github": project_info(path)})
 }

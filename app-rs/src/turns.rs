@@ -789,7 +789,7 @@ fn write_kept(at: &Path, what: Option<&Kept>) -> Result {
     let dir = at.parent().ok_or("no folder")?;
     fs::create_dir_all(dir).context("The file's folder couldn't be made")?;
     let name = at.file_name().map(|n| n.shown()).unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.fridae-{}", crate::remote_common::random_hex(4)));
+    let tmp = dir.join(format!(".{name}.fridae-{}", rc::random_hex(4)));
     let wrote = (|| {
         fs::write(&tmp, &k.bytes)?;
         #[cfg(unix)]
@@ -840,7 +840,7 @@ fn revert_in(root: &Path, project: Option<&str>, before: &str, after: &str, path
         then.push((rel.clone(), old));
     }
     if let Err(why) = write_all(&project, &then, &was) { return err_json(&why); }
-    let token = crate::remote_common::random_hex(12);
+    let token = rc::random_hex(12);
     let mut undos = lock(&UNDOS);
     undos.push((token.clone(), Undo { project, files: was }));
     let over = undos.len().saturating_sub(UNDOS_KEPT);

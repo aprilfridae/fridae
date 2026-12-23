@@ -1063,7 +1063,7 @@ fn write_message(path: &str, dir: &Path) -> Value {
     if changes.is_empty() {
         return json!({"ok": false, "text": "Nothing has changed since the last commit, so there is nothing to describe."});
     }
-    let mark = format!("changes-{}", crate::remote_common::random_hex(4));
+    let mark = format!("changes-{}", rc::random_hex(4));
     let out = crate::compact::commit_message(&commit_prompt(&changes, &mark), &agents::shutting);
     let Some(s) = out.summary else {
         for (model, why) in &out.failed {

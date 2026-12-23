@@ -6,16 +6,15 @@
 use crate::prelude::*;
 use crate::{
     antigravity::Out,
+    catalog::{Catalog, Efforts, Models},
     live::{
-        app_data_dir, backoff_secs, debug_path, flush_thought, is_picture_tool, push_blocked, push_tool_out,
-        push_unique, read_json_obj, run_captured,
+        app_data_dir, debug_path, flush_thought, is_picture_tool, push_blocked, push_tool_out, push_unique,
+        read_json_obj, run_captured,
     },
     store_util::atomic_write_json_pretty,
 };
 
-/// Cached Cursor models, last probe time, and consecutive empty/failed probe count.
-static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
-static LOADING: AtomicBool = AtomicBool::new(false);
+static CATALOG: Catalog = Catalog::new(paths::find_cursor);
 
 const MODELS_WAIT: Duration = secs(60);
 const KEPT_AUTO: &str = "default[]";
@@ -37,40 +36,18 @@ const PASSED: [&str; 9] = ["RBXKIT_WORK", "RBXKIT_BLENDER", "RBXKIT_STUDIO_MCP",
 
 /// Queries `cursor-agent models` in the background (with exponential backoff via `refresh_models`).
 pub fn load_models() {
-    if LOADING.replace(true) {
-        return;
-    }
-    lock(&MODELS).1 = Some(Instant::now());
-    thread::spawn(|| {
-        let list = paths::find_cursor()
-            .and_then(|exe| {
-                let mut cmd = Command::new(exe);
-                cmd.arg("models");
-                environment(&mut cmd);
-                run_captured(&mut cmd, MODELS_WAIT, false)
-            })
-            .map(|(out, _)| parse_models(&out))
-            .unwrap_or_default();
-        let mut m = lock(&MODELS);
-        if !list.is_empty() {
-            m.0 = list;
-            m.2 = 0;
-        } else {
-            m.2 = m.2.saturating_add(1);
-        }
-        LOADING.set(false);
-    });
+    if !CATALOG.begin() { return; }
+    thread::spawn(|| CATALOG.ask(|exe| {
+        let mut cmd = Command::new(exe);
+        cmd.arg("models");
+        environment(&mut cmd);
+        (run_captured(&mut cmd, MODELS_WAIT, false).map(|(out, _)| parse_models(&out)).unwrap_or_default(), Efforts::new())
+    }));
 }
 
 /// Retries `load_models` with exponential backoff while the model list is empty.
 pub fn refresh_models() {
-    let due = {
-        let m = lock(&MODELS);
-        m.0.is_empty() && m.1.is_none_or(|t| t.elapsed().as_secs() >= backoff_secs(m.2))
-    };
-    if due {
-        load_models();
-    }
+    if CATALOG.missing() { load_models(); }
 }
 
 /// Parses `"id - Name"` lines from `cursor-agent models`, stripping `(current, default)` suffixes.
@@ -86,9 +63,7 @@ pub fn parse_models(text: &str) -> Vec<(String, String)> {
 }
 
 /// Models Cursor offers as `(id, name)` (empty until loaded).
-pub fn models() -> Vec<(String, String)> {
-    lock(&MODELS).0.clone()
-}
+pub fn models() -> Models { CATALOG.models() }
 
 /// Default Cursor model: Auto unless the loaded list excludes it.
 pub fn default_model() -> Option<String> {

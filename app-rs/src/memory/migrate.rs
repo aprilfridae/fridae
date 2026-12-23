@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Once};
 use sha2::Digest;
 
 use crate::prelude::*;
-use crate::{categories, remote_common};
+use crate::categories;
 use super::{
     MemoryEntry, MemoryKind, MemoryStore, clean_legacy_content, clip_bytes, clip_chars, local_node_id, now_ms,
 };
@@ -287,7 +287,7 @@ pub fn migrate_from(
         "skipped_unsafe": report.skipped_unsafe,
     });
     let _ = super::ensure_private_dir(store.dir());
-    let _ = remote_common::write_private(
+    let _ = rc::write_private(
         &store.dir().join(MARKER_FILE),
         serde_json::to_string_pretty(&marker).unwrap_or_default().as_bytes(),
     );
@@ -298,11 +298,7 @@ pub fn migrate_from(
 mod tests {
     use super::*;
 
-    fn sha_hex(s: &str) -> String {
-        let mut h = Sha256::new();
-        h.update(s.as_bytes());
-        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
-    }
+    use paths::sha256 as sha_hex;
 
     #[test]
     fn vault_to_unified_memory_migration_preserves_all_user_data() {

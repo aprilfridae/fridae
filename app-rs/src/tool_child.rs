@@ -4,7 +4,6 @@
 use std::{
     io::{BufRead, BufReader},
     process::ExitStatus,
-    sync::mpsc,
 };
 
 use crate::prelude::*;

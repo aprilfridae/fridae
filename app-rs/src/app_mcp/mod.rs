@@ -349,7 +349,7 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Object, cancelled: &Atomi
     if swarm_poll && let Err(f) = &allowed {
         return (tool_failure(f, true), false);
     }
-    let call_id = crate::remote_common::random_hex(8);
+    let call_id = rc::random_hex(8);
     let (labels, summary) = (def.labels)(args);
     let row_to = agents::get(&scope.chat).filter(|_| def.name != "tool_call");
     let row = |status: &str, label: String, links: Vec<Value>| {
@@ -445,7 +445,7 @@ static WROTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::n
 /// A random UUIDv4 (no `uuid` crate): 16 secure random bytes, version 4, variant 10.
 pub fn uuid_v4() -> String {
     let mut b = [0u8; 16];
-    crate::remote_common::random(&mut b);
+    rc::random(&mut b);
     (b[6], b[8]) = ((b[6] & 0x0f) | 0x40, (b[8] & 0x3f) | 0x80);
     let h = paths::hex(&b);
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])

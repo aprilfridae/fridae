@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::prelude::*;
 use crate::{
-    expert_ai, learning, remote_common,
+    expert_ai, learning,
     store_util::{atomic_write_json, from_json_lenient, notepad_bytes, trim_opt},
 };
 
@@ -1278,10 +1278,10 @@ fn parse_request_reflections(body: &Value, existing: Option<&Vec<String>>) -> Re
 
 fn generate_agent_id(all: &[ServerAgent]) -> String {
     for _ in 0..16 {
-        let candidate = format!("ag_{}", remote_common::random_hex(6));
+        let candidate = format!("ag_{}", rc::random_hex(6));
         if !all.iter().any(|a| a.id == candidate) { return candidate; }
     }
-    format!("ag_{}", remote_common::random_hex(12))
+    format!("ag_{}", rc::random_hex(12))
 }
 
 fn build_agent_from_body(
@@ -1439,7 +1439,7 @@ mod tests {
     impl TestEnv {
         fn new(label: &str) -> Self {
             let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let dir = paths::test_dir(&format!("server-agents-{label}-{}", remote_common::random_hex(4)));
+            let dir = paths::test_dir(&format!("server-agents-{label}-{}", rc::random_hex(4)));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).expect("create test dir");
             let path = dir.join(FILE_NAME);

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::prelude::*;
 use crate::{
-    remote_common::{self as rc, DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT, unix_now as now},
+    remote_common::{DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT, unix_now as now},
     store_util,
 };
 
@@ -527,7 +527,7 @@ pub mod cert {
         }
         #[cfg(not(test))]
         {
-            let cache_dir = crate::remote_common::folder().join("p12-cache");
+            let cache_dir = rc::folder().join("p12-cache");
             let legacy_dir = crate::paths::private_dir().join("p12-cache");
             if legacy_dir.exists() {
                 let _ = fs::remove_dir_all(&legacy_dir);
@@ -546,7 +546,7 @@ pub mod cert {
         let identity = Identity::from_pkcs12(&p12, &pass).map_err(|e| io::Error::other(e.to_string()))?;
         #[cfg(not(test))]
         {
-            let cache_dir = crate::remote_common::folder().join("p12-cache");
+            let cache_dir = rc::folder().join("p12-cache");
             if rc::ensure_private_dir(&cache_dir).is_ok() {
                 let _ = rc::write_private(&cache_dir.join("host-id.p12"), &p12);
                 let _ = rc::write_private(&cache_dir.join("host-id.pass"), format!("{which}\n{pass}").as_bytes());

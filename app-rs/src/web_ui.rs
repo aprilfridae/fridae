@@ -18,7 +18,6 @@
 use std::net::{IpAddr, Ipv6Addr};
 
 use crate::prelude::*;
-use crate::remote_common as rc;
 
 /// True only in the headless Linux server build (never macOS, Windows, or desktop GUI builds).
 pub const ENABLED_ON_THIS_BUILD: bool = cfg!(all(target_os = "linux", not(feature = "window")));

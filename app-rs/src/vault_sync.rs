@@ -211,128 +211,71 @@ fn validate_github_url(url: &str) -> Result {
     Ok(())
 }
 
-pub(crate) fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
-    ureq::Agent::config_builder()
-        .timeout_global(Some(secs(timeout_secs)))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
-        .build()
-        .into()
-}
+static API_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(API_TIMEOUT_SECS).max_redirects(0).build().into());
+static DL_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(DOWNLOAD_TIMEOUT_SECS).max_redirects(0).build().into());
 
-static API_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| build_http_agent(API_TIMEOUT_SECS));
-static DL_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| build_http_agent(DOWNLOAD_TIMEOUT_SECS));
+type Page = ureq::http::Response<ureq::Body>;
 
-fn http_agent(timeout_secs: u64) -> ureq::Agent {
-    if timeout_secs <= API_TIMEOUT_SECS {
-        API_AGENT.clone()
-    } else if timeout_secs == DOWNLOAD_TIMEOUT_SECS {
-        DL_AGENT.clone()
-    } else {
-        build_http_agent(timeout_secs)
-    }
-}
-
-fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u64, timeout_secs: u64) -> Result<(u16, Option<String>, Vec<u8>)> {
+/// The page at `url`. GitHub's redirects are followed by hand: `check` sees every address before `ask` calls it.
+pub(crate) fn follow(url: &str, most: usize, too_many: &str, check: impl Fn(&str) -> Result, ask: impl Fn(&str) -> Result<Page>) -> Result<Page> {
     let mut current = url.to_string();
-    validate_github_url(&current)?;
-    let agent = http_agent(timeout_secs);
-
-    for hop in 0..=MAX_REDIRECTS {
-        let mut req = agent.get(&current).header("User-Agent", USER_AGENT).header("Accept", accept);
-        if current.starts_with("https://api.github.com/") {
-            req = req.header("X-GitHub-Api-Version", "2022-11-28");
-            if let Some(et) = etag.nonblank() {
-                req = req.header("If-None-Match", et);
-            }
-        }
-        let mut resp = req.call().context("Network request failed")?;
-        let status = resp.status().as_u16();
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            if hop == MAX_REDIRECTS {
-                bail!("Too many HTTP redirects while contacting GitHub.");
-            }
-            let loc = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| format!("Redirect ({status}) missing Location header."))?;
-            validate_github_url(loc)?;
-            current = loc.to_string();
-            continue;
-        }
-        let resp_etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).owned();
-        if status == 304 {
-            return Ok((304, resp_etag, Vec::new()));
-        }
-        let mut out = Vec::new();
-        resp.body_mut()
-            .as_reader()
-            .take(max_bytes + 1)
-            .read_to_end(&mut out)
-            .context("Failed reading GitHub response")?;
-        if out.len() as u64 > max_bytes {
-            bail!("Vault response exceeded size limit.");
-        }
-        return Ok((status, resp_etag, out));
+    let mut hops = 0;
+    loop {
+        let page = ask(&current)?;
+        let status = page.status().as_u16();
+        if !matches!(status, 301 | 302 | 303 | 307 | 308) { return Ok(page); }
+        if hops == most { return Err(too_many.into()); }
+        hops += 1;
+        let to = page.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| format!("Redirect ({status}) missing Location header."))?;
+        check(to)?;
+        current = to.to_string();
     }
-    Err("Too many redirects.".into())
+}
+
+fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u64) -> Result<(u16, Option<String>, Vec<u8>)> {
+    validate_github_url(url)?;
+    let mut page = follow(url, MAX_REDIRECTS, "Too many HTTP redirects while contacting GitHub.", validate_github_url, |at| {
+        let mut req = API_AGENT.get(at).header("User-Agent", USER_AGENT).header("Accept", accept);
+        if at.starts_with("https://api.github.com/") {
+            req = req.header("X-GitHub-Api-Version", "2022-11-28");
+            if let Some(et) = etag.nonblank() { req = req.header("If-None-Match", et); }
+        }
+        req.call().context("Network request failed")
+    })?;
+    let status = page.status().as_u16();
+    let etag = page.headers().get("etag").and_then(|v| v.to_str().ok()).owned();
+    let mut out = Vec::new();
+    if status != 304 {
+        page.body_mut().as_reader().take(max_bytes + 1).read_to_end(&mut out).context("Failed reading GitHub response")?;
+        if out.len() as u64 > max_bytes { bail!("Vault response exceeded size limit."); }
+    }
+    Ok((status, etag, out))
 }
 
 fn download_archive_to_file(repo: &str, git_ref: &str, dest: &Path) -> Result {
-    let url = if git_ref.len() == 40 && git_ref.is_hex() {
-        format!("https://codeload.github.com/{repo}/zip/{git_ref}")
-    } else {
-        format!("https://codeload.github.com/{repo}/zip/refs/heads/{git_ref}")
-    };
-    let mut current = url;
-    validate_github_url(&current)?;
-    let agent = http_agent(DOWNLOAD_TIMEOUT_SECS);
-
-    for hop in 0..=MAX_REDIRECTS {
-        let mut resp = agent
-            .get(&current)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", "application/zip, application/octet-stream")
-            .call()
-            .context("Could not download Fridae Vault archive")?;
-        let status = resp.status().as_u16();
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            if hop == MAX_REDIRECTS {
-                bail!("Too many redirects while downloading Fridae Vault.");
-            }
-            let loc = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| "Redirect missing Location header.".to_string())?;
-            validate_github_url(loc)?;
-            current = loc.to_string();
-            continue;
-        }
-        if status != 200 {
-            bail!("GitHub returned HTTP {status} when downloading Fridae Vault.");
-        }
-        let mut f = fs::File::create(dest).context("Could not create temp archive")?;
-        let mut reader = resp.body_mut().as_reader().take(MAX_ZIP_BYTES + 1);
-        let copied = io::copy(&mut reader, &mut f).context("Download interrupted")?;
-        if copied > MAX_ZIP_BYTES {
-            let _ = fs::remove_file(dest);
-            bail!("Fridae Vault archive exceeds the 250 MB safety limit.");
-        }
-        f.flush().context("Could not flush downloaded archive")?;
-        return Ok(());
+    let what = if git_ref.len() == 40 && git_ref.is_hex() { git_ref.to_string() } else { format!("refs/heads/{git_ref}") };
+    let url = format!("https://codeload.github.com/{repo}/zip/{what}");
+    validate_github_url(&url)?;
+    let mut page = follow(&url, MAX_REDIRECTS, "Too many redirects while downloading Fridae Vault.", validate_github_url, |at| {
+        DL_AGENT.get(at).header("User-Agent", USER_AGENT).header("Accept", "application/zip, application/octet-stream").call()
+            .context("Could not download Fridae Vault archive")
+    })?;
+    let status = page.status().as_u16();
+    if status != 200 { bail!("GitHub returned HTTP {status} when downloading Fridae Vault."); }
+    let mut f = fs::File::create(dest).context("Could not create temp archive")?;
+    let copied = io::copy(&mut page.body_mut().as_reader().take(MAX_ZIP_BYTES + 1), &mut f).context("Download interrupted")?;
+    if copied > MAX_ZIP_BYTES {
+        let _ = fs::remove_file(dest);
+        bail!("Fridae Vault archive exceeds the 250 MB safety limit.");
     }
-    Err("Too many redirects.".into())
+    f.flush().context("Could not flush downloaded archive")
 }
 
 /// Check the remote GitHub repository's HEAD commit SHA for `repo`/`branch`.
 /// Returns `(sha, new_etag)` or `Ok((prev_sha, prev_etag))` on HTTP 304 Not Modified.
 pub fn fetch_remote_sha(repo: &str, branch: &str, prev_etag: Option<&str>, prev_sha: Option<&str>) -> Result<(String, Option<String>)> {
     let url = format!("https://api.github.com/repos/{repo}/commits/{branch}");
-    let (status, etag, body) = fetch_url_to_bytes(&url, "application/vnd.github.sha", prev_etag, 64 * 1024, API_TIMEOUT_SECS)?;
+    let (status, etag, body) = fetch_url_to_bytes(&url, "application/vnd.github.sha", prev_etag, 64 * 1024)?;
     if status == 304 {
         if let Some(sha) = prev_sha {
             return Ok((sha.to_string(), etag.or_else(|| prev_etag.owned())));
@@ -348,7 +291,7 @@ pub fn fetch_remote_sha(repo: &str, branch: &str, prev_etag: Option<&str>, prev_
     // Fallback to raw vault-manifest.json hash when GitHub API is rate-limited (403/429).
     if status == 403 || status == 429 {
         let raw_url = format!("https://raw.githubusercontent.com/{repo}/{branch}/vault-manifest.json");
-        let (rstat, _, rbody) = fetch_url_to_bytes(&raw_url, "application/json", None, 4 * 1024 * 1024, API_TIMEOUT_SECS)?;
+        let (rstat, _, rbody) = fetch_url_to_bytes(&raw_url, "application/json", None, 4 * 1024 * 1024)?;
         if rstat == 200 && !rbody.is_empty() {
             return Ok((format!("manifest-{}", &paths::sha256(&rbody)[..16]), None));
         }
@@ -476,7 +419,7 @@ pub fn apply_archive_in(
 
     let stage_root = canon_know
         .join(crate::categories::STATE)
-        .join(format!("staging-{}", crate::remote_common::random_hex(6)));
+        .join(format!("staging-{}", rc::random_hex(6)));
     fs::create_dir_all(&stage_root).context("Could not create vault staging dir")?;
     let _stage_guard = StageGuard(stage_root.clone());
 

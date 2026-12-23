@@ -12,7 +12,6 @@ use std::{
     hash::{Hash, Hasher},
     io::{BufRead, BufReader},
     net::{SocketAddr, TcpStream},
-    sync::mpsc,
 };
 
 use base64::Engine;
@@ -126,7 +125,7 @@ fn environment(cmd: &mut Command) { profile_env(cmd, &store()); }
 /// Apply the same isolated data and configuration paths to login, probes and serve.
 pub fn profile_env(cmd: &mut Command, s: &Path) {
     #[cfg(unix)]
-    let _ = crate::remote_common::ensure_private_dir(s);
+    let _ = rc::ensure_private_dir(s);
     for (k, _) in env::vars_os() {
         let ks = k.to_string_lossy();
         if ks.starts_with("OPENCODE_") || paths::shell_injected(&ks) {

@@ -193,7 +193,7 @@ fn build(project: &str) {
 
 /// What a build stopped for time leaves: tried again only after `RETRY_TIMED_OUT_SECS`.
 fn timed_out_state(project: &str) -> Value {
-    json!({"project": project, "ok": false, "timed_out": true, "built": crate::remote_common::unix_now(),
+    json!({"project": project, "ok": false, "timed_out": true, "built": rc::unix_now(),
         "error": "The map took more than five minutes to build, so it was stopped: the folder may hold far more than code."})
 }
 
@@ -212,7 +212,7 @@ pub fn view(project: &str) -> Value {
     let built = state.uint("built");
     let stale = if state["timed_out"] == true { RETRY_TIMED_OUT_SECS } else { STALE_SECS };
     // a poll while its build waits or runs asks for nothing more (the build under way is the fresh map)
-    if !lock(&PLAN).busy(project.trim()) && (state.is_null() || crate::remote_common::unix_now().saturating_sub(built) > stale) {
+    if !lock(&PLAN).busy(project.trim()) && (state.is_null() || rc::unix_now().saturating_sub(built) > stale) {
         refresh(project, false);
     }
     let files = read(&d.join("files.json"));

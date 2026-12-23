@@ -9743,7 +9743,7 @@ fn agent_tool_path(agent_id: &str, ext: &str) -> PathBuf {
 
 pub(crate) fn write_mcp_config(agent_id: &str, servers: &Value) -> PathBuf {
     let path = agent_tool_path(agent_id, "json");
-    let _ = crate::remote_common::write_private(&path, json!({"mcpServers": servers}).to_string().as_bytes());
+    let _ = rc::write_private(&path, json!({"mcpServers": servers}).to_string().as_bytes());
     path
 }
 

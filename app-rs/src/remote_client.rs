@@ -25,7 +25,7 @@ use sha2::Digest;
 
 use crate::prelude::*;
 use crate::{
-    remote_common::{self as rc, DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT, same},
+    remote_common::{DISCOVER_ASK, DISCOVER_PORT, LISTEN_PORT, same},
     store_util,
 };
 

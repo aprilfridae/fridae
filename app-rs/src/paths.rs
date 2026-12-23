@@ -798,7 +798,7 @@ pub fn app_protected() -> Vec<(PathBuf, bool)> {
         crate::compact::folder(),
         crate::rag::dir(),
         crate::codemap::root(),
-        crate::remote_common::folder(),
+        rc::folder(),
         crate::ui_sync::live_dir(),
         crate::update::stage(),
         crate::update::dev_releases_dir(),
@@ -833,7 +833,7 @@ pub fn app_secrets() -> Vec<PathBuf> {
         push(private_dir());
     }
     push(crate::github::folder());
-    push(crate::remote_common::folder());
+    push(rc::folder());
     push(private_dir().join("site-credentials.json"));
     push(private_dir().join("shorts-connections.json"));
     push(private_dir().join("elevenlabs.json"));

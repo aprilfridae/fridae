@@ -128,7 +128,7 @@ pub fn copy_of(ai: &str, session: &str, path: &Path) -> Option<Native> {
 const COPY_READ_MOST: u64 = 256_000_000;
 
 fn new_id() -> String {
-    let h = crate::remote_common::random_hex(16);
+    let h = rc::random_hex(16);
     format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
 }
 
