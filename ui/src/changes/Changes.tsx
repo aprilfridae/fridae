@@ -1,3 +1,4 @@
+import { onPhone } from "../phone/mode";
 import { Coffee } from "../ui/Coffee";
 /* Per-turn and whole-chat file diff sheet (after T3 Code's DiffPanel.tsx, MIT; see THIRD_PARTY.md). */
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -179,7 +180,7 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
         </button>
         <div class="cd-acts" role="group" aria-label={"What to do with " + name}>
           {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines.length ? lines : parsedOf(f), -1))} title="Put a short quote of this change in the message box">Ask about this change</button>}
-          {!held && where && f.status !== "D" && <button class="cd-act" onClick={reveal}>{MAC ? "Show in Finder" : "Show in folder"}</button>}
+          {!held && where && !onPhone() && f.status !== "D" && <button class="cd-act" onClick={reveal}>{MAC ? "Show in Finder" : "Show in folder"}</button>}
           <Revert f={f} r={r} rv={rv} setRv={setRv} />
         </div>
       </div>

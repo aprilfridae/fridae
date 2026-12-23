@@ -143,5 +143,8 @@ export function mergeUsageRecords(sources: { machineId: string; usage: any }[]) 
   return { records, today: sumByAi(nowRecs), all: sumRecs(nowRecs), days: bucketDays(records, starts), first: first && !nowRecs.length };
 }
 
+/** What Stats can be narrowed to, for a phone, whose bar has it as sliding tabs instead of the panel's list. */
+export const usageRail = cell<{ id: string; name: string; icon?: any }[]>([]);
+
 let timer = 0;
 export function loadUsageSoon() { clearTimeout(timer); timer = setTimeout(loadUsage, 400) as unknown as number; }

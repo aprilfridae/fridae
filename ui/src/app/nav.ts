@@ -15,7 +15,8 @@ import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
 import { quiet } from "../util";
 import { remember } from "../saved";
 import { onPhone } from "../phone/mode";
-import { toast } from "../phone/toast";
+import { showsChat } from "../phone/nav";
+import { saySide } from "../sidebar/org";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const closePops = () => fridaeApp().chat.closePops();
@@ -321,8 +322,11 @@ const sayTip = el("div", "saytip");
 sayTip.setAttribute("role", "status");
 let sayTimer: any = 0;
 
+/* A phone with something else than a chat in front says it at the foot of the screen, where the list says its own. */
+const elsewhere = () => onPhone() && !showsChat();
+
 export function say(text: string, more?: HTMLElement) {
-  if (onPhone()) { toast(text, more); return; }
+  if (elsewhere()) { saySide(text); return; }
   const hostEl = (app.view === "chat" && composerEl()) || document.querySelector(".stage");
   if (!hostEl) return;
   const feedback = hostEl.querySelector("[data-composer-feedback]");
@@ -344,7 +348,7 @@ export function say(text: string, more?: HTMLElement) {
 /* The same message for what concerns the chat as a whole, its project or the app: it drops out of the chat's top bar
    (Head.tsx). With another view in front, or one of the bar's own drawers open, the message box says it instead. */
 export function sayTop(text: string, more?: HTMLElement) {
-  if (onPhone()) { toast(text, more); return; }
+  if (elsewhere()) { saySide(text); return; }
   if (!fridaeApp()?.chat.sayTop(text, more)) { say(text, more); return; }
   clearTimeout(sayTimer);
   sayTip.classList.remove("on");

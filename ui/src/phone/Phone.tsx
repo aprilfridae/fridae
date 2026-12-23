@@ -1,104 +1,149 @@
-/* The phone's own layer: the tabs, the bar of tabs, the pages that open over them, and the movement between screens. */
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+/* A phone's own layer: the places of the dock under the starry bar, the bar at the foot of the screen (Console.tsx), and
+   the movement between them and the screens that open over them. Everything on it is the app's own: the sidebar's list,
+   Settings' list, Stats, the map, the chat with its bar and message box. */
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { useStore } from "../store";
-import { settling, undoSettle } from "../sidebar/org";
-import { sideNote } from "../sidebar/org";
-import { still } from "../util";
+import { listen, still } from "../util";
+import { playRows } from "../screen";
+import { closeProject, pd, stripOpen } from "../project/strip";
+import { List } from "../sidebar/List";
+import { RenameBox } from "../sidebar/Rename";
+import { SettleNotice } from "../sidebar/SettleNotice";
+import { PhoneHead } from "../sidebar/SideHead";
+import { NavList } from "../settings/NavList";
+import { resolvePage, showPage } from "../settings/state";
+import { Console, settingsFind } from "./Console";
+import { phoneSettings } from "./link";
 import { phone } from "./mode";
-import { goTab, items, move, partOf, tab, topOf, type Screen, type Tab } from "./nav";
-import { ChatsTab, newChat } from "./Chats";
-import { ChangesPage, JobsPage, ProjectPage, ProjectsTab, SetupPage } from "./Projects";
-import { SettingsTab } from "./SettingsTab";
-import { GLIDE } from "./Sheet";
-import { toast, toastGone, toasted } from "./toast";
-import { ChatsIcon, ComposeIcon, FoldersIcon, SettingsIcon, StatsIcon } from "./icons";
-import "./phone.css";
+import { items, move, partOf, tab, topOf, useBack, type Tab } from "./nav";
 
-const TABS: [Tab, string, preact.JSX.Element][] = [["chats", "Chats", ChatsIcon], ["projects", "Projects", FoldersIcon], ["stats", "Stats", StatsIcon], ["settings", "Settings", SettingsIcon]];
+const one = (q: string) => document.querySelector<HTMLElement>(q);
+/* The parts of the page a place or a screen is made of. */
+const LAYER: Partial<Record<Tab, string>> = { stats: "#ud", map: ".stage", shorts: ".stage" };
+const partsOf = (part: string, here: Tab) => (part === "root" ? [".ph-root", ".ph-sky", LAYER[here] || ""] : [part === "stage" ? ".stage" : "#sd"])
+  .map((q) => (q ? one(q) : null)).filter((x): x is HTMLElement => !!x);
+const every = () => [...document.querySelectorAll<HTMLElement>(".ph-root, .ph-sky, .stage, #sd, #ud")];
 
-/* --- which part of the page is in front, and how it gets there --- */
-const elsOf = (part: string): HTMLElement[] => (part === "root" ? [".ph-root", ...(tab.get() === "stats" ? ["#ud"] : [])]
-  : part === "stage" ? [".stage"] : part === "settings" ? ["#sd"] : [`.ph-page[data-part="${part}"]`])
-  .map((q) => document.querySelector<HTMLElement>(q)).filter((x): x is HTMLElement => !!x);
-const every = () => [...document.querySelectorAll<HTMLElement>(".ph-root, .stage, #sd, #ud, .ph-page")];
-let front = "", playing: Animation[] = [], turn = 0;
+const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+let front = "", was: Tab = "chats", wasChat = false, playing: Animation[] = [], turn = 0;
 
+const fade = (els: Iterable<Element>, on: boolean, duration: number, delay = 0) =>
+  [...els].map((el) => el.animate([{ opacity: on ? 0 : 1 }, { opacity: on ? 1 : 0 }], { duration, delay, easing: "ease", fill: "both" }));
+
+/* `ph-place` is for what the place in front is made of: a chat that is still sliding away keeps its top bar. */
 function place(shown: HTMLElement[], live: HTMLElement[]) {
+  const here = front === "root" ? partsOf(front, was) : [];
   for (const el of every()) {
     const on = shown.includes(el);
     el.classList.toggle("ph-front", on);
+    el.classList.toggle("ph-place", here.includes(el));
     el.inert = !live.includes(el);
     if (!on) el.style.zIndex = "";
   }
 }
-function arrange(done: () => void) {
-  const part = partOf(topOf()), to = elsOf(part);
-  playing.forEach((a) => a.finish()); playing = [];
-  if (part === front || !front) { front = part; to.forEach((el) => { el.style.zIndex = part === "root" ? "" : "40"; }); place(to, to); done(); return; }
-  const from = elsOf(front), mine = ++turn, back = move.back, n = items.get().filter((i) => i.screen).length;
-  front = part;
-  to.forEach((el) => { if (part !== "root") el.style.zIndex = String(40 + n * 2); });
-  if (back) from.forEach((el) => { el.style.zIndex = String(41 + (n + 1) * 2); });
-  const end = () => { if (mine !== turn) return; place(elsOf(front), elsOf(front)); done(); };
-  if (move.quick || still()) { place(to, to); end(); return; }
-  place([...from, ...to], to);
-  const how = { duration: back ? 300 : 360, easing: GLIDE };
-  const over = back ? from : to, under = back ? to : from;
-  playing = [
-    ...over.map((el) => el.animate(back ? [{ transform: "none" }, { transform: "translateX(100%)" }] : [{ transform: "translateX(100%)" }, { transform: "none" }], { ...how, fill: "both" })),
-    ...under.map((el) => el.animate(back ? [{ transform: "translateX(-22%)", opacity: 0.5 }, { transform: "none", opacity: 1 }] : [{ transform: "none", opacity: 1 }, { transform: "translateX(-22%)", opacity: 0.5 }], { ...how, fill: "both" })),
-  ];
-  const all = playing;
-  void Promise.allSettled(all.map((a) => a.finished)).then(() => { end(); all.forEach((a) => a.cancel()); });
+/* The movement is over, or there was none: a place lies under the bar at the foot, a screen over it. */
+function rest() {
+  const now = partsOf(front, was);
+  now.forEach((el) => { el.style.zIndex = front === "root" ? "" : "42"; });
+  place(now, now);
 }
 
-const PAGES: Record<string, (s: any) => preact.JSX.Element> = {
-  project: (s) => <ProjectPage key={s.path} path={s.path} />, setup: () => <SetupPage />, changes: () => <ChangesPage />, jobs: () => <JobsPage />,
-};
+/* The strip where the phone shows the time takes the colour of the bar under it: a place's sky, or else the page's. */
+let swatch: CanvasRenderingContext2D | null = null;
+function tint(sky: boolean) {
+  const under = one(sky ? ".ph-sky .sky" : "body");
+  if (!under || !(swatch ||= document.createElement("canvas").getContext("2d", { willReadFrequently: true }))) return;
+  swatch.fillStyle = getComputedStyle(under).backgroundColor; swatch.fillRect(0, 0, 1, 1);
+  one("meta[name=theme-color]")?.setAttribute("content", `rgb(${[...swatch.getImageData(0, 0, 1, 1).data.slice(0, 3)].join(" ")})`);
+}
 
-function Toast() {
-  const t = toasted.use(), s = settling.use(), undo = s.ids.length > 0 && !s.done, note = sideNote.use(), seen = useRef(0);
-  useLayoutEffect(() => { if (note.n && note.n !== seen.current) { seen.current = note.n; toast(note.text); } }, [note.n]);
-  const last = useRef<any>(null), on = undo || !!t;
-  if (undo) last.current = { text: s.ids.length === 1 ? `Settled “${s.names[0]}”` : `Settled ${s.ids.length} chats`, undo: true };
-  else if (t) last.current = t;
-  const v = last.current;
-  return (
-    <div class={"ph-toast" + (on ? " on" : "")} role="status" aria-live="polite" inert={!on}>
-      {v && <span>{v.text}</span>}
-      {v?.undo ? <button type="button" onClick={undoSettle}>Undo</button> : v?.more ? <span key={v.n} ref={(el) => { if (el && !el.firstChild) el.append(v.more); }} onClick={toastGone} /> : null}
-    </div>
-  );
+/* The bar at the foot and the message box are the same box of glass at the same place. While one screen gives way to the
+   other the box stays where it is, takes the other's height, and only what is in it changes. The round button is in the
+   same corner of both. `w` is how far the screen itself slides. Returns what to undo when it is over, or null when the
+   chat has no message box. */
+function join(coming: boolean, ms: number, w: number) {
+  const stage = one(".stage")!, bar = one(".ph-bar"), box = stage.querySelector<HTMLElement>(".composer"), dock = box?.closest<HTMLElement>(".dock");
+  if (!bar || !box || !dock || !box.offsetHeight) return null;
+  const how = { duration: ms, easing: EASE, fill: "both" as const }, rise = bar.offsetHeight - box.offsetHeight + "px";
+  const inBox = box.querySelectorAll(":scope > :not(.cm-glass, .sprout, [hidden])"), inBar = bar.querySelectorAll(".ph-tools, .foot-seg"), round = bar.querySelectorAll(".ph-new");
+  const away = { transform: `translateX(${-w}px)` }, here = { transform: "none" };
+  stage.classList.add("ph-join"); bar.parentElement!.classList.add("ph-ghost");
+  const anims = [
+    dock.animate(coming ? [away, here] : [here, away], how),
+    box.animate(coming ? [{ "--rise": rise }, { "--rise": "0px" }] : [{ "--rise": "0px" }, { "--rise": rise }], how),
+    ...(coming ? [...fade(inBar, false, 120), ...fade(inBox, true, 200, 70), ...fade(round, false, 120, 270)]
+      : [...fade(round, true, 60), ...fade(inBox, false, 120, 50), ...fade(inBar, true, 200, 90)]),
+  ];
+  return { anims, undo: () => { stage.classList.remove("ph-join"); bar.parentElement!.classList.remove("ph-ghost"); } };
+}
+
+function arrange(here: Tab) {
+  const top = topOf(), part = partOf(top), to = partsOf(part, here), chat = top?.k === "chat" || wasChat;
+  wasChat = top?.k === "chat";
+  playing.forEach((a) => a.finish()); playing = [];
+  if (part === front || !front) {
+    const moved = part === "root" && front === "root" && here !== was;
+    front = part; was = here;
+    rest();
+    if (moved) playRows(() => one(here === "settings" ? ".ph-tab.on .st-nav-in" : ".ph-tab.on .side-list"));
+    return;
+  }
+  const from = partsOf(front, was), mine = ++turn, back = move.back;
+  /* the map is drawn on the same stage as the chat that opens from it: nothing slides, and the bars change over it */
+  const same = from.some((el) => to.includes(el));
+  front = part; was = here;
+  if (move.quick || still() || (same && !chat)) { rest(); return; }
+  (back ? from : to).forEach((el) => { el.style.zIndex = same ? "" : "43"; });
+  place([...from, ...to], to);
+  const ms = back ? 320 : 380, how = { duration: ms, easing: EASE, fill: "both" as const };
+  const over = back ? from : to, under = back ? to : from, bar = chat ? join(!back, ms, same ? 0 : one(".stage")!.offsetWidth) : null;
+  playing = same ? [...fade(document.querySelectorAll(".ph-sky, .ph-shade"), back, 200), ...(bar?.anims || fade(document.querySelectorAll(".ph-tools, .ph-bar .foot-seg"), back, 200))] : [
+    ...over.map((el) => el.animate(back ? [{ transform: "none" }, { transform: "translateX(100%)" }] : [{ transform: "translateX(100%)" }, { transform: "none" }], how)),
+    ...under.map((el) => el.animate(back ? [{ transform: "translateX(-22%)", opacity: 0.4 }, { transform: "none", opacity: 1 }] : [{ transform: "none", opacity: 1 }, { transform: "translateX(-22%)", opacity: 0.4 }], how)),
+    ...(bar?.anims || []),
+  ];
+  const all = playing;
+  void Promise.allSettled(all.map((a) => a.finished)).then(() => {
+    if (playing === all) playing = []; // finish() on one that is over would bring it back, and hold it there
+    if (mine === turn) rest();
+    bar?.undo();
+    all.forEach((a) => { a.cancel(); anew((a.effect as KeyframeEffect).target as HTMLElement); });
+  });
+}
+/* Chrome can hold on to what an element had from its parents when its movement began: a row of buttons that was `inert`
+   then stays deaf to presses afterwards. A change to its own style makes it look again. */
+function anew(el: HTMLElement) { el.style.setProperty("--anew", "1"); el.style.removeProperty("--anew"); }
+
+function SettingsTab({ open }: { open: boolean }) {
+  const nav = useRef<HTMLDivElement>(null), query = settingsFind.use(), page = useStore((s) => s.settings.page);
+  return <NavList nav={nav} open={open} query={query} page={resolvePage(page)}
+    go={(id, target) => { phoneSettings(id); if (target) showPage(id, target); settingsFind.set(""); }} />;
 }
 
 export function Phone() {
-  const on = phone.use(), here = tab.use(), list = items.use(), asks = useStore((s) => s.chats.some((c) => c.asking));
-  const first = useStore((s) => !!s.status.first_run || s.wizardPreview);
-  /* a page stays drawn until it has moved out of view */
-  const [kept, keep] = useState<Screen[]>([]), was = useRef<Screen[]>([]);
-  const pages = list.map((i) => i.screen).filter((s): s is Screen => !!s && !!PAGES[s.k]);
-  const drawn = [...pages, ...[...was.current, ...kept].filter((s, i, a) => a.indexOf(s) === i && !pages.some((p) => p.k === s.k))];
-  const topPart = partOf(topOf(list));
+  const on = phone.use(), here = tab.use(), list = items.use(), part = partOf(topOf(list));
+  const first = useStore((s) => !!s.status.first_run || s.wizardPreview), panel = pd.use().open, strip = stripOpen.use();
+  useBack(on && panel && !strip, closeProject);
   useLayoutEffect(() => {
-    if (!on) { front = ""; every().forEach((el) => { el.classList.remove("ph-front"); el.style.zIndex = ""; if (el.matches(".stage")) el.inert = false; }); return; }
-    const now = pages; was.current = drawn;
+    if (!on) { front = ""; every().forEach((el) => { el.classList.remove("ph-front", "ph-place"); el.style.zIndex = ""; if (el.matches(".stage")) el.inert = false; }); return; }
     /* Settings and Stats are drawn by the app a moment after they are asked for */
-    const frame = requestAnimationFrame(() => arrange(() => { was.current = now; if (drawn.length !== now.length) keep(now); }));
+    const frame = requestAnimationFrame(() => arrange(here));
     return () => cancelAnimationFrame(frame);
-  }, [on, topPart, here, list.length]);
+  }, [on, part, here, list.length]);
+  useEffect(() => {
+    if (!on) return;
+    const now = () => tint(part === "root"), off = listen(window, "themechange usertheme", now);
+    now();
+    return () => { off(); if (!phone.get()) tint(false); };
+  }, [on, part]);
   if (!on) return null;
   return <>
     <div class="ph-root">
-      {([["chats", ChatsTab], ["projects", ProjectsTab], ["settings", SettingsTab]] as const).map(([id, View]) => <div key={id} class={"ph-tab" + (here === id ? " on" : "")} inert={here !== id}><View /></div>)}
+      <div class={"ph-tab" + (here === "chats" ? " on" : "")} inert={here !== "chats"}><List /><RenameBox /></div>
+      <div class={"ph-tab" + (here === "settings" ? " on" : "")} inert={here !== "settings"}><SettingsTab open={here === "settings"} /></div>
     </div>
-    <div class="ph-dock" inert={topPart !== "root" || first}>
-      <nav class="ph-tabs" aria-label="Main">
-        <i class="ph-tabs-hi" style={{ transform: `translateX(${TABS.findIndex((t) => t[0] === here) * 100}%)` }} aria-hidden="true" />
-        {TABS.map(([id, name, icon]) => <button type="button" key={id} aria-current={here === id ? "page" : undefined} onClick={() => goTab(id)}>{icon}<span>{name}</span>{id === "chats" && asks && <i class="ph-dot" role="img" aria-label="A chat needs an answer" />}</button>)}
-      </nav>
-      <button type="button" class="ph-new" aria-label="New chat" onClick={newChat}>{ComposeIcon}</button>
-    </div>
-    {drawn.map((s) => <div class="ph-page" key={s.k} data-part={s.k}>{PAGES[s.k](s)}</div>)}
-    <Toast />
+    <div class="ph-sky"><PhoneHead /></div>
+    <Console off={part !== "root" || first} />
+    <div class={"ph-notes" + (part === "root" ? " over" : "")}><SettleNotice /></div>
   </>;
 }

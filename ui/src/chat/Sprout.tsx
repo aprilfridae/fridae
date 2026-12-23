@@ -2,9 +2,12 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { drawerPaths } from "./tab";
 import { TAB_W, TAB_H, SWAP_FADE, setClipPath, stepSpring } from "./PullBar";
 import { clamp, still } from "../util";
+import { onPhone } from "../phone/mode";
+import { usePullDown } from "../phone/touch";
 
 const STIFF_OPEN = 340, DAMP_OPEN = 25.0, STIFF_CLOSE = 380, DAMP_CLOSE = 37, STIFF_P = 420, DAMP_P = 34;
-const END = 24;
+/* The least room between a menu and the box's corners. A phone's menus use all there is beside the corners themselves. */
+const end = () => (onPhone() ? 17 : 24);
 export const FOOT = 12;
 
 type HostMetric = { cw: number; ch: number; cr: number };
@@ -94,7 +97,8 @@ function paintHostGlass(host: HTMLElement) {
 }
 function dropHostSprout(el: HTMLElement | null) { const was = el && hostSprouts.get(el); if (el && was) { hostSprouts.delete(el); paintHostGlass(was.host); } }
 
-export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; id?: string; cls?: string; kind?: string; children: any }) {
+/** `shut`: closes it, for a finger that pulls it down on a phone. */
+export function Sprout({ open, id, cls, kind = "", shut, children }: { open: boolean; id?: string; cls?: string; kind?: string; shut?: () => void; children: any }) {
   const box = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null), clip = useRef<HTMLDivElement>(null);
   const shape = useRef<SVGPathElement>(null), svg = useRef<SVGSVGElement>(null), leaveEl = useRef<HTMLDivElement>(null);
   const s = useRef({ w: TAB_W, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 }), raf = useRef(0), running = useRef(false);
@@ -109,7 +113,7 @@ export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; 
 
   const watch = useRef<string | null>(null), arrived = useRef(false), side = useRef(0), opNow = useRef(0), swapped = useRef(false);
   const leaving = useRef<{ node: any; at: number; op: number; w: number } | null>(null);
-  const feedbackSwap = useRef(false);
+  const feedbackSwap = useRef(false), pulled = useRef(false);
   const lastKind = useRef(kind), lastKids = useRef<any>(null), bodyW = useRef(0);
   if (open && kind !== lastKind.current) {
     feedbackSwap.current = shown && (kind === "feedback" || lastKind.current === "feedback");
@@ -153,7 +157,7 @@ export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; 
         if (sd === 0 || (side.current && sd !== side.current)) arrived.current = true; else side.current = sd;
       }
     }
-    const there = kindNow !== null && arrived.current;
+    const there = kindNow !== null && arrived.current && !pulled.current;
     const rawK = (S.h - TAB_H) / Math.max(1, (live.current.open ? t.h : peak.current) - TAB_H);
     const k = there ? 1 : clamp(rawK);
     const reveal = there ? 1 : clamp(live.current.open && swapped.current ? near : (k - 0.16) / 0.68);
@@ -161,7 +165,8 @@ export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; 
     const b = body.current!, bw = goal.current.w - 2 * FOOT;
     const mid = (v: number) => (room - v) / 2 - x;
     b.style.left = mid(bw).toFixed(2) + "px"; b.style.opacity = String(op); opNow.current = op;
-    if (running.current && !still()) {
+    if (pulled.current) b.style.transform = `translate3d(0, ${Math.max(0, goal.current.h - S.h).toFixed(2)}px, 0)`;
+    else if (running.current && !still()) {
       const kC = clamp(rawK, 0, 1.08), dyNum = (1 - kC) * 12, scNum = 0.965 + 0.035 * Math.min(1.025, kC);
       if (Math.abs(dyNum) < 0.05 && Math.abs(scNum - 1) < 0.0005) { b.style.transform = b.style.transformOrigin = ""; }
       else { b.style.transformOrigin = "bottom center"; b.style.transform = `translate3d(0, ${dyNum.toFixed(2)}px, 0) scale(${scNum.toFixed(4)})`; }
@@ -180,7 +185,7 @@ export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; 
   const gone = () => {
     dropGap(box.current); dropHostSprout(box.current);
     s.current = { w: TAB_W, h: TAB_H, p: 0, vw: 0, vh: 0, vp: 0 };
-    peak.current = TAB_H + 1; leaving.current = null; swapped.current = false;
+    peak.current = TAB_H + 1; leaving.current = null; swapped.current = pulled.current = false;
     setShown(false);
   };
 
@@ -192,6 +197,7 @@ export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; 
     if (still() || (isSettled(S, tInit) && !leaving.current)) {
       Object.assign(S, { w: tInit.w, h: tInit.h, p: tInit.p, vw: 0, vh: 0, vp: 0 });
       if (still()) arrived.current = true;
+      pulled.current = false;
       drawRef.current();
       if (!live.current.open) gone();
       return;
@@ -208,7 +214,7 @@ export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; 
       const c = morph ? 50 : opening ? DAMP_OPEN : DAMP_CLOSE;
       while (left > 0) { const dt = Math.min(0.004, left); left -= dt; stepSpring(S, t.w, t.h, k, c, dt, t.p, STIFF_P, DAMP_P); }
       const done = (!opening && t.p === 0 && S.p <= 0.012 && Math.abs(S.h - TAB_H) < 4) || isSettled(S, t);
-      if (done) { Object.assign(S, { w: t.w, h: t.h, p: t.p, vw: 0, vh: 0, vp: 0 }); running.current = false; }
+      if (done) { Object.assign(S, { w: t.w, h: t.h, p: t.p, vw: 0, vh: 0, vp: 0 }); running.current = false; if (opening) pulled.current = false; }
       drawRef.current();
       if (!done || leaving.current) { running.current = true; raf.current = requestAnimationFrame(step); return; }
       running.current = false;
@@ -218,13 +224,22 @@ export function Sprout({ open, id, cls, kind = "", children }: { open: boolean; 
   };
   const runRef = useRef(run); runRef.current = run;
 
+  usePullDown(box, open && !!shut, {
+    by(px) {
+      cancelAnimationFrame(raf.current); raf.current = 0; running.current = swapped.current = false; pulled.current = true;
+      Object.assign(s.current, { w: goal.current.w, h: Math.max(TAB_H, goal.current.h - px), p: 1, vw: 0, vh: 0, vp: 0 });
+      drawRef.current();
+    },
+    done: (fold) => { if (fold) shut!(); else runRef.current(); },
+  });
+
   const measureRef = useRef(() => {});
   useLayoutEffect(() => {
     const b = body.current;
     if (!b || !drawn) return;
     const measure = measureRef.current = () => {
       const host = box.current?.parentElement;
-      if (host) host.style.setProperty("--sp-room", Math.max(160, refreshHostMetrics(host).cw - 2 * END - 2 * FOOT) + "px");
+      if (host) host.style.setProperty("--sp-room", Math.max(160, refreshHostMetrics(host).cw - 2 * end() - 2 * FOOT) + "px");
       const bw = Math.ceil(b.offsetWidth), bh = Math.ceil(b.offsetHeight);
       if (!bw || !bh) return;
       bodyW.current = bw; goal.current = { w: bw + FOOT * 2, h: bh };

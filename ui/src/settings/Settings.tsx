@@ -3,16 +3,16 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useStore } from "../store";
 import { host } from "../host";
 import { Chevron, X } from "../ui/icons";
-import { navListKey, useNavSlide } from "../ui/slide";
 import { match } from "../palette/keys";
 import { closeSetup } from "../windows";
 import { SearchBar } from "../sidebar/SearchBar";
 import { SideHead } from "../sidebar/SideHead";
 import { Grip } from "../sidebar/Grip";
-import { NAV, PAGES } from "./nav";
+import { PAGES } from "./nav";
+import { NavList } from "./NavList";
 import { resolvePage, showPage } from "./state";
 import { searchSettings } from "./search";
-import { changed, skillsWaiting } from "./skills-data";
+import { changed } from "./skills-data";
 import { Group } from "../ui/Group";
 import { Fold } from "./Fold";
 import { catalog, installs } from "./catalog";
@@ -22,7 +22,7 @@ import { useHeadlessServers } from "../agents/servers";
 import "./sheet.css";
 import { halt, listen, still } from "../util";
 import { phone } from "../phone/mode";
-import { Bar } from "../phone/Bar";
+import { BackButton } from "../phone/BackButton";
 
 /* `asks`: the page has to ask what it shows, and says itself when that is there. */
 function lazyPage(load: () => Promise<ComponentType<any>>, asks?: boolean): ComponentType<{ onReady?: () => void }> {
@@ -125,12 +125,11 @@ function reveal(body: HTMLElement, id: string) {
 }
 
 export function Settings() {
-  const s = useStore("settings"), status = useStore("status"), waiting = skillsWaiting.use();
+  const s = useStore("settings"), status = useStore("status");
   const { open, n } = s, small = phone.use();
-  const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null), navPill = useRef<HTMLSpanElement>(null);
+  const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(""), [index, setIndex] = useState(0);
-  const searching = !!query.trim();
   const here = PAGES.find(p => p.id === resolvePage(s.page)) || PAGES[0];
   const installed = installs.use();
   const plugin = catalog.find(p => p.id === here.id);
@@ -141,7 +140,6 @@ export function Settings() {
     setQuery(""); setIndex(0);
     showPage(id, target);
   };
-  useNavSlide(nav, navPill, "button.on", searching ? "hit-" + index : navId, { open, freshKey: query + Object.keys(installed).join() });
   useEffect(() => {
     if (!open) { setQuery(""); setIndex(0); return; }
     if (small) return;
@@ -177,7 +175,6 @@ export function Settings() {
   }, [open]);
   if (!open) return null;
 
-  const navKey = navListKey(nav, "[data-s]");
   const Page = VIEWS[here.id] || General;
   const keys = (e: KeyboardEvent) => {
     if (e.isComposing || e.defaultPrevented) return;
@@ -198,39 +195,12 @@ export function Settings() {
         <SearchBar id="settings-search" inputRef={search} label="Search settings" value={query}
           onValue={value => { setQuery(value); setIndex(0); }} onKeyDown={searchKey} />
       </div>
-      <div class="st-nav-in">
-        <div class="st-groups" id="su-nav" ref={nav} onKeyDown={navKey}>
-          <span class="slide-hi" ref={navPill} aria-hidden="true" />
-          {searching ? <div class="st-group sf-results">
-            <h3 aria-live="polite" aria-atomic="true">
-              {results.length ? "Results (" + results.length + ")" : "No matching settings"}
-              {selected && <span class="sf-announce"> · {index + 1} of {results.length} · {selected.title} · {PAGES.find(p => p.id === selected.page)?.name}</span>}
-            </h3>
-            <ul class="st-menu" aria-label="Search results">
-              {results.map((r, i) => <li key={r.target}>
-                <button type="button" id={"sf-match-" + i} class={"sf-jump" + (index === i ? " on" : "")}
-                  data-s={r.page} aria-current={index === i ? "true" : undefined} onFocus={() => setIndex(i)} onClick={() => go(r.page, r.target)}>
-                  <span>{r.title}<small>{PAGES.find(p => p.id === r.page)?.name}</small></span>{Chevron}
-                </button>
-              </li>)}
-            </ul>
-          </div> : NAV.map(g => <div key={g.title} class="st-group">
-            <h3>{g.title}</h3>
-            <ul class="st-menu" aria-label={g.title}>
-              {g.pages.filter(p => !catalog.some(item => item.id === p.id) || installed[p.id]).map(p => <li key={p.id}>
-                <button data-s={p.id} class={navId === p.id ? "on" : ""} aria-current={navId === p.id ? "page" : undefined} onClick={() => go(p.id)}>
-                  {p.icon}<span>{p.name}</span>
-                  {p.id === "skills" && !!waiting && <span class="su-n" id="sk-nav-n" title="Decisions waiting">{waiting}</span>}
-                </button>
-              </li>)}
-            </ul>
-          </div>)}
-        </div>
-      </div>
+      <NavList nav={nav} open={open} query={query} index={index} onIndex={setIndex} page={navId} go={go} />
       <Grip />
     </nav>}
     <div class="st-main sf-panel" onKeyDown={keys}>
-      {small ? <Bar title={here.name} /> : <header class="st-head" data-drag>
+      <header class="st-head" data-drag>
+        {small && <BackButton />}
         <nav aria-label="Settings breadcrumb">
           <ol class="st-crumb">
             <li class={plugin ? "pl-root" : ""}>Settings</li>
@@ -243,8 +213,8 @@ export function Settings() {
           </ol>
         </nav>
         <span class="grow" />
-        <button class="icon sf-close" aria-label="Close settings" onClick={closeSetup}>{X}</button>
-      </header>}
+        {!small && <button class="icon sf-close" aria-label="Close settings" onClick={closeSetup}>{X}</button>}
+      </header>
       <div class="su-body sf-main" data-settings-page-scroll="" ref={body}>
         <section key={here.id} data-s={here.id} data-name={here.name} class="on">
           <div class="st-page">

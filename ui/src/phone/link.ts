@@ -6,31 +6,32 @@ import { openSettings, closeSettings, resolvePage } from "../settings/state";
 import { loadGithub } from "../project/github";
 import { loadEngine } from "../promos/engine";
 import { loadUsage } from "../usage/usage";
-import { changesClose, sheet } from "../changes/state";
 import { closePops } from "../chat/compose";
-import { set as setProject } from "../project/strip";
-import { projOf } from "../project/kind";
-import { loadApps } from "../project/apps";
+import { ALL_PROJECTS, closeSidebarTray, projectScope, setProjectScope } from "../sidebar/scope";
 import type { Host } from "../host";
-import { frontChat, home, items, keepPlace, keptPlace, link, show, startHistory, tab, topOf, type Screen } from "./nav";
+import { home, items, keepPlace, keptPlace, keptTab, leaving, leftChat, link, show, startHistory, tab, topOf } from "./nav";
 import { onPhone, watchPhone } from "./mode";
 
 let plain: Host | null = null;
 
-link.enter = (top, all) => {
+/** Shorts shows one project's: the one the list is narrowed to. */
+export function shortsOf(path: string) { if (store.get().nav.proj !== path) plain?.showProject(path, "promos"); }
+
+/* The map and Shorts are drawn on the app's stage, as a chat is. */
+const VIEW: Record<string, string> = { map: "all", shorts: "promos" };
+
+link.enter = (top) => {
   if (!onPhone() || !plain) return;
-  closePops();
-  const has = (k: Screen["k"]) => all.some((i) => i.screen?.k === k);
-  const st = store.get().settings;
+  closePops(); closeSidebarTray();
+  const st = store.get().settings, here = tab.get();
   if (top?.k === "settings") {
     if (!st.open || st.page !== resolvePage(top.page)) openSettings(top.page);
   }
   else if (st.open) setTimeout(() => { if (onPhone() && !items.get().some((i) => i.screen?.k === "settings")) closeSettings(); }, 450); // once it has moved out of view
-  store.set({ usageOpen: tab.get() === "stats" });
-  if (tab.get() === "stats" && !top) { void loadUsage(); void plain.refresh(); }
-  if (sheet.get().open && !has("changes")) changesClose();
-  /* the map draws all the time it is in view, and Shorts plays: neither goes on behind another screen */
-  if (!has("map") && !has("shorts") && !has("newproj") && app.view !== "chat" && app.booted) plain.setView("chat");
+  store.set({ usageOpen: here === "stats" });
+  if (here === "stats" && !top) { void loadUsage(); void plain.refresh(); }
+  const view = top?.k === "chat" ? "chat" : top?.k === "newproj" ? "newproj" : VIEW[here] || "chat";
+  if (app.view !== view && app.booted) { if (view === "all") plain.showAll(); else plain.setView(view); }
   if (top?.k === "chat" && top.id && app.current !== top.id && app.agents.has(top.id)) plain.openChat(top.id);
   keepPlace();
 };
@@ -47,7 +48,7 @@ export function phoneHost(h: Host): Host {
     after(...a);
     return r as any;
   };
-  const viewOf = (v: string) => v === "all" ? show({ k: "map" }) : v === "promos" ? show({ k: "shorts" }) : v === "newproj" ? show({ k: "newproj" }) : chatNow();
+  const viewOf = (v: string) => v === "all" ? home("map") : v === "promos" ? home("shorts") : v === "newproj" ? show({ k: "newproj" }) : chatNow();
   return {
     ...h,
     openChat: then(h.openChat, chatNow),
@@ -58,41 +59,26 @@ export function phoneHost(h: Host): Host {
     showAll: then(h.showAll, () => viewOf("all")),
     showNewProject: then(h.showNewProject, () => viewOf("newproj")),
     setView: then(h.setView, viewOf),
-    showProject: then(h.showProject, (path, t) => (t ? viewOf(t) : show({ k: "project", path }))),
+    showProject: then(h.showProject, (_path, view) => viewOf(view || "chat")),
     example: then(h.example, (what) => { if (what[0] !== "@") chatNow(); }),
-    projectDeleted: then(h.projectDeleted, () => home("projects")),
+    projectDeleted: then(h.projectDeleted, () => home("chats")),
   };
 }
 
-/* --- asked for from anywhere --- */
+/** Settings, asked for from anywhere: one page of it, or the list. */
 export function phoneSettings(page?: string): boolean {
   if (!onPhone()) return false;
   if (page) show({ k: "settings", page }); else home("settings");
   void plain?.refresh(); loadEngine(); loadGithub();
   return true;
 }
-export function phoneProject(path: string): boolean {
-  if (!onPhone()) return false;
-  const pr = projOf(path);
-  setProject({ open: true, path, name: pr?.name || "Project", out: "", del: false, delOut: "", delBusy: false, iconOpen: false, iconBusy: false, iconErr: "", copiedPath: false });
-  loadApps();
-  show({ k: "setup", path });
-  return true;
-}
-/** A project's own page. The app's project is that one from here on, so its changes and new chats are the right ones. */
-export function openProjectPage(path: string) { plain?.showProject(path, "chat"); show({ k: "project", path }); }
-/** Changes for the chat in front, or for a project without one. */
-export function openChanges() {
-  const chat = app.current || "";
-  sheet.set({ open: true, chat, pick: Math.max(0, (frontChat()?.changes?.length || 1) - 1), n: sheet.get().n + 1 });
-  show({ k: "changes" });
-}
 
 export function startPhone() {
   const kept = keptPlace();
-  if (kept.tab) tab.set(kept.tab);
+  if (keptTab(kept.tab)) tab.set(kept.tab);
   watchPhone((on) => {
     if (on) {
+      if (!projectScope.get()) setProjectScope(ALL_PROJECTS);
       document.body.classList.remove("setup", "usage"); closeSettings(); store.set({ usageOpen: tab.get() === "stats" });
       /* a desktop window made narrow keeps its chat; a phone whose page is still being laid out opens on its list */
       if (app.booted && performance.now() > 4000) show({ k: "chat", id: app.current }, true);
@@ -101,24 +87,20 @@ export function startPhone() {
     items.set([]); closeSettings(); store.set({ usageOpen: false });
   });
   startHistory();
-  /* "Ask about this change" closes the sheet of changes to get to the message box */
-  let was = false;
-  sheet.watch(() => {
-    const open = sheet.get().open;
-    if (was && !open && onPhone() && topOf()?.k === "changes") show({ k: "chat", id: app.current });
-    was = open;
-  });
-  /* the first message gives a new chat its name in the app: the screen follows */
   let booted = false;
   store.subscribe(() => {
     if (!onPhone()) return;
     if (!booted && app.bootMark !== Infinity) {
       booted = true;
       if (kept.chat && app.agents.has(kept.chat)) { if (app.current !== kept.chat) plain?.openChat(kept.chat); show({ k: "chat", id: kept.chat }, true); }
+      else link.enter(topOf(), items.get());
     }
     const top = topOf(), { nav, settings } = store.get(), now = nav.chat;
     /* a page opened from another settings page (a plugin, a search result) is a screen too */
     if (top?.k === "settings" && settings.open && settings.page !== resolvePage(top.page)) show({ k: "settings", page: settings.page });
-    if (top?.k === "chat" && top.id !== now) { top.id = now; keepPlace(); }
+    /* the first message gives a new chat its name in the app: the screen follows */
+    if (top?.k !== "chat" || top.id === now) return;
+    if (top.id && top.id === leaving.chat) { leftChat(); return; }
+    top.id = now; keepPlace();
   });
 }

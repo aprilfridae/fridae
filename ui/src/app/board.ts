@@ -7,6 +7,8 @@ import { sideDrawerPaths } from "../chat/tab";
 import { clamp, clockTime, halt, still } from "../util";
 import { remember, remembered } from "../saved";
 import { esc } from "../chat/highlight";
+import { onPhone } from "../phone/mode";
+import { sheetClosed, sheetOpened } from "../phone/nav";
 
 export function teamsToStore() {
   const teams: Record<string, any> = {};
@@ -95,7 +97,8 @@ const bdSpring = {
 function bdWant() {
   const bodyEl = document.querySelector(".body") as HTMLElement | null;
   const H = Math.max(TAB_W, bodyEl?.clientHeight || 500);
-  const panelW = bdNarrow ? clamp(Math.round((bodyEl?.clientWidth || 900) * 0.42), 240, 300) : 340;
+  const W = bodyEl?.clientWidth || 900; // on a phone it lies over the chat, and leaves a strip of it to press
+  const panelW = onPhone() ? Math.min(W - 40, 420) : bdNarrow ? clamp(Math.round(W * 0.42), 240, 300) : 340;
   const u = docEl("bd-unread") as HTMLElement | null;
   const badgeW = u && !u.hidden ? Math.max(16, Math.ceil(Math.max(u.offsetWidth, u.scrollWidth) || (u.textContent || "").length * 7 + 6)) : 0;
   const tabW = badgeW ? Math.max(24, badgeW + 8) : TAB_H, open = bdNarrow ? bdNarrowOpen : !bdShut;
@@ -448,14 +451,16 @@ export function paintBoard(animate = false) {
   paintPost();
 }
 
+let bdStep = 0;
 function bdOpen(on: boolean) {
   if (bdNarrow) bdNarrowOpen = on;
   else { bdShut = !on; remember("board-shut", on ? "0" : "1"); }
+  if (onPhone()) { if (on) bdStep = sheetOpened(() => bdOpen(false)); else sheetClosed(bdStep); }
   paintBoard(true);
   if (on) {
     docEl("bd-panel")?.removeAttribute("inert");
     const log = docEl("bd-log"); if (log) log.scrollTop = log.scrollHeight;
-    docEl("bd-say")?.focus({ preventScroll: true });
+    if (!onPhone()) docEl("bd-say")?.focus({ preventScroll: true });
   } else {
     const rail = docEl("bd-rail");
     rail?.removeAttribute("inert"); rail?.focus({ preventScroll: true });
@@ -498,6 +503,7 @@ export function bindBoardAndGlobalListeners() {
   onClick("bd-rail", () => bdOpen(true));
   onClick("bd-foot", () => bdOpen(false));
   onClick("bd-shut", () => bdOpen(false));
+  document.addEventListener("pointerdown", (e) => { if (bdNarrowOpen && onPhone() && !docEl("board").contains(e.target as Node)) bdOpen(false); }, true);
   onClick("bd-send", () => void bdPost());
   onClick("veil", () => hooks.closeOverlays());
   onClick("bd-seg", (e) => { const b = (e.target as Element).closest("button") as HTMLButtonElement | null; if (b) setFilter(b.dataset.f || "all"); });

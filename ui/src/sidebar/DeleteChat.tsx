@@ -4,6 +4,8 @@ import { api } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
 import { onPhone } from "../phone/mode";
+import { leaveChat, leftChat, useBack } from "../phone/nav";
+import { fullName } from "../phone/said";
 import { chatOf, rowOf } from "./ProjectMenu";
 
 export function ModalShell({
@@ -13,6 +15,7 @@ export function ModalShell({
   onClose: () => void; onConfirm: () => void; wrapRef: RefObject<HTMLDivElement>;
   getStops: (el: HTMLElement) => (HTMLElement | null)[]; children: ComponentChildren;
 }) {
+  useBack(on, onClose);
   const keys = (ev: KeyboardEvent) => {
     ev.stopPropagation();
     if (ev.key === "Escape") { ev.preventDefault(); onClose(); return; }
@@ -38,15 +41,15 @@ export function ModalShell({
   );
 }
 
-/* where a deleted chat waits */
-const WHERE = () => (onPhone() ? "Settings, Memory, Saved chats" : "Deleted, at the bottom of the chat list over a conversation");
+/* a phone has no chat list over a conversation: there the deleted ones are found in Settings */
+const SAVED = "Settings, Memory, Saved chats";
 const asking = cell({ id: "", name: "", busy: false, expert: false, on: false, n: 0 });
 export function askDeleteChat(id: string) {
   const c = chatOf(id);
   if (!c) return;
   const open = store.get().chats.find((x) => x.id === id);
   const expert = !!(open ? open.helper : (store.get().saved.chats || []).find((x: any) => x.id === id && x.parent));
-  asking.set({ id, name: c.name, busy: c.busy, expert, on: true, n: asking.get().n + 1 });
+  asking.set({ id, name: onPhone() ? fullName(id, c.name) : c.name, busy: c.busy, expert, on: true, n: asking.get().n + 1 });
 }
 
 export function DeleteChat() {
@@ -65,16 +68,19 @@ export function DeleteChat() {
   };
   const go = async () => {
     setBusy(true); setErr("");
+    leaveChat(a.id);
     let r: any;
     try { r = await api("/api/delete-chat", { id: a.id, confirm: "delete" }); } catch { r = { ok: false }; }
     setBusy(false);
     if (!r?.ok) {
+      leaveChat("");
       setErr("It could not be deleted. " + (store.get().chats.some((x) => x.id === a.id) ? "Try again in a moment." : "It may already be gone."));
       return;
     }
     asking.set({ ...a, on: false });
+    leftChat();
     await host.reloadSaved();
-    host.sayTop(`“${a.name}” is deleted. To put it back, open ${WHERE()}.`);
+    host.sayTop(`“${a.name}” is deleted. To put it back, open ${onPhone() ? SAVED : "the chat list over a conversation and look under Deleted"}.`);
   };
   const kids = a.on ? store.get().chats.filter((x) => x.parent === a.id).length : 0;
   const what = a.expert ? "expert" : "chat";
@@ -87,7 +93,7 @@ export function DeleteChat() {
       getStops={() => [document.getElementById("ch-del-no"), document.getElementById("ch-del-go")]}
     >
       <p class="sub" id="ch-del-say">
-        {(a.busy ? "It is working: it stops first. " : "") + `The ${what} closes and moves to Deleted. You can put it back from ${WHERE()}.`}
+        {(a.busy ? "It is working: it stops first. " : "") + `The ${what} closes and moves to Deleted${onPhone() ? `. You can put it back from ${SAVED}` : ", at the bottom of the chat list over a conversation. You can put it back from there"}.`}
         {kids > 0 ? ` ${kids === 1 ? "The expert it started closes too." : `The ${kids} experts it started close too.`}` : ""}
       </p>
     </ModalShell>

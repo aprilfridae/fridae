@@ -217,21 +217,36 @@ query's part for that screen too), and leave what other screens share where it i
 
 ### On a phone (`ui/src/phone/`)
 
-A phone gets screens of its own, not the desktop page made narrow. `mode.ts` decides (640px wide or less, or a phone on
-its side; never the desktop app's own window, which keeps its layout and `CompactNav`), sets `html.phone`, and keeps
-`--ph-h`/`--ph-y` at the part of the screen the keyboard leaves free. All phone styles are in `phone.css`.
+A phone shows the app's own parts at the width of its screen: the sidebar's list fills it, what the right side would
+show opens over it, and the search field and the dock share one bar under the thumb. **Don't draw a phone version of
+something.** Take the real component, give it what a finger needs, and let `phone.css` say where it goes and how big it
+is. That file sets places and sizes only, no surface, outline or colour.
 
-- `nav.ts` - where you are: a tab (Chats, Projects, Stats, Settings), screens stacked on it, and at most one sheet.
-  Each is one step in the browser's history, so the phone's back gesture undoes exactly one. `show(screen)` goes to a
-  screen (or back to it when it is on the way here), `back()`, `home(tab)`. Tested in `ui/tests/phoneNav.test.ts`.
+`mode.ts` decides (640px wide or less, or a phone on its side; never the desktop app's own window, which keeps its
+layout and `CompactNav`), sets `html.phone`, and keeps `--ph-h`/`--ph-y` at the part of the screen the keyboard leaves
+free. In a component `phone.use()` says whether it is on one, elsewhere `onPhone()`.
+
+- `nav.ts` - where you are: one of the dock's places (Chats, Shorts, 3D Map, Stats, Settings), screens stacked on it (a
+  chat, New project, a page of Settings), and at most one thing over them. Each screen and each thing over it is one
+  step in the browser's history, so the phone's back undoes exactly one. Whatever opens over a screen (a tray, a drawer
+  of the top bar, a menu of the message box, a dialog) calls `useBack(open, close)`. Tested in
+  `ui/tests/phoneNav.test.ts`.
 - `link.ts` - joins that to the app. `phoneHost` wraps `host`, so `host.openChat(id)` from anywhere also shows the
-  chat's screen; `openSetup`, `openUsage` and `openProject` go to the phone's own. `link.enter` sets what the app has
-  open behind the screen in front.
-- `Phone.tsx` draws the tabs and pages and moves between them. The chat, Settings and Stats are the app's own parts
-  (`.stage`, `#sd`, `#ud`) moved as whole layers; only their bars and lists are the phone's.
-- `Sheet.tsx` - `Sheet`, and `Line`/`Lines` for rows. The message box's menus open in one. Don't open a sheet over a
-  sheet, and give a longer job (Changes, project settings) a page.
-- Targets are 44px or more, Enter starts a new line, and nothing takes the keyboard by itself (`focusBox` does nothing).
+  chat's screen; `link.enter` sets what the app has open behind the screen in front. The map and Shorts are drawn on
+  `.stage`, as a chat is, so only one of them is there at a time.
+- `Console.tsx` - the bar at the foot: what the place in front can do (`ProjectBar up`, Settings' search, tabs for the
+  map, Stats and Shorts) over the dock and New chat. It is the sidebar's capsule (`#sb-morph`), and its trays grow up
+  out of it: projects, a project's actions, New chat, and the menu of the chat that was held (`MenuRows`).
+- `Phone.tsx` - the places and the movement between them and the screens. When a chat comes up, `join` lets the message
+  box take the bar's place: the box stays still and changes height (`--rise`), and only what is in it changes. That
+  works because both have the same sides, foot, corners and round button. Change one and you change the other. The width
+  is 800px at most, and lists, pages and drawers keep to it on a phone on its side.
+- `touch.ts` - on a chat in the list: a hold for its menu, a swipe for Settle. On a tray or a menu (`usePullDown`): a
+  pull or a flick down folds it, and the box shrinks with the finger. `said.ts` - the line a card has there.
+- Drawers drop out of the line under the top bar and menus grow out of the message box, as everywhere. On a phone they
+  are as wide as the bar (`PullBar`, `Sprout`), and "Jump to latest" grows out of the message box, where the thumb is.
+- Targets are 44px, or 36 to 40 with room around them; Enter starts a new line; nothing takes the keyboard by itself
+  (`focusBox` does nothing); what would open a window on the computer is not offered.
 
 ### The chat (`ui/src/chat/`)
 

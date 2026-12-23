@@ -106,3 +106,4 @@ setInterval(() => { if (!document.hidden) loadUsage(); }, 60000);
 import "./chat/fileCard.css";
 import "./ui/coffee.css";
 import "./chat/audioCard";
+import "./phone/phone.css"; // last: it sizes and places what the others draw

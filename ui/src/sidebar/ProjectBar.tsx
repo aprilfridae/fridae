@@ -1,9 +1,11 @@
+import type { ComponentChildren } from "preact";
 import { SearchBar } from "./SearchBar";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { useStore } from "../store";
+import { store, useStore } from "../store";
 import { host } from "../host";
 import { useTrayMotion } from "./useTrayMotion";
+import { usePullDown } from "../phone/touch";
 import { projectBadge, type ProjectBadge } from "./badge";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { BOXES, boxOfProject, nameKey } from "./model";
@@ -19,11 +21,13 @@ import {
   sidebarTray,
 } from "./scope";
 import { askDelete } from "./DeleteProject";
+import { MenuRows, closeMenu, menu } from "./ProjectMenu";
 import { apps, loadApps, openIn } from "../project/apps";
 import { openProject } from "../project/strip";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
 import { solid, stroke } from "../ui/icons";
-import { halt, listen, noSlash, quiet, valOf } from "../util";
+import { cssZoom, halt, listen, noSlash, quiet, valOf } from "../util";
+import { fullName } from "../phone/said";
 
 export type ProjectGroup = {
   key: string; name: string; primary: any; paths: string[]; badge: ProjectBadge; where: string;
@@ -79,6 +83,35 @@ export function newChatBehavior(projectCount: number, activeGroup: ProjectGroup 
   return "picker";
 }
 
+/** The projects as the list groups them, and the one it is narrowed to (`group` is null while it shows all of them). */
+export function useScope() {
+  const projects = useStore("projects"), machines = useStore("machines"), proj = useStore((s) => s.nav.proj), scope = projectScope.use();
+  const groups = useMemo(() => groupProjects(projects, machines), [projects, machines]);
+  const key = useMemo(() => resolveActiveScope(scope, groups, proj), [scope, groups, proj]);
+  return { groups, key, group: key === ALL_PROJECTS ? null : groups.find((g) => g.key === key) || null };
+}
+
+const draftIn = (path: string) => { closeSidebarTray(); host.newChat(path); };
+const chatPathFor = (group: ProjectGroup) => {
+  const { proj } = store.get().nav;
+  return proj && group.paths.includes(proj) ? proj : group.primary.path;
+};
+/** A press on New chat, wherever its button is: a chat in the project the list shows, or the tray to pick one. */
+export function pressNewChat(groups: ProjectGroup[], group: ProjectGroup | null, shiftKey = false) {
+  const { projects, nav } = store.get(), mode = newChatBehavior(projects.length, group, shiftKey);
+  if (mode === "new-project") { closeSidebarTray(); host.showNewProject(); return; }
+  if (mode === "picker") { if (sidebarTray.get() === "newchat") closeSidebarTray(); else openSidebarTray("newchat"); return; }
+  if (group) draftIn(chatPathFor(group));
+  else if (nav.proj && !isHome(nav.proj) && projects.some((p: any) => p.path === nav.proj)) draftIn(nav.proj);
+  else draftIn(groups[0]?.primary.path || projects[0].path);
+}
+
+/* How far a tray may grow upwards: to a little under the bar at the top of the page. */
+function upRoom(inner: HTMLElement) {
+  const bar = inner.closest<HTMLElement>("#sb-morph"), rest = bar ? bar.offsetHeight - inner.parentElement!.offsetHeight : 0;
+  return Math.max(160, (window.visualViewport?.height ?? innerHeight) / cssZoom() - 88 - rest); // the page takes this size a moment later
+}
+
 const FOLDER_PATH = "M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z";
 const FolderIcon = stroke(15, 16, 1.35, FOLDER_PATH);
 const ComposeIcon = stroke(14, 16, 1.35, <><path d="M7.5 2.5H3.8A1.5 1.5 0 0 0 2.3 4v8.2a1.5 1.5 0 0 0 1.5 1.5H12a1.5 1.5 0 0 0 1.5-1.5V8.5" /><path d="M11.6 2.1a1.2 1.2 0 0 1 1.7 1.7L7.8 9.3 5.7 9.8l.5-2.1z" /></>);
@@ -97,24 +130,30 @@ export async function moveProjectBox(path: string, box: string, label: string) {
   return true;
 }
 
-export function ProjectBar() {
+/** The search field with its project and new-chat buttons, and the tray that grows out of it. `up`: on a phone it is part
+ *  of the bar at the foot of the screen (phone/Console.tsx), which says what stands under the tray: the search, or the
+ *  tools of another place. The tray grows upwards, New chat is the bar's own round button, and picking a project only
+ *  narrows the list. */
+export function ProjectBar({ up }: { up?: (search: ComponentChildren) => ComponentChildren }) {
   const projects = useStore("projects");
-  const machines = useStore("machines");
   const chats = useStore("chats");
   const nav = useStore("nav");
   const openWith = apps.use();
 
   const query = sidebarSearch.use();
-  const scope = projectScope.use();
+  const { groups, key: activeScope, group: activeGroup } = useScope();
   const tray = sidebarTray.use();
   const actionPath = actionProjectPath.use();
   const popOpenCompat = projectSwitcherOpen.use();
 
   const [projFilter, setProjFilter] = useState("");
-  const { renderedTray, trayWrapRef, trayInnerRef, trayRef } = useTrayMotion(tray, (inner) => {
+  const about = menu.use(), shown = up && about.on ? "row" : tray;
+  const { renderedTray, trayWrapRef, trayInnerRef, trayRef, pull } = useTrayMotion(shown, (inner) => {
+    if (up) return upRoom(inner);
     const body = inner.closest(".side-body-wrap");
     return body ? Math.max(160, body.clientHeight - 58) : 440;
   });
+  usePullDown(trayWrapRef, shown !== "closed", { by: pull.by, done: (fold) => { if (fold) { closeMenu(false); closeSidebarTray(); } else pull.settle(); } });
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState("");
 
@@ -129,9 +168,6 @@ export function ProjectBar() {
     }
   }, [popOpenCompat]);
 
-  const groups = useMemo(() => groupProjects(projects, machines), [projects, machines]);
-  const activeScope = useMemo(() => resolveActiveScope(scope, groups, nav.proj), [scope, groups, nav.proj]);
-  const activeGroup = activeScope === ALL_PROJECTS ? null : groups.find((g) => g.key === activeScope) || null;
   const isAll = activeScope === ALL_PROJECTS;
 
   const filteredGroups = useMemo(() => {
@@ -211,6 +247,7 @@ export function ProjectBar() {
   const pickProject = (g: ProjectGroup) => {
     setProjectScope(g.key);
     closeSidebarTray();
+    if (up) return;
     if (nav.proj && g.paths.includes(nav.proj)) {
       if (nav.view !== "chat") host.setView("chat");
       return;
@@ -219,35 +256,14 @@ export function ProjectBar() {
     host.showProject(hasOpen(g.primary.path) ? g.primary.path : g.paths.find(hasOpen) || g.primary.path, "chat");
   };
 
-  const openChatDraft = (path: string) => {
-    closeSidebarTray();
-    host.newChat(path);
-  };
-
-  const chatPathFor = (group: ProjectGroup) =>
-    nav.proj && group.paths.includes(nav.proj) ? nav.proj : group.primary.path;
-
-  const quickNewChat = () => {
-    if (activeGroup) { openChatDraft(chatPathFor(activeGroup)); return; }
-    if (nav.proj && !isHome(nav.proj) && projects.some((p: any) => p.path === nav.proj)) { openChatDraft(nav.proj); return; }
-    openChatDraft(groups[0]?.primary.path || projects[0].path);
-  };
-
   const toggleProjects = () => {
+    closeMenu(false);
     if (projOn) {
       closeSidebarTray();
     } else {
       openSidebarTray("projects");
-      setTimeout(() => searchInpRef.current?.focus(), 0);
+      if (!up) setTimeout(() => searchInpRef.current?.focus(), 0);
     }
-  };
-
-  const toggleNewChat = (ev: MouseEvent) => {
-    const mode = newChatBehavior(projects.length, activeGroup, ev.shiftKey);
-    if (mode === "new-project") { closeSidebarTray(); host.showNewProject(); return; }
-    if (mode === "direct") { quickNewChat(); return; }
-    if (newOn) { closeSidebarTray(); return; }
-    openSidebarTray("newchat");
   };
 
   const commitInlineRename = async () => {
@@ -324,7 +340,7 @@ export function ProjectBar() {
     );
   } else if (renderedTray === "actions" && actionProj) {
     const path = actionProj.path;
-    const local = path !== "" && !machineOf(path);
+    const local = path !== "" && !machineOf(path) && !up; // on a phone these would open on the computer
     const hereBox = boxOfProject(actionProj);
     const badge = actionGroup ? actionGroup.badge : projectBadge(actionProj.name, actionProj.icon, actionProj.icon_color);
     const where = actionGroup?.where || (machineOf(path) ? nameOf(machineOf(path)) : "");
@@ -361,7 +377,7 @@ export function ProjectBar() {
         </div>
 
         <div class="pa-sec">
-          <button type="button" class="pa-act" data-open-main="" onClick={() => openChatDraft(path)}>
+          <button type="button" class="pa-act" data-open-main="" onClick={() => draftIn(path)}>
             {ComposeIcon}<span>New chat</span>
           </button>
         </div>
@@ -429,7 +445,7 @@ export function ProjectBar() {
               key={g.key}
               type="button"
               class="nc-proj-pill"
-              onClick={() => openChatDraft(chatPathFor(g))}
+              onClick={() => draftIn(chatPathFor(g))}
             >
               <ProjectBadgeMark badge={g.badge} size="xs" />
               <span class="nc-proj-name">{g.name}</span>
@@ -445,11 +461,23 @@ export function ProjectBar() {
     );
   }
 
-  return (
-    <>
-      <div class={"sb-dim" + (open ? " on" : "")} aria-hidden="true" onMouseDown={() => closeSidebarTray()} />
-      <div class="sb-overlay-host">
-        <div id="sb-morph" class={"sb-morph" + (open ? " open" : "")}>
+  else if (renderedTray === "row") {
+    trayBody = (
+      <div class="sb-view" key={"row:" + about.kind + about.path}>
+        <div class="nc-head"><span>{fullName(about.path, about.name)}</span></div>
+        <div class="menu ctx on" id="proj-menu" role="menu" aria-label={about.name}><MenuRows /></div>
+      </div>
+    );
+  }
+
+  const trayBox = (
+    <div class="sb-tray-wrap" ref={trayWrapRef}>
+      <div class="sb-tray-inner" ref={trayInnerRef}>
+        {trayBody}
+      </div>
+    </div>
+  );
+  const bar = (
           <SearchBar
             inputRef={searchInpRef} id="t3-search" value={currentQuery}
             label={searchIsProj ? "Filter projects" : "Search chats"}
@@ -474,8 +502,8 @@ export function ProjectBar() {
           >
             <div class="sb-acts">
               <div
-                class={"sb-act-hi" + (projOn || newOn ? " on" : "")}
-                style={{ transform: newOn ? "translateX(32px)" : "translateX(0px)" }}
+                class={"sb-act-hi" + (projOn || (newOn && !up) ? " on" : "")}
+                style={{ transform: newOn && !up ? "translateX(32px)" : "translateX(0px)" }}
                 aria-hidden="true"
               />
               <button
@@ -490,7 +518,7 @@ export function ProjectBar() {
               >
                 {activeGroup ? <ProjectBadgeMark badge={activeGroup.badge} size="xs" /> : FolderIcon}
               </button>
-              <button
+              {!up && <button
                 type="button"
                 id="t3-new-chat" data-open-main={!projects.length || !!activeGroup ? "" : undefined}
                 class={"sb-btn" + (newOn ? " on" : "")}
@@ -498,18 +526,19 @@ export function ProjectBar() {
                 aria-haspopup={activeGroup || !projects.length ? undefined : "dialog"}
                 title={newLabel}
                 aria-label={newLabel}
-                onClick={toggleNewChat}
+                onClick={(ev) => pressNewChat(groups, activeGroup, ev.shiftKey)}
               >
                 {ComposeIcon}
-              </button>
+              </button>}
             </div>
           </SearchBar>
-          <div class="sb-tray-wrap" ref={trayWrapRef}>
-            <div class="sb-tray-inner" ref={trayInnerRef}>
-              {trayBody}
-            </div>
-          </div>
-        </div>
+  );
+  if (up) return <>{trayBox}{up(bar)}</>;
+  return (
+    <>
+      <div class={"sb-dim" + (open ? " on" : "")} aria-hidden="true" onMouseDown={() => closeSidebarTray()} />
+      <div class="sb-overlay-host">
+        <div id="sb-morph" class={"sb-morph" + (open ? " open" : "")}>{bar}{trayBox}</div>
       </div>
     </>
   );

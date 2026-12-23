@@ -1,18 +1,13 @@
-/* Where you are on a phone: one of four tabs, with screens stacked on it and at most one sheet over them.
-   Every screen and sheet is a step in the browser's history, so the phone's own back gesture or button undoes exactly
-   one of them. The screens are the app's own parts (the chat, Settings) or this folder's pages. */
+/* Where you are on a phone: one of the dock's places, with screens stacked on it and at most one thing lying over them
+   (a tray, a drawer, a menu). Every screen, and whatever lies over it, is a step in the browser's history, so the phone's
+   own back gesture or button undoes exactly one of them. */
+import { useEffect, useRef } from "preact/hooks";
 import { cell, store } from "../store";
-import { app } from "../app/state";
 import { still } from "../util";
 import { onPhone } from "./mode";
 
-export type Tab = "chats" | "projects" | "stats" | "settings";
-export type Screen =
-  | { k: "chat"; id?: string | null }
-  | { k: "map" } | { k: "shorts" } | { k: "newproj" }
-  | { k: "project"; path: string } | { k: "setup"; path: string }
-  | { k: "changes" } | { k: "jobs" }
-  | { k: "settings"; page: string };
+export type Tab = "chats" | "shorts" | "map" | "stats" | "settings";
+export type Screen = { k: "chat"; id?: string | null } | { k: "newproj" } | { k: "settings"; page: string };
 type Item = { id: number; screen?: Screen; shut?: () => void };
 
 export const tab = cell<Tab>("chats");
@@ -21,10 +16,17 @@ export const items = cell<Item[]>([]);
 export const move = { back: false, quick: false };
 let ids = 0;
 
-/** The part of the page a screen is drawn in. Chat, map, Shorts and New project share the app's stage. */
-export const partOf = (s?: Screen) => !s ? "root" : s.k === "chat" || s.k === "map" || s.k === "shorts" || s.k === "newproj" ? "stage" : s.k;
+/** The part of the page a screen is drawn in. A chat and New project share the app's stage. */
+export const partOf = (s?: Screen) => (!s ? "root" : s.k === "settings" ? "settings" : "stage");
 export const topOf = (list = items.get()): Screen | undefined => { for (let i = list.length - 1; i >= 0; i--) if (list[i].screen) return list[i].screen; };
 export const showsChat = () => onPhone() && topOf()?.k === "chat";
+
+/** The chat being deleted or archived from its own screen: the list comes back for it, not the chat the app turns to
+ *  next (phone/link.ts). A chat that moves to another computer goes away for a moment too, and that one is followed. */
+export const leaving = { chat: "" };
+export const leaveChat = (id: string) => { const top = topOf(); leaving.chat = onPhone() && top?.k === "chat" && top.id === id ? id : ""; };
+/** It is done: the list is there before anything is said about it. */
+export const leftChat = () => { if (leaving.chat) { leaving.chat = ""; home(); } };
 
 /* What has to be true in the app for the screen in front, set by phone/link.ts. */
 export const link = { enter: (_s: Screen | undefined, _all: Item[]) => {} };
@@ -85,23 +87,19 @@ export function back() {
   if (!list.length) return;
   if (depth === list.length && !waiting) history.back(); else drop(list.length - 1);
 }
-/** Back to the tab itself. */
+/** Back to one of the dock's places. */
 export function home(to?: Tab) {
   if (to && to !== tab.get()) tab.set(to);
   if (items.get().length) drop(0); else link.enter(undefined, []);
 }
+/** A press in the dock. On the place in front it goes to the top of its list. */
 export function goTab(to: Tab) {
-  if (to === tab.get()) { document.querySelector(".ph-tab.on, #ud.ph-front .su-body")?.scrollTo({ top: 0, behavior: still() ? "auto" : "smooth" }); return; }
+  if (to === tab.get()) { document.querySelector(".ph-tab.on > *, #us-body")?.scrollTo({ top: 0, behavior: still() ? "auto" : "smooth" }); return; }
   tab.set(to);
   link.enter(undefined, []);
 }
-/** A screen that has served: gone from the stack wherever it is. */
-export function leave(k: Screen["k"]) {
-  const list = items.get(), at = list.findIndex((i) => i.screen?.k === k);
-  if (at >= 0) drop(at);
-}
 
-/* --- sheets --- */
+/* --- what lies over a screen --- */
 export function sheetOpened(shut: () => void): number {
   const id = ++ids;
   items.set([...items.get(), { id, shut }]);
@@ -114,6 +112,16 @@ export function sheetClosed(id: number) {
   items.set(list.filter((i) => i.id !== id));
   match();
 }
+/** While `open`, the phone's back closes this before it leaves the screen under it. Elsewhere it does nothing. */
+export function useBack(open: boolean, close: () => void) {
+  const shut = useRef(close);
+  shut.current = close;
+  useEffect(() => {
+    if (!open || !onPhone()) return;
+    const id = sheetOpened(() => shut.current());
+    return () => sheetClosed(id);
+  }, [open]);
+}
 
 /* --- keeping the place over a reload --- */
 const KEEP = "ph-place";
@@ -123,4 +131,4 @@ export function keepPlace() {
 export function keptPlace(): { tab?: Tab; chat?: string | null } {
   try { return JSON.parse(sessionStorage.getItem(KEEP) || "{}") || {}; } catch { return {}; }
 }
-export const frontChat = () => (app.current ? app.agents.get(app.current) : null);
+export const keptTab = (t: unknown): t is Tab => ["chats", "shorts", "map", "stats", "settings"].includes(t as string);

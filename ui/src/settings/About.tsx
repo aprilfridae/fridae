@@ -5,6 +5,8 @@ import { api } from "../api";
 import { store, useStore } from "../store";
 import { host } from "../host";
 import { closeSetup } from "../windows";
+import { onPhone } from "../phone/mode";
+import { home } from "../phone/nav";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Segmented } from "../ui/Segmented";
@@ -106,7 +108,7 @@ export function About() {
       </Group>
       <Group id="set-help" title="Help">
         <SettingsRow id="set-setup-wizard" find="setup wizard welcome onboarding first run vps homelab" title="First setup wizard"
-          ctl={<button type="button" class="pill" id="b-show-wizard" onClick={() => { closeSetup(); store.set({ wizardPreview: true }); }}>Open</button>} />
+          ctl={<button type="button" class="pill" id="b-show-wizard" onClick={() => { if (onPhone()) home(); else closeSetup(); store.set({ wizardPreview: true }); }}>Open</button>} />
         <Fold id="set-guide" title="Quick guide and examples"><Guide /></Fold>
         <Fold title="Troubleshooting"><Diagnostic /></Fold>
       </Group>

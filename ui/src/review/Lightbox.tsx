@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { solid, X } from "../ui/icons";
 import { store, useStore, type Light } from "../store";
 import { halt, listen } from "../util";
+import { useBack } from "../phone/nav";
 export { zoom } from "./zoom";
 
 function close() {
@@ -15,6 +16,7 @@ function close() {
 export function Lightbox() {
   const light = useStore("light"), last = useRef<Light | null>(null), dismiss = useRef<HTMLButtonElement>(null);
   const [kept, setKept] = useState(false);
+  useBack(!!light, close);
   if (light) { last.current = light; if (!kept) setKept(true); }
   useEffect(() => {
     if (light) {
