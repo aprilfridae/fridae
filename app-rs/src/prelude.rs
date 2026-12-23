@@ -3,7 +3,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt::Display,
     fs,
     iter::Filter,
@@ -94,31 +94,31 @@ pub(crate) trait HasAny {
 macro_rules! has_any {
     ($([$($p:ident),*] $t:ty;)+) => { $(impl<$($p),*> HasAny for $t { fn has_any(&self) -> bool { !self.is_empty() } })+ };
 }
-has_any!([] str; [] String; [] Cow<'_, str>; [T] [T]; [T] Vec<T>; [] Map<String, Value>; [K, V, S] HashMap<K, V, S>; [K, V] BTreeMap<K, V>; [T, S] HashSet<T, S>;);
+has_any!([] str; [] String; [] Cow<'_, str>; [] OsString; [T] [T]; [T] Vec<T>; [] Map<String, Value>; [K, V, S] HashMap<K, V, S>; [K, V] BTreeMap<K, V>; [T, S] HashSet<T, S>;);
 
 impl<T: HasAny + ?Sized> HasAny for &T {
     fn has_any(&self) -> bool { (**self).has_any() }
 }
 
 /// `nonempty` drops what holds nothing, `nonblank` also text that is only white space.
-pub(crate) trait Kept<T> {
+pub(crate) trait DropEmpty<T> {
     fn nonempty(self) -> Self where T: HasAny;
     fn nonblank(self) -> Self where T: AsRef<str>;
 }
 
-impl<T> Kept<T> for Option<T> {
+impl<T> DropEmpty<T> for Option<T> {
     fn nonempty(self) -> Self where T: HasAny { self.filter(HasAny::has_any) }
     fn nonblank(self) -> Self where T: AsRef<str> { self.filter(|x| !x.as_ref().trim().is_empty()) }
 }
 
 type Keep<I> = Filter<I, fn(&<I as Iterator>::Item) -> bool>;
 
-pub(crate) trait KeptItems: Iterator + Sized {
+pub(crate) trait DropEmptyItems: Iterator + Sized {
     fn nonempty(self) -> Keep<Self> where Self::Item: HasAny { self.filter(HasAny::has_any) }
     fn nonblank(self) -> Keep<Self> where Self::Item: AsRef<str> { self.filter(|x| !x.as_ref().trim().is_empty()) }
 }
 
-impl<I: Iterator> KeptItems for I {}
+impl<I: Iterator> DropEmptyItems for I {}
 
 /// A path or a file name as text.
 pub(crate) trait PathText {
