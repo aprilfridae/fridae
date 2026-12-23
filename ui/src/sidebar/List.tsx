@@ -75,7 +75,8 @@ export function List() {
   if (grow.size && list.current) endEase();
   const at = document.activeElement as HTMLElement | null;
   const had = list.current && at && list.current.contains(at) ? at.dataset.k || "" : "";
-  const all = rowsOf({ nav: reading ? nav : { ...nav, chat: null, view: "list" }, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query }), rows = small ? workFirst(all) : all;
+  /* a phone's list stays as it is under the chat that opens from it: there is no chat beside it to leave something to */
+  const all = rowsOf({ nav: small ? { ...nav, chat: null, view: "list" } : nav, chats, projects, review, reviewDone, saved, teams, ais, machines, here, defaultAi, scope, query }), rows = small ? workFirst(all) : all;
 
   useLayoutEffect(() => {
     const el = list.current;
