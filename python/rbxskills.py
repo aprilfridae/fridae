@@ -53,7 +53,6 @@ _FM_DASH_RE = re.compile(r"^-[ \t]")
 _SAFE_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 _NAME_KEY_RE = re.compile(r"[-_\s]+")
 _SAVE_NAME_RE = re.compile(r"[^a-z0-9-]+")
-_UNFILL_KIT_RE = re.compile(r"\{\{RBXKIT(?:_WIN)?\}\}([^\s`'\"()<>\[\]]+)")
 _MERGED_FM_RE = re.compile(r"^---\r?\n.*?\r?\n---\r?\n?", re.S)
 _MERGED_H_RE = re.compile(r"#[ \t]")
 

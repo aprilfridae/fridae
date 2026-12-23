@@ -139,7 +139,6 @@ def result(text, ok=True, with_images=True):
 # ------------------------------------------------------------------- guides & skills
 GUIDE_GROUPS = {"https://github.com/EL4CTEO/roblox-skills": "Roblox: ", "LihFolk Vault V2": "LihFolk: "}
 LIHFOLK_SOURCE = "LihFolk Vault V2"
-KIT_ORIGINS = ("app", "shipped")
 _GUIDES_CACHE = _LIHFOLK_CACHE = None
 
 def _ensure_kit_guides():

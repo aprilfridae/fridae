@@ -262,7 +262,6 @@ def light_factory(data):
 
 def heavy_factory(data, qdrant_url, qdrant_key, ollama_url=None):
     def make():
-        import warnings
         from rbxrag.engine import PLANS, Engine, KeywordRanker
         from rbxrag.models import OLLAMA_URL, HeavyEmbedders
         from rbxrag.stores import QdrantHttpStore, SqliteStore

@@ -81,14 +81,8 @@ def _node_release():
             if entry.get("lts") and str(entry.get("version", "")).startswith(NODE_MAJOR): return entry["version"]
     raise EngineError("nodejs.org lists no Node 22 LTS release.")
 
-def sha256_of(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
-    return h.hexdigest()
-
 def verify_sha256(path, expected):
-    if sha256_of(path).lower() != str(expected).strip().lower():
+    if rbxpaths.sha256_of(path).lower() != str(expected).strip().lower():
         rbxpaths.rm_quiet(path)
         raise EngineError(f"Checksum mismatch for {os.path.basename(path)}: the download is corrupt or was altered, so it was deleted. Run install again.")
 
@@ -219,6 +213,23 @@ def tool_env():
 
 def ffmpeg(): return _binary("ffmpeg")
 def ffprobe(): return _binary("ffprobe")
+
+def run_tool(cmd, timeout, failed=None, error=ValueError):
+    """Runs ffmpeg or ffprobe out of sight and without input. Its result, with `stderr` as text; given `failed` (how the
+    error starts), anything but success raises `error` with the end of what it said."""
+    r = subprocess.run(cmd, env=tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, creationflags=rbxpaths.no_window())
+    r.stderr = r.stderr.decode("utf-8", "replace").strip()
+    if failed and r.returncode != 0:
+        raise error(failed + ": " + r.stderr[-300:])
+    return r
+
+def wav_chunks(data):
+    """(name, start, size) of each part of a WAV file's bytes."""
+    pos = 12
+    while pos + 8 <= len(data):
+        size = int.from_bytes(data[pos + 4:pos + 8], "little")
+        yield data[pos:pos + 4], pos + 8, size
+        pos += 8 + size + (size & 1)
 
 # ---------------------------------------------------------------- install steps
 def _step_node(progress):

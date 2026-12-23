@@ -115,31 +115,26 @@ def _decode_audio(video, *, strict=False):
     import numpy as np
     flags = ["-xerror", "-threads", "1"] if strict else []
     limit = _DIAGRAM_MAX + 1 if strict else MAX_AUDIO_SECONDS
-    r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", *flags, "-i", video, "-vn", "-t", str(limit),
-                        "-ar", str(_RATE), "-c:a", "pcm_s24le", "-f", "wav", "-"],
-                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=600,
-                       creationflags=rbxpaths.no_window())
-    err = r.stderr.decode("utf-8", "replace").strip()
-    if r.returncode != 0 or (strict and err):
-        if "does not contain any stream" in err or "Output file #0 does not contain" in err:
+    r = engine.run_tool([engine.ffmpeg(), "-nostdin", "-v", "error", *flags, "-i", video, "-vn", "-t", str(limit),
+                         "-ar", str(_RATE), "-c:a", "pcm_s24le", "-f", "wav", "-"], 600)
+    if r.returncode != 0 or (strict and r.stderr):
+        if "does not contain any stream" in r.stderr or "Output file #0 does not contain" in r.stderr:
             return None
-        raise RuntimeError("ffmpeg could not decode the audio of %s: %s" % (video, err[-300:]))
+        raise RuntimeError("ffmpeg could not decode the audio of %s: %s" % (video, r.stderr[-300:]))
     data = r.stdout
     if data[:4] != b"RIFF":
         raise RuntimeError("ffmpeg did not return a WAV stream for " + video)
-    channels, pos = None, 12
-    while pos + 8 <= len(data):
-        cid, size = data[pos:pos + 4], int.from_bytes(data[pos + 4:pos + 8], "little")
-        if cid == b"fmt ":
-            channels = int.from_bytes(data[pos + 10:pos + 12], "little")
-        elif cid == b"data":
+    channels = None
+    for name, at, _ in engine.wav_chunks(data):
+        if name == b"fmt ":
+            channels = int.from_bytes(data[at + 2:at + 4], "little")
+        elif name == b"data":
             if not channels:
                 break
-            n = (len(data) - pos - 8) // 3 // channels * channels
-            b = np.frombuffer(data, dtype=np.uint8, count=n * 3, offset=pos + 8).reshape(-1, 3).astype(np.int32)
+            n = (len(data) - at) // 3 // channels * channels
+            b = np.frombuffer(data, dtype=np.uint8, count=n * 3, offset=at).reshape(-1, 3).astype(np.int32)
             x = b[:, 0] | (b[:, 1] << 8) | (b[:, 2] << 16)
             return (np.where(x >= 1 << 23, x - (1 << 24), x) / float(1 << 23)).reshape(-1, channels)
-        pos += 8 + size + (size & 1)
     raise RuntimeError("could not find the audio data in the WAV ffmpeg returned for " + video)
 
 def measure_loudness(video):
@@ -487,10 +482,9 @@ def _diagram_frames(video, frames):
            "-map", "0:v:0", "-an", "-vf", f"scale={_SAMPLE_W}:{_SAMPLE_H}:flags=area",
            "-fps_mode", "passthrough", "-frames:v", str(frames + 1), "-pix_fmt", "gray",
            "-threads", "1", "-c:v", "rawvideo", "-f", "image2pipe", "-"]
-    r = subprocess.run(cmd, env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True,
-                       timeout=120, creationflags=rbxpaths.no_window())
+    r = engine.run_tool(cmd, 120)
     if r.returncode or r.stderr or not r.stdout or len(r.stdout) % (_SAMPLE_W * _SAMPLE_H):
-        raise ValueError(r.stderr.decode("utf-8", "replace").strip()[-300:] or "incomplete video frames")
+        raise ValueError(r.stderr[-300:] or "incomplete video frames")
     return np.frombuffer(r.stdout, dtype=np.uint8).reshape(-1, _SAMPLE_H, _SAMPLE_W)
 
 

@@ -21,7 +21,6 @@ _SAFE_LEAD_RE = re.compile(r"^[\s._]+")
 _SAFE_TRAIL_RE = re.compile(r"[\s.]+$")
 _DEV_RE = re.compile(r"(com|lpt)[0-9¹²³]")
 _SEC_NUM_RE = re.compile(r"^\d+[ ._-]*")
-_SEP_SPLIT_RE = re.compile(r"[\\/]")
 
 
 class CategoryError(ValueError):

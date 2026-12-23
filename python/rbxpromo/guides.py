@@ -350,40 +350,6 @@ def create_from_references(
     )
 
 
-def update_guide(gid: str, **patch: Any) -> dict:
-    guide = get_guide(gid)
-    if not guide:
-        raise ValueError(f"No style guide called {gid!r}.")
-    if "name" in patch and str(patch["name"] or "").strip():
-        guide["name"] = str(patch["name"]).strip()[:80]
-    if "description" in patch and patch["description"] is not None:
-        guide["description"] = str(patch["description"]).strip()[:400]
-    if "saved_from" in patch and str(patch["saved_from"] or "").strip():
-        guide["saved_from"] = str(patch["saved_from"]).strip()[:120]
-    if "auto_learn" in patch and patch["auto_learn"] is not None:
-        guide["auto_learn"] = bool(patch["auto_learn"])
-    if isinstance(patch.get("rules"), dict):
-        rules = dict(guide.get("rules") or DEFAULT_RULES)
-        for k, v in patch["rules"].items():
-            if k in DEFAULT_RULES and v is not None:
-                rules[k] = str(v).strip()[:300]
-        guide["rules"] = rules
-    if isinstance(patch.get("add_references"), list):
-        existing = list(guide.get("references") or [])
-        seen = {r.get("url") or r.get("path") for r in existing}
-        for raw in patch["add_references"]:
-            nr = _normalize_ref(raw)
-            key = nr and (nr.get("url") or nr.get("path"))
-            if nr and key not in seen:
-                existing.append(nr)
-                seen.add(key)
-        guide["references"] = existing[:20]
-    guide["updated_at"] = _now_iso()
-    rbxpaths.write_json(_guide_path(gid), guide)
-    _write_index()
-    return guide
-
-
 def learn_from_short(
     gid: str,
     lesson: str = "",

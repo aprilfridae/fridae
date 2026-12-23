@@ -1,7 +1,7 @@
 """`rbx stt ...`: speech to text for voice messages, on this computer, with NVIDIA's Parakeet TDT 0.6B v3 run by
 sherpa-onnx (int8 ONNX, CPU; 25 European languages, punctuation and capitals). The model (about 490 MB) is fetched
 once into the app's own folder; nothing leaves the computer."""
-import argparse, io, ipaddress, json, math, os, re, shutil, sys, tarfile, time, unicodedata, urllib.parse, wave
+import io, ipaddress, json, os, re, shutil, sys, tarfile, time, unicodedata, urllib.parse, wave
 import rbxpaths
 
 MODEL = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
@@ -40,30 +40,7 @@ def check(data):
 
 # ------------------------------------------------------------------ setup (the model download)
 def download(url, dest, on_fraction=None, timeout=60):
-    import http.client, urllib.error, urllib.request
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    part = dest + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:
-            total, got = int(r.headers.get("Content-Length") or 0), 0
-            for chunk in iter(lambda: r.read(1 << 20), b""):
-                f.write(chunk)
-                got += len(chunk)
-                if on_fraction and total:
-                    on_fraction(min(1.0, got / total))
-        if total and got != total:
-            raise SttError("The download stopped early (%d of %d bytes). Try again." % (got, total))
-        rbxpaths.replace(part, dest)
-    except SttError:
-        rbxpaths.rm_quiet(part)
-        raise
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
-        rbxpaths.rm_quiet(part)
-        raise SttError("Could not download the speech model: %s. Check the internet connection and try again." % e)
-    except BaseException:
-        rbxpaths.rm_quiet(part)
-        raise
+    rbxpaths.download(url, dest, SttError, "the speech model", "The download", USER_AGENT, on_fraction, timeout)
 
 
 def _safe_members(tar, root):

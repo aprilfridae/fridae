@@ -11,7 +11,6 @@ _SHA256_HEX = re.compile(r"^[0-9a-f]{64}\Z")
 PENDING, DECIDED, PENDING_DAYS, NEAR_COPY = "pending", "decided", 30, 0.85
 KINDS = ("note", "rule", "profile", "skill_patch", "skill_new")
 CAPS = {"title": 80, "note": 1500, "rule": 240, "profile": 200, "skill": 60000}
-KIND_WORD = {"note": "Note", "rule": "Rule", "profile": "About you", "skill_patch": "Skill updated", "skill_new": "New skill"}
 FLAGGED = " Fridae flagged this (%s): it is saved, and the user sees the flag in Settings › Knowledge › Change history and decides."
 
 def learn_dir():

@@ -445,30 +445,8 @@ def setup_runtime(data: str, progress=lambda frac: None) -> str:
 
 
 def download_file(url: str, dest: str, on_fraction=None, timeout: int = 120) -> None:
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    part = dest + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:
-            total = int(r.headers.get("Content-Length") or 0)
-            got = 0
-            for chunk in iter(lambda: r.read(1 << 20), b""):
-                f.write(chunk)
-                got += len(chunk)
-                if on_fraction and total:
-                    on_fraction(min(1.0, got / total))
-        if total and got != total:
-            raise TtsError(f"Download of {os.path.basename(dest)} stopped early ({got} of {total} bytes). Try again.")
-        rbxpaths.replace(part, dest)
-    except TtsError:
-        rbxpaths.rm_quiet(part)
-        raise
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
-        rbxpaths.rm_quiet(part)
-        raise TtsError(f"Could not download {os.path.basename(dest)}: {exc}. Check the internet connection and try again.")
-    except BaseException:
-        rbxpaths.rm_quiet(part)
-        raise
+    name = os.path.basename(dest)
+    rbxpaths.download(url, dest, TtsError, name, "Download of " + name, USER_AGENT, on_fraction, timeout)
 
 
 def setup_weights(data: str, progress=lambda frac: None, fetch=download_file) -> str:
