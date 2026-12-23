@@ -8,14 +8,15 @@ import { projState } from "../sidebar/model";
 import { groupProjects } from "../sidebar/ProjectBar";
 import { openSetup } from "../windows";
 import { attach, tick, watch } from "./graph";
-import { ovMode } from "./mode";
-import { Knowledge, NoteFind, noteFind, noteFindClose, useNoteMap } from "./Knowledge";
+import { ovMode, noteFind, noteFindClose } from "./mode";
+import { Knowledge, NoteFind, useNoteMap } from "./Knowledge";
 import { AboutYou } from "../settings/AboutYou";
 import { useHeadlessServers } from "../agents/servers";
 import { PullBar } from "../chat/PullBar";
 import { H } from "../chat/host";
 import { host } from "../host";
 import "./overview.css";
+import { listen } from "../util";
 
 const plural = (n: number, one: string, many: string) => n + (n === 1 ? one : many);
 
@@ -51,7 +52,7 @@ function projects(s: State) {
 function OvBar() {
   const nf = noteFind.use().open && ovMode.use() === "knowledge" && useNoteMap();
   const text = useStore(totals), working = useStore((s) => s.nav.view === "all" && s.chats.some((p) => p.busy)), n = skillsWaiting.use(), last = useRef("");
-  const view = useStore((s) => s.nav.view), proj = useStore((s) => s.projects), machines = useStore((s) => s.machines), chats = useStore((s) => s.chats), rev = useStore((s) => s.review);
+  const view = useStore((s) => s.nav.view), proj = useStore("projects"), machines = useStore("machines"), chats = useStore("chats"), rev = useStore("review");
   const list = useMemo(() => projects(store.get()), [view, proj, machines, chats, rev]);
   if (text) last.current = text;
   const stop = () => { for (const p of store.get().chats) if (p.busy) api("/api/stop", { agent: p.id }); };
@@ -73,8 +74,8 @@ function Key({ mode }: { mode: string }) {
   useEffect(() => {
     const esc = (ev: KeyboardEvent) => { const k = ref.current; if (k && ev.key === "Escape" && k.open) { const inside = k.contains(document.activeElement); k.open = false; if (inside) k.querySelector("summary")!.focus(); } };
     const away = (ev: MouseEvent) => { const k = ref.current; if (k && k.open && !k.contains(ev.target as Node)) k.open = false; };
-    document.addEventListener("keydown", esc); document.addEventListener("mousedown", away);
-    return () => { document.removeEventListener("keydown", esc); document.removeEventListener("mousedown", away); };
+    const offs = [listen(document, "keydown", esc), listen(document, "mousedown", away)];
+    return () => offs.forEach((off) => off());
   }, []);
   const what = mode === "knowledge" ? "What the map shows" : "What the graph shows";
   return (

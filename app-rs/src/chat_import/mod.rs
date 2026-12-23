@@ -1,19 +1,12 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
     fs::File,
-    io::{self, BufRead, BufReader, Read},
-    path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
+    io::{BufRead, BufReader},
 };
 
 use rusqlite::{Connection, OpenFlags};
-use serde_json::{Value, json};
 
-use crate::{agents, chat_db::ChatDb, paths, projects};
+use crate::prelude::*;
+use crate::chat_db::ChatDb;
 
 mod claude_code;
 mod codex;
@@ -70,7 +63,7 @@ pub struct Roots {
 impl Roots {
     fn here() -> Roots {
         let home = paths::home_dir();
-        let or = |key: &str, usual: PathBuf| std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or(usual);
+        let or = |key: &str, usual: PathBuf| env::var_os(key).nonempty().map(PathBuf::from).unwrap_or(usual);
         Roots {
             claude: or("CLAUDE_CONFIG_DIR", home.join(".claude")),
             codex: or("CODEX_HOME", home.join(".codex")),
@@ -91,7 +84,7 @@ impl Roots {
         }
     }
 
-    fn list(&self, source: &str) -> Result<Vec<Found>, String> {
+    fn list(&self, source: &str) -> Result<Vec<Found>> {
         match source {
             "claude" => Ok(claude_code::list(&self.claude)),
             "codex" => Ok(codex::list(&self.codex)),
@@ -102,7 +95,7 @@ impl Roots {
         }
     }
 
-    fn load(&self, source: &str, found: &Found) -> Result<Vec<Value>, String> {
+    fn load(&self, source: &str, found: &Found) -> Result<Vec<Value>> {
         match source {
             "claude" => claude_code::load(found),
             "codex" => codex::load(&self.codex, found),
@@ -119,7 +112,35 @@ pub struct Log {
     events: Vec<Value>,
 }
 
+/// The files in these folders whose name `ours` knows, sorted.
+fn files_in(folders: impl Iterator<Item = PathBuf>, ours: fn(&str) -> bool) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = folders.flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path())).filter(|p| p.name_text().is_some_and(ours)).collect();
+    out.sort();
+    out
+}
+
+/// What a tool's own file says was done next.
+pub enum Step {
+    User(String, Vec<String>),
+    Text(String),
+    Tool(String, Value, String),
+    Out(String, Value, bool),
+    Error(String),
+    Undo(u64),
+}
+
 impl Log {
+    pub fn step(&mut self, step: Step) {
+        match step {
+            Step::User(text, images) => self.user(&text, images),
+            Step::Text(text) => self.text(&text),
+            Step::Tool(name, input, call) => self.tool(&name, &input, &call),
+            Step::Out(call, content, error) => self.tool_out(&call, &content, error),
+            Step::Error(text) => self.error(&text),
+            Step::Undo(turns) => self.undo(turns),
+        }
+    }
+
     pub fn user(&mut self, text: &str, images: Vec<String>) {
         let text = text.trim();
         if text.is_empty() && images.is_empty() {
@@ -140,31 +161,20 @@ impl Log {
         }
     }
 
-    pub fn text(&mut self, text: &str) {
-        if !text.trim().is_empty() {
-            self.events.push(json!({"kind": "text", "text": text.trim()}));
-        }
-    }
-
-    pub fn tool(&mut self, name: &str, input: &Value, call: &str) {
-        if let Some(mut e) = agents::step_event(name, input, false, Some(call)) {
-            e["kind"] = json!("tool");
+    fn push(&mut self, kind: &str, event: Option<Value>) {
+        if let Some(mut e) = event {
+            e["kind"] = json!(kind);
             self.events.push(e);
         }
     }
 
-    pub fn tool_out(&mut self, call: &str, content: &Value, error: bool) {
-        if let Some(mut e) = agents::step_out_event(call, content, error) {
-            e["kind"] = json!("tool_out");
-            self.events.push(e);
-        }
-    }
+    pub fn text(&mut self, text: &str) { self.push("text", Some(text).trimmed().map(|t| json!({"text": t}))); }
 
-    pub fn error(&mut self, text: &str) {
-        if !text.trim().is_empty() {
-            self.events.push(json!({"kind": "error", "text": text.trim()}));
-        }
-    }
+    pub fn tool(&mut self, name: &str, input: &Value, call: &str) { self.push("tool", agents::step_event(name, input, false, Some(call))); }
+
+    pub fn tool_out(&mut self, call: &str, content: &Value, error: bool) { self.push("tool_out", agents::step_out_event(call, content, error)); }
+
+    pub fn error(&mut self, text: &str) { self.push("error", Some(text).trimmed().map(|t| json!({"text": t}))); }
 
     fn end_turn(&mut self) {
         if self.events.last().is_some_and(|e| e["kind"] != "done") {
@@ -180,10 +190,10 @@ impl Log {
 
 pub fn title_from(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-    let words = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words = line.split_whitespace().joined(" ");
     let mut cut: String = words.chars().take(NAME_MOST).collect();
     if cut.chars().count() < words.chars().count() {
-        cut = format!("{}…", cut.chars().take(NAME_MOST - 1).collect::<String>().trim_end());
+        cut = format!("{}…", clamp_chars(&cut, NAME_MOST - 1).trim_end());
     }
     cut
 }
@@ -198,7 +208,7 @@ pub fn name_or(name: Option<&str>, said: &str) -> String {
 }
 
 pub fn modified(path: &Path) -> f64 {
-    path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    path.metadata().map_or(0.0, |m| paths::changed(&m).as_secs_f64())
 }
 
 pub fn time_of(v: &Value) -> Option<f64> {
@@ -214,9 +224,9 @@ pub fn from_fridae(text: &str) -> bool {
     text.contains("<fridae_now>") || text.contains("You are running inside the Fridae desktop app")
 }
 
-pub fn read_only(path: &Path) -> Result<Connection, String> {
+pub fn read_only(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
-    conn.busy_timeout(std::time::Duration::from_secs(4)).map_err(|e| e.to_string())?;
+    conn.busy_timeout(secs(4)).str_err()?;
     Ok(conn)
 }
 
@@ -225,7 +235,7 @@ pub fn has_table(conn: &Connection, name: &str) -> bool {
 }
 
 pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Option<R> + Sync) -> Vec<R> {
-    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = AtomicUsize::new(0);
     let out: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::new());
     thread::scope(|s| {
         for _ in 0..WORKERS.min(items.len()) {
@@ -234,7 +244,7 @@ pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> Option<R>
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(i) else { break };
                     if let Some(r) = work(item) {
-                        out.lock().unwrap_or_else(|e| e.into_inner()).push((i, r));
+                        lock(&out).push((i, r));
                     }
                 }
             });
@@ -310,23 +320,23 @@ fn ledger_path() -> PathBuf {
     paths::work(LEDGER)
 }
 
-fn read_ledger() -> Result<BTreeMap<String, String>, String> {
-    match std::fs::read(ledger_path()) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("Couldn't read the list of imported chats: {e}")),
+fn read_ledger() -> Result<BTreeMap<String, String>> {
+    match fs::read(ledger_path()) {
+        Ok(b) => serde_json::from_slice(&b).context("Couldn't read the list of imported chats"),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(e) => Err(format!("Couldn't read the list of imported chats: {e}")),
     }
 }
 
-fn write_ledger(l: &BTreeMap<String, String>) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(l).map_err(|e| e.to_string())?;
-    paths::write_atomic_file(&ledger_path(), &bytes, false).map_err(|e| format!("Couldn't note the imported chats: {e}"))
+fn write_ledger(l: &BTreeMap<String, String>) -> Result {
+    let bytes = serde_json::to_vec_pretty(l).str_err()?;
+    paths::write_atomic_file(&ledger_path(), &bytes, false).context("Couldn't note the imported chats")
 }
 
 static LEDGER_LOCK: Mutex<()> = Mutex::new(());
 
-fn note(keys: Vec<String>, chat: &str) -> Result<(), String> {
-    let _one = LEDGER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+fn note(keys: Vec<String>, chat: &str) -> Result {
+    let _one = lock(&LEDGER_LOCK);
     let mut ledger = read_ledger()?;
     for k in keys {
         ledger.insert(k, chat.to_string());
@@ -334,23 +344,19 @@ fn note(keys: Vec<String>, chat: &str) -> Result<(), String> {
     write_ledger(&ledger)
 }
 
-fn store_word(ai: &str) -> &str {
-    if ai == "chatgpt" { "codex" } else { ai }
-}
-
 pub fn note_copy(ai: &str, session: &str, chat: &str) {
     let _ = note(vec![copy_key(ai, session)], chat);
 }
 
 fn copy_key(ai: &str, session: &str) -> String {
-    format!("copy:{}:{session}", store_word(ai))
+    format!("copy:{}:{session}", crate::limits::store_ai(ai))
 }
 
 pub fn keys(source: &str, f: &Found) -> Vec<String> {
     let own = if source == "export" { format!("{}-web:{}", f.origin.to_lowercase(), f.id) } else { format!("{source}:{}", f.id) };
     let mut out = vec![own];
     if let Some(s) = &f.session {
-        let key = format!("{}:{}", store_word(&s.ai), s.id);
+        let key = format!("{}:{}", crate::limits::store_ai(&s.ai), s.id);
         if !out.contains(&key) {
             out.push(key);
         }
@@ -366,7 +372,7 @@ fn chats_here() -> HashSet<String> {
     ChatDb::shared().list_active_ids().into_iter().map(|(id, _)| id).collect()
 }
 
-fn listing(source: &str, mut found: Vec<Found>) -> Result<Value, String> {
+fn listing(source: &str, mut found: Vec<Found>) -> Result<Value> {
     let (ledger, here) = (read_ledger()?, chats_here());
     let own: HashSet<String> = ChatDb::shared().sessions();
     found.retain(|f| match &f.session {
@@ -406,13 +412,13 @@ static PICKED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::defaul
 fn pick() -> Value {
     let picked = paths::dialog::Dialog::new().title("Choose a ChatGPT or Claude export").directory(paths::home_dir().join("Downloads")).filter("Chat export", &["zip", "json"]).pick_file();
     let Some(path) = picked else { return json!({"ok": true, "cancelled": true}) };
-    PICKED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
+    lock(&PICKED).insert(path.clone());
     scan("export", Some(&path))
 }
 
 fn picked(path: &str) -> Option<PathBuf> {
     let path = PathBuf::from(path);
-    PICKED.lock().unwrap_or_else(|e| e.into_inner()).contains(&path).then_some(path)
+    lock(&PICKED).contains(&path).then_some(path)
 }
 
 fn scan(source: &str, file: Option<&Path>) -> Value {
@@ -424,12 +430,12 @@ fn scan(source: &str, file: Option<&Path>) -> Value {
     match found.and_then(|found| listing(source, found)) {
         Ok(mut out) => {
             if let Some(p) = file {
-                out["file"] = json!(p.display().to_string());
-                out["file_name"] = json!(p.file_name().map(|n| n.to_string_lossy().to_string()));
+                out["file"] = json!(p.shown());
+                out["file_name"] = json!(p.file_name().map(|n| n.shown()));
             }
             out
         }
-        Err(e) => json!({"ok": false, "error": e}),
+        Err(e) => err_json(e),
     }
 }
 
@@ -457,8 +463,8 @@ impl Job {
 static JOB: LazyLock<Mutex<Job>> = LazyLock::new(Default::default);
 static STOP: AtomicBool = AtomicBool::new(false);
 
-fn job() -> std::sync::MutexGuard<'static, Job> {
-    JOB.lock().unwrap_or_else(|e| e.into_inner())
+fn job() -> MutexGuard<'static, Job> {
+    lock(&JOB)
 }
 
 struct Ended;
@@ -479,22 +485,22 @@ impl Drop for Ended {
 
 fn start(source: &str, file: Option<PathBuf>, ids: Vec<String>, places: HashMap<String, String>) -> Value {
     if source != "export" && !SOURCES.iter().any(|(id, _)| *id == source) {
-        return json!({"ok": false, "error": "fridae can't import from there."});
+        return err_json("fridae can't import from there.");
     }
     if source == "export" && file.is_none() {
-        return json!({"ok": false, "error": "Choose the export file first."});
+        return err_json("Choose the export file first.");
     }
     if ids.is_empty() {
-        return json!({"ok": false, "error": "Choose at least one chat."});
+        return err_json("Choose at least one chat.");
     }
     {
         let mut j = job();
         if j.running {
-            return json!({"ok": false, "error": "An import is already running."});
+            return err_json("An import is already running.");
         }
         *j = Job { running: true, source: source.to_string(), total: ids.len(), ..Job::default() };
     }
-    STOP.store(false, Ordering::SeqCst);
+    STOP.set(false);
     let source = source.to_string();
     thread::spawn(move || {
         let _ended = Ended;
@@ -505,10 +511,10 @@ fn start(source: &str, file: Option<PathBuf>, ids: Vec<String>, places: HashMap<
     json!({"ok": true, "job": job().json()})
 }
 
-fn run(source: &str, file: Option<&Path>, ids: Vec<String>, places: &HashMap<String, String>) -> Result<(), String> {
+fn run(source: &str, file: Option<&Path>, ids: Vec<String>, places: &HashMap<String, String>) -> Result {
     let mut wanted: HashSet<String> = ids.into_iter().collect();
     let (mut ledger, mut here) = (read_ledger()?, chats_here());
-    let mut keep = |found: Found, events: &mut dyn FnMut() -> Result<Vec<Value>, String>| {
+    let mut keep = |found: Found, events: &mut dyn FnMut() -> Result<Vec<Value>>| {
         job().now = found.name.clone();
         let taken = imported_as(&ledger, source, &found, &here);
         let result = match taken {
@@ -527,7 +533,7 @@ fn run(source: &str, file: Option<&Path>, ids: Vec<String>, places: &HashMap<Str
         }
     };
     let stopped = || {
-        let stop = STOP.load(Ordering::SeqCst);
+        let stop = STOP.get();
         if stop {
             job().stopped = true;
         }
@@ -567,7 +573,7 @@ pub fn folder_of(folder: Option<&str>) -> Option<String> {
         _ => main,
     };
     let dir = Path::new(&main);
-    let nowhere = dir.parent().is_none() || projects::same(&main, &paths::home_dir().display().to_string()) || dir.starts_with(std::env::temp_dir()) || dir.starts_with(&paths::PATHS.work) || slashed.contains("/.t3/scratch/");
+    let nowhere = dir.parent().is_none() || projects::same(&main, &paths::home_dir().shown()) || dir.starts_with(env::temp_dir()) || dir.starts_with(&paths::PATHS.work) || slashed.contains("/.t3/scratch/");
     (!nowhere).then_some(main)
 }
 
@@ -575,7 +581,7 @@ fn folder_key(folder: &str) -> String {
     if cfg!(windows) { folder.to_lowercase() } else { folder.to_string() }
 }
 
-fn project_for(folder: Option<&str>, places: &HashMap<String, String>) -> Result<Option<String>, String> {
+fn project_for(folder: Option<&str>, places: &HashMap<String, String>) -> Result<Option<String>> {
     let folder = folder_of(folder);
     let place = places.get(&folder.as_deref().map(folder_key).unwrap_or_default()).map(String::as_str).unwrap_or(OWN);
     match place {
@@ -592,11 +598,11 @@ fn project_for(folder: Option<&str>, places: &HashMap<String, String>) -> Result
     }
 }
 
-type Note<'a> = &'a dyn Fn(Vec<String>, &str) -> Result<(), String>;
+type Note<'a> = &'a dyn Fn(Vec<String>, &str) -> Result;
 
-fn store(source: &str, found: &Found, events: Vec<Value>, places: &HashMap<String, String>, note: Note<'_>) -> Result<String, String> {
+fn store(source: &str, found: &Found, events: Vec<Value>, places: &HashMap<String, String>, note: Note<'_>) -> Result<String> {
     if !events.iter().any(|e| e["kind"] == "user") {
-        return Err("There are no messages in it.".into());
+        bail!("There are no messages in it.");
     }
     let project = project_for(found.project.as_deref(), places)?;
     let session = found.session.clone().filter(|s| s.file.is_some() && s.ai == found.ai);
@@ -611,7 +617,7 @@ fn store(source: &str, found: &Found, events: Vec<Value>, places: &HashMap<Strin
         project,
         updated: found.updated,
         events,
-        session: session.and_then(|s| s.file.map(|f| (s.id, f.display().to_string()))),
+        session: session.and_then(|s| s.file.map(|f| (s.id, f.shown()))),
     })?;
     Ok(id)
 }
@@ -623,25 +629,25 @@ pub fn status() -> Value {
 }
 
 pub fn api(body: &Value) -> Value {
-    let word = |k: &str| body[k].as_str().unwrap_or("").to_string();
+    let word = |k: &str| body.text(k).to_string();
     let source = word("source");
     match word("action").as_str() {
         "status" => status(),
         "pick" => pick(),
         "scan" => match (source.as_str(), picked(&word("file"))) {
-            ("export", None) => json!({"ok": false, "error": "Choose the export file first."}),
+            ("export", None) => err_json("Choose the export file first."),
             (_, file) => scan(&source, file.as_deref().filter(|_| source == "export")),
         },
         "import" => {
-            let ids = body["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<HashSet<_>>();
+            let ids = body.items("ids").filter_map(Value::as_str).owned().collect::<HashSet<_>>();
             let places = body["places"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((folder_key(k), v.as_str()?.to_string()))).collect();
             start(&source, picked(&word("file")), ids.into_iter().collect(), places)
         }
         "stop" => {
-            STOP.store(true, Ordering::SeqCst);
+            STOP.set(true);
             json!({"ok": true, "job": job().json()})
         }
-        _ => json!({"ok": false, "error": "fridae doesn't know that action."}),
+        _ => err_json("fridae doesn't know that action."),
     }
 }
 

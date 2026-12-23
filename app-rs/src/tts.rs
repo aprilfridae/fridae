@@ -3,19 +3,14 @@
 //! `rbx tts` runs Caramel-2 locally on Apple Silicon (MLX), NVIDIA GPU (MLX-CUDA / PyTorch), or CPU
 //! (PyTorch). Weights (~2.4 GB) and an isolated runtime live under `<app_data>/tts/caramel-2/` beside
 //! `stt/` and `rag/`, so nothing is installed system-wide and speech never leaves this computer.
-use crate::paths::{self, Start};
-use crate::{agents::BUS, procs, promo::EngineLine};
+
 use base64::Engine as _;
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    io::{BufRead, BufReader, Read, Write},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, MutexGuard, atomic::{AtomicU64, Ordering}, mpsc},
-    thread,
-    time::{Duration, Instant},
+
+use crate::prelude::*;
+use crate::{
+    agents::BUS,
+    tool_child::{self, Install, Silent, Worker},
 };
 
 pub const MODEL_ID: &str = "caramel-2";
@@ -46,7 +41,7 @@ static ELEVENLABS_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn is_elevenlabs_voice(v: &str) -> bool {
     v.strip_prefix("elevenlabs:").is_some_and(|id| {
-        (4..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        (4..=64).contains(&id.len()) && id.is_plain("-_")
     })
 }
 
@@ -65,49 +60,32 @@ pub fn elevenlabs_file() -> PathBuf {
     paths::private_dir().join("elevenlabs.json")
 }
 
-fn read_el_store(path: &Path) -> Map<String, Value> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+fn read_el_store(path: &Path) -> Object {
+    read_json(path)
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
 }
 
-fn write_el_store(path: &Path, obj: &Map<String, Value>) -> Result<(), String> {
+fn write_el_store(path: &Path, obj: &Object) -> Result {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Could not create private folder: {e}"))?;
+        fs::create_dir_all(parent).context("Could not create private folder")?;
     }
-    let bytes = serde_json::to_vec_pretty(&Value::Object(obj.clone())).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&Value::Object(obj.clone())).str_err()?;
     if !crate::promo::write_atomic(path, &bytes) {
-        return Err("Could not save ElevenLabs settings.".into());
+        bail!("Could not save ElevenLabs settings.");
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
+    paths::set_mode(path, 0o600);
     Ok(())
 }
 
 pub fn elevenlabs_api_key() -> Option<String> {
     let saved = read_el_store(&elevenlabs_file())
-        .get("api_key")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    saved.or_else(|| std::env::var("ELEVENLABS_API_KEY").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        .filled("api_key")
+        .owned();
+    saved.or_else(|| env::var("ELEVENLABS_API_KEY").ok().map(|s| s.trim().to_string()).nonempty())
 }
 
-fn mask_api_key(key: &str) -> String {
-    let t = key.trim();
-    if t.is_empty() { return String::new(); }
-    let chars: Vec<char> = t.chars().collect();
-    if chars.len() <= 8 { return "••••".into(); }
-    let head: String = chars.iter().take(3).collect();
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("{head}…{tail}")
-}
+fn mask_api_key(key: &str) -> String { crate::server_hooks::masked(key, 3, "…") }
 
 fn el_model_list_json() -> Value {
     Value::Array(ELEVENLABS_MODELS.iter().map(|(id, label)| json!({"id": id, "label": label})).collect())
@@ -115,8 +93,8 @@ fn el_model_list_json() -> Value {
 
 pub(crate) fn elevenlabs_status_in(path: &Path, env_key: Option<&str>) -> Value {
     let raw = read_el_store(path);
-    let saved_key = raw.get("api_key").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-    let env_k = env_key.map(str::trim).filter(|s| !s.is_empty());
+    let saved_key = raw.filled("api_key");
+    let env_k = env_key.trimmed();
     let (key, source) = match (saved_key, env_k) {
         (Some(k), _) => (Some(k), "saved"),
         (None, Some(k)) => (Some(k), "env"),
@@ -124,8 +102,7 @@ pub(crate) fn elevenlabs_status_in(path: &Path, env_key: Option<&str>) -> Value 
     };
     let connected = key.is_some();
     let model_id = raw
-        .get("model_id")
-        .and_then(Value::as_str)
+        .str("model_id")
         .filter(|m| is_valid_el_model(m))
         .unwrap_or(ELEVENLABS_DEFAULT_MODEL);
     let voices: Vec<Value> = raw
@@ -139,9 +116,9 @@ pub(crate) fn elevenlabs_status_in(path: &Path, env_key: Option<&str>) -> Value 
         "key_hint": key.map(mask_api_key).unwrap_or_default(),
         "model_id": model_id,
         "models": el_model_list_json(),
-        "tier": raw.get("tier").and_then(Value::as_str).unwrap_or(""),
-        "character_count": raw.get("character_count").and_then(Value::as_u64).unwrap_or(0),
-        "character_limit": raw.get("character_limit").and_then(Value::as_u64).unwrap_or(0),
+        "tier": raw.text("tier"),
+        "character_count": raw.uint("character_count"),
+        "character_limit": raw.uint("character_limit"),
         "voice_count": voices.len(),
         "voices": voices,
         "agent_access": if connected {
@@ -154,44 +131,35 @@ pub(crate) fn elevenlabs_status_in(path: &Path, env_key: Option<&str>) -> Value 
 
 pub fn elevenlabs_get() -> Value {
     let _g = lock(&ELEVENLABS_LOCK);
-    let env_k = std::env::var("ELEVENLABS_API_KEY").ok();
+    let env_k = env::var("ELEVENLABS_API_KEY").ok();
     json!({"ok": true, "elevenlabs": elevenlabs_status_in(&elevenlabs_file(), env_k.as_deref())})
 }
 
-fn fetch_elevenlabs_profile_and_voices(api_key: &str) -> Result<(String, u64, u64, Vec<Value>), String> {
-    let agent = crate::github::http();
-    let (u_code, u_val) = crate::github::answer(
-        agent.get(&format!("{ELEVENLABS_API}/user"))
-            .header("xi-api-key", api_key)
-            .header("Accept", "application/json")
-            .header("User-Agent", "fridae-studios")
-            .call(),
-    ).map_err(|_| "Could not reach ElevenLabs. Check your internet connection.".to_string())?;
+fn fetch_elevenlabs_profile_and_voices(api_key: &str) -> Result<(String, u64, u64, Vec<Value>)> {
+    let get = |what: &str| {
+        let asked = crate::github::http().get(&format!("{ELEVENLABS_API}/{what}"));
+        crate::github::answer(asked.header("xi-api-key", api_key).header("Accept", "application/json").header("User-Agent", "fridae-studios").call())
+    };
+    let (u_code, u_val) = get("user").map_err(|_| "Could not reach ElevenLabs. Check your internet connection.".to_string())?;
     if u_code == 401 || u_code == 403 {
-        return Err("ElevenLabs rejected that API key. Check the key and try again.".into());
+        bail!("ElevenLabs rejected that API key. Check the key and try again.");
     }
     if !(200..300).contains(&u_code) {
-        let msg = u_val["detail"]["message"].as_str().or_else(|| u_val["detail"].as_str()).unwrap_or("");
+        let msg = u_val["detail"].str("message").or_else(|| u_val.str("detail")).unwrap_or("");
         return Err(if msg.is_empty() { format!("ElevenLabs returned HTTP {u_code}.") } else { format!("ElevenLabs error: {msg}") });
     }
     let sub = &u_val["subscription"];
-    let tier = sub["tier"].as_str().unwrap_or("").trim().to_string();
-    let char_count = sub["character_count"].as_u64().unwrap_or(0);
-    let char_limit = sub["character_limit"].as_u64().unwrap_or(0);
+    let tier = sub.text("tier").trim().to_string();
+    let char_count = sub.uint("character_count");
+    let char_limit = sub.uint("character_limit");
 
-    let (v_code, v_val) = crate::github::answer(
-        agent.get(&format!("{ELEVENLABS_API}/voices"))
-            .header("xi-api-key", api_key)
-            .header("Accept", "application/json")
-            .header("User-Agent", "fridae-studios")
-            .call(),
-    ).map_err(|_| "Connected to ElevenLabs, but could not fetch voices.".to_string())?;
+    let (v_code, v_val) = get("voices").map_err(|_| "Connected to ElevenLabs, but could not fetch voices.".to_string())?;
     let mut voices = Vec::new();
     if (200..300).contains(&v_code) {
-        for v in v_val["voices"].as_array().into_iter().flatten().take(60) {
-            let Some(vid) = v["voice_id"].as_str().map(str::trim).filter(|id| is_elevenlabs_voice(&format!("elevenlabs:{id}"))) else { continue };
-            let name = v["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(vid);
-            let category = v["category"].as_str().unwrap_or("premade");
+        for v in v_val.items("voices").take(60) {
+            let Some(vid) = v.str("voice_id").map(str::trim).filter(|id| is_elevenlabs_voice(&format!("elevenlabs:{id}"))) else { continue };
+            let name = v.filled("name").unwrap_or(vid);
+            let category = v.str("category").unwrap_or("premade");
             voices.push(json!({
                 "id": format!("elevenlabs:{vid}"),
                 "voice_id": vid,
@@ -213,11 +181,13 @@ pub(crate) fn elevenlabs_pause_text(text: &str) -> String {
 }
 
 /// POST /api/tts/elevenlabs {action: "connect"|"refresh"|"model"|"disconnect", api_key?, model_id?}
-pub fn elevenlabs_post(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("connect").trim();
+pub fn elevenlabs_post(body: &Value) -> Value { elevenlabs_post_or_why(body).unwrap_or_else(err_json) }
+
+fn elevenlabs_post_or_why(body: &Value) -> Result<Value> {
+    let action = body.str("action").unwrap_or("connect").trim();
     let path = elevenlabs_file();
-    let env_k = std::env::var("ELEVENLABS_API_KEY").ok();
-    match action {
+    let env_k = env::var("ELEVENLABS_API_KEY").ok();
+    Ok(match action {
         "disconnect" => {
             {
                 let _g = lock(&ELEVENLABS_LOCK);
@@ -232,17 +202,15 @@ pub fn elevenlabs_post(body: &Value) -> Value {
             json!({"ok": true, "elevenlabs": st["elevenlabs"].clone(), "tts": st})
         }
         "model" => {
-            let model_id = body["model_id"].as_str().unwrap_or("").trim();
+            let model_id = body.text("model_id").trim();
             if !is_valid_el_model(model_id) {
-                return json!({"ok": false, "error": "Unsupported ElevenLabs model."});
+                bail!("Unsupported ElevenLabs model.");
             }
             {
                 let _g = lock(&ELEVENLABS_LOCK);
                 let mut raw = read_el_store(&path);
-                raw.insert("model_id".into(), json!(model_id));
-                if let Err(e) = write_el_store(&path, &raw) {
-                    return json!({"ok": false, "error": e});
-                }
+                raw.set("model_id", json!(model_id));
+                write_el_store(&path, &raw)?;
             }
             BUS.put("tts", json!({"elevenlabs": true, "model_id": model_id}));
             let st = status();
@@ -251,48 +219,43 @@ pub fn elevenlabs_post(body: &Value) -> Value {
         "connect" | "refresh" => {
             let existing_key = {
                 let _g = lock(&ELEVENLABS_LOCK);
-                read_el_store(&path).get("api_key").and_then(Value::as_str).map(str::to_string)
+                read_el_store(&path).owned("api_key")
             };
-            let asked_key = body["api_key"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-            let key = match asked_key.clone().or(existing_key).or_else(|| env_k.clone().filter(|s| !s.trim().is_empty())) {
+            let asked_key = body.filled("api_key").owned();
+            let key = match asked_key.clone().or(existing_key).or_else(|| env_k.clone().nonblank()) {
                 Some(k) => k,
-                None => return json!({"ok": false, "error": "Enter your ElevenLabs API key first."}),
+                None => bail!("Enter your ElevenLabs API key first."),
             };
-            let (tier, char_count, char_limit, voices) = match fetch_elevenlabs_profile_and_voices(&key) {
-                Ok(res) => res,
-                Err(e) => return json!({"ok": false, "error": e}),
-            };
+            let (tier, char_count, char_limit, voices) = fetch_elevenlabs_profile_and_voices(&key)?;
             {
                 let _g = lock(&ELEVENLABS_LOCK);
                 let mut raw = read_el_store(&path);
                 if let Some(k) = asked_key {
-                    raw.insert("api_key".into(), json!(k));
+                    raw.set("api_key", json!(k));
                 }
-                if let Some(m) = body["model_id"].as_str().map(str::trim).filter(|m| is_valid_el_model(m)) {
-                    raw.insert("model_id".into(), json!(m));
-                } else if !raw.get("model_id").and_then(Value::as_str).is_some_and(is_valid_el_model) {
-                    raw.insert("model_id".into(), json!(ELEVENLABS_DEFAULT_MODEL));
+                if let Some(m) = body.str("model_id").map(str::trim).filter(|m| is_valid_el_model(m)) {
+                    raw.set("model_id", json!(m));
+                } else if !raw.str("model_id").is_some_and(is_valid_el_model) {
+                    raw.set("model_id", json!(ELEVENLABS_DEFAULT_MODEL));
                 }
-                raw.insert("tier".into(), json!(tier));
-                raw.insert("character_count".into(), json!(char_count));
-                raw.insert("character_limit".into(), json!(char_limit));
-                raw.insert("voices".into(), Value::Array(voices));
-                if let Err(e) = write_el_store(&path, &raw) {
-                    return json!({"ok": false, "error": e});
-                }
+                raw.set("tier", json!(tier));
+                raw.set("character_count", json!(char_count));
+                raw.set("character_limit", json!(char_limit));
+                raw.set("voices", Value::Array(voices));
+                write_el_store(&path, &raw)?;
             }
             let _ = crate::shared_env::ensure();
             BUS.put("tts", json!({"elevenlabs": true}));
             let st = status();
             json!({"ok": true, "elevenlabs": st["elevenlabs"].clone(), "tts": st})
         }
-        _ => json!({"ok": false, "error": format!("Unknown ElevenLabs action '{action}'.")}),
-    }
+        _ => err_json(format!("Unknown ElevenLabs action '{action}'.")),
+    })
 }
 
 fn speak_elevenlabs(req: &SpeakReq) -> Value {
     let Some(vid) = req.voice.strip_prefix("elevenlabs:") else {
-        return json!({"ok": false, "error": "Invalid ElevenLabs voice."});
+        return err_json("Invalid ElevenLabs voice.");
     };
     let Some(api_key) = elevenlabs_api_key() else {
         return json!({"ok": false, "needs_install": true, "error": "ElevenLabs is not connected yet. Add your API key in Settings -> Connections."});
@@ -300,8 +263,7 @@ fn speak_elevenlabs(req: &SpeakReq) -> Value {
     let model_id = {
         let _g = lock(&ELEVENLABS_LOCK);
         read_el_store(&elevenlabs_file())
-            .get("model_id")
-            .and_then(Value::as_str)
+            .str("model_id")
             .filter(|m| is_valid_el_model(m))
             .unwrap_or(ELEVENLABS_DEFAULT_MODEL)
             .to_string()
@@ -328,13 +290,13 @@ fn speak_elevenlabs(req: &SpeakReq) -> Value {
             .send_json(json!({"text": clean_text, "model_id": model_id}));
         let mut resp = match resp {
             Ok(r) => r,
-            Err(_) => return json!({"ok": false, "error": "Could not reach ElevenLabs. Check your internet connection."}),
+            Err(_) => return err_json("Could not reach ElevenLabs. Check your internet connection."),
         };
         let code = resp.status().as_u16();
         if !(200..300).contains(&code) {
             let err_text = resp.body_mut().read_to_string().unwrap_or_default();
             let parsed = serde_json::from_str::<Value>(&err_text).unwrap_or(Value::Null);
-            let msg = parsed["detail"]["message"].as_str().or_else(|| parsed["detail"].as_str()).unwrap_or("");
+            let msg = parsed["detail"].str("message").or_else(|| parsed.str("detail")).unwrap_or("");
             let human = if code == 401 || code == 403 {
                 "ElevenLabs rejected your API key. Update it in Settings -> Connections.".into()
             } else if !msg.is_empty() {
@@ -342,11 +304,11 @@ fn speak_elevenlabs(req: &SpeakReq) -> Value {
             } else {
                 format!("ElevenLabs returned HTTP {code}.")
             };
-            return json!({"ok": false, "error": human});
+            return err_json(human);
         }
         let mut out = Vec::new();
         if resp.body_mut().as_reader().take(ELEVENLABS_MAX_AUDIO_BYTES).read_to_end(&mut out).is_err() || out.len() < 128 {
-            return json!({"ok": false, "error": "ElevenLabs returned empty audio."});
+            return err_json("ElevenLabs returned empty audio.");
         }
         let _ = crate::promo::write_atomic(&cache_file, &out);
         out
@@ -366,19 +328,15 @@ fn speak_elevenlabs(req: &SpeakReq) -> Value {
 const WEIGHT_FILES: [&str; 5] = [
     "config.json", "tokenizer.json", "model.safetensors", "vocoder.safetensors", "voices.safetensors",
 ];
-const SYNTH_WAIT: Duration = Duration::from_secs(240);
-const IDLE: Duration = Duration::from_secs(120);
+const SYNTH_WAIT: Duration = secs(240);
+const IDLE: Duration = secs(120);
 const MAX_TEXT_CHARS: usize = 4000;
-const STATUS_CACHE_TTL: Duration = Duration::from_secs(5);
+const STATUS_CACHE_TTL: Duration = secs(5);
 
 const KEY_VOICE: &str = "tts_voice";
 const KEY_TONE: &str = "tts_tone";
 const KEY_BEST_OF: &str = "tts_best_of";
 const KEY_SPEAK_REPLIES: &str = "tts_speak_replies";
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
 
 /// The TTS folder beside `stt/` and `rag/`.
 pub fn dir() -> PathBuf {
@@ -417,7 +375,7 @@ impl Default for TtsSettings {
     }
 }
 
-pub(crate) fn settings_from(cfg: &Map<String, Value>) -> TtsSettings {
+pub(crate) fn settings_from(cfg: &Object) -> TtsSettings {
     let mut s = TtsSettings::default();
     if let Some(v) = cfg.get(KEY_VOICE).and_then(Value::as_str).filter(|v| is_valid_voice(v)) {
         s.voice = v.to_string();
@@ -447,36 +405,24 @@ fn settings_json(s: &TtsSettings) -> Value {
     })
 }
 
+/// What was sent as `key`, as `read` understands it; `wrong` says what it should have been.
+fn sent<T>(body: &Value, key: &str, read: impl Fn(&Value) -> Option<T>, wrong: impl Fn() -> String) -> Result<Value> where T: Into<Value> {
+    body.get(key).filter(|v| !v.is_null()).map_or(Ok(Value::Null), |v| read(v).map(Into::into).ok_or_else(wrong))
+}
+
+fn sent_settings(body: &Value) -> Result<[(&'static str, Value); 4]> {
+    let voice = sent(body, "voice", |v| v.as_str().filter(|x| is_valid_voice(x)).owned(),
+        || format!("Unknown voice. Choose from: {}, or an elevenlabs:<id> voice.", ALL_VOICES.join(", ")))?;
+    let tone = sent(body, "tone", |v| v.as_str().filter(|x| TONES.contains(x)).owned(), || format!("Unknown tone. Choose from: {}.", TONES.join(", ")))?;
+    let best_of = sent(body, "best_of", |v| v.as_u64().filter(|n| (1..=4).contains(n)), || "best_of must be an integer between 1 and 4.".into())?;
+    Ok([(KEY_VOICE, voice), (KEY_TONE, tone), (KEY_BEST_OF, best_of), (KEY_SPEAK_REPLIES, json!(body["speak_replies"].as_bool()))])
+}
+
 /// POST /api/tts/settings {voice?, tone?, best_of?, speak_replies?}
 pub fn set_settings(body: &Value) -> Value {
-    let voice = match body.get("voice") {
-        None | Some(Value::Null) => None,
-        Some(v) => match v.as_str().filter(|x| is_valid_voice(x)) {
-            Some(x) => Some(x.to_string()),
-            None => return json!({"ok": false, "error": format!("Unknown voice. Choose from: {}, or an elevenlabs:<id> voice.", ALL_VOICES.join(", "))}),
-        },
-    };
-    let tone = match body.get("tone") {
-        None | Some(Value::Null) => None,
-        Some(t) => match t.as_str().filter(|x| TONES.contains(x)) {
-            Some(x) => Some(x.to_string()),
-            None => return json!({"ok": false, "error": format!("Unknown tone. Choose from: {}.", TONES.join(", "))}),
-        },
-    };
-    let best_of = match body.get("best_of") {
-        None | Some(Value::Null) => None,
-        Some(b) => match b.as_u64().filter(|&n| (1..=4).contains(&n)) {
-            Some(n) => Some(n as u8),
-            None => return json!({"ok": false, "error": "best_of must be an integer between 1 and 4."}),
-        },
-    };
-    let speak_replies = body.get("speak_replies").and_then(Value::as_bool);
-
-    paths::update_config(|cfg| {
-        if let Some(v) = &voice { cfg.insert(KEY_VOICE.into(), json!(v)); }
-        if let Some(t) = &tone { cfg.insert(KEY_TONE.into(), json!(t)); }
-        if let Some(b) = best_of { cfg.insert(KEY_BEST_OF.into(), json!(b)); }
-        if let Some(on) = speak_replies { cfg.insert(KEY_SPEAK_REPLIES.into(), json!(on)); }
+    let given = match sent_settings(body) { Ok(g) => g, Err(e) => return err_json(e) };
+    paths::update_config(|cfg| for (key, value) in given {
+        if !value.is_null() { cfg.insert(key.into(), value); }
     });
     BUS.put("settings_changed", json!({"what": "tts"}));
     json!({"ok": true, "settings": settings_json(&settings())})
@@ -484,27 +430,10 @@ pub fn set_settings(body: &Value) -> Value {
 
 // ------------------------------------------------------------------ setup & status
 
-struct Setup {
-    running: bool,
-    stopping: bool,
-    step: String,
-    fraction: f64,
-    error: String,
-    child: Option<Child>,
-}
+static SETUP: Mutex<Install> = Mutex::new(Install::NEW);
+static SUPERTONIC_SETUP: Mutex<Install> = Mutex::new(Install::NEW);
 
-const EMPTY_SETUP: Setup = Setup {
-    running: false,
-    stopping: false,
-    step: String::new(),
-    fraction: 0.0,
-    error: String::new(),
-    child: None,
-};
-static SETUP: Mutex<Setup> = Mutex::new(EMPTY_SETUP);
-static SUPERTONIC_SETUP: Mutex<Setup> = Mutex::new(EMPTY_SETUP);
-
-fn setup_state(onnx: bool) -> &'static Mutex<Setup> {
+fn setup_state(onnx: bool) -> &'static Mutex<Install> {
     if onnx { &SUPERTONIC_SETUP } else { &SETUP }
 }
 
@@ -530,7 +459,7 @@ fn probe_cli() -> Option<Value> {
             return Some(val.clone());
         }
     }
-    let data = dir().display().to_string();
+    let data = dir().shown();
     let out = paths::cli(&["tts", "check", "--data", &data, "--json"]).run_output().ok()?;
     if !out.status.success() {
         return None;
@@ -570,10 +499,10 @@ pub fn status() -> Value {
     let weights = weights_present() && !running;
     let runtime = probed.as_ref().and_then(|v| v["runtime"].as_bool()).unwrap_or(false) && !running;
     let model = probed.as_ref().and_then(|v| v["model"].as_bool()).unwrap_or(false) && weights && !running;
-    let backend = probed.as_ref().and_then(|v| v["backend"].as_str()).unwrap_or("").to_string();
-    let hardware = probed.as_ref().and_then(|v| v["hardware"].as_str()).unwrap_or("").to_string();
-    let folder = dir().join(MODEL_ID).display().to_string();
-    let env_k = std::env::var("ELEVENLABS_API_KEY").ok();
+    let backend = probed.as_ref().and_then(|v| v.str("backend")).unwrap_or("").to_string();
+    let hardware = probed.as_ref().and_then(|v| v.str("hardware")).unwrap_or("").to_string();
+    let folder = dir().join(MODEL_ID).shown();
+    let env_k = env::var("ELEVENLABS_API_KEY").ok();
     let el = {
         let _g = lock(&ELEVENLABS_LOCK);
         elevenlabs_status_in(&elevenlabs_file(), env_k.as_deref())
@@ -585,15 +514,15 @@ pub fn status() -> Value {
         .cloned()
         .unwrap_or_else(|| voice_catalog().as_array().cloned().unwrap_or_default());
     for (i, id) in SUPERTONIC.iter().enumerate() {
-        if !voices_arr.iter().any(|v| v["id"].as_str() == Some(*id)) {
+        if !voices_arr.iter().any(|v| v.str("id") == Some(*id)) {
             voices_arr.push(json!({"id": id, "label": format!("Supertonic 3 · {}", i + 1),
                                    "engine": "supertonic-3", "sample_rate": 44100}));
         }
     }
     if let Some(el_voices) = el.get("voices").and_then(Value::as_array) {
         for ev in el_voices {
-            let eid = ev["id"].as_str().unwrap_or("");
-            if !eid.is_empty() && !voices_arr.iter().any(|v| v["id"].as_str() == Some(eid)) {
+            let eid = ev.text("id");
+            if !eid.is_empty() && !voices_arr.iter().any(|v| v.str("id") == Some(eid)) {
                 voices_arr.push(ev.clone());
             }
         }
@@ -626,45 +555,20 @@ pub fn status() -> Value {
 }
 
 fn begin_setup(onnx: bool) -> bool {
-    let mut s = lock(setup_state(onnx));
-    if s.running {
-        return false;
-    }
-    s.running = true;
-    s.stopping = false;
-    s.step = if onnx { "download" } else { "runtime" }.into();
-    s.fraction = 0.0;
-    s.error.clear();
-    true
+    lock(setup_state(onnx)).begin("", if onnx { "download" } else { "runtime" })
 }
 
-fn read_all<R: Read + Send + 'static>(r: Option<R>) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(mut r) = r {
-            let _ = r.read_to_string(&mut s);
-        }
-        s
-    })
-}
-
-fn finish_setup(onnx: bool, end: Result<(), String>) {
+fn finish_setup(onnx: bool, end: Result) {
     if !onnx { invalidate_probe(); }
     let engine = if onnx { "supertonic-3" } else { MODEL_ID };
     {
         let mut s = lock(setup_state(onnx));
-        let stopped = s.stopping;
-        s.running = false;
-        s.stopping = false;
-        s.child = None;
-        if stopped {
-            s.error.clear();
-            return;
+        if mem::take(&mut s.stopping) {
+            return s.end(false, "");
         }
-        s.error = end.clone().err().unwrap_or_default();
+        s.end(end.is_ok(), end.as_ref().err().map_or("", String::as_str));
         if end.is_ok() {
             s.step = "weights".into();
-            s.fraction = 1.0;
         }
     }
     match end {
@@ -673,7 +577,7 @@ fn finish_setup(onnx: bool, end: Result<(), String>) {
     }
 }
 
-static SUPERTONIC_PACK: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+static SUPERTONIC_PACK: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../promo/scripts/supertonic-pack.json")).expect("embedded voice manifest")
 });
 
@@ -687,8 +591,8 @@ fn shorts_engine() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        std::env::var_os("LOCALAPPDATA")
-            .filter(|v| !v.is_empty())
+        env::var_os("LOCALAPPDATA")
+            .nonempty()
             .map(PathBuf::from)
             .unwrap_or_else(|| paths::home_dir().join("AppData").join("Local"))
             .join("Fridae Studios")
@@ -696,8 +600,8 @@ fn shorts_engine() -> PathBuf {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
+        env::var_os("XDG_DATA_HOME")
+            .nonempty()
             .map(PathBuf::from)
             .unwrap_or_else(|| paths::home_dir().join(".local/share"))
             .join("Fridae Studios")
@@ -705,13 +609,13 @@ fn shorts_engine() -> PathBuf {
     }
 }
 
-fn supertonic_command(mode: &str) -> Result<Command, String> {
+fn supertonic_command(mode: &str) -> Result<Command> {
     let root = shorts_engine();
     let node = root.join(if cfg!(windows) { "node/node.exe" } else { "node/bin/node" });
     let cwd = root.join("renderer");
     let script = cwd.join("scripts/supertonic.mjs");
     if !node.is_file() || !script.is_file() || !cwd.join("node_modules/sherpa-onnx-node/package.json").is_file() {
-        return Err("Install or update the Shorts engine first.".into());
+        bail!("Install or update the Shorts engine first.");
     }
     let mut cmd = Command::new(node);
     paths::quiet(&mut cmd);
@@ -719,11 +623,15 @@ fn supertonic_command(mode: &str) -> Result<Command, String> {
     Ok(cmd)
 }
 
-fn supertonic_pack_name() -> Result<&'static str, String> {
-    let name = SUPERTONIC_PACK["pack"].as_str().unwrap_or("");
-    let mut comps = Path::new(name).components();
-    match (comps.next(), comps.next()) {
-        (Some(std::path::Component::Normal(_)), None) if !name.is_empty() => Ok(name),
+fn supertonic_pack_name() -> Result<&'static str> {
+    one_name(SUPERTONIC_PACK.text("pack"))
+}
+
+/// A pack's name is the name of one folder, never a way to another.
+fn one_name(name: &str) -> Result<&str> {
+    let mut parts = Path::new(name).components();
+    match (parts.next(), parts.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(name),
         _ => Err("Invalid Supertonic 3 pack name.".into()),
     }
 }
@@ -741,44 +649,33 @@ fn supertonic_ready() -> bool {
     })
 }
 
-fn remove_supertonic_in(engine_root: &Path, pack_name: &str) -> Result<(), String> {
-    let mut comps = Path::new(pack_name).components();
-    if !matches!((comps.next(), comps.next()), (Some(std::path::Component::Normal(_)), None)) || pack_name.is_empty() {
-        return Err("Invalid Supertonic 3 pack name.".into());
-    }
+fn remove_supertonic_in(engine_root: &Path, pack_name: &str) -> Result {
+    let pack_name = one_name(pack_name)?;
     let voices = engine_root.join("voices");
-    let Ok(v_meta) = fs::symlink_metadata(&voices) else {
-        return Ok(());
-    };
-    if v_meta.file_type().is_symlink() || !v_meta.is_dir() {
-        return Err("Refusing to remove Supertonic 3 files through an unexpected link.".into());
-    }
     let target = voices.join(pack_name);
-    let Ok(t_meta) = fs::symlink_metadata(&target) else {
-        return Ok(());
-    };
-    if t_meta.file_type().is_symlink() || !t_meta.is_dir() {
-        return Err("Refusing to remove Supertonic 3 files through an unexpected link.".into());
+    for dir in [&voices, &target] {
+        let Ok(meta) = fs::symlink_metadata(dir) else { return Ok(()) };
+        if !meta.is_dir() { bail!("Refusing to remove Supertonic 3 files through an unexpected link."); }
     }
-    let real_engine = engine_root.canonicalize().map_err(|e| format!("Could not resolve engine folder: {e}"))?;
-    let real_voices = voices.canonicalize().map_err(|e| format!("Could not resolve voices folder: {e}"))?;
-    let real_target = target.canonicalize().map_err(|e| format!("Could not resolve Supertonic 3 folder: {e}"))?;
+    let real_engine = engine_root.canonicalize().context("Could not resolve engine folder")?;
+    let real_voices = voices.canonicalize().context("Could not resolve voices folder")?;
+    let real_target = target.canonicalize().context("Could not resolve Supertonic 3 folder")?;
     if !real_voices.starts_with(&real_engine) || real_voices == real_engine
         || !real_target.starts_with(&real_voices) || real_target == real_voices
     {
-        return Err("Refusing to remove files outside the Shorts voice folder.".into());
+        bail!("Refusing to remove files outside the Shorts voice folder.");
     }
-    fs::remove_dir_all(&real_target).map_err(|e| format!("Could not remove Supertonic 3 files: {e}"))
+    fs::remove_dir_all(&real_target).context("Could not remove Supertonic 3 files")
 }
 
 pub fn remove_supertonic() -> Value {
     stop_engine(true);
     let pack = match supertonic_pack_name() {
         Ok(p) => p,
-        Err(e) => return json!({"ok": false, "error": e}),
+        Err(e) => return err_json(e),
     };
     if let Err(e) = remove_supertonic_in(&shorts_engine(), pack) {
-        return json!({"ok": false, "error": e});
+        return err_json(e);
     }
     if SUPERTONIC.contains(&settings().voice.as_str()) {
         paths::update_config(|cfg| {
@@ -792,76 +689,28 @@ pub fn remove_supertonic() -> Value {
 pub fn setup_supertonic() -> Value {
     let mut cmd = match supertonic_command("--install") {
         Ok(cmd) => cmd,
-        Err(e) => return json!({"ok":false, "error":e}),
+        Err(e) => return err_json(e),
     };
     if !supertonic_ready() && begin_setup(true) {
         paths::own_group(&mut cmd);
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.captured();
         thread::spawn(move || run_setup(cmd, true));
     }
     json!({"ok":true, "running":lock(&SUPERTONIC_SETUP).running, "supertonic":supertonic_ready()})
 }
 
-fn run_setup(mut cmd: Command, onnx: bool) {
-    let mut child = match cmd.start() {
-        Ok(c) => c,
-        Err(e) => return finish_setup(onnx, Err(format!("Could not start voice setup: {e}"))),
-    };
-    let pid = child.id();
-    procs::record("tts-setup", pid);
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    {
-        let mut s = lock(setup_state(onnx));
-        if s.stopping {
-            crate::promo::kill_tree(&mut child);
-            let _ = child.wait();
-            procs::forget(pid);
-            s.running = false;
-            s.stopping = false;
-            return;
-        }
-        s.child = Some(child);
-    }
-    let errs = read_all(stderr);
-    let (mut last_step, mut shown, mut done) = (String::new(), -1.0_f64, None);
-    for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
-        match crate::rag::setup_line(&line) {
-            Some((EngineLine::Progress(step, f), _)) => {
-                {
-                    let mut s = lock(setup_state(onnx));
-                    s.step = step.clone();
-                    s.fraction = f;
-                }
-                if step != last_step || f >= 1.0 || f - shown >= 0.01 {
-                    BUS.put("tts", json!({"engine": if onnx { "supertonic-3" } else { MODEL_ID }, "step": step, "fraction": f}));
-                    shown = f;
-                    last_step = step;
-                }
-            }
-            Some((EngineLine::Done(r, _), error)) => {
-                done = Some((r, error));
-                break;
-            }
-            None => {}
-        }
-    }
-    let err_text = errs.join().unwrap_or_default();
-    let child = lock(setup_state(onnx)).child.take();
-    let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
-    procs::forget(pid);
-    if onnx {
-        return finish_setup(onnx, if code == Some(0) && supertonic_ready() { Ok(()) } else {
-            let tail = crate::promo::error_tail(&err_text);
-            Err(if tail.is_empty() { "Supertonic 3 install failed.".into() } else { format!("Supertonic 3 install failed. {tail}") })
-        });
-    }
-    finish_setup(onnx, match done {
-        Some((true, _)) if code == Some(0) && weights_present() => Ok(()),
-        Some((_, e)) if !e.trim().is_empty() => Err(e.trim().to_string()),
-        _ => Err(match crate::promo::error_tail(&err_text) {
-            why if !why.is_empty() => why,
-            _ => "Caramel-2 could not be installed. Check your internet connection and try again.".into(),
-        }),
+fn run_setup(cmd: Command, onnx: bool) {
+    let engine = if onnx { "supertonic-3" } else { MODEL_ID };
+    let end = tool_child::follow(setup_state(onnx), cmd, Some("tts-setup"), |step, f| {
+        BUS.put("tts", json!({"engine": engine, "step": step, "fraction": f}));
+    });
+    finish_setup(onnx, match end {
+        Err(e) => Err(format!("Could not start voice setup: {e}")),
+        Ok(end) if onnx => if end.code == Some(0) && supertonic_ready() { Ok(()) } else {
+            Err(format!("Supertonic 3 install failed. {}", crate::promo::error_tail(&end.stderr)).trim_end().into())
+        },
+        Ok(end) if end.code == Some(0) && end.done.as_ref().is_some_and(|d| d.0) && weights_present() => Ok(()),
+        Ok(end) => Err(end.why("Caramel-2 could not be installed. Check your internet connection and try again.")),
     });
 }
 
@@ -872,10 +721,10 @@ pub fn setup() -> Value {
         st["model"] == true
     };
     if !already_ready && begin_setup(false) {
-        let data = dir().display().to_string();
+        let data = dir().shown();
         let mut c = paths::cli(&["tts", "setup", "--data", &data, "--json-progress"]);
         paths::own_group(&mut c);
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c.captured();
         thread::spawn(move || run_setup(c, false));
     }
     status()
@@ -887,141 +736,19 @@ static ONNX_WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-struct Worker {
-    child: Child,
-    input: mpsc::Sender<String>,
-    output: mpsc::Receiver<Value>,
-    stderr: Arc<Mutex<String>>,
-    err_reader: Option<thread::JoinHandle<()>>,
-    last: Instant,
+fn call(worker: &mut Worker, req: &Value, wait: Duration) -> Result<Value> {
+    worker.ask([req.to_string().into_bytes(), b"\n".to_vec()], wait).map_err(|why| match why {
+        Silent::TooSlow => "Caramel-2 took too long to generate speech.".into(),
+        Silent::Stopped(Some(line), _) => format!("Caramel-2 stopped unexpectedly: {}", clamp_chars(&line, 260)),
+        Silent::Stopped(None, _) => "Caramel-2 stopped unexpectedly. Try again.".into(),
+    })
 }
 
-impl Worker {
-    fn spawn(mut cmd: Command) -> Result<Self, String> {
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        paths::own_group(&mut cmd);
-        let mut child = cmd.start().map_err(|e| format!("Could not start the Caramel-2 voice worker: {e}"))?;
-        procs::record("tts", child.id());
-        let mut writer = child.stdin.take().unwrap();
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
-        let stderr_tail = Arc::new(Mutex::new(String::new()));
-        let err_reader = child.stderr.take().map(|mut err_pipe| {
-            let tail = Arc::clone(&stderr_tail);
-            thread::spawn(move || {
-                let mut buf = [0u8; 512];
-                while let Ok(n) = err_pipe.read(&mut buf) {
-                    if n == 0 { break; }
-                    let chunk = String::from_utf8_lossy(&buf[..n]);
-                    let mut s = lock(&tail);
-                    s.push_str(&chunk);
-                    if s.len() > 2048 {
-                        let mut start = s.len() - 2048;
-                        while start < s.len() && !s.is_char_boundary(start) { start += 1; }
-                        s.drain(..start);
-                    }
-                }
-            })
-        });
-        let (input, requests) = mpsc::channel::<String>();
-        let (answers, output) = mpsc::channel();
-        thread::spawn(move || {
-            for line in requests {
-                let write_err = writer
-                    .write_all(line.as_bytes())
-                    .and_then(|_| writer.write_all(b"\n"))
-                    .and_then(|_| writer.flush())
-                    .is_err();
-                let mut reply_line = String::new();
-                if reader.read_line(&mut reply_line).is_err() || reply_line.is_empty() {
-                    break;
-                }
-                let Ok(reply) = serde_json::from_str::<Value>(&reply_line) else { break };
-                if !reply["ok"].is_boolean() || answers.send(reply).is_err() || write_err {
-                    break;
-                }
-            }
-        });
-        Ok(Self { child, input, output, stderr: stderr_tail, err_reader, last: Instant::now() })
-    }
-
-    fn stopped_message(&mut self) -> String {
-        for _ in 0..6 {
-            if matches!(self.child.try_wait(), Ok(Some(_))) { break; }
-            thread::sleep(Duration::from_millis(25));
-        }
-        if let Some(reader) = self.err_reader.take() {
-            let until = Instant::now() + Duration::from_millis(250);
-            while !reader.is_finished() && Instant::now() < until {
-                thread::sleep(Duration::from_millis(10));
-            }
-            if reader.is_finished() {
-                let _ = reader.join();
-            }
-        }
-        let detail = {
-            let raw = lock(&self.stderr);
-            raw.lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim().chars().take(260).collect::<String>())
-        };
-        if let Some(line) = detail {
-            return format!("Caramel-2 stopped unexpectedly: {line}");
-        }
-        "Caramel-2 stopped unexpectedly. Try again.".into()
-    }
-
-    fn call(&mut self, req: &Value, timeout: Duration) -> Result<Value, String> {
-        let line = serde_json::to_string(req).map_err(|e| e.to_string())?;
-        if self.input.send(line).is_err() {
-            return Err(self.stopped_message());
-        }
-        let reply = match self.output.recv_timeout(timeout) {
-            Ok(v) => v,
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err("Caramel-2 took too long to generate speech.".into()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(self.stopped_message()),
-        };
-        self.last = Instant::now();
-        Ok(reply)
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        crate::promo::kill_tree(&mut self.child);
-        let _ = self.child.wait();
-        procs::forget(self.child.id());
-    }
-}
-
-fn reap_after(slot: &mut Option<Worker>, pid: u32, now: Instant) -> Option<Duration> {
-    let worker = slot.as_ref().filter(|w| w.child.id() == pid)?;
-    let delay = IDLE.saturating_sub(now.saturating_duration_since(worker.last));
-    if delay.is_zero() {
-        *slot = None;
-        return None;
-    }
-    Some(delay)
-}
-
-fn ready(slot: &mut Option<Worker>, onnx: bool) -> Result<&mut Worker, String> {
-    if slot.as_mut().is_some_and(|w| matches!(w.child.try_wait(), Ok(None))) {
-        let w = slot.as_mut().unwrap();
-        w.last = Instant::now();
-        return Ok(w);
-    }
-    let cmd = if onnx {
-        supertonic_command("--serve")?
-    } else {
-        paths::cli(&["tts", "serve", "--data", &dir().display().to_string()])
-    };
-    let worker = Worker::spawn(cmd)?;
-    let pid = worker.child.id();
-    thread::spawn(move || {
-        let mut delay = Some(IDLE);
-        while let Some(wait) = delay {
-            thread::sleep(wait);
-            delay = reap_after(&mut lock(if onnx { &ONNX_WORKER } else { &WORKER }), pid, Instant::now());
-        }
-    });
-    Ok(slot.insert(worker))
+fn ready(slot: &mut Option<Worker>, onnx: bool) -> Result<&mut Worker> {
+    tool_child::ready(if onnx { &ONNX_WORKER } else { &WORKER }, slot, IDLE, || {
+        let cmd = if onnx { supertonic_command("--serve")? } else { paths::cli(&["tts", "serve", "--data", &dir().shown()]) };
+        Worker::spawn(cmd, "tts").context("Could not start the Caramel-2 voice worker")
+    })
 }
 
 /// Validated synthesis request parameters.
@@ -1035,27 +762,27 @@ pub(crate) struct SpeakReq {
     pub best_of: u8,
 }
 
-pub(crate) fn validate_speak(body: &Value, defaults: &TtsSettings) -> Result<SpeakReq, String> {
-    let text = body["text"].as_str().unwrap_or("").trim().to_string();
+pub(crate) fn validate_speak(body: &Value, defaults: &TtsSettings) -> Result<SpeakReq> {
+    let text = body.text("text").trim().to_string();
     if text.is_empty() {
-        return Err("There is no text to speak.".into());
+        bail!("There is no text to speak.");
     }
     if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(format!("Text is too long (max {MAX_TEXT_CHARS} characters)."));
+        bail!("Text is too long (max {MAX_TEXT_CHARS} characters).");
     }
     let default_voice = if SUPERTONIC.contains(&defaults.voice.as_str()) || VOICES.contains(&defaults.voice.as_str()) || is_elevenlabs_voice(&defaults.voice) {
         defaults.voice.as_str()
     } else {
         VOICES[0]
     };
-    let voice = match body.get("voice").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+    let voice = match body.filled("voice") {
         Some(v) if SUPERTONIC.contains(&v) || VOICES.contains(&v) || is_elevenlabs_voice(v) => v.to_string(),
-        Some(v) => return Err(format!("Unknown voice '{v}'. Choose from: supertonic-0..9, {}, or an elevenlabs:<id> voice.", VOICES.join(", "))),
+        Some(v) => bail!("Unknown voice '{v}'. Choose from: supertonic-0..9, {}, or an elevenlabs:<id> voice.", VOICES.join(", ")),
         None => default_voice.to_string(),
     };
-    let tone = match body.get("tone").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+    let tone = match body.filled("tone") {
         Some(t) if TONES.contains(&t) => t.to_string(),
-        Some(t) => return Err(format!("Unknown tone '{t}'. Choose from: {}.", TONES.join(", "))),
+        Some(t) => bail!("Unknown tone '{t}'. Choose from: {}.", TONES.join(", ")),
         None => defaults.tone.clone(),
     };
     let seed = body.get("seed").and_then(Value::as_i64).unwrap_or(697);
@@ -1068,7 +795,7 @@ pub(crate) fn validate_speak(body: &Value, defaults: &TtsSettings) -> Result<Spe
 pub fn speak(body: &Value) -> Value {
     let req = match validate_speak(body, &settings()) {
         Ok(r) => r,
-        Err(e) => return json!({"ok": false, "error": e}),
+        Err(e) => return err_json(e),
     };
     if is_elevenlabs_voice(&req.voice) {
         return speak_elevenlabs(&req);
@@ -1098,7 +825,7 @@ pub fn speak(body: &Value) -> Value {
     let tmp_dir = paths::work("tts-tmp");
     let _ = fs::create_dir_all(&tmp_dir);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let out_wav = tmp_dir.join(format!("speech-{}-{seq}.wav", std::process::id()));
+    let out_wav = tmp_dir.join(format!("speech-{}-{seq}.wav", process::id()));
     let payload = json!({
         "text": req.text,
         "voice": req.voice,
@@ -1106,17 +833,17 @@ pub fn speak(body: &Value) -> Value {
         "seed": req.seed,
         "steps": req.steps,
         "best_of": req.best_of,
-        "out": out_wav.display().to_string(),
+        "out": out_wav.shown(),
     });
 
     let reply = {
         let mut slot = lock(if onnx { &ONNX_WORKER } else { &WORKER });
-        match ready(&mut slot, onnx).and_then(|w| w.call(&payload, SYNTH_WAIT)) {
+        match ready(&mut slot, onnx).and_then(|w| call(w, &payload, SYNTH_WAIT)) {
             Ok(v) => v,
             Err(e) => {
                 *slot = None;
                 let _ = fs::remove_file(&out_wav);
-                if onnx { return json!({"ok":false,"error":e.replace("Caramel-2","Supertonic 3")}); }
+                if onnx { return err_json(e.replace("Caramel-2","Supertonic 3")); }
                 let needs_install = e.contains("No Caramel-2 backend") || e.contains("not installed") || e.contains("needs repair");
                 if needs_install {
                     invalidate_probe();
@@ -1128,7 +855,7 @@ pub fn speak(body: &Value) -> Value {
 
     if reply["ok"] != true {
         let _ = fs::remove_file(&out_wav);
-        let msg = reply["error"].as_str().unwrap_or("The selected voice failed to generate speech.");
+        let msg = reply.str("error").unwrap_or("The selected voice failed to generate speech.");
         let needs_install = msg.contains("needs installation") || msg.contains("No Caramel-2 backend") || msg.contains("not installed") || msg.contains("needs repair");
         if needs_install {
             invalidate_probe();
@@ -1140,7 +867,7 @@ pub fn speak(body: &Value) -> Value {
         Ok(b) if b.len() > 44 => b,
         _ => {
             let _ = fs::remove_file(&out_wav);
-            return json!({"ok": false, "error": "The voice engine finished without producing audio."});
+            return err_json("The voice engine finished without producing audio.");
         }
     };
     let _ = fs::remove_file(&out_wav);
@@ -1166,7 +893,7 @@ pub fn remove() -> Value {
     if target.exists()
         && let Err(e) = fs::remove_dir_all(&target)
     {
-        return json!({"ok": false, "error": format!("Could not remove Caramel-2 files: {e}")});
+        return err_json(format!("Could not remove Caramel-2 files: {e}"));
     }
     invalidate_probe();
     BUS.put("tts", json!({"removed": true, "ready": false}));
@@ -1182,9 +909,7 @@ pub fn stop() {
 fn stop_engine(onnx: bool) {
     {
         let mut s = lock(setup_state(onnx));
-        if let Some(c) = s.child.as_mut() {
-            crate::promo::kill_tree(c);
-        }
+        s.kill();
         s.stopping = s.running;
         s.running = false;
         s.step.clear();
@@ -1337,12 +1062,12 @@ for i, line in enumerate(sys.stdin):
         time.sleep(5)
     print(json.dumps({"ok": True, "echo": req["text"], "n": i}), flush=True)
 "#]);
-        let mut w = Worker::spawn(c).unwrap();
-        let r0 = w.call(&json!({"text": "one"}), Duration::from_secs(5)).unwrap();
+        let mut w = Worker::spawn(c, "tts").unwrap();
+        let r0 = call(&mut w, &json!({"text": "one"}), Duration::from_secs(5)).unwrap();
         assert_eq!((r0["echo"].as_str(), r0["n"].as_i64()), (Some("one"), Some(0)));
-        let r1 = w.call(&json!({"text": "two"}), Duration::from_secs(5)).unwrap();
+        let r1 = call(&mut w, &json!({"text": "two"}), Duration::from_secs(5)).unwrap();
         assert_eq!((r1["echo"].as_str(), r1["n"].as_i64()), (Some("two"), Some(1)));
-        assert!(w.call(&json!({"text": "slow"}), Duration::from_millis(100)).unwrap_err().contains("too long"));
+        assert!(call(&mut w, &json!({"text": "slow"}), Duration::from_millis(100)).unwrap_err().contains("too long"));
     }
 
     #[cfg(unix)]
@@ -1350,14 +1075,14 @@ for i, line in enumerate(sys.stdin):
     fn idle_timer_reaps_only_matching_pid() {
         let mut c = Command::new("python3");
         c.args(["-c", "import sys; sys.stdin.read()"]);
-        let w = Worker::spawn(c).unwrap();
+        let w = Worker::spawn(c, "tts").unwrap();
         let pid = w.child.id();
         let now = w.last;
         let mut slot = Some(w);
-        assert_eq!(reap_after(&mut slot, pid + 1, now + IDLE), None);
+        assert_eq!(tool_child::reap_after(&mut slot, pid + 1, now + IDLE, IDLE), None);
         assert!(slot.is_some());
-        assert_eq!(reap_after(&mut slot, pid, now), Some(IDLE));
-        assert_eq!(reap_after(&mut slot, pid, now + IDLE), None);
+        assert_eq!(tool_child::reap_after(&mut slot, pid, now, IDLE), Some(IDLE));
+        assert_eq!(tool_child::reap_after(&mut slot, pid, now + IDLE, IDLE), None);
         assert!(slot.is_none());
     }
 
@@ -1366,10 +1091,10 @@ for i, line in enumerate(sys.stdin):
     fn worker_captures_startup_json_error_even_after_early_exit() {
         let mut c = Command::new("python3");
         c.args(["-c", r#"import json, sys; print(json.dumps({"ok": False, "error": "Caramel-2 runtime needs repair."}), flush=True); sys.exit(1)"#]);
-        let mut w = Worker::spawn(c).unwrap();
+        let mut w = Worker::spawn(c, "tts").unwrap();
         // Let the child print its startup error and exit before we write to stdin (triggers EPIPE on write_all).
         thread::sleep(Duration::from_millis(120));
-        let r = w.call(&json!({"text": "hello"}), Duration::from_secs(5)).unwrap();
+        let r = call(&mut w, &json!({"text": "hello"}), Duration::from_secs(5)).unwrap();
         assert_eq!(r["ok"], false);
         assert!(r["error"].as_str().unwrap_or("").contains("needs repair"), "{r}");
     }

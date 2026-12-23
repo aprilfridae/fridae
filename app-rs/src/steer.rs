@@ -14,19 +14,8 @@
 //! The hook is this program itself (`fridae --board-hook <ai> <agent id>`, `hook_main`; the flag keeps its old name so
 //! hooks already written into workspaces keep working): it starts in milliseconds and opens no console window.
 
-use crate::{
-    agents::{Agent, Ask},
-    paths,
-};
-use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{Read, Write},
-    path::PathBuf,
-    sync::{Mutex, MutexGuard},
-};
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+use crate::prelude::*;
+use crate::agents::{Agent, Ask};
 
 static STEERED: Mutex<Vec<(String, String, Ask)>> = Mutex::new(Vec::new());
 
@@ -44,7 +33,7 @@ pub fn steer_now(agent_id: &str, text: &str, ask: &Ask) -> bool {
 pub fn steer_left(agent: &Agent) {
     let kept: Vec<(String, Ask)> = {
         let mut all = lock(&STEERED);
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(|(id, _, _)| *id == agent.id);
+        let (mine, rest): (Vec<_>, Vec<_>) = mem::take(&mut *all).into_iter().partition(|(id, _, _)| *id == agent.id);
         *all = rest;
         mine.into_iter().map(|(_, t, a)| (t, a)).collect()
     };
@@ -54,15 +43,10 @@ pub fn steer_left(agent: &Agent) {
     }
 }
 
-
 /// An agent id as the app makes them: letters, digits, '-' and '_' only (it names a file).
 fn plain(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !id.is_empty() && id.len() <= 80 && id.is_plain("-_")
 }
-
-
-
-
 
 fn steer_file(agent: &str) -> Option<PathBuf> {
     plain(agent).then(|| paths::work("steer").join(format!("{agent}.jsonl")))
@@ -89,10 +73,8 @@ pub fn take_steer(agent: &str) -> Vec<String> {
     }
     let text = fs::read_to_string(&mine).unwrap_or_default();
     let _ = fs::remove_file(&mine);
-    text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter_map(|v| v["text"].as_str().map(str::to_string)).filter(|t| !t.trim().is_empty()).collect()
+    text.lines().filter_map(|l| parse_json(l)).filter_map(|v| v.owned("text")).nonblank().collect()
 }
-
-
 
 /// What the user wrote to this chat while it worked and has not been shown yet ("" when nothing). Takes it, so it
 /// is shown once.
@@ -111,9 +93,9 @@ pub fn unseen_text(agent: &str) -> String {
 pub fn hook_main(args: &[String]) -> i32 {
     // what the AI sends on stdin is not needed, but is read so it never finds the pipe closed
     let mut sink = Vec::new();
-    let _ = std::io::stdin().take(1 << 20).read_to_end(&mut sink);
+    let _ = io::stdin().take(1 << 20).read_to_end(&mut sink);
     let ai = args.first().map(String::as_str).unwrap_or("");
-    let agent = hook_chat(std::env::var("RBXKIT_AGENT_ID").ok(), args.get(1).map(String::as_str).unwrap_or(""));
+    let agent = hook_chat(env::var("RBXKIT_AGENT_ID").ok(), args.get(1).map(String::as_str).unwrap_or(""));
     let text = if plain(&agent) { unseen_text(&agent) } else { String::new() };
     println!("{}", hook_output(ai, &text));
     0
@@ -143,7 +125,7 @@ pub fn hook_command(ai: &str, agent: &str) -> Option<String> {
     if !plain(agent) {
         return None;
     }
-    let exe = crate::paths::current_exe()?.display().to_string();
+    let exe = paths::current_exe()?.display().to_string();
     let exe = if ai == "claude" { exe.replace('\\', "/") } else { exe };
     quoted_hook(&exe, ai, agent)
 }

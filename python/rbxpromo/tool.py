@@ -62,16 +62,7 @@ def do_voice(args, on_progress=None):
     text = _need(args, "text", "the words to speak")
     out = _out(args, os.path.join(scratch_dir("voice"), "voice.wav"))
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-    kw = {}
-    if args.get("voice"):
-        kw["voice"] = args["voice"]
-    if args.get("tone"):
-        kw["tone"] = args["tone"]
-    if args.get("seed") is not None:
-        kw["seed"] = int(args["seed"])
-    if args.get("best_of") is not None:
-        kw["best_of"] = int(args["best_of"])
-    return audio.voice(text, out, **kw)
+    return audio.voice(text, out, **audio.voice_options(args))
 
 def do_transcribe(args, on_progress=None):
     from rbxpromo import audio

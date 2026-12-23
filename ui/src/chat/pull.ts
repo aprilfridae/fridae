@@ -1,6 +1,9 @@
 /* A pull request as the server says it (pulls.rs), for the chat's branch menu and the project's list in Changes. */
-import { api } from "../api";
-import { store } from "../store";
+import { cell } from "../store";
+
+/* Counts up when the server says a project's requests changed (events.ts). */
+export const told = cell({ project: "", n: 0 });
+export const pullsChanged = (project: string) => told.set({ project, n: told.get().n + 1 });
 
 export type Pull = {
   number: number; title: string; url: string; repo: string; branch?: string; base: string; head?: string;
@@ -45,11 +48,4 @@ export function askOf(p: Pull): { name: string; hint: string; text: string } | n
     text: `The review of pull request #${p.number} asked for changes. Read it on GitHub, make the changes on your branch and update the pull request.`,
   };
   return null;
-}
-
-export function openPage(url: string) {
-  const tab = () => window.open(url, "_blank", "noopener,noreferrer");
-  const own = !store.get().status?.web_mode && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
-  if (!own) { tab(); return; }
-  api("/api/open-url", { url }).then((r) => { if (!r?.ok) tab(); }, tab);
 }

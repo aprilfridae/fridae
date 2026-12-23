@@ -28,7 +28,7 @@ fn worktree_swarm_uses_separate_owned_branches_from_the_lead_and_replays() {
     ]);
     a.set_running_for_test(false);
     assert!(a.set_project(&dir));
-    a.want_tree(true).unwrap();
+    a.want_workspace(true, None).unwrap();
     a.ready_tree("my lead");
     let lead = a.tree().unwrap();
     // A Windows checkout after editing web files with LF line endings.

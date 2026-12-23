@@ -93,21 +93,25 @@ export async function skAcceptAll() {
   else if (!(r.done || []).length) sk.allErr = "There are no suggestions to take yet.";
   skPainted(); loadSkills();
 }
+/** Runs one of the slow actions, whose button and line say how it goes; nothing when it failed. */
+async function skRun(on: "importing" | "checking", note: "importNote" | "notesNote", action: string, doing: string, failed: string) {
+  sk[on] = true; sk[note] = doing; sk.err = ""; paint();
+  const r = await post("/api/skills", { action });
+  sk[on] = false;
+  if (r?.ok) return r;
+  sk[note] = ""; sk.err = r?.error || failed; paint();
+}
 export async function skImport() {
-  sk.importing = true; sk.importNote = "Looking in your other AI tools..."; sk.err = ""; paint();
-  const r = await post("/api/skills", { action: "import" });
-  sk.importing = false;
-  if (!r?.ok) { sk.importNote = ""; sk.err = r?.error || "The import could not run."; paint(); return; }
+  const r = await skRun("importing", "importNote", "import", "Looking in your other AI tools...", "The import could not run.");
+  if (!r) return;
   const f = r.import || {}, n = (k: string) => (Array.isArray(f[k]) ? f[k].length : 0);
   const parts = [n("added") && `${n("added")} new`, n("refreshed") && `${n("refreshed")} updated`, n("pending") && `${n("pending")} ${n("pending") === 1 ? "waits" : "wait"} for your decision`].filter(Boolean);
   sk.importNote = parts.length ? parts.join(", ") + "." : "Nothing new: your library is up to date.";
   paint(); loadSkills();
 }
 export async function skCheckNotes() {
-  sk.checking = true; sk.notesNote = "Reading your notes..."; sk.err = ""; paint();
-  const r = await post("/api/skills", { action: "check_notes" });
-  sk.checking = false;
-  if (!r?.ok) { sk.notesNote = ""; sk.err = r?.error || "Your notes could not be checked."; paint(); return; }
+  const r = await skRun("checking", "notesNote", "check_notes", "Reading your notes...", "Your notes could not be checked.");
+  if (!r) return;
   const added = r.notes?.added || 0, open = r.notes?.open || 0;
   sk.notesNote = added ? `${added} new ${added === 1 ? "question" : "questions"} about your notes, below.`
     : open ? `Nothing new. ${open} ${open === 1 ? "question" : "questions"} about your notes still ${open === 1 ? "waits" : "wait"} below.`

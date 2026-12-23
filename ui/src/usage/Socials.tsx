@@ -12,13 +12,15 @@ import { openShort, openShorts } from "../promos/library";
 import { connectionId, connectionReady, platformName, PLATFORMS, type Connection } from "../promos/model";
 import { PlatformIcon } from "../promos/platforms";
 import { DayChart, seriesColor, ShareBar, type Series } from "./Charts";
+import { PostFacts } from "./PostFacts";
 import {
   engagement, fmtCount, fmtRate, METRIC_WORD, setSocialMetric, socialMetric, socialPick, socialStats, socialUnavailable,
   summarizeSocials, type SocialMetric, type Tot,
 } from "./socialStats";
 import { usagePick, type WindowDays } from "./usage";
+import { stroke } from "../ui/icons";
 
-const ROW_CHEV = <svg class="us-chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2.5L7.8 6L4.2 9.5" /></svg>;
+const ROW_CHEV = stroke(12, 12, 1.5, "M4.2 2.5L7.8 6L4.2 9.5", "us-chev");
 const METRIC_TABS: { id: SocialMetric; label: string }[] = [{ id: "views", label: "Views" }, { id: "likes", label: "Likes" }, { id: "posts", label: "Posts" }];
 const NOUN: Record<SocialMetric, [string, string]> = { views: ["view", "views"], likes: ["like", "likes"], posts: ["post", "posts"] };
 const count = (n: number, m: SocialMetric) => `${fmtCount(n)} ${NOUN[m][n === 1 ? 0 : 1]}`;
@@ -32,7 +34,7 @@ export function socialNotes(accounts: Connection[], winDays: WindowDays) {
   return Object.fromEntries(sum.platforms.map(([p, t]) => [p, t.views])) as Record<string, number>;
 }
 
-const Stat = ({ label, value, tip }: { label: string; value: string; tip?: string }) =>
+export const Stat = ({ label, value, tip }: { label: string; value: string; tip?: string }) =>
   <div class="us-stat" title={tip}><span class="us-stat-lbl">{label}</span><strong class="us-stat-val">{value}</strong></div>;
 
 function AccountRow({ acc, tot, metric, winDays, showService, expanded, onToggle }: {
@@ -56,18 +58,14 @@ function AccountRow({ acc, tot, metric, winDays, showService, expanded, onToggle
   );
   return (
     <div class={"us-item" + (expanded ? " open" : "")} data-k={id}>
-      <button type="button" class="us-row" aria-expanded={expanded ? "true" : "false"} title={[name + " " + who(acc), sub].join("\n")} onClick={onToggle}>
+      <button type="button" class="us-row" aria-expanded={expanded} title={[name + " " + who(acc), sub].join("\n")} onClick={onToggle}>
         {identity}
         <span class="us-right"><span class="us-pct">{count(tot[metric], metric)}</span>{ROW_CHEV}</span>
       </button>
       <Grow open={expanded} cls="us-grow">
         <div class="us-detail">
           {hasStats ? <dl class="ss-facts">
-            <div><dt>Views</dt><dd>{fmtCount(tot.views)}</dd></div>
-            <div><dt>Likes</dt><dd>{fmtCount(tot.likes)}</dd></div>
-            <div><dt>Comments</dt><dd>{fmtCount(tot.comments)}</dd></div>
-            <div><dt>Shares</dt><dd>{fmtCount(tot.shares)}</dd></div>
-            <div><dt>Engagement</dt><dd>{fmtRate(engagement(tot))}</dd></div>
+            <PostFacts tot={tot} />
           </dl> : <p class="us-note">Nothing posted to {who(acc)} in the last {winDays} days.</p>}
           <div class="ss-meta">
             <p class="us-detail-meta">{[acc.account_name, name, hasStats ? `Last ${winDays} days` : ""].filter(Boolean).join(" · ")}</p>
@@ -158,7 +156,7 @@ export function SocialsBody({ platform, winDays }: { platform: string; winDays: 
               </button>
             );
           })}
-          {tops.length > TOP && <button type="button" class="us-row ss-more" data-k="more" aria-expanded={more ? "true" : "false"} onClick={() => setMore(!more)}>
+          {tops.length > TOP && <button type="button" class="us-row ss-more" data-k="more" aria-expanded={more} onClick={() => setMore(!more)}>
             {more ? "Show fewer" : `Show ${tops.length - TOP} more`}
           </button>}
         </MorphPane>

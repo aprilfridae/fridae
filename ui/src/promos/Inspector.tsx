@@ -3,13 +3,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useMovie } from "./Delivery";
 import { nameOf } from "../remote/route";
-import { api } from "../api";
 import { host } from "../host";
 import { useTrayMotion } from "../sidebar/useTrayMotion";
 import { Grow } from "../ui/MorphPane";
 import { openSetup, openUsage } from "../windows";
 import { usagePick } from "../usage/usage";
-import { engagement, fmtCount, fmtRate, SOCIAL } from "../usage/socialStats";
+import { fmtCount, SOCIAL } from "../usage/socialStats";
+import { PostFacts } from "../usage/PostFacts";
 import { connections, schedule } from "./data";
 import { chatKnown, hideLocal, lib, libRev, promoLen, promoName, promoSrc, promoWhen, type Card } from "./lib";
 import { dayOf, dayTime, postTotals, say, shortsOpen, whenOf, type Posts } from "./library";
@@ -18,15 +18,16 @@ import { voiceLine } from "../chat/shortsPicks";
 import { PostForm } from "./PostForm";
 import { PlatformIcon } from "./platforms";
 import { tts } from "./voice";
-import { ago } from "../util";
+import { ago, clamp, halt, listen, quiet } from "../util";
+import { solid, stroke } from "../ui/icons";
 
-const IcoPlay = <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z" /></svg>;
-const IcoPause = <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" /><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" /></svg>;
-const IcoVol = <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.4L8.2 3.5v9L4.9 9.8H2.5z" /><path d="M10.8 5.8a3.2 3.2 0 0 1 0 4.4M12.7 4a5.8 5.8 0 0 1 0 8" /></svg>;
-const IcoMute = <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6.2h2.4L8.2 3.5v9L4.9 9.8H2.5zM11 6l3 4M14 6l-3 4" /></svg>;
-const IcoMore = <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></svg>;
-const IcoOut = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5h5v5M9.5 2.5L3 9" /></svg>;
-const ico = (d: preact.ComponentChildren) => <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d}</svg>;
+const IcoPlay = solid(10, 16, "M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z");
+const IcoPause = solid(10, 16, <><rect x="3.5" y="2.5" width="3.2" height="11" rx="1" /><rect x="9.3" y="2.5" width="3.2" height="11" rx="1" /></>);
+const IcoVol = stroke(13, 16, 1.5, <><path d="M2.5 6.2h2.4L8.2 3.5v9L4.9 9.8H2.5z" /><path d="M10.8 5.8a3.2 3.2 0 0 1 0 4.4M12.7 4a5.8 5.8 0 0 1 0 8" /></>);
+const IcoMute = stroke(13, 16, 1.5, "M2.5 6.2h2.4L8.2 3.5v9L4.9 9.8H2.5zM11 6l3 4M14 6l-3 4");
+const IcoMore = solid(16, 16, <><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></>);
+const IcoOut = stroke(12, 12, 1.4, "M4.5 2.5h5v5M9.5 2.5L3 9");
+const ico = (d: preact.ComponentChildren) => stroke(15, 16, 1.4, d);
 const IcoDown = ico(<><path d="M8 2.5v8M4.8 7.5 8 10.7l3.2-3.2" /><path d="M3 13.5h10" /></>);
 const IcoFolder = ico(<path d="M2 4.6c0-.6.5-1.1 1.1-1.1h2.7l1.4 1.6h5.7c.6 0 1.1.5 1.1 1.1v5.2c0 .6-.5 1.1-1.1 1.1H3.1c-.6 0-1.1-.5-1.1-1.1Z" />);
 const IcoChat = ico(<path d="M2.5 4.2c0-.7.5-1.2 1.2-1.2h8.6c.7 0 1.2.5 1.2 1.2v5.6c0 .7-.5 1.2-1.2 1.2H7l-3 2.5V11h-.3c-.7 0-1.2-.5-1.2-1.2Z" />);
@@ -35,7 +36,7 @@ const IcoBin = ico(<><path d="M3 4.5h10M6.2 4.5V3h3.6v1.5M4.3 4.5l.6 8.3c0 .4.4.
 const IcoClose = ico(<path d="M3.5 3.5l9 9m0-9-9 9" />);
 const IcoCalendar = ico(<><rect x="2" y="3.5" width="12" height="10.5" rx="2"/><path d="M5 2v3m6-3v3M2 7h12" /></>);
 const IcoPerformance = ico(<path d="M3 13V8m5 5V3m5 10V6"/>);
-const IcoBack = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3L5 8l5 5" /></svg>;
+const IcoBack = stroke(14, 16, 1.6, "M10 3L5 8l5 5");
 
 /* The clip: tap to play, a scrubber, and sound on or off. */
 function Player({ c }: { c: Card }) {
@@ -47,8 +48,8 @@ function Player({ c }: { c: Card }) {
   const video = useRef<HTMLVideoElement>(null), track = useRef<HTMLDivElement>(null), scrubbing = useRef(false);
   useEffect(() => { setCur(0); setPlaying(false); setDur(Number(c.duration) || 0); }, [c.id, c.mtime]);
   const toggle = () => { const v = video.current; if (!v) return; if (v.paused) void v.play().catch(() => {}); else v.pause(); };
-  const seek = (secs: number) => { const v = video.current; if (!v) return; v.currentTime = Math.max(0, Math.min(secs, dur || secs)); setCur(v.currentTime); };
-  const scrubAt = (x: number) => { const b = track.current?.getBoundingClientRect(); if (b?.width && dur) seek(Math.max(0, Math.min(1, (x - b.left) / b.width)) * dur); };
+  const seek = (secs: number) => { const v = video.current; if (!v) return; v.currentTime = clamp(secs, 0, dur || secs); setCur(v.currentTime); };
+  const scrubAt = (x: number) => { const b = track.current?.getBoundingClientRect(); if (b?.width && dur) seek(clamp((x - b.left) / b.width) * dur); };
   const key = (e: KeyboardEvent) => {
     if (!dur) return;
     const step = e.shiftKey ? 5 : 2;
@@ -58,7 +59,7 @@ function Player({ c }: { c: Card }) {
     else if (e.key === "End") { e.preventDefault(); seek(dur); }
     else if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggle(); }
   };
-  const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0;
+  const pct = dur > 0 ? clamp((cur / dur) * 100, 0, 100) : 0;
   return (
     <div class="movie sh-movie">
       <video ref={video} key={c.id} playsInline loop preload="metadata" src={movie.url || undefined} poster={promoSrc(c, "cover") || undefined} muted={muted}
@@ -76,7 +77,7 @@ function Player({ c }: { c: Card }) {
           onPointerUp={(e: PointerEvent) => { scrubbing.current = false; const t = e.currentTarget as HTMLElement; if (t.hasPointerCapture?.(e.pointerId)) t.releasePointerCapture(e.pointerId); }}>
           <i style={{ width: pct + "%" }} />
         </div>
-        <button type="button" class="tr-btn" aria-label={muted ? "Turn sound on" : "Mute"} aria-pressed={muted ? "true" : "false"} onClick={() => setMuted((m) => !m)}>{muted ? IcoMute : IcoVol}</button>
+        <button type="button" class="tr-btn" aria-label={muted ? "Turn sound on" : "Mute"} aria-pressed={muted} onClick={() => setMuted((m) => !m)}>{muted ? IcoMute : IcoVol}</button>
       </div>
     </div>
   );
@@ -146,12 +147,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
       if (e.type === "focusin" && e.target === moreBtn.current?.closest("dialog")) return;
       if (!(e.target as Element).closest?.("#sh-menu, #sh-more")) setTray("closed");
     };
-    document.addEventListener("pointerdown", away, true);
-    document.addEventListener("focusin", away, true);
-    return () => {
-      document.removeEventListener("pointerdown", away, true);
-      document.removeEventListener("focusin", away, true);
-    };
+    return listen(document, "pointerdown focusin", away, true);
   }, [menu]);
   useEffect(() => {
     if (!menu || renderedTray !== tray) return;
@@ -165,7 +161,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
   const menuKey = (e: KeyboardEvent) => {
     if (!menu) return;
     const all = [...(trayInnerRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") || [])], i = all.indexOf(e.target as HTMLElement);
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); }
+    if (e.key === "Escape") { halt(e); closeMenu(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); all[(i + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus(); }
     else if (e.key === "Home" || e.key === "End") { e.preventDefault(); all[e.key === "Home" ? 0 : all.length - 1]?.focus(); }
   };
@@ -181,10 +177,10 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
       link.href=promoSrc(c,"video"); link.download=c.delivery?.relative.split("/").pop() || name+".mp4";
       document.body.append(link); link.click(); link.remove(); return;
     }
-    const r = await api("/api/promo", { action: "save", id: c.id }).catch(() => null);
+    const r = await quiet("/api/promo", { action: "save", id: c.id });
     if (r?.ok) say(r.path ? "Saved to " + r.path : "Saved"); else if (!r?.cancelled) setNote(r?.error || "Could not save the short.");
   };
-  const reveal = async () => { closeMenu(); const r = await api("/api/promo", { action: "reveal", id: c.id }).catch(() => null); if (!r?.ok) setNote(r?.error || "The video is no longer there."); };
+  const reveal = async () => { closeMenu(); const r = await quiet("/api/promo", { action: "reveal", id: c.id }); if (!r?.ok) setNote(r?.error || "The video is no longer there."); };
   const another = () => { closeMenu(false); showDetails(true); setMore(true); requestAnimationFrame(() => formEl.current?.scrollIntoView({ block: "nearest", behavior: "smooth" })); };
   const remove = async () => {
     if (deleting) return;
@@ -197,7 +193,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
       say("Removed “"+name+"” from this device",()=>{if(hideLocal(c,false)) shortsOpen.set(c.id);});
       return;
     }
-    const r = await api("/api/promo", { action: "delete", id: c.id }).catch(() => null);
+    const r = await quiet("/api/promo", { action: "delete", id: c.id });
     if (r?.ok === false && r.error === "Unknown action.") {
       const current = await schedule.request();
       setDeleting(false);
@@ -219,7 +215,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
     lib.get().delete(c.id); libRev.set(libRev.get() + 1); lib.poke(); schedule.refresh();
     if (shortsOpen.get() === c.id) shortsOpen.set("");
     say(`Deleted “${name}”`, async () => {
-      const back = await api("/api/promo", { action: "restore", id: c.id }).catch(() => null);
+      const back = await quiet("/api/promo", { action: "restore", id: c.id });
       if (back?.ok) { lib.get().set(c.id, back.card || c); libRev.set(libRev.get() + 1); lib.poke(); schedule.refresh(); shortsOpen.set(c.id); say(`Restored “${name}”`); }
       else say("Could not restore the short.");
     });
@@ -251,7 +247,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
             <div class="sb-acts">
               <div class={"sb-act-hi" + (menu ? " on" : "")} aria-hidden="true" />
               <button type="button" class={"sb-btn" + (menu ? " on" : "")} id="sh-more" ref={moreBtn} aria-label="More actions" title="More actions"
-                aria-haspopup="menu" aria-controls="sh-menu" aria-expanded={menu ? "true" : "false"} onClick={() => menu ? closeMenu() : setTray("actions")}>{IcoMore}</button>
+                aria-haspopup="menu" aria-controls="sh-menu" aria-expanded={menu} onClick={() => menu ? closeMenu() : setTray("actions")}>{IcoMore}</button>
             </div>
             <button type="button" class="icon sh-close" aria-label="Close short" title="Close short" onClick={close}>{IcoClose}</button>
           </div>
@@ -296,11 +292,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
           {state === "ready" ? <div class="sg sh-box-in"><PostForm card={c} posts={posts} preset={preset} /></div> : <>
             <div class="sg">
               {state === "posted" && <dl class="sh-stats">
-                <div><dt>Views</dt><dd>{fmtCount(tot.views)}</dd></div>
-                <div><dt>Likes</dt><dd>{fmtCount(tot.likes)}</dd></div>
-                <div><dt>Comments</dt><dd>{fmtCount(tot.comments)}</dd></div>
-                <div><dt>Shares</dt><dd>{fmtCount(tot.shares)}</dd></div>
-                <div><dt>Engagement</dt><dd>{fmtRate(engagement(tot))}</dd></div>
+                <PostFacts tot={tot} />
                 <div><dt>Posts</dt><dd>{tot.posts}</dd></div>
               </dl>}
               <div class="sh-posts">{list.map((x) => <PostRow key={x.id} x={x} />)}</div>

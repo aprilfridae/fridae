@@ -18,9 +18,14 @@ const authReload = (status: number, j: any) => {
 };
 const baseHeaders = (extra: Record<string, string>) => ({ "X-Fridae-Web": "1", ...extra, ...(TOKEN ? { "X-Token": TOKEN } : {}) });
 
+/* What the page itself asked for before this code was there (index.html); each answer is used once. */
+const first: Record<string, Promise<Response | null>> = (globalThis as any).firstAnswers || {};
+
 export async function api(path: string, body?: unknown): Promise<any> {
   const to = route(path, body);
-  const r = await fetch(to.url, {
+  const asked = to.body === undefined && first[to.url];
+  if (asked) delete first[to.url];
+  const r = (asked && await asked) || await fetch(to.url, {
     method: to.body === undefined ? "GET" : "POST",
     headers: baseHeaders({ "Content-Type": "application/json" }),
     body: to.body === undefined ? undefined : JSON.stringify(to.body),

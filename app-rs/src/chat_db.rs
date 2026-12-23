@@ -3,19 +3,13 @@
 //! Stores chats in `<chats_dir>/chats.db` (WAL mode) with automatic, non-destructive import of any
 //! legacy `<id>.json`, `deleted/<id>.json`, `moved/<id>.json`, and `_open.txt` files on disk.
 
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    hash::{Hash, Hasher},
-    path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
-    time::UNIX_EPOCH,
-};
+use std::hash::{Hash, Hasher};
 
-use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Map, Value, json};
+use rusqlite::{Connection, OptionalExtension, Params, Row, Transaction, params, types::Value as Cell};
+use serde::{Serialize, Serializer};
 
-use crate::{db, paths};
+use crate::prelude::*;
+use crate::db;
 
 pub const DB_FILE: &str = "chats.db";
 
@@ -60,10 +54,36 @@ const KNOWN_TOP_KEYS: &[&str] = &[
 
 const TOOL_OUT_FTS_CHARS: usize = 2_000;
 
-/// Metadata for one saved chat row (without its event log).
-#[derive(Clone, Debug)]
+/// The events an open chat needs at hand from before the part it has in memory (`agents::log`): where its turns start
+/// and how it stood, and those that are changed where they are.
+const MARKS: &str = "('user', 'ai', 'model', 'account', 'account_pick', 'context', 'compact', 'question', 'changes')";
+
+/// What is kept of one of `MARKS`: a message without its words, a turn's changes without its files, any other whole.
+fn mark_of(kind: &str, payload: &str) -> Option<Value> {
+    #[derive(serde::Deserialize)]
+    struct Turn { turn: Option<u64> }
+    if kind == "changes" {
+        return Some(json!({"kind": kind, "turn": serde_json::from_str::<Turn>(payload).ok()?.turn}));
+    }
+    let mut mark: Value = parse_json(payload)?;
+    if kind == "user" && let Some(m) = mark.as_object_mut() {
+        m.retain(|k, _| matches!(k.as_str(), "kind" | "auto" | "steered" | "model_note" | "model_swap" | "model_told"));
+    }
+    Some(mark)
+}
+
+/// A column that holds JSON as text, or null when it holds none.
+fn json_text<S: Serializer>(text: &Option<String>, out: S) -> std::result::Result<S::Ok, S::Error> {
+    text.as_deref().and_then(parse_json).serialize(out)
+}
+fn no_json(text: &Option<String>) -> bool { text.as_deref().and_then(parse_json).is_none_or(|v| v.is_null()) }
+fn is_off(flag: &bool) -> bool { !flag }
+
+/// Metadata for one saved chat row (without its event log), which it is also told as (`to_full_json`).
+#[derive(Clone, Debug, Serialize)]
 pub struct ChatRecord {
     pub id: String,
+    #[serde(skip)]
     pub state: String,
     pub name: String,
     pub session: Option<String>,
@@ -82,7 +102,9 @@ pub struct ChatRecord {
     pub account_pinned: bool,
     pub account_pick: Option<String>,
     pub handover: Option<String>,
+    #[serde(rename = "handover_summary", serialize_with = "json_text")]
     pub handover_summary_json: Option<String>,
+    #[serde(rename = "carry", serialize_with = "json_text")]
     pub carry_json: Option<String>,
     pub carry_fallback: Option<String>,
     pub pinned: bool,
@@ -93,14 +115,22 @@ pub struct ChatRecord {
     pub snooze_until: f64,
     pub group: Option<String>,
     pub root: Option<String>,
+    #[serde(rename = "tree", serialize_with = "json_text", skip_serializing_if = "no_json")]
     pub tree_json: Option<String>,
+    #[serde(skip_serializing_if = "is_off")]
     pub tree_borrowed: bool,
+    #[serde(skip_serializing_if = "is_off")]
     pub tree_wanted: bool,
     pub updated: f64,
     pub user_count: usize,
+    #[serde(skip)]
     pub queued_json: String,
+    #[serde(skip)]
     pub extra_json: String,
 }
+
+/// The events a chat file holds.
+fn events_in(d: &Value) -> Vec<Value> { d.items("events").filter(|e| e["kind"].is_string()).cloned().collect() }
 
 impl ChatRecord {
     pub fn is_helper(&self) -> bool {
@@ -108,57 +138,17 @@ impl ChatRecord {
     }
 
     pub fn from_json(id_fallback: &str, state: &str, d: &Value) -> Self {
-        let id = d["id"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(id_fallback)
-            .to_string();
-        let name = d["name"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Chat")
-            .to_string();
-        let s_opt = |k: &str| d[k].as_str().map(str::to_string);
-        let b_or = |k: &str| d[k].as_bool().unwrap_or(false);
-        let events = d["events"].as_array();
-        let user_count = d["user_count"].as_u64().map(|n| n as usize).unwrap_or_else(|| {
-            events
-                .map(|arr| arr.iter().filter(|e| e["kind"] == "user").count())
-                .unwrap_or(0)
-        });
-        let queued_json = d
-            .get("queued")
-            .filter(|v| v.is_array())
-            .and_then(|v| serde_json::to_string(v).ok())
-            .unwrap_or_else(|| "[]".into());
-        let handover_summary_json = d
-            .get("handover_summary")
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::to_string(v).ok());
-        let carry_json = d
-            .get("carry")
-            .filter(|v| !v.is_null())
-            .and_then(|v| serde_json::to_string(v).ok());
-        let tree_json = d
-            .get("tree")
-            .filter(|v| v.is_object())
-            .and_then(|v| serde_json::to_string(v).ok());
+        let id = d.str("id").nonempty().unwrap_or(id_fallback).to_string();
+        let name = d.str("name").nonempty().unwrap_or("Chat").to_string();
+        let s_opt = |k: &str| d.owned(k);
+        let b_or = |k: &str| d.flag(k);
+        let user_count = d["user_count"].as_u64().map_or_else(|| d.items("events").filter(|e| e["kind"] == "user").count(), |n| n as usize);
+        let json_of = |k: &str, fits: fn(&Value) -> bool| d.get(k).filter(|v| fits(v)).map(Value::to_string);
+        let given = |v: &Value| !v.is_null();
+        let tree_json = json_of("tree", Value::is_object);
         let tree_borrowed = tree_json.is_some() && b_or("tree_borrowed");
         let tree_wanted = tree_json.is_none() && b_or("tree_wanted");
-
-        let mut extra = Map::new();
-        if let Some(obj) = d.as_object() {
-            for (k, v) in obj {
-                if !KNOWN_TOP_KEYS.contains(&k.as_str()) {
-                    extra.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        let extra_json = if extra.is_empty() {
-            "{}".into()
-        } else {
-            serde_json::to_string(&Value::Object(extra)).unwrap_or_else(|_| "{}".into())
-        };
+        let extra: Object = d.as_object().into_iter().flatten().filter(|(k, _)| !KNOWN_TOP_KEYS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
 
         ChatRecord {
             id,
@@ -172,41 +162,37 @@ impl ChatRecord {
             parent: s_opt("parent"),
             team: s_opt("team"),
             result_written: b_or("result_written"),
-            ai: d["ai"].as_str().filter(|s| !s.is_empty()).unwrap_or("claude").to_string(),
+            ai: d.str("ai").nonempty().unwrap_or("claude").to_string(),
             model: s_opt("model"),
-            account: d["account"].as_u64().unwrap_or(0).min(u8::MAX as u64) as u8,
+            account: d.uint("account").min(u8::MAX as u64) as u8,
             account_name: s_opt("account_name"),
-            account_at: d["account_at"].as_f64().unwrap_or(0.0),
+            account_at: d.float("account_at"),
             account_pinned: b_or("account_pinned"),
             account_pick: s_opt("account_pick"),
             handover: s_opt("handover"),
-            handover_summary_json,
-            carry_json,
+            handover_summary_json: json_of("handover_summary", given),
+            carry_json: json_of("carry", given),
             carry_fallback: s_opt("carry_fallback"),
             pinned: b_or("pinned"),
             archived: b_or("archived"),
             persistent: b_or("persistent"),
-            agent_owner: d["agent_owner"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string),
+            agent_owner: d.filled("agent_owner").owned(),
             unread: d["unread"] == true,
             snooze_until: d["snooze_until"].as_f64().filter(|t| t.is_finite() && *t > 0.0).unwrap_or(0.0),
-            group: d["group"].as_str().map(crate::agents::group_name),
-            root: d["root"].as_str().filter(|r| !r.is_empty()).map(str::to_string),
+            group: d.str("group").map(agents::group_name),
+            root: d.str("root").nonempty().owned(),
             tree_json,
             tree_borrowed,
             tree_wanted,
-            updated: d["updated"].as_f64().unwrap_or(0.0),
+            updated: d.float("updated"),
             user_count,
-            queued_json,
-            extra_json,
+            queued_json: json_of("queued", Value::is_array).unwrap_or_else(|| "[]".into()),
+            extra_json: Value::Object(extra).to_string(),
         }
     }
 
     /// Formats the compact sidebar/history summary matching `agents::SavedSummary`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn to_summary_json(&self) -> Value {
         let shown_name = if self.name.is_empty() { "Chat" } else { self.name.as_str() };
         let expert = if self.expert.is_some() {
@@ -245,79 +231,16 @@ impl ChatRecord {
 
     /// Reconstructs the full JSON object with the supplied `events` array.
     pub fn to_full_json(&self, events: Vec<Value>) -> Value {
-        let mut o = Map::new();
-        if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(&self.extra_json) {
-            for (k, v) in extra {
-                o.insert(k, v);
-            }
-        }
-        o.insert("id".into(), json!(self.id));
-        o.insert("name".into(), json!(self.name));
-        o.insert("session".into(), json!(self.session));
-        o.insert("project".into(), json!(self.project));
-        o.insert("role".into(), json!(self.role));
-        o.insert("expert".into(), json!(self.expert));
-        o.insert("expert_text".into(), json!(self.expert_text));
-        o.insert("parent".into(), json!(self.parent));
-        o.insert("team".into(), json!(self.team));
-        o.insert("result_written".into(), json!(self.result_written));
-        o.insert("ai".into(), json!(self.ai));
-        o.insert("model".into(), json!(self.model));
-        o.insert("account".into(), json!(self.account));
-        o.insert("account_name".into(), json!(self.account_name));
-        o.insert("account_at".into(), json!(self.account_at));
-        o.insert("account_pinned".into(), json!(self.account_pinned));
-        o.insert("account_pick".into(), json!(self.account_pick));
-        o.insert("handover".into(), json!(self.handover));
-        let hs = self
-            .handover_summary_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            .unwrap_or(Value::Null);
-        o.insert("handover_summary".into(), hs);
-        let carry = self
-            .carry_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            .unwrap_or(Value::Null);
-        o.insert("carry".into(), carry);
-        o.insert("carry_fallback".into(), json!(self.carry_fallback));
-        o.insert("pinned".into(), json!(self.pinned));
-        o.insert("archived".into(), json!(self.archived));
-        o.insert("persistent".into(), json!(self.persistent));
-        o.insert("agent_owner".into(), json!(self.agent_owner));
-        o.insert("unread".into(), json!(self.unread));
-        o.insert("snooze_until".into(), json!(self.snooze_until));
-        o.insert("group".into(), json!(self.group));
-        o.insert("root".into(), json!(self.root));
-        if let Some(tv) = self
-            .tree_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            .filter(|v| !v.is_null())
-        {
-            o.insert("tree".into(), tv);
-        }
-        if self.tree_borrowed {
-            o.insert("tree_borrowed".into(), json!(true));
-        }
-        if self.tree_wanted {
-            o.insert("tree_wanted".into(), json!(true));
-        }
-        o.insert("updated".into(), json!(self.updated));
-        o.insert("user_count".into(), json!(self.user_count));
-        if let Ok(Value::Array(q)) = serde_json::from_str::<Value>(&self.queued_json)
-            && !q.is_empty()
-        {
-            o.insert("queued".into(), Value::Array(q));
-        }
-        o.insert("events".into(), Value::Array(events));
+        let mut o = match parse_json(&self.extra_json) { Some(Value::Object(extra)) => extra, _ => Map::new() };
+        if let Ok(Value::Object(own)) = serde_json::to_value(self) { o.extend(own); }
+        if let Some(Value::Array(q)) = parse_json(&self.queued_json) && !q.is_empty() { o.set("queued", Value::Array(q)); }
+        o.set("events", Value::Array(events));
         Value::Object(o)
     }
 }
 
 /// Candidate match returned from `chat_fts`.
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct FtsHit {
     pub chat_id: String,
@@ -327,7 +250,14 @@ pub struct FtsHit {
     pub rank: f64,
 }
 
-fn init_chat_schema(conn: &Connection) -> Result<(), String> {
+/// What `each` makes of every row a query finds; a row it can make nothing of is left out.
+fn rows<T>(conn: &Connection, sql: &str, with: impl Params, each: impl FnMut(&Row<'_>) -> rusqlite::Result<T>) -> Result<Vec<T>> {
+    let mut stmt = conn.prepare_cached(sql).str_err()?;
+    let found = stmt.query_map(with, each).str_err()?.filter_map(Result::ok).collect();
+    Ok(found)
+}
+
+fn init_chat_schema(conn: &Connection) -> Result {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta (
              key TEXT PRIMARY KEY,
@@ -374,20 +304,9 @@ fn init_chat_schema(conn: &Connection) -> Result<(), String> {
              rev INTEGER NOT NULL DEFAULT 0
          );",
     )
-    .map_err(|e| format!("could not initialize chats sqlite schema: {e}"))?;
+    .context("could not initialize chats sqlite schema")?;
 
-    let mut cols: HashSet<String> = HashSet::new();
-    {
-        let mut stmt = conn
-            .prepare_cached("PRAGMA table_info(chats)")
-            .map_err(|e| format!("could not inspect chats sqlite schema: {e}"))?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|e| format!("could not read chats sqlite schema: {e}"))?;
-        for name in rows.flatten() {
-            cols.insert(name);
-        }
-    }
+    let cols: Vec<String> = rows(conn, "PRAGMA table_info(chats)", [], |r| r.get(1)).context("could not read chats sqlite schema")?;
     for (col, ty) in [
         ("unread", "INTEGER NOT NULL DEFAULT 0"),
         ("snooze_until", "REAL NOT NULL DEFAULT 0.0"),
@@ -398,7 +317,7 @@ fn init_chat_schema(conn: &Connection) -> Result<(), String> {
         ("tree_wanted", "INTEGER NOT NULL DEFAULT 0"),
         ("rev", "INTEGER NOT NULL DEFAULT 0"),
     ] {
-        if !cols.contains(col) {
+        if !cols.iter().any(|c| c == col) {
             conn.execute(&format!("ALTER TABLE chats ADD COLUMN {col} {ty}"), [])
                 .map_err(|e| format!("could not migrate chats.{col}: {e}"))?;
         }
@@ -436,10 +355,10 @@ fn init_chat_schema(conn: &Connection) -> Result<(), String> {
          );
          PRAGMA user_version = 2;",
     )
-    .map_err(|e| format!("could not initialize chats sqlite indexes: {e}"))
+    .context("could not initialize chats sqlite indexes")
 }
 
-fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatRecord> {
+fn row_to_record(row: &Row<'_>) -> rusqlite::Result<ChatRecord> {
     Ok(ChatRecord {
         id: row.get(0)?,
         state: row.get(1)?,
@@ -451,33 +370,33 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatRecord> {
         expert_text: row.get(7)?,
         parent: row.get(8)?,
         team: row.get(9)?,
-        result_written: row.get::<_, i64>(10)? != 0,
+        result_written: row.get(10)?,
         ai: row.get(11)?,
         model: row.get(12)?,
         account: row.get::<_, i64>(13)?.clamp(0, u8::MAX as i64) as u8,
         account_name: row.get(14)?,
         account_at: row.get(15)?,
-        account_pinned: row.get::<_, i64>(16)? != 0,
+        account_pinned: row.get(16)?,
         account_pick: row.get(17)?,
         handover: row.get(18)?,
         handover_summary_json: row.get(19)?,
         carry_json: row.get(20)?,
         carry_fallback: row.get(21)?,
-        pinned: row.get::<_, i64>(22)? != 0,
-        archived: row.get::<_, i64>(23)? != 0,
-        persistent: row.get::<_, i64>(24)? != 0,
+        pinned: row.get(22)?,
+        archived: row.get(23)?,
+        persistent: row.get(24)?,
         agent_owner: row.get(25)?,
         updated: row.get(26)?,
         user_count: row.get::<_, i64>(27)?.max(0) as usize,
         queued_json: row.get(28)?,
         extra_json: row.get(29)?,
-        unread: row.get::<_, i64>(30)? != 0,
+        unread: row.get(30)?,
         snooze_until: row.get(31)?,
         group: row.get(32)?,
         root: row.get(33)?,
         tree_json: row.get(34)?,
-        tree_borrowed: row.get::<_, i64>(35)? != 0,
-        tree_wanted: row.get::<_, i64>(36)? != 0,
+        tree_borrowed: row.get(35)?,
+        tree_wanted: row.get(36)?,
     })
 }
 
@@ -486,6 +405,13 @@ const SELECT_CHAT_COLS: &str = "id, state, name, session, project, role, expert,
     handover, handover_summary_json, carry_json, carry_fallback, pinned, archived, persistent,
     agent_owner, updated, user_count, queued_json, extra_json,
     unread, snooze_until, chat_group, root, tree_json, tree_borrowed, tree_wanted";
+
+/// The saved chat with this id that is not deleted or moved away.
+fn active_record(conn: &Connection, id: &str) -> Result<Option<ChatRecord>> {
+    conn.prepare_cached(&format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE id = ?1 AND state = 'active'"))
+        .and_then(|mut s| s.query_row([id], row_to_record).optional())
+        .str_err()
+}
 
 const SELECT_SUMMARY_COLS: &str = "id, name, project, ai, updated, user_count, pinned, archived, persistent,
     agent_owner, role, parent, team, expert, unread, snooze_until, chat_group, root, tree_json";
@@ -496,92 +422,52 @@ struct TreeBranchOnly {
     branch: Option<Value>,
 }
 
-fn row_to_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Value)> {
-    let id: String = row.get(0)?;
-    let name: String = row.get(1)?;
-    let project: Option<String> = row.get(2)?;
-    let ai: String = row.get(3)?;
-    let updated: f64 = row.get(4)?;
-    let user_count = row.get::<_, i64>(5)?.max(0) as usize;
-    let pinned = row.get::<_, i64>(6)? != 0;
-    let archived = row.get::<_, i64>(7)? != 0;
-    let persistent = row.get::<_, i64>(8)? != 0;
-    let agent_owner: Option<String> = row.get(9)?;
-    let role: Option<String> = row.get(10)?;
-    let parent: Option<String> = row.get(11)?;
-    let team: Option<String> = row.get(12)?;
-    let expert_col: Option<String> = row.get(13)?;
-    let unread = row.get::<_, i64>(14)? != 0;
-    let snooze_until: f64 = row.get(15)?;
-    let group: Option<String> = row.get(16)?;
-    let root: Option<String> = row.get(17)?;
-    let tree_json: Option<String> = row.get(18)?;
-
-    let shown_name = if name.is_empty() { "Chat" } else { name.as_str() };
-    let expert = if expert_col.is_some() {
-        json!(name.split(':').next().unwrap_or("").trim())
-    } else {
-        Value::Null
-    };
-    let branch = tree_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<TreeBranchOnly>(s).ok())
-        .and_then(|t| t.branch)
-        .unwrap_or(Value::Null);
+fn row_to_summary(row: &Row<'_>) -> rusqlite::Result<(String, Value)> {
+    let text = |at: usize| row.get::<_, Option<String>>(at);
+    let flag = |at: usize| row.get::<_, bool>(at);
+    let real = |at: usize| row.get::<_, f64>(at);
+    let (id, name, ai): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(3)?);
+    let expert = text(13)?.map(|_| name.split(':').next().unwrap_or("").trim());
+    let branch = text(18)?.and_then(|s| serde_json::from_str::<TreeBranchOnly>(&s).ok()).and_then(|t| t.branch);
     let val = json!({
         "id": id,
-        "name": shown_name,
-        "project": project,
-        "ai": if ai.is_empty() { "claude" } else { ai.as_str() },
-        "updated": updated,
-        "messages": user_count,
-        "pinned": pinned,
-        "archived": archived,
-        "persistent": persistent,
-        "agent_owner": agent_owner,
-        "role": role,
-        "parent": parent,
-        "team": team,
+        "name": if name.is_empty() { "Chat" } else { &name },
+        "project": text(2)?,
+        "ai": if ai.is_empty() { "claude" } else { &ai },
+        "updated": real(4)?,
+        "messages": row.get::<_, i64>(5)?.max(0),
+        "pinned": flag(6)?,
+        "archived": flag(7)?,
+        "persistent": flag(8)?,
+        "agent_owner": text(9)?,
+        "role": text(10)?,
+        "parent": text(11)?,
+        "team": text(12)?,
         "expert": expert,
-        "unread": unread,
-        "snooze_until": snooze_until,
-        "group": group,
-        "root": root,
+        "unread": flag(14)?,
+        "snooze_until": real(15)?,
+        "group": text(16)?,
+        "root": text(17)?,
         "branch": branch,
     });
     Ok((id, val))
 }
 
-fn fts_unit_for_event(ev: &Value) -> Option<(&'static str, String)> {
-    match ev["kind"].as_str()? {
-        "user" => {
-            let t = ev["text"].as_str()?.trim();
-            (!t.is_empty()).then(|| ("user", t.to_string()))
-        }
-        "text" => {
-            let t = ev["text"].as_str()?.trim();
-            (!t.is_empty()).then(|| ("text", t.to_string()))
-        }
-        "tool" => {
-            let t = ev["label"].as_str().or_else(|| ev["text"].as_str())?.trim();
-            (!t.is_empty()).then(|| ("tool", t.to_string()))
-        }
-        "tool_out" => {
-            let raw = ev["tail"].as_str().or_else(|| ev["text"].as_str())?.trim();
-            if raw.is_empty() {
-                return None;
-            }
-            let cut = match raw.char_indices().nth(TOOL_OUT_FTS_CHARS) {
-                Some((i, _)) => &raw[..i],
-                None => raw,
-            };
-            Some(("tool_out", cut.to_string()))
-        }
-        _ => None,
-    }
+/// The words of an event the full-text index has.
+fn fts_unit_for_event(ev: &Value) -> Option<(&'static str, &str)> {
+    let (kind, words) = match ev.str("kind")? {
+        "user" => ("user", &ev["text"]),
+        "text" => ("text", &ev["text"]),
+        "tool" => ("tool", if ev["label"].is_string() { &ev["label"] } else { &ev["text"] }),
+        "tool_out" => ("tool_out", if ev["tail"].is_string() { &ev["tail"] } else { &ev["text"] }),
+        _ => return None,
+    };
+    let text = words.as_str()?.trim();
+    let cut = text.char_indices().nth(TOOL_OUT_FTS_CHARS).filter(|_| kind == "tool_out").map_or(text.len(), |(i, _)| i);
+    Some((kind, &text[..cut])).filter(|(_, t)| !t.is_empty())
 }
 
-fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Result<(), String> {
+fn upsert_chat_header_tx(tx: &Transaction<'_>, rec: &ChatRecord) -> Result {
     tx.prepare_cached(
         "INSERT INTO chats (
              id, state, name, session, project, role, expert, expert_text, parent, team,
@@ -635,7 +521,7 @@ fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Re
              tree_wanted = excluded.tree_wanted,
              rev = chats.rev + 1",
     )
-    .map_err(|e| format!("prepare chat header failed: {e}"))?
+    .context("prepare chat header failed")?
     .execute(params![
             rec.id,
             rec.state,
@@ -647,169 +533,168 @@ fn upsert_chat_header_tx(tx: &rusqlite::Transaction<'_>, rec: &ChatRecord) -> Re
             rec.expert_text,
             rec.parent,
             rec.team,
-            i64::from(rec.result_written),
+            rec.result_written,
             rec.ai,
             rec.model,
             i64::from(rec.account),
             rec.account_name,
             rec.account_at,
-            i64::from(rec.account_pinned),
+            rec.account_pinned,
             rec.account_pick,
             rec.handover,
             rec.handover_summary_json,
             rec.carry_json,
             rec.carry_fallback,
-            i64::from(rec.pinned),
-            i64::from(rec.archived),
-            i64::from(rec.persistent),
+            rec.pinned,
+            rec.archived,
+            rec.persistent,
             rec.agent_owner,
             rec.updated,
             rec.user_count as i64,
             rec.queued_json,
             rec.extra_json,
-            i64::from(rec.unread),
+            rec.unread,
             rec.snooze_until,
             rec.group,
             rec.root,
             rec.tree_json,
-            i64::from(rec.tree_borrowed),
-            i64::from(rec.tree_wanted),
+            rec.tree_borrowed,
+            rec.tree_wanted,
         ],
     )
     .map_err(|e| format!("could not upsert chat {}: {e}", rec.id))?;
     Ok(())
 }
 
+/// How many events a chat has: they are numbered from 0 without gaps.
+fn event_count(conn: &Connection, chat_id: &str) -> Result<usize> {
+    conn.prepare_cached("SELECT coalesce(max(seq) + 1, 0) FROM chat_events WHERE chat_id = ?1")
+        .and_then(|mut s| s.query_row(params![chat_id], |r| r.get::<_, u32>(0)))
+        .map(|n| n as usize)
+        .context("count chat events failed")
+}
+
+/// Take a chat's rows numbered `seqs` (-1 is its name) out of the full-text index. They are found in the table the
+/// index keeps its text in: asked for one chat's rows, the index itself reads those of every chat, slowly.
+fn forget_words(conn: &Connection, chat_id: &str, seqs: std::ops::RangeInclusive<i64>) -> Result {
+    conn.prepare_cached("DELETE FROM chat_fts WHERE rowid IN (SELECT id FROM chat_fts_content WHERE c0 = ?1 AND c1 BETWEEN ?2 AND ?3)")
+        .and_then(|mut s| s.execute(params![chat_id, seqs.start(), seqs.end()]))
+        .map(|_| ())
+        .context("could not trim chat_fts")
+}
+const ALL_ROWS: std::ops::RangeInclusive<i64> = -1..=i64::MAX;
+
+/// Put one text of a chat in the full-text index.
+fn index_words(conn: &Connection, chat_id: &str, seq: i64, kind: &str, body: &str) -> Result {
+    if body.trim().is_empty() { return Ok(()); }
+    conn.prepare_cached("INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, ?2, ?3, ?4)")
+        .and_then(|mut s| s.execute(params![chat_id, seq, kind, body]))
+        .map(|_| ())
+        .context("insert chat_fts failed")
+}
+
+/// `changed` rows of a chat were changed here: its old file no longer says how it stands.
+fn touched(tx: &Transaction<'_>, id: &str, changed: usize) -> usize {
+    if changed > 0 { let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", [id]); }
+    changed
+}
+
 fn save_chat_events_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Transaction<'_>,
     rec: &ChatRecord,
     tail_events: &[Value],
     start_seq: usize,
+    edits: &[(usize, Value)],
     any_legacy: bool,
-) -> Result<bool, String> {
+) -> Result<bool> {
     let old: Option<(String, String)> = tx
         .prepare_cached("SELECT state, name FROM chats WHERE id = ?1")
-        .map_err(|e| format!("prepare chat lookup failed: {e}"))?
+        .context("prepare chat lookup failed")?
         .query_row(params![rec.id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
-        .map_err(|e| format!("read chat state failed: {e}"))?;
-    let prev_count: i64 = tx
-        .prepare_cached("SELECT count(*) FROM chat_events WHERE chat_id = ?1")
-        .map_err(|e| format!("prepare chat count failed: {e}"))?
-        .query_row(params![rec.id], |r| r.get(0))
-        .unwrap_or(0);
+        .context("read chat state failed")?;
+    let prev_count = event_count(tx, &rec.id)?;
 
     // The caller only cloned the tail; if SQLite is missing rows before `start_seq`,
     // signal it to fall back to a full save instead of silently leaving a gap.
-    if start_seq > 0 && (prev_count as usize) < start_seq {
+    if prev_count < start_seq {
         return Ok(false);
     }
 
     upsert_chat_header_tx(tx, rec)?;
 
-    if start_seq == 0 || (prev_count as usize) > start_seq {
-        tx.execute(
-            "DELETE FROM chat_events WHERE chat_id = ?1 AND seq >= ?2",
-            params![rec.id, start_seq as i64],
-        )
-        .map_err(|e| format!("could not trim chat_events: {e}"))?;
-        tx.execute(
-            "DELETE FROM chat_fts WHERE chat_id = ?1 AND seq >= ?2",
-            params![rec.id, start_seq as i64],
-        )
-        .map_err(|e| format!("could not trim chat_fts: {e}"))?;
+    if prev_count > start_seq {
+        tx.execute("DELETE FROM chat_events WHERE chat_id = ?1 AND seq >= ?2", params![rec.id, start_seq as i64])
+            .context("could not trim chat_events")?;
+        forget_words(tx, &rec.id, start_seq as i64..=i64::MAX)?;
     }
 
-    // Rewrite the title FTS row only when the header actually changed; an unchanged title/state
-    // on a 3-second autosave must not churn the FTS5 inverted index.
-    let title_changed = old
-        .as_ref()
-        .is_none_or(|(state, name)| state != &rec.state || name != &rec.name);
-    if rec.state == "active" {
-        if title_changed {
-            tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1 AND seq = -1", params![rec.id])
-                .map_err(|e| format!("could not refresh title fts: {e}"))?;
-            if !rec.name.trim().is_empty() {
-                tx.execute(
-                    "INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, -1, 'title', ?2)",
-                    params![rec.id, rec.name],
-                )
-                .map_err(|e| format!("could not insert title fts: {e}"))?;
-            }
-        }
-    } else if old.as_ref().is_some_and(|(state, _)| state == "active") || start_seq == 0 {
-        tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![rec.id])
-            .map_err(|e| format!("could not clear inactive chat fts: {e}"))?;
+    // The title is indexed again only when it changed: an autosave every few seconds must not churn the index.
+    let active = rec.state == "active";
+    match &old {
+        Some((state, name)) if active && *state == rec.state && *name == rec.name => {}
+        Some(_) if active => forget_words(tx, &rec.id, -1..=-1).and_then(|()| index_words(tx, &rec.id, -1, "title", &rec.name))?,
+        None if active => index_words(tx, &rec.id, -1, "title", &rec.name)?,
+        Some((state, _)) if state == "active" => forget_words(tx, &rec.id, ALL_ROWS)?,
+        _ => {}
     }
 
+    // (the events changed where they are, `chat_db::MARKS`, are none the index has words of)
+    for (seq, ev) in edits {
+        tx.prepare_cached("UPDATE chat_events SET kind = ?3, payload_json = ?4 WHERE chat_id = ?1 AND seq = ?2")
+            .and_then(|mut s| s.execute(params![rec.id, *seq as i64, ev.str("kind"), ev.to_string()]))
+            .context("update chat_event failed")?;
+    }
     if !tail_events.is_empty() {
         let mut ins_ev = tx
             .prepare_cached(
                 "INSERT OR REPLACE INTO chat_events (chat_id, seq, kind, payload_json) VALUES (?1, ?2, ?3, ?4)",
             )
-            .map_err(|e| format!("prepare chat_events failed: {e}"))?;
-        let mut ins_fts = tx
-            .prepare_cached("INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, ?2, ?3, ?4)")
-            .map_err(|e| format!("prepare chat_fts failed: {e}"))?;
+            .context("prepare chat_events failed")?;
         for (i, ev) in tail_events.iter().enumerate() {
             let seq = (start_seq + i) as i64;
-            let kind = ev["kind"].as_str().unwrap_or("");
-            let payload = serde_json::to_string(ev).map_err(|e| format!("serialize event failed: {e}"))?;
+            let kind = ev.text("kind");
+            let payload = serde_json::to_string(ev).context("serialize event failed")?;
             ins_ev
                 .execute(params![rec.id, seq, kind, payload])
-                .map_err(|e| format!("insert chat_event failed: {e}"))?;
-            if rec.state == "active"
-                && let Some((fts_kind, body)) = fts_unit_for_event(ev)
-            {
-                ins_fts
-                    .execute(params![rec.id, seq, fts_kind, body])
-                    .map_err(|e| format!("insert chat_fts failed: {e}"))?;
+                .context("insert chat_event failed")?;
+            if active && let Some((fts_kind, body)) = fts_unit_for_event(ev) {
+                index_words(tx, &rec.id, seq, fts_kind, body)?;
             }
         }
     }
 
-    if any_legacy || start_seq == 0 {
-        let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![rec.id]);
-    }
+    if any_legacy || start_seq == 0 { touched(tx, &rec.id, 1); }
     Ok(true)
 }
 
-fn rebuild_fts_for_chat_tx(tx: &rusqlite::Transaction<'_>, chat_id: &str) -> Result<(), String> {
-    tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![chat_id])
-        .map_err(|e| format!("clear chat_fts failed: {e}"))?;
+/// Takes a chat out of the database, with its events and its words.
+fn drop_chat_tx(tx: &Transaction<'_>, id: &str) -> Result<usize> {
+    let _ = forget_words(tx, id, ALL_ROWS);
+    tx.execute("DELETE FROM chats WHERE id = ?1", [id]).str_err()
+}
+
+/// The open chats, in order. Written once, they are no longer taken from `_open.txt`.
+fn write_open_tx(tx: &Transaction<'_>, ids: &[String]) -> Result {
+    for (pos, id) in ids.iter().enumerate() {
+        tx.execute("INSERT OR REPLACE INTO open_chats (pos, chat_id) VALUES (?1, ?2)", params![pos as i64, id]).context("insert open_chat failed")?;
+    }
+    tx.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('migrated_open_txt', '1')", []).map(drop).context("record open_txt meta failed")
+}
+
+fn rebuild_fts_for_chat_tx(tx: &Transaction<'_>, chat_id: &str) -> Result {
+    forget_words(tx, chat_id, ALL_ROWS)?;
     let row: Option<(String, String)> = tx
         .query_row("SELECT state, name FROM chats WHERE id = ?1", params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
-        .map_err(|e| format!("read chat state failed: {e}"))?;
-    let Some((state, name)) = row else { return Ok(()) };
-    if state != "active" {
-        return Ok(());
-    }
-    if !name.trim().is_empty() {
-        tx.execute(
-            "INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, -1, 'title', ?2)",
-            params![chat_id, name],
-        )
-        .map_err(|e| format!("insert title fts failed: {e}"))?;
-    }
-    let mut stmt = tx
-        .prepare_cached("SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
-        .map_err(|e| format!("select events for fts failed: {e}"))?;
-    let rows: Vec<(i64, String)> = stmt
-        .query_map(params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(|e| format!("query events for fts failed: {e}"))?
-        .filter_map(Result::ok)
-        .collect();
-    drop(stmt);
-    let mut ins = tx
-        .prepare_cached("INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, ?2, ?3, ?4)")
-        .map_err(|e| format!("prepare fts insert failed: {e}"))?;
-    for (seq, payload) in rows {
-        if let Ok(ev) = serde_json::from_str::<Value>(&payload)
-            && let Some((fts_kind, body)) = fts_unit_for_event(&ev)
-        {
-            ins.execute(params![chat_id, seq, fts_kind, body])
-                .map_err(|e| format!("insert fts failed: {e}"))?;
+        .context("read chat state failed")?;
+    let Some((_, name)) = row.filter(|(state, _)| state == "active") else { return Ok(()) };
+    index_words(tx, chat_id, -1, "title", &name)?;
+    let events: Vec<(i64, String)> = rows(tx, "SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC", [chat_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .context("query events for fts failed")?;
+    for (seq, payload) in events {
+        if let Ok(ev) = serde_json::from_str::<Value>(&payload) && let Some((kind, body)) = fts_unit_for_event(&ev) {
+            index_words(tx, chat_id, seq, kind, body)?;
         }
     }
     Ok(())
@@ -823,61 +708,25 @@ fn query_summaries_locked(
     state: &str,
     open_set: &HashSet<&str>,
     archived: Option<bool>,
-) -> Result<Vec<Value>, String> {
+) -> Result<Vec<Value>> {
     let limit = (LISTED_MOST + open_set.len()) as i64;
-    let sql = match archived {
-        Some(_) => format!(
-            "SELECT {SELECT_SUMMARY_COLS} FROM chats
-             WHERE state = ?1 AND persistent = 0 AND (agent_owner IS NULL OR trim(agent_owner) = '')
-               AND archived = ?2
-             ORDER BY updated DESC
-             LIMIT ?3"
-        ),
-        None => format!(
-            "SELECT {SELECT_SUMMARY_COLS} FROM chats
-             WHERE state = ?1 AND persistent = 0 AND (agent_owner IS NULL OR trim(agent_owner) = '')
-             ORDER BY updated DESC
-             LIMIT ?2"
-        ),
-    };
-    let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    let push_row = |id: String, val: Value, out: &mut Vec<Value>| {
-        if !open_set.contains(id.as_str()) && out.len() < LISTED_MOST {
-            out.push(val);
-        }
-    };
-    if let Some(arch) = archived {
-        let rows = stmt
-            .query_map(params![state, i64::from(arch), limit], row_to_summary)
-            .map_err(|e| e.to_string())?;
-        for (id, val) in rows.flatten() {
-            push_row(id, val, &mut out);
-            if out.len() >= LISTED_MOST {
-                break;
-            }
-        }
-    } else {
-        let rows = stmt.query_map(params![state, limit], row_to_summary).map_err(|e| e.to_string())?;
-        for (id, val) in rows.flatten() {
-            push_row(id, val, &mut out);
-            if out.len() >= LISTED_MOST {
-                break;
-            }
-        }
-    }
-    Ok(out)
+    let which = if archived.is_some() { "archived = ?2" } else { "?2 IS NULL" };
+    let sql = format!(
+        "SELECT {SELECT_SUMMARY_COLS} FROM chats
+         WHERE state = ?1 AND persistent = 0 AND (agent_owner IS NULL OR trim(agent_owner) = '')
+           AND {which}
+         ORDER BY updated DESC
+         LIMIT ?3"
+    );
+    let found = rows(conn, &sql, params![state, archived, limit], row_to_summary)?;
+    Ok(found.into_iter().filter(|(id, _)| !open_set.contains(id.as_str())).map(|(_, summary)| summary).take(LISTED_MOST).collect())
 }
+
+fn mtime_ns(meta: &fs::Metadata) -> i64 { paths::changed(meta).as_nanos().min(i64::MAX as u128) as i64 }
 
 fn file_sig(path: &Path) -> Option<(i64, i64)> {
     let meta = fs::metadata(path).ok()?;
-    let mtime_ns = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
-        .unwrap_or(0);
-    Some((mtime_ns, meta.len().min(i64::MAX as u64) as i64))
+    Some((mtime_ns(&meta), meta.len().min(i64::MAX as u64) as i64))
 }
 
 #[cfg(unix)]
@@ -899,16 +748,11 @@ struct ConnSlot {
     initial_synced: bool,
     last_dir_sig: Option<(i64, i64, i64, i64)>,
     any_legacy: bool,
-    last_legacy_sync: Option<std::time::Instant>,
+    last_legacy_sync: Option<Instant>,
 }
 
 fn dir_mtime_ns(path: &Path) -> i64 {
-    fs::metadata(path)
-        .ok()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
-        .unwrap_or(-1)
+    fs::metadata(path).map_or(-1, |m| mtime_ns(&m))
 }
 
 /// Thread-safe handle to `<dir>/chats.db`.
@@ -919,25 +763,29 @@ pub struct ChatDb {
     any_legacy: AtomicBool,
 }
 
-static REGISTRY: LazyLock<Mutex<HashMap<PathBuf, Arc<ChatDb>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static REGISTRY: LazyLock<Mutex<HashMap<PathBuf, Arc<ChatDb>>>> = LazyLock::new(Default::default);
 
-fn stamp_from_fields(updated: f64, name: &str, archived: bool, rev: i64, project: Option<&str>, event_count: i64) -> (u64, u64) {
+const STAMP_COLS: &str = "c.updated, c.name, c.archived, c.rev, c.project,
+    (SELECT coalesce(max(e.seq) + 1, 0) FROM chat_events e WHERE e.chat_id = c.id), c.id";
+
+/// What changes when a chat does, and how many events it has.
+fn row_to_stamp(r: &Row<'_>) -> rusqlite::Result<(u64, u64)> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    name.hash(&mut h);
-    archived.hash(&mut h);
-    updated.to_bits().hash(&mut h);
-    rev.hash(&mut h);
-    project.hash(&mut h);
-    (h.finish(), event_count.max(0) as u64)
+    r.get::<_, String>(1)?.hash(&mut h);
+    r.get::<_, bool>(2)?.hash(&mut h);
+    r.get::<_, f64>(0)?.to_bits().hash(&mut h);
+    r.get::<_, i64>(3)?.hash(&mut h);
+    r.get::<_, Option<String>>(4)?.hash(&mut h);
+    Ok((h.finish(), r.get::<_, i64>(5)?.max(0) as u64))
 }
 
 impl ChatDb {
     /// Preserve conversations, including their ids and messages, as normal chats.
-    pub fn release_legacy_chats(&self) -> Result<(), String> {
+    pub fn release_legacy_chats(&self) -> Result {
         if !self.db_path().is_file() && !self.has_legacy_json() { return Ok(()); }
         self.with_conn(false, true, |conn| {
             conn.execute("UPDATE chats SET persistent=0, agent_owner=NULL, rev=rev+1 WHERE persistent<>0 OR agent_owner IS NOT NULL", [])
-                .map(|_| ()).map_err(|e| e.to_string())
+                .map(|_| ()).str_err()
         })
     }
 
@@ -946,7 +794,7 @@ impl ChatDb {
     }
 
     pub fn for_dir(dir: &Path) -> Arc<Self> {
-        let mut reg = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
+        let mut reg = lock(&REGISTRY);
         if let Some(existing) = reg.get(dir) {
             return existing.clone();
         }
@@ -971,11 +819,6 @@ impl ChatDb {
         self.rev.fetch_add(1, Ordering::Relaxed);
     }
 
-    #[allow(dead_code)]
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
     pub fn db_path(&self) -> PathBuf {
         self.dir.join(DB_FILE)
     }
@@ -989,12 +832,12 @@ impl ChatDb {
         )
     }
 
-    fn with_conn<T>(&self, create_if_missing: bool, sync_legacy: bool, f: impl FnOnce(&mut Connection) -> Result<T, String>) -> Result<T, String> {
+    fn with_conn<T>(&self, create_if_missing: bool, sync_legacy: bool, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         let db_path = self.db_path();
         if !create_if_missing && !db_path.is_file() && !self.has_legacy_json() {
-            return Err("chats db does not exist".into());
+            bail!("chats db does not exist");
         }
-        let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&self.slot);
         let needs_open = match guard.as_ref() {
             None => true,
             Some(slot) => {
@@ -1034,11 +877,11 @@ impl ChatDb {
                     && (cfg!(test)
                         || slot
                             .last_legacy_sync
-                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(5))));
+                            .is_none_or(|t| t.elapsed() >= secs(5))));
             if should_sync {
                 slot.any_legacy = self.sync_legacy_locked(&mut slot.conn)?;
                 self.any_legacy.store(slot.any_legacy, Ordering::Relaxed);
-                slot.last_legacy_sync = Some(std::time::Instant::now());
+                slot.last_legacy_sync = Some(Instant::now());
             }
             slot.initial_synced = true;
             slot.last_dir_sig = Some(sig);
@@ -1046,26 +889,29 @@ impl ChatDb {
         f(&mut slot.conn)
     }
 
+    /// Reads with `f`: nothing when there is no database, or when it cannot be read.
+    fn look<T: Default>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> T { self.with_conn(false, true, f).unwrap_or_default() }
+
+    /// Changes one chat in a transaction of its own; true when `work` changed a row.
+    fn change(&self, chat_id: &str, work: impl FnOnce(&Transaction<'_>, &str) -> Result<usize>) -> bool {
+        let id = paths::base_name(chat_id);
+        self.look(|conn| {
+            let tx = conn.transaction().str_err()?;
+            let changed = work(&tx, &id)? > 0;
+            tx.commit().str_err()?;
+            if changed { self.bump_gen(); }
+            Ok(changed)
+        })
+    }
+
     fn has_legacy_json(&self) -> bool {
-        for sub in [None, Some("deleted"), Some("moved")] {
-            let d = match sub {
-                Some(s) => self.dir.join(s),
-                None => self.dir.clone(),
-            };
-            if let Ok(rd) = fs::read_dir(&d) {
-                for ent in rd.flatten() {
-                    if ent.path().extension().is_some_and(|e| e == "json") {
-                        return true;
-                    }
-                }
-            }
-        }
-        self.dir.join("_open.txt").is_file()
+        let any_in = |dir: &Path| fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.path().extension().is_some_and(|e| e == "json"));
+        any_in(&self.dir) || any_in(&self.dir.join("deleted")) || any_in(&self.dir.join("moved")) || self.dir.join("_open.txt").is_file()
     }
 
     /// Automatically imports any new or externally-modified legacy `.json` chat files and `_open.txt`.
     /// Returns `true` if any legacy `.json` files exist on disk in the watched folders.
-    fn sync_legacy_locked(&self, conn: &mut Connection) -> Result<bool, String> {
+    fn sync_legacy_locked(&self, conn: &mut Connection) -> Result<bool> {
         let mut candidates: Vec<(String, &'static str, PathBuf, i64, i64)> = Vec::new();
         for (prefix, state, folder) in [
             ("", "active", self.dir.clone()),
@@ -1078,34 +924,17 @@ impl ChatDb {
                 if !path.extension().is_some_and(|e| e == "json") {
                     continue;
                 }
-                let Some(fname) = path.file_name().and_then(|s| s.to_str()) else { continue };
+                let Some(fname) = path.name_text() else { continue };
                 let Some((mtime_ns, size)) = file_sig(&path) else { continue };
                 let rel = format!("{prefix}{fname}");
                 candidates.push((rel, state, path, mtime_ns, size));
             }
         }
 
-        let mut seen_rels: HashSet<String> = HashSet::new();
-        for (rel, _, _, _, _) in &candidates {
-            seen_rels.insert(rel.clone());
-        }
-
-        let mut known: HashMap<String, (i64, i64, String, bool)> = HashMap::new();
-        if let Ok(mut stmt) = conn.prepare_cached("SELECT rel_path, mtime_ns, size, chat_id, sqlite_touched FROM legacy_imports")
-            && let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)? != 0,
-                ))
-            })
-        {
-            for (rel, mt, sz, cid, touched) in rows.flatten() {
-                known.insert(rel, (mt, sz, cid, touched));
-            }
-        }
+        let seen_rels: HashSet<String> = candidates.iter().map(|c| c.0.clone()).collect();
+        let known: HashMap<String, (i64, i64, String, bool)> =
+            rows(conn, "SELECT rel_path, mtime_ns, size, chat_id, sqlite_touched FROM legacy_imports", [], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))
+                .unwrap_or_default().into_iter().collect();
 
         // If an externally-managed legacy active .json file was removed before SQLite ever touched it, remove its row too.
         let vanished: Vec<(String, String)> = known
@@ -1114,52 +943,32 @@ impl ChatDb {
             .map(|(rel, (_, _, cid, _))| (rel.clone(), cid.clone()))
             .collect();
         if !vanished.is_empty() {
-            let tx = conn.transaction().map_err(|e| format!("legacy vanish tx failed: {e}"))?;
+            let tx = conn.transaction().context("legacy vanish tx failed")?;
             for (rel, cid) in &vanished {
-                let _ = tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![cid]);
-                let _ = tx.execute("DELETE FROM chats WHERE id = ?1", params![cid]);
+                let _ = drop_chat_tx(&tx, cid);
                 let _ = tx.execute("DELETE FROM legacy_imports WHERE rel_path = ?1", params![rel]);
             }
-            tx.commit().map_err(|e| format!("legacy vanish commit failed: {e}"))?;
+            tx.commit().context("legacy vanish commit failed")?;
             self.bump_gen();
         }
 
         let any_legacy = !candidates.is_empty();
-        if !candidates.is_empty() {
-            let todo: Vec<_> = candidates
-                .into_iter()
-                .filter(|(rel, _, _, mt, sz)| {
-                    known.get(rel).is_none_or(|(kmt, ksz, _, _)| *kmt != *mt || *ksz != *sz)
-                })
-                .collect();
-
-            if !todo.is_empty() {
-                let tx = conn.transaction().map_err(|e| format!("legacy import tx failed: {e}"))?;
-                for (rel, state, path, mt, sz) in todo {
-                    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-                    let Ok(raw) = fs::read_to_string(&path) else { continue };
-                    let Ok(val) = serde_json::from_str::<Value>(&raw) else { continue };
-                    if !val.is_object() {
-                        continue;
-                    }
-                    let rec = ChatRecord::from_json(stem, state, &val);
-                    let events: Vec<Value> = val["events"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|e| e["kind"].is_string())
-                        .cloned()
-                        .collect();
-                    save_chat_events_tx(&tx, &rec, &events, 0, true)?;
-                    tx.execute(
-                        "INSERT OR REPLACE INTO legacy_imports (rel_path, mtime_ns, size, chat_id, sqlite_touched) VALUES (?1, ?2, ?3, ?4, 0)",
-                        params![rel, mt, sz, rec.id],
-                    )
-                    .map_err(|e| format!("record legacy import failed: {e}"))?;
-                }
-                tx.commit().map_err(|e| format!("legacy import commit failed: {e}"))?;
-                self.bump_gen();
+        let todo: Vec<_> = candidates.into_iter().filter(|(rel, _, _, mt, sz)| known.get(rel).is_none_or(|k| (k.0, k.1) != (*mt, *sz))).collect();
+        if !todo.is_empty() {
+            let tx = conn.transaction().context("legacy import tx failed")?;
+            for (rel, state, path, mt, sz) in todo {
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+                let Some(val) = read_json(&path).filter(Value::is_object) else { continue };
+                let rec = ChatRecord::from_json(stem, state, &val);
+                save_chat_events_tx(&tx, &rec, &events_in(&val), 0, &[], true)?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO legacy_imports (rel_path, mtime_ns, size, chat_id, sqlite_touched) VALUES (?1, ?2, ?3, ?4, 0)",
+                    params![rel, mt, sz, rec.id],
+                )
+                .context("record legacy import failed")?;
             }
+            tx.commit().context("legacy import commit failed")?;
+            self.bump_gen();
         }
 
         // One-time import of legacy `_open.txt` if present and not yet imported.
@@ -1170,30 +979,12 @@ impl ChatDb {
                 .optional()
                 .unwrap_or(None);
             if migrated.is_none() {
-                let ids: Vec<String> = fs::read_to_string(&open_txt)
-                    .unwrap_or_default()
-                    .lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                let tx = conn.transaction().map_err(|e| format!("open_txt import tx failed: {e}"))?;
+                let text = fs::read_to_string(&open_txt).unwrap_or_default();
+                let tx = conn.transaction().context("open_txt import tx failed")?;
                 let existing: i64 = tx.query_row("SELECT count(*) FROM open_chats", [], |r| r.get(0)).unwrap_or(0);
-                if existing == 0 {
-                    for (pos, cid) in ids.iter().enumerate() {
-                        tx.execute(
-                            "INSERT OR REPLACE INTO open_chats (pos, chat_id) VALUES (?1, ?2)",
-                            params![pos as i64, cid],
-                        )
-                        .map_err(|e| format!("insert open_chat failed: {e}"))?;
-                    }
-                }
-                tx.execute(
-                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('migrated_open_txt', '1')",
-                    [],
-                )
-                .map_err(|e| format!("record open_txt meta failed: {e}"))?;
-                tx.commit().map_err(|e| format!("open_txt import commit failed: {e}"))?;
+                let ids: Vec<String> = if existing == 0 { text.lines().trimmed().owned().collect() } else { Vec::new() };
+                write_open_tx(&tx, &ids)?;
+                tx.commit().context("open_txt import commit failed")?;
             }
         }
 
@@ -1201,16 +992,16 @@ impl ChatDb {
     }
 
     /// Saves a chat record and appends/replaces events from `clean_prefix..`.
-    pub fn save_chat(&self, rec: &ChatRecord, events: &[Value], clean_prefix: usize) -> Result<(), String> {
+    pub fn save_chat(&self, rec: &ChatRecord, events: &[Value], clean_prefix: usize) -> Result {
         let res = self.with_conn(true, false, |conn| {
             let any_legacy = self.any_legacy.load(Ordering::Relaxed);
-            let tx = conn.transaction().map_err(|e| format!("save_chat tx failed: {e}"))?;
+            let tx = conn.transaction().context("save_chat tx failed")?;
             let start = clean_prefix.min(events.len());
-            if !save_chat_events_tx(&tx, rec, &events[start..], start, any_legacy)? {
+            if !save_chat_events_tx(&tx, rec, &events[start..], start, &[], any_legacy)? {
                 // SQLite is missing rows before `clean_prefix`, so rewrite the full history.
-                save_chat_events_tx(&tx, rec, events, 0, any_legacy)?;
+                save_chat_events_tx(&tx, rec, events, 0, &[], any_legacy)?;
             }
-            tx.commit().map_err(|e| format!("save_chat commit failed: {e}"))
+            tx.commit().context("save_chat commit failed")
         });
         if res.is_ok() {
             self.bump_gen();
@@ -1218,18 +1009,19 @@ impl ChatDb {
         res
     }
 
-    /// Saves a chat header plus only its tail events (`start_seq..`), avoiding a full history clone.
+    /// Saves a chat header plus only its tail events (`start_seq..`) and those of the earlier ones that were changed
+    /// (`edits`), avoiding a full history clone.
     ///
     /// Returns `Ok(false)` when SQLite has fewer than `start_seq` rows, so the caller can fall back
     /// to [`Self::save_chat`] with the complete log.
-    pub fn save_chat_tail(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize) -> Result<bool, String> {
+    pub fn save_changes(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize, edits: &[(usize, Value)]) -> Result<bool> {
         let res = self.with_conn(true, false, |conn| {
             let any_legacy = self.any_legacy.load(Ordering::Relaxed);
-            let tx = conn.transaction().map_err(|e| format!("save_chat_tail tx failed: {e}"))?;
-            if !save_chat_events_tx(&tx, rec, tail_events, start_seq, any_legacy)? {
+            let tx = conn.transaction().context("save_changes tx failed")?;
+            if !save_chat_events_tx(&tx, rec, tail_events, start_seq, edits, any_legacy)? {
                 return Ok(false);
             }
-            tx.commit().map_err(|e| format!("save_chat_tail commit failed: {e}"))?;
+            tx.commit().context("save_changes commit failed")?;
             Ok(true)
         });
         if res.as_ref().is_ok_and(|&saved| saved) {
@@ -1238,33 +1030,19 @@ impl ChatDb {
         res
     }
 
+    #[cfg(test)]
+    pub fn save_chat_tail(&self, rec: &ChatRecord, tail_events: &[Value], start_seq: usize) -> Result<bool, String> {
+        self.save_changes(rec, tail_events, start_seq, &[])
+    }
+
     /// Saves a complete chat from a JSON object (used by `move_in` and tests).
-    pub fn save_chat_json(&self, id: &str, state: &str, d: &Value) -> Result<(), String> {
-        let rec = ChatRecord::from_json(id, state, d);
-        let events: Vec<Value> = d["events"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|e| e["kind"].is_string())
-            .cloned()
-            .collect();
-        self.save_chat(&rec, &events, 0)
+    pub fn save_chat_json(&self, id: &str, state: &str, d: &Value) -> Result {
+        self.save_chat(&ChatRecord::from_json(id, state, d), &events_in(d), 0)
     }
 
     pub fn exists_in_state(&self, chat_id: &str, state: &str) -> bool {
         let id = paths::base_name(chat_id);
-        self.with_conn(false, true, |conn| {
-            let hit: Option<i64> = conn
-                .query_row(
-                    "SELECT 1 FROM chats WHERE id = ?1 AND state = ?2",
-                    params![id, state],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            Ok(hit.is_some())
-        })
-        .unwrap_or(false)
+        self.look(|conn| conn.prepare_cached("SELECT 1 FROM chats WHERE id = ?1 AND state = ?2").and_then(|mut s| s.exists(params![id, state])).str_err())
     }
 
     pub fn exists_active(&self, chat_id: &str) -> bool {
@@ -1272,175 +1050,121 @@ impl ChatDb {
     }
 
     pub fn count_for_first_run(&self) -> usize {
-        self.with_conn(false, true, |conn| {
-            let n: i64 = conn
-                .query_row("SELECT count(*) FROM chats WHERE state = 'active' AND (persistent = 0 OR user_count > 0)", [], |r| r.get(0))
-                .map_err(|e| e.to_string())?;
-            Ok(n.max(0) as usize)
-        })
-        .unwrap_or(0)
+        let n: i64 = self.look(|conn| {
+            conn.query_row("SELECT count(*) FROM chats WHERE state = 'active' AND (persistent = 0 OR user_count > 0)", [], |r| r.get(0)).str_err()
+        });
+        n.max(0) as usize
     }
 
     /// Reads only the metadata row for an active chat (no event deserialization).
     pub fn read_meta(&self, chat_id: &str) -> Option<ChatRecord> {
         let id = paths::base_name(chat_id);
-        self.with_conn(false, true, |conn| {
-            let sql = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE id = ?1 AND state = 'active'");
-            conn.query_row(&sql, params![id], row_to_record)
-                .optional()
-                .map_err(|e| e.to_string())
-        })
-        .ok()
-        .flatten()
+        self.look(|conn| active_record(conn, &id))
     }
 
     /// Metadata rows for every chat (in any state) that still records a worktree.
     pub fn tree_records(&self) -> Vec<ChatRecord> {
-        self.with_conn(false, true, |conn| {
-            let sql = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE tree_json IS NOT NULL ORDER BY updated DESC");
-            let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-            let out = stmt
-                .query_map([], row_to_record)
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            Ok(out)
-        })
-        .unwrap_or_default()
+        self.look(|conn| rows(conn, &format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE tree_json IS NOT NULL ORDER BY updated DESC"), [], row_to_record))
     }
 
     /// Drops a chat's stale worktree pointer after that worktree was cleaned up (any chat state).
     /// `again`: the chat's next message gets a fresh worktree (one that worked in its lead's doesn't ask for its own).
     pub fn clear_tree_pointer(&self, chat_id: &str, expected: &str, again: bool) -> bool {
-        let id = paths::base_name(chat_id);
-        self.with_conn(false, true, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            let changed = tx
-                .execute(
-                    "UPDATE chats SET tree_json = NULL, tree_wanted = (?3 AND tree_borrowed = 0), tree_borrowed = 0, rev = rev + 1
-                     WHERE id = ?1 AND tree_json = ?2",
-                    params![id, expected, again],
-                )
-                .map_err(|e| e.to_string())?;
-            if changed > 0 {
-                let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![id]);
-            }
-            tx.commit().map_err(|e| e.to_string())?;
-            if changed > 0 {
-                self.bump_gen();
-            }
-            Ok(changed > 0)
+        self.change(chat_id, |tx, id| {
+            let sql = "UPDATE chats SET tree_json = NULL, tree_wanted = (?3 AND tree_borrowed = 0), tree_borrowed = 0, rev = rev + 1 WHERE id = ?1 AND tree_json = ?2";
+            let changed = tx.execute(sql, params![id, expected, again]).str_err()?;
+            Ok(touched(tx, id, changed))
         })
-        .unwrap_or(false)
     }
 
     /// Reads the full chat JSON (metadata + ordered events) for an active chat.
     pub fn read_chat_json(&self, chat_id: &str) -> Option<Value> {
         let id = paths::base_name(chat_id);
-        self.with_conn(false, true, |conn| {
-            let sql = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE id = ?1 AND state = 'active'");
-            let Some(rec) = conn.query_row(&sql, params![id], row_to_record).optional().map_err(|e| e.to_string())? else {
-                return Ok(None);
-            };
-            let mut stmt = conn
-                .prepare_cached("SELECT payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC")
-                .map_err(|e| e.to_string())?;
-            let events: Vec<Value> = stmt
-                .query_map(params![rec.id], |r| r.get::<_, String>(0))
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .filter_map(|s| serde_json::from_str::<Value>(&s).ok())
-                .collect();
-            Ok(Some(rec.to_full_json(events)))
+        self.look(|conn| {
+            let Some(rec) = active_record(conn, &id)? else { return Ok(None) };
+            let events: Vec<String> = rows(conn, "SELECT payload_json FROM chat_events WHERE chat_id = ?1 ORDER BY seq ASC", [&rec.id], |r| r.get(0))?;
+            Ok(Some(rec.to_full_json(events.iter().filter_map(|s| parse_json(s)).collect())))
         })
-        .ok()
-        .flatten()
     }
 
-    pub fn sessions(&self) -> HashSet<String> {
-        self.with_conn(false, true, |conn| {
-            let mut stmt = conn.prepare_cached("SELECT DISTINCT session FROM chats WHERE session IS NOT NULL AND session != ''").map_err(|e| e.to_string())?;
-            let out = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?.filter_map(Result::ok).collect();
-            Ok(out)
+    /// An active chat without its messages: its record, how many events it has, and its marks with their places.
+    pub fn read_outline(&self, chat_id: &str) -> Option<(ChatRecord, usize, Vec<(usize, Value)>)> {
+        let rec = self.read_meta(chat_id)?;
+        self.with_conn(false, false, |conn| {
+            let len = event_count(conn, &rec.id)?;
+            let mut stmt = conn
+                .prepare_cached(&format!("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND kind IN {MARKS} ORDER BY seq"))
+                .str_err()?;
+            let mut rows = stmt.query(params![rec.id]).str_err()?;
+            let mut marks = Vec::new();
+            while let Ok(Some(r)) = rows.next() {
+                if let (Ok(at), Ok(kind), Ok(payload)) = (r.get::<_, u32>(0), r.get_ref(1), r.get_ref(2))
+                    && let (Ok(kind), Ok(payload)) = (kind.as_str(), payload.as_str())
+                    && let Some(mark) = mark_of(kind, payload)
+                {
+                    marks.push((at as usize, mark));
+                }
+            }
+            Ok(Some((rec, len, marks)))
         })
         .unwrap_or_default()
+    }
+
+    /// The events of a chat from place `from` up to `to`; one that is not there or cannot be read is null.
+    pub fn read_events(&self, chat_id: &str, from: usize, to: usize) -> Result<Vec<Value>> {
+        self.with_conn(false, false, |conn| {
+            let mut out = vec![Value::Null; to.saturating_sub(from)];
+            let mut stmt = conn
+                .prepare_cached("SELECT seq, payload_json FROM chat_events WHERE chat_id = ?1 AND seq >= ?2 AND seq < ?3 ORDER BY seq")
+                .str_err()?;
+            let mut rows = stmt.query(params![chat_id, from as i64, to as i64]).str_err()?;
+            while let Some(r) = rows.next().str_err()? {
+                if let (Ok(at), Ok(payload)) = (r.get::<_, u32>(0), r.get_ref(1)) && let Ok(payload) = payload.as_str() {
+                    out[at as usize - from] = serde_json::from_str(payload).unwrap_or_default();
+                }
+            }
+            Ok(out)
+        })
+    }
+
+    /// The `most` messages (the user's and the AI's) nearest to place `at` of a chat, on one side of it, nearest first.
+    pub fn messages_near(&self, chat_id: &str, at: usize, later: bool, most: usize) -> Vec<(usize, String, String)> {
+        let (side, order) = if later { (">", "ASC") } else { ("<", "DESC") };
+        self.with_conn(false, false, |conn| {
+            let mut stmt = conn.prepare_cached(&format!("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND seq {side} ?2 AND kind IN ('user', 'text') ORDER BY seq {order}")).str_err()?;
+            let rows = stmt.query_map(params![chat_id, at as i64], |r| Ok((r.get::<_, u32>(0)?, r.get(1)?, r.get::<_, String>(2)?))).str_err()?;
+            let text = |payload: String| parse_json(&payload)?.str("text").nonblank().owned();
+            Ok(rows.flatten().filter_map(|(at, kind, payload)| Some((at as usize, kind, text(payload)?))).take(most).collect())
+        })
+        .unwrap_or_default()
+    }
+
+    /// Take in chat files that were put in the folder, or changed there, since the last look.
+    pub fn take_in_files(&self) { let _ = self.with_conn(false, true, |_| Ok(())); }
+
+    pub fn sessions(&self) -> HashSet<String> {
+        self.look(|conn| rows(conn, "SELECT DISTINCT session FROM chats WHERE session IS NOT NULL AND session != ''", [], |r| r.get(0))).into_iter().collect()
     }
 
     /// Reads all active chats with their `(id, updated)` pairs, newest first.
-    #[allow(dead_code)]
     pub fn list_active_ids(&self) -> Vec<(String, f64)> {
-        self.with_conn(false, true, |conn| {
-            let mut stmt = conn
-                .prepare_cached("SELECT id, updated FROM chats WHERE state = 'active' ORDER BY updated DESC")
-                .map_err(|e| e.to_string())?;
-            let out = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            Ok(out)
-        })
-        .unwrap_or_default()
+        self.look(|conn| rows(conn, "SELECT id, updated FROM chats WHERE state = 'active' ORDER BY updated DESC", [], |r| Ok((r.get(0)?, r.get(1)?))))
     }
 
     /// Returns `(id, stamp)` for every active chat in one SQL query (used by `chat_index`).
     pub fn list_active_stamps(&self) -> Vec<(String, (u64, u64))> {
-        self.with_conn(false, true, |conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT c.id, c.updated, c.name, c.archived, c.rev, c.project,
-                            (SELECT count(*) FROM chat_events e WHERE e.chat_id = c.id)
-                     FROM chats c
-                     WHERE c.state = 'active'",
-                )
-                .map_err(|e| e.to_string())?;
-            let out = stmt
-                .query_map([], |r| {
-                    let id: String = r.get(0)?;
-                    let upd: f64 = r.get(1)?;
-                    let name: String = r.get(2)?;
-                    let arch: i64 = r.get(3)?;
-                    let rev: i64 = r.get(4)?;
-                    let proj: Option<String> = r.get(5)?;
-                    let cnt: i64 = r.get(6)?;
-                    Ok((id, stamp_from_fields(upd, &name, arch != 0, rev, proj.as_deref(), cnt)))
-                })
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            Ok(out)
-        })
-        .unwrap_or_default()
+        self.look(|conn| rows(conn, &format!("SELECT {STAMP_COLS} FROM chats c WHERE c.state = 'active'"), [], |r| Ok((r.get(6)?, row_to_stamp(r)?))))
     }
 
     /// Returns the stamp for one active chat (or `None` if absent/inactive).
     pub fn chat_stamp(&self, chat_id: &str) -> Option<(u64, u64)> {
         let id = paths::base_name(chat_id);
-        self.with_conn(false, true, |conn| {
-            conn.query_row(
-                "SELECT c.updated, c.name, c.archived, c.rev, c.project,
-                        (SELECT count(*) FROM chat_events e WHERE e.chat_id = c.id)
-                 FROM chats c
-                 WHERE c.id = ?1 AND c.state = 'active'",
-                params![id],
-                |r| {
-                    let upd: f64 = r.get(0)?;
-                    let name: String = r.get(1)?;
-                    let arch: i64 = r.get(2)?;
-                    let rev: i64 = r.get(3)?;
-                    let proj: Option<String> = r.get(4)?;
-                    let cnt: i64 = r.get(5)?;
-                    Ok(stamp_from_fields(upd, &name, arch != 0, rev, proj.as_deref(), cnt))
-                },
-            )
-            .optional()
-            .map_err(|e| e.to_string())
-        })
-        .ok()
-        .flatten()
+        let sql = format!("SELECT {STAMP_COLS} FROM chats c WHERE c.id = ?1 AND c.state = 'active'");
+        self.look(|conn| conn.prepare_cached(&sql).and_then(|mut s| s.query_row([id], row_to_stamp).optional()).str_err())
     }
 
     /// Reads the raw ordered `payload_json` strings for one active chat's events.
+    #[cfg(test)]
     pub fn read_chat_event_payloads(&self, chat_id: &str) -> Option<Vec<String>> {
         let id = paths::base_name(chat_id);
         self.with_conn(false, false, |conn| {
@@ -1468,290 +1192,110 @@ impl ChatDb {
     /// Lists saved chat summaries (excluding open IDs, persistent chats, and server-agent-owned chats).
     pub fn list_summaries(&self, state: &str, open: &[String], archived: Option<bool>) -> Vec<Value> {
         let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
-        self.with_conn(false, true, |conn| {
-            query_summaries_locked(conn, state, &open_set, archived)
-        })
-        .unwrap_or_default()
+        self.look(|conn| query_summaries_locked(conn, state, &open_set, archived))
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn list_split_summaries(&self, open: &[String]) -> (Vec<Value>, Vec<Value>) {
-        let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
-        self.with_conn(false, true, |conn| {
-            let active = query_summaries_locked(conn, "active", &open_set, Some(false))?;
-            let archived = query_summaries_locked(conn, "active", &open_set, Some(true))?;
-            Ok((active, archived))
-        })
-        .unwrap_or_default()
+        let (active, archived, _) = self.list_history_bundle(open);
+        (active, archived)
     }
 
     /// Fetches active, archived, and deleted chat summaries in a single SQLite connection lock.
     pub fn list_history_bundle(&self, open: &[String]) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
         let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
-        let empty_set: HashSet<&str> = HashSet::new();
-        self.with_conn(false, true, |conn| {
+        self.look(|conn| {
             let active = query_summaries_locked(conn, "active", &open_set, Some(false))?;
             let archived = query_summaries_locked(conn, "active", &open_set, Some(true))?;
-            let deleted = query_summaries_locked(conn, "deleted", &empty_set, None)?;
+            let deleted = query_summaries_locked(conn, "deleted", &HashSet::new(), None)?;
             Ok((active, archived, deleted))
         })
-        .unwrap_or_default()
     }
 
     /// Updates a single metadata field on an active saved chat without rewriting its events.
     pub fn update_field(&self, chat_id: &str, key: &str, value: &Value) -> bool {
-        let id = paths::base_name(chat_id);
-        self.with_conn(false, true, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            let changed = match key {
-                "pinned" => tx.execute(
-                    "UPDATE chats SET pinned = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                    params![id, i64::from(value.as_bool().unwrap_or(false))],
-                ),
-                "archived" => tx.execute(
-                    "UPDATE chats SET archived = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                    params![id, i64::from(value.as_bool().unwrap_or(false))],
-                ),
-                "persistent" => tx.execute(
-                    "UPDATE chats SET persistent = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                    params![id, i64::from(value.as_bool().unwrap_or(false))],
-                ),
-                "agent_owner" => {
-                    let owner = value.as_str().map(str::trim).filter(|s| !s.is_empty());
-                    tx.execute(
-                        "UPDATE chats SET agent_owner = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                        params![id, owner],
-                    )
-                }
-                "name" => {
-                    let name = value.as_str().filter(|s| !s.is_empty()).unwrap_or("Chat");
-                    let n = tx.execute(
-                        "UPDATE chats SET name = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                        params![id, name],
-                    );
-                    if n.as_ref().is_ok_and(|&c| c > 0) {
-                        let _ = tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1 AND seq = -1", params![id]);
-                        let _ = tx.execute(
-                            "INSERT INTO chat_fts (chat_id, seq, kind, body) VALUES (?1, -1, 'title', ?2)",
-                            params![id, name],
-                        );
-                    }
-                    n
-                }
-                "unread" => {
-                    let Some(on) = value.as_bool() else { return Ok(false) };
-                    tx.execute(
-                        "UPDATE chats SET unread = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                        params![id, i64::from(on)],
-                    )
-                }
-                "snooze_until" => {
-                    let Some(t) = value.as_f64().filter(|t| t.is_finite() && *t >= 0.0) else { return Ok(false) };
-                    let v = if t > 0.0 { t } else { 0.0 };
-                    tx.execute(
-                        "UPDATE chats SET snooze_until = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                        params![id, v],
-                    )
-                }
-                "group" => {
-                    let grp: Option<String> = match value {
-                        Value::Null => None,
-                        Value::String(s) => Some(crate::agents::group_name(s)),
-                        _ => return Ok(false),
-                    };
-                    tx.execute(
-                        "UPDATE chats SET chat_group = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                        params![id, grp],
-                    )
-                }
-                "root" => {
-                    let root = value.as_str().filter(|s| !s.is_empty());
-                    tx.execute(
-                        "UPDATE chats SET root = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                        params![id, root],
-                    )
-                }
-                "tree_wanted" => {
-                    let Some(on) = value.as_bool() else { return Ok(false) };
-                    tx.execute(
-                        "UPDATE chats SET tree_wanted = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'",
-                        params![id, i64::from(on)],
-                    )
-                }
-                _ => return Ok(false),
+        self.change(chat_id, |tx, id| {
+            let flag = value.as_bool().map(|on| Cell::from(on));
+            let (column, to) = match key {
+                "pinned" | "archived" | "persistent" => (key, flag.or(Some(false.into()))),
+                "unread" | "tree_wanted" => (key, flag),
+                "agent_owner" => (key, Some(value.as_str().trimmed().owned().into())),
+                "root" => (key, Some(value.as_str().nonempty().owned().into())),
+                "name" => (key, Some(value.as_str().nonempty().unwrap_or("Chat").to_string().into())),
+                "snooze_until" => (key, value.as_f64().filter(|t| t.is_finite() && *t >= 0.0).map(|t| if t > 0.0 { t } else { 0.0 }.into())),
+                "group" => ("chat_group", match value {
+                    Value::Null => Some(Cell::Null),
+                    Value::String(s) => Some(agents::group_name(s).into()),
+                    _ => None,
+                }),
+                _ => (key, None),
+            };
+            let Some(to) = to else { return Ok(0) };
+            let changed = tx.execute(&format!("UPDATE chats SET {column} = ?2, rev = rev + 1 WHERE id = ?1 AND state = 'active'"), params![id, to]).str_err()?;
+            if changed > 0 && let ("name", Cell::Text(name)) = (key, &to) {
+                let _ = forget_words(tx, id, -1..=-1).and_then(|()| index_words(tx, id, -1, "title", name));
             }
-            .map_err(|e| e.to_string())?;
-            if changed > 0 {
-                let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![id]);
-            }
-            tx.commit().map_err(|e| e.to_string())?;
-            if changed > 0 {
-                self.bump_gen();
-            }
-            Ok(changed > 0)
+            Ok(touched(tx, id, changed))
         })
-        .unwrap_or(false)
     }
 
     /// Transitions a chat between `'active'`, `'deleted'`, and `'moved'`, keeping `chat_fts` consistent.
     pub fn transition_state(&self, chat_id: &str, from_state: &str, to_state: &str) -> bool {
-        let id = paths::base_name(chat_id);
-        self.with_conn(false, true, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            let changed = tx
-                .execute(
-                    "UPDATE chats SET state = ?3 WHERE id = ?1 AND state = ?2",
-                    params![id, from_state, to_state],
-                )
-                .map_err(|e| e.to_string())?;
+        self.change(chat_id, |tx, id| {
+            let changed = tx.execute("UPDATE chats SET state = ?3 WHERE id = ?1 AND state = ?2", params![id, from_state, to_state]).str_err()?;
             if changed > 0 {
-                if to_state == "active" {
-                    rebuild_fts_for_chat_tx(&tx, &id)?;
-                } else {
-                    tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![id])
-                        .map_err(|e| e.to_string())?;
-                }
-                let _ = tx.execute("UPDATE legacy_imports SET sqlite_touched = 1 WHERE chat_id = ?1", params![id]);
+                if to_state == "active" { rebuild_fts_for_chat_tx(tx, id)?; } else { forget_words(tx, id, ALL_ROWS)?; }
             }
-            tx.commit().map_err(|e| e.to_string())?;
-            if changed > 0 {
-                self.bump_gen();
-            }
-            Ok(changed > 0)
+            Ok(touched(tx, id, changed))
         })
-        .unwrap_or(false)
     }
 
     /// Permanently deletes a chat (and cascades its `chat_events` and `chat_fts` rows).
-    pub fn purge_chat(&self, chat_id: &str) -> bool {
-        let id = paths::base_name(chat_id);
-        self.with_conn(false, true, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            let _ = tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![id]);
-            let changed = tx
-                .execute("DELETE FROM chats WHERE id = ?1", params![id])
-                .map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())?;
-            if changed > 0 {
-                self.bump_gen();
-            }
-            Ok(changed > 0)
-        })
-        .unwrap_or(false)
-    }
+    pub fn purge_chat(&self, chat_id: &str) -> bool { self.change(chat_id, drop_chat_tx) }
 
     /// Purges expired saved non-persistent helper chats (plus any legacy `.json` files for them).
     pub fn purge_saved_helpers(&self, open: &[String], now: f64, max_age_secs: f64, gemini_helper_role: &str) -> Vec<String> {
         let open_set: HashSet<&str> = open.iter().map(String::as_str).collect();
-        self.with_conn(false, true, |conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT id, role, updated FROM chats
-                     WHERE state = 'active' AND persistent = 0 AND (parent IS NOT NULL OR team IS NOT NULL)",
-                )
-                .map_err(|e| e.to_string())?;
-            let candidates: Vec<(String, Option<String>, f64)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-
-            let mut doomed = Vec::new();
-            for (id, role, updated) in candidates {
-                if open_set.contains(id.as_str()) {
-                    continue;
-                }
-                let expired = max_age_secs <= 0.0
-                    || role.as_deref() == Some(gemini_helper_role)
-                    || (now - updated) >= max_age_secs;
-                if expired {
-                    doomed.push(id);
-                }
-            }
-            if doomed.is_empty() {
-                return Ok(Vec::new());
-            }
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            for id in &doomed {
-                let _ = tx.execute("DELETE FROM chat_fts WHERE chat_id = ?1", params![id]);
-                let _ = tx.execute("DELETE FROM chats WHERE id = ?1", params![id]);
-            }
-            tx.commit().map_err(|e| e.to_string())?;
+        self.look(|conn| {
+            let helpers: Vec<(String, Option<String>, f64)> = rows(conn,
+                "SELECT id, role, updated FROM chats
+                 WHERE state = 'active' AND persistent = 0 AND (parent IS NOT NULL OR team IS NOT NULL)",
+                [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            let expired = |role: Option<&str>, updated: f64| max_age_secs <= 0.0 || role == Some(gemini_helper_role) || (now - updated) >= max_age_secs;
+            let doomed: Vec<String> = helpers.into_iter()
+                .filter(|(id, role, updated)| !open_set.contains(id.as_str()) && expired(role.as_deref(), *updated))
+                .map(|(id, ..)| id).collect();
+            if doomed.is_empty() { return Ok(doomed); }
+            let tx = conn.transaction().str_err()?;
+            for id in &doomed { let _ = drop_chat_tx(&tx, id); }
+            tx.commit().str_err()?;
             self.bump_gen();
             Ok(doomed)
         })
-        .unwrap_or_default()
     }
 
     /// Persists the ordered list of open top-level chat IDs.
-    pub fn save_open_ids(&self, ids: &[String]) -> Result<(), String> {
+    pub fn save_open_ids(&self, ids: &[String]) -> Result {
         self.with_conn(true, false, |conn| {
-            let tx = conn.transaction().map_err(|e| e.to_string())?;
-            tx.execute("DELETE FROM open_chats", []).map_err(|e| e.to_string())?;
-            for (pos, id) in ids.iter().enumerate() {
-                tx.execute(
-                    "INSERT INTO open_chats (pos, chat_id) VALUES (?1, ?2)",
-                    params![pos as i64, id],
-                )
-                .map_err(|e| e.to_string())?;
-            }
-            tx.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('migrated_open_txt', '1')",
-                [],
-            )
-            .map_err(|e| e.to_string())?;
-            tx.commit().map_err(|e| e.to_string())
+            let tx = conn.transaction().str_err()?;
+            tx.execute("DELETE FROM open_chats", []).str_err()?;
+            write_open_tx(&tx, ids)?;
+            tx.commit().str_err()
         })
     }
 
     /// Returns the ordered list of previously open top-level non-helper chat IDs.
     pub fn load_open_ids(&self) -> Vec<String> {
-        self.with_conn(false, true, |conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT o.chat_id
-                     FROM open_chats o
-                     LEFT JOIN chats c ON c.id = o.chat_id AND c.state = 'active'
-                     WHERE c.parent IS NULL AND c.team IS NULL
-                     ORDER BY o.pos ASC",
-                )
-                .map_err(|e| e.to_string())?;
-            let out = stmt
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            Ok(out)
-        })
-        .unwrap_or_default()
-    }
-
-    /// Lists top-level saved chats named `"Director"` (case-insensitive), newest first.
-    #[allow(dead_code)]
-    pub fn find_director_chats(&self) -> Vec<(f64, String)> {
-        self.with_conn(false, true, |conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT updated, id FROM chats
-                     WHERE state = 'active'
-                       AND lower(trim(name)) = 'director'
-                       AND parent IS NULL AND team IS NULL
-                     ORDER BY updated DESC",
-                )
-                .map_err(|e| e.to_string())?;
-            let out = stmt
-                .query_map([], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|e| e.to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            Ok(out)
-        })
-        .unwrap_or_default()
+        let sql = "SELECT o.chat_id
+                   FROM open_chats o
+                   LEFT JOIN chats c ON c.id = o.chat_id AND c.state = 'active'
+                   WHERE c.parent IS NULL AND c.team IS NULL
+                   ORDER BY o.pos ASC";
+        self.look(|conn| rows(conn, sql, [], |r| r.get(0)))
     }
 
     /// Runs an FTS5 query across `chat_fts` joined with active `chats`, returning candidate hits.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn query_fts(&self, fts_match: &str, limit: usize) -> Vec<FtsHit> {
         if limit == 0 || fts_match.trim().is_empty() {
             return Vec::new();
@@ -1794,33 +1338,9 @@ impl ChatDb {
         words: &[String],
         max_chats: usize,
     ) -> Vec<(ChatRecord, Vec<(usize, String, String)>)> {
-        let alnum_tokens = |term: &str| -> Vec<String> {
-            let mut out = Vec::new();
-            let mut cur = String::new();
-            for ch in term.chars() {
-                if ch.is_alphanumeric() {
-                    cur.push(ch);
-                } else if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            if !cur.is_empty() {
-                out.push(cur);
-            }
-            out
-        };
-        let mut fts_clauses: Vec<String> = Vec::new();
-        for phrase in phrases {
-            let tokens = alnum_tokens(phrase);
-            if !tokens.is_empty() {
-                fts_clauses.push(db::fts5_quote(&tokens.join(" ")));
-            }
-        }
-        for word in words {
-            for tok in alnum_tokens(word) {
-                fts_clauses.push(format!("{}*", db::fts5_quote(&tok)));
-            }
-        }
+        let tokens = |term: &str| -> Vec<String> { term.split(|c: char| !c.is_alphanumeric()).nonempty().owned().collect() };
+        let phrases_as_words = phrases.iter().map(|p| tokens(p).join(" ")).nonempty().map(|p| db::fts5_quote(&p));
+        let fts_clauses: Vec<String> = phrases_as_words.chain(words.iter().flat_map(|w| tokens(w)).map(|t| format!("{}*", db::fts5_quote(&t)))).collect();
         // Use FTS5 phrase/prefix matching first, and fall back cleanly to LIKE scan if any query term could match
         // mid-word (e.g. "needle" in "rareneedle") or punctuation.
         let like_terms: Vec<String> = phrases
@@ -1829,35 +1349,31 @@ impl ChatDb {
             .map(|t| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")))
             .collect();
 
-        self.with_conn(false, true, |conn| {
+        self.look(|conn| {
             // Fast path: get candidate chat_ids via FTS5 first (using phrase/prefix match), then check if any
             // non-FTS substring matches exist via SQLite LIKE on active chats.
             let mut chat_ids: Vec<String> = Vec::new();
-            let mut seen = HashSet::new();
-
+            let mut take = |sql: &str, what: &str, most: usize| {
+                for id in rows(conn, sql, params![what, most as i64], |r| r.get(0)).unwrap_or_default() {
+                    if !chat_ids.contains(&id) { chat_ids.push(id); }
+                }
+                chat_ids.len()
+            };
+            let mut found = 0;
             if !fts_clauses.is_empty() {
-                let q = fts_clauses.join(" AND ");
-                if let Ok(mut stmt) = conn.prepare_cached(
+                found = take(
                     "SELECT DISTINCT c.id, c.updated
                      FROM chat_fts f
                      JOIN chats c ON c.id = f.chat_id
                      WHERE chat_fts MATCH ?1 AND c.state = 'active' AND f.kind IN ('title', 'user', 'text')
                      ORDER BY c.updated DESC
                      LIMIT ?2",
-                ) && let Ok(rows) = stmt.query_map(params![q, (max_chats * 2) as i64], |r| r.get::<_, String>(0))
-                {
-                    for id in rows.flatten() {
-                        if seen.insert(id.clone()) {
-                            chat_ids.push(id);
-                        }
-                    }
-                }
+                    &fts_clauses.join(" AND "), max_chats * 2,
+                );
             }
-
             // Fallback/supplement for mid-word substring matches or punctuation-only queries.
-            if chat_ids.len() < max_chats && !like_terms.is_empty() {
-                let first_like = &like_terms[0];
-                if let Ok(mut stmt) = conn.prepare_cached(
+            if found < max_chats && let Some(first_like) = like_terms.first() {
+                take(
                     "SELECT DISTINCT c.id, c.updated
                      FROM chats c
                      LEFT JOIN chat_events e ON e.chat_id = c.id AND e.kind IN ('user', 'text')
@@ -1865,49 +1381,22 @@ impl ChatDb {
                        AND (lower(c.name) LIKE ?1 ESCAPE '\\' OR lower(e.payload_json) LIKE ?1 ESCAPE '\\')
                      ORDER BY c.updated DESC
                      LIMIT ?2",
-                ) && let Ok(rows) = stmt.query_map(params![first_like, (max_chats * 3) as i64], |r| r.get::<_, String>(0))
-                {
-                    for id in rows.flatten() {
-                        if seen.insert(id.clone()) {
-                            chat_ids.push(id);
-                        }
-                    }
-                }
-            }
-
-            if chat_ids.is_empty() {
-                return Ok(Vec::new());
+                    first_like, max_chats * 3,
+                );
             }
 
             let mut results = Vec::with_capacity(chat_ids.len());
-            let sql_meta = format!("SELECT {SELECT_CHAT_COLS} FROM chats WHERE id = ?1 AND state = 'active'");
-            let mut stmt_meta = conn.prepare_cached(&sql_meta).map_err(|e| e.to_string())?;
-            let mut stmt_ev = conn
-                .prepare_cached("SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND kind IN ('user', 'text') ORDER BY seq ASC")
-                .map_err(|e| e.to_string())?;
-
             for cid in chat_ids {
-                let Some(rec) = stmt_meta.query_row(params![cid], row_to_record).optional().map_err(|e| e.to_string())? else {
-                    continue;
-                };
-                let msgs: Vec<(usize, String, String)> = stmt_ev
-                    .query_map(params![rec.id], |r| {
-                        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-                    })
-                    .map_err(|e| e.to_string())?
-                    .filter_map(Result::ok)
-                    .filter_map(|(seq, kind, payload)| {
-                        let ev: Value = serde_json::from_str(&payload).ok()?;
-                        let text = ev["text"].as_str()?.to_string();
-                        Some((seq.max(0) as usize, kind, text))
-                    })
-                    .collect();
+                let Some(rec) = active_record(conn, &cid)? else { continue };
+                let said: Vec<(i64, String, String)> = rows(conn,
+                    "SELECT seq, kind, payload_json FROM chat_events WHERE chat_id = ?1 AND kind IN ('user', 'text') ORDER BY seq ASC",
+                    [&rec.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                let msgs = said.into_iter().filter_map(|(seq, kind, payload)| Some((seq.max(0) as usize, kind, parse_json(&payload)?.owned("text")?))).collect();
                 results.push((rec, msgs));
             }
-            results.sort_by(|a, b| b.0.updated.total_cmp(&a.0.updated));
+            results.sort_by(|a: &(ChatRecord, _), b| b.0.updated.total_cmp(&a.0.updated));
             Ok(results)
         })
-        .unwrap_or_default()
     }
 }
 

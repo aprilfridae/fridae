@@ -14,9 +14,9 @@ mod pulls;
 mod swarm;
 pub(super) use swarm::failure_label as swarm_failure_label;
 
-use serde_json::{Map, Value, json};
+use crate::prelude::*;
 
-use super::{Access, Failure, Hints, Labels, Summary, ToolDef, fail};
+use super::{Access, Failure, Hints, Labels, Summary, ToolDef, invalid};
 
 /// Every tool, in the order tools/list shows them.
 pub fn defs() -> Vec<ToolDef> {
@@ -44,7 +44,7 @@ const NOW_BYTES: usize = 2_000;
 /// ids, so the AI can act without listing first. Read as `project_list` and `chat_list` read them for this chat (the
 /// same access), newest chats first. Names, ids, links and AIs only: no key, no path.
 pub fn now_text(scope: &super::keys::Scope) -> String {
-    let flag = std::sync::atomic::AtomicBool::new(false);
+    let flag = AtomicBool::new(false);
     let call = super::Call::new(scope, &flag, super::exposure::Mode::Full);
     let arg = |v: Value| v.as_object().cloned().unwrap_or_default();
     let projects = projects::list(&call, &arg(json!({"limit": 100}))).ok().and_then(|v| v["projects"].as_array().cloned()).unwrap_or_default();
@@ -61,18 +61,17 @@ fn sanitize_now_text(raw: &str) -> String {
 
 /// The block itself: up to `NOW_MOST` of each, within `NOW_BYTES`, and how many more there are.
 pub fn now_block(projects: &[Value], chats: &[Value], current: &str) -> String {
-    let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").replace(['\n', '\r'], " ");
-    let clean = |v: &Value, k: &str| sanitize_now_text(v[k].as_str().unwrap_or(""));
+    let s = |v: &Value, k: &str| v.text(k).replace(['\n', '\r'], " ");
+    let clean = |v: &Value, k: &str| sanitize_now_text(v.text(k));
     let project_lines: Vec<String> = projects.iter().map(|p| format!("- {} · {} · {}", clean(p, "name"), s(p, "projectId"), s(p, "link"))).collect();
     let chat_lines: Vec<String> = chats
         .iter()
         .map(|c| {
             let id = s(c, "chatId");
             let title = if id == current { "(this chat)".to_string() } else { clean(c, "title") };
-            let project = c["projectId"].as_str().unwrap_or("no project");
-            let where_suffix = c["machineName"]
-                .as_str()
-                .filter(|m| !m.is_empty())
+            let project = c.str("projectId").unwrap_or("no project");
+            let where_suffix = c.str("machineName")
+                .nonempty()
                 .map(|m| format!(" · on {}", sanitize_now_text(m)))
                 .unwrap_or_default();
             format!("- {title} · {id} · {project} · {}{where_suffix}", s(c, "ai"))
@@ -124,30 +123,30 @@ pub fn now_block(projects: &[Value], chats: &[Value], current: &str) -> String {
 /// project not (no project) but i should also be able to tell you to create chats under another project").
 pub(crate) fn default_project(caller: &super::access::Caller) -> Option<String> {
     caller.agent.project().or_else(|| {
-        crate::agents::is_protected_standing_chat(&caller.agent.id)
-            .then(|| crate::projects::list().into_iter().find_map(|p| p["path"].as_str().map(str::to_string)))
+        agents::is_protected_standing_chat(&caller.agent.id)
+            .then(|| crate::projects::list().into_iter().find_map(|p| p.owned("path")))
             .flatten()
     })
 }
 
 /// A project's name as the user sees it, to find the same project on another computer.
 pub(crate) fn project_name(path: &str) -> Option<String> {
-    crate::projects::describe(path)["name"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)
+    crate::projects::describe(path).filled("name").map(str::to_string)
 }
 
-pub(crate) fn reads(_: &Map<String, Value>) -> Access {
+pub(crate) fn reads(_: &Object) -> Access {
     Access::Reads
 }
 
-pub(crate) fn writes_threads(_: &Map<String, Value>) -> Access {
+pub(crate) fn writes_threads(_: &Object) -> Access {
     Access::WritesThreads
 }
 
-pub(crate) fn starts_threads(_: &Map<String, Value>) -> Access {
+pub(crate) fn starts_threads(_: &Object) -> Access {
     Access::StartsThreads
 }
 
-pub(crate) fn writes_environment(_: &Map<String, Value>) -> Access {
+pub(crate) fn writes_environment(_: &Object) -> Access {
     Access::WritesEnvironment
 }
 
@@ -168,61 +167,75 @@ pub(crate) fn cut(s: &str, max: usize) -> String {
 }
 
 /// A string argument, trimmed; None when missing or empty.
-pub(crate) fn text<'a>(args: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
-    args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+pub(crate) fn text<'a>(args: &'a Object, key: &str) -> Option<&'a str> {
+    args.filled(key)
 }
 
 /// A string argument that must be a string when given.
-pub(crate) fn opt_text(args: &Map<String, Value>, key: &str) -> Result<Option<String>, Failure> {
+pub(crate) fn opt_text(args: &Object, key: &str) -> Result<Option<String>, Failure> {
     match args.get(key) {
         None => Ok(None),
         Some(Value::String(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(fail("invalid_request", format!("`{key}` must be a string."))),
+        Some(_) => Err(invalid(format!("`{key}` must be a string."))),
     }
 }
 
+/// The text that `key` must hold; `missing` says so.
+pub(crate) fn need<'a>(args: &'a Object, key: &str, missing: &str) -> Result<&'a str, Failure> {
+    text(args, key).ok_or_else(|| invalid(missing))
+}
+
+pub(crate) fn put_opt<T: serde::Serialize>(body: &mut Object, key: &str, val: Option<T>) {
+    if let Some(v) = val { body.set(key, json!(v)); }
+}
+
+/// An answer of the app's own API, or its error (`fallback` when it gives none).
+pub(crate) fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
+    if res["ok"] == true { Ok(res) } else { Err(invalid(res.str("error").unwrap_or(fallback))) }
+}
+
 /// A true/false argument that must be one when given.
-pub(crate) fn opt_bool(args: &Map<String, Value>, key: &str) -> Result<Option<bool>, Failure> {
+pub(crate) fn opt_bool(args: &Object, key: &str) -> Result<Option<bool>, Failure> {
     match args.get(key) {
         None => Ok(None),
         Some(Value::Bool(b)) => Ok(Some(*b)),
-        Some(_) => Err(fail("invalid_request", format!("`{key}` must be true or false."))),
+        Some(_) => Err(invalid(format!("`{key}` must be true or false."))),
     }
 }
 
 /// A whole-number argument within `lo..=hi` when given.
-pub(crate) fn opt_int(args: &Map<String, Value>, key: &str, lo: i64, hi: i64) -> Result<Option<i64>, Failure> {
+pub(crate) fn opt_int(args: &Object, key: &str, lo: i64, hi: i64) -> Result<Option<i64>, Failure> {
     match args.get(key) {
         None => Ok(None),
         Some(v) => match v.as_i64() {
             Some(n) if (lo..=hi).contains(&n) => Ok(Some(n)),
-            _ => Err(fail("invalid_request", format!("`{key}` must be a whole number from {lo} to {hi}."))),
+            _ => Err(invalid(format!("`{key}` must be a whole number from {lo} to {hi}."))),
         },
     }
 }
 
 /// A string argument that must be one of `allowed` when given.
-pub(crate) fn opt_choice(args: &Map<String, Value>, key: &str, allowed: &[&str]) -> Result<Option<String>, Failure> {
+pub(crate) fn opt_choice(args: &Object, key: &str, allowed: &[&str]) -> Result<Option<String>, Failure> {
     match opt_text(args, key)? {
         None => Ok(None),
         Some(s) if allowed.contains(&s.trim()) => Ok(Some(s.trim().to_string())),
-        Some(s) => Err(fail("invalid_request", format!("Unknown {key} \"{}\". Use {}.", cut(&s, 64), allowed.join(", ")))),
+        Some(s) => Err(invalid(format!("Unknown {key} \"{}\". Use {}.", cut(&s, 64), allowed.join(", ")))),
     }
 }
 
 /// A string that is at most `max` characters long (T3's maxLength).
 pub(crate) fn max_len(key: &str, s: &str, max: usize) -> Result<(), Failure> {
     if s.chars().count() > max {
-        return Err(fail("invalid_request", format!("`{key}` is longer than {max} characters.")));
+        return Err(invalid(format!("`{key}` is longer than {max} characters.")));
     }
     Ok(())
 }
 
 /// A page cursor: the offset into the list, as a string.
-pub(crate) fn cursor_of(args: &Map<String, Value>) -> Result<usize, Failure> {
+pub(crate) fn cursor_of(args: &Object) -> Result<usize, Failure> {
     match text(args, "cursor") {
         None => Ok(0),
-        Some(c) => c.parse::<usize>().map_err(|_| fail("invalid_request", "That cursor is not one this tool gave. Start again without `cursor`.")),
+        Some(c) => c.parse::<usize>().map_err(|_| invalid("That cursor is not one this tool gave. Start again without `cursor`.")),
     }
 }
 
@@ -231,17 +244,6 @@ pub(crate) fn page<T: Clone>(all: &[T], from: usize, limit: usize) -> (Vec<T>, V
     let page: Vec<T> = all.iter().skip(from).take(limit).cloned().collect();
     let next = from + page.len();
     (page, if next < all.len() { json!(next.to_string()) } else { Value::Null })
-}
-
-/// An AI's name as people read it.
-pub(crate) fn ai_name(ai: &str) -> &'static str {
-    match ai {
-        "gemini" => "Gemini",
-        "chatgpt" => "ChatGPT",
-        "cursor" => "Cursor",
-        "opencode" => "OpenCode",
-        _ => "Claude",
-    }
 }
 
 /// A chat chip for the tool row.

@@ -88,7 +88,7 @@ export function SlideTabs<T extends string = string>({
       {items.map((c, idx) => {
         const on = c.id === value, reserve = typeof c.label === "string" ? c.label : c.text;
         return (
-          <button type="button" key={c.id} id={c.domId} {...(c.data || {})} class={"wg-tab" + (on ? " on" : "") + (c.off ? " off" : "")} role="tab" aria-label={c.say} aria-selected={on ? "true" : "false"} tabIndex={on || (!hasSel && idx === 0) ? 0 : -1} data-m={c.dataM} disabled={disabled} onClick={() => onChange(c.id)} title={c.title}>
+          <button type="button" key={c.id} id={c.domId} {...(c.data || {})} class={"wg-tab" + (on ? " on" : "") + (c.off ? " off" : "")} role="tab" aria-label={c.say} aria-selected={on} tabIndex={on || (!hasSel && idx === 0) ? 0 : -1} data-m={c.dataM} disabled={disabled} onClick={() => onChange(c.id)} title={c.title}>
             {c.dot && <span class={"wg-dot" + (c.off ? " off" : "")} aria-hidden="true" />}
             <span class="wg-tab-name" data-t={reserve}><span>{c.label}</span></span>
             {c.count ? <small class="wg-tab-count">{c.count}</small> : null}

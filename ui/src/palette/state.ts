@@ -1,5 +1,6 @@
 /* Command palette open/mode/host-tab state. */
 import { cell } from "../store";
+import { api } from "../api";
 
 export type Mode = "all" | "messages" | "keys";
 export const pal = cell({ open: false, mode: "all" as Mode, n: 0, back: null as HTMLElement | null, host: null as string | null });
@@ -17,6 +18,8 @@ function tabInView(): string | null {
 
 export function openPalette(mode: Mode) {
   const was = pal.get();
+  /* a search is coming: the server gets its index of past chats ready */
+  if (!was.open && mode !== "keys") void api("/api/chats/search?q=").catch(() => {});
   pal.set({ open: true, mode, n: was.n + 1, back: was.open ? was.back : (document.activeElement as HTMLElement | null), host: was.open ? was.host : tabInView() });
 }
 export function closePalette(refocus = false) {

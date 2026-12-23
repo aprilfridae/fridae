@@ -1,12 +1,6 @@
 //! Bounded in-memory event bus for SSE and `/api/events` streaming.
-use std::{
-    collections::VecDeque,
-    sync::{Arc, Condvar, Mutex},
-    time::Duration,
-};
 
-use serde_json::{Map, Value, json};
-
+use crate::prelude::*;
 use super::{Agent, agents, lock_or_recover, shutting};
 
 // ------------------------------------------------------------------- events
@@ -40,6 +34,12 @@ impl BusState {
         Self { items: VecDeque::new(), base_id: 0, next_id: 1, errors: VecDeque::new() }
     }
 
+    /// Whether every event after `after` is still here, and few enough for a page that asked for the `recent` ones.
+    fn has_all(&self, after: usize, recent: bool) -> bool {
+        (self.base_id == 0 || after >= self.base_id) && after < self.next_id.max(1)
+            && !(recent && after == 0 && self.items.len() > super::history_window::PAGE)
+    }
+
     fn push_event(&mut self, kind: &str, data: Value) {
         let mut ev = match data {
             Value::Object(m) => m,
@@ -48,7 +48,7 @@ impl BusState {
         let id = self.next_id;
         self.next_id += 1;
         if kind == "error" {
-            if let Some(t) = ev.get("text").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+            if let Some(t) = ev.str("text").nonempty() {
                 if self.errors.len() >= ERROR_RING_CAP {
                     self.errors.pop_front();
                 }
@@ -56,8 +56,8 @@ impl BusState {
             }
         }
         let is_global = ev.get("agent").is_none_or(Value::is_null);
-        ev.insert("kind".into(), Value::String(kind.to_string()));
-        ev.insert("id".into(), Value::from(id));
+        ev.set("kind", Value::String(kind.to_string()));
+        ev.set("id", Value::from(id));
         let json: Arc<str> = match serde_json::to_string(&Value::Object(ev)) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
         self.items.push_back(BusEvent { id, is_terminal: terminal_kind(kind), is_global, json });
         while self.items.len() > BUS_CAP {
@@ -99,6 +99,15 @@ impl Bus {
         self.cond.notify_all();
     }
 
+    /// Pass over `events` that nobody listens to yet and that would not all fit: whoever asks for them is given the
+    /// open chats as they are (`replay_after`).
+    pub fn skip(&self, events: usize) {
+        let mut state = self.state.lock().unwrap();
+        state.items.clear();
+        state.base_id = state.next_id - 1 + events;
+        state.next_id += events;
+    }
+
     pub fn wake_all(&self) {
         let _state = lock_or_recover(&self.state);
         self.cond.notify_all();
@@ -122,7 +131,7 @@ impl Bus {
     pub fn after(&self, n: usize, wait: f64) -> Vec<Value> {
         self.after_events(n, wait)
             .into_iter()
-            .filter_map(|e| serde_json::from_str::<Value>(&e.json).ok())
+            .filter_map(|e| parse_json(&e.json))
             .collect()
     }
 
@@ -133,7 +142,7 @@ impl Bus {
 /// from live `AGENTS` + sanitized `st.log` + non-agent ring events so reloads and phones stay in sync indefinitely.
 #[cfg(test)]
 pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
-    events_after_sse(after, wait)
+    events_for_page(after, wait, false)
         .into_iter()
         .filter_map(|e| serde_json::from_str::<Value>(&e.json).ok())
         .collect()
@@ -141,16 +150,10 @@ pub fn events_after(after: usize, wait: f64) -> Vec<Value> {
 
 /// SSE & `/api/events` fetch: the hot in-window path clones only `BusEvent` `Arc<str>` handles (zero JSON
 /// serialization); the rare eviction fallback builds the hydration snapshot and serializes each replay event once.
-pub fn events_after_sse(after: usize, wait: f64) -> Vec<BusEvent> {
-    events_for_page(after, wait, false)
-}
-
 pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
     let live = {
         let state = BUS.state.lock().unwrap();
-        let last_id = state.next_id.saturating_sub(1);
-        let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
-        if in_window && !(recent && after == 0 && state.items.len() > super::history_window::PAGE) {
+        if state.has_all(after, recent) {
             drop(state);
             return BUS.after_events(after, wait);
         }
@@ -160,8 +163,8 @@ pub fn events_for_page(after: usize, wait: f64, recent: bool) -> Vec<BusEvent> {
     replay_after(&BUS, &live, after, wait, recent)
         .into_iter()
         .map(|val| {
-            let id = val["id"].as_u64().unwrap_or(0) as usize;
-            let is_terminal = val["kind"].as_str().is_some_and(terminal_kind);
+            let id = val.uint("id") as usize;
+            let is_terminal = val.str("kind").is_some_and(terminal_kind);
             let is_global = val.get("agent").is_none_or(Value::is_null);
             let json: Arc<str> = match serde_json::to_string(&val) { Ok(s) => Arc::from(s), Err(_) => Arc::from("{}") };
             BusEvent { id, is_terminal, is_global, json }
@@ -178,8 +181,7 @@ fn replay_after(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64, 
     let (last_id, globals) = {
         let state = bus.state.lock().unwrap();
         let last_id = state.next_id.saturating_sub(1);
-        let in_window = (state.base_id == 0 || after >= state.base_id) && after <= last_id;
-        if in_window && !(recent && after == 0 && state.items.len() > super::history_window::PAGE) {
+        if state.has_all(after, recent) {
             drop(state);
             return bus.after(after, wait);
         }
@@ -187,7 +189,7 @@ fn replay_after(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64, 
             .items
             .iter()
             .filter(|e| e.is_global)
-            .filter_map(|e| serde_json::from_str::<Value>(&e.json).ok())
+            .filter_map(|e| parse_json(&e.json))
             .collect();
         (last_id, globals)
     };
@@ -208,7 +210,7 @@ fn replay_after(bus: &Bus, live_agents: &[Arc<Agent>], after: usize, wait: f64, 
     for (idx, ev) in out.iter_mut().enumerate() {
         let id = if total <= cap { base + idx + 1 } else { ((idx + 1) * cap / total).max(1) };
         if let Some(o) = ev.as_object_mut() {
-            o.insert("id".into(), json!(id));
+            o.set("id", json!(id));
         }
     }
     out

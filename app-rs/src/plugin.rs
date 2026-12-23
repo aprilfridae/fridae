@@ -1,29 +1,15 @@
 //! Local HTTP bridge to the Fridae Roblox Studio plugin (`studio/plugin/FridaeStudios.lua`).
 
-use crate::paths::Start;
-use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
-    thread,
-    time::{Duration, Instant},
-};
-
-use serde_json::{Value, json};
 use tiny_http::{Method, Server};
 
-use crate::{
-    agents,
-    paths::{self, PATHS},
-    server::{body_json, forbidden, head, is_local, send_json},
-};
+use crate::prelude::*;
+use crate::server::{body_json, forbidden, head, is_local, send_json};
 
 pub const PORT: u16 = 34931;
 const FILE_NAME: &str = "FridaeStudios.rbxmx";
 /// Bump only when `studio/plugin/FridaeStudios.lua` changes (prompts users to update & restart Studio).
 const PLUGIN_VERSION: &str = "2.9.4";
-const BEGIN_WAIT: Duration = Duration::from_secs(2);
+const BEGIN_WAIT: Duration = secs(2);
 /// Max sync body: covers `MAX_SOURCE` (1.9MB encoded) + 400KB page budget + logs/results.
 const BODY_MOST: u64 = 8_000_000;
 
@@ -61,8 +47,8 @@ fn token() -> String {
 
 fn plugin_file() -> Option<PathBuf> {
     let os = if cfg!(target_os = "macos") { "macos" } else if cfg!(windows) { "windows" } else { "linux" };
-    let user = std::env::var("USER").unwrap_or_default();
-    plugin_file_for(os, &paths::home_dir(), std::env::var_os("LOCALAPPDATA").map(PathBuf::from), &user)
+    let user = env::var("USER").unwrap_or_default();
+    plugin_file_for(os, &paths::home_dir(), env::var_os("LOCALAPPDATA").map(PathBuf::from), &user)
 }
 
 fn plugin_file_for(os: &str, home: &Path, local: Option<PathBuf>, user: &str) -> Option<PathBuf> {
@@ -86,13 +72,11 @@ fn no_plugin_folder(os: &str) -> &'static str {
     }
 }
 
-pub fn studio_here() -> bool { paths::STUDIO_HERE || plugin_file().is_some() }
-
 fn read_plugin_version(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()?
         .split("local VERSION = \"").nth(1)?
         .split('"').next()
-        .map(str::to_string)
+        .owned()
 }
 
 fn installed_version_at(path: Option<&Path>) -> Option<String> {
@@ -104,7 +88,7 @@ fn installed_version_at(path: Option<&Path>) -> Option<String> {
         return None;
     }
     {
-        let guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&CACHE);
         if let Some(c) = guard.as_ref()
             && c.0 == path
             && c.1 == sig
@@ -114,7 +98,7 @@ fn installed_version_at(path: Option<&Path>) -> Option<String> {
         }
     }
     let ver = read_plugin_version(path);
-    *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_path_buf(), sig, ver.clone()));
+    *lock(&CACHE) = Some((path.to_path_buf(), sig, ver.clone()));
     ver
 }
 
@@ -124,7 +108,7 @@ fn live_connected(l: &Live, now: f64) -> bool {
 
 fn studio_allowed() -> bool {
     if !crate::extensions::job("roblox", "studio-bridge"){return false}
-    if std::env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) { return false; }
+    if env::var_os("FRIDAE_NO_STUDIO").is_some_and(|v| !v.is_empty()) { return false; }
     #[cfg(test)]
     if !TEST_STUDIO.with(|s| s.get()) { return false; }
     true
@@ -149,7 +133,7 @@ pub fn status() -> Value {
     let (listening, live, selection, place, running, errors) = with(|l| {
         let now = paths::now_secs();
         let live = allowed && live_connected(l, now);
-        let recent = l.logs.iter().filter(|e| e["level"] == "error" && now - e["t"].as_f64().unwrap_or(0.0) < 300.0).count();
+        let recent = l.logs.iter().filter(|e| e["level"] == "error" && now - e.float("t") < 300.0).count();
         (l.listening, live, if live { l.selection.clone() } else { Value::Null }, if live { l.place.clone() } else { Value::Null }, if live { l.version.clone() } else { String::new() }, recent)
     });
     json!({
@@ -164,14 +148,14 @@ pub fn status() -> Value {
 
 fn studio_running() -> bool {
     static CACHE: Mutex<(Option<Instant>, bool, bool)> = Mutex::new((None, false, false));
-    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = lock(&CACHE);
     let (fresh, val) = (c.0.is_some_and(|at| at.elapsed().as_secs() < 60), c.1);
     if !fresh && !c.2 {
         c.2 = true;
         drop(c);
         thread::spawn(|| {
             let yes = studio_running_now();
-            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = (Some(Instant::now()), yes, false);
+            *lock(&CACHE) = (Some(Instant::now()), yes, false);
         });
     }
     val
@@ -179,33 +163,33 @@ fn studio_running() -> bool {
 
 fn studio_running_now() -> bool {
     if !cfg!(windows) {
-        return std::process::Command::new("pgrep").args(["-x", "RobloxStudio"]).run_output().is_ok_and(|o| o.status.success());
+        return Command::new("pgrep").args(["-x", "RobloxStudio"]).run_output().is_ok_and(|o| o.status.success());
     }
-    let mut cmd = std::process::Command::new("tasklist");
+    let mut cmd = Command::new("tasklist");
     cmd.args(["/FI", "IMAGENAME eq RobloxStudioBeta.exe", "/NH"]);
     paths::quiet(&mut cmd);
     cmd.run_output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("RobloxStudioBeta"))
 }
 
-pub fn install() -> Result<String, String> {
+pub fn install() -> Result<String> {
     let source = fs::read_to_string(PATHS.kit.join("studio/plugin/FridaeStudios.lua"))
-        .map_err(|e| format!("The plugin file is missing from the program: {e}"))?;
+        .context("The plugin file is missing from the program")?;
     let mut secret = token();
     if secret.len() < 32 {
         secret = paths::random_hex(3);
-        paths::update_config(|cfg| cfg.insert("plugin_token".into(), json!(secret)));
+        paths::update_config(|cfg| cfg.set("plugin_token", json!(secret)));
     }
     let source = source.replace("{{TOKEN}}", &secret).replace("{{PORT}}", &PORT.to_string()).replace("{{VERSION}}", PLUGIN_VERSION);
-    if source.contains("]]>") { return Err("The plugin source cannot be packaged.".into()); }
+    if source.contains("]]>") { bail!("The plugin source cannot be packaged."); }
     let model = format!(
         "<roblox version=\"4\">\n<Item class=\"Script\" referent=\"RBX0\">\n<Properties>\n<string name=\"Name\">FridaeStudios</string>\n<ProtectedString name=\"Source\"><![CDATA[{source}]]></ProtectedString>\n</Properties>\n</Item>\n</roblox>\n"
     );
-    let path = plugin_file().ok_or_else(|| no_plugin_folder(std::env::consts::OS).to_string())?;
+    let path = plugin_file().ok_or_else(|| no_plugin_folder(env::consts::OS).to_string())?;
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("Could not create Studio's plugins folder: {e}"))?;
+        fs::create_dir_all(dir).context("Could not create Studio's plugins folder")?;
     }
-    fs::write(&path, model).map_err(|e| format!("Could not write the plugin: {e}"))?;
-    Ok(path.display().to_string())
+    fs::write(&path, model).context("Could not write the plugin")?;
+    Ok(path.shown())
 }
 
 pub fn remove() -> bool { plugin_file().is_some_and(|f| fs::remove_file(f).is_ok()) }
@@ -214,22 +198,22 @@ pub fn context_note(after: u64) -> (String, u64) {
     if !connected() { return (String::new(), after); }
     with(|l| {
         let mut lines = Vec::new();
-        let count = l.selection["count"].as_u64().unwrap_or(0);
+        let count = l.selection.uint("count");
         if count > 0 {
             lines.push(format!("Selected in Studio right now ({count}):"));
-            for item in l.selection["items"].as_array().into_iter().flatten() {
-                let detail = item["detail"].as_str().map(|d| format!(", {d}")).unwrap_or_default();
-                lines.push(format!("- {} ({}{detail})", item["path"].as_str().unwrap_or(""), item["class"].as_str().unwrap_or("")));
+            for item in l.selection.items("items") {
+                let detail = item.str("detail").map(|d| format!(", {d}")).unwrap_or_default();
+                lines.push(format!("- {} ({}{detail})", item.text("path"), item.text("class")));
             }
             if count > 12 { lines.push(format!("- and {} more", count - 12)); }
         } else {
             lines.push("Nothing is selected in Studio right now.".to_string());
         }
-        let fresh: Vec<&Value> = l.logs.iter().filter(|e| e["seq"].as_u64().unwrap_or(0) > after).collect();
+        let fresh: Vec<&Value> = l.logs.iter().filter(|e| e.uint("seq") > after).collect();
         if crate::extensions::option("studioLogs") && !fresh.is_empty() {
             lines.push(format!("New in Studio's output since your last turn ({} lines, newest last):", fresh.len()));
             for e in fresh.iter().rev().take(15).rev() {
-                lines.push(format!("- [{} {}] {}", e["dm"].as_str().unwrap_or(""), e["level"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or("")));
+                lines.push(format!("- [{} {}] {}", e.text("dm"), e.text("level"), e.text("text")));
             }
         }
         (format!("\n\n[Studio right now, from the Fridae plugin. {}]", lines.join("\n")), l.seq)
@@ -240,13 +224,13 @@ pub fn begin(since: f64) { let _ = request_for(json!({"kind": "begin", "since": 
 
 pub fn pin(since: f64) { let _ = request_for(json!({"kind": "begin", "since": since, "pin": true}), BEGIN_WAIT); }
 
-fn request(command: Value, secs: u64) -> Result<Value, String> {
+fn request(command: Value, secs: u64) -> Result<Value> {
     request_for(command, Duration::from_secs(secs))
 }
 
-fn request_for(mut command: Value, wait: Duration) -> Result<Value, String> {
+fn request_for(mut command: Value, wait: Duration) -> Result<Value> {
     if !connected() {
-        return Err("Studio is not connected. Open Studio with the Fridae plugin installed.".to_string());
+        bail!("Studio is not connected. Open Studio with the Fridae plugin installed.");
     }
     let id = with(|l| {
         l.next_id += 1;
@@ -270,15 +254,15 @@ fn request_for(mut command: Value, wait: Duration) -> Result<Value, String> {
                 l.waiting.remove(&id);
                 l.commands.retain(|c| c["id"] != id);
             }
-            return Err("Studio did not answer in time.".to_string());
+            bail!("Studio did not answer in time.");
         }
         guard = ANSWERED.wait_timeout(guard, left).unwrap().0;
     }
 }
 
-fn answer_of(r: Value) -> Result<Value, String> {
+fn answer_of(r: Value) -> Result<Value> {
     let result = r["result"].clone();
-    match result["error"].as_str() {
+    match result.str("error") {
         Some("unknown request") => Err("Studio's Fridae plugin is an older copy that cannot do this. Update the plugin in Setup and restart Studio.".to_string()),
         Some(e) => Err(format!("Studio's Fridae plugin failed: {e}")),
         None if r["ok"] != true => Err("Studio's Fridae plugin failed.".to_string()),
@@ -286,11 +270,7 @@ fn answer_of(r: Value) -> Result<Value, String> {
     }
 }
 
-pub fn has_pin(at: f64) -> Result<Value, String> {
-    answer_of(request(json!({"kind": "has_pin", "at": at}), 30)?)
-}
-
-pub fn sources() -> Result<Value, String> {
+pub fn sources() -> Result<Value> {
     let token = paths::random_hex(1);
     let (mut from, mut scripts) = (1u64, Vec::new());
     for _ in 0..10_000 {
@@ -298,11 +278,11 @@ pub fn sources() -> Result<Value, String> {
         scripts.extend(page["scripts"].as_array().cloned().unwrap_or_default());
         match page["next"].as_u64() {
             Some(n) if n > from => from = n,
-            Some(_) => return Err("Studio's Fridae plugin sent the scripts out of order.".to_string()),
+            Some(_) => bail!("Studio's Fridae plugin sent the scripts out of order."),
             None => {
                 let total = page["total"].as_u64().unwrap_or(scripts.len() as u64);
                 if total != scripts.len() as u64 {
-                    return Err(format!("Studio's Fridae plugin sent {} of its {total} scripts.", scripts.len()));
+                    bail!("Studio's Fridae plugin sent {} of its {total} scripts.", scripts.len());
                 }
                 return Ok(json!({"place": page["place"], "scripts": scripts}));
             }
@@ -311,15 +291,15 @@ pub fn sources() -> Result<Value, String> {
     Err("Studio's Fridae plugin sent too many pages of scripts.".to_string())
 }
 
-pub fn revert(since: f64) -> Value { revert_within(since, 40, false) }
+pub fn revert(since: f64) -> Value { revert_within(since, 40) }
 
-pub fn revert_within(since: f64, secs: u64, exact: bool) -> Value {
-    let r = match request(json!({"kind": "revert", "since": since, "exact": exact}), secs) {
+pub fn revert_within(since: f64, secs: u64) -> Value {
+    let r = match request(json!({"kind": "revert", "since": since, "exact": false}), secs) {
         Ok(r) => r,
         Err(e) => return json!({"ok": false, "text": e}),
     };
     let res = &r["result"];
-    let (undone, scripts, blocked) = (res["undone"].as_u64().unwrap_or(0), res["scripts"].as_u64().unwrap_or(0), res["blocked"].as_str());
+    let (undone, scripts, blocked) = (res.uint("undone"), res.uint("scripts"), res.str("blocked"));
     let put_back = match scripts {
         0 => String::new(),
         1 => " 1 script was put back as it was.".to_string(),
@@ -329,7 +309,6 @@ pub fn revert_within(since: f64, secs: u64, exact: bool) -> Value {
         _ if res["no_snapshot"] == true => "Studio no longer has its copy of the scripts from then, so nothing was undone there.".to_string(),
         (0, Some(top)) => format!("Nothing was undone: the newest step in Studio's history is \"{top}\", which is not the agent's. Undo that yourself with Ctrl+Z, then try again."),
         (n, Some(top)) => format!("Undid {n} step(s), then stopped at \"{top}\", which is not the agent's. Scripts were left alone. Undo that step yourself with Ctrl+Z, then try again."),
-        (0, None) if scripts == 0 && exact => "Nothing there had changed since then.".to_string(),
         (0, None) if scripts == 0 => "There was nothing of the agent's to undo from this turn.".to_string(),
         (0, None) => format!("No steps to undo.{put_back}"),
         (n, None) => format!("Undid {n} step(s) in Studio.{put_back} Ctrl+Y brings the steps back, but not the script text."),
@@ -349,7 +328,7 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
             }
         }
     }
-    let dm = body["dm"].as_str().unwrap_or("Edit").to_string();
+    let dm = body.str("dm").unwrap_or("Edit").to_string();
     let is_edit = dm == "Edit";
     let (commands, chats) = {
         let mut g = LIVE.lock().unwrap();
@@ -357,10 +336,10 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
         l.seen.insert(dm.clone(), paths::now_secs());
         if is_edit {
             l.place = body["place"].clone();
-            l.version = body["version"].as_str().unwrap_or("").to_string();
+            l.version = body.text("version").to_string();
             if body["selection"].is_object() { l.selection = body["selection"].clone(); }
         }
-        for e in body["logs"].as_array().into_iter().flatten() {
+        for e in body.items("logs") {
             l.seq += 1;
             let seq = l.seq;
             l.logs.push(json!({"seq": seq, "dm": dm, "level": e["level"], "text": e["text"], "t": e["t"]}));
@@ -368,7 +347,7 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
         let extra = l.logs.len().saturating_sub(400);
         l.logs.drain(..extra);
         let mut had_results = false;
-        for r in body["results"].as_array().into_iter().flatten() {
+        for r in body.items("results") {
             if let Some(id) = r["id"].as_u64().filter(|id| l.waiting.contains(id)) {
                 l.results.insert(id, r.clone());
                 had_results = true;
@@ -392,10 +371,10 @@ fn sync_wait(body: &Value, wait: Duration, push_only: bool) -> Value {
                 }
                 let l = g.get_or_insert_with(Live::default);
                 l.seen.insert(dm, paths::now_secs());
-                let cmds = if l.poll_gen == my_gen { std::mem::take(&mut l.commands) } else { Vec::new() };
+                let cmds = if l.poll_gen == my_gen { mem::take(&mut l.commands) } else { Vec::new() };
                 (cmds, l.chats.clone())
             } else {
-                (std::mem::take(&mut l.commands), l.chats.clone())
+                (mem::take(&mut l.commands), l.chats.clone())
             }
         } else {
             (Vec::new(), l.chats.clone())
@@ -427,10 +406,12 @@ fn chats_now() {
 }
 
 pub fn start() {
-    let Ok(server) = Server::http(("127.0.0.1", PORT)) else { return };
+    let Ok(bound) = std::net::TcpListener::bind(("127.0.0.1", PORT)) else { return };
+    rc::no_delay(&bound);
+    let Ok(server) = Server::from_listener(bound, None) else { return };
     with(|l| l.listening = true);
     let server = Arc::new(server);
-    let (tx, rx) = std::sync::mpsc::sync_channel::<tiny_http::Request>(32);
+    let (tx, rx) = mpsc::sync_channel::<tiny_http::Request>(32);
     let rx = Arc::new(Mutex::new(rx));
     for _ in 0..8 {
         let rx = rx.clone();
@@ -440,7 +421,7 @@ pub fn start() {
             let secret = token();
             let url = req.url().to_string();
             let path = url.split('?').next().unwrap_or("");
-            let allowed = studio_allowed() && is_local(&req) && secret.len() >= 32 && crate::remote_common::same(&head(&req, "X-Fridae"), &secret)
+            let allowed = studio_allowed() && is_local(&req) && secret.len() >= 32 && rc::same(&head(&req, "X-Fridae"), &secret)
                 && *req.method() == Method::Post && path == "/plugin/sync";
             let resp = if allowed {
                 let body = body_json(&mut req, BODY_MOST);

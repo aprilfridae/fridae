@@ -1,20 +1,8 @@
 //! Project registry, kind/box detection, safe git operations, checkpoints, and Trash removal.
 
-use crate::paths::Start;
-use std::{
-    collections::HashMap,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{LazyLock, Mutex},
-    thread,
-    time::{Duration, Instant, SystemTime},
-};
-
-use serde_json::{Value, json};
-
-use crate::paths::{self, PATHS};
+use crate::prelude::*;
+use crate::chat_tree::canon;
+use crate::store_util::read_capped;
 
 /// Safe git flags: disable hooks, fsmonitor, gpg signing, pager, and `ext::` transport helpers.
 pub const GIT_SAFE: &[&str] = &[
@@ -26,36 +14,28 @@ pub const GIT_SAFE: &[&str] = &[
 ];
 
 const GIT_READ_CAP: u64 = 4 * 1024 * 1024;
-const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+const GIT_TIMEOUT: Duration = secs(60);
 const CHANGES_CAP: usize = 40_000;
-const GIT_STATE_TTL: Duration = Duration::from_secs(2);
+const GIT_STATE_TTL: Duration = secs(2);
 pub const BIBLE: &str = "PROJECT.md";
 pub const OLD_BIBLE: &str = "GAME.md";
 
 pub fn git_installed() -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
     static FOUND: AtomicBool = AtomicBool::new(false);
     static LAST_MISS: Mutex<Option<Instant>> = Mutex::new(None);
     if FOUND.load(Ordering::Relaxed) {
         return true;
     }
-    if LAST_MISS.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+    if lock(&LAST_MISS).is_some_and(|at| at.elapsed() < secs(30)) {
         return false;
     }
     if paths::which("git").is_some() {
         FOUND.store(true, Ordering::Relaxed);
         true
     } else {
-        *LAST_MISS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        *lock(&LAST_MISS) = Some(Instant::now());
         false
     }
-}
-
-fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    let _ = (&mut r).take(cap).read_to_end(&mut out);
-    let _ = std::io::copy(&mut r, &mut std::io::sink());
-    out
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> (bool, String) { run_git_bounded(dir, args, GIT_READ_CAP) }
@@ -93,7 +73,7 @@ pub(crate) fn stage_all(dir: &Path) -> (bool, String) {
 
 /// How many files have changes not committed yet, Fridae's own files left out.
 pub(crate) fn changed_count(dir: &Path) -> usize {
-    git_with(dir, &["status", "--porcelain", "--", ":/"], &own_files("top,exclude,glob")).1.lines().filter(|l| !l.trim().is_empty()).count()
+    git_with(dir, &["status", "--porcelain", "--", ":/"], &own_files("top,exclude,glob")).1.lines().nonblank().count()
 }
 
 fn run_git_retry_lock(dir: &Path, args: &[&str]) -> (bool, String) {
@@ -102,7 +82,7 @@ fn run_git_retry_lock(dir: &Path, args: &[&str]) -> (bool, String) {
         if res.0 || attempt == 4 || !(res.1.contains("index.lock") && res.1.contains("File exists")) {
             return res;
         }
-        thread::sleep(Duration::from_millis(100u64 << attempt));
+        sleep(millis(100u64 << attempt));
     }
     unreachable!()
 }
@@ -121,7 +101,7 @@ pub(crate) fn git_diff_names(dir: &Path, args: &[&str]) -> (bool, String) {
 fn run_git_with_timeout(dir: &Path, args: &[&str], cap: u64, timeout: Duration, data: bool) -> (bool, String) {
     let mut cmd = Command::new("git");
     cmd.args(GIT_SAFE).args(args).current_dir(dir)
-        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .captured()
         .env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never")
         .env("GIT_ASKPASS", "").env("SSH_ASKPASS", "").env("SSH_ASKPASS_REQUIRE", "never");
     paths::quiet(&mut cmd);
@@ -131,38 +111,13 @@ fn run_git_with_timeout(dir: &Path, args: &[&str], cap: u64, timeout: Duration, 
     };
     let out_h = child.stdout.take().map(|r| thread::spawn(move || read_capped(r, cap)));
     let err_h = child.stderr.take().map(|r| thread::spawn(move || read_capped(r, 64 * 1024)));
-    let deadline = Instant::now() + timeout;
-    let (mut polls, mut timed_out) = (0u8, false);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Ok(s),
-            Ok(None) if Instant::now() >= deadline => {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait();
-            }
-            Ok(None) => {
-                polls = polls.saturating_add(1);
-                thread::sleep(Duration::from_millis(match polls { 1..=5 => 4, 6..=20 => 15, _ => 50 }));
-            }
-            Err(e) => break Err(e),
-        }
-    };
+    let ended = paths::wait_by(&mut child, Instant::now() + timeout, || false);
     let stdout = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
     let stderr = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
-    if timed_out { return (false, "Git timed out while running.".to_string()); }
-    match status {
-        Ok(s) => {
-            if data && s.success() {
-                return (true, String::from_utf8_lossy(&stdout).into_owned());
-            }
-            let mut text = String::from_utf8_lossy(&stdout).trim_end().to_string();
-            let err = String::from_utf8_lossy(&stderr).trim().to_string();
-            if !err.is_empty() { text = if text.is_empty() { err } else { format!("{text}\n{err}") }; }
-            (s.success(), text)
-        }
-        Err(e) => (false, format!("Git failed while running: {e}")),
-    }
+    let Some(ended) = ended else { return (false, "Git timed out while running.".to_string()) };
+    let (out, err) = (String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+    let text = if data && ended.success() { out.into_owned() } else { [out.trim_end(), err.trim()].into_iter().nonempty().joined("\n") };
+    (ended.success(), text)
 }
 
 pub fn bible_path(dir: &Path) -> Option<PathBuf> {
@@ -183,7 +138,7 @@ const BIBLE_READ_CAP: u64 = 4 * 1024 * 1024;
 /// another computer: a server has no screen, and a paired computer may not open things there.
 pub fn read_bible(path: &str) -> Value {
     if !known(path) {
-        return json!({"ok": false, "error": "That project isn't in your list."});
+        return err_json("That project isn't in your list.");
     }
     bible_text(Path::new(path))
 }
@@ -192,17 +147,17 @@ fn bible_text(dir: &Path) -> Value {
     let Some(file) = bible_path(dir) else {
         return json!({"ok": false, "missing": true, "error": "This project has no PROJECT.md yet."});
     };
-    let name = file.file_name().map_or_else(|| BIBLE.to_string(), |n| n.to_string_lossy().into_owned());
+    let name = file.file_name().map_or_else(|| BIBLE.to_string(), |n| n.shown());
     // never a link that leads out of the project's folder
     if !matches!((fs::canonicalize(&file), fs::canonicalize(dir)), (Ok(f), Ok(d)) if f.starts_with(&d)) {
-        return json!({"ok": false, "error": format!("{name} leads outside the project's folder, so it isn't shown here.")});
+        return err_json(format!("{name} leads outside the project's folder, so it isn't shown here."));
     }
     let mut bytes = Vec::new();
     if fs::File::open(&file).and_then(|f| f.take(BIBLE_READ_CAP + 1).read_to_end(&mut bytes)).is_err() {
-        return json!({"ok": false, "error": format!("{name} could not be read.")});
+        return err_json(format!("{name} could not be read."));
     }
     if bytes.len() as u64 > BIBLE_READ_CAP {
-        return json!({"ok": false, "error": format!("{name} is too big to show here (over {} MB).", BIBLE_READ_CAP / (1024 * 1024))});
+        return err_json(format!("{name} is too big to show here (over {} MB).", BIBLE_READ_CAP / (1024 * 1024)));
     }
     json!({"ok": true, "name": name, "text": String::from_utf8_lossy(&bytes)})
 }
@@ -224,7 +179,7 @@ pub fn kind_word(asked: Option<&str>) -> Option<&'static str> {
 }
 
 fn kind_of(entry: &Value) -> &'static str {
-    kind_word(entry["kind"].as_str()).unwrap_or_else(|| detected_kind(Path::new(entry["path"].as_str().unwrap_or(""))))
+    kind_word(entry.str("kind")).unwrap_or_else(|| detected_kind(Path::new(entry.text("path"))))
 }
 
 fn detected_kind(dir: &Path) -> &'static str { if looks_roblox(dir) { "game" } else { "plain" } }
@@ -252,7 +207,7 @@ struct DetectCache {
 }
 
 #[cfg(not(test))]
-static DETECT_CACHE: LazyLock<Mutex<HashMap<PathBuf, DetectCache>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static DETECT_CACHE: LazyLock<Mutex<HashMap<PathBuf, DetectCache>>> = LazyLock::new(Default::default);
 
 #[cfg(not(test))]
 fn cached_detect<T: Copy>(
@@ -263,22 +218,21 @@ fn cached_detect<T: Copy>(
 ) -> T {
     let mtime = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
     let hit = {
-        let cache = DETECT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        cache.get(dir).filter(|c| c.at.elapsed() < Duration::from_secs(30) && c.mtime == mtime).and_then(get)
+        let cache = lock(&DETECT_CACHE);
+        cache.get(dir).filter(|c| c.at.elapsed() < secs(30) && c.mtime == mtime).and_then(get)
     };
     if let Some(val) = hit { return val; }
     let val = compute(dir);
     let mtime = fs::metadata(dir).ok().and_then(|m| m.modified().ok());
-    let mut cache = DETECT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock(&DETECT_CACHE);
     let entry = cache.entry(dir.to_path_buf()).or_insert_with(|| DetectCache { mtime, at: Instant::now(), roblox: None, box_kind: None });
-    if entry.mtime != mtime || entry.at.elapsed() >= Duration::from_secs(30) {
+    if entry.mtime != mtime || entry.at.elapsed() >= secs(30) {
         *entry = DetectCache { mtime, at: Instant::now(), roblox: None, box_kind: None };
     }
     set(entry, val);
     val
 }
 
-fn read_pkg(file: &Path) -> Option<Value> { serde_json::from_str(&fs::read_to_string(file).ok()?).ok() }
 
 fn pkg_has_any(v: &Value, these: &[&str]) -> bool {
     ["dependencies", "devDependencies"].iter().filter_map(|k| v[*k].as_object()).any(|deps| these.iter().any(|w| deps.contains_key(*w)))
@@ -299,7 +253,7 @@ fn compute_detected_box(dir: &Path) -> &'static str {
     if has("project.godot") || names.iter().any(|x| x.ends_with(".uproject")) || dir.join("ProjectSettings/ProjectVersion.txt").is_file() {
         return "game";
     }
-    let pkg = has("package.json").then(|| read_pkg(&dir.join("package.json"))).flatten();
+    let pkg = has("package.json").then(|| read_json(dir.join("package.json"))).flatten();
     if has("src-tauri") || pkg.as_ref().is_some_and(|v| pkg_has_any(v, &["electron", "@tauri-apps/api", "@tauri-apps/cli"])) {
         return "program";
     }
@@ -347,7 +301,7 @@ fn has_luau(dir: &Path, depth: u32, seen: &mut u32) -> bool {
 
 pub fn is_game(path: &str) -> bool {
     if !crate::extensions::enabled("roblox"){return false}
-    match saved().iter().find(|p| same(p["path"].as_str().unwrap_or(""), path)) {
+    match saved().iter().find(|p| same(p.text("path"), path)) {
         Some(p) => kind_of(p) == "game",
         None => looks_roblox(Path::new(path)),
     }
@@ -355,7 +309,7 @@ pub fn is_game(path: &str) -> bool {
 
 pub fn has_shorts(path: &str) -> bool {
     if !crate::extensions::enabled("shorts"){return false}
-    match saved().iter().find(|p| same(p["path"].as_str().unwrap_or(""), path)) {
+    match saved().iter().find(|p| same(p.text("path"), path)) {
         Some(p) => p["shorts"].as_bool().unwrap_or_else(|| kind_of(p) == "game"),
         None => looks_roblox(Path::new(path)),
     }
@@ -375,7 +329,7 @@ fn saved() -> Vec<Value> { paths::setting("projects").as_array().cloned().unwrap
 fn edit<E>(change: impl FnOnce(Vec<Value>) -> Result<Vec<Value>, E>) -> Result<(), E> {
     paths::update_config(|cfg| {
         let list = cfg.get("projects").and_then(Value::as_array).cloned().unwrap_or_default();
-        cfg.insert("projects".into(), json!(change(list)?));
+        cfg.set("projects", json!(change(list)?));
         Ok(())
     })
 }
@@ -383,8 +337,8 @@ fn edit_ok(change: impl FnOnce(Vec<Value>) -> Vec<Value>) { let _ = edit::<()>(|
 
 pub fn name_of(path: &str) -> String {
     saved().into_iter()
-        .find(|p| same(p["path"].as_str().unwrap_or(""), path))
-        .and_then(|p| p["name"].as_str().filter(|n| !n.trim().is_empty()).map(str::to_string))
+        .find(|p| same(p.text("path"), path))
+        .and_then(|p| p.str("name").nonblank().owned())
         .unwrap_or_else(|| paths::base_name(path.trim_end_matches(['/', '\\'])))
 }
 
@@ -392,22 +346,22 @@ pub fn notes_dir(home: &Path, path: &str) -> PathBuf {
     crate::categories::project_notes(home, path, is_game(path), &name_of(path))
 }
 
-pub fn known(path: &str) -> bool { saved().iter().any(|p| same(p["path"].as_str().unwrap_or(""), path)) }
+pub fn known(path: &str) -> bool { saved().iter().any(|p| same(p.text("path"), path)) }
 
 pub fn describe(path: &str) -> Value { describe_with(path, &saved()) }
 
 fn describe_with(path: &str, saved_list: &[Value]) -> Value {
     let dir = PathBuf::from(path);
-    let entry = saved_list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
-    let name = entry.and_then(|p| p["name"].as_str().map(str::to_string)).unwrap_or_else(|| paths::base_name(path));
-    let set = entry.and_then(|p| kind_word(p["kind"].as_str()));
+    let entry = saved_list.iter().find(|p| same(p.text("path"), path));
+    let name = entry.and_then(|p| p.owned("name")).unwrap_or_else(|| paths::base_name(path));
+    let set = entry.and_then(|p| kind_word(p.str("kind")));
     let kind = set.unwrap_or_else(|| detected_kind(&dir));
     let shorts_set = entry.and_then(|p| p["shorts"].as_bool());
     let shorts = shorts_set.unwrap_or(kind == "game");
-    let box_set = entry.and_then(|p| box_word(p["box"].as_str()));
+    let box_set = entry.and_then(|p| box_word(p.str("box")));
     let place = box_set.unwrap_or_else(|| detected_box(&dir, kind));
-    let icon = entry.and_then(|p| p["icon"].as_str()).filter(|s| !s.is_empty()).unwrap_or("");
-    let icon_color = entry.and_then(|p| p["icon_color"].as_str()).filter(|s| !s.is_empty()).unwrap_or("");
+    let icon = entry.and_then(|p| p.str("icon")).nonempty().unwrap_or("");
+    let icon_color = entry.and_then(|p| p.str("icon_color")).nonempty().unwrap_or("");
     let pid = crate::app_mcp::project_id(path);
     json!({
         "name": name, "path": path, "kind": kind, "type": kind, "roblox": kind == "game",
@@ -426,23 +380,23 @@ pub fn paths() -> Vec<String> {
 }
 
 pub fn saved_paths() -> Vec<String> {
-    saved().iter().filter_map(|p| p["path"].as_str()).map(str::to_string).collect()
+    saved().iter().filter_map(|p| p.str("path")).owned().collect()
 }
 
 pub fn list() -> Vec<Value> {
     let saved_list = saved();
-    saved_list.iter().filter_map(|p| p["path"].as_str()).map(|p| describe_with(p, &saved_list)).filter(|p| p["exists"] == true).collect()
+    saved_list.iter().filter_map(|p| p.str("path")).map(|p| describe_with(p, &saved_list)).filter(|p| p["exists"] == true).collect()
 }
 
 fn remember(name: &str, path: &str, kind: Option<&str>) { edit_ok(|l| remembered(l, name, path, kind)); }
 
 fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> Vec<Value> {
-    let old = list.iter().find(|p| same(p["path"].as_str().unwrap_or(""), path));
-    let (was, place) = (old.and_then(|p| kind_word(p["kind"].as_str())), old.and_then(|p| box_word(p["box"].as_str())));
+    let old = list.iter().find(|p| same(p.text("path"), path));
+    let (was, place) = (old.and_then(|p| kind_word(p.str("kind"))), old.and_then(|p| box_word(p.str("box"))));
     let old_shorts = old.and_then(|p| p["shorts"].as_bool());
-    let old_icon = old.and_then(|p| p["icon"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
-    let old_color = old.and_then(|p| p["icon_color"].as_str()).filter(|s| !s.is_empty()).map(str::to_string);
-    let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p["path"].as_str().unwrap_or(""), path)).collect();
+    let old_icon = old.and_then(|p| p.str("icon")).nonempty().owned();
+    let old_color = old.and_then(|p| p.str("icon_color")).nonempty().owned();
+    let mut list: Vec<Value> = list.into_iter().filter(|p| !same(p.text("path"), path)).collect();
     let mut entry = json!({"name": name, "path": path});
     if let Some(k) = kind_word(kind).or(was) { entry["kind"] = json!(k); }
     if let Some(s) = old_shorts { entry["shorts"] = json!(s); }
@@ -454,18 +408,18 @@ fn remembered(list: Vec<Value>, name: &str, path: &str, kind: Option<&str>) -> V
 }
 
 pub fn note(path: &str) {
-    if let Some(name) = describe(path)["name"].as_str() { remember(name, path, None); }
+    if let Some(name) = describe(path).str("name") { remember(name, path, None); }
 }
 
 pub fn touch(path: &str) {
     adopt_bible(Path::new(path));
-    if let Some(name) = describe(path)["name"].as_str() { remember(name, path, None); }
+    if let Some(name) = describe(path).str("name") { remember(name, path, None); }
 }
 
-fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value, String> {
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value> {
+    if !known(path) { bail!("That is not one of your projects."); }
     edit_ok(|l| l.into_iter().map(|mut p| {
-        if same(p["path"].as_str().unwrap_or(""), path) {
+        if same(p.text("path"), path) {
             match (value, p.as_object_mut()) {
                 (Some(v), _) => p[field] = json!(v),
                 (None, Some(o)) => { o.remove(field); }
@@ -477,22 +431,22 @@ fn set_saved_field(path: &str, field: &str, value: Option<&str>) -> Result<Value
     Ok(describe(path))
 }
 
-fn check_kind(kind: Option<&str>) -> Result<(),String> {
+fn check_kind(kind: Option<&str>) -> Result {
     if kind_word(kind)==Some("game") && !crate::extensions::enabled("roblox") {
-        return Err("Install or enable Roblox in Settings → Plugins.".into())
+        bail!("Install or enable Roblox in Settings → Plugins.")
     }
     Ok(())
 }
-pub fn set_kind(path: &str, kind: &str) -> Result<Value, String> {
+pub fn set_kind(path: &str, kind: &str) -> Result<Value> {
     check_kind(Some(kind))?;
     set_saved_field(path, "kind", kind_word(Some(kind)))
 }
-pub fn set_box(path: &str, place: &str) -> Result<Value, String> { set_saved_field(path, "box", box_word(Some(place))) }
-pub fn set_shorts(path: &str, on: bool) -> Result<Value, String> {
-    if on && !crate::extensions::enabled("shorts"){return Err("Install or enable Shorts in Settings → Plugins.".into())}
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+pub fn set_box(path: &str, place: &str) -> Result<Value> { set_saved_field(path, "box", box_word(Some(place))) }
+pub fn set_shorts(path: &str, on: bool) -> Result<Value> {
+    if on && !crate::extensions::enabled("shorts"){bail!("Install or enable Shorts in Settings → Plugins.")}
+    if !known(path) { bail!("That is not one of your projects."); }
     edit_ok(|l| l.into_iter().map(|mut p| {
-        if same(p["path"].as_str().unwrap_or(""), path) { p["shorts"] = json!(on); }
+        if same(p.text("path"), path) { p["shorts"] = json!(on); }
         p
     }).collect());
     Ok(describe(path))
@@ -500,41 +454,41 @@ pub fn set_shorts(path: &str, on: bool) -> Result<Value, String> {
 
 const MAX_ICON_DATA_BYTES: usize = 131_072;
 
-fn valid_icon(raw: &str) -> Result<Option<String>, String> {
+fn valid_icon(raw: &str) -> Result<Option<String>> {
     let t = raw.trim();
     if t.is_empty() { return Ok(None); }
     if let Some(id) = t.strip_prefix("preset:") {
         if (1..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
             return Ok(Some(t.to_string()));
         }
-        return Err("Unsupported preset icon.".into());
+        bail!("Unsupported preset icon.");
     }
     let pre = ["data:image/png;base64,", "data:image/webp;base64,", "data:image/jpeg;base64,"].into_iter().find(|p| t.starts_with(p));
     if let Some(pre) = pre {
-        if t.len() > MAX_ICON_DATA_BYTES { return Err("Icon image is too large (max 128 KB).".into()); }
+        if t.len() > MAX_ICON_DATA_BYTES { bail!("Icon image is too large (max 128 KB)."); }
         let body = &t[pre.len()..];
-        if !body.is_empty() && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+        if !body.is_empty() && body.is_plain("+/=") {
             return Ok(Some(t.to_string()));
         }
-        return Err("Invalid icon image data.".into());
+        bail!("Invalid icon image data.");
     }
     Err("Unsupported icon format.".into())
 }
 
-fn valid_icon_color(raw: &str) -> Result<Option<String>, String> {
+fn valid_icon_color(raw: &str) -> Result<Option<String>> {
     let t = raw.trim();
     if t.is_empty() { return Ok(None); }
-    if t.len() == 7 && t.starts_with('#') && t[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+    if t.len() == 7 && t.starts_with('#') && t[1..].is_hex() {
         return Ok(Some(t.to_string()));
     }
     Err("Color must be a #RRGGBB hex value.".into())
 }
 
-fn with_icon(list: Vec<Value>, path: &str, icon: Option<&str>, color: Option<&str>) -> Result<Vec<Value>, String> {
+fn with_icon(list: Vec<Value>, path: &str, icon: Option<&str>, color: Option<&str>) -> Result<Vec<Value>> {
     let next_icon = icon.map(valid_icon).transpose()?;
     let next_color = color.map(valid_icon_color).transpose()?;
     Ok(list.into_iter().map(|mut p| {
-        if same(p["path"].as_str().unwrap_or(""), path) {
+        if same(p.text("path"), path) {
             if let Some(ref ic) = next_icon {
                 match ic {
                     Some(v) => p["icon"] = json!(v),
@@ -553,31 +507,31 @@ fn with_icon(list: Vec<Value>, path: &str, icon: Option<&str>, color: Option<&st
 }
 
 /// Set or clear a known project's icon (`preset:<id>` or `data:image/{png,webp,jpeg};base64,...`) and/or `#RRGGBB` badge color.
-pub fn set_icon(path: &str, icon: Option<&str>, color: Option<&str>) -> Result<Value, String> {
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+pub fn set_icon(path: &str, icon: Option<&str>, color: Option<&str>) -> Result<Value> {
+    if !known(path) { bail!("That is not one of your projects."); }
     edit(|l| with_icon(l, path, icon, color))?;
     Ok(describe(path))
 }
 
-pub fn rename(path: &str, name: &str) -> Result<Value, String> {
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+pub fn rename(path: &str, name: &str) -> Result<Value> {
+    if !known(path) { bail!("That is not one of your projects."); }
     edit(|l| renamed(l, path, name))?;
     Ok(describe(path))
 }
 
-fn renamed(list: Vec<Value>, path: &str, name: &str) -> Result<Vec<Value>, String> {
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    if name.is_empty() { return Err("Give the project a name.".into()); }
-    if name.chars().count() > 80 { return Err("That name is too long: keep it under 80 characters.".into()); }
+fn renamed(list: Vec<Value>, path: &str, name: &str) -> Result<Vec<Value>> {
+    let name = name.split_whitespace().joined(" ");
+    if name.is_empty() { bail!("Give the project a name."); }
+    if name.chars().count() > 80 { bail!("That name is too long: keep it under 80 characters."); }
     Ok(list.into_iter().map(|mut p| {
-        if same(p["path"].as_str().unwrap_or(""), path) { p["name"] = json!(name); }
+        if same(p.text("path"), path) { p["name"] = json!(name); }
         p
     }).collect())
 }
 
 pub fn forget(path: &str) {
     for saved in saved_paths().iter().filter(|p| same(p, path)) { crate::issues::forget(saved); }
-    edit_ok(|l| l.into_iter().filter(|p| !same(p["path"].as_str().unwrap_or(""), path)).collect());
+    edit_ok(|l| l.into_iter().filter(|p| !same(p.text("path"), path)).collect());
 }
 
 fn trash_refusal_with(dir: &Path, protected: &[PathBuf], internal: &[PathBuf], allowed: &[PathBuf], others: &[PathBuf]) -> Option<String> {
@@ -599,18 +553,21 @@ fn trash_refusal(dir: &Path, protected: &[PathBuf], others: &[PathBuf]) -> Optio
     trash_refusal_with(dir, protected, &[], &[], others)
 }
 
-pub fn delete(path: &str, trash: bool) -> Result<(), String> {
-    if !known(path) { return Err("That is not one of your projects.".into()); }
+/// Fridae's own folders, and those projects are made in.
+fn own_folders() -> ([PathBuf; 5], [PathBuf; 2]) {
+    ([&PATHS.home, &PATHS.kit, &PATHS.work, &PATHS.install, &paths::private_dir()].map(|p| canon(p)), [default_parent(), default_parent_plain()].map(|p| canon(&p)))
+}
+
+pub fn delete(path: &str, trash: bool) -> Result {
+    if !known(path) { bail!("That is not one of your projects."); }
     if trash {
         let missing = || "That folder is no longer there. Remove it from Fridae instead.".to_string();
         let meta = fs::symlink_metadata(path).map_err(|_| missing())?;
-        let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let internal = [canon(&PATHS.home), canon(&PATHS.kit), canon(&PATHS.work), canon(&PATHS.install), canon(&paths::private_dir())];
-        let allowed = [canon(&default_parent()), canon(&default_parent_plain())];
+        let (internal, allowed) = own_folders();
         let mut protected: Vec<PathBuf> = internal.iter().chain(allowed.iter()).cloned().collect();
         let home = paths::home_dir();
         if !home.as_os_str().is_empty() { protected.push(canon(&home)); }
-        let others: Vec<PathBuf> = saved().iter().filter_map(|p| p["path"].as_str()).filter(|p| !same(p, path)).map(|p| canon(Path::new(p))).collect();
+        let others: Vec<PathBuf> = saved().iter().filter_map(|p| p.str("path")).filter(|p| !same(p, path)).map(|p| canon(Path::new(p))).collect();
         let target = if meta.file_type().is_symlink() {
             let raw = PathBuf::from(path);
             if let Ok(resolved) = fs::canonicalize(&raw)
@@ -631,10 +588,10 @@ pub fn delete(path: &str, trash: bool) -> Result<(), String> {
 }
 
 #[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn trash_commands(dir: &Path, mac: bool) -> Vec<(&'static str, Vec<std::ffi::OsString>)> {
+pub(crate) fn trash_commands(dir: &Path, mac: bool) -> Vec<(&'static str, Vec<OsString>)> {
     let d = dir.as_os_str().to_os_string();
     if mac {
-        let mut osa: Vec<std::ffi::OsString> = ["-e", "on run argv", "-e", "tell application \"Finder\" to delete (POSIX file (item 1 of argv) as alias)", "-e", "end run"]
+        let mut osa: Vec<OsString> = ["-e", "on run argv", "-e", "tell application \"Finder\" to delete (POSIX file (item 1 of argv) as alias)", "-e", "end run"]
             .into_iter().map(Into::into).collect();
         osa.push(d.clone());
         vec![("/usr/bin/trash", vec![d]), ("/usr/bin/osascript", osa)]
@@ -648,7 +605,7 @@ pub(crate) fn trash_commands(dir: &Path, mac: bool) -> Vec<(&'static str, Vec<st
 }
 
 #[cfg(unix)]
-pub(crate) fn to_trash(dir: &Path) -> Result<(), String> {
+pub(crate) fn to_trash(dir: &Path) -> Result {
     let mac = cfg!(target_os = "macos");
     let mut last = String::new();
     for (program, args) in trash_commands(dir, mac) {
@@ -665,13 +622,13 @@ pub(crate) fn to_trash(dir: &Path) -> Result<(), String> {
     }
     if last.is_empty() {
         let how = if mac { "drag its folder to the Trash in Finder" } else { "move its folder to the Trash in your file manager" };
-        return Err(format!("Fridae found no way to move folders to the Trash on this computer. Remove the project from Fridae, then {how}."));
+        bail!("Fridae found no way to move folders to the Trash on this computer. Remove the project from Fridae, then {how}.");
     }
     Err(format!("The folder could not go to the Trash: {last}"))
 }
 
 #[cfg(windows)]
-pub(crate) fn to_trash(dir: &Path) -> Result<(), String> {
+pub(crate) fn to_trash(dir: &Path) -> Result {
     let script = "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:FRIDAE_TRASH, 'OnlyErrorDialogs', 'SendToRecycleBin')";
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]).env("FRIDAE_TRASH", dir).stdin(Stdio::null());
@@ -683,27 +640,22 @@ pub(crate) fn to_trash(dir: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn to_trash(_dir: &Path) -> Result<(), String> {
-    Err("Fridae cannot move folders to the Trash here. Remove the project from Fridae, then delete its folder yourself.".into())
-}
-
-pub fn create(name: &str, parent: Option<&str>, git: bool, kind: Option<&str>) -> Result<Value, String> {
+pub fn create(name: &str, parent: Option<&str>, git: bool, kind: Option<&str>) -> Result<Value> {
     check_kind(kind)?;
     let asked = kind_word(kind);
     let kind = asked.unwrap_or("plain");
     let name = name.trim();
     let folder: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).collect();
     let folder = folder.trim();
-    if folder.is_empty() { return Err("Give the project a name first.".into()); }
-    let parent = parent.map(str::trim).filter(|p| !p.is_empty()).map(PathBuf::from)
+    if folder.is_empty() { bail!("Give the project a name first."); }
+    let parent = parent.trimmed().map(PathBuf::from)
         .unwrap_or_else(|| if kind == "plain" { default_parent_plain() } else { default_parent() });
     let dir = parent.join(folder);
     if dir.exists() && fs::read_dir(&dir).map_or(true, |mut d| d.next().is_some()) {
-        return Err(format!("{} already exists and is not empty. Use \"Existing folder\" to work in it.", dir.display()));
+        bail!("{} already exists and is not empty. Use \"Existing folder\" to work in it.", dir.display());
     }
     fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-    let path = dir.display().to_string();
+    let path = dir.shown();
     let note = if git { start_repo(&dir, true) } else { String::new() };
     remember(name, &path, asked);
     let mut p = describe(&path);
@@ -711,18 +663,18 @@ pub fn create(name: &str, parent: Option<&str>, git: bool, kind: Option<&str>) -
     Ok(p)
 }
 
-pub fn add(path: &str, kind: Option<&str>) -> Result<Value, String> {
+pub fn add(path: &str, kind: Option<&str>) -> Result<Value> {
     add_with_git(path, kind, true)
 }
 
-pub fn add_with_git(path: &str, kind: Option<&str>, init_git: bool) -> Result<Value, String> {
+pub fn add_with_git(path: &str, kind: Option<&str>, init_git: bool) -> Result<Value> {
     check_kind(kind)?;
     let dir = PathBuf::from(path.trim());
-    if !dir.is_dir() { return Err("That folder does not exist.".into()); }
+    if !dir.is_dir() { bail!("That folder does not exist."); }
     adopt_bible(&dir);
     let note = if init_git { start_repo(&dir, false) } else { String::new() };
-    let path = dir.display().to_string();
-    let name = describe(&path)["name"].as_str().map(str::to_string).unwrap_or_else(|| paths::base_name(&path));
+    let path = dir.shown();
+    let name = describe(&path).owned("name").unwrap_or_else(|| paths::base_name(&path));
     remember(&name, &path, kind);
     let mut p = describe(&path);
     if !note.is_empty() { p["note"] = json!(note); }
@@ -756,18 +708,16 @@ const USUAL_FOLDERS: [&str; 13] = ["Desktop", "Documents", "Downloads", "Picture
 /// in the home folder (Documents, Desktop…); inside Fridae's own folders but outside its projects folders; or a folder
 /// holding another of the user's projects.
 fn too_wide_for_git(dir: &Path) -> bool {
-    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let me = canon(dir);
-    let internal = [canon(&PATHS.home), canon(&PATHS.kit), canon(&PATHS.work), canon(&PATHS.install), canon(&paths::private_dir())];
-    let allowed = [canon(&default_parent()), canon(&default_parent_plain())];
-    let others: Vec<PathBuf> = saved().iter().filter_map(|p| p["path"].as_str()).map(|p| canon(Path::new(p))).filter(|p| *p != me).collect();
+    let (internal, allowed) = own_folders();
+    let others: Vec<PathBuf> = saved().iter().filter_map(|p| p.str("path")).map(|p| canon(Path::new(p))).filter(|p| *p != me).collect();
     let home = paths::home_dir();
     too_wide_for_git_with(&me, &if home.as_os_str().is_empty() { home } else { canon(&home) }, &internal, &allowed, &others)
 }
 
 fn too_wide_for_git_with(dir: &Path, home: &Path, internal: &[PathBuf], allowed: &[PathBuf], others: &[PathBuf]) -> bool {
     if dir.parent().is_none() || dir.components().count() < 3 { return true; }
-    let usual = dir.parent() == Some(home) && dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| USUAL_FOLDERS.iter().any(|u| u.eq_ignore_ascii_case(n)));
+    let usual = dir.parent() == Some(home) && dir.name_text().is_some_and(|n| USUAL_FOLDERS.iter().any(|u| u.eq_ignore_ascii_case(n)));
     let a_project = allowed.iter().any(|a| dir != a && dir.starts_with(a));
     (!home.as_os_str().is_empty() && home.starts_with(dir))
         || usual
@@ -777,7 +727,7 @@ fn too_wide_for_git_with(dir: &Path, home: &Path, internal: &[PathBuf], allowed:
 }
 
 pub fn pick_folder() -> Option<String> {
-    crate::paths::dialog::Dialog::new().title("Choose the project's folder").pick_folder().map(|p| p.display().to_string())
+    paths::dialog::Dialog::new().title("Choose the project's folder").pick_folder().map(|p| p.shown())
 }
 
 pub fn open(path: &str, what: &str) -> bool {
@@ -787,7 +737,7 @@ pub fn open(path: &str, what: &str) -> bool {
         return opener(what).is_some_and(|app| dir.is_dir() && open_in(&app, &dir));
     }
     let target = if what == "bible" { adopt_bible(&dir); bible_path(&dir).unwrap_or_else(|| dir.join(BIBLE)) } else { dir };
-    target.exists() && crate::paths::open_that(target).is_ok()
+    target.exists() && paths::open_that(target).is_ok()
 }
 
 #[derive(Debug, PartialEq)]
@@ -806,7 +756,7 @@ fn opener(id: &str) -> Option<Opener> {
     #[cfg(target_os = "macos")]
     return mac_opener(id, &paths::home_dir(), &|p: &Path| p.is_dir());
     #[cfg(windows)]
-    return windows_opener(id, std::env::var_os("LOCALAPPDATA").map(PathBuf::from), std::env::var_os("ProgramFiles").map(PathBuf::from), &|p: &Path| p.is_file(), &paths::which);
+    return windows_opener(id, env::var_os("LOCALAPPDATA").map(PathBuf::from), env::var_os("ProgramFiles").map(PathBuf::from), &|p: &Path| p.is_file(), &paths::which);
     #[cfg(not(any(target_os = "macos", windows)))]
     linux_opener(id, &paths::which)
 }
@@ -850,14 +800,14 @@ fn open_in(app: &Opener, dir: &Path) -> bool {
     match app {
         Opener::MacApp(bundle) => {
             let mut cmd = Command::new("/usr/bin/open");
-            cmd.arg("-a").arg(bundle).arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            cmd.arg("-a").arg(bundle).arg(dir).silent();
             cmd.run_status().is_ok_and(|s| s.success())
         }
         Opener::Program { exe, args, folder } => {
             let mut cmd = Command::new(exe);
-            cmd.args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            cmd.args(args).current_dir(dir).silent();
             if *folder { cmd.arg(dir); }
-            cmd.start().map(|mut child| { std::thread::spawn(move || child.wait()); }).is_ok()
+            cmd.start().map(|mut child| { thread::spawn(move || child.wait()); }).is_ok()
         }
     }
 }
@@ -878,9 +828,9 @@ struct CachedGitState {
     value: Value,
 }
 
-static GIT_STATE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedGitState>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static GIT_STATE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedGitState>>> = LazyLock::new(Default::default);
 
-fn file_stamp(p: &Path) -> GitStamp {
+pub(crate) fn file_stamp(p: &Path) -> GitStamp {
     let m = fs::metadata(p).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
@@ -931,7 +881,7 @@ pub fn git_state(path: &str) -> Value {
     let (_, status) = git_with(&dir, &["status", "--porcelain=v1", "-b", "--", ":/"], &own_files("top,exclude,glob"));
     let mut lines = status.lines();
     let track = tracking(lines.next().unwrap_or("").trim_start_matches("## "));
-    let changes: Vec<String> = lines.map(str::to_string).collect();
+    let changes: Vec<String> = lines.owned().collect();
     let (ok, log) = run_git(&dir, &["log", "-12", "--pretty=format:%h\t%ar\t%s"]);
     let commits: Vec<Value> = if ok {
         log.lines().filter_map(|l| {
@@ -985,7 +935,7 @@ fn tracking(head: &str) -> Tracking {
 fn branches(dir: &Path) -> Vec<String> {
     let (ok, out) = run_git(dir, &["for-each-ref", "--format=%(refname)", "refs/heads/"]);
     if !ok { return Vec::new(); }
-    out.lines().filter_map(|l| l.strip_prefix("refs/heads/")).map(str::to_string).collect()
+    out.lines().filter_map(|l| l.strip_prefix("refs/heads/")).owned().collect()
 }
 
 fn switch_branch(dir: &Path, name: &str) -> (bool, String) {
@@ -1019,7 +969,7 @@ fn changes_text(dir: &Path) -> String {
     let (ok_z, status_z) = git_with_bounded(dir, &["status", "--porcelain=v1", "-uall", "-z", "--", ":/"], &excl, 256 * 1024);
     if !ok_z || status_z.is_empty() { return String::new(); }
     let (mut status_lines, mut untracked) = (Vec::new(), Vec::new());
-    let mut entries = status_z.split('\0').filter(|s| !s.is_empty());
+    let mut entries = status_z.split('\0').nonempty();
     while let Some(entry) = entries.next() {
         status_lines.push(entry.to_string());
         if let Some(name) = entry.strip_prefix("?? ") {
@@ -1045,10 +995,10 @@ fn changes_text(dir: &Path) -> String {
         let plain = fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() < 200_000);
         let inside = fs::canonicalize(&file).is_ok_and(|f| f.starts_with(&root));
         let Some(body) = (plain && inside).then(|| fs::read_to_string(&file).ok()).flatten() else { continue };
-        let start: String = body.chars().take(1_500).collect();
+        let start = clamp_chars(&body, 1_500);
         text.push_str(&format!("\nNew file {name}:\n{start}\n"));
     }
-    text.chars().take(CHANGES_CAP).collect()
+    clamp_chars(&text, CHANGES_CAP)
 }
 
 fn commit_prompt(changes: &str, mark: &str) -> String {
@@ -1076,7 +1026,7 @@ fn tidy_message(text: &str) -> String {
             t = &t[1..t.len() - 1];
         }
     }
-    t.lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim().chars().take(2_000).collect()
+    clamp_chars(t.lines().map(str::trim_end).joined("\n").trim(), 2_000)
 }
 
 fn write_message(path: &str, dir: &Path) -> Value {
@@ -1084,11 +1034,11 @@ fn write_message(path: &str, dir: &Path) -> Value {
     if changes.is_empty() {
         return json!({"ok": false, "text": "Nothing has changed since the last commit, so there is nothing to describe."});
     }
-    let mark = format!("changes-{}", crate::remote_common::random_hex(4));
-    let out = crate::compact::commit_message(&commit_prompt(&changes, &mark), &crate::agents::shutting);
+    let mark = format!("changes-{}", rc::random_hex(4));
+    let out = crate::compact::commit_message(&commit_prompt(&changes, &mark), &agents::shutting);
     let Some(s) = out.summary else {
         for (model, why) in &out.failed {
-            eprintln!("commit message: {model} did not answer: {}", why.chars().take(300).collect::<String>());
+            eprintln!("commit message: {model} did not answer: {}", clamp_chars(&why, 300));
         }
         let why = if out.failed.is_empty() {
             "Fridae has no quick AI to write it with. It uses your OpenCode plan's models, or Claude's cheapest model when Claude is your main AI."
@@ -1114,10 +1064,8 @@ fn commit_all(dir: &Path, message: &str) -> Option<String> {
     if !run_git_retry_lock(dir, &commit).0 { return None; }
     invalidate_git_state(dir);
     let (ok, id) = run_git(dir, &["rev-parse", "HEAD"]);
-    ok.then(|| id.trim().to_string()).filter(|id| !id.is_empty())
+    ok.then(|| id.trim().to_string()).nonempty()
 }
-
-pub fn night_checkpoint(path: &str, studio: bool) -> Option<String> { checkpoint(path, night_message(studio)) }
 
 pub fn night_message(studio: bool) -> &'static str {
     if studio { "Before the studio run (Fridae checkpoint)" } else { "Before the overnight run (Fridae checkpoint)" }
@@ -1128,47 +1076,37 @@ pub fn checkpoint(path: &str, message: &str) -> Option<String> { commit_all(Path
 pub fn is_repo(path: &str) -> bool { git_installed() && Path::new(path).join(".git").exists() }
 
 pub fn commit_exists(path: &str, commit: &str) -> bool {
-    commit.chars().all(|c| c.is_ascii_hexdigit()) && commit.len() >= 7 && run_git(Path::new(path), &["cat-file", "-e", &format!("{commit}^{{commit}}")]).0
+    commit.is_hex() && commit.len() >= 7 && run_git(Path::new(path), &["cat-file", "-e", &format!("{commit}^{{commit}}")]).0
 }
 
-pub struct Undoing<'a> {
-    pub whose: &'a str,
-    pub end_commit: &'a str,
-    pub undo_commit: &'a str,
-}
-
-const NIGHT: Undoing<'static> = Undoing { whose: "night's", end_commit: "End of the overnight run (kept in history)", undo_commit: "Undo the overnight run (Fridae)" };
-
-pub fn restore_to(path: &str, commit: &str) -> Result<String, String> { restore_with(path, commit, &NIGHT) }
-
-pub fn restore_with(path: &str, commit: &str, w: &Undoing) -> Result<String, String> {
+pub fn restore_to(path: &str, commit: &str) -> Result<String> {
     let dir = Path::new(path);
-    if !commit.chars().all(|c| c.is_ascii_hexdigit()) || commit.len() < 7 {
-        return Err("The checkpoint id is not valid.".to_string());
+    if !commit.is_hex() || commit.len() < 7 {
+        bail!("The checkpoint id is not valid.");
     }
     if !run_git(dir, &["cat-file", "-e", &format!("{commit}^{{tree}}")]).0 {
-        return Err("That checkpoint is no longer in git history.".to_string());
+        bail!("That checkpoint is no longer in git history.");
     }
-    let end = commit_all(dir, w.end_commit).ok_or_else(|| format!("Could not record the {} files before undoing them.", w.whose))?;
+    let end = commit_all(dir, "End of the overnight run (kept in history)").ok_or("Could not record the night's files before undoing them.")?;
     if end == commit { return Ok("The project's files had not changed.".to_string()); }
     let (changed, list) = run_git(dir, &["diff", "--name-only", commit, &end, "--", ".", ":(exclude).fridae"]);
-    let count = if changed { list.lines().filter(|l| !l.trim().is_empty()).count() } else { 0 };
+    let count = if changed { list.lines().nonblank().count() } else { 0 };
     let (ok, out) = run_git_retry_lock(dir, &["restore", "--source", commit, "--staged", "--worktree", "--", ".", ":(exclude).fridae"]);
     if !ok {
         let _ = run_git_retry_lock(dir, &["reset", "--hard", &end]);
         invalidate_git_state(dir);
-        return Err(format!("Git could not put the files back: {out}"));
+        bail!("Git could not put the files back: {out}");
     }
     for _ in 0..4 {
         let (clean_ok, cleaned) = run_git_retry_lock(dir, &["clean", "-fd", "-e", ".fridae"]);
         if !clean_ok || cleaned.trim().is_empty() { break; }
     }
-    commit_all(dir, w.undo_commit).ok_or("The files were put back, but git could not record it.")?;
+    commit_all(dir, "Undo the overnight run (Fridae)").ok_or("The files were put back, but git could not record it.")?;
     invalidate_git_state(dir);
     Ok(match count {
         0 => "The project's files had not changed.".to_string(),
-        1 => format!("1 file in the project was put back. The {} version is still in git history.", w.whose),
-        n => format!("{n} files in the project were put back. The {} versions are still in git history.", w.whose),
+        1 => "1 file in the project was put back. The night's version is still in git history.".to_string(),
+        n => format!("{n} files in the project were put back. The night's versions are still in git history."),
     })
 }
 
@@ -1185,7 +1123,7 @@ pub fn git(path: &str, action: &str, body: &Value) -> Value {
         return json!({"ok": false, "text": "Git is not installed. Get it from https://git-scm.com and reopen the app.", "state": git_state(path)});
     }
     let dir = PathBuf::from(path);
-    let text_of = |k: &str| body[k].as_str().unwrap_or("").trim().to_string();
+    let text_of = |k: &str| body.text(k).trim().to_string();
     if action == "message" {
         let mut r = write_message(path, &dir);
         r["state"] = git_state(path);

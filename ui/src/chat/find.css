@@ -7,5 +7,5 @@
 .find-b { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: calc(var(--r-s) * 0.75); border: 0; background: none; color: var(--dim); cursor: pointer; }
 .find-b:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 .find-b:disabled { opacity: 0.4; cursor: default; }
-::highlight(fr-find) { background-color: color-mix(in srgb, #f2c94c 38%, transparent); color: inherit; }
-::highlight(fr-find-on) { background-color: var(--main); color: var(--main-ink); }
+.marks ::highlight(fr-find) { background-color: color-mix(in srgb, #f2c94c 38%, transparent); color: inherit; }
+.marks ::highlight(fr-find-on) { background-color: var(--main); color: var(--main-ink); }

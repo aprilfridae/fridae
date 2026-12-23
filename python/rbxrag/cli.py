@@ -1,8 +1,6 @@
 """`rbx rag ...`: CLI wiring for the knowledge index service, setup steps, and status check."""
 import argparse, json, os, sys
-
-def _say(line):
-    print(line, flush=True)
+from rbxpaths import say
 
 def _serve(a):
     from rbxrag import serve
@@ -20,9 +18,9 @@ def _setup(a):
             tenth = int(fraction * 10)
             if seen.get(step) != tenth:
                 seen[step] = tenth
-                _say("%s: %d%%" % (step, int(fraction * 100)))
+                say("%s: %d%%" % (step, int(fraction * 100)))
         done = setup.run_step(a.step, a.mode, a.data, progress, **hooks)
-        _say("ready: %s" % str(done["ready"]).lower())
+        say("ready: %s" % str(done["ready"]).lower())
         if done["error"]:
             print(done["error"], file=sys.stderr, flush=True)
     sys.exit(0 if done["ready"] else 1)
@@ -32,10 +30,10 @@ def _check(a):
     from rbxrag import setup
     st = setup.check(a.mode, a.data, **({"url": a.ollama_url} if a.ollama_url else {}))
     if a.json:
-        _say(json.dumps(st))
+        say(json.dumps(st))
     else:
         for k, v in st.items():
-            _say("%s: %s" % (k, v))
+            say("%s: %s" % (k, v))
 
 def register(sub):
     p = sub.add_parser("rag", help="the knowledge index: run its service, its setup steps, check what is set up")

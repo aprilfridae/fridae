@@ -1,23 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { cell } from "../store";
 import { H } from "./host";
-import { frontTl, loadOlder, tlOf, useTick, type Row } from "./chatStore";
+import { frontTl, loadOlder, useTick, type Row } from "./chatStore";
 import { revealRow } from "./Timeline";
-import { changesClose } from "../changes/Changes";
-import { head } from "./Head";
+import { finder, findClose, unmark } from "./finder";
+import { canMark, mark } from "./marks";
 import { MAC, label, labelOf } from "../palette/keys";
+import { stroke } from "../ui/icons";
 import "./find.css";
-
-type Want = { chat: string; near: string } | null;
-export const finder = cell({ open: false, q: "", n: 0, want: null as Want });
-
-export function findOpen(q?: string, want?: { chat: string; near: string }) {
-  const f = finder.get();
-  changesClose(); head.closeConv();
-  finder.set({ open: true, q: q !== undefined ? q : f.q, n: f.n + 1, want: want || null });
-  if (want) setTimeout(() => { const g = finder.get(); if (g.want === want) finder.set({ ...g, want: null }); }, 5000);
-}
-export function findClose() { const f = finder.get(); if (f.open) finder.set({ ...f, open: false, want: null }); unmark(); }
+import { halt, listen, valOf } from "../util";
 
 function lower(s: string) {
   const l = s.toLowerCase();
@@ -43,8 +33,6 @@ function hitsOf(rows: Row[], q: string): Hit[] {
   return out;
 }
 
-const can = typeof CSS !== "undefined" && (CSS as any).highlights && typeof (window as any).Highlight === "function";
-function unmark() { if (can) { (CSS as any).highlights.delete("fr-find"); (CSS as any).highlights.delete("fr-find-on"); } }
 
 function walkMatches(root: Node, fq: string, visit: (r: Range, node: Text) => boolean | void) {
   const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -57,8 +45,8 @@ function walkMatches(root: Node, fq: string, visit: (r: Range, node: Text) => bo
   }
 }
 
-function mark(sc: HTMLElement | null, q: string, on: Hit | null) {
-  if (!can) return;
+function markHits(sc: HTMLElement | null, q: string, on: Hit | null) {
+  if (!canMark) return;
   const col = sc?.querySelector(".col"), fq = fold(q);
   unmark();
   if (!col || !fq.trim()) return;
@@ -69,8 +57,8 @@ function mark(sc: HTMLElement | null, q: string, on: Hit | null) {
     const last = all.filter((r) => el.contains(r.startContainer)).pop();
     if (last) { all.splice(all.indexOf(last), 1); mine.push(last); }
   }
-  (CSS as any).highlights.set("fr-find", new (window as any).Highlight(...all));
-  if (mine.length) (CSS as any).highlights.set("fr-find-on", new (window as any).Highlight(...mine));
+  mark("fr-find", all);
+  mark("fr-find-on", mine);
 }
 
 function depth(el: HTMLElement, fq: string, k: number): number {
@@ -81,17 +69,13 @@ function depth(el: HTMLElement, fq: string, k: number): number {
   return chosen ? chosen.getBoundingClientRect().top - el.getBoundingClientRect().top : 0;
 }
 
-const UP = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7.5 6 4.5l3 3" /></svg>;
-const DN = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5 6 7.5l3-3" /></svg>;
-const X = <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 2l6 6M8 2l-6 6" /></svg>;
+const UP = stroke(12, 12, 1.6, "M3 7.5 6 4.5l3 3");
+const DN = stroke(12, 12, 1.6, "M3 4.5 6 7.5l3-3");
+const X = stroke(10, 10, 1.6, "M2 2l6 6M8 2l-6 6");
 
-export function FindBar({ chatId, onClose }: { chatId?: string; onClose?: () => void }) {
+export function FindBar() {
   useTick();
-  const regular = finder.use(), id = chatId || H.current;
-  const f = chatId ? { open: true, q: "", n: 0, want: null } : regular;
-  const scrollId = chatId ? "agent-scroll" : "scroll", close = onClose || findClose;
-  const p = chatId && H.agents.get(chatId);
-  const tl = chatId ? (p ? tlOf(p) : null) : frontTl();
+  const f = finder.use(), id = H.current, tl = frontTl();
   const [q, setQ] = useState(f.q), [at, setAt] = useState(-1), [v, setV] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   // Search reaches the full transcript only when explicitly requested.
@@ -119,15 +103,15 @@ export function FindBar({ chatId, onClose }: { chatId?: string; onClose?: () => 
     setAt(i);
   }, [f.open, f.want, id, q, tl, v, hits.length]);
 
-  useLayoutEffect(() => { if (cur) { const k = cur.k, fq = fold(q); revealRow(scrollId, cur.row, (el) => depth(el, fq, k)); } }, [cur?.row, cur?.k]);
+  useLayoutEffect(() => { if (cur) { const k = cur.k, fq = fold(q); revealRow("scroll", cur.row, (el) => depth(el, fq, k)); } }, [cur?.row, cur?.k]);
   useEffect(() => {
     if (!f.open) { unmark(); return; }
     let raf = 0;
-    const sc = document.getElementById(scrollId);
-    const paint = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => mark(sc, q, cur)); };
+    const sc = document.getElementById("scroll");
+    const paint = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => markHits(sc, q, cur)); };
     paint(); const t = setTimeout(paint, 120);
-    sc?.addEventListener("scroll", paint, { passive: true });
-    return () => { clearTimeout(t); cancelAnimationFrame(raf); sc?.removeEventListener("scroll", paint); };
+    const off = listen(sc, "scroll", paint, { passive: true });
+    return () => { clearTimeout(t); cancelAnimationFrame(raf); off(); };
   }, [f.open, q, cur, v]);
   useEffect(() => () => unmark(), []);
 
@@ -136,18 +120,18 @@ export function FindBar({ chatId, onClose }: { chatId?: string; onClose?: () => 
   const key = (e: KeyboardEvent) => {
     if (e.isComposing) return;
     if (e.key === "Enter") { e.preventDefault(); step(e.shiftKey ? -1 : 1); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === "Escape") { halt(e); findClose(); }
   };
   const none = q.trim() && !hits.length;
   return (
     <div class="find-bar" role="search" aria-label="Find in this chat">
-      <svg class="find-ico" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></svg>
+      {stroke(14, 16, 1.6, <><circle cx="7" cy="7" r="4.5" /><path d="M10.5 10.5 14 14" /></>, "find-ico")}
       <input ref={input} value={q} maxLength={200} placeholder={`Find in this chat  ·  ${labelOf("searchAll")} for every chat`} spellcheck={false} aria-label="Find in this chat"
-        onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(-1); }} onKeyDown={key} />
+        onInput={(e) => { setQ(valOf(e)); setAt(-1); }} onKeyDown={key} />
       <span class={"find-n" + (none ? " none" : "")} aria-live="polite">{!q.trim() ? "" : earlier && !earlier.failed ? "Searching…" : none ? "None" : `${at >= 0 ? at + 1 : 0} of ${hits.length}`}</span>
       <button class="find-b" title={`Previous (${MAC ? "⇧↵" : "Shift+Enter"})`} aria-label="Previous match" disabled={!hits.length} onClick={() => step(-1)}>{UP}</button>
       <button class="find-b" title="Next (↵)" aria-label="Next match" disabled={!hits.length} onClick={() => step(1)}>{DN}</button>
-      <button class="find-b" title={`Close (${label("esc")})`} aria-label="Close find" onClick={close}>{X}</button>
+      <button class="find-b" title={`Close (${label("esc")})`} aria-label="Close find" onClick={findClose}>{X}</button>
     </div>
   );
 }

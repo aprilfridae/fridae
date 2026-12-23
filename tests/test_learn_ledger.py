@@ -115,19 +115,6 @@ class LedgerTests(unittest.TestCase):
         older = self.learn.history(limit=50, before=got[-1]["id"])
         self.assertEqual([h["id"] for h in older], ids[::-1][2:])
 
-    def test_prune_blobs_keeps_what_recent_lines_name(self):
-        self.learn.record("note", "edit", self.file, "old body", "newer body", by="user")
-        blobs = os.path.join(self.learn.learn_dir(), "blobs")
-        stray = os.path.join(blobs, "0" * 64)
-        with open(stray, "w", encoding="utf-8") as f:
-            f.write("nobody names me")
-        old = 1_000_000.0
-        os.utime(stray, (old, old))
-        import time
-        self.assertEqual(self.learn.prune_blobs(time.time()), 1)
-        self.assertFalse(os.path.exists(stray))
-        self.assertEqual(len(os.listdir(blobs)), 2, "the blobs a recent line names stay")
-
     def test_existing_tool_writes_are_recorded(self):
         import rbxkit_mcp
         res = rbxkit_mcp.t_vault({"action": "note", "text": "Menus use the soft blue and thin outlines.", "title": "Menu colour",

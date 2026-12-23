@@ -105,7 +105,6 @@ test("multi-model is offered only for a fresh draft in a worktree-capable projec
   assert.equal(mm.canMultiModel(undefined), true);
   assert.equal(mm.canMultiModel({ started: false }), true);
   assert.equal(mm.canMultiModel({ started: true }), false);
-  assert.equal(mm.canMultiModel(undefined, { chatId: "a-1" }), false);
   host.curProj = "/home-machine~";
   host.isHome = (key) => key.endsWith("~");
   assert.equal(mm.canMultiModel(undefined), false);

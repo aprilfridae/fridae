@@ -2,6 +2,7 @@
 import { H } from "../chat/host";
 import { poke } from "../chat/chatStore";
 import { C } from "../chat/compose";
+import { make } from "../ui/dom";
 
 export type ChipNote = { text: string; act?: { label: string; run(): void }; n: number };
 let now: ChipNote | null = null, count = 0;
@@ -15,9 +16,7 @@ const boxShown = () => {
 export function sayChip(text: string, act?: { label: string; run(): void }) {
   if (!boxShown() || (C.pop && C.pop !== "machine")) {
     if (!act) { H.say(text); return; }
-    const b = document.createElement("button");
-    b.className = "linkish";
-    b.textContent = act.label;
+    const b = make("button", "linkish", act.label);
     b.onclick = () => { b.parentElement?.classList.remove("on"); act.run(); };
     H.say(text + " ", b);
     return;

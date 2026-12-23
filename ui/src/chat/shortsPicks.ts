@@ -8,13 +8,12 @@ import { guides } from "../promos/data";
 
 type Picks = { voice?: string; guide?: string; last?: Record<string, string> };
 import { installs } from "../settings/catalog";
+import { remember, rememberedObject } from "../saved";
 const KEY = "shorts-picks";
-let saved: Record<string, Picks> = {};
-try { const v = JSON.parse(localStorage.getItem(KEY) || "{}"); if (v && typeof v === "object") saved = v; } catch {}
-export const shortsPicks = cell(saved);
+export const shortsPicks = cell<Record<string, Picks>>(rememberedObject(KEY));
 function keep(project: string, patch: Picks) {
   const next = { ...shortsPicks.get(), [project]: { ...shortsPicks.get()[project], ...patch } };
-  try { localStorage.setItem(KEY, JSON.stringify(next)); } catch {}
+  remember(KEY, next);
   shortsPicks.set(next);
 }
 

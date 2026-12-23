@@ -4,7 +4,7 @@ from typing import Callable
 
 import rbxpaths
 from rbxrag import chunks
-from rbxrag.stores import FUSED, QdrantStore
+from rbxrag.stores import FUSED
 
 FORMAT, KEYWORD_DEPTH = 3, 20  # 2: context lines/labels + [[links]]; 3: dates from front matter only
 DEFAULT_PLAN = {"keyword": True, "sparse": True, "rrf_k": 2, "rerank_depth": FUSED, "rerank_tokens": 0, "rerank": "reorder"}
@@ -155,8 +155,6 @@ class NeedsRebuild(Exception):
 class TooBig(Exception):
     """A quick sync found more chunks to embed than allowed."""
 
-def _is_store(x): return all(hasattr(x, a) for a in ("reset", "open", "commit", "rankings", "count_path"))
-
 def _kit_rel(path, shelf=None):
     if shelf is not None and shelf not in ("vault", "guides", "team", "skills"): return None
     real = chunks.real_path(path)
@@ -167,10 +165,9 @@ def _kit_rel(path, shelf=None):
     return ("vault/" + norm.split("/vault/", 1)[1], is_skill) if "/vault/" in norm else None
 
 class Engine:
-    def __init__(self, store, emb, manifest_path, collection="fridae", corpus=None, project_files=None, keyword=None, plan=None):
+    def __init__(self, store, emb, manifest_path, corpus=None, project_files=None, keyword=None, plan=None):
         self.keyword, self.plan = keyword, dict(DEFAULT_PLAN, **(plan or {}))
-        self.store = store if _is_store(store) else QdrantStore(store, collection)
-        self.emb, self.manifest_path = emb, manifest_path
+        self.store, self.emb, self.manifest_path = store, emb, manifest_path
         self.model = str(getattr(emb, "model", "") or type(emb).__name__)
         self._corpus, self._project_files = corpus or chunks.corpus_files, project_files or chunks.project_files
         self._sync_lock, self._projects_lock = threading.Lock(), threading.Lock()

@@ -1,4 +1,4 @@
-"""The knowledge index's hybrid engine (rbxrag.engine) against Qdrant in memory and stand-in embedders."""
+"""The knowledge index's hybrid engine (rbxrag.engine) with stand-in embedders. test_rag_sqlite.py runs these cases on the store."""
 import json
 import math
 import os
@@ -23,13 +23,6 @@ import rbxpaths
 from rbxrag import chunks
 from rbxrag import engine
 from rbxrag.engine import PLANS, Engine
-from rbxrag.stores import MemStore, QdrantStore
-
-try:
-    from qdrant_client import QdrantClient, models
-except ImportError:  # pragma: no cover
-    QdrantClient = None
-
 
 def setUpModule():
     # a query reads the notes home's superseded.json: never the real one
@@ -91,11 +84,6 @@ class FakeEmbedders:
         return [float(len(q & set(words(t)))) for t in texts]
 
 
-class WideEmbedders(FakeEmbedders):
-    dim = 1024
-    model = "fake-1024"
-
-
 class ConstantDense(FakeEmbedders):
     """A useless dense model: every text gets the same vector."""
 
@@ -114,7 +102,7 @@ def write(path, text, bump=0):
 
 
 class EngineCases:
-    """Run against both stores (QdrantEngineTests, MemEngineTests below)."""
+    """Run by SqliteEngineTests (test_rag_sqlite.py)."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rag engine é ")
@@ -577,154 +565,6 @@ class EngineCases:
         with self.assertRaises(RuntimeError):
             broken.sync()
         self.assertEqual(self.manifest_text(), before)
-
-
-@unittest.skipIf(QdrantClient is None, "qdrant-client not installed")
-class QdrantEngineTests(EngineCases, unittest.TestCase):
-    def setup_store(self):
-        self.client = QdrantClient(":memory:")
-
-    def new_store(self):
-        return QdrantStore(self.client)
-
-
-@unittest.skipUnless(HAS_NUMPY, "needs numpy")
-class MemEngineTests(EngineCases, unittest.TestCase):
-    def setup_store(self):
-        self.folder = os.path.join(self.tmp, "rag", "light")
-
-    def new_store(self):
-        return MemStore(self.folder)
-
-    def test_saved_index_reloads_and_mismatch_rebuilds(self):
-        eng = self.engine()
-        first = eng.sync()
-        again = self.engine()
-        self.assertEqual(again.sync()["embedded"], 0)  # loaded from its base and deltas
-        self.assertEqual(again.query("haunted forest lantern", ["vault"], 1, None)[0]["title"], "Bravo")
-        with open(self.manifest, encoding="utf-8") as f:
-            man = json.load(f)
-        man["generation"] = "not-the-saved-one"
-        with open(self.manifest, "w", encoding="utf-8") as f:
-            json.dump(man, f)
-        self.assertEqual(self.engine().sync()["embedded"], first["chunks"])
-        for f in os.listdir(self.folder):
-            if f.startswith("base-") and f.endswith(".jsonl"):
-                os.remove(os.path.join(self.folder, f))
-        self.assertEqual(self.engine().sync()["embedded"], first["chunks"])
-
-    def store_files(self, prefix):
-        return sorted(f for f in os.listdir(self.folder) if f.startswith(prefix))
-
-    def test_one_changed_note_writes_a_delta_and_reloads(self):
-        self.fillers(20)
-        eng = self.engine(plan=PLANS["light"])
-        eng.sync()
-        base, deltas = self.store_files("base-"), self.store_files("delta-")
-        write(self.b, "# Bravo\n\n## Lanterns\n\nA sunken temple where a lantern shows the way.\n", bump=10 ** 9)
-        stats = eng.sync()
-        self.assertEqual(stats["embedded"], 1)  # the changed note's one chunk, nothing else
-        self.assertEqual(self.store_files("base-"), base)  # the base is not written again
-        self.assertEqual(len(self.store_files("delta-")), len(deltas) + 2)  # one delta: .npz and .jsonl
-        again = self.engine(plan=PLANS["light"])  # a restart reads the base and the delta
-        self.assertEqual(again.sync()["embedded"], 0)
-        hit = again.query("sunken temple", ["vault"], 1, None)[0]
-        self.assertEqual(hit["title"], "Bravo")
-        self.assertIn("sunken temple", hit["text"])  # read back from the texts file
-        self.assertEqual(sum(self.count_path(again, p) for _, _, p in self.files), stats["chunks"])
-
-    def test_many_commits_compact_into_a_new_base(self):
-        from rbxrag import stores
-        eng = self.engine(plan=PLANS["light"])
-        eng.sync()
-        old = self.store_files("base-")
-        for n in range(stores.MAX_DELTAS + 2):
-            write(self.b, "# Bravo\n\n## Lanterns\n\nVersion %d of the lantern note.\n" % n, bump=(n + 1) * 10 ** 9)
-            eng.sync()
-        self.assertNotEqual(self.store_files("base-"), old)
-        self.assertLessEqual(len(self.store_files("delta-")), 2 * (stores.MAX_DELTAS + 1))
-        self.assertEqual(eng.store.n - eng.store.dead, eng.chunks)
-        again = self.engine(plan=PLANS["light"])
-        self.assertEqual(again.sync()["embedded"], 0)
-        self.assertIn("Version %d" % (stores.MAX_DELTAS + 1), again.query("lantern note", ["vault"], 1, None)[0]["text"])
-
-    def test_commit_without_its_manifest_rolls_back(self):
-        eng = self.engine()
-        eng.sync()
-        before, deltas = self.manifest_text(), self.store_files("delta-")
-        write(self.b, "# Bravo\n\n## Lanterns\n\nA sunken temple where a lantern shows the way.\n", bump=10 ** 9)
-        eng.sync()
-        with open(self.manifest, "w", encoding="utf-8") as f:  # as if it died between the commit and the manifest
-            f.write(before)
-        again = self.engine()
-        self.assertEqual(again.sync()["embedded"], 1)  # back at the manifest's generation, then the change again
-        self.assertEqual(again.query("sunken temple", ["vault"], 1, None)[0]["title"], "Bravo")
-        # the orphan delta is gone, the redone change is one new delta
-        self.assertEqual(len(self.store_files("delta-")), len(deltas) + 2)
-
-
-    def test_light_plan_stores_no_sparse_vectors(self):
-        class Counting(FakeEmbedders):
-            sparse_calls = 0
-
-            def sparse(self, texts):
-                Counting.sparse_calls += len(texts)
-                return super().sparse(texts)
-        self.engine(Counting(), plan=PLANS["light"]).sync()
-        self.assertEqual(Counting.sparse_calls, 0)
-        self.engine(Counting()).sync(full=True)  # the default plan ranks with them
-        self.assertGreater(Counting.sparse_calls, 0)
-
-
-@unittest.skipIf(QdrantClient is None, "qdrant-client not installed")
-class StoreEquivalenceTests(unittest.TestCase):
-    """MemStore ranks like Qdrant: the same fused candidates for the same points and query."""
-
-    def test_mem_matches_qdrant(self):
-        tmp = tempfile.mkdtemp(prefix="rag eq ")
-        self.addCleanup(shutil.rmtree, tmp, True)
-        topics = ["coins meadow shiny collect", "lantern haunted forest ghosts", "rocket scrap metal fuel",
-                  "datastore session lock profile", "sword combat hitbox damage", "shop gamepass purchase robux",
-                  "pets eggs hatch rarity", "leaderboard ordered datastore top", "teleport reserved server party",
-                  "mobile buttons touch phone ui", "particles vfx beam trail", "npc pathfinding enemy chase",
-                  "round timer intermission lobby", "music sound volume audio", "map terrain water level"]
-        files = []
-        for i, t in enumerate(topics):
-            words_ = t.split()
-            body = "## %s\n\n%s and more %s with %s.\n\n## Notes %d\n\n%s %s tips.\n" % (
-                words_[0].title(), t, words_[1], words_[-1], i, words_[2], words_[0])
-            files.append(("vault" if i % 3 else "guides", "Note %d" % i,
-                          write(os.path.join(tmp, "Note %d.md" % i), "# Note %d\n\n" % i + body)))
-        corpus = lambda project: list(files)
-        # a wide hashed model: with 64 numbers, unrelated words share a slot often enough to give two passages the
-        # very same score, and each store orders such a tie its own way
-        q_eng = Engine(QdrantStore(QdrantClient(":memory:")), WideEmbedders(), os.path.join(tmp, "q.json"),
-                       corpus=corpus, project_files=lambda p: set())
-        # 32-bit vectors here: the stores must rank alike exactly (Light's 16-bit ones may swap near ties)
-        m_eng = Engine(MemStore(os.path.join(tmp, "light"), dtype="float32"), WideEmbedders(),
-                       os.path.join(tmp, "m.json"), corpus=corpus, project_files=lambda p: set())
-        q_eng.sync()
-        m_eng.sync()
-        emb = WideEmbedders()
-        for q in ["shiny coins", "haunted lantern", "session lock datastore", "phone touch buttons", "zzz unknown",
-                  "leaderboard top datastore", "pets"]:
-            for shelves in (["vault", "guides"], ["guides"]):
-                flt = q_eng._filter(shelves, None)
-                args = ([float(x) for x in emb.dense_query(q)], emb.sparse_query(q), flt)
-                # points sharing no word with the query all score 0 and their order among themselves is arbitrary
-                # in both stores; the points that match must come out the same, in the same order
-                qw = set(words(q))
-                a = [p["id"] for p in q_eng.store.search(*args) if qw & set(words(p["text"]))]
-                b = [p["id"] for p in m_eng.store.search(*args) if qw & set(words(p["text"]))]
-                self.assertEqual(a, b, q)
-                self.assertEqual(len(q_eng.store.search(*args)), len(m_eng.store.search(*args)), q)
-                ha = [h["id"] for h in q_eng.query(q, shelves, 3, None) if h["score"] > 0]
-                hb = [h["id"] for h in m_eng.query(q, shelves, 3, None) if h["score"] > 0]
-                self.assertEqual(ha[:1], hb[:1], q)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class OllamaHiccupTest(unittest.TestCase):

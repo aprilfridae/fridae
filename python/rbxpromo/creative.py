@@ -1,7 +1,6 @@
 """ElevenCreative remote MCP. Credentials go only to the API endpoint.
 Discover the workspace's audio nodes before any credit-consuming operation."""
 import json
-import re
 import time
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener

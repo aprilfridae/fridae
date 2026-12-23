@@ -1,25 +1,27 @@
 import { Coffee } from "../ui/Coffee";
 /* Per-turn and whole-chat file diff sheet (after T3 Code's DiffPanel.tsx, MIT; see THIRD_PARTY.md). */
-import { createContext } from "preact";
-import { useContext, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { cell, useStore } from "../store";
+import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useStore } from "../store";
 import { api } from "../api";
 import { H } from "../chat/host";
 import { useTick } from "../chat/chatStore";
-import { labelOf, MAC } from "../palette/keys";
+import { MAC } from "../palette/keys";
 import { setText, text } from "../chat/compose";
-import { isHome, machineOf } from "../remote/route";
-import { findClose } from "../chat/Find";
-import { head } from "../chat/Head";
+import { machineOf } from "../remote/route";
 import { highlight, langOf } from "../chat/highlight";
-import { esc as escHtml } from "../chat/md";
+import { esc as escHtml } from "../chat/highlight";
 import { Repository, useRepository, refreshRepository, type ChangeTab } from "../project/Repository";
 import { Skyline } from "../project/Skyline";
 import { baseName } from "../project/kind";
 import { projectBadgeFor } from "../sidebar/ProjectBar";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { SlideTabs, type SlideTabItem } from "../ui/SlideTabs";
+import { stroke } from "../ui/icons";
+import {
+  cacheGet, cacheUrl, changesClose, chatHasChanges, fetchDiff, listOf, missedNote, projectPath, sheet, type FileDiff, type FileStat, type Range, type TurnChanges,
+} from "./state";
 import "./changes.css";
+import { halt, noSlash, still, valOf } from "../util";
 
 type Line = { t: " " | "-" | "+" | "@" | "\\"; text: string; old?: number; neu?: number };
 function parse(diff: string): Line[] {
@@ -37,122 +39,11 @@ function parse(diff: string): Line[] {
   return out;
 }
 
-export type FileStat = { path: string; old?: string; status: string; add: number | null; del: number | null };
-export type TurnChanges = { turn: number; before: string; after: string; files: FileStat[]; more?: number; ask?: string };
-type FileDiff = FileStat & { binary?: boolean; big?: boolean; diff: string };
-type Range = { chat: string; before: string; after: string; whole: boolean };
-
-export const sheet = cell({ open: false, chat: "", pick: 0, n: 0 });
-const listOf = (id: string): TurnChanges[] => (id && H.agents?.get(id)?.changes) || [];
-export const chatHasChanges = (id: string) => listOf(id).length > 0;
-/** Why a chat with no recorded changes may still have changed files: a turn its project folder was too slow to read. */
-const missedNote = (id: string) => {
-  const why = H.agents?.get(id)?.changesMissed;
-  return why === "slow" ? "This chat's changes weren't recorded: its project folder took too long to read."
-    : why ? "This chat's changes couldn't be recorded." : "";
-};
-
 const parseCache = new WeakMap<FileDiff, Line[]>();
 function parsedOf(f: FileDiff): Line[] {
   let lines = parseCache.get(f);
   if (!lines) { lines = parse(f.diff); parseCache.set(f, lines); }
   return lines;
-}
-
-const CACHE_TTL = 120_000, CACHE_MAX_ITEMS = 8, CACHE_MAX_BYTES = 2_000_000;
-const diffCache = new Map<string, { files: FileDiff[]; until: number; bytes: number }>();
-const inflight = new Map<string, Promise<FileDiff[]>>();
-let cacheBytes = 0;
-
-function cacheUrl(chat: string, before: string, after: string) {
-  return `/api/changes?chat=${encodeURIComponent(chat)}&before=${before}&after=${after}`;
-}
-function cacheGet(url: string): FileDiff[] | undefined {
-  const hit = diffCache.get(url);
-  if (!hit) return undefined;
-  if (hit.until <= Date.now()) { diffCache.delete(url); cacheBytes -= hit.bytes; return undefined; }
-  // Refresh LRU order.
-  diffCache.delete(url); diffCache.set(url, hit);
-  return hit.files;
-}
-function cachePut(url: string, files: FileDiff[]) {
-  const bytes = files.reduce((n, f) => n + (f.diff?.length || 0), 0);
-  if (bytes > CACHE_MAX_BYTES) return;
-  const old = diffCache.get(url);
-  if (old) { diffCache.delete(url); cacheBytes -= old.bytes; }
-  while (diffCache.size >= CACHE_MAX_ITEMS || (diffCache.size > 0 && cacheBytes + bytes > CACHE_MAX_BYTES)) {
-    const oldest = diffCache.keys().next().value;
-    if (!oldest) break;
-    const entry = diffCache.get(oldest)!;
-    diffCache.delete(oldest); cacheBytes -= entry.bytes;
-  }
-  diffCache.set(url, { files, until: Date.now() + CACHE_TTL, bytes });
-  cacheBytes += bytes;
-}
-function fetchDiff(url: string): Promise<FileDiff[]> {
-  const hit = cacheGet(url);
-  if (hit) return Promise.resolve(hit);
-  const existing = inflight.get(url);
-  if (existing) return existing;
-  const req = api(url).then((r) => {
-    inflight.delete(url);
-    if (!r?.ok) throw new Error(r?.error || "The changes couldn't be read.");
-    const files: FileDiff[] = r.files || [];
-    cachePut(url, files);
-    return files;
-  }, (err) => {
-    inflight.delete(url);
-    throw err instanceof Error ? err : new Error("The app didn't answer.");
-  });
-  inflight.set(url, req);
-  return req;
-}
-
-export function changesPrefetch(chat: string, pick?: number) {
-  const list = listOf(chat);
-  if (!list.length) return;
-  const idx = pick !== undefined ? (pick >= list.length ? list.length - 1 : pick) : list.length - 1;
-  const range = idx < 0 ? { before: list[0].before, after: list[list.length - 1].after } : list[idx] ? { before: list[idx].before, after: list[idx].after } : null;
-  if (!range) return;
-  const url = cacheUrl(chat, range.before, range.after);
-  if (cacheGet(url) || inflight.has(url)) return;
-  fetchDiff(url).catch(() => {});
-}
-
-export function changesOpen(chat: string, pick?: number) {
-  const list = listOf(chat), s = sheet.get();
-  const nextPick = pick !== undefined ? pick : list.length - 1;
-  changesPrefetch(chat, nextPick);
-  findClose(); head.closeConv(); peekGone();
-  sheet.set({ open: true, chat, pick: nextPick, n: s.n + 1 });
-}
-export const projectPath = () => H.curProj && !isHome(H.curProj) ? H.curProj : "";
-export const changesShown = (s: { open: boolean; chat: string }) => s.open && s.chat === (H.current || "") && (!!projectPath() || chatHasChanges(s.chat));
-
-export const peek = cell({ chat: "", n: 0 });
-const PEEK_MS = 5000;
-let peekT = 0;
-export function changesPeek(chat: string) {
-  const s = sheet.get();
-  if (chat !== H.current || (s.open && s.chat === chat)) return;
-  clearTimeout(peekT);
-  const n = peek.get().n + 1;
-  peek.set({ chat, n });
-  changesPrefetch(chat);
-  peekT = window.setTimeout(() => { if (peek.get().n === n) peek.set({ chat: "", n }); }, PEEK_MS);
-}
-export const peekShown = (k: { chat: string }) => !!k.chat && k.chat === H.current && listOf(k.chat).length > 0;
-function peekGone() { clearTimeout(peekT); const k = peek.get(); if (k.chat) peek.set({ chat: "", n: k.n }); }
-export function SeeChanges() {
-  const k = peek.use();
-  return <div class="hf-peek"><button class="see-changes" title="Show what this turn changed" onPointerEnter={() => k.chat && changesPrefetch(k.chat)} onFocus={() => k.chat && changesPrefetch(k.chat)} onClick={() => { const c = k.chat; peekGone(); if (c) changesOpen(c); }}>See changes?</button></div>;
-}
-export function changesClose() { const s = sheet.get(); if (s.open) sheet.set({ ...s, open: false }); }
-export function changesToggle() {
-  const s = sheet.get(), id = H.current || "";
-  if (s.open && s.chat === id) { changesClose(); return; }
-  if (!projectPath() && !chatHasChanges(id)) { H.sayTop?.(missedNote(id) || "This chat hasn't changed any files yet."); return; }
-  changesOpen(id);
 }
 
 const statusWord: Record<string, string> = { A: "New", M: "Changed", D: "Deleted", R: "Renamed" };
@@ -202,9 +93,8 @@ export function quoteOf(path: string, status: string, lines: Line[], at: number)
   return `About this change in ${path}${where}:\n${fence}diff\n${bodyText}\n${fence}\n\n`;
 }
 
-const CloseChanges = createContext(changesClose);
-function askAbout(q: string, close: () => void) {
-  close();
+function askAbout(q: string) {
+  changesClose();
   requestAnimationFrame(() => { const was = text().replace(/\s+$/, ""); setText(was ? was + "\n\n" + q : q, true); });
 }
 
@@ -217,7 +107,7 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
   useLayoutEffect(() => {
     const el = me.current; if (!el) return;
     const to = el.offsetWidth, from = was.current; was.current = to;
-    if (from && from !== to && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+    if (from && from !== to && !still())
       el.animate([{ width: from + "px" }, { width: to + "px" }], { duration: 260, easing: "cubic-bezier(.34,1.36,.5,1)" });
     const lost = !document.activeElement || document.activeElement === document.body;
     const sel = rv.k === "ask" ? ".cd-keep" : rv.k === "done" ? ".cd-yes" : rv.k === "idle" && lost && from ? ".cd-rvb" : "";
@@ -238,7 +128,7 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
     { k: "undoing", undo }, () => ({ k: "idle" }), { k: "done", undo }, "That couldn't be put back.", "The app didn't answer, so nothing was put back.");
   const esc = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || rv.k !== "ask") return;
-    e.preventDefault(); e.stopPropagation(); setRv({ k: "idle" });
+    halt(e); setRv({ k: "idle" });
     requestAnimationFrame(() => me.current?.querySelector<HTMLButtonElement>(".cd-rvb")?.focus());
   };
   return (
@@ -252,7 +142,6 @@ function Revert({ f, r, rv, setRv }: { f: FileDiff; r: Range; rv: Rv; setRv(x: R
 
 const FOLD_MS = 260;
 function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolean; toggle(): void; id: string; r: Range; where: string }) {
-  const close = useContext(CloseChanges);
   const rvKey = `${r.chat}|${r.before}|${r.after}|${f.path}`;
   const [all, setAll] = useState(false), [rv, setRvState] = useState<Rv>(() => rvKept.get(rvKey) || { k: "idle" });
   const setRv = (x: Rv) => { if (x.k === "idle" || x.k === "ask") rvKept.delete(rvKey); else rvKept.set(rvKey, x); setRvState(x); };
@@ -269,27 +158,27 @@ function FileFold({ f, open, toggle, id, r, where }: { f: FileDiff; open: boolea
     }
     if (!foldShown) return;
     setFoldOpen(false);
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { setFoldShown(false); return; }
+    if (still()) { setFoldShown(false); return; }
     const t = window.setTimeout(() => setFoldShown(false), FOLD_MS);
     return () => clearTimeout(t);
   }, [open]);
   const lines = useMemo(() => (foldShown ? parsedOf(f) : []), [foldShown, f]);
   const rows = useMemo(() => foldShown ? stacked(lines, all ? lines.length : Math.min(SHOW, lines.length), langOf(f.path),
-    at => askAbout(quoteOf(f.path, f.status, lines, at), close)) : null, [lines, all, foldShown, f.path, f.status]);
+    at => askAbout(quoteOf(f.path, f.status, lines, at))) : null, [lines, all, foldShown, f.path, f.status]);
   const name = f.path.split("/").pop() || f.path, dir = f.path.slice(0, f.path.length - name.length);
   const held = rv.k !== "idle", reverted = rv.k === "done" || rv.k === "undoing";
   const reveal = () => api("/api/reveal", { path: `${where}/${f.path}` }).then((x) => { if (!x?.ok) H.sayTop?.("That file isn't there any more, or can't be shown here."); }, () => { H.sayTop?.("Could not reach the app."); });
   return (
     <section class={"cd-file" + (open ? " open" : "") + (foldShown ? " shown" : "") + (reverted ? " reverted" : "")} id={id}>
       <div class={"cd-fhw" + (held ? " held" : "")}>
-        <button class="cd-fh" aria-expanded={open ? "true" : "false"} onClick={toggle} title={f.old ? `${f.old} → ${f.path}` : f.path}>
-          <svg class="cd-chev" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 2 6.5 5l-3 3" /></svg>
+        <button class="cd-fh" aria-expanded={open} onClick={toggle} title={f.old ? `${f.old} → ${f.path}` : f.path}>
+          {stroke(10, 10, 1.6, "M3.5 2 6.5 5l-3 3", "cd-chev")}
           <span class={"cd-st s" + f.status} title={statusWord[f.status] || f.status}>{f.status}</span>
           <span class="cd-path">{f.old && <span class="cd-dir">{f.old} → </span>}<span class="cd-dir">{dir}</span><b>{name}</b></span>
           <span class="cd-pm">{f.add !== null && <i class="a">+{f.add}</i>}{f.del !== null && <i class="d">−{f.del}</i>}{f.add === null && <i>picture or other file</i>}</span>
         </button>
         <div class="cd-acts" role="group" aria-label={"What to do with " + name}>
-          {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines.length ? lines : parsedOf(f), -1), close)} title="Put a short quote of this change in the message box">Ask about this change</button>}
+          {!held && <button class="cd-act" onClick={() => askAbout(quoteOf(f.path, f.status, lines.length ? lines : parsedOf(f), -1))} title="Put a short quote of this change in the message box">Ask about this change</button>}
           {!held && where && f.status !== "D" && <button class="cd-act" onClick={reveal}>{MAC ? "Show in Finder" : "Show in folder"}</button>}
           <Revert f={f} r={r} rv={rv} setRv={setRv} />
         </div>
@@ -313,9 +202,8 @@ export function ChangesSheet() {
   return useMemo(() => <ChangesPanel key={JSON.stringify([s.n, path])} path={path} chat={s.chat} />, [s.n, path, s.chat, hasEdits]);
 }
 
-export function ChangesPanel({ path, chat, onClose }: { path: string; chat: string; onClose?: () => void }) {
-  const close = onClose || changesClose;
-  const projects = useStore((s) => s.projects),
+function ChangesPanel({ path, chat }: { path: string; chat: string }) {
+  const projects = useStore("projects"),
     st = useRepository(path);
   const name = projects.find((p) => p.path === path)?.name || baseName(path) || "This chat";
   const badge = projectBadgeFor(projects, path, name);
@@ -339,9 +227,8 @@ export function ChangesPanel({ path, chat, onClose }: { path: string; chat: stri
       tabIndex={-1}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          close();
+          halt(e);
+          changesClose();
         }
       }}
     >
@@ -351,47 +238,36 @@ export function ChangesPanel({ path, chat, onClose }: { path: string; chat: stri
           <h2>Changes</h2>
           <div class="sky-sub">{name}</div>
         </div>
-        {onClose && (
-          <button class="cd-x" title={`Close (${labelOf("changes")})`} aria-label="Close changes" onClick={close}>
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-              <path d="M2 2l6 6M8 2l-6 6" />
-            </svg>
-          </button>
-        )}
       </Skyline>
       {path && <SlideTabs<ChangeTab> items={items} value={tab} label="Changes" onChange={select} />}
       <div hidden={tab !== "chat"}>
-        {chatHasChanges(chat) ? <CloseChanges.Provider value={close}><ChatEdits localChat={onClose ? chat : undefined} /></CloseChanges.Provider> : <p class="cd-note">{missedNote(chat) || "This chat hasn’t changed any files yet."}</p>}
+        {chatHasChanges(chat) ? <ChatEdits /> : <p class="cd-note">{missedNote(chat) || "This chat hasn’t changed any files yet."}</p>}
       </div>
       {path && <Repository path={path} tab={tab} select={select} />}
     </div>
   );
 }
 
-function ChatEdits({localChat}: {localChat?: string}) {
+function ChatEdits() {
   useTick();
-  const global = sheet.use();
-  const [localPick, setLocalPick] = useState<number | null>(null);
-  const s = localChat ? { open: true, chat: localChat, pick: localPick ?? listOf(localChat).length - 1, n: 0 } : global;
-  const list = listOf(s.chat), on = (!!localChat || s.chat === H.current) && list.length > 0;
+  const s = sheet.use(), list = listOf(s.chat), on = s.chat === H.current && list.length > 0;
   const pick = s.pick >= list.length ? list.length - 1 : s.pick;
   const range = pick < 0 ? (list.length ? { before: list[0].before, after: list[list.length - 1].after } : null) : list[pick] ? { before: list[pick].before, after: list[pick].after } : null;
 
-  const pc = H.agents?.get(s.chat), where = !machineOf(s.chat) && pc?.project?.path ? String(pc.project.path).replace(/[\\/]+$/, "") : "";
+  const pc = H.agents?.get(s.chat), where = !machineOf(s.chat) && pc?.project?.path ? noSlash(String(pc.project.path)) : "";
   // Chat ticks can arrive on every token. The snapshot itself never streams.
   return useMemo(() => on && range
-    ? <Snapshot key={JSON.stringify([s.chat, range.before, range.after])} setLocalPick={localChat ? setLocalPick : undefined} s={s} list={list} pick={pick} range={range} where={where} />
+    ? <Snapshot key={JSON.stringify([s.chat, range.before, range.after])} s={s} list={list} pick={pick} range={range} where={where} />
     : null, [on, s.chat, s.n, list, list.length, pick, range?.before, range?.after, where]);
 }
 
 function Snapshot({
-  setLocalPick, s,
+  s,
   list,
   pick,
   range,
   where,
 }: {
-  setLocalPick?: (n:number)=>void;
   s: ReturnType<typeof sheet.get>;
   list: TurnChanges[];
   pick: number;
@@ -439,7 +315,7 @@ function Snapshot({
     <div class="cd-sheet">
       <div class="cd-head">
         <label class="cd-pick">
-          <select value={String(pick)} onChange={(e) => setLocalPick ? setLocalPick(+e.currentTarget.value) : sheet.set({ ...sheet.get(), pick: +(e.target as HTMLSelectElement).value })} aria-label="Which changes">
+          <select value={String(pick)} onChange={(e) => sheet.set({ ...sheet.get(), pick: +valOf(e) })} aria-label="Which changes">
             {list
               .map((t, i) => ({ t, i }))
               .reverse()

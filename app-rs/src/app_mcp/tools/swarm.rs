@@ -1,20 +1,16 @@
 //! A swarm belongs to the calling lead. Worker chats retain their own Git checkout for review.
-use super::{chat_chip, chats, cut, max_len, starts_threads, text, words};
-use crate::agents::{self, Agent, Ask, Sender};
+
+use crate::prelude::*;
+use crate::agents::{Agent, Ask, Sender};
 use crate::app_mcp::{
-    Call, Failure, Hints, Outcome, ToolDef, access, fail, obj_schema, prop_enum, prop_int,
-    prop_str_max, tool_def, uuid_v4,
+    Call, Failure, Hints, Outcome, ToolDef, access, fail, invalid, obj_schema, prop_enum, prop_int, prop_str_max, tool_def,
+    uuid_v4,
 };
 use crate::chat_tree;
-use serde_json::{Map, Value, json};
-use std::{
-    path::Path,
-    sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant},
-};
+use super::{chat_chip, chats, cut, max_len, starts_threads, text, words};
 
 const MAX: usize = 8;
-type Args = Map<String, Value>;
+type Args = Object;
 
 pub(super) fn definition() -> ToolDef {
     tool_def(
@@ -105,9 +101,6 @@ pub(in crate::app_mcp) fn failure_label(f: &Failure) -> &'static str {
     }
 }
 
-fn invalid(msg: impl Into<String>) -> Failure {
-    fail("invalid_request", msg)
-}
 fn run(call: &Call, args: &Args) -> Outcome {
     let lead = access::writing_caller(call.scope)?.agent;
     if call.scope.subagent || lead.is_subagent() {
@@ -141,7 +134,7 @@ fn run(call: &Call, args: &Args) -> Outcome {
             }
         }
     }
-    let timeout = Duration::from_millis(
+    let timeout = millis(
         chats::wait_ms(args.get("timeoutMs").and_then(Value::as_i64)).min(60000),
     );
     if action == "wait" {
@@ -156,7 +149,7 @@ fn run(call: &Call, args: &Args) -> Outcome {
             if left.is_zero() || !workers.iter().any(|w| w.worker_pending()) {
                 break;
             }
-            std::thread::sleep(left.min(Duration::from_millis(100)));
+            sleep(left.min(millis(100)));
         }
     }
     Ok(report(call, id, &workers, action == "wait"))
@@ -272,7 +265,7 @@ fn start(call: &Call, lead: &Agent, args: &Args) -> Outcome {
     };
     let local = own
         .as_ref()
-        .is_some_and(|p| crate::projects::same(p, &project));
+        .is_some_and(|p| projects::same(p, &project));
     let folder = if local {
         lead.work_folder()
             .ok_or_else(|| invalid("No project checkout."))?
@@ -322,8 +315,7 @@ fn start(call: &Call, lead: &Agent, args: &Args) -> Outcome {
                 &task.ai,
                 task.model.clone(),
                 tree.clone(),
-            )
-            .ok_or_else(|| fail("capability_denied", "Cannot allocate a worker."))?;
+            );
             workers.push(w.clone());
             w.set_pick(task.model.as_deref(), task.effort.as_deref());
             if let Some(acc) = &task.account {

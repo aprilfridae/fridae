@@ -18,19 +18,11 @@
 //! working until agy says it stopped. Its image helper is not one of these: that is shown as the picture it makes
 //! (`antigravity::Turn`). Only reading: nothing here writes to agy's folder or talks to agy.
 
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    fs,
-    io::{Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    thread,
-    time::{Duration, Instant, SystemTime},
-};
+use std::io::{Seek, SeekFrom};
 
-use serde_json::{Value, json};
-
-use crate::agents::{self, Agent};
+use crate::prelude::*;
+use crate::agents::Agent;
+use crate::helper_mirror::{self, Mirror, ShownBefore};
 
 /// One helper agy started, as its file says.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,7 +66,7 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
         .take(SCAN_HELPERS)
         .filter_map(|e| {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            if p.ending() != Some("json") {
                 return None;
             }
             // (the entry's own data, never what a link points at)
@@ -89,7 +81,7 @@ pub fn helpers_in(dir: &Path) -> Vec<Helper> {
         .filter_map(|(p, modified)| {
             let mut text = String::new();
             fs::File::open(&p).ok()?.take(HELPER_FILE_CAP).read_to_string(&mut text).ok()?;
-            let v: Value = serde_json::from_str(&text).ok()?;
+            let v: Value = parse_json(&text)?;
             helper_of(&v, modified)
         })
         .filter(|h| h.kind != "image-generator")
@@ -132,7 +124,7 @@ fn roster(dir: &Path) -> Option<(Value, SystemTime)> {
     let file = swarm_dir(dir).join("members.json");
     let base = dir.parent().unwrap_or(dir);
     let modified = file.symlink_metadata().ok()?.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let v: Value = serde_json::from_str(&read_capped(&file, base, false)?).ok()?;
+    let v: Value = parse_json(&read_capped(&file, base, false)?)?;
     v.is_object().then_some((v, modified))
 }
 
@@ -144,13 +136,13 @@ pub fn swarm_members(dir: &Path) -> Vec<Helper> {
         .iter()
         .take(MOST_HELPERS)
         .filter_map(|(name, m)| {
-            let conversation = m["conversation_id"].as_str().filter(|c| plain(c))?.to_string();
-            let role = m["role"].as_str().map(str::trim).filter(|r| !r.is_empty());
+            let conversation = m.str("conversation_id").filter(|c| plain(c))?.to_string();
+            let role = m.filled("role");
             let role = match role {
                 Some(r) if !r.eq_ignore_ascii_case(name) => format!("{name} ({r})"),
                 _ => name.to_string(),
             };
-            let state = m["state"].as_str().unwrap_or("").to_ascii_lowercase();
+            let state = m.text("state").to_ascii_lowercase();
             let stopped = m["killed"] == true || matches!(state.as_str(), "killed" | "stopped" | "done" | "finished");
             Some(Helper { conversation, role, kind: "swarm".into(), working: !stopped && state == "working", stopped, modified })
         })
@@ -169,7 +161,7 @@ static CHAT_DIRS: Mutex<VecDeque<(String, PathBuf)>> = Mutex::new(VecDeque::new(
 const MOST_CHAT_DIRS: usize = 256;
 
 fn note_chat_dir(chat: &str, dir: &Path) {
-    let mut all = CHAT_DIRS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = lock(&CHAT_DIRS);
     all.retain(|(c, _)| c != chat);
     all.push_back((chat.to_string(), dir.to_path_buf()));
     while all.len() > MOST_CHAT_DIRS {
@@ -180,7 +172,7 @@ fn note_chat_dir(chat: &str, dir: &Path) {
 /// `GET /api/agy-swarm?chat=<id>`: agy's own swarm run by this chat, read only: its title, its workers (each with the
 /// app chat that shows its work, once shown) and its board's newest posts. `{"swarm": null}` when it ran none.
 pub fn swarm_api(chat: &str) -> Value {
-    let dir = CHAT_DIRS.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|(c, _)| c == chat).map(|(_, d)| d.clone());
+    let dir = lock(&CHAT_DIRS).iter().rev().find(|(c, _)| c == chat).map(|(_, d)| d.clone());
     let Some(dir) = dir else { return json!({"ok": true, "swarm": null}) };
     swarm_of(&dir)
 }
@@ -190,7 +182,7 @@ pub(crate) fn swarm_of(dir: &Path) -> Value {
     let members: Vec<Value> = swarm_members(dir)
         .into_iter()
         .map(|h| {
-            let chat = shown_as(&h.conversation).map(|(id, _)| id);
+            let chat = SHOWN.find(&h.conversation).map(|(id, _)| id);
             let busy = chat.as_deref().and_then(agents::get).is_some_and(|a| a.busy());
             let state = if h.stopped { "stopped" } else if busy || h.working { "working" } else { "waiting" };
             json!({"name": h.role, "chat": chat, "state": state})
@@ -200,11 +192,11 @@ pub(crate) fn swarm_of(dir: &Path) -> Value {
     let board = read_capped(&swarm_dir(dir).join("board.jsonl"), base, true).unwrap_or_default();
     let mut posts: Vec<Value> = board
         .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|l| parse_json(l))
         .filter(|p| p.is_object())
         .map(|p| {
-            let text = p["text"].as_str().or_else(|| p["content"].as_str()).unwrap_or("");
-            let from = p["from"].as_str().or_else(|| p["sender"].as_str()).unwrap_or("");
+            let text = p.str("text").or_else(|| p.str("content")).unwrap_or("");
+            let from = p.str("from").or_else(|| p.str("sender")).unwrap_or("");
             let to: Vec<&str> = match &p["to"] {
                 Value::String(t) => vec![t.as_str()],
                 Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
@@ -216,7 +208,7 @@ pub(crate) fn swarm_of(dir: &Path) -> Value {
         .collect();
     let skip = posts.len().saturating_sub(BOARD_SHOWN);
     posts.drain(..skip);
-    let title = v["title"].as_str().unwrap_or("").to_string();
+    let title = v.text("title").to_string();
     json!({"ok": true, "swarm": {"title": title, "members": members, "posts": posts}})
 }
 
@@ -235,13 +227,13 @@ fn plain_below(path: &Path, base: &Path) -> bool {
 }
 
 fn helper_of(v: &Value, modified: SystemTime) -> Option<Helper> {
-    let conversation = v["conversationId"].as_str().filter(|c| plain(c))?.to_string();
+    let conversation = v.str("conversationId").filter(|c| plain(c))?.to_string();
     let d = &v["subagentDescriptor"];
-    let kind = d["typeName"].as_str().unwrap_or("").to_string();
-    let role = d["role"].as_str().map(str::trim).filter(|r| !r.is_empty()).map(str::to_string).unwrap_or_else(|| "Gemini's helper".to_string());
+    let kind = d.text("typeName").to_string();
+    let role = d.filled("role").owned().unwrap_or_else(|| "Gemini's helper".to_string());
     // working only while agy says so in words it is known to use; any other state (none, or one not seen yet) is not
     // taken for work, so a watch never waits on it for good (a helper whose transcript still grows is shown working)
-    let state = v["state"].as_str().unwrap_or("").to_ascii_uppercase();
+    let state = v.text("state").to_ascii_uppercase();
     let working = ["RUNNING", "ACTIVE", "WORKING", "STARTING", "PENDING", "IN_PROGRESS", "QUEUED"].iter().any(|s| state.ends_with(s));
     let stopped = ["KILLED", "STOPPED", "CANCELLED", "CANCELED", "FAILED", "ERROR", "DONE", "COMPLETED", "FINISHED"].iter().any(|s| state.ends_with(s));
     Some(Helper { conversation, role, kind, working, stopped, modified })
@@ -249,7 +241,7 @@ fn helper_of(v: &Value, modified: SystemTime) -> Option<Helper> {
 
 /// A conversation id as agy writes them: nothing that could lead out of its folder.
 fn plain(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    !id.is_empty() && id.len() <= 80 && id.is_plain("-")
 }
 
 /// The helper's transcript, next to its conversation's in agy's `brain` folder.
@@ -266,8 +258,8 @@ pub fn ends_turn(step: &Value) -> bool {
 /// What a step of a helper's transcript shows.
 pub fn shown(step: &Value) -> Vec<Shown> {
     let mut out = Vec::new();
-    let content = step["content"].as_str().unwrap_or("").trim();
-    match (step["source"].as_str().unwrap_or(""), step["type"].as_str().unwrap_or("")) {
+    let content = step.text("content").trim();
+    match (step.text("source"), step.text("type")) {
         (_, "SYSTEM_MESSAGE") => {
             // its task arrives as a message: "<SYSTEM_MESSAGE> [Message] timestamp=… sender=<the chat> priority=… content=<the task>"
             if let Some(task) = content.split_once("content=").map(|(_, t)| t.trim().trim_end_matches("</SYSTEM_MESSAGE>").trim()) {
@@ -281,10 +273,10 @@ pub fn shown(step: &Value) -> Vec<Shown> {
             if !content.is_empty() {
                 out.push(Shown::Text(content.to_string()));
             }
-            for call in step["tool_calls"].as_array().into_iter().flatten() {
-                if let Some(name) = call["name"].as_str().filter(|n| !n.is_empty()) {
+            for call in step.items("tool_calls") {
+                if let Some(name) = call.str("name").nonempty() {
                     // a server's tool is named in the call's arguments (`call_mcp_tool`), as in the chat itself
-                    let real = (name == "call_mcp_tool").then(|| call["args"]["ToolName"].as_str().map(|t| t.trim_matches('"').to_string())).flatten();
+                    let real = (name == "call_mcp_tool").then(|| call["args"].str("ToolName").map(|t| t.trim_matches('"').to_string())).flatten();
                     out.push(Shown::Tool(real.unwrap_or_else(|| name.to_string())));
                 }
             }
@@ -302,62 +294,21 @@ pub struct Reading {
     pub skipping: bool,
 }
 
-/// One helper being shown: its chat (`None` while it is closed, its work done), how far its transcript has been read,
-/// whether its last step ended its work, and when it last moved.
-struct Mirror {
-    chat: Option<Arc<Agent>>,
-    id: String,
-    read: Reading,
-    working: bool,
-    ended: bool,
-    moved: Instant,
-}
-
-/// The conversations being looked at now (one look per conversation however many turns ask).
-static WATCHED: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
-/// The helpers shown so far, by their conversation (oldest first, at most `MOST_SHOWN`): the chat each is shown in and
-/// how far its transcript was read, so a later turn of the same chat neither shows one twice nor misses its steps.
-static SHOWN: Mutex<VecDeque<(String, String, Reading)>> = Mutex::new(VecDeque::new());
-const MOST_SHOWN: usize = 500;
+/// The helpers shown so far, by their conversation.
+static SHOWN: ShownBefore = ShownBefore::new();
 
 /// A helper still at work (its last step did not end it) that has not moved for this long while the chat that started
 /// it is idle is taken to be over: its helpers run inside that chat's agy, which has finished.
-const GONE: Duration = Duration::from_secs(120);
+const GONE: Duration = secs(120);
 /// How long a helper whose last step ended its work stays open, nothing more coming, before its chat closes: its last
 /// words are seen, and a reply that was not its last after all never closes it.
-const SETTLE: Duration = Duration::from_secs(5);
-
-fn shown_as(conversation: &str) -> Option<(String, Reading)> {
-    SHOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(c, _, _)| c == conversation).map(|(_, id, r)| (id.clone(), *r))
-}
-
-fn note_shown(conversation: &str, chat: &str, read: Reading) {
-    let mut all = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
-    match all.iter_mut().find(|(c, _, _)| c == conversation) {
-        Some(e) => (e.1, e.2) = (chat.to_string(), read),
-        None => {
-            all.push_back((conversation.to_string(), chat.to_string(), read));
-            while all.len() > MOST_SHOWN {
-                all.pop_front();
-            }
-        }
-    }
-}
-
-/// The conversation is taken off `WATCHED` however its look ends, a panic included.
-struct Watching(PathBuf);
-
-impl Drop for Watching {
-    fn drop(&mut self) {
-        WATCHED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).remove(&self.0);
-    }
-}
+const SETTLE: Duration = secs(5);
 
 /// A Gemini chat's turn is in conversation `dir` (`brain/<c>`): show the helpers it starts, from `since` on (a
 /// helper started by an earlier turn is shown again only if the app had not shown it, and it is still working).
 pub fn watch(chat: &Arc<Agent>, dir: PathBuf, since: SystemTime) {
     note_chat_dir(&chat.id, &dir);
-    watch_with(chat, dir, since, Duration::from_secs(1), SETTLE, GONE, 60);
+    watch_with(chat, dir, since, secs(1), SETTLE, GONE, 60);
 }
 
 pub(crate) fn watch_with(
@@ -369,139 +320,56 @@ pub(crate) fn watch_with(
     gone_after: Duration,
     quiet_limit: u32,
 ) {
-    {
-        let mut w = WATCHED.lock().unwrap_or_else(|e| e.into_inner());
-        if !w.get_or_insert_with(HashSet::new).insert(dir.clone()) {
-            return;
+    let brain = dir.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut swarm_seen = swarm_sig(&dir);
+    helper_mirror::watch(dir.shown(), chat, poll, quiet_limit, move |chat, mirrors, busy| {
+        let mut changed = false;
+        let mut seen = HashSet::new();
+        for h in helpers_in(&dir) {
+            seen.insert(h.conversation.clone());
+            if !mirrors.contains_key(&h.conversation) {
+                let fresh = h.modified >= since.checked_sub(secs(5)).unwrap_or(since);
+                // (a purged one opens again as a fresh mirror only if it gets more to do, never as duplicate)
+                let open = || (fresh || h.working).then(|| agents::gemini_helper(chat, &h.role));
+                let Some(mirror) = Mirror::meet(&SHOWN, &h.conversation, open) else { continue };
+                mirrors.insert(h.conversation.clone(), mirror);
+            }
+            let m = mirrors.get_mut(&h.conversation).unwrap();
+            let transcript = transcript_of(&brain, &h.conversation);
+            let (steps, read) = if plain_below(&transcript, &brain) { new_steps(&transcript, m.read) } else { (Vec::new(), m.read) };
+            if read != m.read {
+                m.read = read;
+                m.moved = Instant::now();
+                SHOWN.note(&h.conversation, &m.id, read);
+            }
+            if let Some(last) = steps.last() {
+                m.ended = ends_turn(last);
+            }
+            // a closed/purged helper given more to do opens again as a fresh mirror
+            if !steps.is_empty() {
+                let was = m.id.clone();
+                m.reopen(&SHOWN, &h.conversation, || agents::get(&was).unwrap_or_else(|| agents::gemini_helper(chat, &h.role)));
+            }
+            // working until it is really done: its last step (settle ago) was its reply with no call left to make,
+            // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it
+            // thinks or waits on a long call is still work.
+            let gone = !busy && m.moved.elapsed() >= gone_after;
+            let working = !(h.stopped || (m.ended && m.moved.elapsed() >= settle) || gone);
+            changed |= m.show(working, steps.iter().flat_map(shown));
         }
-    }
-    let chat = chat.clone();
-    thread::spawn(move || {
-        let _watching = Watching(dir.clone());
-        let brain = dir.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut mirrors: HashMap<String, Mirror> = HashMap::new();
-        let mut quiet = 0u32;
-        let mut swarm_seen = swarm_sig(&dir);
-        loop {
-            let mut changed = false;
-            let busy = chat.busy();
-            let mut seen = HashSet::new();
-            for h in helpers_in(&dir) {
-                seen.insert(h.conversation.clone());
-                if !mirrors.contains_key(&h.conversation) {
-                    let known = shown_as(&h.conversation);
-                    let fresh = h.modified >= since.checked_sub(Duration::from_secs(5)).unwrap_or(since);
-                    let mirror = match known {
-                        // shown by an earlier look: carried on from where that one stopped reading, open or purged (a
-                        // purged one opens again as a fresh mirror only if it gets more to do, never as duplicate)
-                        Some((id, read)) => {
-                            let chat = agents::get(&id);
-                            let open = chat.is_some();
-                            Mirror { chat, id, read, working: false, ended: !open, moved: Instant::now() }
-                        }
-                        None if fresh || h.working => match agents::gemini_helper(&chat, &h.role) {
-                            Some(c) => Mirror { id: c.id.clone(), chat: Some(c), read: Reading::default(), working: false, ended: false, moved: Instant::now() },
-                            None => continue,
-                        },
-                        None => continue,
-                    };
-                    note_shown(&h.conversation, &mirror.id, mirror.read);
-                    mirrors.insert(h.conversation.clone(), mirror);
-                }
-                let m = mirrors.get_mut(&h.conversation).unwrap();
-                let transcript = transcript_of(&brain, &h.conversation);
-                let (steps, read) = if plain_below(&transcript, &brain) { new_steps(&transcript, m.read) } else { (Vec::new(), m.read) };
-                if read != m.read {
-                    m.read = read;
-                    m.moved = Instant::now();
-                    note_shown(&h.conversation, &m.id, read);
-                }
-                if let Some(last) = steps.last() {
-                    m.ended = ends_turn(last);
-                }
-                // a closed/purged helper given more to do opens again as a fresh mirror
-                if !steps.is_empty() && m.chat.is_none() {
-                    if let Some(c) = agents::get(&m.id).or_else(|| agents::gemini_helper(&chat, &h.role)) {
-                        m.id = c.id.clone();
-                        note_shown(&h.conversation, &m.id, m.read);
-                        m.chat = Some(c);
-                        m.working = false;
-                    }
-                }
-                // working until it is really done: its last step (settle ago) was its reply with no call left to make,
-                // agy stopped it, or it has not moved for a while since the chat that started it finished. A pause while it
-                // thinks or waits on a long call is still work.
-                let gone = !busy && m.moved.elapsed() >= gone_after;
-                let working = !(h.stopped || (m.ended && m.moved.elapsed() >= settle) || gone);
-                // at work (again): its turn opens before its new steps show, so they land in it and its row says what it
-                // is doing, not the label a turn opens with
-                if working && !m.working && let Some(c) = &m.chat {
-                    m.working = true;
-                    changed = true;
-                    c.mirror_working(true);
-                }
-                if let Some(c) = &m.chat {
-                    for step in &steps {
-                        for s in shown(step) {
-                            changed = true;
-                            match s {
-                                Shown::Task(t) => c.mirror_task(&t),
-                                Shown::Text(t) => c.mirror_text(&t),
-                                Shown::Tool(t) => c.mirror_tool(&t),
-                            }
-                        }
-                    }
-                }
-                if let Some(c) = m.chat.clone() {
-                    if !working && m.working {
-                        m.working = false;
-                        changed = true;
-                        c.mirror_working(false);
-                    }
-                    // done: purge permanently instead of saving to disk forever
-                    if !working {
-                        agents::purge_helper(&c.id);
-                        m.chat = None;
-                    }
-                }
-            }
-            // a helper whose file agy took away never says it is done (from Neon): once it has been missing and still for
-            // gone_after it is over and its chat is permanently removed.
-            for (_, m) in mirrors.iter_mut().filter(|(conv, m)| !seen.contains(*conv) && m.moved.elapsed() >= gone_after) {
-                if let Some(c) = m.chat.take() {
-                    if m.working {
-                        c.mirror_working(false);
-                    }
-                    agents::purge_helper(&c.id);
-                }
-                if m.working {
-                    m.working = false;
-                    changed = true;
-                }
-            }
-            // the look ends a minute after the chat's turn and all its helpers are over and nothing has moved, and at
-            // once when the chat is closed or the app is closing
-            // agy's own swarm board or roster moved: the window reads it again (`swarm_api`)
-            let sig = swarm_sig(&dir);
-            if sig != swarm_seen {
-                swarm_seen = sig;
-                changed = true;
-                agents::BUS.put("swarm", json!({"lead": chat.id}));
-            }
-            let anyone = busy || mirrors.values().any(|m| m.working);
-            quiet = if changed || anyone { 0 } else { quiet + 1 };
-            if quiet >= quiet_limit || agents::get(&chat.id).is_none() || agents::shutting() {
-                break;
-            }
-            thread::sleep(poll);
+        // a helper whose file agy took away never says it is done (from Neon): once it has been missing and still for
+        // gone_after it is over and its chat is permanently removed.
+        for (_, m) in mirrors.iter_mut().filter(|(conv, m)| !seen.contains(*conv) && m.moved.elapsed() >= gone_after) {
+            changed |= m.close();
         }
-        for (_, m) in mirrors {
-            let Some(c) = m.chat else { continue };
-            if m.working {
-                c.mirror_working(false);
-            }
-            agents::purge_helper(&c.id);
+        // agy's own swarm board or roster moved: the window reads it again (`swarm_api`)
+        let sig = swarm_sig(&dir);
+        if sig != swarm_seen {
+            swarm_seen = sig;
+            changed = true;
+            agents::BUS.put("swarm", json!({"lead": chat.id}));
         }
+        changed
     });
 }
 
@@ -549,6 +417,7 @@ fn new_steps_capped(path: &Path, from: Reading, cap: u64) -> (Vec<Value>, Readin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
 
     #[test]
     fn agys_own_swarm_shows_its_workers_and_its_board() {
@@ -702,30 +571,6 @@ mod tests {
     }
 
     #[test]
-    fn what_was_shown_is_bounded_and_remembers_how_far_it_was_read() {
-        note_shown("conv-keep", "c-keep", Reading { at: 42, skipping: false });
-        assert_eq!(shown_as("conv-keep"), Some(("c-keep".to_string(), Reading { at: 42, skipping: false })), "a later look carries on from there");
-        for n in 0..(MOST_SHOWN + 10) {
-            note_shown(&format!("conv-fill-{n}"), "c-x", Reading::default());
-        }
-        assert!(SHOWN.lock().unwrap().len() <= MOST_SHOWN);
-        assert_eq!(shown_as("conv-keep"), None, "the oldest went first");
-    }
-
-    #[test]
-    fn a_look_is_let_go_of_even_when_it_panics() {
-        let dir = PathBuf::from("/nowhere/brain/panicking");
-        WATCHED.lock().unwrap().get_or_insert_with(HashSet::new).insert(dir.clone());
-        let d = dir.clone();
-        let _ = thread::spawn(move || {
-            let _w = Watching(d);
-            panic!("a look that fails");
-        })
-        .join();
-        assert!(!WATCHED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().unwrap().contains(&dir));
-    }
-
-    #[test]
     fn helpers_in_keeps_newest_when_past_cap() {
         let dir = crate::paths::test_dir("agy-helpers-cap").join("brain").join("parent-cap");
         let subs = dir.join(".system_generated").join("subagents");
@@ -767,7 +612,7 @@ mod tests {
         fs::create_dir_all(&subs).unwrap();
         fs::create_dir_all(transcript.parent().unwrap()).unwrap();
 
-        let lead = agents::new_background_chat("Gemini Lead Watch", None).unwrap();
+        let lead = agents::new_background_chat("Gemini Lead Watch", None);
         let since = SystemTime::now();
         let sub_file = subs.join("h1.json");
         fs::write(

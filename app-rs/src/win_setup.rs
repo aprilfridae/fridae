@@ -5,7 +5,7 @@
 //! installed copy writes its own version there, and only when the entry is for the very folder it runs from (a
 //! copy unzipped somewhere else leaves the installed one's entry alone).
 
-use std::path::Path;
+use crate::prelude::*;
 
 /// The installer's AppId (Fridae.iss). Inno Setup files its uninstall entry under `<AppId>_is1`.
 pub const APP_ID: &str = "{2DC0D2D7-5B8A-4761-9DFB-9FC554047217}";

@@ -4,14 +4,8 @@
 //! own folder: a Roblox game's `Knowledge/Roblox/Games/<Game>`, any other project's `.fridae/notes`
 //! (categories.rs). Before the move into Knowledge the old `<home>/notes` is read.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
-
-use serde_json::{json, Value};
-
-use crate::{categories, paths::PATHS, projects};
+use crate::prelude::*;
+use crate::categories;
 
 const RULES_FILE: &str = "House rules.md";
 
@@ -27,7 +21,7 @@ pub fn counts(dir: &Path) -> (usize, usize) {
         .flatten()
         .flatten()
         .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_string();
+            let name = e.file_name().shown();
             name.ends_with(".md") && !name.starts_with('.') && name != RULES_FILE && e.path().is_file()
         })
         .count();
@@ -49,7 +43,7 @@ pub fn all_counts(dir: &Path) -> (usize, usize) {
 
 fn one(dir: PathBuf, all: bool) -> Value {
     let (notes, rules) = if all { all_counts(&dir) } else { counts(&dir) };
-    json!({"notes": notes, "rules": rules, "folder": dir.display().to_string()})
+    json!({"notes": notes, "rules": rules, "folder": dir.shown()})
 }
 
 /// GET /api/notes?path=<project>: the counts for everything and, for a known project, for that project.
@@ -71,7 +65,7 @@ pub fn folder_for(scope: &str, project: &str, home: &Path, known: impl Fn(&str) 
 /// POST /api/notes-open {scope, path}: show the folder in Finder or Explorer, creating it if it is missing.
 pub fn open(scope: &str, project: &str) -> bool {
     let Some(dir) = folder_for(scope, project, &PATHS.home, projects::known, |p| projects::notes_dir(&PATHS.home, p)) else { return false };
-    fs::create_dir_all(&dir).is_ok() && crate::paths::open_that(&dir).is_ok()
+    fs::create_dir_all(&dir).is_ok() && paths::open_that(&dir).is_ok()
 }
 
 #[cfg(test)]

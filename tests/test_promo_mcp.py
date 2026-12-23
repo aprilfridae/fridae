@@ -276,14 +276,14 @@ class ChildStdinTests(unittest.TestCase):
     """Ruling: the MCP server's stdin carries the protocol, so no child process rbxpromo starts may inherit it.
     Source check over every rbxpromo module (not a mock of one code path), so present and future call sites are covered."""
 
-    def _calls(self):
+    def _calls(self, of="subprocess", names=("run", "Popen", "call", "check_call", "check_output")):
         for path in sorted(glob.glob(os.path.join(KIT_DIR, "rbxpromo", "*.py"))):
             with open(path, encoding="utf-8") as f:
                 tree = ast.parse(f.read())
             for node in ast.walk(tree):
                 if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                        and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess"
-                        and node.func.attr in ("run", "Popen", "call", "check_call", "check_output")):
+                        and isinstance(node.func.value, ast.Name) and node.func.value.id == of
+                        and node.func.attr in names):
                     yield os.path.basename(path), node
 
     def test_every_child_gets_stdin_devnull(self):
@@ -297,7 +297,7 @@ class ChildStdinTests(unittest.TestCase):
 
     def test_every_ffmpeg_call_has_nostdin(self):
         seen = 0
-        for name, node in self._calls():
+        for name, node in [*self._calls(), *self._calls("engine", ("run_tool",))]:   # (run_tool starts it for most of them)
             first = node.args[0] if node.args else None
             if isinstance(first, ast.List) and first.elts and ast.unparse(first.elts[0]) == "engine.ffmpeg()":
                 seen += 1

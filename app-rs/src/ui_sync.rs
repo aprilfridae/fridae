@@ -7,22 +7,10 @@
 //! macOS `.app` code signing), verify every file's SHA-256 and size, and swap atomically.
 //! Upgrading the native binary automatically invalidates `ui-live` via `kit_hash`.
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
-
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::paths::{self, PATHS, VERSION};
+use crate::prelude::*;
+use crate::paths::VERSION;
 
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
@@ -69,7 +57,7 @@ pub fn safe_ui_rel(rel: &str) -> bool {
         !s.is_empty()
             && !s.starts_with('.')
             && !s.contains("..")
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            && s.is_plain(".-_")
     };
     if let Some(seg) = rel.strip_prefix("chunks/") {
         return seg.ends_with(".js") && valid_seg(seg);
@@ -80,46 +68,18 @@ pub fn safe_ui_rel(rel: &str) -> bool {
     false
 }
 
-fn sha256_bytes(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    paths::hex(&h.finalize())
-}
-
 fn sha256_file(path: &Path) -> Option<(String, u64)> {
     let meta = fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > MAX_FILE_BYTES {
-        return None;
-    }
-    let mut f = fs::File::open(path).ok()?;
-    let mut h = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-        total += n as u64;
-    }
-    Some((paths::hex(&h.finalize()), total))
+    if !meta.file_type().is_file() || meta.len() > MAX_FILE_BYTES { return None; }
+    Some((paths::sha256_file(path).ok()?, meta.len()))
 }
 
-fn mtime_secs(path: &Path) -> u64 {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
+fn mtime_secs(path: &Path) -> u64 { fs::metadata(path).map_or(0, |m| paths::changed(&m).as_secs()) }
 
 #[allow(dead_code)]
 fn file_quick_sig(path: &Path) -> (u128, u64) {
     let Ok(m) = fs::symlink_metadata(path) else { return (0, 0) };
-    let mt = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-    (mt, m.len())
+    (paths::changed(&m).as_nanos(), m.len())
 }
 
 /// Fast metadata-only fingerprint over all allowlisted UI files (zero file reads, zero SHA-256).
@@ -207,15 +167,13 @@ pub fn build_manifest(dir: &Path) -> Value {
     let hash = paths::hex(&combined.finalize());
 
     // Prefer built_at and version from dir/manifest.json when its hash matches our scanned files.
-    let disk_manifest = fs::read_to_string(dir.join("manifest.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(|v| v["hash"].as_str() == Some(hash.as_str()));
+    let disk_manifest = read_json(dir.join("manifest.json"))
+        .filter(|v| v.str("hash") == Some(hash.as_str()));
     let built_at = disk_manifest.as_ref().and_then(|v| v["built_at"].as_u64()).unwrap_or(max_mtime);
     let version = disk_manifest
         .as_ref()
-        .and_then(|v| v["version"].as_str())
-        .filter(|s| !s.trim().is_empty())
+        .and_then(|v| v.str("version"))
+        .nonblank()
         .unwrap_or(VERSION);
 
     json!({
@@ -227,9 +185,18 @@ pub fn build_manifest(dir: &Path) -> Value {
     })
 }
 
+/// What `dir` holds by its own `manifest.json` (written when the page was built) while every file still has the size it
+/// says; else worked out from the files. For telling a later change: no need to read every byte at each start.
+#[cfg(not(feature = "window"))]
+fn stated_manifest(dir: &Path) -> Value {
+    let said: Value = crate::store_util::read_json_or_default(&dir.join("manifest.json"));
+    let same = |(rel, file): (&String, &Value)| fs::metadata(dir.join(rel)).is_ok_and(|m| Some(m.len()) == file["size"].as_u64());
+    if said["files"].as_object().is_some_and(|files| !files.is_empty() && files.iter().all(same)) { said } else { build_manifest(dir) }
+}
+
 fn cached_manifest(dir: &Path) -> Value {
     let stamp = dir_stamp(dir);
-    let mut cache = MANIFEST_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut cache = lock(&MANIFEST_CACHE);
     if let Some((ref cached_dir, cached_stamp, ref val)) = *cache
         && cached_dir == dir
         && cached_stamp == stamp
@@ -243,16 +210,16 @@ fn cached_manifest(dir: &Path) -> Value {
 
 fn bundled_hash_and_time(bundled: &Path) -> (String, u64) {
     let m = cached_manifest(bundled);
-    (m["hash"].as_str().unwrap_or("").to_string(), m["built_at"].as_u64().unwrap_or(0))
+    (m.text("hash").to_string(), m.uint("built_at"))
 }
 
 fn live_valid(live: &Path, bundled: &Path) -> Option<Value> {
     if !REQUIRED_FILES.iter().all(|f| live.join(f).is_file()) {
         return None;
     }
-    let synced: Value = serde_json::from_str(&fs::read_to_string(live.join("synced.json")).ok()?).ok()?;
+    let synced: Value = parse_json(&fs::read_to_string(live.join("synced.json")).ok()?)?;
     let (kit_hash, _) = bundled_hash_and_time(bundled);
-    if kit_hash.is_empty() || synced["kit_hash"].as_str() != Some(kit_hash.as_str()) {
+    if kit_hash.is_empty() || synced.str("kit_hash") != Some(kit_hash.as_str()) {
         return None;
     }
     Some(synced)
@@ -314,7 +281,7 @@ pub fn clear_live() {
 }
 
 fn with_state<T>(f: impl FnOnce(&mut Value) -> T) -> T {
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock(&STATE);
     let st = g.get_or_insert_with(|| {
         let live = live_dir();
         let bundled = bundled_dir();
@@ -323,8 +290,8 @@ fn with_state<T>(f: impl FnOnce(&mut Value) -> T) -> T {
             "enabled": enabled(),
             "active": synced.is_some(),
             "status": if synced.is_some() { "synced" } else { "idle" },
-            "hash": synced.as_ref().and_then(|v| v["hash"].as_str()).unwrap_or(""),
-            "source": synced.as_ref().and_then(|v| v["source"].as_str()).unwrap_or(""),
+            "hash": synced.as_ref().and_then(|v| v.str("hash")).unwrap_or(""),
+            "source": synced.as_ref().and_then(|v| v.str("source")).unwrap_or(""),
             "synced_at": synced.as_ref().and_then(|v| v["synced_at"].as_u64()).unwrap_or(0),
             "built_at": synced.as_ref().and_then(|v| v["built_at"].as_u64()).unwrap_or(0),
             "downloaded": 0,
@@ -353,27 +320,27 @@ pub fn apply_manifest<F>(
     source_name: &str,
     remote: &Value,
     mut fetch_file: F,
-) -> Result<SyncOutcome, String>
+) -> Result<SyncOutcome>
 where
-    F: FnMut(&str) -> Result<Vec<u8>, String>,
+    F: FnMut(&str) -> Result<Vec<u8>>,
 {
     if remote["ok"].as_bool() != Some(true) {
-        return Err("Remote UI manifest was not ok.".into());
+        bail!("Remote UI manifest was not ok.");
     }
-    let remote_hash = remote["hash"].as_str().unwrap_or("").trim();
-    if remote_hash.len() != 64 || !remote_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("Remote UI manifest hash is invalid.".into());
+    let remote_hash = remote.text("hash").trim();
+    if remote_hash.len() != 64 || !remote_hash.is_hex() {
+        bail!("Remote UI manifest hash is invalid.");
     }
-    let remote_built = remote["built_at"].as_u64().unwrap_or(0);
+    let remote_built = remote.uint("built_at");
     let Some(files_map) = remote["files"].as_object() else {
-        return Err("Remote UI manifest has no files.".into());
+        bail!("Remote UI manifest has no files.");
     };
     if files_map.is_empty() || files_map.len() > MAX_FILES {
-        return Err("Remote UI manifest file count out of bounds.".into());
+        bail!("Remote UI manifest file count out of bounds.");
     }
     for req in REQUIRED_FILES {
         if !files_map.contains_key(req) {
-            return Err(format!("Remote UI manifest is missing {req}."));
+            bail!("Remote UI manifest is missing {req}.");
         }
     }
 
@@ -381,7 +348,7 @@ where
     let current_live = live_valid(live, bundled);
     let active_hash = current_live
         .as_ref()
-        .and_then(|v| v["hash"].as_str())
+        .and_then(|v| v.str("hash"))
         .unwrap_or(kit_hash.as_str());
     let active_built = current_live
         .as_ref()
@@ -401,35 +368,30 @@ where
     let mut total_bytes = 0u64;
     for (rel, info) in files_map {
         if !safe_ui_rel(rel) {
-            return Err(format!("Disallowed UI path: {rel}"));
+            bail!("Disallowed UI path: {rel}");
         }
-        let sha = info["sha256"].as_str().unwrap_or("");
-        let size = info["size"].as_u64().unwrap_or(0);
+        let sha = info.text("sha256");
+        let size = info.uint("size");
         if sha.len() != 64
-            || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || !sha.is_hex()
             || (size == 0 && REQUIRED_FILES.contains(&rel.as_str()))
             || size > MAX_FILE_BYTES
         {
-            return Err(format!("Invalid checksum or size for {rel}."));
+            bail!("Invalid checksum or size for {rel}.");
         }
         total_bytes = total_bytes.saturating_add(size);
         if total_bytes > MAX_TOTAL_BYTES {
-            return Err("Remote UI bundle exceeds size limit.".into());
+            bail!("Remote UI bundle exceeds size limit.");
         }
         entries.push((rel.clone(), sha.to_string(), size));
     }
 
     let parent = live.parent().ok_or("Invalid ui-live path.")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    fs::create_dir_all(parent).str_err()?;
     let staging = parent.join("ui-live.staging");
     let prev = parent.join("ui-live.prev");
     let _ = fs::remove_dir_all(&staging);
-    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&staging, fs::Permissions::from_mode(0o700));
-    }
+    rc::ensure_private_dir(&staging).str_err()?;
 
     let mut downloaded = 0usize;
     let mut reused = 0usize;
@@ -452,7 +414,7 @@ where
         false
     };
 
-    let build_res: Result<(), String> = (|| {
+    let build_res: Result = (|| {
         for (rel, want_sha, want_size) in &entries {
             let dst = staging.join(rel);
             if copy_local(rel, want_sha, *want_size, &dst) {
@@ -461,32 +423,32 @@ where
             }
             let raw = fetch_file(rel)?;
             if raw.len() as u64 != *want_size {
-                return Err(format!("Size mismatch for {rel}."));
+                bail!("Size mismatch for {rel}.");
             }
-            let got_sha = sha256_bytes(&raw);
+            let got_sha = paths::sha256(&raw);
             if !got_sha.eq_ignore_ascii_case(want_sha) {
-                return Err(format!("Checksum mismatch for {rel}."));
+                bail!("Checksum mismatch for {rel}.");
             }
             if let Some(p) = dst.parent() {
-                fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                fs::create_dir_all(p).str_err()?;
             }
-            fs::write(&dst, &raw).map_err(|e| e.to_string())?;
+            fs::write(&dst, &raw).str_err()?;
             downloaded += 1;
             downloaded_rels.push(rel.clone());
         }
         // Verify overall manifest hash matches what the server declared.
         let built = build_manifest(&staging);
-        if built["hash"].as_str().unwrap_or("") != remote_hash {
-            return Err("Staged UI bundle hash mismatch.".into());
+        if built.text("hash") != remote_hash {
+            bail!("Staged UI bundle hash mismatch.");
         }
-        let synced_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let synced_at = rc::unix_now();
         let manifest_out = json!({
-            "version": remote["version"].as_str().unwrap_or(VERSION),
+            "version": remote.str("version").unwrap_or(VERSION),
             "built_at": remote_built,
             "hash": remote_hash,
             "files": remote["files"],
         });
-        fs::write(staging.join("manifest.json"), manifest_out.to_string()).map_err(|e| e.to_string())?;
+        fs::write(staging.join("manifest.json"), manifest_out.to_string()).str_err()?;
         let synced_meta = json!({
             "kit_hash": kit_hash,
             "hash": remote_hash,
@@ -494,7 +456,7 @@ where
             "source": source_name,
             "synced_at": synced_at,
         });
-        fs::write(staging.join("synced.json"), synced_meta.to_string()).map_err(|e| e.to_string())?;
+        fs::write(staging.join("synced.json"), synced_meta.to_string()).str_err()?;
         Ok(())
     })();
 
@@ -508,14 +470,14 @@ where
     let had_live = live.exists();
     if had_live && let Err(e) = fs::rename(live, &prev) {
         let _ = fs::remove_dir_all(&staging);
-        return Err(format!("Could not swap existing ui-live: {e}"));
+        bail!("Could not swap existing ui-live: {e}");
     }
     if let Err(e) = fs::rename(&staging, live) {
         if had_live {
             let _ = fs::rename(&prev, live);
         }
         let _ = fs::remove_dir_all(&staging);
-        return Err(format!("Could not activate staged ui-live: {e}"));
+        bail!("Could not activate staged ui-live: {e}");
     }
     let _ = fs::remove_dir_all(&prev);
     // Invalidate manifest cache so active_dir() reflects the new live bundle immediately.
@@ -532,7 +494,7 @@ pub fn sync_now() -> Value {
     if !enabled() {
         return state();
     }
-    if BUSY.swap(true, Ordering::SeqCst) {
+    if BUSY.replace(true) {
         return state();
     }
     let _lowers = paths::Lowers(&BUSY);
@@ -552,7 +514,7 @@ pub fn sync_now() -> Value {
         return state();
     };
 
-    let fetch_json = |path: &str| -> Result<Value, String> {
+    let fetch_json = |path: &str| -> Result<Value> {
         let a = crate::remote_client::forward_within(
             crate::remote_client::book(),
             &peer.id,
@@ -560,17 +522,17 @@ pub fn sync_now() -> Value {
             path,
             &[],
             b"",
-            Duration::from_secs(15),
+            secs(15),
         );
         if a.status != 200 {
-            return Err(format!("{} answered HTTP {} for {path}.", peer.name, a.status));
+            bail!("{} answered HTTP {} for {path}.", peer.name, a.status);
         }
         let mut raw = Vec::new();
-        a.body.take(4 * 1024 * 1024).read_to_end(&mut raw).map_err(|e| e.to_string())?;
-        serde_json::from_slice(&raw).map_err(|e| e.to_string())
+        a.body.take(4 * 1024 * 1024).read_to_end(&mut raw).str_err()?;
+        serde_json::from_slice(&raw).str_err()
     };
 
-    let outcome = (|| -> Result<SyncOutcome, String> {
+    let outcome = (|| -> Result<SyncOutcome> {
         let manifest = fetch_json("/api/ui-sync/manifest")?;
         apply_manifest(&live_dir(), &bundled_dir(), &peer.name, &manifest, |rel| {
             let url = format!("/api/ui-sync/file?path={rel}");
@@ -581,18 +543,18 @@ pub fn sync_now() -> Value {
                 &url,
                 &[],
                 b"",
-                Duration::from_secs(30),
+                secs(30),
             );
             if a.status != 200 {
-                return Err(format!("Could not fetch {rel} (HTTP {}).", a.status));
+                bail!("Could not fetch {rel} (HTTP {}).", a.status);
             }
             let mut raw = Vec::new();
-            a.body.take(MAX_FILE_BYTES + 1).read_to_end(&mut raw).map_err(|e| e.to_string())?;
+            a.body.take(MAX_FILE_BYTES + 1).read_to_end(&mut raw).str_err()?;
             Ok(raw)
         })
     })();
 
-    let now_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now_s = rc::unix_now();
     match outcome {
         Ok(SyncOutcome::Synced { hash, downloaded, css_only, .. }) => {
             with_state(|s| {
@@ -604,7 +566,7 @@ pub fn sync_now() -> Value {
                 s["downloaded"] = json!(downloaded);
                 s["error"] = json!("");
             });
-            crate::agents::BUS.put("ui_updated", json!({"hash": hash, "source": peer.name, "css_only": css_only}));
+            agents::BUS.put("ui_updated", json!({"hash": hash, "source": peer.name, "css_only": css_only}));
         }
         Ok(SyncOutcome::UpToDate | SyncOutcome::SkippedOlder) => with_state(|s| {
             let active = live_valid(&live_dir(), &bundled_dir()).is_some();
@@ -615,7 +577,7 @@ pub fn sync_now() -> Value {
         }),
         Err(e) => with_state(|s| {
             s["status"] = json!("error");
-            s["error"] = json!(e.chars().take(200).collect::<String>());
+            s["error"] = json!(clamp_chars(&e, 200));
         }),
     }
     state()
@@ -632,7 +594,7 @@ pub fn diff_is_css_only(prev: &Value, next: &Value) -> bool {
     }
     let mut css_changed = false;
     for (k, v) in b {
-        let same = a.get(k).and_then(|x| x["sha256"].as_str()) == v["sha256"].as_str();
+        let same = a.get(k).and_then(|x| x.str("sha256")) == v.str("sha256");
         if !same {
             if k == "app.css" {
                 css_changed = true;
@@ -650,34 +612,34 @@ pub fn diff_is_css_only(prev: &Value, next: &Value) -> bool {
 pub fn watch() {
     #[cfg(feature = "window")]
     {
-        std::thread::sleep(Duration::from_secs(3));
+        sleep(secs(3));
         loop {
             if enabled() {
                 let _ = sync_now();
             }
-            std::thread::sleep(Duration::from_secs(5));
+            sleep(secs(5));
         }
     }
     #[cfg(not(feature = "window"))]
     {
         let dir = active_dir();
         let mut prev_sig = dir_quick_sig(&dir);
-        let mut prev = build_manifest(&dir);
+        let mut prev = stated_manifest(&dir);
         let notify = crate::store_util::DirNotify::new().filter(|n| {
             let ok = n.add_dir(&dir);
             let _ = n.add_dir(&dir.join("chunks"));
             let _ = n.add_dir(&dir.join("fonts"));
             ok
         });
-        while !crate::agents::shutting() {
+        while !agents::shutting() {
             let changed = match &notify {
-                Some(n) => n.wait(Duration::from_secs(5)),
+                Some(n) => n.wait(secs(5)),
                 None => {
-                    std::thread::sleep(Duration::from_secs(5));
+                    sleep(secs(5));
                     true
                 }
             };
-            if crate::agents::shutting() {
+            if agents::shutting() {
                 break;
             }
             if !changed {
@@ -690,14 +652,14 @@ pub fn watch() {
             }
             prev_sig = sig;
             let next = build_manifest(&cur_dir);
-            let prev_h = prev["hash"].as_str().unwrap_or("");
-            let next_h = next["hash"].as_str().unwrap_or("");
+            let prev_h = prev.text("hash");
+            let next_h = next.text("hash");
             if !next_h.is_empty() && next_h != prev_h {
                 let css_only = diff_is_css_only(&prev, &next);
                 if let Ok(mut c) = MANIFEST_CACHE.lock() {
                     *c = None;
                 }
-                crate::agents::BUS.put("ui_updated", json!({"hash": next_h, "source": "local", "css_only": css_only}));
+                agents::BUS.put("ui_updated", json!({"hash": next_h, "source": "local", "css_only": css_only}));
                 prev = next;
             }
         }

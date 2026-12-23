@@ -5,6 +5,8 @@ import type { UsageDay } from "../store";
 import { aiName } from "../ai";
 import { PACE, formatResetsAt, formatResetsIn, paceOf, paceRemainingPercent, remainingPercent, type Win } from "./limits";
 import { formatMetric, metricValue, type UsageMetric } from "./usage";
+import { stroke } from "../ui/icons";
+import { clamp } from "../util";
 
 export function useNow(on = true) {
   const [, setMin] = useState(0);
@@ -20,9 +22,7 @@ function Pace({ pace }: { pace: string }) {
   const [label, d] = PACE[pace];
   return (
     <span class="lw-pace" role="img" aria-label={label} title={label}>
-      <svg width="14" height="14" viewBox="0 0 15 15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        {d.split("|").map((x) => <path d={x} />)}
-      </svg>
+      {stroke(14, 15, 1.4, <>{d.split("|").map((x) => <path d={x} />)}</>)}
     </span>
   );
 }
@@ -123,7 +123,7 @@ export function DayChart({ ats, series, k, label, note, format, noun, floor = 1,
   const said = (i: number) => `${dayName(i, "long")}: ${totals[i] ? `${format(totals[i])} ${noun}` : "nothing"}`;
 
   const near = (ev: PointerEvent) => {
-    const r = plot.current!.getBoundingClientRect(), rel = Math.min(1, Math.max(0, (ev.clientX - r.left) / Math.max(1, r.width)));
+    const r = plot.current!.getBoundingClientRect(), rel = clamp((ev.clientX - r.left) / Math.max(1, r.width));
     setHov({ i: n > 1 ? Math.round(rel * (n - 1)) : 0, x: ev.clientX - r.left, y: ev.clientY - r.top });
   };
   const onKey = (ev: KeyboardEvent) => {

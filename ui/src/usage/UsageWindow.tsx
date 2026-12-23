@@ -13,7 +13,7 @@ import { Group } from "../ui/Group";
 import { Grow, hueOf, initialOf, MorphPane } from "../ui/MorphPane";
 import { SlideTabs } from "../ui/SlideTabs";
 import { navListKey, useNavSlide } from "../ui/slide";
-import { Chevron } from "../ui/icons";
+import { Chevron, stroke } from "../ui/icons";
 import { ago, fmtTokens } from "../util";
 import { aiColor, Days, LimitWindows, ShareBar, useNow } from "./Charts";
 import { checkedLine, formatResetsIn, mergeLimitAccounts, overallLeft, type LimitSource, type MergedAccount } from "./limits";
@@ -24,11 +24,11 @@ import { loadPromos } from "../promos/lib";
 import { PLATFORMS, platformName } from "../promos/model";
 import { PlatformIcon } from "../promos/platforms";
 import { fmtCount, isSocialPick, loadSocialStats, pickPlatform, SOCIAL, socialPick, socialStats } from "./socialStats";
-import { socialChecked, socialNotes, SocialsBody } from "./Socials";
+import { socialChecked, socialNotes, SocialsBody, Stat } from "./Socials";
 
-const ALL_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13.5V9M8 13.5V3M13 13.5V6.5" /></svg>;
-const SOCIAL_ICON = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="4" cy="8" r="1.8" /><circle cx="12" cy="3.8" r="1.8" /><circle cx="12" cy="12.2" r="1.8" /><path d="M5.6 7.2l4.8-2.6M5.6 8.8l4.8 2.6" /></svg>;
-const ROW_CHEV = <svg class="us-chev" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 2.5L7.8 6L4.2 9.5" /></svg>;
+const ALL_ICON = stroke(15, 16, 1.5, "M3 13.5V9M8 13.5V3M13 13.5V6.5");
+const SOCIAL_ICON = stroke(15, 16, 1.5, <><circle cx="4" cy="8" r="1.8" /><circle cx="12" cy="3.8" r="1.8" /><circle cx="12" cy="12.2" r="1.8" /><path d="M5.6 7.2l4.8-2.6M5.6 8.8l4.8 2.6" /></>);
+const ROW_CHEV = stroke(12, 12, 1.5, "M4.2 2.5L7.8 6L4.2 9.5", "us-chev");
 const WIN_TABS = [{ id: "7", label: "7d" }, { id: "14", label: "14d" }, { id: "30", label: "30d" }];
 const METRIC_TABS: { id: UsageMetric; label: string }[] = [{ id: "new", label: "Tokens" }, { id: "turns", label: "Turns" }];
 
@@ -45,7 +45,7 @@ function AccountRow({ acc, showAi, expanded, onToggle, now }: { acc: MergedAccou
   const fullTip = [acc.label, acc.tightest ? `${acc.tightest.label}: ${acc.remaining}% left` : acc.error || "", meta].filter(Boolean).join("\n");
   return (
     <div class={"us-item" + (expanded ? " open" : "")} data-k={acc.key}>
-      <button type="button" class="us-row" aria-expanded={expanded ? "true" : "false"} title={fullTip} onClick={onToggle}>
+      <button type="button" class="us-row" aria-expanded={expanded} title={fullTip} onClick={onToggle}>
         {showAi ? <span class="wg-mark us-mark"><AiLogo ai={acc.aiId} size={15} /></span> : <span class={"wg-av us-av " + hueOf(acc.key)} aria-hidden="true">{initialOf(acc.who)}</span>}
         <span class="us-id"><strong class="us-who">{acc.who}</strong><span class={"us-sub" + (acc.error && !hasBar ? " warn" : "")}>{accountSubtitle(acc, showAi, now)}</span></span>
         <span class="us-right">
@@ -67,13 +67,10 @@ function AccountRow({ acc, showAi, expanded, onToggle, now }: { acc: MergedAccou
   );
 }
 
-const Stat = ({ label, value, tip }: { label: string; value: string; tip: string }) =>
-  <div class="us-stat" title={tip}><span class="us-stat-lbl">{label}</span><strong class="us-stat-val">{value}</strong></div>;
-
 export function UsageWindow() {
-  const status = useStore((s) => s.status), ais = useStore((s) => s.ais), usage = useStore((s) => s.usage);
-  const projects = useStore((s) => s.projects), machines = useStore((s) => s.machines), hereName = useStore((s) => s.here) || HERE;
-  const open = useStore((s) => s.usageOpen), now = useNow(open), remCache = remoteUsageCache.use();
+  const status = useStore("status"), ais = useStore("ais"), usage = useStore("usage");
+  const projects = useStore("projects"), machines = useStore("machines"), hereName = useStore("here") || HERE;
+  const open = useStore("usageOpen"), now = useNow(open), remCache = remoteUsageCache.use();
   const unavailable = usageUnavailable.use();
   const pick = usagePick.use(), winDays = usageWindow.use(), metric: UsageMetric = usageMetric.use() === "turns" ? "turns" : "new";
   const [busy, setBusy] = useState(false), [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -167,7 +164,7 @@ export function UsageWindow() {
             <span class="grow" />
             <SlideTabs<string> id="us-win-seg" cls="compact us-win-seg" label="Time window" value={String(winDays)} onChange={(v) => setUsageWindow(Number(v) as WindowDays)} items={WIN_TABS} />
             <button type="button" class={"icon" + (busy ? " busy" : "")} id="us-refresh" aria-label="Check again" title={refreshTitle} onClick={again}>
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></svg>
+              {stroke(14, 16, 1.5, <><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" /><path d="M13.5 2.5v3h-3" /></>)}
             </button>
           </div>
         </header>

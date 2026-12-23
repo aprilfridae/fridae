@@ -1,7 +1,7 @@
 /* Lazy loader for ui/graph3d.js, plus shared DPI, reduced-motion, listener, and 60Hz layout helpers for Overview. */
 import type * as G3 from "../graph3d/index";
 import { store } from "../store";
-import { cssZoom } from "../util";
+import { cssZoom, listen } from "../util";
 
 export type Mod = typeof G3;
 let loading: Promise<Mod> | null = null;
@@ -33,12 +33,5 @@ export function stepPaced(L: G3.Layout | null, still: boolean, now: number, cloc
 export function watchMotion(onChange: (still: boolean) => void) {
   const m = window.matchMedia("(prefers-reduced-motion: reduce)");
   onChange(m.matches);
-  const f = () => onChange(m.matches);
-  m.addEventListener("change", f);
-  return () => m.removeEventListener("change", f);
-}
-
-export function onEv(off: (() => void)[], target: EventTarget, name: string, fn: (ev: any) => void) {
-  target.addEventListener(name, fn);
-  off.push(() => target.removeEventListener(name, fn));
+  return listen(m, "change", () => onChange(m.matches));
 }

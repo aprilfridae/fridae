@@ -1,9 +1,10 @@
 /* Live Voice Control ("Yap & Yell"): Web Speech API streaming + MediaRecorder /api/transcribe fallback + audio meter + optional TTS. */
 import { api, apiRaw } from "../api";
 import { cell } from "../store";
-import { C, composerId, fit, note, send, setText, text } from "./compose";
+import { C, fit, note, send, setText, text } from "./compose";
 import { H } from "./host";
 import { poke } from "./chatStore";
+import { remember, remembered } from "../saved";
 
 export type VoiceMode = "dictate" | "handsfree";
 export type VoicePhase = "idle" | "listening" | "transcribing" | "speaking" | "error";
@@ -20,15 +21,13 @@ export type VoiceState = {
   engine: "none" | "speech" | "recorder";
 };
 
-const lsGet = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
-const lsSet = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
 
 const IDLE_BARS = [0.16, 0.16, 0.16, 0.16, 0.16];
 
 export const voice = cell<VoiceState>({
   on: false,
-  mode: lsGet("fridae_voice_mode") === "handsfree" ? "handsfree" : "dictate",
-  speak: lsGet("fridae_voice_speak") === "1",
+  mode: remembered("fridae_voice_mode") === "handsfree" ? "handsfree" : "dictate",
+  speak: remembered("fridae_voice_speak") === "1",
   phase: "idle",
   bars: IDLE_BARS,
   interim: "",
@@ -63,12 +62,12 @@ let lastSpokenKey = "";
 
 const AUTO_SEND_MS = 1500;
 
-function flashStatus(msg: string, ms = 1800) {
+function flashStatus(msg: string) {
   clearTimeout(statusTimer);
   patch({ status: msg });
   statusTimer = window.setTimeout(() => {
     if (voice.get().status === msg) patch({ status: "" });
-  }, ms);
+  }, 1800);
 }
 
 function joinDraft(a: string, b: string) {
@@ -114,7 +113,7 @@ function scheduleHandsfreeSend() {
 function handleVoiceCommand(finalChunk: string): boolean {
   const clean = finalChunk.trim().toLowerCase().replace(/[.!?,;]+$/g, "").trim();
   if (!clean) return false;
-  const p = H.agents.get(composerId());
+  const p = H.agents.get(H.current);
 
   // Stop AI generation immediately ("stop", "stop generating", "shut up")
   if (p?.busy && /^(stop|stop generating|stop it|shut up|cancel)$/.test(clean)) {
@@ -142,7 +141,7 @@ function handleVoiceCommand(finalChunk: string): boolean {
     baseDraft = "";
     committed = "";
     patch({ interim: "" });
-    if (C.agent) C.agent.onNewChat(); else H.newChat?.();
+    H.newChat?.();
     flashStatus("New chat");
     return true;
   }
@@ -175,14 +174,14 @@ function stopMeter() {
   patch({ bars: IDLE_BARS });
 }
 
-async function startMeter(existingStream?: MediaStream): Promise<MediaStream | null> {
+async function startMeter(): Promise<MediaStream | null> {
   const session = voiceSession;
   try {
-    const s = existingStream || await navigator.mediaDevices.getUserMedia({
+    const s = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
     if (!voice.get().on || session !== voiceSession) {
-      if (!existingStream) s.getTracks().forEach((t) => t.stop());
+      s.getTracks().forEach((t) => t.stop());
       return null;
     }
     stream = s;
@@ -396,7 +395,7 @@ export function toggleVoice() {
 }
 
 export function setVoiceMode(mode: VoiceMode) {
-  lsSet("fridae_voice_mode", mode);
+  remember("fridae_voice_mode", mode);
   patch({ mode });
   clearSilenceTimer();
   if (mode === "handsfree" && voice.get().on) flashStatus("Hands-free: sends on pause");
@@ -409,7 +408,7 @@ export function toggleVoiceMode() {
 
 export function toggleVoiceSpeak() {
   const next = !voice.get().speak;
-  lsSet("fridae_voice_speak", next ? "1" : "0");
+  remember("fridae_voice_speak", next ? "1" : "0");
   patch({ speak: next });
   if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
     try { window.speechSynthesis.cancel(); } catch {}
@@ -446,7 +445,7 @@ function speakableText(md: string): string {
 /** Speak a finished assistant reply when Voice Replies are enabled. */
 export function speakReplyIfWanted(chatId: string, replyKey: string, rawText: string) {
   const v = voice.get();
-  if (!v.speak || !rawText || chatId !== composerId()) return;
+  if (!v.speak || !rawText || chatId !== H.current) return;
   const fullKey = `${chatId}:${replyKey}`;
   if (fullKey === lastSpokenKey) return;
   lastSpokenKey = fullKey;

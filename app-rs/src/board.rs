@@ -5,11 +5,8 @@
 //! itself: it moves to "doing" when the chat starts working, and to "done" or "needs" when it stops. The window
 //! shows each working card's current step live.
 
-use std::{fs, path::PathBuf, sync::Mutex};
-
-use serde_json::{Value, json};
-
-use crate::paths;
+use crate::prelude::*;
+use crate::fridae_lock;
 
 pub const COLUMNS: [&str; 4] = ["todo", "doing", "needs", "done"];
 /// Reads and writes of the board file from this app go one at a time.
@@ -24,10 +21,10 @@ fn file(project: &str) -> PathBuf {
 fn read(project: &str) -> Option<Value> {
     let text = match fs::read_to_string(file(project)) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(json!({"cards": []})),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(json!({"cards": []})),
         Err(_) => return None,
     };
-    serde_json::from_str::<Value>(&text).ok().filter(|v| v["cards"].is_array())
+    parse_json(&text).filter(|v| v["cards"].is_array())
 }
 
 fn load(project: &str) -> Value {
@@ -44,45 +41,12 @@ fn save(project: &str, data: &Value) {
     }
 }
 
-/// The lock the agents' board tool takes too (`rbxboard.run`): `board.json.lock` beside the board, taken and let go
-/// as every lock of the app is (`fridae_lock`). After 5 s of waiting the change goes ahead anyway.
-struct FileLock(Option<(PathBuf, String)>);
-
-impl FileLock {
-    fn take(project: &str) -> FileLock {
-        let lock = file(project).with_extension("json.lock");
-        if let Some(d) = lock.parent() {
-            let _ = fs::create_dir_all(d);
-        }
-        let until = std::time::Instant::now() + crate::fridae_lock::WAIT;
-        loop {
-            if let Ok(Some(mine)) = crate::fridae_lock::take(&lock) {
-                return FileLock(Some((lock, mine)));
-            }
-            if crate::fridae_lock::is_stale(&lock, crate::fridae_lock::STALE) {
-                crate::fridae_lock::break_stale(&lock, crate::fridae_lock::STALE);
-            }
-            if std::time::Instant::now() > until {
-                return FileLock(None);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-}
-
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        if let Some((l, mine)) = &self.0 {
-            crate::fridae_lock::free(l, mine);
-        }
-    }
-}
-
 /// Change the board under the locks, saving it afterwards; None (and nothing changed) when the saved board cannot be
 /// read.
 fn change<T>(project: &str, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _across = FileLock::take(project);
+    let _guard = lock(&LOCK);
+    // the lock the agents' board tool takes too (`rbxboard.run`); after some seconds of waiting the change goes ahead
+    let _across = fridae_lock::hold(file(project).with_extension("json.lock"), fridae_lock::WAIT, fridae_lock::STALE);
     let mut data = read(project)?;
     let out = f(data["cards"].as_array_mut()?);
     save(project, &data);
@@ -91,10 +55,10 @@ fn change<T>(project: &str, f: impl FnOnce(&mut Vec<Value>) -> T) -> Option<T> {
 
 /// The whole board of a project, for the window.
 pub fn get(project: &str) -> Value {
-    if !paths::on_local_disk(project) || !std::path::Path::new(project).is_dir() {
+    if !paths::on_local_disk(project) || !Path::new(project).is_dir() {
         return json!({"ok": false, "cards": []});
     }
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock(&LOCK);
     let mut b = load(project);
     b["ok"] = json!(true);
     b
@@ -109,16 +73,16 @@ fn put_last(cards: &mut Vec<Value>, i: usize) -> usize {
 
 /// What the user does on the board: add, move, edit or remove a card.
 pub fn act(project: &str, body: &Value) -> Value {
-    if !paths::on_local_disk(project) || !std::path::Path::new(project).is_dir() {
+    if !paths::on_local_disk(project) || !Path::new(project).is_dir() {
         return json!({"ok": false});
     }
-    let text = |k: &str, max: usize| body[k].as_str().map(|s| s.trim().chars().take(max).collect::<String>());
-    let column = body["column"].as_str().filter(|c| COLUMNS.contains(c)).map(str::to_string);
-    let id = body["id"].as_str().unwrap_or("").to_string();
+    let text = |k: &str, max: usize| body.str(k).map(|s| clamp_chars(&s.trim(), max));
+    let column = body.str("column").filter(|c| COLUMNS.contains(c)).owned();
+    let id = body.text("id").to_string();
     let now = paths::now_secs();
-    let ok = change(project, |cards| match body["action"].as_str().unwrap_or("") {
+    let ok = change(project, |cards| match body.text("action") {
         "add" => {
-            let Some(title) = text("title", 120).filter(|t| !t.is_empty()) else { return false };
+            let Some(title) = text("title", 120).nonempty() else { return false };
             cards.push(json!({"id": paths::random_hex(1)[..6].to_string(), "title": title, "note": text("note", 600).unwrap_or_default(),
                 "column": column.unwrap_or_else(|| "todo".into()), "by": "you", "created": now, "updated": now}));
             true
@@ -130,7 +94,7 @@ pub fn act(project: &str, body: &Value) -> Value {
             if let Some(col) = column {
                 c["column"] = json!(col);
             }
-            if let Some(t) = text("title", 120).filter(|t| !t.is_empty()) {
+            if let Some(t) = text("title", 120).nonempty() {
                 c["title"] = json!(t);
             }
             if let Some(n) = text("note", 600) {
@@ -153,7 +117,7 @@ pub fn act(project: &str, body: &Value) -> Value {
 /// The app's own card for a chat: created or updated, and moved to `column`. Only a chat in a run (Studio or
 /// overnight, `run`) gets one; outside a run an open card left from one is still moved, so it gets finished.
 pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Option<&str>, note: Option<&str>, run: bool) {
-    if !std::path::Path::new(project).is_dir() {
+    if !Path::new(project).is_dir() {
         return;
     }
     let now = paths::now_secs();
@@ -172,11 +136,11 @@ pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Op
         c["column"] = json!(column);
         c["by"] = json!(chat_name);
         c["updated"] = json!(now);
-        if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
-            c["title"] = json!(t.chars().take(120).collect::<String>());
+        if let Some(t) = title.trimmed() {
+            c["title"] = json!(clamp_chars(&t, 120));
         }
         if let Some(n) = note {
-            c["note"] = json!(n.trim().chars().take(600).collect::<String>());
+            c["note"] = json!(clamp_chars(&n.trim(), 600));
         }
     });
 }
@@ -185,7 +149,7 @@ pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Op
 pub fn gist(text: &str, max: usize) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('[')).unwrap_or("");
     let cut = line.find(". ").map(|i| &line[..i]).unwrap_or(line);
-    let mut s: String = cut.trim_end_matches('.').chars().take(max).collect();
+    let mut s = clamp_chars(cut.trim_end_matches('.'), max);
     if cut.chars().count() > max {
         s.push('\u{2026}');
     }

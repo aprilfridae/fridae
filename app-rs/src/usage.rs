@@ -1,12 +1,8 @@
 //! Per-turn token and cost usage logged to `work/usage.jsonl` (Claude, Gemini, ChatGPT, Cursor).
 
-use std::{
-    collections::HashMap, fs, io::{BufRead, BufReader, Write}, path::PathBuf, sync::{LazyLock, Mutex}, time::SystemTime,
-};
+use std::io::{BufRead, BufReader};
 
-use serde_json::{Value, json};
-
-use crate::paths;
+use crate::prelude::*;
 
 static LOCK: Mutex<()> = Mutex::new(());
 static SESSION_COST: Mutex<Option<HashMap<String, f64>>> = Mutex::new(None);
@@ -35,7 +31,7 @@ impl Totals {
     }
 }
 
-fn u64_at(v: &Value, k: &str) -> u64 { v[k].as_u64().unwrap_or(0) }
+fn u64_at(v: &Value, k: &str) -> u64 { v.uint(k) }
 
 struct CachedChatTotals { path: PathBuf, sig: (SystemTime, u64), per_chat: HashMap<String, Totals> }
 const KEEP_SECS: f64 = 62.0 * 24.0 * 3600.0;
@@ -49,15 +45,12 @@ pub struct Turn {
     pub cache_write: u64,
     pub cost: Option<f64>,
     pub session_cost: Option<f64>,
-    pub unreported: bool,
 }
 
 impl Turn {
     pub fn total(&self) -> u64 { self.input + self.output + self.cache_read + self.cache_write }
-    /// Nothing to log: no counts, no cost, and not marked unreported.
-    pub fn is_empty(&self) -> bool { self.total() == 0 && self.cost.unwrap_or(0.0) == 0.0 && !self.unreported }
-    /// A turn that ran and whose usage the AI did not report.
-    pub fn not_reported() -> Turn { Turn { unreported: true, ..Default::default() } }
+    /// Nothing to log: no counts and no cost.
+    pub fn is_empty(&self) -> bool { self.total() == 0 && self.cost.unwrap_or(0.0) == 0.0 }
 
     /// From Claude Code's `result` event.
     pub fn from_claude(e: &Value) -> Turn {
@@ -65,14 +58,14 @@ impl Turn {
         Turn {
             input: u64_at(u, "input_tokens"), output: u64_at(u, "output_tokens"),
             cache_read: u64_at(u, "cache_read_input_tokens"), cache_write: u64_at(u, "cache_creation_input_tokens"),
-            cost: e["total_cost_usd"].as_f64(), session_cost: e["total_cost_usd"].as_f64(), unreported: false,
+            cost: e["total_cost_usd"].as_f64(), session_cost: e["total_cost_usd"].as_f64(),
         }
     }
 
     /// From Claude Code's `result` event, with per-turn cost derived from the session running total.
     pub fn from_claude_session(e: &Value) -> Turn {
         let mut t = Turn::from_claude(e);
-        if let (Some(total), Some(session)) = (t.session_cost, e["session_id"].as_str()) {
+        if let (Some(total), Some(session)) = (t.session_cost, e.str("session_id")) {
             t.cost = Some(session_cost_step(session, total));
         }
         t
@@ -100,9 +93,7 @@ impl Turn {
     }
 
     pub fn json(&self) -> Value {
-        let mut v = json!({"input": self.input, "output": self.output, "cache_read": self.cache_read, "cache_write": self.cache_write, "total": self.total(), "cost": self.cost});
-        if self.unreported { v["unreported"] = json!(true); }
-        v
+        json!({"input": self.input, "output": self.output, "cache_read": self.cache_read, "cache_write": self.cache_write, "total": self.total(), "cost": self.cost})
     }
 }
 
@@ -113,8 +104,8 @@ pub fn cost_delta(previous: Option<f64>, total: f64) -> f64 {
 
 fn logged_session_cost(session: &str) -> Option<f64> {
     fs::read_to_string(file()).unwrap_or_default().lines().rev()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|v| v["session"].as_str() == Some(session))
+        .filter_map(|l| parse_json(l))
+        .find(|v| v.str("session") == Some(session))
         .and_then(|v| v["session_cost"].as_f64())
 }
 
@@ -126,17 +117,17 @@ fn session_cost_step(session: &str, total: f64) -> f64 {
     cost_delta(previous, total)
 }
 
-fn file() -> std::path::PathBuf { paths::work("usage.jsonl") }
+fn file() -> PathBuf { paths::work("usage.jsonl") }
 
 #[allow(clippy::too_many_arguments)]
 fn line_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, tag: Option<&str>, t: f64) -> Value {
     let mut line = turn.json();
-    if let Some(tag) = tag.filter(|t| !t.is_empty()) { line["tag"] = json!(tag); }
+    if let Some(tag) = tag.nonempty() { line["tag"] = json!(tag); }
     line["t"] = json!(t);
     line["ai"] = json!(ai);
     if let (place, Some(name)) = account { (line["account"], line["account_name"]) = (json!(place), json!(name)); }
     line["chat"] = json!(chat);
-    if let Some(p) = project.filter(|p| !p.is_empty()) { line["project"] = json!(p); }
+    if let Some(p) = project.nonempty() { line["project"] = json!(p); }
     if let (Some(s), Some(total)) = (session, turn.session_cost) { (line["session"], line["session_cost"]) = (json!(s), json!(total)); }
     line
 }
@@ -147,7 +138,7 @@ pub fn record(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option
 }
 
 fn meta_sig(m: &fs::Metadata) -> (SystemTime, u64) { (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len()) }
-fn file_sig(path: &std::path::Path) -> Option<(SystemTime, u64)> { fs::metadata(path).ok().map(|m| meta_sig(&m)) }
+fn file_sig(path: &Path) -> Option<(SystemTime, u64)> { fs::metadata(path).ok().map(|m| meta_sig(&m)) }
 
 /// Record a turn with an optional tag (e.g. `Some("reviewer")` for the learning reviewer).
 pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project: Option<&str>, turn: &Turn, session: Option<&str>, tag: Option<&str>) {
@@ -158,7 +149,7 @@ pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project:
     let line = line_tagged(ai, account, chat, project, turn, session, tag, paths::now_secs());
     let wrote = fs::OpenOptions::new().create(true).append(true).open(&path).ok().is_some_and(|mut f| {
         writeln!(f, "{line}").is_ok() && f.metadata().ok().is_some_and(|m| {
-            let mut cache = CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = lock(&CHAT_TOTALS);
             if let Some(c) = cache.as_mut() && c.path == path && pre_sig == Some(c.sig) {
                 if !chat.is_empty() && !is_reviewer(&line) { c.per_chat.entry(chat.to_string()).or_default().add_value(&line); }
                 c.sig = meta_sig(&m);
@@ -167,14 +158,14 @@ pub fn record_tagged(ai: &str, account: (u8, Option<&str>), chat: &str, project:
             false
         })
     });
-    if !wrote { *CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+    if !wrote { *lock(&CHAT_TOTALS) = None; }
 }
 
 /// Every turn since `since` (seconds), oldest first.
 pub fn since(since: f64) -> Vec<Value> {
     let _guard = LOCK.lock().unwrap();
     let Ok(f) = fs::File::open(file()) else { return Vec::new() };
-    BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["t"].as_f64().unwrap_or(0.0) >= since).collect()
+    BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)).filter(|v| v.float("t") >= since).collect()
 }
 
 /// Summed usage for one chat (`/api/chat-usage`), cached by log file `(mtime, len)`.
@@ -187,14 +178,14 @@ pub fn chat_total(chat: &str) -> Value {
     #[cfg(test)]
     let sig: Option<(SystemTime, u64)> = None;
     if let Some(s) = sig {
-        let mut cache = CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = lock(&CHAT_TOTALS);
         if let Some(c) = cache.as_ref().filter(|c| c.path == path && c.sig == s) {
             return c.per_chat.get(chat).cloned().unwrap_or_default().json();
         }
         let mut per_chat: HashMap<String, Totals> = HashMap::new();
         if let Ok(f) = fs::File::open(&path) {
-            for v in BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
-                if let Some(c) = v["chat"].as_str().filter(|c| !c.is_empty() && !is_reviewer(&v)) {
+            for v in BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)) {
+                if let Some(c) = v.str("chat").filter(|c| !c.is_empty() && !is_reviewer(&v)) {
                     per_chat.entry(c.to_string()).or_default().add_value(&v);
                 }
             }
@@ -204,13 +195,13 @@ pub fn chat_total(chat: &str) -> Value {
         return out;
     }
     let Ok(f) = fs::File::open(&path) else { return Totals::default().json() };
-    total_of(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| serde_json::from_str::<Value>(&l).ok()), chat)
+    total_of(BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| parse_json(&l)), chat)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 fn total_of(lines: impl Iterator<Item = Value>, chat: &str) -> Value {
     let mut totals = Totals::default();
-    for v in lines.filter(|v| !chat.is_empty() && v["chat"].as_str() == Some(chat) && !is_reviewer(v)) { totals.add_value(&v); }
+    for v in lines.filter(|v| !chat.is_empty() && v.str("chat") == Some(chat) && !is_reviewer(v)) { totals.add_value(&v); }
     totals.json()
 }
 
@@ -219,36 +210,36 @@ fn is_reviewer(v: &Value) -> bool { v["tag"] == "reviewer" }
 /// Summed learning-reviewer turns in `lines` (overall and `by_ai`).
 pub fn reviewer_stats(lines: &[Value]) -> Value {
     let mut all = Totals::default();
-    let mut by_ai: std::collections::BTreeMap<String, Totals> = Default::default();
+    let mut by_ai: BTreeMap<String, Totals> = Default::default();
     for v in lines.iter().filter(|v| is_reviewer(v)) {
         all.add_value(v);
-        by_ai.entry(v["ai"].as_str().unwrap_or("").to_string()).or_default().add_value(v);
+        by_ai.entry(v.text("ai").to_string()).or_default().add_value(v);
     }
     let new = |t: &Totals| t.input + t.output + t.cache_write;
-    let by: serde_json::Map<String, Value> = by_ai.iter().map(|(ai, t)| (ai.clone(), json!({"reviews": t.turns, "total": t.json()["total"], "new_tokens": new(t)}))).collect();
+    let by: Object = by_ai.iter().map(|(ai, t)| (ai.clone(), json!({"reviews": t.turns, "total": t.json()["total"], "new_tokens": new(t)}))).collect();
     let mut out = all.json();
     (out["reviews"], out["new_tokens"], out["by_ai"]) = (json!(all.turns), json!(new(&all)), Value::Object(by));
     out
 }
 
 /// Summary of what Fridae learned from `know/.fridae-learning/ledger.jsonl` and reviewer turns since `since`.
-pub fn learning_summary_in(lines: &[Value], know: &std::path::Path, since: f64) -> Value {
+pub fn learning_summary_in(lines: &[Value], know: &Path, since: f64) -> Value {
     let text = fs::read_to_string(know.join(".fridae-learning").join("ledger.jsonl")).unwrap_or_default();
-    let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect();
-    let undone: std::collections::HashSet<&str> = entries.iter().filter_map(|v| v["undoes"].as_str()).collect();
+    let entries: Vec<Value> = text.lines().filter_map(|l| parse_json(l)).collect();
+    let undone: HashSet<&str> = entries.iter().filter_map(|v| v.str("undoes")).collect();
     let (mut notes, mut rules, mut skills, mut profile) = (0u64, 0u64, 0u64, 0u64);
     let mut events = Vec::new();
     for v in &entries {
-        let by = v["by"].as_str().unwrap_or("");
+        let by = v.text("by");
         let fridaes = by == "reviewer" || by == "ai" || by.starts_with("ai:");
-        let learned = matches!(v["action"].as_str(), Some("create" | "edit" | "patch"));
-        if !fridaes || !learned || v["at"].as_f64().unwrap_or(0.0) < since || v["id"].as_str().is_some_and(|id| undone.contains(id)) { continue; }
-        match v["kind"].as_str() {
+        let learned = matches!(v.str("action"), Some("create" | "edit" | "patch"));
+        if !fridaes || !learned || v.float("at") < since || v.str("id").is_some_and(|id| undone.contains(id)) { continue; }
+        match v.str("kind") {
             Some("note") => notes += 1, Some("rule") => rules += 1, Some("skill") => skills += 1, Some("profile") => profile += 1, _ => continue,
         }
         events.push(json!({"at": v["at"], "kind": v["kind"], "action": v["action"], "by": if by == "reviewer" { "reviewer" } else { "ai" }, "path": v["path"]}));
     }
-    let recent: Vec<Value> = lines.iter().filter(|v| v["t"].as_f64().unwrap_or(0.0) >= since).cloned().collect();
+    let recent: Vec<Value> = lines.iter().filter(|v| v.float("t") >= since).cloned().collect();
     let mut out = reviewer_stats(&recent);
     out["learned"] = json!({"notes": notes, "rules": rules, "skills": skills, "profile": profile, "total": notes + rules + skills + profile, "events": events});
     out
@@ -265,10 +256,10 @@ pub fn tidy() {
     let path = file();
     let Ok(text) = fs::read_to_string(&path) else { return };
     let cutoff = paths::now_secs() - KEEP_SECS;
-    let kept: Vec<&str> = text.lines().filter(|l| serde_json::from_str::<Value>(l).ok().and_then(|v| v["t"].as_f64()).is_some_and(|t| t >= cutoff)).collect();
+    let kept: Vec<&str> = text.lines().filter(|l| parse_json(l).and_then(|v| v["t"].as_f64()).is_some_and(|t| t >= cutoff)).collect();
     if kept.len() < text.lines().count() {
         let _ = crate::promo::write_atomic(&path, (kept.join("\n") + if kept.is_empty() { "" } else { "\n" }).as_bytes());
-        *CHAT_TOTALS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *lock(&CHAT_TOTALS) = None;
     }
 }
 
@@ -300,7 +291,8 @@ mod tests {
             t("c1", Turn { input: 100, output: 20, cache_read: 1000, cost: Some(0.5), ..Default::default() }),
             t("c2", Turn { input: 7, cost: Some(9.0), ..Default::default() }),
             t("c1", Turn { input: 50, output: 5, cache_write: 10, ..Default::default() }),
-            t("c1", Turn::not_reported()),
+            // (as a turn whose usage Cursor did not report was once logged)
+            json!({"ai": "cursor", "chat": "c1", "unreported": true}),
         ];
         let v = total_of(lines.clone().into_iter(), "c1");
         assert_eq!((v["turns"].as_u64(), v["input"].as_u64(), v["output"].as_u64(), v["total"].as_u64()), (Some(3), Some(150), Some(25), Some(1185)));
@@ -344,19 +336,7 @@ mod tests {
         let l = line("cursor", (1, None), "c3", Some("/games/g"), &t, None, 5.0);
         assert_eq!((l["ai"].as_str(), l["total"].as_u64()), (Some("cursor"), Some(13200 + 428 + 51840)));
         assert!(l.get("session").is_none(), "Cursor reports no cost, so no running total");
-        assert!(Turn::from_cursor(&json!({})).is_empty());
-    }
-
-    #[test]
-    fn a_turn_whose_usage_was_not_reported_is_logged_as_such_and_not_as_zero() {
-        // Cursor over ACP: the prompt's answer is `{"stopReason": "end_turn"}` and nothing else (recorded)
-        let t = Turn::not_reported();
-        assert!(!t.is_empty(), "it is logged: the turn did run");
-        let l = line("cursor", (1, None), "c4", None, &t, None, 7.0);
-        assert_eq!((l["unreported"].as_bool(), l["total"].as_u64(), l["ai"].as_str()), (Some(true), Some(0), Some("cursor")));
-        // a turn with numbers says nothing of the kind, and one with nothing at all is still not logged
-        assert!(Turn::from_cursor(&json!({"inputTokens": 5})).json().get("unreported").is_none());
-        assert!(Turn::default().is_empty());
+        assert!(Turn::from_cursor(&json!({})).is_empty() && Turn::default().is_empty());
     }
 
     #[test]

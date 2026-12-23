@@ -9,17 +9,15 @@
 //! against every code in the five minutes a code lasts.
 
 use std::{
-    fs,
-    io::{self, BufRead},
-    net::IpAddr,
-    path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    io::BufRead,
+    net::{IpAddr, TcpListener, TcpStream},
 };
 
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub(crate) use crate::store_util::err_json;
+use crate::prelude::*;
+pub(crate) use crate::paths::hex;
 use crate::store_util;
 
 /// The port the host listens on (TLS); when it is taken, the next free one up to `LISTEN_PORT + 9`.
@@ -33,28 +31,28 @@ pub const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 pub const CODE_LEN: usize = 10;
 pub const PROOF_ROUNDS: u32 = 200_000;
 
-/// What the page is told where remote control cannot run (a system that is neither Windows nor Unix).
-pub const NOT_HERE: &str = "Only on Windows, Mac and Linux.";
-
-/// Whether this system can let other computers connect and pair with them: Windows (its key store, DPAPI and
-/// Schannel) and macOS (the Mac's own TLS, a key file only this user can read: see `remote_host::cert`).
-/// Linux runs the Mac's code: native-tls is OpenSSL there, and the certificate is made by the system's openssl.
-pub const SUPPORTED: bool = cfg!(any(windows, unix));
-
 /// Where remote control's own files are (`dir`), without making the folder: every AI's rules keep it from them
 /// (`paths::app_protected`, `paths::app_secrets`).
 pub fn folder() -> PathBuf {
-    crate::paths::private_dir().join("remote")
+    paths::private_dir().join("remote")
+}
+
+/// Answers leave as soon as they are written. Without this a small one waited some 40 ms for the other side's
+/// acknowledgement (Nagle's algorithm against delayed ones). Each accepted connection takes it from its listener.
+pub fn no_delay(listener: &TcpListener) {
+    #[cfg(unix)]
+    type Owned = std::os::fd::OwnedFd;
+    #[cfg(windows)]
+    type Owned = std::os::windows::io::OwnedSocket;
+    if let Ok(socket) = listener.try_clone() {
+        let _ = TcpStream::from(Owned::from(socket)).set_nodelay(true);
+    }
 }
 
 /// Ensures `d` exists and, on Unix, is readable/writable only by this user (`0o700`).
 pub(crate) fn ensure_private_dir(d: &Path) -> io::Result<()> {
     fs::create_dir_all(d)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(d, fs::Permissions::from_mode(0o700));
-    }
+    paths::set_mode(d, 0o700);
     Ok(())
 }
 
@@ -70,7 +68,7 @@ pub fn dir() -> PathBuf {
 /// private to the user already): written beside and renamed over, so a crash mid-write never leaves half a file.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = private_tmp(path, bytes)?;
-    let done = crate::paths::rename_over(&tmp, path);
+    let done = paths::rename_over(&tmp, path);
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -89,7 +87,7 @@ pub fn write_private_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// `bytes` in a new file beside `path`, readable only by this user, named so that two writers never share it.
 fn private_tmp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path.file_name().map(|n| n.shown()).unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_hex(8)));
     let mut open = fs::OpenOptions::new();
     open.write(true).create_new(true);
@@ -105,7 +103,6 @@ fn private_tmp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 /// Fill `buf` from the system's secure random source.
 pub fn random(buf: &mut [u8]) { getrandom::fill(buf).expect("the system's secure random source failed"); }
 pub fn random_hex(bytes: usize) -> String { let mut b = vec![0u8; bytes]; random(&mut b); hex(&b) }
-pub fn hex(b: &[u8]) -> String { b.iter().map(|x| format!("{x:02x}")).collect() }
 
 /// A new pairing code: `CODE_LEN` letters from `CODE_ALPHABET` (shown as two groups of five with a dash).
 pub fn new_code() -> String {
@@ -174,8 +171,6 @@ pub fn proof(code: &str, fingerprint: &str, client_id: &str) -> Proof {
 
 /// Compare two strings in time that does not depend on where they differ.
 pub fn same(a: &str, b: &str) -> bool { a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0 }
-/// The SHA-256 of a device token, as the host keeps it (lowercase hex): the token itself is never stored there.
-pub fn token_hash(token: &str) -> String { hex(&Sha256::digest(token.as_bytes())) }
 /// This computer: `{id, name, system_name}`. The id is made once and kept (`identity.json`); the name is the one
 /// the user gave it in Settings › Other computers (kept there too), or else the computer's own (`system_name`).
 pub fn identity() -> Value { identity_at(&dir()) }
@@ -183,14 +178,14 @@ pub fn identity() -> Value { identity_at(&dir()) }
 fn identity_at(d: &Path) -> Value {
     let path = d.join("identity.json");
     let saved: Value = store_util::read_json_or_default(&path);
-    let id = saved["id"].as_str().filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
+    let id = saved.str("id").filter(|s| s.len() == 32).owned().unwrap_or_else(|| {
         let id = random_hex(16);
         let mine = json!({"id": id}).to_string();
         // made once: when another thread made it first, its id is the one
         match write_private_new(&path, mine.as_bytes()) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 let theirs: Value = store_util::read_json_or_default(&path);
-                theirs["id"].as_str().filter(|s| s.len() == 32).map(str::to_string).unwrap_or_else(|| {
+                theirs.str("id").filter(|s| s.len() == 32).owned().unwrap_or_else(|| {
                     // what is there is not a whole identity (left by an older copy): replaced
                     let _ = write_private(&path, mine.as_bytes());
                     id
@@ -199,7 +194,7 @@ fn identity_at(d: &Path) -> Value {
             _ => id,
         }
     });
-    let given = saved["name"].as_str().map(|s| store_util::sanitize_single_line(s, 60)).filter(|n| !n.is_empty());
+    let given = saved.str("name").map(|s| store_util::sanitize_single_line(s, 60)).nonempty();
     json!({"id": id, "name": given.unwrap_or_else(computer_name), "system_name": computer_name()})
 }
 
@@ -220,19 +215,19 @@ fn set_name_at(d: &Path, name: &str) {
 /// (`scutil --get ComputerName`); elsewhere its host name without a domain. (HOSTNAME is a shell's variable, not
 /// exported to a program started by systemd, Docker or a Mac's Finder, so it is only the last resort.) Read once.
 pub fn computer_name() -> String {
-    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         let tidy = |s: String| -> Option<String> { Some(s.trim().to_string()).filter(|s| !s.is_empty() && s != "localhost") };
         #[cfg(target_os = "macos")]
-        let own = crate::paths::Start::run_output(std::process::Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"])).ok().filter(|o| o.status.success()).and_then(|o| tidy(String::from_utf8_lossy(&o.stdout).into_owned()));
+        let own = paths::Start::run_output(Command::new("/usr/sbin/scutil").args(["--get", "ComputerName"])).ok().filter(|o| o.status.success()).and_then(|o| tidy(String::from_utf8_lossy(&o.stdout).into_owned()));
         #[cfg(not(target_os = "macos"))]
         let own: Option<String> = None;
-        std::env::var("COMPUTERNAME")
+        env::var("COMPUTERNAME")
             .ok()
             .and_then(tidy)
             .or(own)
             .or_else(|| host_name().and_then(|h| tidy(short_host(&h))))
-            .or_else(|| std::env::var("HOSTNAME").ok().and_then(tidy))
+            .or_else(|| env::var("HOSTNAME").ok().and_then(tidy))
             .unwrap_or_else(|| "This computer".into())
     })
     .clone()
@@ -259,9 +254,15 @@ fn host_name() -> Option<String> {
 
 // ------------------------------------------------------------------ shared HTTP / remote / IPC helpers
 
-pub(crate) fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+/// An HTTP client that trusts whom the system trusts. Any status is an answer, not an error.
+pub(crate) fn http_client(limit_secs: u64) -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
+    ureq::Agent::config_builder().timeout_global(Some(secs(limit_secs))).http_status_as_error(false).tls_config(tls)
+}
+
+pub(crate) fn unix_now() -> u64 { paths::unix(SystemTime::now()).as_secs() }
 /// Validates a device or machine identifier: 1..=64 ASCII alphanumerics, `-`, or `_`.
-pub(crate) fn id_ok(id: &str) -> bool { (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
+pub(crate) fn id_ok(id: &str) -> bool { (1..=64).contains(&id.len()) && id.is_plain("-_") }
 /// Strips control characters, trims, clamps to `max` chars, and substitutes `fallback` when empty.
 pub(crate) fn clean_text(raw: &str, max: usize, fallback: &str) -> String { let n = store_util::sanitize_single_line(raw, max); if n.is_empty() { fallback.into() } else { n } }
 /// Formats an IP address plainly, unwrapping IPv4-mapped IPv6 addresses to IPv4.
@@ -269,7 +270,6 @@ pub(crate) fn plain_ip(ip: IpAddr) -> String {
     match ip { IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(|| ip.to_string(), |v4| v4.to_string()), IpAddr::V4(_) => ip.to_string() }
 }
 pub(crate) fn ok_json() -> Value { json!({"ok": true}) }
-pub(crate) fn err_json(msg: impl AsRef<str>) -> Value { json!({"ok": false, "error": msg.as_ref()}) }
 
 /// True when a MIME content-type could execute script if rendered by a browser.
 pub(crate) fn is_scriptable_type(ctype: &str) -> bool {
@@ -329,14 +329,14 @@ pub(crate) fn wants_close(headers: &[(String, String)]) -> bool { headers.iter()
 pub(crate) fn no_response_body(method: &str, status: u16) -> bool { method == "HEAD" || status == 204 || status == 304 || (100..200).contains(&status) }
 
 /// Private 0600 file-based request/response IPC used by `--pair` and `--web-url`.
-pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &str, wait: Duration) -> Result<Value, String> {
+pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &str, wait: Duration) -> Result<Value> {
     if !crate::headless::Lock::held(lock_dir) {
         return Err(crate::headless::NOT_RUNNING.into());
     }
     let nonce = random_hex(8);
     let (req_path, ans_path) = (dir.join(req_file), dir.join(ans_file));
     let _ = fs::remove_file(&ans_path);
-    write_private(&req_path, nonce.as_bytes()).map_err(|e| e.to_string())?;
+    write_private(&req_path, nonce.as_bytes()).str_err()?;
     let start = Instant::now();
     while start.elapsed() < wait {
         if let Ok(text) = fs::read_to_string(&ans_path)
@@ -344,19 +344,19 @@ pub(crate) fn ipc_ask(lock_dir: &Path, dir: &Path, req_file: &str, ans_file: &st
             && v["nonce"] == nonce.as_str()
         {
             let _ = fs::remove_file(&ans_path);
-            return match v["error"].as_str() {
+            return match v.str("error") {
                 Some(e) => Err(e.to_string()),
                 None => Ok(v),
             };
         }
-        thread::sleep(Duration::from_millis(100));
+        sleep(millis(100));
     }
     let _ = fs::remove_file(&req_path);
     Err(crate::headless::NOT_RUNNING.into())
 }
 
 /// Running copy's side of `ipc_ask`: answers a waiting nonce request in `dir`.
-pub(crate) fn ipc_answer(dir: &Path, req_file: &str, ans_file: &str, describe: impl FnOnce() -> Result<Value, String>) -> bool {
+pub(crate) fn ipc_answer(dir: &Path, req_file: &str, ans_file: &str, describe: impl FnOnce() -> Result<Value>) -> bool {
     let req_path = dir.join(req_file);
     let Ok(raw) = fs::read_to_string(&req_path) else { return false };
     let _ = fs::remove_file(&req_path);
@@ -370,7 +370,7 @@ pub(crate) fn ipc_answer(dir: &Path, req_file: &str, ans_file: &str, describe: i
         Err(e) => json!({"error": e}),
     };
     if let Value::Object(m) = &mut payload {
-        m.insert("nonce".into(), json!(nonce));
+        m.set("nonce", json!(nonce));
     }
     let _ = write_private(&dir.join(ans_file), payload.to_string().as_bytes());
     true
@@ -424,6 +424,53 @@ pub(crate) fn ipv4_adapters() -> Vec<(std::net::Ipv4Addr, u8)> {
         }
         out
     }
+}
+
+/// Counts failed attempts by who made them. With `most` of them inside `window`, that one is turned away. At most
+/// `peers` are kept in mind.
+pub(crate) struct FailLimit {
+    window: Duration,
+    most: usize,
+    peers: usize,
+    fails: Mutex<BTreeMap<String, VecDeque<Instant>>>,
+}
+
+impl FailLimit {
+    pub(crate) const fn new(window: Duration, most: usize, peers: usize) -> Self {
+        Self { window, most, peers, fails: Mutex::new(BTreeMap::new()) }
+    }
+
+    fn prune(&self, q: &mut VecDeque<Instant>, now: Instant) {
+        while q.front().is_some_and(|t| now.duration_since(*t) > self.window) {
+            q.pop_front();
+        }
+    }
+
+    pub(crate) fn reached(&self, who: &str) -> bool {
+        let mut map = lock(&self.fails);
+        let Some(q) = map.get_mut(who) else { return false };
+        self.prune(q, Instant::now());
+        q.len() >= self.most
+    }
+
+    /// Counts one more, unless the limit is reached already: then true.
+    pub(crate) fn record(&self, who: &str) -> bool {
+        let mut map = lock(&self.fails);
+        let now = Instant::now();
+        if map.len() >= self.peers && !map.contains_key(who) {
+            map.retain(|_, q| q.back().is_some_and(|t| now.duration_since(*t) <= self.window));
+            if map.len() >= self.peers && let Some(oldest) = map.iter().min_by_key(|(_, q)| q.back().copied()).map(|(k, _)| k.clone()) {
+                map.remove(&oldest);
+            }
+        }
+        let q = map.entry(who.to_string()).or_default();
+        self.prune(q, now);
+        let reached = q.len() >= self.most;
+        if !reached { q.push_back(now); }
+        reached
+    }
+
+    pub(crate) fn clear(&self, who: &str) { lock(&self.fails).remove(who); }
 }
 
 #[cfg(test)]

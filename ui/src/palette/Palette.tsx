@@ -7,21 +7,23 @@ import { store, useStore } from "../store";
 import { host } from "../host";
 import { H } from "../chat/host";
 import { api } from "../api";
-import { ago } from "../util";
+import { ago, halt, still, valOf } from "../util";
 import { openSetup } from "../windows";
 import { PAGES } from "../settings/nav";
 import { OLDER, SHORTCUTS, label, labelOf, type Cmd } from "./keys";
 import { pal, palView, closePalette, openPalette, type Mode } from "./state";
 import { exportCurrent, leaveWindows, run } from "./commands";
-import { findClose, findOpen } from "../chat/Find";
+import { findClose, findOpen } from "../chat/finder";
 import { head } from "../chat/Head";
-import { projectPath, chatHasChanges, changesClose } from "../changes/Changes";
+import { projectPath, chatHasChanges, changesClose } from "../changes/state";
 import { sayInTab } from "../chat/PullBar";
 import { isGame } from "../project/kind";
 import { ProjectIcon } from "../ui/projectIcon";
 import { unarchive } from "../settings/Chats";
 import { bare } from "../remote/route";
 import { groupProjects } from "../sidebar/ProjectBar";
+import { icon16 as svg } from "../ui/icons";
+import { MarkedWords } from "../ui/MarkedWords";
 import "./palette.css";
 
 const fold = (s: string) => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -54,7 +56,6 @@ function marks(text: string, typed: string): [number, number][] {
 type Item = { key: string; group: string; title: string; sub?: string; icon: JSX.Element; keys?: string; score: number; go(): void; said?: { who: string; text: string; more?: string }; say?: string };
 type Hit = { id: string; name: string; project: string; where: string; role: string; snippet: string; more?: string | null; updated: number };
 
-const svg = (d: JSX.Element) => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d}</svg>;
 const I = {
   chat: svg(<path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z" />),
   plus: svg(<path d="M8 3v10M3 8h10" />),
@@ -92,7 +93,7 @@ function actions(): Item[] {
 
 function chats() {
   const s = store.get(), byBare = new Map<string, { id: string; name: string; project: string; busy: boolean; updated: number; open: boolean }>();
-  const isAgentOwned = (c: any) => !!c.persistent || !!c.agentOwner || !!c.agent_owner || s.directorChatIds.includes(c.id) || s.agentChatIds.includes(c.id);
+  const isAgentOwned = (c: any) => !!c.persistent || !!c.agentOwner || !!c.agent_owner;
   const openRank = (c: { id: string; busy: boolean }) => (c.id === H.current ? 4 : 0) + (c.busy ? 2 : 0);
   for (const c of s.chats) {
     if (c.helper || isAgentOwned(c) || !(c.started || c.busy)) continue;
@@ -148,21 +149,12 @@ function build(mode: Mode, q: string, hits: Hit[]): { group: string; items: Item
   return groups.concat(said.length ? [{ group: "In messages", items: said }] : []);
 }
 
-function Marked({ text, q }: { text: string; q: string }) {
-  const m = q.trim() ? marks(text, q) : [];
-  if (!m.length) return <>{text}</>;
-  const out: (string | JSX.Element)[] = [];
-  let at = 0;
-  m.forEach(([a, b], i) => { if (a > at) out.push(text.slice(at, a)); out.push(<mark key={i}>{text.slice(a, b)}</mark>); at = b; });
-  if (at < text.length) out.push(text.slice(at));
-  return <>{out}</>;
-}
+const Marked = ({ text, q }: { text: string; q: string }) => <MarkedWords text={text} marks={q.trim() ? marks(text, q) : []} />;
 
 const PLACE: Record<Mode, string> = { all: "Go to a chat, project, setting or action", messages: "Search every chat", keys: "Find a shortcut" };
-const still = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function PaletteBody({ drawer }: { drawer?: boolean }) {
-  const st = pal.use(), projects = useStore((s) => s.projects), machines = useStore((s) => s.machines), saved = useStore((s) => s.saved), open = useStore((s) => s.chats);
+  const st = pal.use(), projects = useStore("projects"), machines = useStore("machines"), saved = useStore("saved"), open = useStore("chats");
   const [q, setQ] = useState(""), [at, setAt] = useState(0), [hits, setHits] = useState<Hit[]>([]), [looking, setLooking] = useState(false), [picked, setPicked] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null), pill = useRef<HTMLDivElement>(null), chip = useRef<HTMLButtonElement>(null), asked = useRef(0);
   const slide = useSlide(list, pill, ".pal-row.on");
@@ -217,7 +209,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
     if (e.key === "ArrowDown" || (e.key === "n" && e.ctrlKey)) { e.preventDefault(); move((sel + 1) % Math.max(1, flat.length)); }
     else if (e.key === "ArrowUp" || (e.key === "p" && e.ctrlKey)) { e.preventDefault(); move((sel - 1 + flat.length) % Math.max(1, flat.length)); }
     else if (e.key === "Enter") { e.preventDefault(); go(flat[sel]); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (!e.repeat) { if (st.mode !== "all" && !q) openPalette("all"); else closePalette(true); } }
+    else if (e.key === "Escape") { halt(e); if (!e.repeat) { if (st.mode !== "all" && !q) openPalette("all"); else closePalette(true); } }
     else if (e.key === "Backspace" && !q && st.mode !== "all") { e.preventDefault(); openPalette("all"); }
     else if (e.key === "Tab") e.preventDefault();
   };
@@ -228,7 +220,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
       <div class="pal-in">
         {st.mode === "keys" ? I.keys : I.find}
         <button class={"pal-chip" + (st.mode !== "all" ? " on" : "")} ref={chip} tabIndex={-1} aria-hidden={st.mode === "all" ? "true" : undefined} title="Back to everything" onClick={() => openPalette("all")}><span>{chipText.current}</span></button>
-        <input ref={input} value={q} aria-label={PLACE[st.mode]} placeholder={PLACE[st.mode]} spellcheck={false} autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list" readOnly={!st.open} aria-activedescendant={flat[sel] ? "pal-" + sel : undefined} onInput={(e) => { setQ((e.target as HTMLInputElement).value); setAt(0); }} onKeyDown={key} />
+        <input ref={input} value={q} aria-label={PLACE[st.mode]} placeholder={PLACE[st.mode]} spellcheck={false} autocomplete="off" role="combobox" aria-expanded="true" aria-controls="pal-list" readOnly={!st.open} aria-activedescendant={flat[sel] ? "pal-" + sel : undefined} onInput={(e) => { setQ(valOf(e)); setAt(0); }} onKeyDown={key} />
         {looking && <span class="pal-spin" aria-label="Looking in every chat" />}
         <kbd>{label("esc")}</kbd>
       </div>
@@ -240,7 +232,7 @@ export function PaletteBody({ drawer }: { drawer?: boolean }) {
               {g.items.map((it) => {
                 const me = ++i, s = it.said;
                 return (
-                  <button type="button" class={"pal-row" + (me === sel ? " on" : "") + (picked === it.key ? " chosen" : "") + (s?.more ? " opens" : "")} id={"pal-" + me} role="option" aria-selected={me === sel ? "true" : "false"} tabIndex={-1} key={it.key} onMouseMove={(ev) => { if (pointerMoved(ev) && me !== sel) move(me); }} onClick={() => go(it)}>
+                  <button type="button" class={"pal-row" + (me === sel ? " on" : "") + (picked === it.key ? " chosen" : "") + (s?.more ? " opens" : "")} id={"pal-" + me} role="option" aria-selected={me === sel} tabIndex={-1} key={it.key} onMouseMove={(ev) => { if (pointerMoved(ev) && me !== sel) move(me); }} onClick={() => go(it)}>
                     <span class={"pal-ico g-" + g.group.split(" ")[0].toLowerCase()}>{it.icon}</span>
                     <span class="pal-txt"><b><Marked text={it.title} q={q} /></b>
                       {s ? (s.more ? <span class="pal-said-x"><small class="pal-said one"><i>{s.who}:</i> <Marked text={s.text} q={qq} /></small><small class="pal-said full"><span><i>{s.who}:</i> <Marked text={s.more} q={qq} /></span><em>Opens the chat at this message</em></small></span>

@@ -94,8 +94,8 @@ class FrontMatterTests(unittest.TestCase):
         }
         for fm, want in cases.items():
             text = "---\ntitle: New\n%s\nwhen: 2026-11-01\n---\n\nbody\n" % fm
-            self.assertEqual(rbxvault.front_titles(text, "supersedes"), want, fm)
-        self.assertEqual(rbxvault.front_titles("no front matter\nsupersedes: X\n", "supersedes"), [])
+            self.assertEqual(rbxvault.supersession(text)[0], want, fm)
+        self.assertEqual(rbxvault.supersession("no front matter\nsupersedes: X\n")[0], [])
         self.assertEqual(rbxvault.supersession('---\nsuperseded_by: "New One"\n---\nx'), ([], "New One"))
 
     def test_map_and_precedence(self):
@@ -154,7 +154,7 @@ class SupersedeFilingTests(UpkeepCase):
         self.assertIn("Coin cap raised", out)
         self.assertIn("replaces 'Coin cap'", out)
         new = self.at("Coin cap raised.md")
-        self.assertEqual(rbxvault.front_titles(rbxvault.read(new), "supersedes"), ["Coin cap"])
+        self.assertEqual(rbxvault.supersession(rbxvault.read(new))[0], ["Coin cap"])
         old = self.front(self.at("Coin cap.md"))
         self.assertEqual(old["superseded_by"], "Coin cap raised")
         self.assertRegex(old["superseded_on"], r"^\d{4}-\d{2}-\d{2}$")
@@ -167,7 +167,7 @@ class SupersedeFilingTests(UpkeepCase):
             self.vault("note", text="In this game buttons are round and lantern orange.", title="Lantern buttons",
                        scope="game", supersedes=["Button shape", "Button colour"])
         new = os.path.join(self.game_notes, "Lantern buttons.md")
-        self.assertEqual(rbxvault.front_titles(rbxvault.read(new), "supersedes"), ["Button shape", "Button colour"])
+        self.assertEqual(rbxvault.supersession(rbxvault.read(new))[0], ["Button shape", "Button colour"])
         # the general notes hold for every other game: the mark is this game's, in its own sidecar (finding 6)
         with open(os.path.join(self.game_notes, rbxnotes.SIDECAR), encoding="utf-8") as f:
             side = json.load(f)

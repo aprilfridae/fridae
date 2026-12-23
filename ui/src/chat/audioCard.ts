@@ -1,4 +1,5 @@
 import "./audioCard.css";
+import { make } from "../ui/dom";
 
 // Markdown replies and sent files share one player. Don't request audio just to render a transcript.
 let active: { button: HTMLButtonElement; toggle(): void; dispose(): void } | undefined;
@@ -23,12 +24,11 @@ document.addEventListener("click", (event) => {
   observer.observe(document.body, {childList: true, subtree: true});
   let context: AudioContext, buffer: AudioBuffer, source: AudioBufferSourceNode | undefined;
   let offset = 0, start = 0, frame = 0;
-  const slider = document.createElement("input");
+  const slider = make("input");
   slider.type = "range";
   slider.step = "any";
   slider.setAttribute("aria-label", "Seek " + name);
-  const bars = document.createElement("span"), elapsed = document.createElement("span"), total = document.createElement("span");
-  bars.className = "fc-bars";
+  const bars = make("span", "fc-bars"), elapsed = make("span"), total = make("span");
   function label(action: string) {
     button.title = action + " " + name;
     button.setAttribute("aria-label", button.title);
@@ -114,7 +114,7 @@ document.addEventListener("click", (event) => {
     });
     const max = Math.max(0.001, ...peaks);
     for (const peak of peaks) {
-      const bar = document.createElement("i");
+      const bar = make("i");
       bar.style.height = Math.max(12, peak / max * 100) + "%";
       bars.append(bar);
     }

@@ -1,34 +1,23 @@
-//! GitHub OAuth device sign-in and isolated git push (`PushRepo` + one-time `GIT_ASKPASS` `Trade`).
+//! GitHub OAuth device sign-in and isolated git push (`push_repo` + one-time `GIT_ASKPASS` `Trade`).
 
 use std::{
-    collections::HashMap,
-    fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader},
     net::{TcpListener, TcpStream},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use serde_json::{Map, Value, json};
-
-use crate::paths;
+use crate::prelude::*;
 
 pub const GITHUB_CLIENT_ID: &str = "Ov23lioOCcFrnPqpNYTr";
 const SCOPES: &str = "repo read:user";
 pub const NOT_SET_UP: &str = "GitHub sign-in isn't set up in this copy of Fridae yet.";
 const ASKPASS_ENV: &str = "FRIDAE_GIT_ASKPASS";
 const USERNAME: &str = "x-access-token";
-const PUSH_WAIT: Duration = Duration::from_secs(300);
+const PUSH_WAIT: Duration = secs(300);
 const PUSH_HOME: &str = "fridae-home";
 const SHALLOW_MAX: u64 = 1 << 20;
 
 #[cfg(not(test))]
-const UNIT: Duration = Duration::from_secs(1);
+const UNIT: Duration = secs(1);
 #[cfg(test)]
 const UNIT: Duration = Duration::from_millis(10);
 
@@ -57,7 +46,7 @@ fn client_id() -> String {
     #[cfg(test)]
     return STAND_IN.lock().unwrap().as_ref().and_then(|s| s.client_id.clone()).unwrap_or_else(|| GITHUB_CLIENT_ID.to_string());
     #[allow(unreachable_code)]
-    std::env::var("FRIDAE_GITHUB_CLIENT_ID").unwrap_or_else(|_| GITHUB_CLIENT_ID.to_string()).trim().to_string()
+    env::var("FRIDAE_GITHUB_CLIENT_ID").unwrap_or_else(|_| GITHUB_CLIENT_ID.to_string()).trim().to_string()
 }
 
 pub fn configured() -> bool { !client_id().is_empty() }
@@ -80,7 +69,7 @@ pub(crate) fn known_project(path: &str) -> bool {
     #[cfg(test)]
     return STAND_IN.lock().unwrap().as_ref().is_some_and(|s| s.projects.iter().any(|p| p == path)) && Path::new(path).is_dir();
     #[allow(unreachable_code)]
-    { crate::projects::known(path) && Path::new(path).is_dir() }
+    { projects::known(path) && Path::new(path).is_dir() }
 }
 
 /// The registered project at a repository's top folder (its real path), or else in it, by the path it is registered under.
@@ -104,20 +93,16 @@ fn token_file() -> PathBuf { folder().join("token") }
 fn user_file() -> PathBuf { folder().join("user.json") }
 fn targets_file() -> PathBuf { folder().join("targets.json") }
 
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+fn write_private(path: &Path, text: &str) -> io::Result<()> {
     paths::write_atomic_file(path, text.as_bytes(), true)?;
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-    }
+    if let Some(dir) = path.parent() { paths::set_mode(dir, 0o700); }
     Ok(())
 }
 
-pub(crate) fn save_token(token: &str) -> std::io::Result<()> { write_private(&token_file(), token) }
+pub(crate) fn save_token(token: &str) -> io::Result<()> { write_private(&token_file(), token) }
 
 pub(crate) fn read_token() -> Option<String> {
-    fs::read_to_string(token_file()).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    fs::read_to_string(token_file()).ok().map(|t| t.trim().to_string()).nonempty()
 }
 
 pub fn connected() -> bool { read_token().is_some() }
@@ -126,10 +111,10 @@ pub fn connected() -> bool { read_token().is_some() }
 struct Trade {
     env: String,
     stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<thread::JoinHandle<()>>,
 }
 
-fn same(a: &str, b: &str) -> bool { crate::remote_common::same(a, b) }
+fn same(a: &str, b: &str) -> bool { rc::same(a, b) }
 
 fn open_trade(token: String) -> Option<Trade> {
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
@@ -138,15 +123,15 @@ fn open_trade(token: String) -> Option<Trade> {
     let code = paths::random_hex(2);
     let stop = Arc::new(AtomicBool::new(false));
     let (want, halt) = (code.clone(), stop.clone());
-    let thread = std::thread::spawn(move || {
+    let thread = thread::spawn(move || {
         let until = Instant::now() + PUSH_WAIT;
-        while !halt.load(Ordering::SeqCst) && Instant::now() < until {
+        while !halt.get() && Instant::now() < until {
             let Ok((stream, _)) = listener.accept() else {
-                std::thread::sleep(Duration::from_millis(10));
+                sleep(millis(10));
                 continue;
             };
             let _ = stream.set_nonblocking(false);
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+            let _ = stream.set_read_timeout(Some(secs(3)));
             let mut line = String::new();
             let _ = BufReader::new((&stream).take(200)).read_line(&mut line);
             if same(line.trim(), &want) {
@@ -160,7 +145,7 @@ fn open_trade(token: String) -> Option<Trade> {
 
 impl Drop for Trade {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.set(true);
         if let Some(t) = self.thread.take() { let _ = t.join(); }
     }
 }
@@ -171,9 +156,9 @@ pub fn askpass_answer(prompt: &str, spec: &str) -> Option<String> {
     if !low.starts_with("password") { return None; }
     let (port, code) = spec.split_once(':')?;
     let port: u16 = port.parse().ok().filter(|p| *p > 0)?;
-    if code.len() != 32 || !code.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
-    let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(3)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    if code.len() != 32 || !code.is_hex() { return None; }
+    let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), secs(3)).ok()?;
+    s.set_read_timeout(Some(secs(5))).ok()?;
     s.write_all(format!("{code}\n").as_bytes()).ok()?;
     let mut answer = String::new();
     let _ = (&mut s).take(4096).read_to_string(&mut answer);
@@ -182,8 +167,8 @@ pub fn askpass_answer(prompt: &str, spec: &str) -> Option<String> {
 }
 
 pub fn askpass_main() -> Option<i32> {
-    let spec = std::env::var_os(ASKPASS_ENV)?.to_string_lossy().to_string();
-    let prompt = std::env::args().nth(1).unwrap_or_default();
+    let spec = env::var_os(ASKPASS_ENV)?.to_string_lossy().to_string();
+    let prompt = env::args().nth(1).unwrap_or_default();
     Some(match askpass_answer(&prompt, &spec) {
         Some(answer) => { println!("{answer}"); 0 }
         None => 1,
@@ -191,7 +176,7 @@ pub fn askpass_main() -> Option<i32> {
 }
 
 fn askpass_program() -> Option<PathBuf> {
-    let me = crate::paths::current_exe()?;
+    let me = paths::current_exe()?;
     #[cfg(test)]
     return me.ancestors().skip(1).map(|d| d.join(if cfg!(windows) { "fridae.exe" } else { "fridae" })).find(|p| p.is_file());
     #[allow(unreachable_code)]
@@ -234,37 +219,26 @@ impl State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    f(STATE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(State::default))
+    f(lock(&STATE).get_or_insert_with(State::default))
 }
 
-fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
-
 pub(crate) fn http() -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENT: std::sync::LazyLock<ureq::Agent> = std::sync::LazyLock::new(|| {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .http_status_as_error(false)
-            .proxy(None)
-            .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
-            .build()
-            .into()
-    });
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(30).proxy(None).build().into());
     AGENT.clone()
 }
 
-pub(crate) fn answer(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Value), String> {
+pub(crate) fn answer(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<(u16, Value)> {
     let mut resp = resp.map_err(|_| OFFLINE.to_string())?;
     let code = resp.status().as_u16();
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     Ok((code, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
 
-fn post_form(url: &str, form: &[(&str, &str)]) -> Result<(u16, Value), String> {
+fn post_form(url: &str, form: &[(&str, &str)]) -> Result<(u16, Value)> {
     answer(http().post(url).header("Accept", "application/json").header("User-Agent", "fridae-studios").send_form(form.iter().copied()))
 }
 
-pub(crate) fn api(method: &str, path: &str, token: &str, body: Option<Value>) -> Result<(u16, Value), String> {
+pub(crate) fn api(method: &str, path: &str, token: &str, body: Option<Value>) -> Result<(u16, Value)> {
     let url = format!("{}{path}", api_base());
     let auth = format!("Bearer {token}");
     let agent = http();
@@ -286,9 +260,8 @@ pub(crate) fn api(method: &str, path: &str, token: &str, body: Option<Value>) ->
 }
 
 pub(crate) fn said(v: &Value) -> String {
-    let text = v["error_description"].as_str().or(v["message"].as_str()).or(v["error"].as_str()).unwrap_or("");
-    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    crate::store_util::sanitize_single_line(&lines.join("\n").replace(".\n", ". ").replace('\n', ". "), 200)
+    let text = v.str("error_description").or(v.str("message")).or(v.str("error")).unwrap_or("");
+    crate::store_util::sanitize_single_line(&text.lines().trimmed().joined("\n").replace(".\n", ". ").replace('\n', ". "), 200)
 }
 
 #[derive(Debug, PartialEq)]
@@ -300,12 +273,12 @@ enum Step {
 
 fn step(code: u16, v: &Value, interval: u64) -> Step {
     if code >= 500 || !v.is_object() { return Step::Wait(interval); }
-    if let Some(token) = v["access_token"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+    if let Some(token) = v.filled("access_token") {
         return Step::Done(token.to_string());
     }
-    match v["error"].as_str() {
+    match v.str("error") {
         Some("authorization_pending") => Step::Wait(interval),
-        Some("slow_down") => Step::Wait(v["interval"].as_u64().unwrap_or(0).max(interval + 5)),
+        Some("slow_down") => Step::Wait(v.uint("interval").max(interval + 5)),
         Some("expired_token") => Step::Fail(EXPIRED.to_string()),
         Some("access_denied") => Step::Fail(DENIED.to_string()),
         Some(_) => Step::Fail(format!("GitHub did not connect: {}. Press Connect to try again.", said(v).trim_end_matches('.'))),
@@ -315,8 +288,8 @@ fn step(code: u16, v: &Value, interval: u64) -> Step {
 
 fn fetch_user(token: &str, flow: u64) -> bool {
     let Ok((200, v)) = api("GET", "/user", token, None) else { return false };
-    let Some(login) = v["login"].as_str().filter(|l| !l.is_empty() && l.len() <= 39 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) else { return false };
-    let avatar = v["avatar_url"].as_str().filter(|a| a.starts_with("https://")).unwrap_or("");
+    let Some(login) = v.str("login").filter(|l| !l.is_empty() && l.len() <= 39 && l.is_plain("-")) else { return false };
+    let avatar = v.str("avatar_url").filter(|a| a.starts_with("https://")).unwrap_or("");
     let text = json!({"login": login, "avatar_url": avatar}).to_string();
     with(|s| s.flow == flow && read_token().as_deref() == Some(token) && write_private(&user_file(), &text).is_ok())
 }
@@ -328,7 +301,7 @@ pub fn connect() -> Value {
         with(|s| s.error = NOT_SET_UP.to_string());
         return reply(false);
     }
-    if with(|s| s.pending.as_ref().is_some_and(|p| p.expires_at > now())) { return reply(true); }
+    if with(|s| s.pending.as_ref().is_some_and(|p| p.expires_at > rc::unix_now())) { return reply(true); }
     let flow = with(|s| { s.forgot = false; s.reset_flow() });
     let fail = |e: String| {
         with(|s| if s.flow == flow { s.error = e; });
@@ -339,24 +312,24 @@ pub fn connect() -> Value {
         Ok(got) => got,
         Err(e) => return fail(e),
     };
-    let (Some(device_code), Some(user_code)) = (v["device_code"].as_str().filter(|_| code == 200), v["user_code"].as_str()) else {
+    let (Some(device_code), Some(user_code)) = (v.str("device_code").filter(|_| code == 200), v.str("user_code")) else {
         let why = said(&v);
         return fail(if why.is_empty() { "GitHub did not give a code. Try again in a moment.".into() } else { format!("GitHub did not give a code: {why}") });
     };
     let base = web_base();
-    let page = v["verification_uri"].as_str().filter(|u| u.starts_with(&format!("{base}/"))).map(str::to_string).unwrap_or_else(|| format!("{base}/login/device"));
+    let page = v.str("verification_uri").filter(|u| u.starts_with(&format!("{base}/"))).owned().unwrap_or_else(|| format!("{base}/login/device"));
     let expires_in = v["expires_in"].as_u64().unwrap_or(900).min(3600);
     let interval = v["interval"].as_u64().unwrap_or(5).clamp(1, 60);
     let current = with(|s| {
         let ok = s.flow == flow;
         if ok {
-            s.pending = Some(Pending { user_code: user_code.chars().take(20).collect(), verification_uri: page.clone(), expires_at: now() + expires_in });
+            s.pending = Some(Pending { user_code: clamp_chars(&user_code, 20), verification_uri: page.clone(), expires_at: rc::unix_now() + expires_in });
         }
         ok
     });
     if !current { return reply(false); }
     let device_code = device_code.to_string();
-    std::thread::spawn(move || wait_for_approval(flow, &id, &device_code, interval, Instant::now() + UNIT * expires_in as u32));
+    thread::spawn(move || wait_for_approval(flow, &id, &device_code, interval, Instant::now() + UNIT * expires_in as u32));
     open_page(&page);
     reply(true)
 }
@@ -369,7 +342,7 @@ fn wait_for_approval(flow: u64, id: &str, device_code: &str, mut interval: u64, 
     let current = || with(|s| s.flow == flow);
     let end = |error: &str| with(|s| if s.flow == flow { s.pending = None; s.error = error.to_string(); });
     loop {
-        std::thread::sleep(UNIT * interval as u32);
+        sleep(UNIT * interval as u32);
         if !current() { return; }
         if Instant::now() >= until { return end(EXPIRED); }
         let form = [("client_id", id), ("device_code", device_code), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")];
@@ -407,9 +380,9 @@ pub fn disconnect() -> Value {
 pub fn status(project: Option<&str>) -> Value {
     let connected = connected();
     let who = user();
-    if connected && who.is_null() && !with(|s| std::mem::replace(&mut s.asking_user, true)) {
+    if connected && who.is_null() && !with(|s| mem::replace(&mut s.asking_user, true)) {
         let flow = with(|s| s.flow);
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             if let Some(t) = read_token() { fetch_user(&t, flow); }
             with(|s| s.asking_user = false);
         });
@@ -436,7 +409,7 @@ fn reply(ok: bool) -> Value {
 
 fn git(dir: &Path, args: &[&str], askpass: Option<&str>) -> (bool, String) {
     let (ok, out, err) = git_parts(dir, args, askpass);
-    let text = [out.trim(), err.trim()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+    let text = [out.trim(), err.trim()].into_iter().nonempty().joined("\n");
     (ok, text)
 }
 
@@ -447,7 +420,7 @@ fn git_out(dir: &Path, args: &[&str]) -> (bool, String) {
 
 fn git_parts(dir: &Path, args: &[&str], askpass: Option<&str>) -> (bool, String, String) {
     let mut cmd = Command::new("git");
-    cmd.args(crate::projects::GIT_SAFE).args(["-c", "credential.helper=", "-c", "core.askPass="]).args(args).current_dir(dir).stdin(Stdio::null());
+    cmd.args(projects::GIT_SAFE).args(["-c", "credential.helper=", "-c", "core.askPass="]).args(args).current_dir(dir).stdin(Stdio::null());
     cmd.env("GIT_TERMINAL_PROMPT", "0").env_remove("SSH_ASKPASS").env_remove(ASKPASS_ENV).env_remove("GIT_ASKPASS");
     #[cfg(test)]
     tests::isolate(&mut cmd);
@@ -472,16 +445,16 @@ fn git_parts(dir: &Path, args: &[&str], askpass: Option<&str>) -> (bool, String,
 }
 
 fn repo_ok(repo: &str) -> bool {
-    repo.split_once('/').is_some_and(|(o, n)| !o.is_empty() && o.len() <= 39 && o.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && name_ok(n))
+    repo.split_once('/').is_some_and(|(o, n)| !o.is_empty() && o.len() <= 39 && o.is_plain("-") && name_ok(n))
 }
 
-fn targets() -> Map<String, Value> {
+fn targets() -> Object {
     crate::store_util::read_json_or_default::<Value>(&targets_file()).as_object().cloned().unwrap_or_default()
 }
 
 fn target_of(path: &str) -> Option<(String, String)> {
     let t = targets().get(path)?.clone();
-    let (repo, remote) = (t["repo"].as_str()?.to_string(), t["remote"].as_str()?.to_string());
+    let (repo, remote) = (t.str("repo")?.to_string(), t.str("remote")?.to_string());
     (repo_ok(&repo) && matches!(remote.as_str(), "origin" | "github")).then_some((repo, remote))
 }
 
@@ -510,24 +483,24 @@ fn project_info(path: &str) -> Value {
 }
 
 pub fn name_ok(name: &str) -> bool {
-    (1..=100).contains(&name.len()) && name != "." && name != ".." && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    (1..=100).contains(&name.len()) && name != "." && name != ".." && name.is_plain("-_.")
 }
 
 fn branch_ok(branch: &str) -> bool {
     !branch.is_empty() && !branch.starts_with('-') && !branch.contains([':', ' ', '\n', '\0'])
 }
 
-fn ready(path: &str) -> Result<(PathBuf, String), String> {
-    if !known_project(path) { return Err("That folder is not one of your projects.".to_string()); }
+fn ready(path: &str) -> Result<(PathBuf, String)> {
+    if !known_project(path) { bail!("That folder is not one of your projects."); }
     let dir = PathBuf::from(path);
-    if !crate::projects::git_installed() { return Err("Git is not installed. Get it from https://git-scm.com and reopen the app.".to_string()); }
-    if !dir.join(".git").exists() { return Err("Start a git repository for this project first.".to_string()); }
-    if !git(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"], None).0 { return Err("Commit your files first, then send them to GitHub.".to_string()); }
+    if !projects::git_installed() { bail!("Git is not installed. Get it from https://git-scm.com and reopen the app."); }
+    if !dir.join(".git").exists() { bail!("Start a git repository for this project first."); }
+    if !git(&dir, &["rev-parse", "--verify", "--quiet", "HEAD"], None).0 { bail!("Commit your files first, then send them to GitHub."); }
     let (ok, branch) = git_out(&dir, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
     let branch = branch.trim().to_string();
-    if !ok || branch.is_empty() { return Err("The project is not on a branch right now. Switch to a branch, then try again.".to_string()); }
+    if !ok || branch.is_empty() { bail!("The project is not on a branch right now. Switch to a branch, then try again."); }
     if !branch_ok(&branch) {
-        return Err(format!("Fridae won't push a branch named \"{branch}\". Switch to a branch whose name starts with a letter or a number."));
+        bail!("Fridae won't push a branch named \"{branch}\". Switch to a branch whose name starts with a letter or a number.");
     }
     Ok((dir, branch))
 }
@@ -556,39 +529,33 @@ fn config_problem(dir: &Path, remote: &str) -> Option<String> {
     (urls > 1).then(|| format!("The project's \"{remote}\" remote has more than one address, so Fridae won't push it to GitHub."))
 }
 
-fn check_target(dir: &Path, repo: &str, remote: &str) -> Result<(), String> {
+fn check_target(dir: &Path, repo: &str, remote: &str) -> Result {
     check_owner(dir, repo, remote, &user())
 }
 
-fn check_owner(dir: &Path, repo: &str, remote: &str, who: &Value) -> Result<(), String> {
-    let login = who["login"].as_str().ok_or("Fridae doesn't know yet which GitHub account is connected. Try again in a moment.")?;
+fn check_owner(dir: &Path, repo: &str, remote: &str, who: &Value) -> Result {
+    let login = who.str("login").ok_or("Fridae doesn't know yet which GitHub account is connected. Try again in a moment.")?;
     let owner = repo.split('/').next().unwrap_or("");
-    if !owner.eq_ignore_ascii_case(login) && !chosen(&dir.display().to_string(), repo) {
-        return Err(format!("This project's GitHub copy ({repo}) belongs to {owner}, not to the connected account ({login}), so Fridae won't push it."));
+    if !owner.eq_ignore_ascii_case(login) && !chosen(&dir.shown(), repo) {
+        bail!("This project's GitHub copy ({repo}) belongs to {owner}, not to the connected account ({login}), so Fridae won't push it.");
     }
     if let Some(why) = config_problem(dir, remote) { return Err(why); }
     let (ok, url) = git_out(dir, &["remote", "get-url", "--push", "--all", remote]);
-    let lines: Vec<&str> = url.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&str> = url.lines().trimmed().collect();
     if !ok || lines.len() != 1 || !repo_of_url(lines[0]).is_some_and(|r| r.eq_ignore_ascii_case(repo)) {
-        return Err(format!("The project's \"{remote}\" remote no longer points at {repo} on GitHub, so Fridae won't push there. Press Put on GitHub to make a new copy, or set the address back."));
+        bail!("The project's \"{remote}\" remote no longer points at {repo} on GitHub, so Fridae won't push there. Press Put on GitHub to make a new copy, or set the address back.");
     }
     Ok(())
 }
 
 /// Isolated bare repository borrowing only the project's objects so project git config never touches credentials.
-struct PushRepo(PathBuf);
-
-impl Drop for PushRepo {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
-
-fn push_repo(dir: &Path, sha: &str) -> Option<PushRepo> {
+fn push_repo(dir: &Path, sha: &str) -> Option<paths::Passing> {
     let (ok, common) = git_out(dir, &["rev-parse", "--git-common-dir"]);
     let common = dir.join(common.trim());
     let objects = common.join("objects");
-    let text = objects.to_string_lossy().to_string();
+    let text = objects.shown();
     if !ok || !objects.is_dir() || text.contains(['\n', '\r']) || text.starts_with('"') { return None; }
-    let repo = PushRepo(folder().join(format!("push-{}", paths::random_hex(2))));
+    let repo = paths::Passing(folder().join(format!("push-{}", paths::random_hex(2))));
     let format = if sha.len() == 64 {
         "[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n"
     } else {
@@ -600,7 +567,7 @@ fn push_repo(dir: &Path, sha: &str) -> Option<PushRepo> {
     fs::write(repo.0.join("HEAD"), "ref: refs/heads/main\n").ok()?;
     fs::write(repo.0.join("objects/info/alternates"), format!("{text}\n")).ok()?;
     match fs::symlink_metadata(common.join("shallow")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(_) => return None,
         Ok(m) => fs::write(repo.0.join("shallow"), shallow_text(&common.join("shallow"), &m)?).ok()?,
     }
@@ -611,7 +578,7 @@ fn shallow_text(path: &Path, meta: &fs::Metadata) -> Option<String> {
     if !meta.file_type().is_file() || meta.len() > SHALLOW_MAX { return None; }
     let mut text = String::new();
     fs::File::open(path).ok()?.take(SHALLOW_MAX + 1).read_to_string(&mut text).ok()?;
-    let ok = text.len() as u64 <= SHALLOW_MAX && text.lines().all(|l| matches!(l.len(), 40 | 64) && l.bytes().all(|b| b.is_ascii_hexdigit()));
+    let ok = text.len() as u64 <= SHALLOW_MAX && text.lines().all(|l| matches!(l.len(), 40 | 64) && l.is_hex());
     ok.then_some(text)
 }
 
@@ -629,7 +596,7 @@ fn turned_away(out: &str) -> bool { ["rejected", "fetch first", "non-fast-forwar
 fn push_branch(dir: &Path, repo: &str, remote: &str, branch: &str, token: String) -> (bool, String) {
     let (ok, sha) = git_out(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}^{{commit}}")]);
     let sha = sha.trim().to_string();
-    if !ok || sha.len() < 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !ok || sha.len() < 40 || !sha.is_hex() {
         return (false, "Fridae could not read the branch to send.".to_string());
     }
     let Some(own) = push_repo(dir, &sha) else { return (false, "Fridae could not get the commits ready to send.".to_string()) };
@@ -687,14 +654,14 @@ fn start_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String) + Se
 pub(crate) fn start_linked_job(path: &str, first: &str, work: impl FnOnce() -> (bool, String, Option<String>) + Send + 'static) -> Value {
     let started = with(|s| {
         if s.jobs.get(path).is_some_and(|j| j.state == "running") { return false; }
-        s.jobs.insert(path.to_string(), Job { state: "running", at: now(), text: first.to_string(), url: None });
+        s.jobs.insert(path.to_string(), Job { state: "running", at: rc::unix_now(), text: first.to_string(), url: None });
         true
     });
     if !started { return json!({"ok": false, "busy": true, "text": BUSY, "github": project_info(path)}); }
     let key = path.to_string();
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let (ok, text, url) = work();
-        with(|s| s.jobs.insert(key, Job { state: if ok { "ok" } else { "error" }, at: now(), text, url }));
+        with(|s| s.jobs.insert(key, Job { state: if ok { "ok" } else { "error" }, at: rc::unix_now(), text, url }));
     });
     json!({"ok": true, "running": true, "text": first, "github": project_info(path)})
 }
@@ -728,7 +695,7 @@ fn put_now(path: &str, dir: &Path, branch: &str, name: &str, private: bool, toke
     match code {
         201 => {}
         401 => return (false, REFUSED.to_string()),
-        422 if v["errors"].as_array().into_iter().flatten().any(|e| e["message"].as_str().is_some_and(|m| m.contains("already exists"))) => {
+        422 if v.items("errors").any(|e| e.str("message").is_some_and(|m| m.contains("already exists"))) => {
             return (false, format!("You already have a repository called {name} on GitHub. Pick another name."));
         }
         _ => {
@@ -736,9 +703,9 @@ fn put_now(path: &str, dir: &Path, branch: &str, name: &str, private: bool, toke
             return (false, if why.is_empty() { format!("GitHub did not make the repository (it answered {code}).") } else { format!("GitHub did not make the repository: {why}") });
         }
     }
-    let full = v["full_name"].as_str().unwrap_or("").to_string();
+    let full = v.text("full_name").to_string();
     let clone = format!("{}/{full}.git", web_base());
-    if !repo_ok(&full) || v["clone_url"].as_str() != Some(clone.as_str()) {
+    if !repo_ok(&full) || v.str("clone_url") != Some(clone.as_str()) {
         return (false, "GitHub's answer did not name the new repository in a way Fridae could check.".to_string());
     }
     let (has_origin, origin) = git_out(dir, &["remote", "get-url", "origin"]);
@@ -786,12 +753,12 @@ pub fn push(path: &str) -> Value {
 
 // A new private project may be pinned before its first push. Ask Git for
 // remote heads using the same isolated transport as push, never project config.
-fn pr_base(dir: &Path, repo: &str, branch: &str, base: &str, token: &str) -> Result<String, String> {
+fn pr_base(dir: &Path, repo: &str, branch: &str, base: &str, token: &str) -> Result<String> {
     if !matches!(base, "main" | "master") { return Ok(base.into()); }
     let commit = |name: &str| {
         let (ok, sha) = git_out(dir, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}^{{commit}}")]);
         let sha = sha.trim();
-        (ok && matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())).then(|| sha.to_string())
+        (ok && matches!(sha.len(), 40 | 64) && sha.is_hex()).then(|| sha.to_string())
     };
     let head = commit(branch).ok_or("Fridae could not read the branch to send.")?;
     let own = push_repo(dir, &head).ok_or("Fridae could not prepare the branch.")?;
@@ -799,23 +766,23 @@ fn pr_base(dir: &Path, repo: &str, branch: &str, base: &str, token: &str) -> Res
     let trade = open_trade(token.into()).ok_or(REFUSED)?;
     let (ok, heads, _) = git_parts(&own.0, &["ls-remote", "--heads", "--", &url], Some(&trade.env));
     drop(trade);
-    if !ok { return Err("Could not check the branches on GitHub. Nothing was pushed.".into()); }
+    if !ok { bail!("Could not check the branches on GitHub. Nothing was pushed."); }
     let has = |name: &str| heads.lines().any(|line| line.ends_with(&format!("\trefs/heads/{name}")));
     if has(base) { return Ok(base.into()); }
     let other = if base == "master" { "main" } else { "master" };
     if has(other) && other != branch { return Ok(other.into()); }
     if !heads.trim().is_empty() || branch == "main" {
-        return Err(format!("GitHub doesn't have the {base} branch yet. Push the project, then try again."));
+        bail!("GitHub doesn't have the {base} branch yet. Push the project, then try again.");
     }
     // Publish only a base already in the proposed history. An empty expected
     // value requires the remote ref still to be absent if another push raced us.
     let start = commit(base).ok_or("The project's starting branch is missing.")?;
     if start == head || !git_out(&own.0, &["merge-base", "--is-ancestor", &start, &head]).0 {
-        return Err("The project needs a starting commit shared with the chat and new changes to propose.".into());
+        bail!("The project needs a starting commit shared with the chat and new changes to propose.");
     }
     let trade = open_trade(token.into()).ok_or(REFUSED)?;
     if !git(&own.0, &["push", "--force-with-lease=refs/heads/main:", "--", &url, &format!("{start}:refs/heads/main")], Some(&trade.env)).0 {
-        return Err("Could not create main on the empty GitHub repository. The chat branch was not sent.".into());
+        bail!("Could not create main on the empty GitHub repository. The chat branch was not sent.");
     }
     Ok("main".into())
 }
@@ -828,7 +795,7 @@ pub fn pull_request(path: &str, branch: &str, base: &str, title: &str, body: &st
     let fail = |text: &str| json!({"ok": false, "text": text});
     if running(path) { return json!({"ok": false, "busy": true, "text": BUSY}); }
     if !known_project(path) { return fail("That folder is not one of your projects."); }
-    if !crate::projects::git_installed() { return fail("Git is not installed. Get it from https://git-scm.com and reopen the app."); }
+    if !projects::git_installed() { return fail("Git is not installed. Get it from https://git-scm.com and reopen the app."); }
     let oauth = read_token();
     let shared = oauth.is_none();
     let Some(token) = oauth.or_else(crate::shared_env::shared_github_token) else { return fail(NOT_CONNECTED) };
@@ -1137,15 +1104,15 @@ const PULLS_QUERY_PART: &str = " fragment P on PullRequest{number title body url
 
 /// A request's page, only when it is on GitHub's own site (the page is opened for the user).
 fn page_on_github(v: &Value) -> Option<String> {
-    v["html_url"].as_str().filter(|u| u.starts_with(&format!("{}/", web_base()))).map(str::to_string)
+    v.str("html_url").filter(|u| u.starts_with(&format!("{}/", web_base()))).owned()
 }
 
 /// Everything a "Validation Failed" from GitHub says, in lower case: its message and each error's.
 fn validation(v: &Value) -> String {
-    let mut all = vec![v["message"].as_str().unwrap_or("").to_string()];
-    for e in v["errors"].as_array().into_iter().flatten() {
+    let mut all = vec![v.text("message").to_string()];
+    for e in v.items("errors") {
         for key in ["message", "field", "code"] {
-            if let Some(t) = e[key].as_str() { all.push(t.to_string()); }
+            if let Some(t) = e.str(key) { all.push(t.to_string()); }
         }
     }
     all.join(" ").to_lowercase()
@@ -1157,11 +1124,11 @@ fn query_value(s: &str) -> String {
 }
 
 fn page_of(body: &Value) -> Option<String> {
-    match body["what"].as_str().unwrap_or("") {
+    match body.text("what") {
         "device" => with(|s| s.pending.as_ref().map(|p| p.verification_uri.clone())),
         "settings" => Some(format!("{}/settings/connections/applications/{}", web_base(), client_id())),
-        "repo" => body["project"].as_str().filter(|p| known_project(p)).and_then(target_of).map(|t| format!("{}/{}", web_base(), t.0)),
-        "pull" => body["project"].as_str().and_then(|p| with(|s| s.jobs.get(p).and_then(|j| j.url.clone()))),
+        "repo" => body.str("project").filter(|p| known_project(p)).and_then(target_of).map(|t| format!("{}/{}", web_base(), t.0)),
+        "pull" => body.str("project").and_then(|p| with(|s| s.jobs.get(p).and_then(|j| j.url.clone()))),
         _ => None,
     }
 }
@@ -1174,19 +1141,19 @@ fn open(body: &Value) -> Value {
 }
 
 pub fn post(path: &str, body: &Value) -> Value {
-    let project = body["project"].as_str().unwrap_or("");
+    let project = body.text("project");
     match path.strip_prefix("/api/github/").unwrap_or("") {
         "connect" => connect(),
         "cancel" => cancel(),
         "disconnect" => disconnect(),
-        "put" => put(project, body["name"].as_str().unwrap_or(""), body["private"].as_bool().unwrap_or(true)),
+        "put" => put(project, body.text("name"), body["private"].as_bool().unwrap_or(true)),
         "push" => push(project),
         "pr" => {
-            let text = |k: &str| body[k].as_str().unwrap_or("").to_string();
+            let text = |k: &str| body.text(k).to_string();
             pull_request(project, &text("branch"), &text("base"), &text("title"), &text("body"))
         }
         "open" => open(body),
-        _ => json!({"ok": false, "error": "Unknown action."}),
+        _ => err_json("Unknown action."),
     }
 }
 
@@ -1594,7 +1561,7 @@ pub(crate) mod tests {
         assert_eq!(v["ok"], true, "{v}");
         assert_eq!(v["pending"]["user_code"], "ABCD-1234");
         assert_eq!(v["pending"]["verification_uri"], format!("{}/login/device", s.url));
-        assert!(v["pending"]["expires_at"].as_u64().unwrap() > now() + 800);
+        assert!(v["pending"]["expires_at"].as_u64().unwrap() > crate::remote_common::unix_now() + 800);
         assert!(!v.to_string().contains("dev-secret-1"), "the device code is never shown");
         // what was asked for: the app's Client ID and the two scopes, and the device-code grant
         let first = s.log.lock().unwrap()[0].clone();

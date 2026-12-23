@@ -4,12 +4,13 @@ import { useEffect, useState } from "preact/hooks";
 import { useAgain, useStore } from "../store";
 import { host } from "../host";
 import { api } from "../api";
-import { post } from "../util";
+import { listen, post, valOf } from "../util";
 import { BASE, MIN, setSideW } from "../sidebar/width";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Segmented } from "../ui/Segmented";
 import { Switch } from "../ui/Switch";
+import { stroke } from "../ui/icons";
 
 type UserThemeState = {
   dir: string; themes: { id: string; name: string; file: string }[]; active: string;
@@ -29,8 +30,8 @@ function swatchStyle(c: { canvas: string; accent: string; messageAction: string 
   };
 }
 
-const SUN = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="6" r="2.2" /><path d="M6 1v1.2M6 9.8V11M1 6h1.2M9.8 6H11M2.5 2.5l.8.8M8.7 8.7l.8.8M2.5 9.5l.8-.8M8.7 3.3l.8-.8" /></svg>;
-const MOON = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 7.4A4 4 0 0 1 4.6 2.2a4 4 0 1 0 5.2 5.2Z" /></svg>;
+const SUN = stroke(12, 12, 1.2, <><circle cx="6" cy="6" r="2.2" /><path d="M6 1v1.2M6 9.8V11M1 6h1.2M9.8 6H11M2.5 2.5l.8.8M8.7 8.7l.8.8M2.5 9.5l.8-.8M8.7 3.3l.8-.8" /></>);
+const MOON = stroke(12, 12, 1.2, "M9.8 7.4A4 4 0 0 1 4.6 2.2a4 4 0 1 0 5.2 5.2Z");
 const syncUtObj = (r: any): UserThemeState => ({
   dir: r.dir || "", themes: Array.isArray(r.themes) ? r.themes : [], active: r.active || "",
   has_theme_css: !!r.has_theme_css, has_custom_css: !!r.has_custom_css, transparent: !!r.transparent, transparent_env: !!r.transparent_env,
@@ -38,7 +39,7 @@ const syncUtObj = (r: any): UserThemeState => ({
 });
 
 export function Appearance() {
-  const again = useAgain(), theme = useStore((s) => s.theme), scale = useStore((s) => s.scale), sideW = useStore((s) => s.sideW), t = host.themes();
+  const again = useAgain(), theme = useStore("theme"), scale = useStore("scale"), sideW = useStore("sideW"), t = host.themes();
   useEffect(() => { const fn = (window as any).loadExtraThemes; if (typeof fn === "function") void fn().then(() => again()); }, []);
   const [ut, setUt] = useState<UserThemeState | null>(null), [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ where: "css" | "transparent" | "frameless"; text: string } | null>(null);
@@ -46,9 +47,7 @@ export function Appearance() {
   const syncUt = (r: any) => { if (r?.ok) setUt(syncUtObj(r)); };
   useEffect(() => {
     api("/api/user-theme").then(syncUt, () => {});
-    const onLive = (ev: Event) => syncUt((ev as CustomEvent).detail);
-    window.addEventListener("usertheme", onLive);
-    return () => window.removeEventListener("usertheme", onLive);
+    return listen(window, "usertheme", (ev: CustomEvent) => syncUt(ev.detail));
   }, []);
 
   const act = async (body: Record<string, any>, note?: string, where: "css" | "transparent" | "frameless" = "css") => {
@@ -113,7 +112,7 @@ export function Appearance() {
         <SettingsRow id="set-text-size" find="zoom font bigger smaller scale" title="Text size"
           ctl={<div class="scale-row">
             <button class="pill sm" id="sc-down" aria-label="Smaller text" disabled={scale <= 70} onClick={() => host.setScale(scale - 10)}>A&minus;</button>
-            <input type="range" id="sc-range" min="70" max="200" step="5" aria-label="Text size" value={scale} onInput={(e) => host.setScale(+(e.target as HTMLInputElement).value)} />
+            <input type="range" id="sc-range" min="70" max="200" step="5" aria-label="Text size" value={scale} onInput={(e) => host.setScale(+valOf(e))} />
             <button class="pill sm" id="sc-up" aria-label="Larger text" disabled={scale >= 200} onClick={() => host.setScale(scale + 10)}>A+</button>
             <output id="sc-val">{scale + "%"}</output>
             <button class="pill sm" id="sc-reset" disabled={scale === 100} onClick={() => host.setScale(100)}>Reset</button>
@@ -126,8 +125,8 @@ export function Appearance() {
             {ut && ut.themes.length > 0 && (
               <SettingsRow id="set-user-themes" find="custom theme css dotfiles rice matugen pywal wallust" title="Drop-in theme" desc="CSS files found in your themes/ folder. Applied before theme.css."
                 after={<div class="ut-picks" role="group" aria-label="Drop-in user themes">
-                  <button type="button" class={"pill sm" + (!ut.active ? " on" : "")} aria-pressed={!ut.active ? "true" : "false"} disabled={busy} onClick={() => act({ action: "set", active: "" })}>None</button>
-                  {ut.themes.map((item) => <button key={item.id} type="button" class={"pill sm" + (ut.active === item.id ? " on" : "")} aria-pressed={ut.active === item.id ? "true" : "false"} disabled={busy} title={item.file} onClick={() => act({ action: "set", active: item.id })}>{item.name}</button>)}
+                  <button type="button" class={"pill sm" + (!ut.active ? " on" : "")} aria-pressed={!ut.active} disabled={busy} onClick={() => act({ action: "set", active: "" })}>None</button>
+                  {ut.themes.map((item) => <button key={item.id} type="button" class={"pill sm" + (ut.active === item.id ? " on" : "")} aria-pressed={ut.active === item.id} disabled={busy} title={item.file} onClick={() => act({ action: "set", active: item.id })}>{item.name}</button>)}
                 </div>} />
             )}
             <SettingsRow id="set-user-css" find="custom css theme.css dotfiles rice matugen pywal wallust hyprland niri" title="Live stylesheets"

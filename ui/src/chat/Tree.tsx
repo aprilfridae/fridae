@@ -9,10 +9,12 @@ import { C, closePops, sendApp, togglePop } from "./compose";
 import { H } from "./host";
 import { poke } from "./chatStore";
 import { TICK } from "./AccountChip";
+import { openPage } from "./appTools";
 import { isHome } from "../remote/route";
 import { setTreePref, wantsTree } from "./treePref";
 import { multiTargets, registerTreeProbe } from "./multiModel";
-import { askOf, mergeOf, openPage, plural, sayOf, sizeOf, toneOf, unsettled, type Pull } from "./pull";
+import { askOf, mergeOf, plural, sayOf, sizeOf, toneOf, unsettled, type Pull } from "./pull";
+import { quiet } from "../util";
 
 const BRANCH = (
   <svg class="mc-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -91,9 +93,9 @@ export function TreeChip({ p }: { p: any }) {
         : "Works in the project's own folder. Press to give this chat a worktree of its own.";
   return (
     <span class="pick">
-      <button class={"chip mc tree" + (t.made ? " made" : "") + (pull ? " pull " + toneOf(pull) : "")} id="tree" aria-label={pull ? `Pull request ${label}, ${sayOf(pull)}` : label} aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls={open ? "tree-menu" : undefined} title={title}
+      <button class={"chip mc tree" + (t.made ? " made" : "") + (pull ? " pull " + toneOf(pull) : "")} id="tree" aria-label={pull ? `Pull request ${label}, ${sayOf(pull)}` : label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? "tree-menu" : undefined} title={title}
         onClick={(ev) => { ev.stopPropagation(); togglePop("tree"); }}>
-        {pull ? PULL : BRANCH}<span>{label}</span>
+        {pull ? PULL : BRANCH}<span class="chip-word">{label}</span>
       </button>
     </span>
   );
@@ -131,7 +133,7 @@ function MoveMenu({ p }: { p: any }) {
     moving.add(p.id);
     setError("");
     poke();
-    const result = await api("/api/chat-tree", { agent: p.id, action: "move" }).catch(() => null);
+    const result = await quiet("/api/chat-tree", { agent: p.id, action: "move" });
     moving.delete(p.id);
     if (result?.ok && result.state?.tree) {
       p.tree = result.state;
@@ -165,7 +167,7 @@ function ChooseMenu({ p, proj, on }: { p: any; proj: string; on: boolean }) {
   const [error,fail]=useState("");
   const pick=async(mode:"git"|"jj"|"local")=>{
     if(p){
-      const r=await api("/api/chat-tree",{agent:p.id,action:mode==="local"?"local":"want",method:mode}).catch(()=>null);
+      const r=await quiet("/api/chat-tree",{agent:p.id,action:mode==="local"?"local":"want",method:mode});
       if(!r?.ok){fail(r?.error||"Could not select a workspace.");return;}
       p.tree=r.state;
     } else setTreePref(proj,mode!=="local",mode==="local"?undefined:mode);
@@ -174,7 +176,7 @@ function ChooseMenu({ p, proj, on }: { p: any; proj: string; on: boolean }) {
     document.getElementById("tree")?.focus();
   };
   const row=(mode:"git"|"jj"|"local",name:string,description:string,why?:string)=>(
-    <button class="opt" disabled={!!why} data-workspace={mode} role="menuitemradio" aria-checked={current===mode?"true":"false"} onClick={()=>void pick(mode)}>
+    <button class="opt" disabled={!!why} data-workspace={mode} role="menuitemradio" aria-checked={current===mode} onClick={()=>void pick(mode)}>
       {TICK}<span class="mc-t"><b>{name}</b><small>{why||description}</small></span>
     </button>);
   return <div class="menu" id="tree-menu" role="menu" aria-label="Where this chat works">
@@ -214,7 +216,7 @@ const NO_ANSWER = "Could not reach the app. Try again.";
 async function act(p: any, action: string, send?: object) {
   if (work.get(p.id)?.act) return;
   work.set(p.id, { act: action }); poke();
-  const r = await api("/api/chat-tree", { agent: p.id, action, ...send }).catch(() => null);
+  const r = await quiet("/api/chat-tree", { agent: p.id, action, ...send });
   if (r?.state && p.tree) p.tree = { ...p.tree, pull: r.state.pull };
   work.set(p.id, { act: "", error: r?.ok ? "" : r?.error || NO_ANSWER, said: r?.ok ? [r.pull?.said, r.pull?.note].filter(Boolean).join(" ") : "" });
   poke();
@@ -224,11 +226,11 @@ async function act(p: any, action: string, send?: object) {
 async function actOld(p: any, proj: string) {
   work.set(p.id, { act: "pull" }); poke();
   const end = (w: Omit<Work, "act">) => { work.set(p.id, { act: "", ...w }); poke(); };
-  const r = await api("/api/chat-tree", { agent: p.id, action: "pr" }).catch(() => null);
+  const r = await quiet("/api/chat-tree", { agent: p.id, action: "pr" });
   if (!r?.ok) return end({ error: r?.error || r?.text || NO_ANSWER });
   for (let i = 0; i < 240; i++) {
     await new Promise((next) => setTimeout(next, 1500));
-    const last = (await api("/api/github/status?project=" + encodeURIComponent(proj)).catch(() => null))?.project?.last_push;
+    const last = (await quiet("/api/github/status?project=" + encodeURIComponent(proj)))?.project?.last_push;
     if (last && last.state !== "running") return end(last.ok ? { said: last.text } : { error: last.text });
   }
   end({ error: "GitHub is taking long. Look at the project's GitHub page in a moment." });

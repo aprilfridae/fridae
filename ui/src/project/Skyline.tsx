@@ -3,6 +3,7 @@ import type { ComponentChildren } from "preact";
 import "./skyline.css";
 
 import { createRidge } from "./ridge";
+import { listen } from "../util";
 
 export function SkylineArt() {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -38,15 +39,11 @@ export function SkylineArt() {
     const resize = new ResizeObserver(refresh);
     view.observe(canvas);
     resize.observe(canvas);
-    window.addEventListener("themechange", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    reduce.addEventListener("change", refresh);
+    const offs = [listen(window, "themechange", refresh), listen(document, "visibilitychange", refresh), listen(reduce, "change", refresh)];
     return () => {
       view.disconnect();
       resize.disconnect();
-      window.removeEventListener("themechange", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-      reduce.removeEventListener("change", refresh);
+      offs.forEach((off) => off());
       cancelAnimationFrame(frame);
     };
   }, []);

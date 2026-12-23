@@ -2,8 +2,7 @@ import { useStore } from "../store";
 import { shortsEnabled } from "../promos/model";
 import { Listen } from "../promos/VoiceControls";
 import { replyText } from "../promos/voice";
-import { createContext, type ComponentChildren } from "preact";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, withToken } from "../api";
 import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
@@ -12,7 +11,7 @@ import { H } from "./host";
 import { revealRow } from "./Timeline";
 import { askNight, loadOlder, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { Coffee, errorCopy } from "../ui/Coffee";
-import { sendApp, togglePop } from "./compose";
+import { togglePop } from "./compose";
 import { fileCard, md, voiceCard } from "./md";
 import { patchStreamingProse, resetStreamingProse } from "./streamMd";
 import { wireHtmlPreviews } from "./htmlPreview";
@@ -25,13 +24,13 @@ import { Question } from "./Question";
 import { counted, known, openLink, wireChips, type Link } from "./appTools";
 import { compactWords } from "./compact";
 import { SHRINK } from "./Context";
-import { still } from "./PullBar";
 import { NowLine } from "./Twinkle";
 import { PastChats, isPastChats } from "./PastChats";
 import { LearnedChip } from "./Learned";
-import { openRoutines } from "../windows";
 import { draftTargetFor } from "../remote/remote";
 import { machineOf, nameOf } from "../remote/route";
+import { stroke } from "../ui/icons";
+import { clamp, halt, quiet, still } from "../util";
 
 function queueCall(ev: Event, path: string, agent: string, qid: string, what: string) {
   const b = ev.currentTarget as HTMLButtonElement;
@@ -43,12 +42,12 @@ function queueCall(ev: Event, path: string, agent: string, qid: string, what: st
 }
 
 const en = (x: { born: number; wasStreaming?: boolean }) => (fresh(x.born) && !x.wasStreaming ? " enter" : "");
-export const FOLD = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
+export const FOLD = stroke(9, 9, 1.5, "M3 1.5l3 3-3 3");
 export const FileTile = ({ label, href, bytes }: { label: string; href?: string; bytes?: number }) =>
   <span class="fc-wrap" dangerouslySetInnerHTML={{ __html: fileCard(label, href, bytes) }} />;
 const isProseVisible = (el: HTMLElement) =>
   el.isConnected && (typeof document === "undefined" || !document.hidden) && !["setup", "usage"].some((c) => document.body.classList.contains(c))
-    && (!document.body.classList.contains("routines") || !!el.closest(".dir-chat-pane")) && !el.closest("[hidden]");
+    && !el.closest("[hidden]");
 
 // Remember geometry only, never the image bytes. History rows are detached
 // and remounted as the scroll window moves. Size them before the first layout.
@@ -114,7 +113,7 @@ function Prose({ pt, from, v, streaming }: { pt: Part; from: string; v: number; 
       if (!el || !streamingRef.current) return;
       const target = targetRef.current;
       if (!isProseVisible(el)) { lastStepRef.current = 0; shownLenRef.current = pt.shownLen = target.length; patchStreamingProse(el, target, null, false); return; }
-      const t = typeof now === "number" ? now : performance.now(), dt = lastStepRef.current ? Math.min(50, Math.max(1, t - lastStepRef.current)) : 16.667;
+      const t = typeof now === "number" ? now : performance.now(), dt = lastStepRef.current ? clamp(t - lastStepRef.current, 1, 50) : 16.667;
       lastStepRef.current = t;
       const lag = target.length - shownLenRef.current;
       if (lag <= 0) { lastStepRef.current = 0; return; }
@@ -291,16 +290,7 @@ const PartView = keep(function PartView({ pt, row }: { pt: Part; row: Row; v: nu
   return null;
 }, (a, b) => a.pt === b.pt && a.v === b.v);
 
-export const AgentSpeaker = createContext<{ name: string; avatar?: ComponentChildren } | null>(null);
-
-function TurnLabel({ row }: { row: Row }) {
-  const speaker = useContext(AgentSpeaker);
-  const account = row.acct && <span class="acct">{" · " + row.acct}</span>;
-  if (!speaker) return <div class="label">{row.label}{account}</div>;
-  return <div class="label agent-speaker" title={row.label}>
-    {speaker.avatar}<span>{speaker.name}{account}</span>
-  </div>;
-}
+const TurnLabel = ({ row }: { row: Row }) => <div class="label">{row.label}{row.acct && <span class="acct">{" · " + row.acct}</span>}</div>;
 
 function EmptyTurn({ row }: { row: Row }) {
   useChatStatusTick(row.p);
@@ -316,7 +306,7 @@ function Turn({ row }: { row: Row }) {
   const undo = async () => {
     if (u.said || u.working) return;
     u.working = true; u.text = "Undoing..."; touch(row);
-    const r = await api("/api/plugin", { action: "revert", agent: p.id }).catch(() => null);
+    const r = await quiet("/api/plugin", { action: "revert", agent: p.id });
     u.text = r?.text || "Could not undo."; u.said = true; u.working = false; touch(row);
   };
   return (
@@ -416,7 +406,7 @@ function You({ row }: { row: Row }) {
       {edit ? (
         <div class="you-edit">
           <textarea ref={box} rows={1} aria-label="Your message, to send again" onInput={fit}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); void go(); } else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEdit(false); } }} />
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); void go(); } else if (e.key === "Escape") { halt(e); setEdit(false); } }} />
           <p class="you-note">The chat goes back to here and starts a fresh conversation with what came before. Files changed after this message stay as they are.</p>
           <div class="act"><button class="pill" disabled={going} onClick={() => setEdit(false)}>Cancel</button><button class="pill main" disabled={going} onClick={() => void go()}>{going ? "Sending..." : "Resend from here"}</button></div>
         </div>
@@ -451,7 +441,7 @@ function NightAsk({ row }: { row: Row }) {
     if (p.nightUndoing) return;
     if (!nightOpen(p) || !H.agents.has(p.id)) { drop(tl, row); return; }
     row.busy = filesOnly ? "files" : "go"; touch(row); p.nightUndoing = true; paintNightTag(p);
-    const r = await api("/api/undo-night", { agent: p.id, files_only: filesOnly }).catch(() => null);
+    const r = await quiet("/api/undo-night", { agent: p.id, files_only: filesOnly });
     p.nightUndoing = false;
     if (r?.ok) { drop(tl, row); p.nightUndone = true; paintNightTag(p); return; }
     paintNightTag(p); row.busy = "";
@@ -471,29 +461,11 @@ function NightAsk({ row }: { row: Row }) {
   );
 }
 
-function DirectorMentionRow({ row }: { row: Row }) {
-  const ref = useRef<HTMLDivElement>(null), reply = row.reply || "", from = row.p?.id || "", st = row.status || "working";
-  useLayoutEffect(() => { if (ref.current) { ref.current.innerHTML = reply ? md(reply) : ""; wireChips(ref.current, from); if (st !== "working") { wireDiagrams(ref.current); return wireHtmlPreviews(ref.current, reply || ""); } } }, [reply, from, row.v, st]);
-  return (
-    <div class={"dir-mention-card" + en(row)} role="region" aria-label="Director response">
-      <div class="dm-head">
-        <span class={"dm-dot " + (st === "working" ? "busy" : st === "error" ? "is-err" : "ok")} aria-hidden="true" />
-        <span class="dm-badge">@director</span>
-        <span class="dm-status">{st === "working" ? (row.phase || "Reading this chat…") : st === "error" ? "Paused" : "Handled"}</span>
-        <span class="grow" />
-      </div>
-      {row.request && <div class="dm-req">{row.request}</div>}
-      {st === "error" && <Coffee icon="director" title="Director didn’t answer" body="Try asking again in a moment." raw={row.error} />}
-      <div class="dm-body md" ref={ref} hidden={!reply} />
-    </div>
-  );
-}
-
 export function RowBody({ row }: { row: Row }) {
   const p = row.p;
   switch (row.k) {
     case "earlier": return <span class="tag"><button class="linkish" disabled={row.loading} onClick={async (e) => {
-      const sc = e.currentTarget.closest("#scroll, #agent-scroll");
+      const sc = e.currentTarget.closest("#scroll");
       const next = await loadOlder(row);
       if (sc && next) revealRow(sc.id, next);
     }}>{row.loading ? "Loading…" : row.failed ? "Try loading earlier messages again" : "Show earlier messages"}</button></span>;
@@ -502,7 +474,6 @@ export function RowBody({ row }: { row: Row }) {
     case "tag": return row.aiFrom
       ? <div class="provider-notice"><span class="tag ai-tag">{row.text}</span></div>
       : <span class={(row.cls || "tag") + en(row)}>{row.text}</span>;
-    case "dir_mention": return <DirectorMentionRow row={row} />;
     case "hello": return <Hello row={row} />;
     case "xp": return <XpLink x={row.x} />;
     case "night": return <span class={"tag" + en(row)}><span>{row.text}</span>{!row.old && <button class="linkish" hidden={!row.btn} title="Put Studio back as it was before the overnight run began" onClick={() => askNight(p)}>Undo the night</button>}</span>;

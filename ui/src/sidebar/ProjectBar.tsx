@@ -20,18 +20,19 @@ import {
 } from "./scope";
 import { askDelete } from "./DeleteProject";
 import { apps, loadApps, openIn } from "../project/apps";
-import { openProject } from "../project/Project";
+import { openProject } from "../project/strip";
 import { needsCount, needsStrong } from "../review/model";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
+import { solid, stroke } from "../ui/icons";
+import { halt, listen, noSlash, quiet, valOf } from "../util";
 
 export type ProjectGroup = {
   key: string; name: string; primary: any; paths: string[]; badge: ProjectBadge; where: string;
 };
 
 export function projectBadgeFor(projects: any[], projPath?: string | null, fallbackName?: string | null): ProjectBadge {
-  const norm = (p: string) => p.replace(/[\\/]+$/, "");
   const list = projects || [];
-  const hit = projPath ? list.find((x: any) => x.path === projPath || norm(x.path) === norm(projPath)) : null;
+  const hit = projPath ? list.find((x: any) => x.path === projPath || noSlash(x.path) === noSlash(projPath)) : null;
   const rawName = (hit?.name || fallbackName || "").trim();
   const key = hit ? nameKey(hit) : rawName.toLowerCase();
   const siblings = key ? list.filter((x: any) => nameKey(x) === key) : hit ? [hit] : [];
@@ -80,31 +81,31 @@ export function newChatBehavior(projectCount: number, activeGroup: ProjectGroup 
 }
 
 const FOLDER_PATH = "M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z";
-const FolderIcon = <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={FOLDER_PATH} /></svg>;
-const ComposeIcon = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 2.5H3.8A1.5 1.5 0 0 0 2.3 4v8.2a1.5 1.5 0 0 0 1.5 1.5H12a1.5 1.5 0 0 0 1.5-1.5V8.5" /><path d="M11.6 2.1a1.2 1.2 0 0 1 1.7 1.7L7.8 9.3 5.7 9.8l.5-2.1z" /></svg>;
-const PlusIcon = <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M7 2.5v9M2.5 7h9" /></svg>;
-const CheckIcon = <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 7.4 5.7 10.3 11.4 4.2" /></svg>;
-const MoreIcon = <svg width="13" height="13" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><circle cx="2" cy="6" r="1.1" /><circle cx="6" cy="6" r="1.1" /><circle cx="10" cy="6" r="1.1" /></svg>;
-const BackIcon = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5" /></svg>;
-const EditIcon = <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.4 2.4a1.4 1.4 0 0 1 2 2L5.6 12.2 2.5 13l.8-3.1z" /></svg>;
-const IconGlyph = <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5" /><circle cx="6.2" cy="6.2" r="1" /><path d="m13.5 10.2-2.6-2.6L4.5 13.5" /></svg>;
-const ExtIcon = <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5H3.8A1.3 1.3 0 0 0 2.5 4.8v7.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9.5" /><path d="M9.5 2.5h4v4M13.3 2.7 7.5 8.5" /></svg>;
-const TrashIcon = <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.5h10.4M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.2" /></svg>;
+const FolderIcon = stroke(15, 16, 1.35, FOLDER_PATH);
+const ComposeIcon = stroke(14, 16, 1.35, <><path d="M7.5 2.5H3.8A1.5 1.5 0 0 0 2.3 4v8.2a1.5 1.5 0 0 0 1.5 1.5H12a1.5 1.5 0 0 0 1.5-1.5V8.5" /><path d="M11.6 2.1a1.2 1.2 0 0 1 1.7 1.7L7.8 9.3 5.7 9.8l.5-2.1z" /></>);
+const PlusIcon = stroke(12, 14, 1.6, "M7 2.5v9M2.5 7h9");
+const CheckIcon = stroke(13, 14, 1.8, "M2.8 7.4 5.7 10.3 11.4 4.2");
+const MoreIcon = solid(13, 12, <><circle cx="2" cy="6" r="1.1" /><circle cx="6" cy="6" r="1.1" /><circle cx="10" cy="6" r="1.1" /></>);
+const BackIcon = stroke(14, 16, 1.6, "M10 3.5 5.5 8 10 12.5");
+const EditIcon = stroke(13, 16, 1.4, "M11.4 2.4a1.4 1.4 0 0 1 2 2L5.6 12.2 2.5 13l.8-3.1z");
+const IconGlyph = stroke(13, 16, 1.4, <><rect x="2.5" y="2.5" width="11" height="11" rx="2.5" /><circle cx="6.2" cy="6.2" r="1" /><path d="m13.5 10.2-2.6-2.6L4.5 13.5" /></>);
+const ExtIcon = stroke(13, 16, 1.4, <><path d="M6.5 3.5H3.8A1.3 1.3 0 0 0 2.5 4.8v7.4a1.3 1.3 0 0 0 1.3 1.3h7.4a1.3 1.3 0 0 0 1.3-1.3V9.5" /><path d="M9.5 2.5h4v4M13.3 2.7 7.5 8.5" /></>);
+const TrashIcon = stroke(13, 16, 1.4, "M2.8 4.5h10.4M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.6 8.2a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.2");
 
-async function moveProjectBox(path: string, box: string, label: string) {
-  let r: any;
-  try { r = await api("/api/project", { action: "box", path, box }); } catch { r = null; }
+export async function moveProjectBox(path: string, box: string, label: string) {
+  const r = await quiet("/api/project", { action: "box", path, box });
   if (!r?.ok) { host.sayTop(r?.error || "Could not move the project to " + label + "."); return; }
   await host.loadProjects();
+  return true;
 }
 
 export function ProjectBar() {
-  const projects = useStore((s) => s.projects);
-  const machines = useStore((s) => s.machines);
-  const chats = useStore((s) => s.chats);
-  const nav = useStore((s) => s.nav);
-  const review = useStore((s) => s.review);
-  const reviewDone = useStore((s) => s.reviewDone);
+  const projects = useStore("projects");
+  const machines = useStore("machines");
+  const chats = useStore("chats");
+  const nav = useStore("nav");
+  const review = useStore("review");
+  const reviewDone = useStore("reviewDone");
   const openWith = apps.use();
 
   const query = sidebarSearch.use();
@@ -188,11 +189,11 @@ export function ProjectBar() {
       if (ev.key !== "Escape") return;
       if (document.querySelector(".dlg-wrap:not([hidden]), #proj-menu.on")) return;
       if (renaming) {
-        ev.preventDefault(); ev.stopPropagation();
+        halt(ev);
         setRenaming(false);
         return;
       }
-      ev.preventDefault(); ev.stopPropagation();
+      halt(ev);
       if (trayRef.current === "actions") {
         openSidebarTray("projects");
       } else {
@@ -201,12 +202,8 @@ export function ProjectBar() {
         document.getElementById(wasNew ? "t3-new-chat" : "t3-proj-btn")?.focus();
       }
     };
-    document.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey, true);
-    };
+    const offs = [listen(document, "mousedown", onDown), listen(window, "keydown", onKey, true)];
+    return () => offs.forEach((off) => off());
   }, [tray, renaming]);
 
   const open = tray !== "closed";
@@ -280,7 +277,7 @@ export function ProjectBar() {
         <div class="pm-top-row">
           <button
             type="button" id="t3-all-projs" class={"pm-all-btn" + (isAll ? " on" : "")}
-            role="option" aria-selected={isAll ? "true" : "false"}
+            role="option" aria-selected={isAll}
             title="All projects"
             onClick={() => { setProjectScope(ALL_PROJECTS); closeSidebarTray(); }}
           >
@@ -307,7 +304,7 @@ export function ProjectBar() {
               >
                 <button
                   type="button" class="pm-row"
-                  role="option" aria-selected={on ? "true" : "false"}
+                  role="option" aria-selected={on}
                   title={g.paths.length > 1 ? `${g.name} · ${[...new Set(g.paths.map((p) => nameOf(machineOf(p))))].join(", ")}` : g.where ? `${g.primary.path} (${g.where})` : g.primary.path}
                   onClick={() => pickProject(g)}
                 >
@@ -357,7 +354,7 @@ export function ProjectBar() {
                 maxLength={80}
                 value={renameVal}
                 aria-label="Project name"
-                onInput={(e) => setRenameVal((e.target as HTMLInputElement).value)}
+                onInput={(e) => setRenameVal(valOf(e))}
                 onKeyDown={(e) => {
                   e.stopPropagation();
                   if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void commitInlineRename(); }
@@ -412,7 +409,7 @@ export function ProjectBar() {
                 key={b}
                 type="button"
                 class={hereBox === b ? "on" : ""}
-                aria-pressed={hereBox === b ? "true" : "false"}
+                aria-pressed={hereBox === b}
                 onClick={() => { if (hereBox !== b) void moveProjectBox(path, b, label); }}
               >
                 {label}
@@ -494,7 +491,7 @@ export function ProjectBar() {
                 type="button"
                 id="t3-proj-btn"
                 class={"sb-btn" + (projOn ? " on" : "")}
-                aria-expanded={projOn ? "true" : "false"}
+                aria-expanded={projOn}
                 aria-haspopup="dialog"
                 title={activeGroup ? `Project: ${activeGroup.name}` : "All projects"}
                 aria-label={activeGroup ? `Switch project (${activeGroup.name})` : "Switch project (All projects)"}

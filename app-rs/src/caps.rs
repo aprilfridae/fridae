@@ -2,9 +2,7 @@
 //! asks the table instead of naming AIs. Each entry is as measured or read for that AI's integration; DEVELOPING.md
 //! has the evidence. Tests pin the table, so a change to it is a decision, not a side effect.
 
-use serde_json::{Value, json};
-
-use crate::paths;
+use crate::prelude::*;
 
 /// The run modes an AI keeps to by its own rules (its permission settings and flags), without the app watching.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +105,7 @@ pub fn expert_ais() -> Vec<&'static str> {
 
 /// The table for the page (`/api/status` → `ai.caps`), with whether this computer offers each.
 pub fn table() -> Value {
-    let mut out = serde_json::Map::new();
+    let mut out = Map::new();
     for c in TABLE {
         out.insert(
             c.id.into(),
@@ -118,11 +116,6 @@ pub fn table() -> Value {
         );
     }
     Value::Object(out)
-}
-
-/// Every chat runs Full auto (`agents::full_auto`): always `(true, None)`.
-pub fn mode_for(_ai: &str, _full: bool) -> (bool, Option<&'static str>) {
-    (true, None)
 }
 
 #[cfg(test)]
@@ -139,8 +132,6 @@ mod tests {
         assert_eq!(row("claude"), [true, true, true, true, true, true, false, false, true, false, true, true, true]);
         assert_eq!(row("gemini"), [true, true, true, true, true, true, false, false, true, false, true, true, true]);
         assert_eq!(row("chatgpt"), [true, true, true, true, true, true, true, false, true, false, true, true, true]);
-        assert_eq!(mode_for("chatgpt", true), (true, None));
-        assert_eq!(mode_for("chatgpt", true), (true, None));
         assert!(paths::AIS.contains(&"chatgpt"), "ChatGPT (Codex) is offered for new chats");
         assert_eq!(row("cursor"), [true, true, true, true, false, true, true, false, false, false, true, true, true]);
         assert_eq!(row("opencode"), [true, true, true, true, false, true, false, true, false, true, false, true, true]);
@@ -182,13 +173,5 @@ mod tests {
         assert_eq!(t["claude"]["limits"], true);
         assert_eq!(t["cursor"]["available"], json!(true));
         assert!(expert_ais().contains(&"chatgpt"));
-    }
-
-    #[test]
-    fn every_ai_always_runs_full_auto() {
-        for ai in ["claude", "gemini", "chatgpt", "cursor", "opencode", "unknown"] {
-            assert_eq!(mode_for(ai, true), (true, None), "{ai} full=true");
-            assert_eq!(mode_for(ai, false), (true, None), "{ai} full=false");
-        }
     }
 }

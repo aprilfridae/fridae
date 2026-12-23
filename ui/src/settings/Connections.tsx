@@ -16,6 +16,7 @@ import { AiLogo } from "../ui/AiLogo";
 import { SlideTabs } from "../ui/SlideTabs";
 import { Grow, hueOf, initialOf, MorphPane } from "../ui/MorphPane";
 import { at, nameOf, troubleOf } from "../remote/route";
+import { halt, valOf } from "../util";
 
 const accBusy = cell(false);
 const SignIn = ({ ai, label, action, busy, main }: { ai: string; label: string; action: string; busy?: boolean; main?: boolean }) => {
@@ -33,7 +34,7 @@ function PasteBox({ done }: { done: (text: string) => unknown }) {
   return (
     <span class="wg-paste">
       <input class="field" type="text" autocomplete="off" spellcheck={false} maxLength={4096} placeholder="Paste it here" aria-label="What the sign-in page showed" value={text}
-        onInput={(e) => setText((e.target as HTMLInputElement).value)} onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
+        onInput={(e) => setText(valOf(e))} onKeyDown={(e) => { if (e.key === "Enter") send(); }} />
       <Press disabled={!text.trim()} onPress={send}>Done</Press>
     </span>
   );
@@ -202,7 +203,7 @@ function AiRow({ ai, on }: { ai: Ai; on: On }) {
     && <button class="pill sm wg-add" disabled={on.busy} onClick={() => account(on.m, id, "add", "", on.again)}>+ Add account</button>;
   const where = here ? "this computer" : nameOf(on.m), key = on.m + "|" + id, asking = ask === key, outText = outSaid.k === key ? outSaid.t : "";
   const out = mine !== null && s.sign_out && !waiting
-    && <button class="pill sm" aria-expanded={asking ? "true" : "false"} onClick={() => { setOutSaid({ k: "", t: "" }); setAsk(asking ? "" : key); }}>Sign out</button>;
+    && <button class="pill sm" aria-expanded={asking} onClick={() => { setOutSaid({ k: "", t: "" }); setAsk(asking ? "" : key); }}>Sign out</button>;
   const sure = asking && <div class="wg-steps" role="group" aria-label={"Sign out of " + name}>
     <span>{`Sign ${mine || "this account"} out of ${name} on ${where}? Everything there that uses ${name} is signed out too, the terminal included.`}</span>
     <Press cls="pill sm danger" onPress={async () => { const t = await signOutAt(on.m, id); setAsk(""); setOutSaid({ k: key, t }); if (here) { await host.refresh(); watchSignIns(); } else on.again(); }}>Sign out</Press>
@@ -253,7 +254,7 @@ function ProviderList({ list, on }: { list: Ai[]; on: On }) {
   const [detail, select] = useState("");
   // A new navigation request should also leave a previous account detail
   // when the search result points back to this same page.
-  const navigation = useStore(s => s.settings);
+  const navigation = useStore("settings");
   useEffect(() => { select(""); }, [navigation]);
   const picked = list.find(([id]) => detail === id);
   const go = (id: string) => {
@@ -265,7 +266,7 @@ function ProviderList({ list, on }: { list: Ai[]; on: On }) {
   };
   return <MorphPane k={on.m + ":" + detail} role="group" always>
     {picked ? <div class="sf-account" onKeyDown={e => {
-      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) { e.preventDefault(); e.stopPropagation(); go(""); }
+      if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented) { halt(e); go(""); }
     }}>
       <button type="button" class="sf-back" id="sf-ai-back" onClick={() => go("")}>{Chevron}All AIs</button>
       <AiRow key={picked[0]} ai={picked} on={on} />
@@ -288,8 +289,8 @@ function ProviderList({ list, on }: { list: Ai[]; on: On }) {
 }
 
 function Ais() {
-  const status = useStore((s) => s.status), ais = useStore((s) => s.ais), machines = useStore((s) => s.machines), busy = accBusy.use();
-  useStore((s) => s.here);
+  const status = useStore("status"), ais = useStore("ais"), machines = useStore("machines"), busy = accBusy.use();
+  useStore("here");
   const [again, setAgain] = useState(0), [said, setSaid] = useState("");
   elsewhereSaid.use();
   const sel = shown.use(), mine = status.ai || {};
@@ -328,7 +329,7 @@ function Ais() {
 }
 
 export function Connections() {
-  const status = useStore((s) => s.status), paired = useStore(s => s.machines.length);
+  const status = useStore("status"), paired = useStore(s => s.machines.length);
   return (
     <>
       <Group id="set-ais" title={paired ? "Computers" : "This computer"}>

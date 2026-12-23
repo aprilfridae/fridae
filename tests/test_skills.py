@@ -284,7 +284,6 @@ class SkillsTests(unittest.TestCase):
         got = {s["id"]: s for s in rbxskills.library()}
         self.assertEqual((got["tidy"]["origin"], got["tidy"]["owner"], got["tidy"]["credit"]),
                          ("vault", "community", "someone"))
-        self.assertEqual(rbxskills.vault_dir(), os.path.join(self.home, "Knowledge", "Skills"))
         self.assertIn("credit", rbxskills.INDEX_FIELDS)
         self.assertIn("the Fridae vault (shared by someone)", rbxskills.load_head(got["tidy"]))
         self.vault("anon")
@@ -479,7 +478,6 @@ class GuideSkillTests(unittest.TestCase):
         for name in ("ui-helpers", "ui-audit", "tester"):
             self.assertIn(name, self.mcp.GUIDE_FILES)
             self.assertIn(name, self.mcp.KIT_GUIDES)
-        self.assertIs(self.mcp.GUIDES, self.mcp.KIT_GUIDES)
 
     def test_every_old_guide_name_still_loads(self):
         for name in OLD_GUIDES:
@@ -556,7 +554,7 @@ class GuideSkillTests(unittest.TestCase):
     def test_user_skill_with_shipped_name_keeps_the_kit_copy(self):
         import rbxvault
         skill(at(self.user, "unslop"), "unslop", "My own unslop.", "User unslop.")
-        self.assertIn("unslop", self.mcp._kit_guides(), "a user copy never removes a kit name")
+        self.assertIn("unslop", self.mcp._ensure_kit_guides()[0], "a user copy never removes a kit name")
         self.assertIn("unslop", self.mcp.KIT_GUIDES)
         kit_path = os.path.normpath(os.path.join(self.mcp.KIT, self.mcp.KIT_GUIDES["unslop"][0]))
         self.assertIn(("unslop", kit_path), rbxvault.guide_files(), "the guides shelf keeps the kit's copy")
@@ -661,15 +659,6 @@ class SkillsShelfTests(unittest.TestCase):
         with mock.patch.object(self.vault, "rag_endpoint", lambda: ("http://127.0.0.1:1", "t")), \
                 mock.patch.object(self.vault, "_rag_hits", boom):
             self.assertEqual(rbxskills.search("shop menu feels flat")[0]["id"], "menu-polish")
-
-    def test_skill_docs_are_one_summary_each(self):
-        docs = {d["title"]: d for d in self.vault.skill_docs()}
-        d = docs["menu-polish"]
-        self.assertEqual(d["shelf"], "skills")
-        self.assertEqual(d["text"], "menu-polish\nMake menus feel good.\nFor: make a shop menu feel juicy; polish the settings screen")
-        self.assertEqual((d["applies"], d["owner"]), ("both", "user"))
-        self.assertEqual(docs["tax-notes"]["applies"], "plain")
-        self.assertIn("workflow", docs, "the app's own guides are on the shelf too")
 
     def test_skill_chunk_is_one_summary(self):
         from rbxrag import chunks

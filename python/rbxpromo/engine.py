@@ -2,7 +2,7 @@
 import hashlib, json, os, platform, secrets, shutil, subprocess, sys, tarfile, threading, time, urllib.request, zipfile
 import rbxpaths
 
-NODE_MAJOR, NODE_FALLBACK, NODE_DIST = "v22.", "v22.12.0", "https://nodejs.org/dist"
+NODE_MAJOR, NODE_DIST = "v22.", "https://nodejs.org/dist"
 ASR_MODEL, VOICE_MODEL = "onnx-community/whisper-base.en_timestamped", "onnx-community/Kokoro-82M-v1.0-ONNX"
 STEPS = ["node", "renderer", "browser", "whisper", "voice"]
 _SIZE_MB = {"node": 50, "renderer": 395, "browser": 115, "whisper": 76, "voice": 97}
@@ -66,11 +66,6 @@ def _platform_key(plat=None, machine=None):
     if plat.startswith("linux") and arch in ("arm64", "x64"): return "linux-" + arch, "tar.gz"
     raise EngineError(f"The promo maker supports Windows 10/11 (64-bit), macOS 12+ and 64-bit Linux, not {plat} on {machine}.")
 
-def node_url(plat=None, machine=None, version=None):
-    key, ext = _platform_key(plat, machine)
-    version = version or NODE_FALLBACK
-    return f"{NODE_DIST}/{version}/node-{version}-{key}.{ext}"
-
 def _fetch(url, timeout=60):
     try: return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "fridae-studios"}), timeout=timeout)
     except Exception as e: raise EngineError(f"Could not download {url}: {e}. Check the internet connection and run install again.")
@@ -81,14 +76,8 @@ def _node_release():
             if entry.get("lts") and str(entry.get("version", "")).startswith(NODE_MAJOR): return entry["version"]
     raise EngineError("nodejs.org lists no Node 22 LTS release.")
 
-def sha256_of(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""): h.update(chunk)
-    return h.hexdigest()
-
 def verify_sha256(path, expected):
-    if sha256_of(path).lower() != str(expected).strip().lower():
+    if rbxpaths.sha256_of(path).lower() != str(expected).strip().lower():
         rbxpaths.rm_quiet(path)
         raise EngineError(f"Checksum mismatch for {os.path.basename(path)}: the download is corrupt or was altered, so it was deleted. Run install again.")
 
@@ -219,6 +208,23 @@ def tool_env():
 
 def ffmpeg(): return _binary("ffmpeg")
 def ffprobe(): return _binary("ffprobe")
+
+def run_tool(cmd, timeout, failed=None, error=ValueError):
+    """Runs ffmpeg or ffprobe out of sight and without input. Its result, with `stderr` as text; given `failed` (how the
+    error starts), anything but success raises `error` with the end of what it said."""
+    r = subprocess.run(cmd, env=tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, creationflags=rbxpaths.no_window())
+    r.stderr = r.stderr.decode("utf-8", "replace").strip()
+    if failed and r.returncode != 0:
+        raise error(failed + ": " + r.stderr[-300:])
+    return r
+
+def wav_chunks(data):
+    """(name, start, size) of each part of a WAV file's bytes."""
+    pos = 12
+    while pos + 8 <= len(data):
+        size = int.from_bytes(data[pos + 4:pos + 8], "little")
+        yield data[pos:pos + 4], pos + 8, size
+        pos += 8 + size + (size & 1)
 
 # ---------------------------------------------------------------- install steps
 def _step_node(progress):

@@ -6,10 +6,10 @@ import type { ComponentChildren } from "preact";
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { foldHeight, morphHeight } from "./MorphPane";
 
-const DRAWN = 80, NEAR = 800; // rows drawn when it opens; more are added this many px before the end comes into view
+const FIRST = 2, DRAWN = 80, NEAR = 800; // rows shown while folded; rows drawn when it opens; more are added this many px before the end comes into view
 
-export function FoldList<T>({ k, flow, items, first = 2, cls, row, end, onKeyDown }: {
-  k: string; flow?: string; items: T[]; first?: number; cls?: string; row(item: T, i: number): ComponentChildren;
+export function FoldList<T>({ k, flow, items, cls, row, end, onKeyDown }: {
+  k: string; flow?: string; items: T[]; cls?: string; row(item: T, i: number): ComponentChildren;
   end?: ComponentChildren; onKeyDown?(e: KeyboardEvent): void;
 }) {
   /* `folding` keeps the extra rows on the list while it glides shut, then they go. */
@@ -53,7 +53,7 @@ export function FoldList<T>({ k, flow, items, first = 2, cls, row, end, onKeyDow
     setState({ ...now, more: true, folding: false });
   };
   const foldMore = () => {
-    const l = list.current, last = l?.children[first - 1] as HTMLElement | undefined;
+    const l = list.current, last = l?.children[FIRST - 1] as HTMLElement | undefined;
     if (!l || !last) { setState(folded); return; }
     // back to the first rows: the list goes to its top at once (a smooth scroll from deep down outlasts the glide and
     // ends in a jump), then its height glides down to where they end
@@ -68,12 +68,12 @@ export function FoldList<T>({ k, flow, items, first = 2, cls, row, end, onKeyDow
   };
   return <>
     <ul class={"mem-list" + (cls ? " " + cls : "") + (open ? " open" : "")} ref={listRef} onScroll={scrolled} onTransitionEnd={edges} onKeyDown={onKeyDown}>
-      {items.slice(0, open ? now.drawn : first).map((item, i) => row(item, i < first ? i : i - first))}
+      {items.slice(0, open ? now.drawn : FIRST).map((item, i) => row(item, i < FIRST ? i : i - FIRST))}
     </ul>
-    {(items.length > first || end) && (
+    {(items.length > FIRST || end) && (
       <div class="mem-more">
-        {items.length > first && <button type="button" class="linkish mem-more-btn" aria-expanded={more ? "true" : "false"} onClick={more ? foldMore : openMore}>
-          {more ? "Show fewer" : `Show ${(items.length - first).toLocaleString("en-US")} more`}
+        {items.length > FIRST && <button type="button" class="linkish mem-more-btn" aria-expanded={more} onClick={more ? foldMore : openMore}>
+          {more ? "Show fewer" : `Show ${(items.length - FIRST).toLocaleString("en-US")} more`}
         </button>}
         {end}
       </div>

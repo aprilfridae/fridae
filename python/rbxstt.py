@@ -1,7 +1,7 @@
 """`rbx stt ...`: speech to text for voice messages, on this computer, with NVIDIA's Parakeet TDT 0.6B v3 run by
 sherpa-onnx (int8 ONNX, CPU; 25 European languages, punctuation and capitals). The model (about 490 MB) is fetched
 once into the app's own folder; nothing leaves the computer."""
-import argparse, io, ipaddress, json, math, os, re, shutil, sys, tarfile, time, unicodedata, urllib.parse, wave
+import io, json, os, re, shutil, sys, tarfile, time, unicodedata, wave
 import rbxpaths
 
 MODEL = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
@@ -40,30 +40,7 @@ def check(data):
 
 # ------------------------------------------------------------------ setup (the model download)
 def download(url, dest, on_fraction=None, timeout=60):
-    import http.client, urllib.error, urllib.request
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    part = dest + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:
-            total, got = int(r.headers.get("Content-Length") or 0), 0
-            for chunk in iter(lambda: r.read(1 << 20), b""):
-                f.write(chunk)
-                got += len(chunk)
-                if on_fraction and total:
-                    on_fraction(min(1.0, got / total))
-        if total and got != total:
-            raise SttError("The download stopped early (%d of %d bytes). Try again." % (got, total))
-        rbxpaths.replace(part, dest)
-    except SttError:
-        rbxpaths.rm_quiet(part)
-        raise
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
-        rbxpaths.rm_quiet(part)
-        raise SttError("Could not download the speech model: %s. Check the internet connection and try again." % e)
-    except BaseException:
-        rbxpaths.rm_quiet(part)
-        raise
+    rbxpaths.download(url, dest, SttError, "the speech model", "The download", USER_AGENT, on_fraction, timeout)
 
 
 def _safe_members(tar, root):
@@ -112,7 +89,6 @@ def setup(data, progress=lambda fraction: None, fetch=download):
 
 # ------------------------------------------------------------------ transcribing
 _NOISE_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
-_LANG_CODE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$")
 SILENCE_DBFS = -55.0
 
 
@@ -122,30 +98,6 @@ def clean_transcript(text):
     if not any(unicodedata.category(ch)[0] in ("L", "N") for ch in words):
         return ""
     return " ".join(words.split())
-
-
-def normalize_language(code):
-    raw = (code or "").strip().lower().replace("_", "-")
-    if raw in ("", "auto", "detect"):
-        return ""
-    return raw.split("-", 1)[0] if _LANG_CODE.match(raw) else ""
-
-
-def is_loopback_url(url):
-    """True only for http:// URLs pointing strictly to loopback (127.0.0.1, ::1, localhost)."""
-    try:
-        parsed = urllib.parse.urlparse((url or "").strip())
-    except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    host = parsed.hostname.strip().lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def heard_speech(samples, rate):
@@ -236,9 +188,6 @@ def _decode(data, source):
 
 
 # ------------------------------------------------------------------ the command line
-def _say(line):
-    print(line, flush=True)
-
 
 def serve(data, pipe, emit):
     """One local decoder for successive dictation windows. The app sends a
@@ -277,9 +226,9 @@ def _cmd_serve(a):
 def _cmd_transcribe(a):
     try:
         out = transcribe(a.data, a.file)
-        _say(json.dumps(dict(out, ok=True)))
+        rbxpaths.say(json.dumps(dict(out, ok=True)))
     except SttError as e:
-        _say(json.dumps({"ok": False, "error": str(e)}))
+        rbxpaths.say(json.dumps({"ok": False, "error": str(e)}))
         sys.exit(1)
 
 
@@ -288,18 +237,18 @@ def _cmd_setup(a):
 
     def progress(fraction):
         if a.json_progress:
-            _say(json.dumps({"step": "model", "fraction": round(fraction, 3)}))
+            rbxpaths.say(json.dumps({"step": "model", "fraction": round(fraction, 3)}))
         else:
             tenth = int(fraction * 10)
             if tenth != last["tenth"]:
                 last["tenth"] = tenth
-                _say("model: %d%%" % int(fraction * 100))
+                rbxpaths.say("model: %d%%" % int(fraction * 100))
 
     try:
         setup(a.data, progress)
-        _say(json.dumps({"ready": True}) if a.json_progress else "ready: true")
+        rbxpaths.say(json.dumps({"ready": True}) if a.json_progress else "ready: true")
     except SttError as e:
-        _say(json.dumps({"ready": False, "error": str(e)}) if a.json_progress else "ready: false")
+        rbxpaths.say(json.dumps({"ready": False, "error": str(e)}) if a.json_progress else "ready: false")
         if not a.json_progress:
             print(e, file=sys.stderr, flush=True)
         sys.exit(1)
@@ -308,10 +257,10 @@ def _cmd_setup(a):
 def _cmd_check(a):
     st = check(a.data)
     if a.json:
-        _say(json.dumps(st))
+        rbxpaths.say(json.dumps(st))
     else:
         for k, v in st.items():
-            _say("%s: %s" % (k, v))
+            rbxpaths.say("%s: %s" % (k, v))
 
 
 def register(sub):

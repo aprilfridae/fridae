@@ -3,21 +3,18 @@ import { H } from "./host";
 import { poke } from "./chatStore";
 import { C } from "./compose";
 import { boxMachine, boxStatus } from "../remote/remote";
+import { stroke } from "../ui/icons";
 
-export const TICK = <span class="tick"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.5l2.5 2.5 4.5-5.5" /></svg></span>;
+export const TICK = <span class="tick">{stroke(10, 10, 1.6, "M1.5 5.5l2.5 2.5 4.5-5.5")}</span>;
 
-export type Acct = { name: string; n: number; who: string; used: number | null };
-const hostAiOf = (aiStatus?: any, m?: string): any => (aiStatus !== undefined ? (aiStatus || {}) : m ? ((boxStatus(m) || {}).ai || {}) : ((H.status || {}).ai || {}));
-const accountsOf = (ai: string, aiStatus?: any, m?: string): any => (hostAiOf(aiStatus, m).accounts || {})[ai] || {};
-const signInOf = (id: string, aiStatus?: any, m?: string): any => (hostAiOf(aiStatus, m).sign_in || {})[id] || {};
-
-export function pickable(ai: string, aiStatus?: any, m?: string): Acct[] {
-  const s = accountsOf(ai, aiStatus, m);
-  const out: Acct[] = [{ name: "", n: 1, who: signInOf(ai, aiStatus, m).who || "", used: s.used || null }];
-  for (const a of s.accounts || []) if (a.ready) out.push({ name: a.name, n: a.n, who: signInOf(a.id, aiStatus, m).who || "", used: a.used || null });
-  return out;
+type Acct = { name: string; n: number; who: string; used: number | null };
+const hostAi = (): any => { const m = boxMachine(); return (m ? boxStatus(m) : H.status)?.ai || {}; };
+const who = (host: any, id: string) => host.sign_in?.[id]?.who || "";
+function pickable(ai: string, host: any): Acct[] {
+  const own = host.accounts?.[ai] || {};
+  return [{ name: "", n: 1, who: who(host, ai), used: own.used || null },
+    ...(own.accounts || []).filter((a: any) => a.ready).map((a: any) => ({ name: a.name, n: a.n, who: who(host, a.id), used: a.used || null }))];
 }
-const notReady = (ai: string, aiStatus?: any, m?: string): number[] => (accountsOf(ai, aiStatus, m).accounts || []).filter((a: any) => !a.ready).map((a: any) => a.n);
 export const accountWord = (n: number) => (n >= 2 ? "account " + n : "your account");
 const title = (n: number) => (n >= 2 ? "Account " + n : "Your own account");
 const usedLine = (until: number | null) => {
@@ -26,31 +23,26 @@ const usedLine = (until: number | null) => {
   return "Out of usage, back in about " + (mins < 90 ? mins + " min" : Math.round(mins / 60) + " h");
 };
 
-export function accountChoice(p: any, ai: string, aiStatus?: any, machine?: string, selectedName?: string | null): { list: Acct[]; n: number } | null {
+export function accountChoice(p: any, ai: string): { list: Acct[]; n: number } | null {
   if (H.isHelper(p)) return null;
-  const m = machine !== undefined ? machine : boxMachine();
-  if (aiStatus === undefined && m && !boxStatus(m)) return null;
-  const status = hostAiOf(aiStatus, m);
-  const list = pickable(ai, status);
+  const m = boxMachine(), host = hostAi(), list = pickable(ai, host);
+  if (m && !boxStatus(m)) return null;
   const draft = !p && C.draftAccount && C.draftAccount.ai === ai ? list.find((a) => a.name === C.draftAccount!.name) : null;
-  let n: number = p ? p.accountPick || p.account || (p.started ? 1 : 0) : draft ? draft.n : 0;
-  if (!n && selectedName !== undefined && selectedName !== null) n = list.find((a) => a.name === selectedName)?.n || 0;
-  const signedInPrimary = ai === "gemini" && status.sign_in?.gemini?.state === "in";
+  const n: number = p ? p.accountPick || p.account || (p.started ? 1 : 0) : draft ? draft.n : 0;
+  const signedInPrimary = ai === "gemini" && host.sign_in?.gemini?.state === "in";
   return !signedInPrimary && list.length < 2 && n < 2 ? null : { list, n };
 }
 
-export function AccountSection({ p, ai, aiStatus, machine, selectedName, onPicked }: { p: any; ai: string; aiStatus?: any; machine?: string; selectedName?: string | null; onPicked?: (a: Acct) => void }) {
-  const m = machine !== undefined ? machine : boxMachine();
-  const got = accountChoice(p, ai, aiStatus, m, selectedName);
+export function AccountSection({ p, ai }: { p: any; ai: string }) {
+  const got = accountChoice(p, ai);
   if (!got) return null;
   const { list, n } = got;
   const choose = async (a: Acct) => {
-    if (onPicked) { onPicked(a); return; }
     if (!p) { C.draftAccount = { ai, name: a.name }; poke(); return; }
     const r = await api("/api/chat-account", { agent: p.id, account: a.name }).catch(() => ({ ok: false }));
     if (!r.ok) H.say(r.error || "Couldn't switch the account. Try again in a moment.");
   };
-  const missing = notReady(ai, aiStatus, m);
+  const missing: number[] = (hostAi().accounts?.[ai]?.accounts || []).filter((a: any) => !a.ready).map((a: any) => a.n);
   return (
     <div class="pk-acct">
       <div class="pk-eh"><span>Account</span><em>{n ? title(n).replace("Your own account", "Yours") : "Auto"}</em></div>
@@ -58,7 +50,7 @@ export function AccountSection({ p, ai, aiStatus, machine, selectedName, onPicke
         {list.map((a) => {
           const small = [a.who, usedLine(a.used)].filter(Boolean).join(" · ");
           return (
-            <button type="button" class="pk-er" role="radio" data-account={a.name} aria-checked={a.n === n ? "true" : "false"} title={(small ? small + ". " : "") + "From your next message."} onClick={() => choose(a)}>
+            <button type="button" class="pk-er" role="radio" data-account={a.name} aria-checked={a.n === n} title={(small ? small + ". " : "") + "From your next message."} onClick={() => choose(a)}>
               <span><b>{title(a.n).replace("Your own account", "Your account")}</b>{small && <small>{small}</small>}</span>{TICK}
             </button>
           );

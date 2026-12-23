@@ -15,27 +15,13 @@
 //! renamed over itself (one atomic step), then started again. A Mac cannot swap its own .app from a disk image, so it
 //! says a version is out and opens the release page.
 
-use crate::paths::Start;
-use std::{
-    fs,
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
-
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::paths::{self, EXE_NAME, FORMER_REPO, OLD_EXE_NAME, PATHS, UPDATE_PUBKEY, UPDATE_REPO, VERSION};
+use crate::prelude::*;
+use crate::paths::{EXE_NAME, FORMER_REPO, OLD_EXE_NAME, UPDATE_PUBKEY, UPDATE_REPO, VERSION};
 
 /// The program in an unpacked update: `Fridae.exe`, `Fridae`, `Fridae.app/Contents/MacOS/Fridae`, or pre-rename names.
-fn program_in(folder: &std::path::Path) -> Option<PathBuf> {
+fn program_in(folder: &Path) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         let app_exe = folder.join("Fridae.app").join("Contents").join("MacOS").join(EXE_NAME);
         if app_exe.is_file() {
@@ -73,15 +59,15 @@ pub fn mac_app_bundle() -> Option<PathBuf> {
     }
     let exe = paths::current_exe()?;
     let macos = exe.parent()?;
-    if macos.file_name().and_then(|n| n.to_str()) != Some("MacOS") {
+    if macos.name_text() != Some("MacOS") {
         return None;
     }
     let contents = macos.parent()?;
-    if contents.file_name().and_then(|n| n.to_str()) != Some("Contents") {
+    if contents.name_text() != Some("Contents") {
         return None;
     }
     let app = contents.parent()?;
-    app.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("app")).then(|| app.to_path_buf())
+    app.ending().is_some_and(|e| e.eq_ignore_ascii_case("app")).then(|| app.to_path_buf())
 }
 
 /// Where an update waited before: in the data folder, which the AIs' tools can reach. Never read, only removed.
@@ -92,16 +78,16 @@ fn old_stage() -> PathBuf {
 /// The system's own tar (never one found on PATH, which an AI's folder could come first on).
 const TAR: [&str; 2] = ["/usr/bin/tar", "/bin/tar"];
 
-fn write_ready(payload: Value) -> Result<(), String> {
-    fs::write(stage().join("ready.json"), payload.to_string()).map_err(|e| e.to_string())
+fn write_ready(payload: Value) -> Result {
+    fs::write(stage().join("ready.json"), payload.to_string()).str_err()
 }
 
 /// What `ready.json` in `stage` says is waiting, only when it is inside `stage`: an unpacked folder under
 /// `stage/files` holding the program (itself inside that folder too), or an AppImage beside the running one
 /// (`running`). Anything else in the file is never used.
 fn ready_in(stage: &Path, running: Option<&Path>) -> Option<Value> {
-    let info: Value = serde_json::from_str(&fs::read_to_string(stage.join("ready.json")).ok()?).ok()?;
-    let ok = match (info["folder"].as_str(), info["appimage"].as_str()) {
+    let info: Value = parse_json(&fs::read_to_string(stage.join("ready.json")).ok()?)?;
+    let ok = match (info.str("folder"), info.str("appimage")) {
         (Some(folder), _) => program_inside(stage, Path::new(folder)).is_some(),
         (None, Some(new)) => running.is_some_and(|r| Path::new(new) == appimage_beside(r)) && Path::new(new).is_file(),
         _ => false,
@@ -156,7 +142,7 @@ const MOST_DOWNLOAD: u64 = 4 << 30;
 /// Whether a release says what its file must be: a SHA-256 and a size (no more than `MOST_DOWNLOAD`). One that does
 /// not is never downloaded.
 fn has_checksum(sha: &str, size: u64) -> bool {
-    sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && size > 0 && size <= MOST_DOWNLOAD
+    sha.len() == 64 && sha.is_hex() && size > 0 && size <= MOST_DOWNLOAD
 }
 
 /// Whether a download is the file the release named: as many bytes as it said, and its SHA-256.
@@ -199,7 +185,7 @@ pub enum Build {
 
 /// The AppImage this copy runs from (its runtime sets `$APPIMAGE`).
 fn appimage() -> Option<PathBuf> {
-    std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_file())
+    env::var_os("APPIMAGE").nonempty().map(PathBuf::from).filter(|p| p.is_file())
 }
 
 pub fn this_build() -> Build {
@@ -240,7 +226,7 @@ fn arch_names(arch: &str) -> &'static [&'static str] {
 /// first .zip that names no other system; a Mac prefers a `.tar.gz` (for self-install on reopen), else a `.dmg`, or a
 /// file naming macOS; Linux takes an .AppImage (when running from one) or a .tar.gz naming Linux and its arch.
 pub fn pick_asset<'a>(assets: &'a [Value], build: Build, arch: &str) -> Option<&'a Value> {
-    let name = |a: &Value| a["name"].as_str().unwrap_or("").to_lowercase();
+    let name = |a: &Value| a.text("name").to_lowercase();
     let names_other_system = |n: &str| ["mac", "darwin", "linux", "appimage"].iter().any(|w| n.contains(w));
     let all_arches = ["x86_64", "amd64", "x64", "aarch64", "arm64"];
     let fits_arch = |n: &str| arch_names(arch).iter().any(|a| n.contains(a)) || !all_arches.iter().any(|a| n.contains(a));
@@ -263,14 +249,13 @@ pub fn pick_asset<'a>(assets: &'a [Value], build: Build, arch: &str) -> Option<&
 }
 
 fn http(seconds: u64) -> ureq::Agent {
-    use std::{collections::HashMap, sync::{LazyLock, Mutex}};
     use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let mut map = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
+    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(Default::default);
+    let mut map = lock(&AGENTS);
     map.entry(seconds)
         .or_insert_with(|| {
             ureq::Agent::config_builder()
-                .timeout_global(Some(Duration::from_secs(seconds)))
+                .timeout_global(Some(secs(seconds)))
                 .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
                 .build()
                 .into()
@@ -303,7 +288,7 @@ fn safe_release_name(name: &str) -> bool {
         && name.len() <= 128
         && !name.starts_with('.')
         && !name.contains("..")
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && name.is_plain(".-_")
         && (lower.ends_with(".zip") || lower.ends_with(".tar.gz") || lower.ends_with(".tgz") || lower.ends_with(".appimage") || lower.ends_with(".dmg"))
 }
 
@@ -311,12 +296,12 @@ fn safe_release_name(name: &str) -> bool {
 /// Every paired machine on the `dev` channel asks for the manifest once a minute, and the archives run to
 /// gigabytes, so each file is hashed once per change rather than once per request. A stale entry could only make a
 /// client's own checksum check fail; it can never vouch for different bytes, because any write moves ctime.
-static DEV_DIGESTS: Mutex<Option<std::collections::HashMap<PathBuf, (String, String)>>> = Mutex::new(None);
+static DEV_DIGESTS: Mutex<Option<HashMap<PathBuf, (String, String)>>> = Mutex::new(None);
 #[cfg(test)]
 static DEV_HASHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn file_stamp(meta: &fs::Metadata) -> String {
-    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+    let mtime = paths::changed(meta).as_nanos();
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -328,7 +313,7 @@ fn file_stamp(meta: &fs::Metadata) -> String {
 
 fn dev_release_digest(p: &Path, meta: &fs::Metadata) -> Option<String> {
     let stamp = file_stamp(meta);
-    if let Some((s, hex)) = DEV_DIGESTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(p))
+    if let Some((s, hex)) = lock(&DEV_DIGESTS).as_ref().and_then(|m| m.get(p))
         && *s == stamp
     {
         return Some(hex.clone());
@@ -348,7 +333,7 @@ fn dev_release_digest(p: &Path, meta: &fs::Metadata) -> Option<String> {
     let hex = paths::hex(&sha.finalize());
     // Only remember a digest for a file that did not change while it was read.
     if fs::symlink_metadata(p).is_ok_and(|after| file_stamp(&after) == stamp) {
-        DEV_DIGESTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(p.to_path_buf(), (stamp, hex.clone()));
+        lock(&DEV_DIGESTS).get_or_insert_with(Default::default).insert(p.to_path_buf(), (stamp, hex.clone()));
     }
     Some(hex)
 }
@@ -359,7 +344,7 @@ pub fn dev_releases_manifest() -> Value {
     let mut assets = Vec::new();
     for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let p = entry.path();
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+        let Some(name) = entry.file_name().to_str().owned() else { continue };
         if !safe_release_name(&name) {
             continue;
         }
@@ -375,11 +360,11 @@ pub fn dev_releases_manifest() -> Value {
         }));
     }
     // forget archives that are gone, so the cache never outgrows the folder
-    let listed: Vec<PathBuf> = assets.iter().filter_map(|a| a["name"].as_str().map(|n| dir.join(n))).collect();
-    if let Some(m) = DEV_DIGESTS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    let listed: Vec<PathBuf> = assets.iter().filter_map(|a| a.str("name").map(|n| dir.join(n))).collect();
+    if let Some(m) = lock(&DEV_DIGESTS).as_mut() {
         m.retain(|k, _| !k.starts_with(&dir) || listed.contains(k));
     }
-    assets.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    assets.sort_by(|a, b| a.str("name").cmp(&b.str("name")));
     json!({"ok": true, "tag_name": "dev", "version": VERSION, "assets": assets})
 }
 
@@ -394,7 +379,7 @@ pub fn dev_release_file(name: &str) -> Option<PathBuf> {
 }
 
 pub fn channel() -> String {
-    match paths::load_config_arc().get("update_channel").and_then(Value::as_str) {
+    match paths::load_config_arc().str("update_channel") {
         Some("dev") => "dev".into(),
         _ => "stable".into(),
     }
@@ -403,7 +388,7 @@ pub fn channel() -> String {
 pub fn set_channel(ch: &str) {
     let norm = if ch.eq_ignore_ascii_case("dev") { "dev" } else { "stable" };
     let prev = channel();
-    paths::update_config(|cfg| cfg.insert("update_channel".into(), json!(norm)));
+    paths::update_config(|cfg| cfg.set("update_channel", json!(norm)));
     set("channel", json!(norm));
     if prev != norm {
         if let Ok(mut last) = LAST_GH_DEV_CHECK.lock() {
@@ -417,24 +402,22 @@ pub fn set_channel(ch: &str) {
 }
 
 fn installed_dev_sha() -> String {
-    fs::read_to_string(installed_marker())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v["sha256"].as_str().map(str::to_string))
+    read_json(installed_marker())
+        .and_then(|v| v.owned("sha256"))
         .unwrap_or_default()
 }
 
 fn staged_sha() -> Option<String> {
     let info = ready_in(&stage(), appimage().as_deref())?;
-    info["sha256"].as_str().filter(|s| s.len() == 64).map(str::to_string)
+    info.str("sha256").filter(|s| s.len() == 64).owned()
 }
 
 /// Whether the staged update should be applied on startup (newer semver on `stable`, or new asset SHA-256 on `dev`).
 pub fn should_apply_on_startup() -> bool {
     let Some(info) = ready_in(&stage(), appimage().as_deref()) else { return false };
-    let ver = info["version"].as_str().unwrap_or("");
-    if info["channel"].as_str() == Some("dev") {
-        let sha = info["sha256"].as_str().unwrap_or("");
+    let ver = info.text("version");
+    if info.str("channel") == Some("dev") {
+        let sha = info.text("sha256");
         return !sha.is_empty() && !sha.eq_ignore_ascii_case(&installed_dev_sha());
     }
     newer(ver, VERSION)
@@ -450,7 +433,7 @@ fn check_lan_dev() -> Option<Found> {
         "/api/dev-releases/manifest",
         &[],
         b"",
-        Duration::from_secs(10),
+        secs(10),
     );
     if a.status != 200 {
         return None;
@@ -462,13 +445,13 @@ fn check_lan_dev() -> Option<Found> {
         return None;
     }
     let assets = rel["assets"].as_array()?;
-    let asset = pick_asset(assets, this_build(), std::env::consts::ARCH)?;
-    let name = asset["name"].as_str()?.to_string();
+    let asset = pick_asset(assets, this_build(), env::consts::ARCH)?;
+    let name = asset.str("name")?.to_string();
     if !safe_release_name(&name) {
         return None;
     }
-    let sha256 = asset["digest"].as_str().unwrap_or("").strip_prefix("sha256:").unwrap_or("").to_string();
-    let size = asset["size"].as_u64().unwrap_or(0);
+    let sha256 = asset.text("digest").strip_prefix("sha256:").unwrap_or("").to_string();
+    let size = asset.uint("size");
     if !has_checksum(&sha256, size) {
         return None;
     }
@@ -501,7 +484,7 @@ pub const UNAVAILABLE: &str = "unavailable";
 
 /// Latest published release (or rolling `dev` release from paired LAN server / GitHub `tags/dev`).
 /// Returns `Ok(None)` when a background `dev` poll skips GitHub due to cooldown (preserving existing state).
-fn check(force_github: bool) -> Result<Option<Found>, String> {
+fn check(force_github: bool) -> Result<Option<Found>> {
     let is_dev = channel() == "dev";
     if is_dev && let Some(found) = check_lan_dev() {
         return Ok(Some(found));
@@ -510,11 +493,11 @@ fn check(force_github: bool) -> Result<Option<Found>, String> {
         return Ok(Some(Found::Nothing));
     }
     if is_dev {
-        let mut last = LAST_GH_DEV_CHECK.lock().unwrap_or_else(|e| e.into_inner());
-        if !force_github && last.is_some_and(|t| t.elapsed() < Duration::from_secs(5 * 60)) {
+        let mut last = lock(&LAST_GH_DEV_CHECK);
+        if !force_github && last.is_some_and(|t| t.elapsed() < secs(5 * 60)) {
             return Ok(None);
         }
-        *last = Some(std::time::Instant::now());
+        *last = Some(Instant::now());
     }
     let endpoint = if is_dev {
         format!("https://api.github.com/repos/{UPDATE_REPO}/releases/tags/dev")
@@ -526,10 +509,10 @@ fn check(force_github: bool) -> Result<Option<Found>, String> {
         .header("User-Agent", "fridae-studios-updater")
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| e.to_string())?;
-    let rel: Value = serde_json::from_str(&resp.body_mut().read_to_string().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        .str_err()?;
+    let rel: Value = serde_json::from_str(&resp.body_mut().read_to_string().str_err()?).str_err()?;
     let pages = repo_pages();
-    let mut found = release_of(&rel, this_build(), std::env::consts::ARCH, &pages.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut found = release_of(&rel, this_build(), env::consts::ARCH, &pages.iter().map(String::as_str).collect::<Vec<_>>());
     if is_dev && let Found::Release(ref mut r) = found {
         r.is_dev = true;
         if r.sha256.len() >= 8 {
@@ -542,7 +525,7 @@ fn check(force_github: bool) -> Result<Option<Found>, String> {
 /// The project's own addresses on GitHub: under the release repository's name, and under its name before the rename
 /// (GitHub forwards that one, and a copy from before the rename only knows it).
 fn repo_pages() -> Vec<String> {
-    [UPDATE_REPO, FORMER_REPO].iter().filter(|r| !r.is_empty()).map(|r| format!("https://github.com/{r}/")).collect()
+    [UPDATE_REPO, FORMER_REPO].iter().nonempty().map(|r| format!("https://github.com/{r}/")).collect()
 }
 
 /// A page or file of the project's own releases: under one of `ours` (each ends in "/", so a longer name that only
@@ -554,37 +537,37 @@ fn is_ours(url: &str, ours: &[&str]) -> bool {
 /// What a release (GitHub's latest-release answer) holds for a build on a processor. Only files and pages of the
 /// project's own releases (`ours`) count.
 fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
-    let Some(tag) = rel["tag_name"].as_str() else {
+    let Some(tag) = rel.str("tag_name") else {
         return Found::Nothing;
     };
     let version = tag.trim_start_matches(['v', 'V']).to_string();
-    let page = rel["html_url"].as_str().filter(|p| is_ours(p, ours)).unwrap_or("").to_string();
+    let page = rel.str("html_url").filter(|p| is_ours(p, ours)).unwrap_or("").to_string();
     let assets = rel["assets"].as_array().cloned().unwrap_or_default();
     let Some(asset) = pick_asset(&assets, build, arch) else {
         return Found::NotForThisSystem { version, page };
     };
-    let url = asset["browser_download_url"].as_str().unwrap_or("").to_string();
+    let url = asset.text("browser_download_url").to_string();
     if !is_ours(&url, ours) {
         return Found::Nothing; // only ever download from the project's own releases
     }
-    let digest = asset["digest"].as_str().unwrap_or("");
-    let name = asset["name"].as_str().unwrap_or("").to_string();
+    let digest = asset.text("digest");
+    let name = asset.text("name").to_string();
     let sig_name = format!("{name}.sig");
     let sig_url = assets
         .iter()
-        .find(|a| a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&sig_name)))
-        .and_then(|a| a["browser_download_url"].as_str())
+        .find(|a| a.str("name").is_some_and(|n| n.eq_ignore_ascii_case(&sig_name)))
+        .and_then(|a| a.str("browser_download_url"))
         .filter(|u| is_ours(u, ours))
-        .map(str::to_string);
+        .owned();
     Found::Release(Release {
         version,
         url,
         lan_peer: None,
         name,
-        size: asset["size"].as_u64().unwrap_or(0),
+        size: asset.uint("size"),
         sha256: digest.strip_prefix("sha256:").unwrap_or("").to_string(),
         sig_url,
-        notes: rel["body"].as_str().unwrap_or("").trim().chars().take(1200).collect(),
+        notes: clamp_chars(rel.text("body").trim(), 1200),
         page,
         is_dev: false,
     })
@@ -593,13 +576,13 @@ fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
 /// The version that is downloaded and waiting to be installed, if any.
 pub fn staged_version() -> Option<String> {
     let info = ready_in(&stage(), appimage().as_deref())?;
-    Some(info["version"].as_str().unwrap_or("").to_string()).filter(|v| !v.is_empty())
+    Some(info.text("version").to_string()).nonempty()
 }
 
 pub fn clear_stage() {
     let _ = fs::remove_dir_all(old_stage());
     // a downloaded AppImage waits beside the one it replaces (`appimage_beside`), outside the stage folder
-    if let Some(new) = fs::read_to_string(stage().join("ready.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v["appimage"].as_str().map(PathBuf::from)) {
+    if let Some(new) = read_json(stage().join("ready.json")).and_then(|v| v.str("appimage").map(PathBuf::from)) {
         if appimage().is_some_and(|a| new == appimage_beside(&a)) {
             let _ = fs::remove_file(new);
         }
@@ -610,7 +593,7 @@ pub fn clear_stage() {
 /// Where a new AppImage is downloaded: beside the running one (the same folder, so the rename over it is one step),
 /// hidden: `/apps/.Fridae.AppImage.new` for `/apps/Fridae.AppImage`.
 fn appimage_beside(running: &Path) -> PathBuf {
-    let name = running.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Fridae.AppImage".into());
+    let name = running.file_name().map(|n| n.shown()).unwrap_or_else(|| "Fridae.AppImage".into());
     running.with_file_name(format!(".{name}.new"))
 }
 
@@ -636,18 +619,18 @@ fn archive_of(name: &str) -> Option<Archive> {
 }
 
 /// Download and unpack a release next to the work folder.
-fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
+fn download(info: &Release, progress: impl Fn(f64)) -> Result {
     let fail = |msg: &str| {
         clear_stage();
         Err(msg.to_string())
     };
     clear_stage();
-    fs::create_dir_all(stage()).map_err(|e| e.to_string())?;
+    fs::create_dir_all(stage()).str_err()?;
     // only this user may look in it
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(stage(), fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+        fs::set_permissions(stage(), fs::Permissions::from_mode(0o700)).str_err()?;
     }
     let Some(kind) = archive_of(&info.name) else { return fail("This release has no file this computer can install.") };
     if !has_checksum(&info.sha256, info.size) {
@@ -671,14 +654,14 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
             &info.url,
             &[],
             b"",
-            Duration::from_secs(600),
+            secs(600),
         );
         if a.status != 200 {
             return fail(&format!("Paired server returned HTTP {} for the update.", a.status));
         }
         lan_body = Some(a.body);
     } else {
-        http_resp = Some(http(900).get(&info.url).header("User-Agent", "fridae-studios-updater").call().map_err(|e| e.to_string())?);
+        http_resp = Some(http(900).get(&info.url).header("User-Agent", "fridae-studios-updater").call().str_err()?);
     }
     let mut file = fs::File::create(&zpath).map_err(|e| match kind {
         Archive::AppImage => format!("Fridae can't write beside its AppImage ({e}). Move the AppImage to a folder you own, or download the new version from the releases page."),
@@ -687,14 +670,14 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
     let mut sha = Sha256::new();
     let mut buf = vec![0u8; 1 << 18];
     let mut done = 0u64;
-    let mut copy_from = |src: &mut dyn Read| -> Result<(), String> {
+    let mut copy_from = |src: &mut dyn Read| -> Result {
         let mut reader = src.take(total.saturating_add(1));
         loop {
-            let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
+            let n = reader.read(&mut buf).str_err()?;
             if n == 0 {
                 break;
             }
-            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            file.write_all(&buf[..n]).str_err()?;
             sha.update(&buf[..n]);
             done += n as u64;
             if total > 0 {
@@ -736,15 +719,15 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&zpath, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+                fs::set_permissions(&zpath, fs::Permissions::from_mode(0o755)).str_err()?;
             }
-            return write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "appimage": zpath.display().to_string()}));
+            return write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "appimage": zpath.shown()}));
         }
         Archive::TarGz => {
-            fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            fs::create_dir_all(&out).str_err()?;
             // the system's tar (every Linux and macOS has it); drops leading "/" and refuses members with ".."
             let Some(tar) = TAR.iter().find(|p| Path::new(p).is_file()) else { return fail("This computer has no tar program to unpack the update with.") };
-            let done = Command::new(tar).arg("-xzf").arg(&zpath).arg("-C").arg(&out).arg("--no-same-owner").stdin(Stdio::null()).run_output().map_err(|e| e.to_string())?;
+            let done = Command::new(tar).arg("-xzf").arg(&zpath).arg("-C").arg(&out).arg("--no-same-owner").stdin(Stdio::null()).run_output().str_err()?;
             if !done.status.success() {
                 return fail("The update archive could not be unpacked.");
             }
@@ -753,22 +736,22 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
         }
         Archive::Zip => {}
     }
-    let mut zip = zip::ZipArchive::new(fs::File::open(&zpath).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut zip = zip::ZipArchive::new(fs::File::open(&zpath).str_err()?).str_err()?;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let mut entry = zip.by_index(i).str_err()?;
         let Some(rel) = entry.enclosed_name() else {
             return fail("The update archive contains an unsafe path.");
         };
         let target = out.join(rel);
         if entry.is_dir() {
-            fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+            fs::create_dir_all(&target).str_err()?;
             continue;
         }
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            fs::create_dir_all(parent).str_err()?;
         }
-        let mut f = fs::File::create(&target).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
+        let mut f = fs::File::create(&target).str_err()?;
+        io::copy(&mut entry, &mut f).str_err()?;
     }
     drop(zip);
     let _ = fs::remove_file(&zpath);
@@ -776,7 +759,7 @@ fn download(info: &Release, progress: impl Fn(f64)) -> Result<(), String> {
 }
 
 /// An unpacked release: the folder holding its program (the top or the one folder inside) is noted as ready.
-fn finish_folder(info: &Release, out: &Path) -> Result<(), String> {
+fn finish_folder(info: &Release, out: &Path) -> Result {
     let mut folder = out.to_path_buf();
     if program_in(&folder).is_none() {
         let inner = fs::read_dir(out).into_iter().flatten().flatten().map(|e| e.path()).find(|p| program_in(p).is_some());
@@ -784,12 +767,12 @@ fn finish_folder(info: &Release, out: &Path) -> Result<(), String> {
             Some(p) => folder = p,
             None => {
                 clear_stage();
-                return Err("The update archive does not contain the program.".into());
+                bail!("The update archive does not contain the program.");
             }
         }
     }
     let ch = if info.is_dev { "dev" } else { "stable" };
-    write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "folder": folder.display().to_string()}))
+    write_ready(json!({"version": info.version, "sha256": info.sha256, "channel": ch, "folder": folder.shown()}))
 }
 
 /// Swap the staged update in once this process has exited. The caller must exit right after.
@@ -798,12 +781,12 @@ pub fn apply(relaunch: bool) -> bool {
         return false;
     }
     let Some(info) = ready_in(&stage(), appimage().as_deref()) else { return false };
-    let sha = info["sha256"].as_str().unwrap_or("");
-    if let Some(new) = info["appimage"].as_str() {
+    let sha = info.text("sha256");
+    if let Some(new) = info.str("appimage") {
         return apply_appimage(Path::new(new), sha, relaunch);
     }
-    let Some(folder) = info["folder"].as_str() else { return false };
-    let version = info["version"].as_str().unwrap_or("");
+    let Some(folder) = info.str("folder") else { return false };
+    let version = info.text("version");
     // the new program installs itself, showing a splash (splash.rs); no console programs, so no console windows
     let Some(program) = program_inside(&stage(), Path::new(folder)) else { return false };
     let target = if cfg!(target_os = "macos") {
@@ -813,14 +796,14 @@ pub fn apply(relaunch: bool) -> bool {
         PATHS.install.clone()
     };
     let mut cmd = Command::new(program);
-    cmd.arg("--apply-update").arg(std::process::id().to_string()).arg(&target).arg(version);
+    cmd.arg("--apply-update").arg(process::id().to_string()).arg(&target).arg(version);
     if relaunch {
         cmd.arg("relaunch");
     }
     if sha.len() == 64 {
         cmd.arg("--installed-marker").arg(installed_marker()).arg(sha);
     }
-    cmd.current_dir(folder).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.current_dir(folder).silent();
     cmd.start().is_ok()
 }
 
@@ -836,8 +819,8 @@ fn apply_appimage(new: &Path, sha: &str, relaunch: bool) -> bool {
     }
     let _ = fs::remove_dir_all(stage());
     if relaunch {
-        let (program, args) = relaunch_after_exit(std::process::id(), &running);
-        let _ = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).start();
+        let (program, args) = relaunch_after_exit(process::id(), &running);
+        let _ = Command::new(program).args(args).silent().start();
     }
     true
 }
@@ -846,7 +829,7 @@ fn apply_appimage(new: &Path, sha: &str, relaunch: bool) -> bool {
 /// argument, never put into the script's text).
 fn relaunch_after_exit(pid: u32, program: &Path) -> (String, Vec<String>) {
     let script = format!("while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; exec \"$0\"");
-    ("/bin/sh".into(), vec!["-c".into(), script, program.display().to_string()])
+    ("/bin/sh".into(), vec!["-c".into(), script, program.shown()])
 }
 
 /// Remove the download folder left by an installed update. The installer may still be closing, so keep trying
@@ -858,7 +841,7 @@ pub fn clear_stage_later() {
             if !stage().exists() {
                 return;
             }
-            thread::sleep(Duration::from_secs(1));
+            sleep(secs(1));
         }
     });
 }
@@ -867,14 +850,14 @@ pub fn clear_stage_later() {
 static STATE: Mutex<Option<Value>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static APPLYING: AtomicBool = AtomicBool::new(false);
-static LAST_GH_DEV_CHECK: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static LAST_GH_DEV_CHECK: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn with_state<T>(f: impl FnOnce(&mut Value) -> T) -> T {
     let mut guard = STATE.lock().unwrap();
     let state = guard.get_or_insert_with(|| {
         let cfg = paths::load_config_arc();
         let auto = cfg.get("auto_update").and_then(Value::as_bool).unwrap_or(true);
-        let ch = match cfg.get("update_channel").and_then(Value::as_str) {
+        let ch = match cfg.str("update_channel") {
             Some("dev") => "dev",
             _ => "stable",
         };
@@ -895,7 +878,7 @@ fn set(key: &str, value: Value) {
 
 pub fn set_auto(on: bool) {
     set("auto", json!(on));
-    paths::update_config(|cfg| cfg.insert("auto_update".into(), json!(on)));
+    paths::update_config(|cfg| cfg.set("auto_update", json!(on)));
 }
 
 fn auto() -> bool {
@@ -912,14 +895,14 @@ pub fn run(download_too: Option<bool>) {
 }
 
 fn run_with(download_too: Option<bool>, force_github: bool) {
-    if BUSY.swap(true, Ordering::SeqCst) {
+    if BUSY.replace(true) {
         return;
     }
     let _lowers = paths::Lowers(&BUSY);
-    let prev_status = state()["status"].as_str().unwrap_or("idle").to_string();
+    let prev_status = state().str("status").unwrap_or("idle").to_string();
     set("status", json!("checking"));
     set("error", json!(""));
-    let outcome: Result<&str, String> = (|| {
+    let outcome: Result<&str> = (|| {
         let Some(found) = check(force_github)? else {
             return Ok("keep");
         };
@@ -977,14 +960,14 @@ fn run_with(download_too: Option<bool>, force_github: bool) {
         Ok(status) => set("status", json!(status)),
         Err(e) => {
             set("status", json!("error"));
-            set("error", json!(e.chars().take(200).collect::<String>()));
+            set("error", json!(clamp_chars(&e, 200)));
         }
     }
 }
 
 /// Open the latest release's page (a Mac downloads the new version there). Only a page of the project's own releases.
 pub fn open_page() -> bool {
-    let page = state()["page"].as_str().unwrap_or("").to_string();
+    let page = state().text("page").to_string();
     let pages = repo_pages();
     is_ours(&page, &pages.iter().map(String::as_str).collect::<Vec<_>>()) && paths::open_that(page).is_ok()
 }
@@ -995,21 +978,21 @@ fn auto_apply_dev_when_idle() {
     if !paths::packaged() || !installs_itself(this_build()) || !auto() || channel() != "dev" || !ready() {
         return;
     }
-    if APPLYING.swap(true, Ordering::SeqCst) {
+    if APPLYING.replace(true) {
         return;
     }
     thread::spawn(|| {
         let _lowers = paths::Lowers(&APPLYING);
-        while crate::agents::agents().iter().any(|a| a.busy()) {
-            thread::sleep(Duration::from_secs(5));
+        while agents::agents().iter().any(|a| a.busy()) {
+            sleep(secs(5));
             if !ready() || !auto() || channel() != "dev" {
                 return;
             }
         }
-        let ver = state()["latest"].as_str().unwrap_or("dev").to_string();
-        crate::agents::BUS.put("update_restarting", json!({"version": ver}));
-        thread::sleep(Duration::from_secs(2));
-        if !ready() || !auto() || channel() != "dev" || crate::agents::agents().iter().any(|a| a.busy()) {
+        let ver = state().str("latest").unwrap_or("dev").to_string();
+        agents::BUS.put("update_restarting", json!({"version": ver}));
+        sleep(secs(2));
+        if !ready() || !auto() || channel() != "dev" || agents::agents().iter().any(|a| a.busy()) {
             return;
         }
         crate::server::restart_into_update();
@@ -1025,8 +1008,8 @@ pub fn run_forever() {
         if ready() && auto() && channel() == "dev" {
             auto_apply_dev_when_idle();
         }
-        let wait = if channel() == "dev" { Duration::from_secs(60) } else { Duration::from_secs(6 * 3600) };
-        thread::sleep(wait);
+        let wait = if channel() == "dev" { secs(60) } else { secs(6 * 3600) };
+        sleep(wait);
     }
 }
 

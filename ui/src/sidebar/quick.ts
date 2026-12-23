@@ -1,5 +1,6 @@
 /* Press to settle one chat, or drag through several rows to settle them together. */
 import { settleChats } from "./org";
+import { listen } from "../util";
 
 const rowsNow = () => [...document.querySelectorAll<HTMLElement>("#proj-list .t3-card.can-act")];
 const idOf = (row: HTMLElement) => (row.dataset.k || "").slice(2);
@@ -27,8 +28,7 @@ export function settlePress(ev: PointerEvent | null, id: string) {
     mark(to);
   };
   const end = (settle: boolean) => {
-    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("keydown", key, true);
-    window.removeEventListener("pointercancel", drop); window.removeEventListener("blur", drop);
+    offs.forEach((off) => off());
     document.body.classList.remove("settle-drag");
     const ids = dragging ? run.map(idOf) : [id];
     for (const r of run) r.classList.remove("settle-mark");
@@ -36,7 +36,6 @@ export function settlePress(ev: PointerEvent | null, id: string) {
   };
   const up = () => end(true), drop = () => end(false);
   const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); end(false); } };
-  window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("keydown", key, true);
   /* a press that never ends here (the pointer was taken away, the window left) settles nothing */
-  window.addEventListener("pointercancel", drop); window.addEventListener("blur", drop);
+  const offs = [listen(window, "pointermove", move), listen(window, "pointerup", up), listen(window, "keydown", key, true), listen(window, "pointercancel blur", drop)];
 }

@@ -1,16 +1,12 @@
 //! Finished promo cards, media serving, file reveal/save/caption actions, and Setup's Promo engine install.
 
-use crate::{agents::{self, BUS}, attach, paths::{self, Start}};
-use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    fs,
-    io::{BufRead, BufReader, Read},
-    path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{LazyLock, Mutex, atomic::{AtomicU64, Ordering}},
-    thread,
-    time::{SystemTime, UNIX_EPOCH},
+use std::path::Component;
+
+use crate::prelude::*;
+use crate::{
+    agents::BUS,
+    attach,
+    tool_child::{self, Install},
 };
 
 pub const VIDEO_EXT: [&str; 4] = ["mp4", "mov", "mkv", "webm"];
@@ -25,17 +21,17 @@ pub(crate) fn valid_id(id: &str) -> bool {
 
 fn card_in(dir: &Path, id: &str) -> Option<Value> {
     if !valid_id(id) { return None; }
-    serde_json::from_str::<Value>(&fs::read_to_string(dir.join(format!("{id}.json"))).ok()?).ok().filter(Value::is_object)
+    parse_json(&fs::read_to_string(dir.join(format!("{id}.json"))).ok()?).filter(Value::is_object)
 }
 
 fn card(id: &str) -> Option<Value> { card_in(&dir(), id) }
-fn path_of(card: &Value, key: &str) -> Option<PathBuf> { card[key].as_str().filter(|s| !s.is_empty()).map(PathBuf::from) }
+fn path_of(card: &Value, key: &str) -> Option<PathBuf> { card.str(key).nonempty().map(PathBuf::from) }
 
 fn file_in_folder(card: &Value, key: &str, kinds: &[&str]) -> Option<PathBuf> {
     let (folder, file) = (path_of(card, "folder")?, path_of(card, key)?);
     let below = file.strip_prefix(&folder).ok()?;
     let plain = folder.is_absolute() && below.components().count() > 0 && below.components().all(|c| matches!(c, Component::Normal(_)));
-    let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let ext = file.ending().map(str::to_ascii_lowercase).unwrap_or_default();
     if !plain || !kinds.contains(&ext.as_str()) { return None; }
     let real_folder = own_folder(&folder)?;
     file.canonicalize().ok().filter(|real| real.starts_with(&real_folder)).map(|_| file)
@@ -43,7 +39,7 @@ fn file_in_folder(card: &Value, key: &str, kinds: &[&str]) -> Option<PathBuf> {
 
 fn promo_roots() -> Vec<PathBuf> {
     let mut roots = vec![paths::PATHS.work.clone()];
-    roots.extend(crate::projects::saved_paths().into_iter().map(PathBuf::from));
+    roots.extend(projects::saved_paths().into_iter().map(PathBuf::from));
     roots
 }
 
@@ -81,7 +77,7 @@ pub fn reveal_cmd(path: &str) -> (String, Vec<String>) {
     else {
         let items = format!("['{}']", file_uri(path));
         let args = ["call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path", "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems", &items, ""];
-        ("gdbus".into(), args.into_iter().map(str::to_string).collect())
+        ("gdbus".into(), args.into_iter().owned().collect())
     }
 }
 
@@ -94,7 +90,7 @@ fn select_arg(path: &str) -> String {
 
 #[cfg_attr(not(any(test, all(unix, not(target_os = "macos")))), allow(dead_code))]
 fn reveal_fallback(path: &str) -> (String, Vec<String>) {
-    ("xdg-open".into(), vec![Path::new(path).parent().map_or_else(|| ".".into(), |p| p.display().to_string())])
+    ("xdg-open".into(), vec![Path::new(path).parent().map_or_else(|| ".".into(), |p| p.shown())])
 }
 
 fn file_uri(path: &str) -> String {
@@ -128,20 +124,20 @@ pub fn reveal_path(path: &str) -> bool {
 }
 
 fn reveal(card: &Value) -> bool {
-    file_in_folder(card, "video", &VIDEO_EXT).filter(|p| p.exists()).is_some_and(|v| reveal_path(&v.display().to_string()))
+    file_in_folder(card, "video", &VIDEO_EXT).filter(|p| p.exists()).is_some_and(|v| reveal_path(&v.shown()))
 }
 
-fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result<(), String> {
+fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result {
     let video = file_in_folder(card, "video", &VIDEO_EXT).ok_or("The card names no video.")?;
-    fs::copy(&video, dest).map_err(|e| format!("Could not copy the video: {e}"))?;
+    fs::copy(&video, dest).context("Could not copy the video")?;
     if extras {
         if let Some(cover) = file_in_folder(card, "cover", &IMAGE_EXT).filter(|p| p.exists()) {
-            fs::copy(cover, dest.with_extension("jpg")).map_err(|e| format!("Could not copy the cover: {e}"))?;
+            fs::copy(cover, dest.with_extension("jpg")).context("Could not copy the cover")?;
         }
         if let Some(folder) = path_of(card, "folder").and_then(|f| own_folder(&f)) {
             let caption = folder.join("caption.txt");
             if fs::symlink_metadata(&caption).is_ok_and(|m| m.is_file()) {
-                fs::copy(caption, dest.with_extension("txt")).map_err(|e| format!("Could not copy the caption: {e}"))?;
+                fs::copy(caption, dest.with_extension("txt")).context("Could not copy the caption")?;
             }
         }
     }
@@ -149,22 +145,15 @@ fn copy_out(card: &Value, dest: &Path, extras: bool) -> Result<(), String> {
 }
 
 fn save(card: &Value, extras: bool) -> Value {
-    let name = path_of(card, "folder").and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| "promo".into());
+    let name = path_of(card, "folder").and_then(|f| f.file_name().map(|n| n.shown())).unwrap_or_else(|| "promo".into());
     let Some(mut dest) = paths::dialog::Dialog::new().title("Save the promo").directory(paths::home_dir().join("Downloads"))
         .file_name(&format!("{name}.mp4")).filter("MP4 video", &["mp4"]).save_file()
     else { return json!({"ok": false, "cancelled": true}) };
     if dest.extension().is_none() { dest.set_extension("mp4"); }
     match copy_out(card, &dest, extras) {
-        Ok(()) => json!({"ok": true, "path": dest.display().to_string()}),
-        Err(e) => json!({"ok": false, "error": e}),
+        Ok(()) => json!({"ok": true, "path": dest.shown()}),
+        Err(e) => err_json(e),
     }
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn tmp_beside(path: &Path) -> PathBuf {
-    static N: AtomicU64 = AtomicU64::new(0);
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!(".{name}.{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)))
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> bool { paths::write_atomic_file(path, bytes, false).is_ok() }
@@ -190,31 +179,31 @@ fn trash_path(dir: &Path, id: &str) -> PathBuf {
 
 fn delete_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>, rows: Vec<Value>) -> Value {
     let Some(card) = card_in(dir, id) else {
-        return json!({"ok": false, "error": "That short is no longer there."});
+        return err_json("That short is no longer there.");
     };
     let trash = trash_path(dir, id);
     if let Some(parent) = trash.parent()
         && let Err(e) = fs::create_dir_all(parent)
     {
-        return json!({"ok": false, "error": format!("Could not move short to trash: {e}")});
+        return err_json(format!("Could not move short to trash: {e}"));
     }
     let Ok(bytes) = serde_json::to_vec_pretty(&json!({"card": card, "rows": rows})) else {
-        return json!({"ok": false, "error": "Could not prepare short backup."});
+        return err_json("Could not prepare short backup.");
     };
     if !write_atomic(&trash, &bytes) {
-        return json!({"ok": false, "error": "Could not save short backup."});
+        return err_json("Could not save short backup.");
     }
     if let Err(e) = fs::remove_file(dir.join(format!("{id}.json"))) {
         let _ = fs::remove_file(&trash);
-        return json!({"ok": false, "error": format!("Could not delete the short: {e}")});
+        return err_json(format!("Could not delete the short: {e}"));
     }
     seen.remove(id);
     json!({"ok": true})
 }
 
-fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>) -> Result<(Value, Vec<Value>), String> {
+fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>) -> Result<(Value, Vec<Value>)> {
     if !valid_id(id) {
-        return Err("That short cannot be brought back.".into());
+        bail!("That short cannot be brought back.");
     }
     let trash = trash_path(dir, id);
     let raw = fs::read_to_string(&trash).map_err(|_| "That short cannot be brought back.".to_string())?;
@@ -222,9 +211,9 @@ fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>)
     let card = v["card"].as_object().cloned().map(Value::Object).ok_or("That short cannot be brought back.")?;
     let rows = v["rows"].as_array().cloned().unwrap_or_default();
     let dst = dir.join(format!("{id}.json"));
-    let bytes = serde_json::to_vec_pretty(&card).map_err(|e| e.to_string())?;
+    let bytes = serde_json::to_vec_pretty(&card).str_err()?;
     if !write_atomic(&dst, &bytes) {
-        return Err("Could not restore the short.".into());
+        bail!("Could not restore the short.");
     }
     if let Some(m) = mtime(&dst) {
         seen.insert(id.into(), m);
@@ -236,16 +225,16 @@ fn restore_card_in(dir: &Path, id: &str, seen: &mut HashMap<String, SystemTime>)
 
 /// POST /api/promo {action: "reveal" | "save" | "caption" | "delete" | "restore", id, extras?, text?}
 pub fn act(body: &Value) -> Value {
-    let id = body["id"].as_str().unwrap_or("");
-    let action = body["action"].as_str().unwrap_or("");
+    let id = body.text("id");
+    let action = body.text("action");
     if action == "delete" {
         // Hold SEEN across card check -> cancel waiting rows -> trash write -> unlink so
         // concurrent double-delete cannot race and resurrect cancelled schedule rows.
         // Lock order is strictly SEEN -> SCHED_LOCK (shorts_publish never locks SEEN).
-        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = lock(&SEEN);
         let root = dir();
         if !valid_id(id) || card_in(&root, id).is_none() {
-            return json!({"ok": false, "error": "That short is no longer there."});
+            return err_json("That short is no longer there.");
         }
         let rows = crate::shorts_publish::cancel_waiting_for_short(id);
         let res = delete_card_in(&root, id, &mut seen, rows.clone());
@@ -255,26 +244,26 @@ pub fn act(body: &Value) -> Value {
         return res;
     }
     if action == "restore" {
-        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut seen = lock(&SEEN);
         return match restore_card_in(&dir(), id, &mut seen) {
             Ok((card, rows)) => {
                 crate::shorts_publish::restore_waiting_rows(rows);
                 json!({"ok": true, "card": card})
             }
-            Err(e) => json!({"ok": false, "error": e}),
+            Err(e) => err_json(e),
         };
     }
-    let Some(card) = card(id) else { return json!({"ok": false, "error": "That promo is gone."}) };
+    let Some(card) = card(id) else { return err_json("That promo is gone.") };
     match action {
         "reveal" => json!({"ok": reveal(&card)}),
-        "save" => save(&card, body["extras"].as_bool().unwrap_or(false)),
+        "save" => save(&card, body.flag("extras")),
         "caption" => {
-            let text = body["text"].as_str().unwrap_or("");
+            let text = body.text("text");
             let on_disk = write_caption(&card, text);
-            let in_card = write_card_caption(&dir(), id, text, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
+            let in_card = write_card_caption(&dir(), id, text, &mut lock(&SEEN));
             json!({"ok": on_disk && in_card})
         }
-        _ => json!({"ok": false, "error": "Unknown action."}),
+        _ => err_json("Unknown action."),
     }
 }
 
@@ -287,12 +276,12 @@ pub fn pick_files(kind: &str) -> Vec<String> {
         "reference" => d.title("Choose a reference video").filter("Video", &VIDEO_EXT).pick_file().map(|p| vec![p]),
         _ => None,
     };
-    picked.unwrap_or_default().into_iter().map(|p| p.display().to_string()).collect()
+    picked.unwrap_or_default().into_iter().map(|p| p.shown()).collect()
 }
 
 #[cfg_attr(windows, allow(dead_code))]
 fn is_media(path: &Path) -> bool {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = path.ending().unwrap_or("").to_lowercase();
     VIDEO_EXT.contains(&ext.as_str()) || AUDIO_EXT.contains(&ext.as_str())
 }
 
@@ -301,7 +290,7 @@ fn is_media(path: &Path) -> bool {
 pub fn dropped(files: Vec<PathBuf>) -> bool {
     let (media, other): (Vec<_>, Vec<_>) = files.into_iter().partition(|p| is_media(p));
     if media.is_empty() { return false; }
-    BUS.put("clips", json!({"paths": media.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()}));
+    BUS.put("clips", json!({"paths": media.iter().map(|p| p.shown()).collect::<Vec<_>>()}));
     if !other.is_empty() {
         thread::spawn(move || for path in other { BUS.put("attached", attach::attach_path(&path)); });
     }
@@ -309,16 +298,16 @@ pub fn dropped(files: Vec<PathBuf>) -> bool {
 }
 
 fn show(card: &Value) {
-    let target = card_route_target(card["agent"].as_str().unwrap_or(""), |id| agents::get(id).is_some());
+    let target = card_route_target(card.text("agent"), |id| agents::get(id).is_some());
     BUS.put("promo", json!({"agent": target, "card": card}));
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> { fs::metadata(path).and_then(|m| m.modified()).ok() }
-fn secs(t: SystemTime) -> f64 { t.duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
+fn secs(t: SystemTime) -> f64 { paths::unix(t).as_secs_f64() }
 
 pub(crate) fn card_files(dir: &Path) -> Vec<(String, PathBuf, SystemTime)> {
     fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .filter(|p| p.ending() == Some("json"))
         .filter_map(|p| { let id = p.file_stem()?.to_string_lossy().into_owned(); valid_id(&id).then(|| Some((id, p.clone(), mtime(&p)?))).flatten() })
         .collect()
 }
@@ -343,27 +332,23 @@ fn changed_cards(dir: &Path, seen: &mut HashMap<String, SystemTime>) -> Vec<Valu
     out
 }
 
-static SEEN: LazyLock<Mutex<HashMap<String, SystemTime>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static SEEN: LazyLock<Mutex<HashMap<String, SystemTime>>> = LazyLock::new(Default::default);
 
 /// Watch `work/promo-cards/` for new or re-rendered promo cards and publish them to the UI bus.
 pub fn watch() {
     let dir = dir();
-    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = snapshot(&dir);
+    *lock(&SEEN) = snapshot(&dir);
     loop {
-        thread::sleep(crate::agents::watch_nap());
+        sleep(agents::watch_nap());
         if !crate::extensions::enabled("shorts"){continue;}
-        let cards = changed_cards(&dir, &mut SEEN.lock().unwrap_or_else(|e| e.into_inner()));
+        let cards = changed_cards(&dir, &mut lock(&SEEN));
         for card in cards { show(&card); }
     }
 }
 
 // ---------------------------------------------------------------- the promo engine install (Setup)
 
-#[derive(Default)]
-struct Install { running: bool, step: String, fraction: f64, error: String, child: Option<Child>, stopping: bool }
-
-static INSTALL: Mutex<Install> =
-    Mutex::new(Install { running: false, step: String::new(), fraction: 0.0, error: String::new(), child: None, stopping: false });
+static INSTALL: Mutex<Install> = Mutex::new(Install::NEW);
 
 #[derive(Debug, PartialEq)]
 enum Ending { Ready, Stopped, Failed(String) }
@@ -383,7 +368,7 @@ fn ending(stopping: bool, done: Option<(bool, Vec<String>)>, code: Option<i32>, 
 fn install_command() -> Command {
     let mut c = paths::cli(&["promo", "install", "--json-progress"]);
     #[cfg(unix)] { use std::os::unix::process::CommandExt; c.process_group(0); }
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.captured();
     c
 }
 
@@ -403,10 +388,10 @@ pub(crate) fn kill_tree(child: &mut Child) {
 pub(crate) enum EngineLine { Progress(String, f64), Done(bool, Vec<String>) }
 
 pub(crate) fn engine_line(line: &str) -> Option<EngineLine> {
-    let v: Value = serde_json::from_str(line.trim()).ok().filter(Value::is_object)?;
-    match v["step"].as_str() {
-        Some(step) => Some(EngineLine::Progress(step.into(), v["fraction"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0))),
-        None => Some(EngineLine::Done(v["ready"].as_bool().unwrap_or(false), v["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect())),
+    let v: Value = parse_json(line.trim()).filter(Value::is_object)?;
+    match v.str("step") {
+        Some(step) => Some(EngineLine::Progress(step.into(), v.float("fraction").clamp(0.0, 1.0))),
+        None => Some(EngineLine::Done(v.flag("ready"), v.items("missing").filter_map(Value::as_str).owned().collect())),
     }
 }
 
@@ -418,7 +403,7 @@ pub(crate) fn error_tail(text: &str) -> String {
 }
 
 fn install_state() -> Value {
-    let i = INSTALL.lock().unwrap();
+    let i = lock(&INSTALL);
     json!({"running": i.running, "step": i.step, "fraction": i.fraction, "error": i.error})
 }
 
@@ -435,11 +420,7 @@ fn engine_status() -> Value {
 }
 
 fn finish(step: &str, end: Ending) {
-    {
-        let mut i = INSTALL.lock().unwrap();
-        (i.running, i.child) = (false, None);
-        i.error = match &end { Ending::Failed(e) => e.clone(), _ => String::new() };
-    }
+    lock(&INSTALL).end(false, if let Ending::Failed(e) = &end { e } else { "" });
     match end {
         Ending::Ready => BUS.put("promo_engine", json!({"done": true, "ready": true})),
         Ending::Stopped => BUS.put("promo_engine", json!({"stopped": true, "step": step})),
@@ -448,67 +429,41 @@ fn finish(step: &str, end: Ending) {
 }
 
 fn run_install() {
-    let mut child = match install_command().start() {
-        Ok(c) => c,
-        Err(e) => return finish("", Ending::Failed(format!("Could not run the tools: {e}"))),
-    };
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    {
-        let mut i = INSTALL.lock().unwrap();
-        if i.stopping { kill_tree(&mut child); }
-        i.child = Some(child);
-    }
-    let errs = thread::spawn(move || { let mut t = String::new(); if let Some(mut e) = stderr { let _ = e.read_to_string(&mut t); } t });
-    let (mut step, mut shown, mut done) = (String::new(), -1.0, None);
-    for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
-        match engine_line(&line) {
-            Some(EngineLine::Progress(s, f)) => {
-                { let mut i = INSTALL.lock().unwrap(); (i.step, i.fraction) = (s.clone(), f); }
-                if s != step || f >= 1.0 || f - shown >= 0.01 {
-                    BUS.put("promo_engine", json!({"step": s, "fraction": f}));
-                    shown = f;
-                }
-                step = s;
-            }
-            Some(EngineLine::Done(ready, missing)) => { done = Some((ready, missing)); break; }
-            None => {}
-        }
-    }
-    let err_text = errs.join().unwrap_or_default();
-    let child = INSTALL.lock().unwrap().child.take();
-    let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
-    let stopping = INSTALL.lock().unwrap().stopping;
-    finish(&step, ending(stopping, done, code, &err_text));
+    let end = tool_child::follow(&INSTALL, install_command(), None, |step, f| BUS.put("promo_engine", json!({"step": step, "fraction": f})));
+    let step = lock(&INSTALL).step.clone();
+    finish(&step, match end {
+        Ok(end) => ending(end.stopping, end.done.map(|(ready, missing, _)| (ready, missing)), end.code, &end.stderr),
+        Err(e) => Ending::Failed(format!("Could not run the tools: {e}")),
+    });
 }
 
 /// POST /api/promo-engine {action: "status" | "install"}
 pub fn engine(body: &Value) -> Value {
-    match body["action"].as_str().unwrap_or("") {
+    match body.text("action") {
         "status" => engine_status(),
         "install" => {
             let start = {
-                let mut i = INSTALL.lock().unwrap();
-                let start = !i.running && !i.stopping;
-                if start { *i = Install { running: true, ..Default::default() }; }
-                start
+                let mut i = lock(&INSTALL);
+                !i.stopping && i.begin("", "")
             };
             if start { thread::spawn(run_install); }
             json!({"ok": true, "install": install_state()})
         }
-        _ => json!({"ok": false, "error": "Unknown action."}),
+        _ => err_json("Unknown action."),
     }
 }
 
 /// Stop an in-progress promo engine install and its process tree on app shutdown.
 pub fn stop_install() {
-    let mut i = INSTALL.lock().unwrap();
+    let mut i = lock(&INSTALL);
     i.stopping = true;
-    if let Some(c) = i.child.as_mut() { kill_tree(c); }
+    i.kill();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader};
 
     fn scratch(name: &str) -> PathBuf {
         // inside the work folder, where promos are rendered (`promo_roots`)
@@ -674,13 +629,6 @@ mod tests {
         assert!(changed_cards(&d, &mut seen).is_empty());
         assert!(restore_card_in(&d, "../s1", &mut seen).is_err());
         let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn temporary_names_are_unique() {
-        let d = Path::new("/x");
-        assert_ne!(tmp_beside(&d.join("caption.txt")), tmp_beside(&d.join("caption.txt")));
-        assert_eq!(tmp_beside(&d.join("caption.txt")).parent(), Some(d));
     }
 
     #[test]

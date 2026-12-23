@@ -1,7 +1,6 @@
 /* Sending one prompt to several models at once, each in its own Git worktree (T3 Code's comparison flow.
    This module only holds the draft's selected targets and the small pure helpers around them; the backend
    /api/multi-send creates the chats and worktrees. Kept free of UI imports so the rules can be unit tested. */
-import type { AgentComposer } from "./compose";
 
 export type MultiTarget = {
   key: string;
@@ -152,8 +151,7 @@ function canTree(proj: string): boolean {
 }
 
 /** Compare mode is only offered for a fresh draft in a Git project that can make worktrees. */
-export function canMultiModel(p: any, agent?: AgentComposer): boolean {
-  if (agent) return false;
+export function canMultiModel(p: any): boolean {
   if (p && p.started) return false;
   const h = hostGet() || {};
   const proj = h.curProj;

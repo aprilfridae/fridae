@@ -26,15 +26,8 @@
 .pl-image svg {display:block;width:100%;height:100%;transition:transform .35s var(--ease);}
 .pl-grid .pl-image {height:156px;border-bottom:1px solid var(--line);}
 .pl-open:hover .pl-art {transform:scale(1.055);}
-.pl-list .pl-entries {display:flex;flex-direction:column;gap:0;overflow:hidden;border-radius:var(--r-m);border:1px solid var(--outline);}
-.pl-list .pl-entry {border:0; border-radius:0;padding:15px 16px;gap:16px;align-items:center;flex-direction:row;}
-.pl-list .pl-entry+.pl-entry {border-top:1px solid var(--line);}
-.pl-list .pl-open {flex-direction:row;align-items:center;gap:14px;}
-.pl-list .pl-words {padding:0;gap:3px;}
-.pl-list .pl-words strong {font-size:14px;letter-spacing:-.012em;}
-.pl-list .pl-image,.pl-heading .pl-image {width:66px;height:66px;flex:none;border-radius:var(--r-m);}
-.pl-list .pl-image svg,.pl-heading .pl-image svg {width:116px;height:60px;}
-.pl-list .pl-end {padding:0;gap:18px;}
+.pl-heading .pl-image {width:66px;height:66px;flex:none;border-radius:var(--r-m);}
+.pl-heading .pl-image svg {width:116px;height:60px;}
 .pl-back {color:inherit;font:inherit;cursor:pointer;}
 .pl-back:hover {color:var(--text);}
 .pl-heading {gap:16px;padding:2px 2px 0;}
@@ -43,8 +36,8 @@
 .pl-heading .switch {flex:none;}
 .pl-heading .switch .swl {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;}
 .pl-heading .switch .track {margin:0;}
-.pl-heading .pl-image svg,.pl-list .pl-image svg {grid-area:1 / 1;justify-self:center;max-width:none;}
-.pl-heading .pl-image,.pl-list .pl-image {grid-template-columns:100%;grid-template-rows:100%;}
+.pl-heading .pl-image svg {grid-area:1 / 1;justify-self:center;max-width:none;}
+.pl-heading .pl-image {grid-template-columns:100%;grid-template-rows:100%;}
 .ws-tree {--pl-trace:color-mix(in srgb,#548bfd 66%,var(--text));width:100%;display:block;max-height:178px;padding:16px 12px 4px;color:var(--dim);}
 .ws-tree text {fill:var(--text);font:500 13px var(--sans);}
 .ws-tree .ws-small {font-size:11px;fill:var(--dim);}
@@ -86,7 +79,7 @@
  .pl-summary h2,.pl-controls h2 {font-size:18px;}
  .pl-heading .pl-image {width:48px;height:48px;}
  .pl-heading .pl-image svg {width:86px;height:44px;}
- .pl-list .pl-entry,.pl-grid .pl-entry {position:relative;display:block;padding:13px;}
+ .pl-grid .pl-entry {position:relative;display:block;padding:13px;}
  .pl-entry .pl-open {display:block;width:100%;}
  .pl-entry .pl-image {position:absolute;top:11px;left:11px;width:38px;height:38px;border-radius:8px;}
  .pl-entry .pl-image svg {width:68px;height:36px;}

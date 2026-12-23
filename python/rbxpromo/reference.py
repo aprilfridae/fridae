@@ -52,17 +52,11 @@ def beats_from_samples(samples, rate):
 
 def _decode_mono(path):
     import numpy as np
-    r = subprocess.run([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", path, "-vn", "-t", "1800", "-ac", "1", "-ar", str(BEAT_RATE),
-                        "-c:a", "pcm_s16le", "-f", "wav", "-"], env=engine.tool_env(),
-                       stdin=subprocess.DEVNULL, capture_output=True, timeout=600, creationflags=rbxpaths.no_window())
-    if r.returncode != 0:
-        raise RuntimeError("ffmpeg could not decode the audio of %s: %s" % (path, r.stderr.decode("utf-8", "replace").strip()[-300:]))
-    data, pos = r.stdout, 12
-    while pos + 8 <= len(data):
-        cid, size = data[pos:pos + 4], int.from_bytes(data[pos + 4:pos + 8], "little")
-        if cid == b"data":
-            return np.frombuffer(data, dtype="<i2", count=(len(data) - pos - 8) // 2, offset=pos + 8).astype(np.float64) / 32768.0
-        pos += 8 + size + (size & 1)
+    data = engine.run_tool([engine.ffmpeg(), "-nostdin", "-v", "error", "-i", path, "-vn", "-t", "1800", "-ac", "1", "-ar", str(BEAT_RATE),
+                            "-c:a", "pcm_s16le", "-f", "wav", "-"], 600, "ffmpeg could not decode the audio of " + path, RuntimeError).stdout
+    for name, at, _ in engine.wav_chunks(data):
+        if name == b"data":
+            return np.frombuffer(data, dtype="<i2", count=(len(data) - at) // 2, offset=at).astype(np.float64) / 32768.0
     raise RuntimeError("could not find the audio data in the WAV ffmpeg returned for " + path)
 
 

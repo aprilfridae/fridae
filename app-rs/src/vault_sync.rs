@@ -6,22 +6,12 @@
 //! `Knowledge/.fridae-vault/community-vault.json`, and keeps them updated automatically
 //! without ever overwriting user-authored skills or personal notes.
 
-use crate::{agents, paths, store_util::err_json};
+use std::{collections::BTreeSet, path::Component};
+
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    io::{self, Read, Write},
-    path::{Component, Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::Duration,
-};
+
+use crate::prelude::*;
 
 pub const DEFAULT_REPO: &str = "aprilfridae/fridae-vault";
 pub const DEFAULT_BRANCH: &str = "main";
@@ -128,9 +118,6 @@ struct RemoteManifest {
 #[derive(Debug, Deserialize)]
 struct RemoteManifestFile {
     sha256: String,
-    #[allow(dead_code)]
-    #[serde(default)]
-    size: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -160,43 +147,40 @@ fn load_state(know: &Path) -> VaultSyncState {
         .unwrap_or_default()
 }
 
-fn save_state(know: &Path, st: &VaultSyncState) -> Result<(), String> {
+fn save_state(know: &Path, st: &VaultSyncState) -> Result {
     let p = state_path(know);
-    let bytes = serde_json::to_vec_pretty(st).map_err(|e| format!("Could not serialize vault state: {e}"))?;
-    paths::write_atomic_file(&p, &bytes, false).map_err(|e| format!("Could not save vault state: {e}"))
+    let bytes = serde_json::to_vec_pretty(st).context("Could not serialize vault state")?;
+    paths::write_atomic_file(&p, &bytes, false).context("Could not save vault state")
 }
 
 fn set_last_error(err: Option<String>) {
-    *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = err;
+    *lock(&LAST_ERROR) = err;
 }
 
 fn last_error() -> Option<String> {
-    LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    lock(&LAST_ERROR).clone()
 }
 
 /// Strictly validate a GitHub `owner/repo` slug.
-pub fn validate_repo(raw: &str) -> Result<String, String> {
+pub fn validate_repo(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_matches('/');
     let mut parts = trimmed.split('/');
     let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
-        return Err("Vault repository must be in `owner/repo` format.".into());
+        bail!("Vault repository must be in `owner/repo` format.");
     };
-    let ok_seg = |s: &str| {
-        !s.is_empty()
-            && s.len() <= 100
-            && !s.starts_with('.')
-            && !s.ends_with('.')
-            && !s.contains("..")
-            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    if !ok_seg(owner) || !ok_seg(repo) {
-        return Err("Vault repository name contains invalid characters.".into());
+    if !github_name_ok(owner) || !github_name_ok(repo) {
+        bail!("Vault repository name contains invalid characters.");
     }
     Ok(format!("{owner}/{repo}"))
 }
 
+/// Whether this can be an owner or a repository on GitHub.
+pub(crate) fn github_name_ok(s: &str) -> bool {
+    (1..=100).contains(&s.len()) && !s.starts_with('.') && !s.ends_with('.') && !s.contains("..") && s.is_plain("-_.")
+}
+
 /// Strictly validate a Git branch name.
-pub fn validate_branch(raw: &str) -> Result<String, String> {
+pub fn validate_branch(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > 128
@@ -205,194 +189,108 @@ pub fn validate_branch(raw: &str) -> Result<String, String> {
         || trimmed.ends_with('/')
         || trimmed.contains("..")
         || trimmed.contains('\\')
-        || !trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+        || !trimmed.is_plain("-_./")
     {
-        return Err("Invalid vault branch name.".into());
+        bail!("Invalid vault branch name.");
     }
     Ok(trimmed.to_string())
 }
 
-fn validate_github_url(url: &str) -> Result<(), String> {
+fn validate_github_url(url: &str) -> Result {
     let rest = url.strip_prefix("https://").ok_or_else(|| "Only HTTPS GitHub URLs are permitted.".to_string())?;
     let host = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
     if !matches!(
         host.as_str(),
         "github.com" | "api.github.com" | "codeload.github.com" | "raw.githubusercontent.com" | "objects.githubusercontent.com"
     ) {
-        return Err(format!("Blocked non-GitHub host `{host}`."));
+        bail!("Blocked non-GitHub host `{host}`.");
     }
     Ok(())
 }
 
-pub(crate) fn build_http_agent(timeout_secs: u64) -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(timeout_secs)))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).build())
-        .build()
-        .into()
-}
+static API_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(API_TIMEOUT_SECS).max_redirects(0).build().into());
+static DL_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(DOWNLOAD_TIMEOUT_SECS).max_redirects(0).build().into());
 
-static API_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| build_http_agent(API_TIMEOUT_SECS));
-static DL_AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| build_http_agent(DOWNLOAD_TIMEOUT_SECS));
+type Page = ureq::http::Response<ureq::Body>;
 
-fn http_agent(timeout_secs: u64) -> ureq::Agent {
-    if timeout_secs <= API_TIMEOUT_SECS {
-        API_AGENT.clone()
-    } else if timeout_secs == DOWNLOAD_TIMEOUT_SECS {
-        DL_AGENT.clone()
-    } else {
-        build_http_agent(timeout_secs)
-    }
-}
-
-fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u64, timeout_secs: u64) -> Result<(u16, Option<String>, Vec<u8>), String> {
+/// The page at `url`. GitHub's redirects are followed by hand: `check` sees every address before `ask` calls it.
+pub(crate) fn follow(url: &str, most: usize, too_many: &str, check: impl Fn(&str) -> Result, ask: impl Fn(&str) -> Result<Page>) -> Result<Page> {
     let mut current = url.to_string();
-    validate_github_url(&current)?;
-    let agent = http_agent(timeout_secs);
-
-    for hop in 0..=MAX_REDIRECTS {
-        let mut req = agent.get(&current).header("User-Agent", USER_AGENT).header("Accept", accept);
-        if current.starts_with("https://api.github.com/") {
-            req = req.header("X-GitHub-Api-Version", "2022-11-28");
-            if let Some(et) = etag.filter(|s| !s.trim().is_empty()) {
-                req = req.header("If-None-Match", et);
-            }
-        }
-        let mut resp = req.call().map_err(|e| format!("Network request failed: {e}"))?;
-        let status = resp.status().as_u16();
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            if hop == MAX_REDIRECTS {
-                return Err("Too many HTTP redirects while contacting GitHub.".into());
-            }
-            let loc = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| format!("Redirect ({status}) missing Location header."))?;
-            validate_github_url(loc)?;
-            current = loc.to_string();
-            continue;
-        }
-        let resp_etag = resp.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
-        if status == 304 {
-            return Ok((304, resp_etag, Vec::new()));
-        }
-        let mut out = Vec::new();
-        resp.body_mut()
-            .as_reader()
-            .take(max_bytes + 1)
-            .read_to_end(&mut out)
-            .map_err(|e| format!("Failed reading GitHub response: {e}"))?;
-        if out.len() as u64 > max_bytes {
-            return Err("Vault response exceeded size limit.".into());
-        }
-        return Ok((status, resp_etag, out));
-    }
-    Err("Too many redirects.".into())
-}
-
-fn download_archive_to_file(repo: &str, git_ref: &str, dest: &Path) -> Result<(), String> {
-    let url = if git_ref.len() == 40 && git_ref.bytes().all(|b| b.is_ascii_hexdigit()) {
-        format!("https://codeload.github.com/{repo}/zip/{git_ref}")
-    } else {
-        format!("https://codeload.github.com/{repo}/zip/refs/heads/{git_ref}")
-    };
-    let mut current = url;
-    validate_github_url(&current)?;
-    let agent = http_agent(DOWNLOAD_TIMEOUT_SECS);
-
-    for hop in 0..=MAX_REDIRECTS {
-        let mut resp = agent
-            .get(&current)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", "application/zip, application/octet-stream")
-            .call()
-            .map_err(|e| format!("Could not download Fridae Vault archive: {e}"))?;
-        let status = resp.status().as_u16();
-        if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            if hop == MAX_REDIRECTS {
-                return Err("Too many redirects while downloading Fridae Vault.".into());
-            }
-            let loc = resp
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| "Redirect missing Location header.".to_string())?;
-            validate_github_url(loc)?;
-            current = loc.to_string();
-            continue;
-        }
-        if status != 200 {
-            return Err(format!("GitHub returned HTTP {status} when downloading Fridae Vault."));
-        }
-        let mut f = fs::File::create(dest).map_err(|e| format!("Could not create temp archive: {e}"))?;
-        let mut reader = resp.body_mut().as_reader().take(MAX_ZIP_BYTES + 1);
-        let copied = io::copy(&mut reader, &mut f).map_err(|e| format!("Download interrupted: {e}"))?;
-        if copied > MAX_ZIP_BYTES {
-            let _ = fs::remove_file(dest);
-            return Err("Fridae Vault archive exceeds the 250 MB safety limit.".into());
-        }
-        f.flush().map_err(|e| format!("Could not flush downloaded archive: {e}"))?;
-        return Ok(());
-    }
-    Err("Too many redirects.".into())
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex_lower(&hasher.finalize())
-}
-
-fn sha256_file(path: &Path) -> Option<String> {
-    let mut f = fs::File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16 * 1024];
+    let mut hops = 0;
     loop {
-        let n = f.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
+        let page = ask(&current)?;
+        let status = page.status().as_u16();
+        if !matches!(status, 301 | 302 | 303 | 307 | 308) { return Ok(page); }
+        if hops == most { return Err(too_many.into()); }
+        hops += 1;
+        let to = page.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| format!("Redirect ({status}) missing Location header."))?;
+        check(to)?;
+        current = to.to_string();
     }
-    Some(hex_lower(&hasher.finalize()))
+}
+
+fn fetch_url_to_bytes(url: &str, accept: &str, etag: Option<&str>, max_bytes: u64) -> Result<(u16, Option<String>, Vec<u8>)> {
+    validate_github_url(url)?;
+    let mut page = follow(url, MAX_REDIRECTS, "Too many HTTP redirects while contacting GitHub.", validate_github_url, |at| {
+        let mut req = API_AGENT.get(at).header("User-Agent", USER_AGENT).header("Accept", accept);
+        if at.starts_with("https://api.github.com/") {
+            req = req.header("X-GitHub-Api-Version", "2022-11-28");
+            if let Some(et) = etag.nonblank() { req = req.header("If-None-Match", et); }
+        }
+        req.call().context("Network request failed")
+    })?;
+    let status = page.status().as_u16();
+    let etag = page.headers().get("etag").and_then(|v| v.to_str().ok()).owned();
+    let mut out = Vec::new();
+    if status != 304 {
+        page.body_mut().as_reader().take(max_bytes + 1).read_to_end(&mut out).context("Failed reading GitHub response")?;
+        if out.len() as u64 > max_bytes { bail!("Vault response exceeded size limit."); }
+    }
+    Ok((status, etag, out))
+}
+
+fn download_archive_to_file(repo: &str, git_ref: &str, dest: &Path) -> Result {
+    let what = if git_ref.len() == 40 && git_ref.is_hex() { git_ref.to_string() } else { format!("refs/heads/{git_ref}") };
+    let url = format!("https://codeload.github.com/{repo}/zip/{what}");
+    validate_github_url(&url)?;
+    let mut page = follow(&url, MAX_REDIRECTS, "Too many redirects while downloading Fridae Vault.", validate_github_url, |at| {
+        DL_AGENT.get(at).header("User-Agent", USER_AGENT).header("Accept", "application/zip, application/octet-stream").call()
+            .context("Could not download Fridae Vault archive")
+    })?;
+    let status = page.status().as_u16();
+    if status != 200 { bail!("GitHub returned HTTP {status} when downloading Fridae Vault."); }
+    let mut f = fs::File::create(dest).context("Could not create temp archive")?;
+    let copied = io::copy(&mut page.body_mut().as_reader().take(MAX_ZIP_BYTES + 1), &mut f).context("Download interrupted")?;
+    if copied > MAX_ZIP_BYTES {
+        let _ = fs::remove_file(dest);
+        bail!("Fridae Vault archive exceeds the 250 MB safety limit.");
+    }
+    f.flush().context("Could not flush downloaded archive")
 }
 
 /// Check the remote GitHub repository's HEAD commit SHA for `repo`/`branch`.
 /// Returns `(sha, new_etag)` or `Ok((prev_sha, prev_etag))` on HTTP 304 Not Modified.
-pub fn fetch_remote_sha(repo: &str, branch: &str, prev_etag: Option<&str>, prev_sha: Option<&str>) -> Result<(String, Option<String>), String> {
+pub fn fetch_remote_sha(repo: &str, branch: &str, prev_etag: Option<&str>, prev_sha: Option<&str>) -> Result<(String, Option<String>)> {
     let url = format!("https://api.github.com/repos/{repo}/commits/{branch}");
-    let (status, etag, body) = fetch_url_to_bytes(&url, "application/vnd.github.sha", prev_etag, 64 * 1024, API_TIMEOUT_SECS)?;
+    let (status, etag, body) = fetch_url_to_bytes(&url, "application/vnd.github.sha", prev_etag, 64 * 1024)?;
     if status == 304 {
         if let Some(sha) = prev_sha {
-            return Ok((sha.to_string(), etag.or_else(|| prev_etag.map(str::to_string))));
+            return Ok((sha.to_string(), etag.or_else(|| prev_etag.owned())));
         }
     }
     if status == 200 {
         let sha = String::from_utf8_lossy(&body).trim().to_string();
-        if (7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if (7..=40).contains(&sha.len()) && sha.is_hex() {
             return Ok((sha, etag));
         }
-        return Err("GitHub returned an unexpected commit SHA.".into());
+        bail!("GitHub returned an unexpected commit SHA.");
     }
     // Fallback to raw vault-manifest.json hash when GitHub API is rate-limited (403/429).
     if status == 403 || status == 429 {
         let raw_url = format!("https://raw.githubusercontent.com/{repo}/{branch}/vault-manifest.json");
-        let (rstat, _, rbody) = fetch_url_to_bytes(&raw_url, "application/json", None, 4 * 1024 * 1024, API_TIMEOUT_SECS)?;
+        let (rstat, _, rbody) = fetch_url_to_bytes(&raw_url, "application/json", None, 4 * 1024 * 1024)?;
         if rstat == 200 && !rbody.is_empty() {
-            return Ok((format!("manifest-{}", &sha256_hex(&rbody)[..16]), None));
+            return Ok((format!("manifest-{}", &paths::sha256(&rbody)[..16]), None));
         }
     }
     Err(format!("Could not check {repo} updates (GitHub HTTP {status})."))
@@ -432,16 +330,12 @@ fn parse_vault_skill_path(stripped: &Path) -> Option<(String, String, String)> {
     Some((category.clone(), slug.clone(), rel))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result {
     paths::write_atomic_file(path, bytes, false).map_err(|e| format!("Could not write {}: {e}", path.display()))
 }
 
-fn is_full_commit_sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// Verify that `rel` stays strictly inside `canon_know` and that no existing ancestor or target is a symlink.
-fn confined_path_no_symlinks(canon_know: &Path, rel: &str) -> Result<PathBuf, String> {
+fn confined_path_no_symlinks(canon_know: &Path, rel: &str) -> Result<PathBuf> {
     let mut cur = canon_know.to_path_buf();
     for comp in Path::new(rel).components() {
         match comp {
@@ -449,15 +343,15 @@ fn confined_path_no_symlinks(canon_know: &Path, rel: &str) -> Result<PathBuf, St
                 cur.push(seg);
                 if let Ok(meta) = fs::symlink_metadata(&cur) {
                     if meta.file_type().is_symlink() {
-                        return Err(format!("Refusing to write through symlink `{rel}`."));
+                        bail!("Refusing to write through symlink `{rel}`.");
                     }
                 }
             }
-            _ => return Err(format!("Unsafe path `{rel}`.")),
+            _ => bail!("Unsafe path `{rel}`."),
         }
     }
     if !cur.starts_with(canon_know) {
-        return Err(format!("Path `{rel}` escapes the Knowledge folder."));
+        bail!("Path `{rel}` escapes the Knowledge folder.");
     }
     Ok(cur)
 }
@@ -473,58 +367,51 @@ pub fn apply_archive_in(
     branch: &str,
     commit_sha: &str,
     overwrite_user_collisions: bool,
-) -> Result<(VaultSyncState, ApplyReport), String> {
-    fs::create_dir_all(know).map_err(|e| format!("Could not create Knowledge folder: {e}"))?;
-    let canon_know = fs::canonicalize(know).map_err(|e| format!("Could not resolve Knowledge folder: {e}"))?;
+) -> Result<(VaultSyncState, ApplyReport)> {
+    fs::create_dir_all(know).context("Could not create Knowledge folder")?;
+    let canon_know = fs::canonicalize(know).context("Could not resolve Knowledge folder")?;
     let prev = load_state(&canon_know);
     let prev_skills: BTreeSet<String> = prev.skills.iter().cloned().collect();
 
-    let file = fs::File::open(zip_path).map_err(|e| format!("Could not open vault archive: {e}"))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid vault archive: {e}"))?;
+    let file = fs::File::open(zip_path).context("Could not open vault archive")?;
+    let mut archive = zip::ZipArchive::new(file).context("Invalid vault archive")?;
     if archive.len() > MAX_ARCHIVE_FILES {
-        return Err("Vault archive contains too many entries.".into());
+        bail!("Vault archive contains too many entries.");
     }
 
     // Pass 1 (fail-closed): Require a valid `vault-manifest.json` at the root of the archive.
     let mut manifest: Option<RemoteManifest> = None;
     for i in 0..archive.len() {
-        let entry = archive.by_index(i).map_err(|e| format!("Archive read error: {e}"))?;
+        let entry = archive.by_index(i).context("Archive read error")?;
         if entry.is_dir() || entry.is_symlink() {
             continue;
         }
         let Some(enclosed) = entry.enclosed_name() else {
-            return Err("Vault archive contains an unsafe path.".into());
+            bail!("Vault archive contains an unsafe path.");
         };
         let mut it = enclosed.components();
         let _root = it.next();
         let rest: PathBuf = it.collect();
         if rest == Path::new("vault-manifest.json") {
             let mut buf = Vec::new();
-            entry.take(8 * 1024 * 1024).read_to_end(&mut buf).map_err(|e| format!("Could not read vault-manifest.json: {e}"))?;
+            entry.take(8 * 1024 * 1024).read_to_end(&mut buf).context("Could not read vault-manifest.json")?;
             let parsed: RemoteManifest = serde_json::from_slice(&buf)
-                .map_err(|e| format!("Malformed vault-manifest.json: {e}"))?;
+                .context("Malformed vault-manifest.json")?;
             manifest = Some(parsed);
             break;
         }
     }
     let manifest = manifest.ok_or_else(|| "Vault archive is missing a valid vault-manifest.json.".to_string())?;
     if manifest.files.is_empty() {
-        return Err("Vault manifest lists no files.".into());
+        bail!("Vault manifest lists no files.");
     }
 
     // Pass 2 (stream-stage & verify ALL entries on disk with <1 MB RSS before modifying Knowledge/).
-    struct StageGuard(PathBuf);
-    impl Drop for StageGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     let stage_root = canon_know
         .join(crate::categories::STATE)
-        .join(format!("staging-{}", crate::remote_common::random_hex(6)));
-    fs::create_dir_all(&stage_root).map_err(|e| format!("Could not create vault staging dir: {e}"))?;
-    let _stage_guard = StageGuard(stage_root.clone());
+        .join(format!("staging-{}", rc::random_hex(6)));
+    fs::create_dir_all(&stage_root).context("Could not create vault staging dir")?;
+    let _stage_guard = paths::Passing(stage_root.clone());
 
     struct StagedEntry {
         category: String,
@@ -540,15 +427,15 @@ pub fn apply_archive_in(
     let mut copy_buf = vec![0u8; 32 * 1024];
 
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| format!("Archive read error: {e}"))?;
+        let mut entry = archive.by_index(i).context("Archive read error")?;
         if entry.is_dir() {
             continue;
         }
         if entry.is_symlink() {
-            return Err("Vault archive contains a disallowed symlink entry.".into());
+            bail!("Vault archive contains a disallowed symlink entry.");
         }
         let Some(enclosed) = entry.enclosed_name() else {
-            return Err("Vault archive contains an unsafe path.".into());
+            bail!("Vault archive contains an unsafe path.");
         };
         let mut it = enclosed.components();
         let _root = it.next(); // strip top-level `fridae-vault-<ref>/`
@@ -563,7 +450,7 @@ pub fn apply_archive_in(
             .ok_or_else(|| format!("Unlisted file `{rel_under_know}` is not present in vault-manifest.json."))?;
 
         if entry.size() > MAX_SINGLE_FILE_BYTES {
-            return Err(format!("Vault file `{rel_under_know}` exceeds maximum allowed file size."));
+            bail!("Vault file `{rel_under_know}` exceeds maximum allowed file size.");
         }
         // Pre-validate symlink-free destination confinement before any writes.
         let _ = confined_path_no_symlinks(&canon_know, &rel_under_know)?;
@@ -583,11 +470,11 @@ pub fn apply_archive_in(
             }
             entry_bytes = entry_bytes.saturating_add(n as u64);
             if entry_bytes > MAX_SINGLE_FILE_BYTES {
-                return Err(format!("Vault file `{rel_under_know}` exceeded maximum allowed size."));
+                bail!("Vault file `{rel_under_know}` exceeded maximum allowed size.");
             }
             total_extracted = total_extracted.saturating_add(n as u64);
             if total_extracted > MAX_TOTAL_EXTRACTED_BYTES {
-                return Err("Vault archive exceeded maximum extracted size limit.".into());
+                bail!("Vault archive exceeded maximum extracted size limit.");
             }
             hasher.update(&copy_buf[..n]);
             out_file
@@ -596,9 +483,9 @@ pub fn apply_archive_in(
         }
         drop(out_file);
 
-        let digest = hex_lower(&hasher.finalize());
+        let digest = paths::hex(&hasher.finalize());
         if !expected.sha256.eq_ignore_ascii_case(&digest) {
-            return Err(format!("Integrity check failed for `{rel_under_know}`."));
+            bail!("Integrity check failed for `{rel_under_know}`.");
         }
 
         staged.push(StagedEntry {
@@ -612,7 +499,7 @@ pub fn apply_archive_in(
     }
 
     if staged.is_empty() {
-        return Err("Vault archive contained no verified skills.".into());
+        bail!("Vault archive contained no verified skills.");
     }
 
     // Pass 3 (pre-scan for collisions & local user edits so multi-file managed skills are never half-updated
@@ -638,7 +525,7 @@ pub fn apply_archive_in(
             {
                 let target = confined_path_no_symlinks(&canon_know, &item.rel_under_know)?;
                 if target.is_file()
-                    && let Some(current_sha) = sha256_file(&target)
+                    && let Ok(current_sha) = paths::sha256_file(&target)
                     && current_sha != *prev_sha
                     && current_sha != item.digest
                 {
@@ -664,7 +551,7 @@ pub fn apply_archive_in(
             continue;
         }
         let target = confined_path_no_symlinks(&canon_know, &item.rel_under_know)?;
-        let on_disk_sha = if target.is_file() { sha256_file(&target) } else { None };
+        let on_disk_sha = if target.is_file() { paths::sha256_file(&target).ok() } else { None };
         let unchanged = on_disk_sha.as_deref() == Some(item.digest.as_str());
         if !unchanged {
             if let Some(parent) = target.parent() {
@@ -677,7 +564,7 @@ pub fn apply_archive_in(
                 }
                 if fs::rename(&item.staged_path, &target).is_err() {
                     let bytes = fs::read(&item.staged_path)
-                        .map_err(|e| format!("Could not read staged file: {e}"))?;
+                        .context("Could not read staged file")?;
                     write_atomic(&target, &bytes)?;
                 }
             }
@@ -715,7 +602,7 @@ pub fn apply_archive_in(
         }
         if let Ok(target) = confined_path_no_symlinks(&canon_know, old_rel)
             && target.is_file()
-            && sha256_file(&target).as_deref() == Some(old_sha.as_str())
+            && paths::sha256_file(&target).ok().as_deref() == Some(old_sha.as_str())
             && fs::remove_file(&target).is_ok()
         {
             removed_files += 1;
@@ -793,7 +680,7 @@ fn prune_empty_dirs(start: &Path, stop_at: &Path) {
 
 /// Safely uninstall only untouched vault-managed files by moving them to `Knowledge/.trash/fridae-vault-<ts>/`.
 /// Never touches user-authored skills, locally modified files, untracked files, or personal notes.
-pub fn uninstall_in(know: &Path) -> Result<(VaultSyncState, usize), String> {
+pub fn uninstall_in(know: &Path) -> Result<(VaultSyncState, usize)> {
     let canon_know = fs::canonicalize(know).unwrap_or_else(|_| know.to_path_buf());
     let prev = load_state(&canon_know);
     let trash_rel_prefix = format!(".trash/fridae-vault-{}", paths::now_secs() as u64);
@@ -802,7 +689,7 @@ pub fn uninstall_in(know: &Path) -> Result<(VaultSyncState, usize), String> {
 
     for (rel, expected_sha) in &prev.files {
         let Ok(target) = confined_path_no_symlinks(&canon_know, rel) else { continue };
-        if !target.is_file() || sha256_file(&target).as_deref() != Some(expected_sha.as_str()) {
+        if !target.is_file() || paths::sha256_file(&target).ok().as_deref() != Some(expected_sha.as_str()) {
             continue;
         }
         let Ok(dest) = confined_path_no_symlinks(&canon_know, &format!("{trash_rel_prefix}/{rel}")) else { continue };
@@ -856,17 +743,9 @@ pub fn uninstall_in(know: &Path) -> Result<(VaultSyncState, usize), String> {
     Ok((cleared, removed))
 }
 
-struct BusyGuard;
-impl BusyGuard {
-    fn acquire() -> Self {
-        BUSY.store(true, Ordering::SeqCst);
-        Self
-    }
-}
-impl Drop for BusyGuard {
-    fn drop(&mut self) {
-        BUSY.store(false, Ordering::SeqCst);
-    }
+fn busy() -> paths::Lowers {
+    BUSY.set(true);
+    paths::Lowers(&BUSY)
 }
 
 fn status_payload(st: &VaultSyncState) -> Value {
@@ -876,7 +755,7 @@ fn status_payload(st: &VaultSyncState) -> Value {
             _ => false,
         };
     let short = |s: &Option<String>| {
-        s.as_deref().map(|x| x.strip_prefix("manifest-").unwrap_or(x).chars().take(7).collect::<String>())
+        s.as_deref().map(|x| clamp_chars(&x.strip_prefix("manifest-").unwrap_or(x), 7))
     };
     json!({
         "ok": true,
@@ -897,7 +776,7 @@ fn status_payload(st: &VaultSyncState) -> Value {
         "installed_at": st.installed_at,
         "last_checked_at": st.last_checked_at,
         "last_synced_at": st.last_synced_at,
-        "busy": BUSY.load(Ordering::SeqCst),
+        "busy": BUSY.get(),
         "error": last_error(),
     })
 }
@@ -921,13 +800,13 @@ fn install_or_update_in(
     branch_override: Option<&str>,
     overwrite: bool,
     known_remote: Option<(String, Option<String>)>,
-) -> Result<(VaultSyncState, ApplyReport), String> {
+) -> Result<(VaultSyncState, ApplyReport)> {
     let prev = load_state(know);
-    let repo = match repo_override.map(str::trim).filter(|s| !s.is_empty()) {
+    let repo = match repo_override.trimmed() {
         Some(r) => validate_repo(r)?,
         None => validate_repo(&prev.repo).unwrap_or_else(|_| DEFAULT_REPO.to_string()),
     };
-    let branch = match branch_override.map(str::trim).filter(|s| !s.is_empty()) {
+    let branch = match branch_override.trimmed() {
         Some(b) => validate_branch(b)?,
         None => validate_branch(&prev.branch).unwrap_or_else(|_| DEFAULT_BRANCH.to_string()),
     };
@@ -936,8 +815,8 @@ fn install_or_update_in(
         Some(pair) => pair,
         None => fetch_remote_sha(&repo, &branch, None, prev.installed_sha.as_deref())?,
     };
-    let download_ref = if is_full_commit_sha(&remote_sha) { remote_sha.as_str() } else { branch.as_str() };
-    let tmp_zip = std::env::temp_dir().join(format!("fridae-vault-{}.zip", paths::random_hex(4)));
+    let download_ref = if crate::turns::is_sha(&remote_sha) { remote_sha.as_str() } else { branch.as_str() };
+    let tmp_zip = env::temp_dir().join(format!("fridae-vault-{}.zip", paths::random_hex(4)));
     let dl = download_archive_to_file(&repo, download_ref, &tmp_zip);
     if let Err(e) = dl {
         let _ = fs::remove_file(&tmp_zip);
@@ -951,7 +830,7 @@ fn install_or_update_in(
     Ok((next, report))
 }
 
-fn check_updates_in(know: &Path) -> Result<VaultSyncState, String> {
+fn check_updates_in(know: &Path) -> Result<VaultSyncState> {
     let mut st = load_state(know);
     let repo = validate_repo(&st.repo).unwrap_or_else(|_| DEFAULT_REPO.to_string());
     let branch = validate_branch(&st.branch).unwrap_or_else(|_| DEFAULT_BRANCH.to_string());
@@ -965,16 +844,16 @@ fn check_updates_in(know: &Path) -> Result<VaultSyncState, String> {
 
 /// Handle `POST /api/vault-sync` actions: `install`, `update`, `check`, `set_auto_update`, `uninstall`.
 pub fn handle(body: &Value) -> Value {
-    let action = body["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let action = body.text("action").trim().to_ascii_lowercase();
     let know = knowledge_dir();
     match action.as_str() {
         "install" | "update" => {
-            let _guard = OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _busy = BusyGuard::acquire();
+            let _guard = lock(&OP_LOCK);
+            let _busy = busy();
             set_last_error(None);
-            let repo = body["repo"].as_str();
-            let branch = body["branch"].as_str();
-            let overwrite = body["overwrite"].as_bool().unwrap_or(false);
+            let repo = body.str("repo");
+            let branch = body.str("branch");
+            let overwrite = body.flag("overwrite");
             let res = install_or_update_in(&know, repo, branch, overwrite, None);
             drop(_busy);
             match res {
@@ -994,8 +873,8 @@ pub fn handle(body: &Value) -> Value {
             }
         }
         "check" => {
-            let _guard = OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _busy = BusyGuard::acquire();
+            let _guard = lock(&OP_LOCK);
+            let _busy = busy();
             set_last_error(None);
             let res = check_updates_in(&know);
             drop(_busy);
@@ -1011,7 +890,7 @@ pub fn handle(body: &Value) -> Value {
             }
         }
         "set_auto_update" => {
-            let _guard = OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = lock(&OP_LOCK);
             let mut st = load_state(&know);
             let on = body["enabled"].as_bool().or_else(|| body["auto_update"].as_bool()).unwrap_or(true);
             st.auto_update = on;
@@ -1022,8 +901,8 @@ pub fn handle(body: &Value) -> Value {
             status_payload(&st)
         }
         "uninstall" => {
-            let _guard = OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _busy = BusyGuard::acquire();
+            let _guard = lock(&OP_LOCK);
+            let _busy = busy();
             set_last_error(None);
             let res = uninstall_in(&know);
             drop(_busy);
@@ -1051,7 +930,7 @@ fn sleep_interruptible(total_secs: u64) -> bool {
             return false;
         }
         let step = (total_secs - waited).min(5);
-        thread::sleep(Duration::from_secs(step));
+        sleep(secs(step));
         waited += step;
     }
     !agents::shutting()
@@ -1059,7 +938,7 @@ fn sleep_interruptible(total_secs: u64) -> bool {
 
 /// Start the silent background auto-updater for the installed Fridae Vault.
 pub fn start_watcher() {
-    if WATCHER_STARTED.swap(true, Ordering::SeqCst) {
+    if WATCHER_STARTED.replace(true) {
         return;
     }
     thread::spawn(|| {
@@ -1075,7 +954,7 @@ pub fn start_watcher() {
                 if crate::extensions::job("vault", "vault-sync") && st.installed && st.auto_update && let Ok(checked) = check_updates_in(&know) {
                     let needs_update = checked.installed_sha.as_deref() != checked.latest_sha.as_deref();
                     if needs_update && let Some(latest_sha) = checked.latest_sha.clone() {
-                        let _busy = BusyGuard::acquire();
+                        let _busy = busy();
                         match install_or_update_in(&know, None, None, false, Some((latest_sha, checked.etag.clone()))) {
                             Ok((updated, report)) => {
                                 set_last_error(None);
@@ -1111,7 +990,7 @@ mod tests {
             zw.start_file(format!("fridae-vault-main/{name}"), opts).unwrap();
             zw.write_all(data).unwrap();
             if let Some(rel) = name.strip_prefix("vault/") {
-                manifest_files.insert(rel.to_string(), json!({"sha256": sha256_hex(data), "size": data.len()}));
+                manifest_files.insert(rel.to_string(), json!({"sha256": paths::sha256(data), "size": data.len()}));
             }
         }
         if include_manifest {

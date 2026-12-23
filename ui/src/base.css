@@ -15,7 +15,7 @@
 .enter { animation: rise 280ms var(--ease) backwards; }
 #newproj > .r-col, .su-body > section.on > .st-page { animation: arrive var(--t-slow) var(--ease) backwards; }
 .scroll > .col { animation: fade var(--t-mid) ease backwards; }
-.moreinfo[open] > :not(summary), .pr-more[open] > :not(summary), .o-key[open] > p, .steps.done.open .step { animation: arrive var(--t-mid) var(--ease) backwards; }
+.moreinfo[open] > :not(summary), .o-key[open] > p, .steps.done.open .step { animation: arrive var(--t-mid) var(--ease) backwards; }
 .lw-fill { transform-origin: left center; animation: grow-x 520ms var(--ease) backwards; }
 .light img { transform: scale(0.97); transition: transform var(--t-slow) var(--ease); }
 
@@ -52,7 +52,6 @@ input[type=checkbox]:hover { border-color: color-mix(in srgb, var(--text) 45%, t
 input[type=checkbox]:checked { background: var(--text); border-color: var(--text); }
 input[type=checkbox]:checked::after { transform: rotate(-45deg) scale(1); }
 input[type=checkbox]:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: calc(var(--r-s) * 0.5); }
-.check-row { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 999px; border: 1px solid var(--outline); background: var(--panel); }
 .seg button, .tab { height: var(--h-s); padding: 0 12px; border-radius: 999px; font-size: 13px; color: var(--dim); white-space: nowrap; transition: background-color var(--t-mid) ease, color var(--t-mid) ease; }
 .slide-host { position: relative; isolation: isolate; }
@@ -108,18 +107,7 @@ button.g-row:hover .go { color: var(--text); transform: translate(1px, -1px); }
 .title span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .title svg { flex: none; color: var(--faint); transition: transform 160ms var(--ease); }
 .title[aria-expanded="true"] svg { transform: rotate(180deg); }
-.conv { position: relative; min-width: 0; }
-.title-edit { width: min(46ch, 50vw); height: var(--h-m); padding: 0 8px; margin-left: -8px; border-radius: var(--r-s); border: 1px solid var(--focus); background: var(--raised); font-size: 14px; font-weight: 500; outline: none; }
 .chathead .meta { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--faint); white-space: nowrap; }
-.run-play { position: relative; display: grid; place-items: center; width: var(--h-s); height: var(--h-s); border-radius: var(--r-s); color: var(--text); transition: background-color 140ms ease, transform 140ms var(--ease); }
-.run-play:active { transform: scale(0.92); }
-.run-play.err { color: var(--bad-ink); }
-.rp-ico { position: relative; display: block; width: 14px; height: 14px; }
-.rp-ico i { position: absolute; inset: 0; background: currentColor; transition: clip-path 260ms var(--ease), -webkit-clip-path 260ms var(--ease); }
-.rp-ico i:first-child { -webkit-clip-path: polygon(20% 6%, 56% 28%, 56% 72%, 20% 94%); clip-path: polygon(20% 6%, 56% 28%, 56% 72%, 20% 94%); }
-.rp-ico i:last-child { -webkit-clip-path: polygon(55.5% 27.7%, 92% 50%, 92% 50%, 55.5% 72.3%); clip-path: polygon(55.5% 27.7%, 92% 50%, 92% 50%, 55.5% 72.3%); }
-.run-play.going .rp-ico i:first-child { -webkit-clip-path: polygon(16% 8%, 40% 8%, 40% 92%, 16% 92%); clip-path: polygon(16% 8%, 40% 8%, 40% 92%, 16% 92%); }
-.run-play.going .rp-ico i:last-child { -webkit-clip-path: polygon(60% 8%, 84% 8%, 84% 92%, 60% 92%); clip-path: polygon(60% 8%, 84% 8%, 84% 92%, 60% 92%); }
 .scroll { overflow-y: auto; padding: 24px 24px 12px; min-height: 0; }
 .col { max-width: 800px; margin: 0 auto; overflow-wrap: anywhere; }
 
@@ -227,12 +215,12 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .chip:active:not([aria-haspopup]), .c-add:active:not([aria-haspopup]) { transform: scale(0.97); }
 .chip .extra { font: 500 12px/1 var(--mono); color: var(--text); }
 .chip .m-eff { flex: none; font-size: 12px; font-weight: 400; color: var(--dim); }
-#now, .composer .c-now { flex: 1; min-width: 0; padding: 0 8px; text-align: right; font-size: 13px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#now { flex: 1; min-width: 0; padding: 0 8px; text-align: right; font-size: 13px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #now:not(:empty) { min-width: min(104px, 34%); overflow: clip; }
 #now > .now, #now > .sel { display: block; overflow: hidden; text-overflow: ellipsis; }
 #now .now.starting { max-width: 100%; vertical-align: middle; }
 #now .starting-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-:is(#now, .composer .c-now) .now.starting { display: inline-flex; align-items: center; gap: 6px; }
+#now .now.starting { display: inline-flex; align-items: center; gap: 6px; }
 .send { flex: none; position: relative; overflow: hidden; width: var(--h-m); height: var(--h-m); border-radius: 50%; display: grid; place-items: center; color: var(--main-ink); background: var(--main); box-shadow: none; transition: transform 80ms ease, background-color 150ms ease; }
 .send > svg { position: relative; }
 .send .stars { position: absolute; inset: 0; pointer-events: none; opacity: 0.35; transition: opacity 200ms ease, transform 900ms ease;
@@ -253,8 +241,6 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .att.doc.wait { opacity: 0.5; }
 .att button { position: absolute; top: 4px; right: 4px; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; color: #fff; background: rgba(11, 11, 12, 0.85); opacity: 0; transition: opacity 140ms ease; }
 .ext { font-family: var(--mono); font-size: 12px; letter-spacing: 0.01em; text-transform: uppercase; color: var(--dim); }
-.fname { font-size: 13px; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.aigap { max-width: 800px; margin: 8px auto 0; padding: 0 16px; font-size: 13px; color: var(--dim); }
 .pick { position: relative; display: inline-flex; min-width: 0; }
 /* menus & model picker */
 .menu { position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 20; width: 320px; max-height: min(480px, 72vh); overflow-y: auto; padding: 4px; border-radius: var(--r-s);
@@ -310,7 +296,7 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .pk-m { min-height: var(--h-s); }
 .pk-er { height: 32px; flex: none; padding: 0 8px; font-size: 14px; color: var(--text); }
 :is(.pk-m, .pk-er):hover, :is(.pk-m, .pk-er):focus-visible { background: color-mix(in srgb, var(--text) 9%, transparent); outline: 0; }
-.pk-m .ai-logo, .pk-er > .tick, :is(#now, .composer .c-now) .now.starting > :first-child, .fold-pills li { flex: none; }
+.pk-m .ai-logo, .pk-er > .tick, #now .now.starting > :first-child, .fold-pills li { flex: none; }
 .pk-m-t { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .pk-m-t b { font-size: 14px; font-weight: 400; color: var(--text); }
 .pk-m-t small { flex: 0 1 auto; font-size: 12px; color: color-mix(in srgb, var(--dim) 70%, transparent); }
@@ -414,30 +400,9 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .eng-row.compact { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; padding: 8px 8px 8px 16px; border-radius: var(--r-m); border: 1px solid var(--outline); background: var(--panel); }
 .eng-row.compact .sub { margin: 0; flex: 1; min-width: 200px; }
 .eng-row.compact .eng-bar, .eng-row.compact .eng-error { flex-basis: 100%; margin: 0; }
-.pr-label { display: block; font-size: 13px; font-weight: 600; margin: 0 0 8px; }
-.pr-label small { font-weight: 400; color: var(--faint); margin-left: 8px; }
-.pr-field .sub { margin: 8px 0 0; font-size: 13px; }
-.pr-text { display: block; width: 100%; box-sizing: border-box; resize: none; padding: 8px 12px; border-radius: var(--r-s); border: 1px solid var(--outline); background: var(--raised); font: 14px/1.5 var(--sans); color: var(--text); outline: none; -webkit-user-select: text; user-select: text; }
-.pr-more > summary { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; overflow-wrap: anywhere; font-size: 13px; color: var(--dim); cursor: pointer; list-style: none; border-radius: calc(var(--r-s) * 0.5); }
-.pr-more > summary svg { transition: transform 180ms var(--ease); }
-.pr-more[open] > summary svg { transform: rotate(90deg); }
-.pr-more:not([open]) > div { display: none; }
-.pr-more[open] > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
-.pr-go { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .promo-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 8px 0 16px; font-size: 14px; }
-.top-run { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--faint); white-space: nowrap; }
-.run-ctl { position: relative; display: inline-flex; }
-.menu.run-menu { left: auto; right: 0; width: 344px; padding: 16px; }
-.run-menu .pr-label { display: block; margin: 16px 0 8px; font-size: 12px; font-weight: 400; color: var(--dim); }
-.run-menu .act { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
-.run-menu .ask { margin: 12px 0 0; padding: 12px; border-radius: var(--r-s); }
 .rv-err, .rv-item .rv-err { margin: 8px 0 0; font-size: 14px; color: var(--text); }
 .rv-item .meta { font-family: var(--mono); font-size: 12px; letter-spacing: 0.01em; color: var(--faint); margin: 0 0 4px; }
-.rv-gates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; font-size: 14px; color: var(--dim); }
-.cp-list { display: grid; gap: 4px; margin: 0 0 12px; }
-.cp-list button { height: var(--h-m); padding: 0 12px; text-align: left; border-radius: var(--r-s); border: 1px solid var(--outline); font-size: 13px; color: var(--dim); transition: background-color 140ms ease, color 140ms ease; }
-.cp-list button[aria-pressed="true"] { background: var(--press); border-color: var(--outline); color: var(--text); }
-.run-undo p { white-space: pre-line; }
 .empty, .sk-list > .sub:only-child { margin: 0; padding: 12px 16px; border-radius: var(--r-m); background: color-mix(in srgb, var(--text) 3%, transparent); font-size: 13px; line-height: 1.5; color: var(--faint); }
 .rv-list { display: grid; gap: 12px; align-items: start; }
 .rv-item { margin: 0; max-width: none; transition: border-color 140ms ease; }
@@ -462,35 +427,30 @@ textarea::placeholder, input::placeholder { color: var(--placeholder); opacity: 
 .veil { position: fixed; inset: 0; z-index: 30; background: color-mix(in srgb, var(--bg) 64%, transparent); opacity: 0; pointer-events: none; visibility: hidden; transition: opacity 200ms ease, visibility 0s 200ms; }
 body.pd-open .veil { opacity: 1; pointer-events: auto; visibility: visible; -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); transition: opacity 200ms ease; }
 .modal { position: fixed; z-index: 31; inset: 0; display: grid; grid-template-columns: var(--side-col) minmax(0, 1fr); min-height: 0; overflow: hidden; color: var(--text); pointer-events: none; visibility: hidden; }
-body.setup #sd, body.usage #ud, body.routines #rd { pointer-events: none; visibility: visible; }
+body.setup #sd, body.usage #ud { visibility: visible; }
 .modal > .st-nav { grid-column: 1; margin-bottom: var(--foot-h, 52px); }
 .modal > .st-main { grid-column: 2; background: transparent; }
-body:is(.setup, .usage, .routines) :is(.stage, .side-list, .pr-side, .side > .mark), body.promos-side .side-list { visibility: hidden; }
-body:is(.setup, .usage, .routines) :is(.stage, .side-list, .pr-side) { content-visibility: hidden; }
+.modal > :is(.st-nav, .st-main), .hf-dim.on, .main > .dock > :is(.xp-bar, .composer) { pointer-events: auto; }
+body:is(.setup, .usage) :is(.stage, .side-list, .pr-side, .side > .mark), body.promos-side .side-list { visibility: hidden; }
+body:is(.setup, .usage) :is(.stage, .side-list, .pr-side) { content-visibility: hidden; }
 /* what the chat forces visible on its own (the hover actions under a turn, an open menu or tip) stays hidden behind a modal screen too */
-body:is(.setup, .usage, .routines) .stage :is(.turn-acts, .you-acts, .menu.on, .saytip.on, .tick) { visibility: hidden; }
-html[data-slide="prep"] body:not(.setup):not(.usage):not(.routines) :is(.main > .scroll-frame, #allproj .o-graph > :not(.ov-fold), #allproj .ov-about-wrap, #promos, #newproj, .stage > .top > *, .headfold.out > .hf-in > *),
-html[data-slide="prep"] :is(body.setup #sd, body.usage #ud) > .st-main > .su-body,
-html[data-slide="prep"] :is(body.setup #sd, body.usage #ud) > .st-main > .st-head > :not(.sprout),
-html[data-slide="prep"] body.routines #rd > .st-main > .dir-banner,
-html[data-slide="prep"] body.routines #rd > .st-main :is(.top > *, .dir-chat-pane > :not(.dock), .headfold.out > .hf-in > *),
-html[data-slide="prep"] :is(body.setup #sd, body.usage #ud, body.routines #rd) > .st-nav > .st-nav-foot,
+body:is(.setup, .usage) .stage :is(.turn-acts, .you-acts, .menu.on, .saytip.on, .tick) { visibility: hidden; }
+/* Each rule names what it moves: one that ends in "any child" makes the browser restyle the whole page at every switch. */
+html[data-slide="prep"] body:not(.setup):not(.usage) :is(.main > .scroll-frame, .o-graph > .g3, .o-graph > .kn, .o-graph > .o-key, .ov-about-wrap, #promos, #newproj, .headfold.out .ovbar),
+html[data-slide="prep"] body:not(.setup):not(.usage) .stage > .top > :is(nav, .st-crumb, .pname, .sh-tools, .ps-tools),
+html[data-slide="prep"] .modal > .st-main > .su-body,
+html[data-slide="prep"] .st-head > :is(nav, .us-tools, .icon),
 html[data-slide="prep"] .side-list :is(.s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past),
-html[data-slide="prep"] .st-nav-in :is(h3, li, .dir-srv-pill, .agp-srv-pick, .agp-dir-pin, .agp-sec-head, .agp-empty-nav) { opacity: 0; }
-html[data-slide="prep"] body:not(.setup):not(.usage):not(.routines) .main > .dock,
-html[data-slide="prep"] body.routines #rd > .st-main .dir-chat-pane > .dock { transform: translate3d(0, 10px, 0); }
-html[data-slide="on"] body:not(.setup):not(.usage):not(.routines) :is(.main > .scroll-frame, #allproj .o-graph > :not(.ov-fold), #allproj .ov-about-wrap, #promos, #newproj),
-html[data-slide="on"] :is(body.setup #sd, body.usage #ud) > .st-main > .su-body,
-html[data-slide="on"] body.routines #rd > .st-main > .dir-banner,
-html[data-slide="on"] body.routines #rd > .st-main .dir-chat-pane > :not(.dock) { animation: scr-rise 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
-html[data-slide="on"] body:not(.setup):not(.usage):not(.routines) .main > .dock,
-html[data-slide="on"] body.routines #rd > .st-main .dir-chat-pane > .dock { animation: scr-lift 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
-html[data-slide="on"] body:not(.setup):not(.usage):not(.routines) :is(.stage > .top > *, .headfold.out > .hf-in > *),
-html[data-slide="on"] :is(body.setup #sd, body.usage #ud) > .st-main > .st-head > :not(.sprout),
-html[data-slide="on"] body.routines #rd > .st-main :is(.top > *, .headfold.out > .hf-in > *),
-html[data-slide="on"] :is(body.setup #sd, body.usage #ud, body.routines #rd) > .st-nav > .st-nav-foot { animation: scr-fade 200ms ease backwards; }
+html[data-slide="prep"] .st-nav-in :is(h3, li) { opacity: 0; }
+html[data-slide="prep"] body:not(.setup):not(.usage) .main > .dock { transform: translate3d(0, 10px, 0); }
+html[data-slide="on"] body:not(.setup):not(.usage) :is(.main > .scroll-frame, .o-graph > .g3, .o-graph > .kn, .o-graph > .o-key, .ov-about-wrap, #promos, #newproj),
+html[data-slide="on"] .modal > .st-main > .su-body { animation: scr-rise 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+html[data-slide="on"] body:not(.setup):not(.usage) .main > .dock { animation: scr-lift 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+html[data-slide="on"] body:not(.setup):not(.usage) .stage > .top > :is(nav, .st-crumb, .pname, .sh-tools, .ps-tools),
+html[data-slide="on"] body:not(.setup):not(.usage) .headfold.out .ovbar,
+html[data-slide="on"] .st-head > :is(nav, .us-tools, .icon) { animation: scr-fade 200ms ease backwards; }
 html[data-slide="on"] .side-list :is(.s-sec, .p-cat, .proj, .s-chat, .s-x, .s-earlier-btn, .s-past),
-html[data-slide="on"] .st-nav-in :is(h3, li, .dir-srv-pill, .agp-srv-pick, .agp-dir-pin, .agp-sec-head, .agp-empty-nav) { animation: scr-row 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards; animation-delay: calc(40ms + var(--i, 0) * 28ms); }
+html[data-slide="on"] .st-nav-in :is(h3, li) { animation: scr-row 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards; animation-delay: calc(40ms + var(--i, 0) * 28ms); }
 /* a list's row highlight waits out the prep beat, then fades in with its row (never rendered ahead of it).
    The dock switcher's pill (.slide-mark) is not in this: it slides from the old panel's button to the new one. */
 html[data-slide="prep"] .slide-hi { opacity: 0 !important; }
@@ -547,7 +507,7 @@ body:not(.promos):not(.newproj) .stage:has(.headfold) > .top { border-bottom-col
 .hf-glass { left: 0; right: 0; top: -48px; bottom: 0; }
 @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
   .menu, .saytip, .bd-ac, .settings-note { background: var(--raised); }
-  .sprout .sp-glass, .composer > .cm-glass, .xp-bar::before, .drawer { background: var(--panel); }
+  .composer > .cm-glass, .xp-bar::before, .drawer { background: var(--panel); }
   .bd-glass, .hf-glass, .stage > .top::before { background: var(--bg); }
 }
 .main:has(> .headfold), #promos, #newproj, #allproj { margin-top: -48px; }
@@ -582,24 +542,23 @@ body:not(.promos):not(.newproj) .stage:has(.headfold) > .top { border-bottom-col
 .scroll-frame > .scroll { padding-bottom: calc(var(--dock-h, 112px) + 12px); scroll-padding-bottom: calc(var(--dock-h, 112px) + 12px); }
 .main > .dock { grid-row: 3; grid-column: 1; z-index: 2; align-self: end; pointer-events: none; }
 /* shared states & utilities */
-.ask .act, .np-make .keyrow, .eng-row.compact .act, .pr-field .act, .pr-field .act .sub, .pr-go .r-note, .modal .act { margin: 0; }
+.ask .act, .np-make .keyrow, .eng-row.compact .act, .modal .act { margin: 0; }
 .c-row :is(.act, .notice), .start .sub, .np-make .act { margin: 8px 0 0; }
 .steps.done, .prose p, .np-make .kind-note { margin: 0 0 8px; }
 .pk-m-t b, .pk-m-t small, .bd-m > span:not(.dot), .bd-to { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-transparent="1"], html:not(.mac) ::-webkit-scrollbar-corner, .slide-host.marked > .on, .slide-host.marked > .on:hover, .xp-link.gone:hover { background: transparent; }
 .seg button:active:not(:disabled), .tab:active, .title:hover, .title[aria-expanded="true"], .xp-link:hover, .bd-m:hover, .bd-opt:hover, .bd-opt.sel { background: var(--hover); }
-.chip:active, .proj:active, .s-row:active, .opt:active:not(:disabled), .pk-ai:active, .xp-link:active, .bd-opt:active, .run-play:hover, .pk-ai[aria-checked="true"], :is(.pk-m, .pk-er):active, .k-merged .bd-k { background: var(--press); }
+.chip:active, .proj:active, .s-row:active, .opt:active:not(:disabled), .pk-ai:active, .xp-link:active, .bd-opt:active, .pk-ai[aria-checked="true"], :is(.pk-m, .pk-er):active, .k-merged .bd-k { background: var(--press); }
 .seg button.on, .tab.on { background: var(--press); color: var(--text); }
 .hf-tab:hover, .fp:hover { color: var(--text); background: none; }
-.ai-tag, .hello h1 span, :is(#now, .composer .c-now) :is(.now, .sel), .send[disabled], .slash span, .bd-l.mine .bd-text, .promo-line span { color: var(--dim); }
-.switch:hover, .switch[aria-checked="true"], .seg button:hover, .tab:hover, .tag .linkish:hover, .moreinfo summary:hover, .moreinfo[open] summary, .chathead .meta .linkish, .step.live, .fold:hover, .undo-turn:hover, .xp-link:hover .xp-go, .xp-link:focus-visible .xp-go, .start .warn, .sub.warn, .send.stop, .bd-head small .linkish:hover, .k-done .bd-k, .k-merged .bd-k, .bd-hint.bad, .pr-more > summary:hover, .top-run .linkish, .cp-list button:hover, .fp.live, .fp[aria-selected="true"] { color: var(--text); }
+.ai-tag, .hello h1 span, #now :is(.now, .sel), .send[disabled], .slash span, .bd-l.mine .bd-text, .promo-line span { color: var(--dim); }
+.switch:hover, .switch[aria-checked="true"], .seg button:hover, .tab:hover, .tag .linkish:hover, .moreinfo summary:hover, .moreinfo[open] summary, .chathead .meta .linkish, .step.live, .fold:hover, .undo-turn:hover, .xp-link:hover .xp-go, .xp-link:focus-visible .xp-go, .start .warn, .sub.warn, .send.stop, .bd-head small .linkish:hover, .k-done .bd-k, .k-merged .bd-k, .bd-hint.bad, .fp.live, .fp[aria-selected="true"] { color: var(--text); }
 #pd-out.warn { color: var(--bad-ink); }
-.keyrow input:focus, .field:focus, :is(#model-menu, .model-menu) .mfind:focus-within, .r-sel:focus-visible, .pr-text:focus, .modal .keyrow input:focus, .modal .field:focus { border-color: var(--focus); }
+.keyrow input:focus, .field:focus, :is(#model-menu, .model-menu) .mfind:focus-within, .r-sel:focus-visible, .modal .keyrow input:focus, .modal .field:focus { border-color: var(--focus); }
 .shot:hover { border-color: var(--outline); }
 .light.on img, .menu.down.on, .headfold.out .hf-in > * { transform: none; }
 .att:hover button, .att button:focus-visible, .opt:disabled b, .pk-ai:hover .ai-logo, .pk-ai[aria-checked="true"] .ai-logo, .hf-tab.saying .hf-say { opacity: 1; }
-:is(body.setup #sd, body.usage #ud, body.routines #rd) > *, .hf-dim.on, .main > .dock > * { pointer-events: auto; }
-html:not(.mac) ::-webkit-scrollbar-button, :is(.moreinfo, .pr-more) > summary::-webkit-details-marker, .sys-line:has(+ .sys-line), .ask.done :is(p, pre, .act, .wait), .send[disabled] .stars, .send.stop .stars, .send .i-stop, .send.stop .i-send, .pk-ais::-webkit-scrollbar, .fold-pills::-webkit-scrollbar, :is(#model-menu, .model-menu) .mfind input::-webkit-search-cancel-button, .bd-l.cont .bd-meta, body.promos .body, body.newproj .body, body.all .body, .eng-row.compact .act:has(.eng-install[hidden]), .eng-row.compact.ready, .rv-item.done > :not(.rv-said), :is(.notice, .chathead .meta, .hello-needs, .pk-models .notice, .bd-who, .bd-k, .eng-row .eng-error, .rv-err, #pd-changes, #pd-out, #pd-log):empty, body.all .stage > .top::before, body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::before, .hf-tab .tab-shape .s { display: none; }
+html:not(.mac) ::-webkit-scrollbar-button, .moreinfo > summary::-webkit-details-marker, .sys-line:has(+ .sys-line), .ask.done :is(p, pre, .act, .wait), .send[disabled] .stars, .send.stop .stars, .send .i-stop, .pk-ais::-webkit-scrollbar, .fold-pills::-webkit-scrollbar, :is(#model-menu, .model-menu) .mfind input::-webkit-search-cancel-button, .bd-l.cont .bd-meta, body.promos .body, body.newproj .body, body.all .body, .eng-row.compact .act:has(.eng-install[hidden]), .eng-row.compact.ready, .rv-item.done > :not(.rv-said), :is(.notice, .chathead .meta, .hello-needs, .pk-models .notice, .bd-who, .bd-k, .eng-row .eng-error, .rv-err, #pd-changes, #pd-out, #pd-log):empty, body.all .stage > .top::before, body:not(.promos):not(.newproj):not(.all) .stage:has(.main > .headfold) > .top::before, .hf-tab .tab-shape .s { display: none; }
 .send.stop .i-stop, .pk-m[aria-selected="true"] .tick, .bd-ac.on, body.promos #promos, body.newproj #newproj, body.all #allproj, .rv-item.done .rv-said { display: block; }
 
 @media (max-width: 980px) {
@@ -623,6 +582,6 @@ html:not(.mac) ::-webkit-scrollbar-button, :is(.moreinfo, .pr-more) > summary::-
   .send:hover .stars { transform: none; }
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; transition-delay: 0s !important; }
 }
-html.lg-refract body :is(.menu, .saytip, .bd-ac, .settings-note, .days-tip, .ask-card, .learn-card, .dlg), html.lg-refract body .xp-bar::before {
+html.lg-refract body :is(.menu, .saytip, .bd-ac, .settings-note, .ask-card, .learn-card, .dlg), html.lg-refract body .xp-bar::before {
   backdrop-filter: url(#lg-glass) blur(calc(var(--glass-blur) * 0.85)) saturate(var(--glass-saturation));
 }

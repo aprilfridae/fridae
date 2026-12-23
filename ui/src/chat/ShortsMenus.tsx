@@ -7,21 +7,22 @@ import { Grow } from "../ui/MorphPane";
 import { guides } from "../promos/data";
 import { NO_VOICE, type Guide } from "../promos/model";
 import { playback, speak, stopVoice, tts } from "../promos/voice";
-import { ago } from "../util";
+import { ago, halt } from "../util";
 import { TICK } from "./AccountChip";
 import { C, closePops, togglePop } from "./compose";
 import {
   ENGINE_NAME, VOICE_ENGINES, engineOf, engineReady, guideFor, lastSpeaker, pickGuide, pickVoice, shortsPicks, speakersOf, voiceFor, voiceWord,
   type VoiceEngine,
 } from "./shortsPicks";
+import { solid } from "../ui/icons";
 import "./shortsMenus.css";
 
-const WAVE = <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1.4" y="6" width="2" height="4" rx="1" /><rect x="4.9" y="3.5" width="2" height="9" rx="1" /><rect x="8.4" y="1.5" width="2" height="13" rx="1" /><rect x="11.9" y="5" width="2" height="6" rx="1" /></svg>;
+const WAVE = solid(15, 16, <><rect x="1.4" y="6" width="2" height="4" rx="1" /><rect x="4.9" y="3.5" width="2" height="9" rx="1" /><rect x="8.4" y="1.5" width="2" height="13" rx="1" /><rect x="11.9" y="5" width="2" height="6" rx="1" /></>);
 /* The style guide mark: the Style chip in the bar, and the receipt a chat shows when it saves one. */
 export const GuideIcon = ({ size = 15 }: { size?: number }) => <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.6 1.5h6.8c.9 0 1.6.7 1.6 1.6v10.6c0 .65-.72 1.03-1.25.66L8 11.7l-3.75 2.66c-.53.37-1.25 0-1.25-.66V3.1c0-.9.7-1.6 1.6-1.6Z" /></svg>;
-const PLAY = <svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z" /></svg>;
-const STOP = <svg width="9" height="9" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2.5" /></svg>;
-const DOTS = <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></svg>;
+const PLAY = solid(9, 16, "M4 2.6Q4 1.4 5.1 2L14 7.3Q15 8 14 8.7L5.1 14Q4 14.6 4 13.4Z");
+const STOP = solid(9, 16, <rect x="3" y="3" width="10" height="10" rx="2.5" />);
+const DOTS = solid(14, 16, <><circle cx="3.5" cy="8" r="1.25" /><circle cx="8" cy="8" r="1.25" /><circle cx="12.5" cy="8" r="1.25" /></>);
 const SAMPLE = "The tide turns here twice a day, and nobody stays to watch.";
 
 /* Up and Down walk a column of rows; Home and End jump to its ends. */
@@ -37,7 +38,7 @@ function walk(e: KeyboardEvent, rows: string) {
 /* Escape shuts a menu and hands focus back to its chip, so the keyboard keeps its place. */
 const shut = (chip: string) => (e: KeyboardEvent) => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
-  e.preventDefault(); e.stopPropagation(); closePops(); document.getElementById(chip)?.focus();
+  halt(e); closePops(); document.getElementById(chip)?.focus();
 };
 
 export function ShortsChips({ project }: { project: string }) {
@@ -54,15 +55,15 @@ function Chips({ project }: { project: string }) {
   return (
     <>
       <span class="pick">
-        <button class="chip sv" id="sh-voice" aria-haspopup="dialog" aria-expanded={C.pop === "sh-voice" ? "true" : "false"} aria-controls={C.pop === "sh-voice" ? "sh-voice-menu" : undefined}
+        <button class="chip sv" id="sh-voice" aria-haspopup="dialog" aria-expanded={C.pop === "sh-voice"} aria-controls={C.pop === "sh-voice" ? "sh-voice-menu" : undefined}
           aria-label={"Voice: " + word} title={(voice === NO_VOICE ? "Shorts from this project have no narration." : `Shorts from this project are narrated by ${ENGINE_NAME[engineOf(voice) as VoiceEngine]}, ${word}.`) + " Press to change."} onClick={pop("sh-voice")}>
-          {WAVE}<span>{word}</span>
+          {WAVE}<span class="chip-word">{word}</span>
         </button>
       </span>
       <span class="pick">
-        <button class="chip sv" id="sh-style" aria-haspopup="menu" aria-expanded={C.pop === "sh-style" ? "true" : "false"} aria-controls={C.pop === "sh-style" ? "sh-style-menu" : undefined}
+        <button class="chip sv" id="sh-style" aria-haspopup="menu" aria-expanded={C.pop === "sh-style"} aria-controls={C.pop === "sh-style" ? "sh-style-menu" : undefined}
           aria-label={"Style guide: " + style} title={(guide ? `Shorts from this project follow ${guide.name}.` : "Shorts from this project follow no guide.") + " Press to change."} onClick={pop("sh-style")}>
-          <GuideIcon /><span>{style}</span>
+          <GuideIcon /><span class="chip-word">{style}</span>
         </button>
       </span>
     </>
@@ -97,12 +98,12 @@ export function VoiceMenu({ project }: { project: string }) {
         <div class="pk-eh"><span>Voice model</span></div>
         <div class="pk-er-list" role="radiogroup" aria-label="Voice model" onKeyDown={(e) => walk(e, ".pk-er")}>
           {VOICE_ENGINES.map((e) => (
-            <button type="button" key={e} class={"pk-er" + (tab === e && on !== e ? " at" : "")} role="radio" aria-checked={on === e ? "true" : "false"} data-engine={e} onClick={() => openEngine(e)}>
+            <button type="button" key={e} class={"pk-er" + (tab === e && on !== e ? " at" : "")} role="radio" aria-checked={on === e} data-engine={e} onClick={() => openEngine(e)}>
               <span>{ENGINE_NAME[e]}</span>{TICK}
             </button>
           ))}
           <span class="sv-rule" role="separator" />
-          <button type="button" class="pk-er" role="radio" aria-checked={on === "none" ? "true" : "false"} data-engine="none" onClick={mute}>
+          <button type="button" class="pk-er" role="radio" aria-checked={on === "none"} data-engine="none" onClick={mute}>
             <span>No voice</span>{TICK}
           </button>
         </div>
@@ -113,11 +114,11 @@ export function VoiceMenu({ project }: { project: string }) {
             const mine = now?.owner === ownerOf(s.id) && !now.error, picked = s.id === chosen;
             return (
               <div class="sv-row" key={s.id}>
-                <button type="button" class={"sv-play" + (mine ? " on" : "")} aria-label={(mine ? "Stop " : "Hear ") + s.name} aria-pressed={mine ? "true" : "false"} title={mine ? "Stop" : "Hear it"}
+                <button type="button" class={"sv-play" + (mine ? " on" : "")} aria-label={(mine ? "Stop " : "Hear ") + s.name} aria-pressed={mine} title={mine ? "Stop" : "Hear it"}
                   onClick={() => speak(ownerOf(s.id), SAMPLE, { voice: s.id, tone: "normal", best_of: 1 })}>
                   {mine && now.loading ? <span class="pr-spin" aria-hidden="true" /> : mine ? STOP : PLAY}
                 </button>
-                <button type="button" class="pk-m" role="option" aria-selected={picked ? "true" : "false"} data-voice={s.id} onClick={() => choose(s.id)}>
+                <button type="button" class="pk-m" role="option" aria-selected={picked} data-voice={s.id} onClick={() => choose(s.id)}>
                   <span class="pk-m-t"><b>{s.name}</b>{TICK}{s.note && <small>{s.note}</small>}</span>
                 </button>
               </div>
@@ -169,8 +170,8 @@ function GuideRow({ g, on, open, pick, toggle, removed }: { g: Guide; on: boolea
   return (
     <div class={"gm-guide" + (open ? " open" : "")} ref={row}>
       <div class="gm-line">
-        <button type="button" class="opt" role="menuitemradio" aria-checked={on ? "true" : "false"} data-guide={g.id} onClick={pick}>{TICK}<span><b>{g.name}</b><small>{g.description}</small></span></button>
-        <button type="button" class={"icon gm-more" + (open ? " on" : "")} aria-label={(open ? "Hide what " : "Show what ") + g.name + " holds"} aria-expanded={open ? "true" : "false"} title={open ? "Hide details" : "Details, rename, delete"} onClick={toggle}>{DOTS}</button>
+        <button type="button" class="opt" role="menuitemradio" aria-checked={on} data-guide={g.id} onClick={pick}>{TICK}<span><b>{g.name}</b><small>{g.description}</small></span></button>
+        <button type="button" class={"icon gm-more" + (open ? " on" : "")} aria-label={(open ? "Hide what " : "Show what ") + g.name + " holds"} aria-expanded={open} title={open ? "Hide details" : "Details, rename, delete"} onClick={toggle}>{DOTS}</button>
       </div>
       <Grow open={open} cls="gm-grow">
         <div class="gm-info">
@@ -178,7 +179,7 @@ function GuideRow({ g, on, open, pick, toggle, removed }: { g: Guide; on: boolea
           {from && <p class="gm-from">{from}</p>}
           {mode === "rename" ? (
             <form class="gm-act" onSubmit={(e) => { e.preventDefault(); void rename(); }}>
-              <input class="field" ref={field} type="text" maxLength={48} aria-label="Guide name" value={name} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setMode(""); } }} />
+              <input class="field" ref={field} type="text" maxLength={48} aria-label="Guide name" value={name} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Escape") { halt(e); setMode(""); } }} />
               <button type="submit" class="pill sm main" disabled={busy || !name.trim()}>Save</button>
               <button type="button" class="pill sm" onClick={() => setMode("")}>Cancel</button>
             </form>
@@ -218,7 +219,7 @@ export function StyleMenu({ project }: { project: string }) {
     <div class="menu gm-menu" id="sh-style-menu" role="menu" aria-label="Style guide for this project's shorts" ref={root} onKeyDown={(e) => { shut("sh-style")(e); if (!(e.target as HTMLElement).closest("input")) walk(e, ".opt, .gm-more"); }}>
       <h5>Style guide</h5>
       <div class="gm-list">
-        <button type="button" class="opt" role="menuitemradio" aria-checked={!chosen ? "true" : "false"} data-guide="" onClick={() => pickGuide(project, "")}>{TICK}<span><b>Freeform</b><small>No guide. Say the look you want in your message.</small></span></button>
+        <button type="button" class="opt" role="menuitemradio" aria-checked={!chosen} data-guide="" onClick={() => pickGuide(project, "")}>{TICK}<span><b>Freeform</b><small>No guide. Say the look you want in your message.</small></span></button>
         {items.map((g) => <GuideRow key={g.id} g={g} on={g.id === chosen} open={open === g.id} pick={() => pickGuide(project, g.id)} toggle={() => setOpen(open === g.id ? "" : g.id)} removed={removed} />)}
         <Grow open={!!gone} cls="gm-grow">
           <p class="gm-gone" role="status">Deleted “{gone?.g.name}”<button type="button" class="linkish" onClick={() => void undo()}>Undo</button></p>
