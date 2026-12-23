@@ -1612,6 +1612,39 @@ struct TurnEnd {
     unfit: bool,
 }
 
+/// Tells the notes Claude writes for the user between its steps from its reasoning: both come as `thinking` blocks.
+/// Reasoning comes first in a response, and a note is a second such block right after it.
+#[derive(Default)]
+struct Notes {
+    /// the response whose last whole block was a `thinking` one
+    after: String,
+    /// the same for the blocks as they stream: the last was a `thinking` one, and the open one is a note
+    streamed: bool,
+    open: bool,
+}
+
+/// What Claude's service puts in place of a note when the response was cut short.
+const NOTE_CUT: &str = "This part of the response was interrupted before it finished.";
+
+impl Notes {
+    fn starts(&mut self, block: &Value) {
+        let thinking = block["type"] == "thinking";
+        self.open = thinking && self.streamed;
+        self.streamed = thinking;
+    }
+
+    fn is_note(&mut self, response: &Value, block: &Value) -> bool {
+        let id = response.as_str().unwrap_or("");
+        if block["type"] != "thinking" {
+            self.after.clear();
+            return false;
+        }
+        let second = !id.is_empty() && self.after == id;
+        self.after = id.to_string();
+        second && block["thinking"].as_str().is_some_and(|t| !t.trim().is_empty() && t.trim() != NOTE_CUT)
+    }
+}
+
 struct LiveTurn<'a> {
     tp: &'a TurnProc,
     message: &'a str,
@@ -6943,6 +6976,7 @@ impl Agent {
         let mut cut_said = false;
         let mut claude_open = HashSet::new();
         let mut claude_model: Option<String> = None;
+        let mut notes = Notes::default();
         for raw in lines {
             if std::mem::take(&mut first) {
                 on_first();
@@ -7083,6 +7117,7 @@ impl Agent {
                     let ev = &e["event"];
                     match ev["type"].as_str().unwrap_or("") {
                         "message_start" => {
+                            (notes.streamed, notes.open) = (false, false);
                             if let Some(m) = ev["message"]["model"].as_str().filter(|m| !m.is_empty())
                                 && claude_model.as_deref() != Some(m)
                             {
@@ -7090,7 +7125,14 @@ impl Agent {
                                 claude_model = Some(m.to_string());
                             }
                         }
-                        "content_block_start" if ev["content_block"]["type"] == "thinking" => self.put_thinking_tokens(0),
+                        "content_block_start" => {
+                            notes.starts(&ev["content_block"]);
+                            if ev["content_block"]["type"] == "thinking" && !notes.open {
+                                self.put_thinking_tokens(0);
+                            }
+                        }
+                        // shown when it is whole (`is_note`): it is a sentence or two
+                        "content_block_delta" if notes.open => {}
                         "content_block_delta" if ev["delta"]["type"] == "thinking_delta" => {
                             if let Some(piece) = ev["delta"]["thinking"].as_str().or_else(|| ev["delta"]["text"].as_str()).filter(|s| !s.is_empty()) {
                                 self.put_thinking_delta(piece);
@@ -7125,7 +7167,12 @@ impl Agent {
                         });
                     }
                     for b in e["message"]["content"].as_array().into_iter().flatten() {
+                        let note = notes.is_note(&e["message"]["id"], b);
                         match b["type"].as_str().unwrap_or("") {
+                            "thinking" if note => {
+                                self.flush_thinking();
+                                self.put("text", json!({"text": b["thinking"]}));
+                            }
                             "thinking" => {
                                 if let Some(th) = b["thinking"].as_str().or_else(|| b["text"].as_str()).filter(|t| !t.trim().is_empty()) {
                                     self.put_thinking(th);

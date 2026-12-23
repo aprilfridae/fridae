@@ -4045,6 +4045,43 @@ fn a_result_about_old_background_work_does_not_end_the_turn() {
     remove_agent(&a.id.clone());
 }
 
+/// One response of Claude's as the CLI prints it: each block as it streams, then whole.
+#[cfg(test)]
+fn claude_response(id: &str, blocks: &[Value]) -> Vec<Value> {
+    let mut out = vec![json!({"type": "stream_event", "event": {"type": "message_start", "message": {"id": id}}})];
+    for b in blocks {
+        let kind = b["type"].as_str().unwrap();
+        out.push(json!({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": kind}}}));
+        if let Some(text) = b[kind].as_str().filter(|t| !t.is_empty()) {
+            out.push(json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": format!("{kind}_delta"), kind: text}}}));
+        }
+        out.push(json!({"type": "assistant", "message": {"id": id, "content": [b]}}));
+    }
+    out
+}
+
+#[test]
+fn a_note_claude_writes_for_the_user_between_steps_is_shown_as_its_words() {
+    let a = steerable_chat("Asked in the middle");
+    let (thought, step) = (|t: &str| json!({"type": "thinking", "thinking": t}), json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}));
+    let mut lines = vec![json!({"type": "command_lifecycle", "command_uuid": "m-1", "state": "started"})];
+    // reasoning, then the note; the reasoning may come empty
+    lines.extend(claude_response("r1", &[thought("They ask about the plan."), thought("155 of 159 are done."), step.clone()]));
+    lines.extend(claude_response("r2", &[thought(""), thought("The last four need a second player."), step.clone()]));
+    // reasoning alone stays reasoning, also right after another response's
+    lines.extend(claude_response("r3", &[thought("Checking the list.")]));
+    lines.extend(claude_response("r4", &[thought("Still checking."), step.clone()]));
+    // what stands in for a note that was cut short is none
+    lines.extend(claude_response("r5", &[thought("One more."), thought("This part of the response was interrupted before it finished.")]));
+    claude_prints(&a, &lines);
+    a.flush_deltas();
+    let said = |kind: &str| log_of(&a).into_iter().filter(|(k, _)| k == kind).map(|(_, t)| t).collect::<Vec<_>>();
+    assert_eq!(said("text"), ["155 of 159 are done.", "The last four need a second player."]);
+    assert_eq!(said("thinking")[..4], ["They ask about the plan.", "Checking the list.", "Still checking.", "One more."]);
+    assert!(!said("text").iter().any(|t| t.contains("interrupted")));
+    remove_agent(&a.id.clone());
+}
+
 #[test]
 fn a_chat_woken_by_background_work_still_takes_its_result() {
     let a = steerable_chat("Woken");
