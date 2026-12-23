@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { BUSY_MS, Pace, onStill, still } from "../motion";
+import { elapsed } from "../util";
 
 type Atom = { c: HTMLCanvasElement; w: number; h: number; variant: "full" | "mini" | "dots"; run: boolean; vis: boolean; drawn: boolean; born: number };
 const atoms = new Set<Atom>(), atomByEl = new WeakMap<Element, Atom>();
@@ -414,7 +415,7 @@ export function Stars({ run = true, size = 24, width, height, variant = "full" }
   return <canvas class="stars" ref={ref} style={{ width: w + "px", height: h + "px" }} aria-hidden="true" />;
 }
 
-const took = (since: number) => { const s = Math.max(0, Math.floor((Date.now() - since) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
+const took = (since: number) => elapsed((Date.now() - since) / 1000);
 const FADE = 300;
 export function NowLine({ on, text, tip, since }: { on: boolean; text: string; tip?: string; since: number }) {
   const [gone, setGone] = useState(!on), [, again] = useState(0);

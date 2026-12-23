@@ -10,6 +10,11 @@ export function ago(ts: number) {
   if (s < 86400 * 7) return Math.round(s / 86400) + " d ago";
   return new Date(ts * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 }
+/** How long something has been going: "26s", "4m 26s", "20h 4m 26s". */
+export const elapsed = (secs: number) => {
+  const s = Math.max(0, Math.floor(secs)), m = Math.floor(s / 60), h = Math.floor(m / 60);
+  return (h ? `${h}h ` : "") + (m ? `${m % 60}m ` : "") + `${s % 60}s`;
+};
 export const fmtTokens = (n: number) => (n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n));
 export async function post(path: string, body?: unknown): Promise<any> {
   try { return await api(path, body); } catch { return { ok: false, error: "Could not reach the app." }; }
