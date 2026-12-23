@@ -1150,12 +1150,6 @@ fn readable(s: &TcpStream, ms: i32) -> io::Result<bool> {
     }
 }
 
-/// (Elsewhere the network side is not used: a read simply waits.)
-#[cfg(not(any(windows, unix)))]
-fn readable(_: &TcpStream, _: i32) -> io::Result<bool> {
-    Ok(true)
-}
-
 impl Write for Watched {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> { self.s.write(buf) }
     fn flush(&mut self) -> io::Result<()> { self.s.flush() }
@@ -1211,14 +1205,12 @@ pub fn stop_for_exit() {
 }
 
 /// How messages name this system.
-#[cfg(any(windows, unix))]
 fn system_name() -> &'static str {
     if cfg!(windows) { "Windows" } else if cfg!(target_os = "macos") { "Your Mac" } else { "This computer" }
 }
 
 /// The first port of `ports` that opens on `ip`. A port taken by another program, or one the system keeps back (it
 /// answers "access denied" for those), is passed over.
-#[cfg(any(windows, unix))]
 fn bind_first(ip: &str, ports: std::ops::RangeInclusive<u16>) -> Result<TcpListener> {
     let (first, last) = (*ports.start(), *ports.end());
     let mut denied = false;
@@ -1239,7 +1231,6 @@ fn bind_first(ip: &str, ports: std::ops::RangeInclusive<u16>) -> Result<TcpListe
 
 /// Listen on `ip` (the first free port of `ports`) and answer "who is there" on UDP `discover`. The second value is a
 /// warning when only finding failed: pairing by address still works then.
-#[cfg(any(windows, unix))]
 pub fn listen(ctx: Arc<Ctx>, cert: &cert::Cert, ip: &str, ports: std::ops::RangeInclusive<u16>, discover: Option<u16>) -> Result<(Listener, Option<String>)> {
     let cred = tls_for(cert)?;
     let tcp = bind_first(ip, ports)?;
@@ -1373,26 +1364,21 @@ pub fn start() {
 fn turn_on(st: &mut State) {
     if st.on.is_some() { return; }
     st.error = None;
-    #[cfg(any(windows, unix))]
-    {
-        let cert = match cert::load_or_make(&rc::dir(), KEY_NAME) {
-            Ok(c) => c,
-            Err(e) => return st.error = Some(e),
-        };
-        let me = rc::identity();
-        let ctx = Arc::new(Ctx {
-            pairing: PAIRING.clone(), fp: cert.fp.clone(), id: me.text("id").into(),
-            name: Box::new(|| rc::identity().text("name").into()),
-            backend: Box::new(crate::server::local), read_limit: READ_LIMIT,
-            offered: Box::new(|o| crate::remote_client::take_offer(crate::remote_client::book(), o)),
-        });
-        match listen(ctx, &cert, "0.0.0.0", LISTEN_PORT..=LISTEN_PORT + 9, Some(DISCOVER_PORT)) {
-            Ok((l, warning)) => (st.on, st.fp, st.error) = (Some(l), Some(cert.fp), warning),
-            Err(e) => st.error = Some(e),
-        }
+    let cert = match cert::load_or_make(&rc::dir(), KEY_NAME) {
+        Ok(c) => c,
+        Err(e) => return st.error = Some(e),
+    };
+    let me = rc::identity();
+    let ctx = Arc::new(Ctx {
+        pairing: PAIRING.clone(), fp: cert.fp.clone(), id: me.text("id").into(),
+        name: Box::new(|| rc::identity().text("name").into()),
+        backend: Box::new(crate::server::local), read_limit: READ_LIMIT,
+        offered: Box::new(|o| crate::remote_client::take_offer(crate::remote_client::book(), o)),
+    });
+    match listen(ctx, &cert, "0.0.0.0", LISTEN_PORT..=LISTEN_PORT + 9, Some(DISCOVER_PORT)) {
+        Ok((l, warning)) => (st.on, st.fp, st.error) = (Some(l), Some(cert.fp), warning),
+        Err(e) => st.error = Some(e),
     }
-    #[cfg(not(any(windows, unix)))]
-    { st.error = Some(rc::NOT_HERE.into()); }
 }
 
 fn turn_off(st: &mut State) {

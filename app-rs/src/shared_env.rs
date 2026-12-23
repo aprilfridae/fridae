@@ -208,7 +208,7 @@ fn discover() -> Vec<(String, String)> {
     if let Some(t) = pat {
         set("GITHUB_PERSONAL_ACCESS_TOKEN", t);
     }
-    for key in paths::all_provider_keys() {
+    for &key in paths::all_provider_keys() {
         if let Some(v) = env::var(key).ok().nonblank() {
             set(key, v);
         }
@@ -377,7 +377,7 @@ fn allowed_key(key: &str, ai: Option<&str>, keys_switch: bool) -> bool {
     {
         return false;
     }
-    let is_provider = paths::all_provider_keys_slice().iter().any(|pk| key.eq_ignore_ascii_case(pk));
+    let is_provider = paths::all_provider_keys().iter().any(|pk| key.eq_ignore_ascii_case(pk));
     if is_provider {
         return match ai {
             None => true,

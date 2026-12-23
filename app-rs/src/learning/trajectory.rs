@@ -89,11 +89,6 @@ fn push_traj_failures(out: &mut String, ctx: &TrajectoryContext, tail_len: usize
     }
 }
 
-/// Formats a chat log into a compact transcript excerpt suitable for trajectory synthesis.
-pub fn format_transcript(log: &[Value]) -> String {
-    validate::span_of(log, 0).context
-}
-
 /// Builds a focused, bounded (`<= 24_000` chars) mid-run consolidation prompt asking the fast reviewer
 /// model ONLY for sanitized working-memory `notepad_updates` (never skills, patches, or notes while the
 /// trajectory is still unverified).
@@ -322,7 +317,7 @@ fn run_trajectory_sync_in(know: &Path, ctx: TrajectoryContext, log: Vec<Value>, 
     };
     // Always preserve `reviewer_writer`'s chosen smaller reviewer model (never overwrite with the chat's primary model).
     let Some(writer) = review::reviewer_writer(&base) else { return };
-    let transcript = format_transcript(&log);
+    let transcript = validate::span_of(&log, 0).context;
     let (editable_ids, prompt) = if ctx.verified_passed {
         let editable_ids: Vec<String> = review::partition_loaded_skills(know, &ctx.loaded_skills).0.into_iter().map(|(id, _)| id).collect();
         let existing_skills: Vec<String> = crate::skills::names(ctx.project.as_deref()).into_iter().filter_map(|v| v.owned("id")).collect();

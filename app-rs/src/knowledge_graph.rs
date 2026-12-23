@@ -254,7 +254,7 @@ fn build(sources: &[Source], notes: &[Found]) -> (Value, HashMap<String, Value>)
         let p = &n.place;
         let (mut made_by, mut uses, mut state) = (None, 0, "active");
         if let Some((made, skills)) = learned.get(n.source).and_then(|l| l.as_ref())
-            && let Some(key) = crate::skill_usage::learned_key(&sources[n.source].root, &n.path)
+            && let Some(key) = crate::skill_usage::key_of(&sources[n.source].root, &n.path)
         {
             made_by = made.get(&key).cloned();
             if let Some(it) = skills.get(&key) {

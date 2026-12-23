@@ -34,7 +34,6 @@ fn refuse(code: u16, why: &str) -> Reply { reply(code, serde_json::to_vec(&json!
 fn not_found() -> Reply { reply(404, br#"{"error":"not found"}"#.to_vec(), "application/json") }
 pub fn forbidden() -> Reply { reply(403, br#"{"error":"forbidden"}"#.to_vec(), "application/json") }
 fn json_ok() -> Reply { send_json(ok_json()) }
-fn json_err(why: impl AsRef<str>) -> Reply { send_json(rc::err_json(why)) }
 fn ok_if(ok: bool) -> Value { json!({"ok": ok}) }
 fn ok_err<E: AsRef<str>>(r: Result<(), E>) -> Value { r.map_or_else(err_json, |()| ok_json()) }
 fn gone() -> Value { err_json("That chat is gone.") }
@@ -550,7 +549,7 @@ fn events_json_bytes(evs: &[agents::BusEvent], boot: &str) -> Vec<u8> {
 }
 
 fn get(path: &str, url: &str) -> Reply {
-    if let Some(e) = crate::extensions::blocked(path, &Value::Null) { return json_err(e); }
+    if let Some(e) = crate::extensions::blocked(path, &Value::Null) { return send_json(rc::err_json(e)); }
     match path {
         "/api/events" => {
             let after = number(url, "after").unwrap_or(0);
@@ -928,7 +927,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         "/api/theme-now" => crate::app_mcp::events::report_theme(body),
         "/api/user-theme" => crate::user_theme::handle_post(body),
         "/api/memory" => crate::memory::api_post(body),
-        "/api/memory/sync" => crate::memory::sync::handle_sync_post(body),
+        "/api/memory/sync" => crate::memory::sync::handle_sync_post(crate::memory::MemoryStore::shared(), body),
         "/api/skills" => crate::skills::api_post(body),
         "/api/promo" => promo::act(body),
         "/api/promo-engine" => promo::engine(body),
@@ -1315,7 +1314,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         }
         "/api/open-chat" => {
             let recent = body["recent"] == true;
-            let agent = agents::open_chat_for_page(&text_of("id"), recent);
+            let agent = agents::open_chat_inner(&text_of("id"), false, recent);
             let snapshot = agent.as_ref().map(|a| a.page_snapshot(recent));
             json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "snapshot": snapshot})
         }
@@ -1471,7 +1470,7 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
         }),
         "/api/reveal" => {
             let p = text_of("path");
-            ok_if(may_reveal(&p) && promo::reveal_path(&p))
+            ok_if(may_reveal_in(&p, &reveal_roots()) && promo::reveal_path(&p))
         }
         "/api/tasks" => {
             let res = crate::task_queue::handle_post(body);
@@ -1500,7 +1499,6 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
 /// Whether `/api/reveal` may show `path`: a file or folder on this computer's own disks (looked at before anything
 /// touches it, `paths::on_local_disk`) that is there and, links followed, inside the user's home, a known project or
 /// one of the app's own folders. Anything else is not even looked up, so the page can't ask what exists elsewhere.
-fn may_reveal(path: &str) -> bool { may_reveal_in(path, &reveal_roots()) }
 
 fn reveal_roots() -> Vec<PathBuf> {
     let mut roots = vec![paths::home_dir(), PATHS.home.clone(), PATHS.work.clone(), paths::private_dir()];

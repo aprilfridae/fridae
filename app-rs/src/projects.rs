@@ -641,11 +641,6 @@ pub(crate) fn to_trash(dir: &Path) -> Result {
     }
 }
 
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn to_trash(_dir: &Path) -> Result {
-    Err("Fridae cannot move folders to the Trash here. Remove the project from Fridae, then delete its folder yourself.".into())
-}
-
 pub fn create(name: &str, parent: Option<&str>, git: bool, kind: Option<&str>) -> Result<Value> {
     check_kind(kind)?;
     let asked = kind_word(kind);

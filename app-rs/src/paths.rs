@@ -337,11 +337,6 @@ pub fn leader_exited(pid: u32, limit: Duration) -> bool {
         unsafe { CloseHandle(h) };
         exited
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = (pid, limit);
-        true
-    }
 }
 
 /// Stall timeout with no output (longer than the 15-minute `MCP_TOOL_TIMEOUT`).
@@ -593,7 +588,7 @@ pub const COMMON_SECRET_ENV_VARS: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "FRID
 pub const SHELL_INJECTED_VARS: [&str; 8] = ["BASH_ENV", "ENV", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE"];
 
 /// Cached deduplicated list of every provider API key across all configured AIs.
-pub fn all_provider_keys_slice() -> &'static [&'static str] {
+pub fn all_provider_keys() -> &'static [&'static str] {
     static KEYS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
         let mut out = Vec::new();
         for ai in AIS {
@@ -608,11 +603,6 @@ pub fn all_provider_keys_slice() -> &'static [&'static str] {
     &KEYS
 }
 
-/// Every provider API key across all configured AIs (deduplicated).
-pub fn all_provider_keys() -> Vec<&'static str> {
-    all_provider_keys_slice().to_vec()
-}
-
 /// Setup switch "Use API keys from my environment" (off by default).
 pub fn env_keys_on() -> bool {
     setting_with("use_env_keys", |v| v.and_then(Value::as_bool).unwrap_or(false))
@@ -623,16 +613,12 @@ pub fn is_secret_or_shell_env(key: &str) -> bool {
     shell_injected(key)
         || CLAUDE_SESSION_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
         || COMMON_SECRET_ENV_VARS.iter().any(|k| key.eq_ignore_ascii_case(k))
-        || all_provider_keys_slice().iter().any(|pk| key.eq_ignore_ascii_case(pk))
+        || all_provider_keys().iter().any(|pk| key.eq_ignore_ascii_case(pk))
         || (key.len() >= 9 && key.as_bytes()[..9].eq_ignore_ascii_case(b"OPENCODE_"))
 }
 
 /// Whether `key` is stripped from `ai`'s environment (OpenCode always drops provider keys).
-pub fn env_dropped(key: &str, ai: &str) -> bool {
-    env_dropped_with(key, ai, env_keys_on())
-}
-
-fn env_dropped_with(key: &str, ai: &str, keys_switch: bool) -> bool {
+pub fn env_dropped(key: &str, ai: &str, keys_switch: bool) -> bool {
     if keys_switch && ai != "opencode" && plan_keys(ai).iter().any(|pk| key.eq_ignore_ascii_case(pk)) {
         return false;
     }
@@ -668,7 +654,7 @@ fn strip_secret_env_except(cmd: &mut Command, keep: &[&str]) {
             cmd.env_remove(k);
         }
     }
-    for &k in all_provider_keys_slice() {
+    for &k in all_provider_keys() {
         if !kept(k) {
             cmd.env_remove(k);
         }

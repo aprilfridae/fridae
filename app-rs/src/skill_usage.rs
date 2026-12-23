@@ -159,7 +159,7 @@ fn made_by_of(by: &str) -> String {
 
 fn key_path(know: &Path, key: &str) -> PathBuf { know.join(key.replace('/', MAIN_SEPARATOR_STR)) }
 
-fn key_of(know: &Path, path: &Path) -> Option<String> {
+pub(crate) fn key_of(know: &Path, path: &Path) -> Option<String> {
     let dir = if path.file_name().is_some_and(|n| n == "SKILL.md") { path.parent()? } else { path };
     let rel: PathBuf = match dir.strip_prefix(know) {
         Ok(r) => r.to_path_buf(),
@@ -207,8 +207,6 @@ pub(crate) fn learned_in(know: &Path) -> (HashMap<String, String>, BTreeMap<Stri
     });
     (made, load_in(know).skills)
 }
-
-pub(crate) fn learned_key(know: &Path, path: &Path) -> Option<String> { key_of(know, path) }
 
 pub(crate) fn learned_files(know: &Path) -> [PathBuf; 2] {
     [know.join(LEARN_DIR).join("ledger.jsonl"), file_in(know)]

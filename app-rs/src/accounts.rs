@@ -9,7 +9,6 @@ pub const TRY_AGAIN: f64 = 3600.0;
 pub const KEYCHAIN: &str = "fridae.keychain-db";
 pub const KEPT_FROM_SECOND: [&str; 3] = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"];
 
-const GEMINI_ADDED_HERE: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 const KEYCHAIN_KEY: &str = ".fridae-keychain-key";
 const KEYCHAIN_LIST_FILE: &str = "com.apple.security.plist";
 const SECURITY_LIMIT: Duration = secs(5);
@@ -205,11 +204,7 @@ pub fn stand_in_now() -> Option<StandIn> { STAND_IN.with(|s| s.borrow().clone())
 pub fn stand_in_here(given: &StandIn) { STAND_IN.with(|s| *s.borrow_mut() = Some(given.clone())); }
 
 pub fn offered(ai: &str) -> bool {
-    match ai { "claude" | "chatgpt" | "opencode" => true, "cursor" => crate::caps::available(ai), "gemini" => GEMINI_ADDED_HERE, _ => false }
-}
-
-pub fn not_offered_why(ai: &str) -> Option<&'static str> {
-    (ai == "gemini" && !GEMINI_ADDED_HERE).then_some("A second Gemini account isn't available on Linux yet: it could share the sign-in of your own.")
+    match ai { "claude" | "chatgpt" | "opencode" | "gemini" => true, "cursor" => crate::caps::available(ai), _ => false }
 }
 
 fn random_bytes(bytes: &mut [u8]) -> bool {
@@ -828,8 +823,6 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
         }
         if made != listed { write_marker(dir, &made); }
     }
-    #[cfg(not(any(unix, windows)))]
-    let _ = (users, names);
 }
 
 /// Make the home folders leading to a nested link (for example `.config/gh`) without following links out of it.
@@ -1385,7 +1378,7 @@ pub fn state() -> Value {
         }).collect();
         let left: Vec<String> = if has_left { left(ai).iter().map(|d| d.shown()).collect() } else { Vec::new() };
         let own_used = if has_used { used_until_of(ai, None, now) } else { None };
-        out.insert(ai.to_string(), json!({"offered": offered(ai), "why_not": not_offered_why(ai), "used": own_used, "accounts": accounts, "left": left, "most": MOST}));
+        out.insert(ai.to_string(), json!({"offered": offered(ai), "why_not": null, "used": own_used, "accounts": accounts, "left": left, "most": MOST}));
     }
     Value::Object(out)
 }
@@ -1653,8 +1646,7 @@ mod tests {
     fn offered_per_ai() {
         assert!(offered("claude"));
         assert!(offered("gemini"), "Gemini's added accounts are offered everywhere: a keychain of their own on a Mac, a token file of their own on Windows and Linux");
-        assert_eq!(not_offered_why("gemini").is_some(), !offered("gemini"), "where it is not offered the window says why");
-        assert_eq!(not_offered_why("claude"), None);
+        assert!(offered("gemini") && offered("claude"));
         assert!(offered("cursor") == crate::caps::available("cursor") && offered("opencode") && !offered(""));
         assert_eq!(state()["claude"]["offered"], true);
         assert_eq!(state()["gemini"]["offered"], offered("gemini"), "the page is told what is offered here");

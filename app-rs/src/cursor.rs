@@ -110,15 +110,8 @@ fn plain_session(session: &str) -> bool {
 }
 
 /// True if Cursor has a saved chat (either per-message `chats/*/<id>` or ACP `acp-sessions/<id>/store.db`).
-pub fn chat_saved(session: &str) -> bool {
-    chat_saved_in(&config_dir(), session)
-}
-
 pub fn chat_saved_for(session: &str, profile: Option<&Path>) -> bool {
-    match profile {
-        Some(dir) => chat_saved_in(&dir.join("config"), session),
-        None => chat_saved(session),
-    }
+    chat_saved_in(&profile.map_or_else(config_dir, |dir| dir.join("config")), session)
 }
 
 fn chat_saved_in(config: &Path, session: &str) -> bool {

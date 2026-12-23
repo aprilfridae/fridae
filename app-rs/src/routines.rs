@@ -1783,7 +1783,7 @@ pub fn start_watcher() {
             }
             // Dispatch each due routine on its own worker thread so slow pre-checks or git worktrees never block other routines.
             for (id, trigger) in due_ids {
-                thread::spawn(move || { let _ = dispatch_routine(&id, &trigger); });
+                thread::spawn(move || { let _ = dispatch_routine(&id, &trigger, None); });
             }
         }
     });
@@ -1821,7 +1821,7 @@ pub fn find_by_id_or_name(raw: &str) -> Option<Routine> {
 
 fn trigger_manual_with(id: &str, extra_prompt: Option<String>) -> Value {
     if id.is_empty() { return err_json("Routine not found."); }
-    match dispatch_routine_with(id, "manual", extra_prompt) {
+    match dispatch_routine(id, "manual", extra_prompt) {
         Ok(()) => api_get(),
         Err(e) => err_json(e),
     }
@@ -2050,11 +2050,7 @@ impl Drop for RunChat {
     fn drop(&mut self) { agents::remove_agent(&self.0); }
 }
 
-fn dispatch_routine(id: &str, trigger: &str) -> Result {
-    dispatch_routine_with(id, trigger, None)
-}
-
-fn dispatch_routine_with(id: &str, trigger: &str, extra_prompt: Option<String>) -> Result {
+fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Result {
     let now = paths::now_secs();
     let root = dir();
 

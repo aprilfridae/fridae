@@ -913,10 +913,10 @@ fn stop_is_confirmed_a_turn_that_ignores_it_is_killed_after_the_wait_and_said() 
 
 #[test]
 fn claudes_deny_rules_are_absolute_on_every_system() {
-    assert_eq!(claude_edit_rule("/Users/a/Documents/Fridae Studios/config.json", false, false), "Edit(//Users/a/Documents/Fridae Studios/config.json)");
-    assert_eq!(claude_edit_rule("/Users/a/Documents/Fridae Studios/work/chats", true, false), "Edit(//Users/a/Documents/Fridae Studios/work/chats/**)");
-    assert_eq!(claude_edit_rule(r"C:\Users\a\Documents\Fridae Studios\config.json", false, true), "Edit(//c/Users/a/Documents/Fridae Studios/config.json)");
-    assert_eq!(claude_edit_rule(r"D:\Fridae\work\processes", true, true), "Edit(//d/Fridae/work/processes/**)");
+    assert_eq!(claude_rule("Edit", "/Users/a/Documents/Fridae Studios/config.json", false, false), "Edit(//Users/a/Documents/Fridae Studios/config.json)");
+    assert_eq!(claude_rule("Edit", "/Users/a/Documents/Fridae Studios/work/chats", true, false), "Edit(//Users/a/Documents/Fridae Studios/work/chats/**)");
+    assert_eq!(claude_rule("Edit", r"C:\Users\a\Documents\Fridae Studios\config.json", false, true), "Edit(//c/Users/a/Documents/Fridae Studios/config.json)");
+    assert_eq!(claude_rule("Edit", r"D:\Fridae\work\processes", true, true), "Edit(//d/Fridae/work/processes/**)");
     for r in claude_denied() {
         assert!(r.starts_with("Edit(//") || r.starts_with("Read(//"), "{r}");
     }
@@ -1013,7 +1013,7 @@ fn a_failed_sign_in_with_a_kept_key_names_the_switch() {
     assert_eq!(open.len(), 1, "a is still running");
     claude_open_tools(&json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a"}]}}), &mut open);
     assert!(open.is_empty());
-    assert!(crate::paths::env_dropped("OPENAI_API_KEY", "opencode") && crate::paths::env_dropped("ANTHROPIC_API_KEY", "opencode"), "whatever the switch says");
+    assert!(crate::paths::env_dropped("OPENAI_API_KEY", "opencode", crate::paths::env_keys_on()) && crate::paths::env_dropped("ANTHROPIC_API_KEY", "opencode", crate::paths::env_keys_on()), "whatever the switch says");
     for k in ["BASH_FUNC_echo%%", "BASH_ENV", "ENV", "CDPATH", "PS4"] {
         assert!(crate::paths::shell_injected(k), "{k}");
     }
@@ -1027,10 +1027,10 @@ fn the_switch_decides_whether_provider_keys_reach_an_ai() {
     let was = paths::env_keys_on();
     for on in [false, true] {
         paths::update_config(|c| c.insert("use_env_keys".into(), json!(on)));
-        assert!(paths::env_dropped("CLAUDECODE", "claude") && paths::env_dropped("CLAUDE_CODE_SESSION_ID", "chatgpt"));
-        assert_eq!(paths::env_dropped("ANTHROPIC_API_KEY", "claude"), !on);
-        assert_eq!(paths::env_dropped("ANTHROPIC_AUTH_TOKEN", "claude"), !on);
-        assert!(!paths::env_dropped("ANTHROPIC_BASE_URL", "claude"));
+        assert!(paths::env_dropped("CLAUDECODE", "claude", paths::env_keys_on()) && paths::env_dropped("CLAUDE_CODE_SESSION_ID", "chatgpt", paths::env_keys_on()));
+        assert_eq!(paths::env_dropped("ANTHROPIC_API_KEY", "claude", paths::env_keys_on()), !on);
+        assert_eq!(paths::env_dropped("ANTHROPIC_AUTH_TOKEN", "claude", paths::env_keys_on()), !on);
+        assert!(!paths::env_dropped("ANTHROPIC_BASE_URL", "claude", paths::env_keys_on()));
     }
     paths::update_config(|c| c.insert("use_env_keys".into(), json!(was)));
 }
@@ -1962,12 +1962,12 @@ fn stop_at_the_step(a: &Arc<Agent>, first: impl FnOnce(&Arc<Agent>) + Send + 'st
 fn a_hand_over_too_long_to_go_whole_keeps_its_newest_part_word_for_word_beside_a_summary() {
     // a chat that fits goes whole, as before: there is nothing to summarise, and nobody is asked
     let short = [json!({"kind": "user", "text": "Make a door"}), json!({"kind": "text", "text": "Done: the door opens."})];
-    let (text, due) = handover_plan(&short, "Claude", HANDOVER_CAP);
+    let (text, due) = handover_plan(&short, "Claude", HANDOVER_CAP, None);
     assert!(due.is_none());
     assert_eq!(text, handover_text(&short, "Claude", HANDOVER_CAP));
     // a long one: what goes when nobody writes a summary is the hand-over as it was, to the letter
     let log = long_chat();
-    let (text, due) = handover_plan(&log, "Gemini", HANDOVER_CAP);
+    let (text, due) = handover_plan(&log, "Gemini", HANDOVER_CAP, None);
     assert_eq!(text, handover_text(&log, "Gemini", HANDOVER_CAP));
     assert!(text.contains("; the oldest messages are left out"));
     let due = due.expect("older messages were left out: a summary can take their place");

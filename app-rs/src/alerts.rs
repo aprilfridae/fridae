@@ -175,9 +175,6 @@ fn notify(title: &str, body: &str, _chat: &str) {
     });
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-fn notify(_title: &str, _body: &str, _chat: &str) {}
-
 /// The Mac: UNUserNotificationCenter, spoken to through the Objective-C runtime. Only an app with a bundle identifier
 /// may use it (the packaged Fridae.app has one; a copy run from a build folder does not, and gets no notifications).
 /// Permission is asked once, the first time an alert would be shown; a "no" is the user's, and alerts then simply

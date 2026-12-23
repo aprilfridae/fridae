@@ -340,12 +340,6 @@ fn protect(plain: &[u8], dir: &Path) -> Option<Vec<u8>> { sealed::seal(plain, di
 #[cfg(unix)]
 fn unprotect(blob: &[u8], dir: &Path) -> Option<Vec<u8>> { sealed::open(blob, dir) }
 
-/// Elsewhere there is nothing to keep a token safe with, so none is kept (pairing says `remote_common::NOT_HERE`).
-#[cfg(not(any(windows, unix)))]
-fn protect(_plain: &[u8], _dir: &Path) -> Option<Vec<u8>> { None }
-#[cfg(not(any(windows, unix)))]
-fn unprotect(_blob: &[u8], _dir: &Path) -> Option<Vec<u8>> { None }
-
 // ---- the pinned connection and a small HTTP/1.1 client ----
 
 /// Why a call to another computer did not get an answer.
@@ -636,7 +630,6 @@ fn address(addr: &str, port: Option<u16>) -> (String, u16) {
 
 /// Validates target address/port (and optional pairing code) and performs the `/remote/hello` handshake (pinned when `fp` is given).
 fn hello_host(body: &Value, code: Option<&str>) -> Result<(String, u16, String, Value), Value> {
-    if !rc::SUPPORTED { return Err(rc::err_json(rc::NOT_HERE)); }
     let port = body["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0);
     let (addr, port) = address(body.text("addr"), port);
     if addr.is_empty() { return Err(rc::err_json("Type the other computer's name or address.")); }
@@ -904,7 +897,7 @@ pub fn check_all(book: &Book) {
 pub(crate) fn check_all_with_rediscover(book: &Book, me_id: &str, wait: Duration, find_wait: Duration, targets: &[SocketAddr], force_rediscover: bool) {
     check_all_within(book, wait);
     let before = book.endpoints();
-    if !rc::SUPPORTED || targets.is_empty() || before.iter().all(|(_, _, _, online)| *online) {
+    if targets.is_empty() || before.iter().all(|(_, _, _, online)| *online) {
         return;
     }
     let due = {
@@ -1102,11 +1095,6 @@ fn container_bridge(name: &str) -> bool {
     ["docker", "br-", "veth", "virbr", "cni", "podman", "lxcbr", "lxdbr", "flannel"].iter().any(|p| name.starts_with(p))
 }
 
-#[cfg(not(any(windows, unix)))]
-fn directed_broadcasts() -> Vec<[u8; 4]> {
-    vec![]
-}
-
 // ---- the page's API and the server's forwarding ----
 
 /// GET /api/remote/machines
@@ -1118,12 +1106,7 @@ pub fn api_machines() -> Value {
 /// POST /api/remote/discover | pair | forget
 pub fn api_post(path: &str, body: &Value) -> Value {
     match path {
-        "/api/remote/discover" => {
-            if !rc::SUPPORTED {
-                return json!({"found": [], "error": rc::NOT_HERE});
-            }
-            discover_on(book(), rc::identity().text("id"), "0.0.0.0:0", &broadcast_targets(), FIND_WAIT)
-        }
+        "/api/remote/discover" => discover_on(book(), rc::identity().text("id"), "0.0.0.0:0", &broadcast_targets(), FIND_WAIT),
         "/api/remote/pair" => {
             let me = rc::identity();
             let answer = pair_with(book(), &me, body);

@@ -198,12 +198,8 @@ fn app_start() -> Option<String> {
     None
 }
 
-/// The page's server and what runs beside it. The page's address.
-fn app_services() -> String {
-    app_services_with_web(None).expect("could not open a local port").0
-}
-
-fn app_services_with_web(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, Option<Arc<web_ui::WebState>>)> {
+/// The page's server and what runs beside it: the page's address, and its web side when it has one.
+fn app_services(web_cfg: Option<web_ui::WebConfig>) -> Result<(String, Option<Arc<web_ui::WebState>>)> {
     let token = if web_cfg.as_ref().is_some_and(|c| c.enabled) {
         rc::random_hex(32)
     } else {
@@ -312,7 +308,7 @@ fn main() {
         #[cfg(windows)]
         win_setup::note_version(&PATHS.install, VERSION);
     }
-    let url = app_services();
+    let (url, _) = app_services(None).expect("could not open a local port");
 
     #[cfg(feature = "window")]
     window::run(url);

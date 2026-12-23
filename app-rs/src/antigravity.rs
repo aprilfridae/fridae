@@ -55,13 +55,8 @@ fn with_lists<T>(f: impl FnOnce(&mut Lists) -> T) -> T {
     f(lock(&MODELS).get_or_insert_with(HashMap::new))
 }
 
-/// Queries `agy models` for the primary account and caches the resulting model list.
-pub fn ask_models() -> Option<(String, String, bool, Option<String>)> {
-    ask_models_of(None)
-}
-
 /// Queries `agy models` for `account` (`None` = primary), returning `(stdout, stderr, ok, email)`.
-pub fn ask_models_of(account: Option<&str>) -> Option<(String, String, bool, Option<String>)> {
+pub fn ask_models(account: Option<&str>) -> Option<(String, String, bool, Option<String>)> {
     let exe = paths::find_antigravity()?;
     let mut cmd = Command::new(exe);
     cmd.arg("models");

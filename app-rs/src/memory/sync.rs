@@ -197,11 +197,7 @@ pub fn delta_since_cursor(store: &MemoryStore, since_ms: u64, since_seq: u32, si
 }
 
 /// Server handler for incoming `POST /api/memory/sync` from a paired computer.
-pub fn handle_sync_post(body: &Value) -> Value {
-    handle_sync_post_on(MemoryStore::shared(), body)
-}
-
-pub fn handle_sync_post_on(store: &MemoryStore, body: &Value) -> Value {
+pub fn handle_sync_post(store: &MemoryStore, body: &Value) -> Value {
     let incoming: Vec<MemoryEntry> = body.items("entries").filter_map(MemoryEntry::from_json).collect();
     let merged = store.merge_remote(&incoming).unwrap_or(0);
     let peer_since = body.uint("since");
@@ -424,7 +420,7 @@ mod tests {
 
         // Sync A -> B
         let peers_for_a = vec!["peer-b".to_string()];
-        let (ok, _) = sync_with_transport(&a, &peers_for_a, |_peer, req| Some(handle_sync_post_on(&b, &req)));
+        let (ok, _) = sync_with_transport(&a, &peers_for_a, |_peer, req| Some(handle_sync_post(&b, &req)));
         assert_eq!(ok, 1);
 
         assert_eq!(b.get("rule/global").unwrap().content, "- Never hardcode ports");
@@ -433,7 +429,7 @@ mod tests {
         // Tombstone propagation: delete on A, then sync -> B drops it too
         std::thread::sleep(Duration::from_millis(5));
         assert!(a.delete("note/shared").unwrap());
-        sync_with_transport(&a, &peers_for_a, |_peer, req| Some(handle_sync_post_on(&b, &req)));
+        sync_with_transport(&a, &peers_for_a, |_peer, req| Some(handle_sync_post(&b, &req)));
         assert!(b.get("note/shared").is_none(), "CRDT tombstone must propagate deletion");
 
         // Secret/injection rejection on peer sync
@@ -463,7 +459,7 @@ mod tests {
             let id = format!("note/bulk/{i:04}");
             a.upsert(&id, MemoryKind::Note, &format!("Note {i}"), &format!("Content {i}"), None, vec![], "user").unwrap();
         }
-        sync_with_transport(&a, &peers_for_a, |_peer, req| Some(handle_sync_post_on(&b, &req)));
+        sync_with_transport(&a, &peers_for_a, |_peer, req| Some(handle_sync_post(&b, &req)));
         assert!(b.get("note/bulk/0549").is_some(), "550th entry must sync via cursor pagination");
         assert!(b.get(&unix_rule_id).is_some(), "Unix project rule must sync to peer");
 
@@ -501,7 +497,7 @@ mod tests {
 
         let (ok, merged) = pull_from_server_with_transport(&desktop, "dockert1", |_peer, req| {
             assert_eq!(req["entries"].as_array().map(Vec::len), Some(0), "desktop pull must send empty entries");
-            Some(handle_sync_post_on(&server, &req))
+            Some(handle_sync_post(&server, &req))
         });
         assert_eq!(ok, 1);
         assert_eq!(merged, 1);

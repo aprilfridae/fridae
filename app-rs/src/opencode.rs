@@ -1034,11 +1034,6 @@ fn hash_map(m: &Object) -> u64 {
     for (k, v) in m { k.hash(&mut h); v.to_string().hash(&mut h); }
     h.finish()
 }
-fn hash_str(s: &str) -> u64 {
-    let mut h = DefaultHasher::new();
-    s.hash(&mut h);
-    h.finish()
-}
 /// Pre-warms `opencode serve` in the background when OpenCode is installed.
 pub fn warm() { if paths::find_ai("opencode").is_some() { let _ = ensure(); } }
 
@@ -1756,7 +1751,7 @@ fn turn_steps_inner(conn: &Conn, spec: &Spec, me: &Active, put: &mut impl FnMut(
         bail!("OpenCode did not take this chat's rules, so Fridae did not send the message. Updating OpenCode may help.");
     }
     let env_vars = shell_environment();
-    let (env_hash, instr_hash) = (hash_map(&env_vars), hash_str(&spec.instructions));
+    let (env_hash, instr_hash) = (hash_map(&env_vars), crate::agents::hash_text(&spec.instructions));
     if cached_sess.as_ref().is_none_or(|(_, eh, _)| *eh != env_hash) {
         put_session_cfg(&conn, &session, &session_url(&session, "/environment"), &json!({"variables": env_vars}), "OpenCode did not take the environment for commands")?;
     }
@@ -1911,7 +1906,7 @@ fn rules_match(shown: &Value, written: &[Value]) -> bool {
 fn shell_environment() -> Object {
     let mut out = Map::new();
     for (k, v) in env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))) {
-        if !k.starts_with("OPENCODE_") && !SECRETS.contains(&k.as_str()) && !paths::env_dropped(&k, "opencode") && !paths::shell_injected(&k) {
+        if !k.starts_with("OPENCODE_") && !SECRETS.contains(&k.as_str()) && !paths::env_dropped(&k, "opencode", paths::env_keys_on()) && !paths::shell_injected(&k) {
             out.insert(k, json!(v));
         }
     }

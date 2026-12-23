@@ -168,11 +168,6 @@ pub(crate) fn addresses() -> Vec<String> {
     out
 }
 
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn addresses() -> Vec<String> {
-    Vec::new()
-}
-
 fn run_ipc_cmd(res: Result<Value>, on_ok: impl FnOnce(Value) -> Result) -> i32 {
     match res.and_then(on_ok) {
         Ok(()) => 0,
@@ -303,7 +298,7 @@ pub fn run(version: &str, args: &[String]) -> i32 {
         eprintln!("A developer self-test runs with the window only.");
         return 1;
     }
-    let web_state = match crate::app_services_with_web(web_cfg) {
+    let web_state = match crate::app_services(web_cfg) {
         Ok((_, ws)) => ws,
         Err(e) => { eprintln!("Local web server could not start: {e}"); agents::shut_down(); return 1; }
     };

@@ -518,13 +518,10 @@ fn ask(ai: &str) -> Answer {
     return STAND_IN.lock().unwrap().as_ref().and_then(|s| s.status.get(ai).cloned().or_else(|| s.rest.clone())).unwrap_or_default();
     #[allow(unreachable_code)]
     {
-        if ai == "gemini" {
-            return antigravity::ask_models().map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
-        }
+        let gemini = |account: Option<&str>| antigravity::ask_models(account).map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
+        if ai == "gemini" { return gemini(None); }
         if !offered(ai) && !AIS.contains(&ai) { return Answer::default(); }
-        if let Some(("gemini", name)) = extra(ai) {
-            return antigravity::ask_models_of(Some(name)).map(|(out, err, ok, who)| as_whom(parse_agy(&out, &err, ok), who)).unwrap_or_default();
-        }
+        if let Some(("gemini", name)) = extra(ai) { return gemini(Some(name)); }
         if let Some(("opencode", name)) = extra(ai) {
             let probe = |args: &[&str]| {
                 let cmd = ai_tool_command(ai, args, "OpenCode account unavailable.").ok()?;
@@ -635,8 +632,6 @@ fn signed_out_line(id: &str) -> String {
 pub fn failure(ai: &str, said: &str) -> Failure {
     failure_of(ai, said, with(ai, |e| e.by_key).unwrap_or(false), offered(ai))
 }
-
-pub fn turn_failed(ai: &str) { check(ai, true); }
 
 fn acp_initialize() -> String {
     json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}}}).to_string()

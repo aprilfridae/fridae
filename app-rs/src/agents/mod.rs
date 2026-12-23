@@ -1759,14 +1759,10 @@ impl Compaction {
 /// The newest message is never shortened for a summary's sake: one that fits a hand-over whole but not beside a
 /// summary's full room stays whole, and the summary gets the room that is left (none worth having: no summary). One
 /// longer than a hand-over keeps its end, as it always did, and its start goes to the writer with the older part.
-fn handover_plan(log: &[Value], from: &str, cap: usize) -> (String, Option<Compaction>) {
-    handover_plan_after(log, from, cap, None)
-}
-
-/// `handover_plan`, with a summary written earlier (`Stored`) of the chat's first so many lines: the writer gets it in
-/// place of those lines, then the rest of the older part (`hand_over`, when the messages after it are too many to go
-/// word for word beside it).
-fn handover_plan_after(log: &[Value], from: &str, cap: usize, earlier: Option<(&str, usize)>) -> (String, Option<Compaction>) {
+/// `earlier`: a summary written before (`Stored`) of the chat's first so many lines. The writer gets it in place of
+/// those lines, then the rest of the older part (`hand_over`, when the messages after it are too many to go word for
+/// word beside it).
+fn handover_plan(log: &[Value], from: &str, cap: usize, earlier: Option<(&str, usize)>) -> (String, Option<Compaction>) {
     let lines = handover_lines(log, from);
     let whole = newest_lines(&lines, cap);
     let text = handover_frame(from, &handover_body(&whole.kept), whole.cut(), None);
@@ -1811,7 +1807,7 @@ fn hand_over(st: &mut State, upto: usize, from: &str, same_ai: bool) {
         Some(text) => (text, None),
         // (a summary written long ago, with more after it than goes word for word: the writer gets it and what
         // came after, and the newest part goes word for word as always)
-        None => handover_plan_after(log, from, HANDOVER_CAP, stored.map(|s| (s.text.as_str(), handover_lines(&log[..s.upto], from).len()))),
+        None => handover_plan(log, from, HANDOVER_CAP, stored.map(|s| (s.text.as_str(), handover_lines(&log[..s.upto], from).len()))),
     };
     st.handover = Some(if same_ai { same_ai_handover(&text) } else { text });
     let leaving = Writer::of(st);
@@ -7326,7 +7322,7 @@ impl Agent {
         let f = crate::signin::failure(&id, text);
         if f.sign_in {
             self.put("error", json!({"text": f.text, "sign_in": id}));
-            crate::signin::turn_failed(&id);
+            crate::signin::check(&id, true);
         } else if self.lock().compact_turn.is_none() {
             self.put_error(f.text);
         }
@@ -8388,11 +8384,7 @@ pub fn open_chat(chat_id: &str) -> Option<Arc<Agent>> {
     open_chat_inner(chat_id, false, false)
 }
 
-pub fn open_chat_for_page(chat_id: &str, recent: bool) -> Option<Arc<Agent>> {
-    open_chat_inner(chat_id, false, recent)
-}
-
-fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<Agent>> {
+pub fn open_chat_inner(chat_id: &str, restoring: bool, recent: bool) -> Option<Arc<Agent>> {
     let chat_id = paths::base_name(chat_id);
     if let Some(a) = get(&chat_id) {
         return Some(a);
@@ -8626,7 +8618,7 @@ pub fn move_out(id: &str, mv: &str) -> Result<Value> {
         bail!("Nothing has been said in this chat yet.");
     }
     let ai = st.ai.clone().unwrap_or_else(paths::default_ai);
-    let (handover, _) = handover_plan(&st.log, ai_label(&ai), HANDOVER_CAP);
+    let (handover, _) = handover_plan(&st.log, ai_label(&ai), HANDOVER_CAP, None);
     let queued: Vec<Value> = st
         .queue
         .iter()
@@ -8804,7 +8796,6 @@ fn move_note(from: &str, here: &str, project: Option<&str>, replaced: u64, files
     )
 }
 
-fn agent_project_path(st: &State) -> Option<String> { st.project.clone() }
 
 fn kept_on_move(e: &Value) -> bool {
     e["kind"].is_string() && e["kind"] != "project" && e["kind"] != "account_pick"
@@ -8868,7 +8859,7 @@ pub fn move_in(chat: &Value, project: Option<&str>, here: &str, mv: &str) -> Res
         let mut st = agent.lock();
         let n = st.log.len();
         hand_over(&mut st, n, ai_label(&was), ai == was);
-        let note = move_note(chat.text("from"), here, agent_project_path(&st).as_deref(), chat.uint("replaced"), &attached);
+        let note = move_note(chat.text("from"), here, st.project.as_deref(), chat.uint("replaced"), &attached);
         st.handover = Some(format!("{note}{}", st.handover.take().unwrap_or_default()));
         if ai == was
             && let Some(n) = carry::Native::read(&chat["native"]).filter(|n| n.ai == ai)
@@ -9336,7 +9327,7 @@ fn house_rules(home: &Path, project: Option<&str>) -> String {
     house_rules_block(all.as_deref(), game.as_deref())
 }
 
-fn hash_text(s: &str) -> u64 {
+pub(crate) fn hash_text(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
@@ -9465,16 +9456,12 @@ pub fn test_servers(no_studio: bool) -> Value {
 
 /// Claude Code deny rules for `paths::app_protected` (Edit) and `paths::app_secrets` (Read).
 fn claude_denied() -> Vec<String> {
-    let mut out: Vec<String> = paths::app_protected().into_iter().map(|(p, dir)| claude_edit_rule(&p.shown(), dir, cfg!(windows))).collect();
+    let mut out: Vec<String> = paths::app_protected().into_iter().map(|(p, dir)| claude_rule("Edit", &p.shown(), dir, cfg!(windows))).collect();
     for p in paths::app_secrets() {
         let p = p.shown();
         out.extend([claude_rule("Read", &p, false, cfg!(windows)), claude_rule("Read", &p, true, cfg!(windows))]);
     }
     out
-}
-
-fn claude_edit_rule(path: &str, dir: bool, windows: bool) -> String {
-    claude_rule("Edit", path, dir, windows)
 }
 
 fn claude_rule(tool: &str, path: &str, dir: bool, windows: bool) -> String {
