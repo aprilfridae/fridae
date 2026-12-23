@@ -1,3 +1,4 @@
+import { clamp } from "../util";
 // Signal Ridge uses the dictation meter's three harmonics with a slower phase.
 export function createRidge(canvas: HTMLCanvasElement) {
   const c = canvas.getContext("2d");
@@ -8,7 +9,7 @@ export function createRidge(canvas: HTMLCanvasElement) {
   const setup = !!canvas.closest(".setup-header");
   const light = document.documentElement.dataset.appearance === "light";
   const w = (100 * canvas.clientWidth) / canvas.clientHeight;
-  const quality = Math.min(2, Math.max(1, devicePixelRatio));
+  const quality = clamp(devicePixelRatio, 1, 2);
   canvas.width = Math.round(canvas.clientWidth * quality);
   canvas.height = Math.round(canvas.clientHeight * quality);
   c.setTransform(canvas.width / w, 0, 0, canvas.height / 100, 0, 0);
@@ -41,7 +42,7 @@ export function createRidge(canvas: HTMLCanvasElement) {
   ];
   const alpha = (col: string, a: number) =>
     col.slice(0, 7) +
-    Math.max(0, Math.min(255, Math.round(255 * a)))
+    clamp(Math.round(255 * a), 0, 255)
       .toString(16)
       .padStart(2, "0");
   const mix = (g: CanvasGradient, arr: string[]) => {

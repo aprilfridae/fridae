@@ -5,15 +5,7 @@
 //! computer (GitHub CLI login, Fridae GitHub sign-in/PAT, provider keys in the environment or settings); anything
 //! the user adds below overrides it. The file is readable from every directory by design, but agents may not edit it.
 
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
-
-use serde_json::Value;
-
-use crate::paths;
+use crate::prelude::*;
 
 /// Environment variable naming the shared file in every agent process.
 pub const ENV_VAR: &str = "FRIDAE_SHARED_ENV";
@@ -35,7 +27,7 @@ pub fn path() -> PathBuf {
     return paths::PATHS.home.join(FILE_NAME);
     #[cfg(not(test))]
     env::var_os(ENV_VAR)
-        .filter(|v| !v.is_empty())
+        .nonempty()
         .map(PathBuf::from)
         .unwrap_or_else(|| paths::PATHS.home.join(FILE_NAME))
 }
@@ -136,12 +128,12 @@ fn quote_value(v: &str) -> String {
 }
 
 /// Create or refresh the managed default file. Never fails the app if the file cannot be written.
-pub fn ensure() -> std::io::Result<PathBuf> {
+pub fn ensure() -> io::Result<PathBuf> {
     ensure_at(&path())
 }
 
 /// Create or refresh the managed block at `path`, preserving user lines outside it. File mode is 0600.
-pub fn ensure_at(path: &Path) -> std::io::Result<PathBuf> {
+pub fn ensure_at(path: &Path) -> io::Result<PathBuf> {
     let existing = fs::read_to_string(path).unwrap_or_default();
     let rest = strip_managed_block(&existing);
     let discovered = discover();
@@ -163,7 +155,7 @@ pub fn ensure_at(path: &Path) -> std::io::Result<PathBuf> {
         fs::create_dir_all(parent)?;
     }
     paths::write_atomic_file(path, content.as_bytes(), true)?;
-    *SHARED_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
+    *write_lock(&SHARED_CACHE) = None;
     Ok(path.to_path_buf())
 }
 
@@ -212,12 +204,12 @@ fn discover() -> Vec<(String, String)> {
         set("GH_TOKEN", t.clone());
         set("GITHUB_TOKEN", t.clone());
     }
-    let pat = mcp_env("GITHUB_PERSONAL_ACCESS_TOKEN").or_else(|| host_token.clone());
+    let pat = mcp_github_token().or_else(|| host_token.clone());
     if let Some(t) = pat {
         set("GITHUB_PERSONAL_ACCESS_TOKEN", t);
     }
-    for key in paths::all_provider_keys() {
-        if let Some(v) = env::var(key).ok().filter(|v| !v.trim().is_empty()) {
+    for &key in paths::all_provider_keys() {
+        if let Some(v) = env::var(key).ok().nonblank() {
             set(key, v);
         }
     }
@@ -251,12 +243,12 @@ pub(crate) fn shared_github_token() -> Option<String> {
     #[cfg(test)]
     return None;
     #[cfg(not(test))]
-    host_github_token().or_else(|| mcp_env("GITHUB_PERSONAL_ACCESS_TOKEN"))
+    host_github_token().or_else(|| mcp_github_token())
 }
 
 pub(crate) fn host_github_token() -> Option<String> {
     for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Some(v) = env::var(key).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) {
+        if let Some(v) = env::var(key).ok().map(|v| v.trim().to_string()).nonempty() {
             return Some(v);
         }
     }
@@ -280,18 +272,18 @@ fn gh_config_dirs() -> Vec<PathBuf> {
             dirs.push(p);
         }
     };
-    if let Some(d) = env::var_os("GH_CONFIG_DIR").filter(|v| !v.is_empty()) {
+    if let Some(d) = env::var_os("GH_CONFIG_DIR").nonempty() {
         push(PathBuf::from(d));
     }
-    if let Some(d) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+    if let Some(d) = env::var_os("XDG_CONFIG_HOME").nonempty() {
         push(PathBuf::from(d).join("gh"));
     }
-    if let Some(h) = env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from) {
+    if let Some(h) = env::var_os("HOME").nonempty().map(PathBuf::from) {
         push(h.join(".config").join("gh"));
         push(h.join("Library").join("Application Support").join("GitHub CLI"));
         push(h.join("AppData").join("Roaming").join("GitHub CLI"));
     }
-    if let Some(d) = env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+    if let Some(d) = env::var_os("APPDATA").nonempty() {
         push(PathBuf::from(d).join("GitHub CLI"));
     }
     dirs
@@ -327,13 +319,13 @@ fn mcp_envs() -> Vec<(String, String)> {
     let Ok(text) = fs::read_to_string(path) else { return Vec::new() };
     let Ok(root) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
     let mut out = Vec::new();
-    for server in root["mcp_servers"].as_array().into_iter().flatten() {
+    for server in root.items("mcp_servers") {
         if server["enabled"].as_bool() == Some(false) {
             continue;
         }
         if let Some(env) = server["env"].as_object() {
             for (k, v) in env {
-                if let Some(v) = v.as_str().filter(|v| !v.trim().is_empty()) {
+                if let Some(v) = v.as_str().nonblank() {
                     out.push((k.clone(), v.to_string()));
                 }
             }
@@ -342,8 +334,9 @@ fn mcp_envs() -> Vec<(String, String)> {
     out
 }
 
-fn mcp_env(key: &str) -> Option<String> {
-    mcp_envs().into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
+/// The GitHub token a connected tool server was given.
+fn mcp_github_token() -> Option<String> {
+    mcp_envs().into_iter().find(|(k, _)| k == "GITHUB_PERSONAL_ACCESS_TOKEN").map(|(_, v)| v)
 }
 
 fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
@@ -384,7 +377,7 @@ fn allowed_key(key: &str, ai: Option<&str>, keys_switch: bool) -> bool {
     {
         return false;
     }
-    let is_provider = paths::all_provider_keys_slice().iter().any(|pk| key.eq_ignore_ascii_case(pk));
+    let is_provider = paths::all_provider_keys().iter().any(|pk| key.eq_ignore_ascii_case(pk));
     if is_provider {
         return match ai {
             None => true,
@@ -426,10 +419,10 @@ struct SharedEnvCache {
     hooks_sig: crate::store_util::FileSig,
     gh_token_sig: crate::store_util::FileSig,
     gh_hosts_sigs: Vec<crate::store_util::FileSig>,
-    pairs: std::sync::Arc<Vec<(String, String)>>,
+    pairs: Arc<Vec<(String, String)>>,
 }
 
-static SHARED_CACHE: std::sync::RwLock<Option<SharedEnvCache>> = std::sync::RwLock::new(None);
+static SHARED_CACHE: RwLock<Option<SharedEnvCache>> = RwLock::new(None);
 
 type SourceSigs = (
     crate::store_util::FileSig,
@@ -450,15 +443,15 @@ fn source_sigs(path: &Path) -> SourceSigs {
 
 /// Load parsed shared.env pairs using an in-memory signature-validated cache so hot spawns avoid
 /// redundant disk reads/writes while newly connected logins/keys still propagate immediately.
-fn load_cached_pairs() -> Option<(PathBuf, std::sync::Arc<Vec<(String, String)>>)> {
+fn load_cached_pairs() -> Option<(PathBuf, Arc<Vec<(String, String)>>)> {
     let p = path();
     let (file_sig, config_sig, hooks_sig, gh_token_sig, gh_hosts_sigs) = source_sigs(&p);
     if !file_sig.exists {
-        *SHARED_CACHE.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *write_lock(&SHARED_CACHE) = None;
         return None;
     }
     {
-        let g = SHARED_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        let g = read_lock(&SHARED_CACHE);
         if let Some(c) = g.as_ref()
             && c.path == p
             && c.file_sig == file_sig
@@ -468,7 +461,7 @@ fn load_cached_pairs() -> Option<(PathBuf, std::sync::Arc<Vec<(String, String)>>
             && c.gh_hosts_sigs == gh_hosts_sigs
             && !(cfg!(test) && file_sig.coarse_and_recent())
         {
-            return Some((p, std::sync::Arc::clone(&c.pairs)));
+            return Some((p, Arc::clone(&c.pairs)));
         }
     }
     let _ = ensure_at(&p);
@@ -476,16 +469,16 @@ fn load_cached_pairs() -> Option<(PathBuf, std::sync::Arc<Vec<(String, String)>>
     if text.len() > 256 * 1024 {
         return None;
     }
-    let pairs = std::sync::Arc::new(parse(&text));
+    let pairs = Arc::new(parse(&text));
     let (new_file_sig, config_sig, hooks_sig, gh_token_sig, gh_hosts_sigs) = source_sigs(&p);
-    *SHARED_CACHE.write().unwrap_or_else(|e| e.into_inner()) = Some(SharedEnvCache {
+    *write_lock(&SHARED_CACHE) = Some(SharedEnvCache {
         path: p.clone(),
         file_sig: new_file_sig,
         config_sig,
         hooks_sig,
         gh_token_sig,
         gh_hosts_sigs,
-        pairs: std::sync::Arc::clone(&pairs),
+        pairs: Arc::clone(&pairs),
     });
     Some((p, pairs))
 }

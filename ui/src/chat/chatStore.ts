@@ -2,21 +2,19 @@ import { backfill, indexDeliveries, rememberEarlier } from "../promos/drafts";
 import { syncDrafts } from "../promos/lib";
 import { replyText, speak, tts } from "../promos/voice";
 import { defaultVoiceOptions, voiceReady } from "../promos/model";
-import { changesPeek } from "../changes/Changes";
+import { changesPeek } from "../changes/state";
 import { btwEvent } from "./Btw";
 import { useEffect, useLayoutEffect, useReducer } from "preact/hooks";
 import { H } from "./host";
-import { cap } from "./md";
 import { api } from "../api";
 import { at as machinePath, machineOf, eventFrom } from "../remote/route";
-import { C, composerId } from "./compose";
 import { replyOver } from "../remote/move";
 import { accountWord } from "./AccountChip";
 import { foldAppTools } from "./appTools";
 import { store } from "../store";
 import { forget, markReview, things } from "../review/model";
 import { learnedEvent, learnedItem } from "./Learned";
-import { still } from "../motion";
+import { cap, still } from "../util";
 
 const START_LABELS: Record<string, (ai: string) => string> = {
   plugins: (ai) => `Loading ${ai} plugins`, mcp: (ai) => `Starting ${ai} MCP servers`,
@@ -50,14 +48,6 @@ function toEnd(tl: Timeline, row: Row) {
   tl.rows.push(row); changed(tl);
 }
 export function toLatest(tl: Timeline) { tl.follow = true; tl.anchor = null; tl.snapSeq = (tl.snapSeq || 0) + 1; changed(tl); }
-export function putRow(p: any, k: string, more?: Record<string, any>): Row {
-  const tl = tlOf(p), row = mk(k, { p, ...more });
-  if (tl.rows[tl.rows.length - 1]?.k === "queue") tl.rows.splice(tl.rows.length - 1, 0, row);
-  else tl.rows.push(row);
-  changed(tl); toLatest(tl);
-  return row;
-}
-
 export function calm() { calmAt = performance.now(); }
 export const fresh = (born: number) => born > calmAt && performance.now() - born < 320;
 const ticks = new Set<() => void>();
@@ -278,17 +268,6 @@ function xpLink(p: any, hid: string, name: string, expert: string, runsOn: strin
 }
 export function paintExpert(h: any) { const x = H.agents.get(h.parent)?.xps[h.id]; if (x?.row) { if (x.part) x.part.v++; touch(x.row); } }
 
-function approval(p: any, pt: Part) {
-  if (!H.isHelper(p)) return pt;
-  pt.approval = true; (p.approvals ||= []).push(pt);
-  if (p.replay || p.handedBack) pt.shut = true;
-  return pt;
-}
-function pastApprovals(p: any) {
-  if (!H.isHelper(p) || !p.approvals) return;
-  for (const pt of p.approvals) if (!pt.shut && !pt.said) { pt.shut = true; partChanged(pt.row, pt); }
-}
-
 export const nightSaved = (p: any) => !!(p?.night && (p.night.commit || p.night.studio));
 export const nightOpen = (p: any) => nightSaved(p) && !p.nightUndone && !p.nightUndoing && !p.busy && !p.studio && !p.night.run;
 export function paintNightTag(p: any) {
@@ -313,7 +292,7 @@ export function askNight(p: any) {
   const tl = tlOf(p);
   for (const r of tl.rows.filter((x) => x.k === "nightask")) drop(tl, r);
   put(tl, mk("nightask", { p, busy: "", said: "", files: false }));
-  if (p.id === composerId()) toLatest(tl);
+  if (p.id === H.current) toLatest(tl);
 }
 
 function studioWaitLine(p: any, on: boolean) {
@@ -387,7 +366,7 @@ function resetPane(p: any) {
   Object.assign(p, {
     turn: null, lastTurn: null, userN: 0, lastYou: null, changes: [], compacts: {}, asks: {},
     appCalls: Object.create(null), questions: {}, asking: false, q: null, ctx: null, xps: {},
-    keepHistory: false, compacting: false, lastCompacted: false, nightRow: null, undoRow: null,
+    compacting: false, lastCompacted: false, nightRow: null, undoRow: null,
   });
 }
 
@@ -430,7 +409,7 @@ function handleUser(p: any, e: any, tl: Timeline): string | void {
     lastCompacted: false, studio: !!e.studio, carried: e.auto ? (p.carried || 0) + 1 : 0,
   });
   studioWaitLine(p, !!e.studio_waiting);
-  if (e.auto) { if (e.agent === composerId()) poke(); return "auto"; }
+  if (e.auto) { if (e.agent === H.current) poke(); return "auto"; }
   p.lastAsk = e.text || "";
   let you: Row | null = null;
   for (let i = p.historyOnly ? -1 : tl.rows.length - 1; i >= 0; i--) {
@@ -588,12 +567,12 @@ export function event(p: any, e: any): string | void {
     case "agent_cleared":
       tl.rows.length = 0; resetPane(p);
       Object.assign(p, { btw: { open: false, items: [] }, started: false, busy: false, now: "", last: "Idle", replay: false });
-      opened(p); statusTick(p); if (e.agent === composerId()) poke(); return;
+      opened(p); statusTick(p); if (e.agent === H.current) poke(); return;
     case "agent_persistent":
     case "agent_owner":
       if (e.kind === "agent_persistent") p.persistent = !!e.persistent;
       else p.agentOwner = typeof e.agent_owner === "string" ? e.agent_owner : "";
-      statusTick(p); if (e.agent === composerId()) poke(); return;
+      statusTick(p); if (e.agent === H.current) poke(); return;
     case "helper_started": {
       const x = xpLink(p, e.helper, e.name, e.expert, e.runs_on);
       if (x.row) { if (x.part) { x.row.parts = x.row.parts.filter((q: Part) => q !== x.part); touch(x.row); } else drop(tl, x.row); }
@@ -638,7 +617,7 @@ export function event(p: any, e: any): string | void {
       break;
     }
     case "renamed": p.name = e.name; break;
-    case "tree": p.tree = { wanted: !!e.wanted, method:e.method, tree: e.tree || null, borrowed: !!e.borrowed, pull: e.pull || null }; if (e.agent === composerId()) poke(); break;
+    case "tree": p.tree = { wanted: !!e.wanted, method:e.method, tree: e.tree || null, borrowed: !!e.borrowed, pull: e.pull || null }; if (e.agent === H.current) poke(); break;
     case "job_result": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); break;
     case "tree_note": put(tl, mk("tag", { cls: "tag ai-tag", text: e.text || "" })); p.turn = null; break;
     case "account":
@@ -661,7 +640,7 @@ export function event(p: any, e: any): string | void {
       break;
     }
     case "context":
-      if (typeof e.used === "number") { p.ctx = { used: e.used, max: e.max ?? null, threshold: e.threshold ?? null, cache_until: e.cache_until ?? null, at: e.at || Date.now() / 1000 }; p.keepHistory = false; }
+      if (typeof e.used === "number") { p.ctx = { used: e.used, max: e.max ?? null, threshold: e.threshold ?? null, cache_until: e.cache_until ?? null, at: e.at || Date.now() / 1000 }; }
       break;
     case "compact": {
       p.compacts ||= {};
@@ -786,8 +765,8 @@ export function event(p: any, e: any): string | void {
     case "error":
       closeStreaming(p, "prose");
       add(p, part("err", { text: e.text, ai: H.chatAi(p), signIn: e.sign_in && live ? e.sign_in : "", cut: !!e.cut }));
-      p.last = e.text === "Stopped." || e.cut ? "Stopped" : "Needs attention"; pastApprovals(p); break;
-    case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; p.handedBack = true; pastApprovals(p); break;
+      p.last = e.text === "Stopped." || e.cut ? "Stopped" : "Needs attention"; break;
+    case "handed_back": p.last = p.last === "Stopped" ? "Stopped" : "Done"; break;
     case "starting": {
       const was = p.now === p.startLabel, isApp = !!p.appNow && p.now === p.appNow;
       if (e.phase) { p.startLabel = startLabel(e.phase, H.aiName(H.chatAi(p))); if (was || isApp || !p.now) { p.now = p.startLabel; p.appNow = ""; } }
@@ -796,7 +775,7 @@ export function event(p: any, e: any): string | void {
     }
     case "busy":
       p.busy = !!e.value; p.startLabel = p.busy ? startLabel("start", H.aiName(H.chatAi(p))) : ""; p.now = p.startLabel || "Starting";
-      if (p.busy) { Object.assign(p, { last: "Done", since: Date.now(), replay: false, handedBack: false }); pastApprovals(p); if (live && !p.turn) newTurn(p); }
+      if (p.busy) { Object.assign(p, { last: "Done", since: Date.now(), replay: false }); if (live && !p.turn) newTurn(p); }
       break;
     case "done": {
       if (live) replyOver(p.id);
@@ -826,7 +805,7 @@ export function event(p: any, e: any): string | void {
   if (p.nightRow) paintNightTag(p);
   if (STATUS_TICK_KINDS.has(e.kind)) statusTick(p);
   const goEnd = e.kind === "user" || (e.kind === "queued" && queueGrew);
-  if (e.agent === composerId()) { poke(); if (goEnd) toLatest(tl); }
+  if (e.agent === H.current) { poke(); if (goEnd) toLatest(tl); }
   else if (live && tl.subs.size > 0 && goEnd) toLatest(tl);
 }
 

@@ -144,18 +144,10 @@ class SttTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(data, "models", rbxstt.MODEL + ".tar.bz2")), "the archive is not kept")
         self.assertEqual(json.loads(json.dumps(rbxstt.check(data)))["model"], True)
 
-    def test_clean_transcript_and_loopback_and_thread_cap(self):
+    def test_clean_transcript_and_thread_cap(self):
         self.assertEqual(rbxstt.clean_transcript("[BLANK_AUDIO]"), "")
         self.assertEqual(rbxstt.clean_transcript("(coughing) open Safari ♪"), "open Safari")
         self.assertEqual(rbxstt.clean_transcript("...  (music)  !!!"), "")
-        self.assertEqual(rbxstt.normalize_language("pt-BR"), "pt")
-        self.assertEqual(rbxstt.normalize_language("auto"), "")
-        self.assertEqual(rbxstt.normalize_language("invalid!!"), "")
-        self.assertTrue(rbxstt.is_loopback_url("http://127.0.0.1:8178/inference"))
-        self.assertTrue(rbxstt.is_loopback_url("http://localhost:8000/v1/audio/transcriptions"))
-        self.assertTrue(rbxstt.is_loopback_url("http://[::1]:8000/v1"))
-        self.assertFalse(rbxstt.is_loopback_url("https://api.openai.com/v1"))
-        self.assertFalse(rbxstt.is_loopback_url("http://192.168.1.5:8000"))
         self.assertLessEqual(rbxstt._threads(), 4)
         try:
             import numpy as np

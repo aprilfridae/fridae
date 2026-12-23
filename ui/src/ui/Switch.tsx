@@ -6,7 +6,7 @@ export function Switch(p: Props) {
   const again = useAgain();
   const change = async (on: boolean) => { if (p.disabled) return; try { await p.onChange(on); } finally { again(); } };
   if (p.label !== undefined) return (
-    <button type="button" class="switch" id={p.id} role="switch" aria-checked={p.on ? "true" : "false"} aria-label={p.label} disabled={p.disabled} hidden={p.hidden} onClick={() => change(!p.on)}>
+    <button type="button" class="switch" id={p.id} role="switch" aria-checked={p.on} aria-label={p.label} disabled={p.disabled} hidden={p.hidden} onClick={() => change(!p.on)}>
       <span class="track"><span class="knob"></span></span><span class="swl">{p.label}</span>
     </button>
   );

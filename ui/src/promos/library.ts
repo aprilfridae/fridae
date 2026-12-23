@@ -3,7 +3,8 @@
 import { cell } from "../store";
 import { host } from "../host";
 import { goScreen } from "../screen";
-import { closeRoutines, closeSetup, closeUsage } from "../windows";
+import { closeSetup, closeUsage } from "../windows";
+import { clockTime, dayMonth, daysAway } from "../util";
 import { promoName, promoWhen, type Card } from "./lib";
 import type { Schedule } from "./model";
 
@@ -60,8 +61,7 @@ export function shelf(cards: Map<string, Card>, items: Schedule[], account: stri
 /* A day and time the way the panel says them: "Today 4:30 PM", "Tomorrow 8:30 AM", "Sat 20 Dec, 8:30 AM". */
 export function dayTime(ms: number) {
   if (!ms) return "";
-  const d = new Date(ms), now = new Date(), day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const gap = Math.round((day(d) - day(now)) / 86400000), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const d = new Date(ms), gap = daysAway(d), time = clockTime(d);
   const name = gap === 0 ? "Today" : gap === 1 ? "Tomorrow" : gap === -1 ? "Yesterday"
     : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ",";
   return name + " " + time;
@@ -75,18 +75,16 @@ export const dayTimeIn = (ms: number) => dayTime(ms).replace(/^(Today|Tomorrow|Y
    The tile's tooltip and the inspector say it in full. shorts.css sizes a tile for the widest of these. */
 export function dayTimeShort(ms: number) {
   if (!ms) return "";
-  const d = new Date(ms), now = new Date(), day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const gap = Math.round((day(d) - day(now)) / 86400000), time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const d = new Date(ms), gap = daysAway(d), time = clockTime(d);
   if (gap === 0) return "Today " + time;
-  return (gap > 0 && gap < 7 ? d.toLocaleDateString([], { weekday: "short" }) : d.toLocaleDateString([], { day: "numeric", month: "short" }) + ",") + " " + time;
+  return (gap > 0 && gap < 7 ? d.toLocaleDateString([], { weekday: "short" }) : dayMonth(d) + ",") + " " + time;
 }
 
 /* A day gone by in a word or two: "today", "yesterday", "Dec 16". The hour stays in the tooltip. */
 export function dayOf(ms: number) {
   if (!ms) return "";
-  const d = new Date(ms), now = new Date(), day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const gap = Math.round((day(d) - day(now)) / 86400000);
-  return gap === 0 ? "today" : gap === -1 ? "yesterday" : d.toLocaleDateString([], { day: "numeric", month: "short" });
+  const d = new Date(ms), gap = daysAway(d);
+  return gap === 0 ? "today" : gap === -1 ? "yesterday" : dayMonth(d);
 }
 
 /* A short line the Shorts panel shows after an action, with a way back when there is one. */
@@ -101,7 +99,7 @@ export function say(text: string, undo?: () => void) {
 export const hush = () => { clearTimeout(noticeT); notice.set(null); };
 
 /* Open the Shorts panel on one short, from a chat line or from Stats. */
-const toPanel = () => goScreen(() => { closeSetup(); closeUsage(); closeRoutines(); host.setView("promos"); });
+const toPanel = () => goScreen(() => { closeSetup(); closeUsage(); host.setView("promos"); });
 export function openShort(id: string) {
   shortsAccount.set(""); shortsQuery.set(""); shortsOpen.set(id);
   toPanel();

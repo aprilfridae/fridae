@@ -1,7 +1,7 @@
 /* Shared height-morphing pane (MorphPane), grid accordion (Grow), and avatar hue helpers. */
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { still } from "../motion";
+import { still } from "../util";
 
 const HUES = ["a1", "a2", "a3", "a4"];
 export const hueOf = (k: string) => HUES[[...k].reduce((n, c) => (n * 31 + c.charCodeAt(0)) >>> 0, 7) % HUES.length];

@@ -4,19 +4,11 @@
 mod intent;
 pub(crate) use intent::{Access, turn_picks};
 
+use crate::prelude::*;
 use crate::paths::Start as _;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    sync::Mutex,
-    thread,
-};
-
-use serde_json::{Value, json};
 
 use crate::{
-    agents::{self, Ask},
-    paths, projects,
+    agents::Ask,
     promo::{self, AUDIO_EXT, VIDEO_EXT},
 };
 
@@ -42,14 +34,7 @@ fn iso_secs(s: &str) -> Option<i64> {
         }
         _ => 0,
     };
-    // days from the civil date (Howard Hinnant's algorithm)
-    let y2 = if mo <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + h * 3600 + mi * 60 + sec - offset)
+    Some(crate::civil::days(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec - offset)
 }
 
 /// Every card in `dir`, newest first: by `created`, then by when the file was written. Cards that do not
@@ -58,15 +43,10 @@ pub fn list_in(dir: &Path) -> Vec<Value> {
     let mut cards: Vec<(i64, f64, Value)> = promo::card_files(dir)
         .into_iter()
         .filter_map(|(id, _, m)| promo::card_at(dir, &id, m))
-        .map(|c| (iso_secs(c["created"].as_str().unwrap_or("")).unwrap_or(0), c["mtime"].as_f64().unwrap_or(0.0), c))
+        .map(|c| (iso_secs(c.text("created")).unwrap_or(0), c.float("mtime"), c))
         .collect();
     cards.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
     cards.into_iter().map(|(_, _, c)| c).collect()
-}
-
-/// GET /api/promos or GET /api/shorts (optional `?agent=<chatId>` filter)
-pub fn list() -> Value {
-    list_filtered("")
 }
 
 /// List finished shorts in `dir`, optionally filtered to a single chat's `agent` id.
@@ -74,7 +54,7 @@ pub fn list_filtered_in(dir: &Path, agent: &str) -> Vec<Value> {
     let mut cards = list_in(dir);
     let filter = agent.trim();
     if !filter.is_empty() {
-        cards.retain(|c| c["agent"].as_str() == Some(filter));
+        cards.retain(|c| c.str("agent") == Some(filter));
     }
     cards
 }
@@ -93,7 +73,6 @@ pub struct Start {
     pub references: Vec<String>,
     pub guide_id: String,
     pub guide_name: String,
-    pub auto_learn: bool,
     pub style: String,
     pub length: u64,
     pub voice_text: String,
@@ -128,35 +107,35 @@ pub(crate) fn access(project: Option<&str>) -> Access {
 
 /// A file the user chose: it must be there, be a file, and have one of `exts`. Paths go into the message as
 /// lines, so one with a line break or other control character is refused.
-fn check_file(path: &str, exts: &[&str], what: &str) -> Result<String, String> {
+fn check_file(path: &str, exts: &[&str], what: &str) -> Result<String> {
     let name = paths::base_name(path);
     if path.chars().any(char::is_control) {
-        return Err(format!("The {what} {name} has an unusual name. Rename it and choose it again."));
+        bail!("The {what} {name} has an unusual name. Rename it and choose it again.");
     }
     let p = Path::new(path);
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let ext = p.ending().unwrap_or("").to_lowercase();
     if !exts.contains(&ext.as_str()) {
-        return Err(format!("{name} is not a {what} this can use ({}).", exts.join(", ")));
+        bail!("{name} is not a {what} this can use ({}).", exts.join(", "));
     }
     if !p.is_file() {
-        return Err(format!("The {what} {name} is no longer there. Choose it again."));
+        bail!("The {what} {name} is no longer there. Choose it again.");
     }
     Ok(path.to_string())
 }
 
 fn text(body: &Value, key: &str) -> String {
-    body[key].as_str().unwrap_or("").trim().to_string()
+    body.text(key).trim().to_string()
 }
 
 /// POST /api/promo-start's body, checked. `known_project` says whether a path is one of the user's projects.
-pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<Start, String> {
+pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<Start> {
     for key in ["music", "reference", "project", "agent"] {
         if !body[key].is_null() && !body[key].is_string() {
-            return Err(format!("Invalid {key}."));
+            bail!("Invalid {key}.");
         }
     }
     if !body["in_chat"].is_null() && !body["in_chat"].is_boolean() {
-        return Err("Invalid chat selection.".into());
+        bail!("Invalid chat selection.");
     }
     let list = |key: &str| match &body[key] {
         Value::Null => Ok(&[][..]),
@@ -166,18 +145,18 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
     let clips = list("clips")?;
     let refs = list("references")?;
     if refs.len() > 12 {
-        return Err("Use at most 12 references.".into());
+        bail!("Use at most 12 references.");
     }
     let mut references = Vec::new();
     for item in refs {
         let raw = item
             .as_str()
-            .or_else(|| item["url"].as_str())
-            .or_else(|| item["path"].as_str())
+            .or_else(|| item.str("url"))
+            .or_else(|| item.str("path"))
             .ok_or("Choose a reference video or paste a link.")?;
         let value = raw.trim();
         if value.is_empty() || raw.chars().any(char::is_control) {
-            return Err("Invalid reference video or link.".into());
+            bail!("Invalid reference video or link.");
         }
         let lower = value.to_ascii_lowercase();
         if lower.starts_with("https://") || lower.starts_with("http://") {
@@ -187,7 +166,7 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
         }
     }
     if clips.len() > MAX_CLIPS {
-        return Err(format!("Use at most {MAX_CLIPS} clips."));
+        bail!("Use at most {MAX_CLIPS} clips.");
     }
     let clips = clips
         .iter()
@@ -201,34 +180,33 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
     let reference = optional("reference", &VIDEO_EXT, "reference video")?;
     let guide_id = text(body, "guide_id");
     let guide_name = text(body, "guide_name");
-    let auto_learn = body.get("auto_learn").and_then(Value::as_bool).unwrap_or(false);
     let style = text(body, "style");
     if !style.is_empty() && style != "custom" && !STYLES.contains(&style.as_str()) {
-        return Err(format!("Unknown style {style}."));
+        bail!("Unknown style {style}.");
     }
     let length = match body.get("length") {
         None | Some(Value::Null) => 0,
         Some(v) => match v.as_u64() {
             Some(0) => 0,
             Some(n) if (MIN_LENGTH..=MAX_LENGTH).contains(&n) => n,
-            _ => return Err("The length must be Auto or between 10 and 60 seconds.".into()),
+            _ => bail!("The length must be Auto or between 10 and 60 seconds."),
         },
     };
     let brief = text(body, "brief");
     if brief.is_empty() {
-        return Err("Say what the short should show.".into());
+        bail!("Say what the short should show.");
     }
     let voice_text = text(body, "voice_text");
     if brief.chars().count() > MAX_TEXT || voice_text.chars().count() > MAX_TEXT {
-        return Err("That text is too long.".into());
+        bail!("That text is too long.");
     }
     let voice_model = text(body, "voice_model");
     if !voice_model.is_empty() && voice_model != "none" && !crate::tts::is_valid_voice(&voice_model) {
-        return Err(format!("Unknown voice {voice_model}."));
+        bail!("Unknown voice {voice_model}.");
     }
     let voice_tone = text(body, "voice_tone");
     if !voice_tone.is_empty() && !crate::tts::TONES.contains(&voice_tone.as_str()) {
-        return Err(format!("Unknown voice tone {voice_tone}."));
+        bail!("Unknown voice tone {voice_tone}.");
     }
     let voice_best_of = match body.get("voice_best_of") {
         None | Some(Value::Null) => None,
@@ -241,16 +219,16 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
     let project = match text(body, "project") {
         p if p.is_empty() => None,
         p if known_project(&p) => Some(p),
-        _ => return Err("That project is no longer in the list. Choose it again.".into()),
+        _ => bail!("That project is no longer in the list. Choose it again."),
     };
     let agent = match text(body, "agent") {
         a if a.is_empty() => None,
         a => Some(a),
     };
     let in_chat = body.get("in_chat").and_then(Value::as_bool).unwrap_or(agent.is_some());
-    let mute_game_sound = body["mute_game_sound"].as_bool().unwrap_or(false);
+    let mute_game_sound = body.flag("mute_game_sound");
     Ok(Start {
-        clips, music, reference, references, guide_id, guide_name, auto_learn, style, length, voice_text,
+        clips, music, reference, references, guide_id, guide_name, style, length, voice_text,
         voice_model, voice_tone, voice_best_of, brief, project, agent, in_chat, mute_game_sound,
     })
 }
@@ -317,20 +295,20 @@ pub fn compose(s: &Start) -> String {
 
 /// "Short: " and the first five words of the brief.
 pub fn title(brief: &str) -> String {
-    format!("Short: {}", brief.split_whitespace().take(5).collect::<Vec<_>>().join(" "))
+    format!("Short: {}", brief.split_whitespace().take(5).joined(" "))
 }
 
 /// POST /api/promo-start (and /api/shorts/start): runs inside the current chat when `agent` is
 /// supplied and `in_chat` is true, or opens a new background chat otherwise.
 pub fn start(body: &Value) -> Value {
     let known = projects::list();
-    let s = match validate(body, |p| known.iter().any(|k| k["path"].as_str() == Some(p))) {
+    let s = match validate(body, |p| known.iter().any(|k| k.str("path") == Some(p))) {
         Ok(s) => s,
-        Err(e) => return json!({"ok": false, "error": e}),
+        Err(e) => return err_json(e),
     };
     let target = if s.in_chat {
         let Some(agent) = s.agent.as_deref().and_then(agents::get) else {
-            return json!({"ok": false, "error": "The selected chat is no longer available."});
+            return err_json("The selected chat is no longer available.");
         };
         Some(agent)
     } else {
@@ -345,7 +323,7 @@ pub fn start(body: &Value) -> Value {
             .as_deref()
             .is_some_and(|p| projects::same(p, requested))
     {
-        return json!({"ok": false, "error": "The selected chat belongs to a different project."});
+        return err_json("The selected chat belongs to a different project.");
     }
     start_once(
         body,
@@ -359,13 +337,11 @@ pub fn start(body: &Value) -> Value {
             let text = compose(&s);
             if let Some(agent) = target {
                 if let Err(why) = agent.start_ask(&text, &Ask::default()) {
-                    return json!({"ok": false, "error": why});
+                    return err_json(why);
                 }
                 return json!({"ok": true, "agent": agent.id, "in_chat": true});
             }
-            let Some(agent) = agents::new_background_chat(&title(&s.brief), project) else {
-                return json!({"ok": false, "error": "Could not start the short chat. Try again."});
-            };
+            let agent = agents::new_background_chat(&title(&s.brief), project);
             let id = agent.id.clone();
             thread::spawn(move || agent.send(&text, &Ask::default()));
             json!({"ok": true, "agent": id, "in_chat": false})
@@ -380,10 +356,10 @@ fn start_once(
     receipts: &crate::orchestrator::CommandReceipts,
     launch: impl FnOnce() -> Value,
 ) -> Value {
-    use sha2::{Digest, Sha256};
+    
 
     if let Err(error) = access.check_start(s.original()) {
-        return json!({"ok": false, "error": error});
+        return err_json(error);
     }
     let Some(id) = body
         .get("requestId")
@@ -391,11 +367,11 @@ fn start_once(
     else {
         return launch();
     };
-    let Some(id) = id.as_str().map(str::trim).filter(|id| !id.is_empty()) else {
-        return json!({"ok": false, "error": "Invalid request id."});
+    let Some(id) = id.as_str().trimmed() else {
+        return err_json("Invalid request id.");
     };
     // Bind the receipt to the whole request so changed inputs cannot replay a different production.
-    let scope = paths::hex(&Sha256::digest(body.to_string().as_bytes()));
+    let scope = paths::sha256(body.to_string());
     receipts.check_or_record(Some(id), &scope, "shorts-start", launch)
 }
 
@@ -408,7 +384,7 @@ fn style_still_in(dir: &Path, name: &str) -> Option<PathBuf> {
     if !STYLES.contains(&name) {
         return None;
     }
-    let ours = |f: &str| f.strip_prefix(name).and_then(|r| r.strip_prefix('-')).and_then(|r| r.strip_suffix(".jpg")).is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let ours = |f: &str| f.strip_prefix(name).and_then(|r| r.strip_prefix('-')).and_then(|r| r.strip_suffix(".jpg")).is_some_and(|h| h.len() == 12 && h.is_hex());
     fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -426,7 +402,7 @@ pub fn style_still(name: &str) -> Option<PathBuf> {
 /// cached by the tool), so only one runs at a time and a second request waits for it.
 pub fn styles() -> Value {
     static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&ONE);
     let out = paths::cli(&["promo", "styles"]).run_output();
     let parsed = match out {
         Ok(o) if o.status.success() => serde_json::from_slice::<Value>(&o.stdout).map_err(|_| "The styles could not be read.".to_string()),
@@ -435,13 +411,10 @@ pub fn styles() -> Value {
     };
     match parsed {
         Ok(v) => {
-            let items: Vec<Value> = v["styles"]
-                .as_array()
-                .into_iter()
-                .flatten()
+            let items: Vec<Value> = v.items("styles")
                 .filter_map(|s| {
-                    let name = s["name"].as_str().filter(|n| STYLES.contains(n))?;
-                    Some(json!({"name": name, "about": s["about"].as_str().unwrap_or(""), "url": format!("/media/promo-style/{name}")}))
+                    let name = s.str("name").filter(|n| STYLES.contains(n))?;
+                    Some(json!({"name": name, "about": s.text("about"), "url": format!("/media/promo-style/{name}")}))
                 })
                 .collect();
             json!({"ok": true, "styles": items})
@@ -513,7 +486,6 @@ mod tests {
             references: vec!["https://www.tiktok.com/@analog.frames/video/741928371".into()],
             guide_id: "sg-motif-moody".into(),
             guide_name: "Motif Moody Teasers".into(),
-            auto_learn: true,
             style: "hype".into(),
             length: 15,
             voice_text: "This drop is unreal.".into(),

@@ -4,6 +4,7 @@ import { BUSY_MS, Pace, onStill, still } from "../motion";
 import "./skyline.css";
 
 import { createRidge } from "./ridge";
+import { listen } from "../util";
 
 export function SkylineArt() {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -36,15 +37,11 @@ export function SkylineArt() {
     const resize = new ResizeObserver(refresh);
     view.observe(canvas);
     resize.observe(canvas);
-    window.addEventListener("themechange", refresh);
-    document.addEventListener("visibilitychange", refresh);
-    const unwatch = onStill(refresh);
+    const offs = [listen(window, "themechange", refresh), listen(document, "visibilitychange", refresh), onStill(refresh)];
     return () => {
       view.disconnect();
       resize.disconnect();
-      window.removeEventListener("themechange", refresh);
-      document.removeEventListener("visibilitychange", refresh);
-      unwatch();
+      offs.forEach((off) => off());
       pace.stop();
     };
   }, []);

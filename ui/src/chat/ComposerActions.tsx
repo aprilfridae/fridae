@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { finishVoice, startVoice, type VoiceState } from "./voiceNote";
-import { still } from "../motion";
+import { clamp, still } from "../util";
 
 // Blend from the Send arrow toward either end state.
 const shapes = {
@@ -24,7 +24,7 @@ function ActionIcon({ mode }: { mode: keyof typeof shapes }) {
     const start = performance.now();
     let frame: number;
     const step = (now: number) => {
-      const t = Math.max(0, Math.min(1, (now - start) / 260));
+      const t = clamp((now - start) / 260);
       const ease = 1 - (1 - t) ** 2;
       current.current = t === 1 ? target : {
         mic: from.mic + (target.mic - from.mic) * ease,

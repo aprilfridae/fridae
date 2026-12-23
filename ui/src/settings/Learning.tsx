@@ -1,8 +1,7 @@
 /* Settings › Knowledge › Learning: chat learning toggle, reviewer models, synthesis, and pending approvals. */
 import { useEffect } from "preact/hooks";
-import { api } from "../api";
 import { cell } from "../store";
-import { post } from "../util";
+import { post, quiet } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Segmented } from "../ui/Segmented";
@@ -19,7 +18,7 @@ const ln = cell<State>({ set: null, ais: [], pending: [], busy: "", err: "" });
 const put = (p: Partial<State>) => ln.set({ ...ln.get(), ...p });
 
 async function load() {
-  const [s, x, p] = await Promise.all([api("/api/learning/settings").catch(() => null), api("/api/experts", {}).catch(() => null), api("/api/learning/pending").catch(() => null)]);
+  const [s, x, p] = await Promise.all([quiet("/api/learning/settings"), quiet("/api/experts", {}), quiet("/api/learning/pending")]);
   put({ set: s || ln.get().set, ais: x?.list?.ais || ln.get().ais, pending: p?.items || [] });
 }
 whenOpened((page) => { if (resolvePage(page) === "memory") load(); });
@@ -36,10 +35,10 @@ async function decide(items: Pending[], action: "save" | "skip") {
   put({ busy: items.length > 1 ? "all" : items[0].id, err: "" });
   let failed = "";
   for (const it of items) {
-    const r = await api("/api/learning/decide", { id: it.id, action, chat: it.chat, review: it.review, item: it.id }).catch(() => null);
+    const r = await quiet("/api/learning/decide", { id: it.id, action, chat: it.chat, review: it.review, item: it.id });
     if (!r?.ok) failed = r?.why || r?.error || "That didn't work. Try again.";
   }
-  const p = await api("/api/learning/pending").catch(() => null);
+  const p = await quiet("/api/learning/pending");
   put({ busy: "", err: failed, pending: p?.items || ln.get().pending.filter((x) => !items.includes(x)) });
 }
 

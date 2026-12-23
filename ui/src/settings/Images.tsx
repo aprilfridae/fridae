@@ -9,7 +9,7 @@ import { Switch } from "../ui/Switch";
 import { Field } from "../ui/controls";
 
 export function Images() {
-  const status = useStore((s) => s.status), [key, setKey] = useState("");
+  const status = useStore("status"), [key, setKey] = useState("");
   const set = async (body: unknown) => { await api("/api/gemini", body); await host.refresh(); };
   const how = ((status.ai || {}).installed || {}).gemini ? "Made through Antigravity on your own Google account, at no extra cost. If that fails, " + (status.gemini_api ? "your API key is used." : "you get the prompt to run in Gemini yourself.")
     : status.gemini_api ? "Made automatically with your API key. Google charges for each one." : "Made through your own Gemini chat, at no extra cost." + (status.gemini ? " A key is saved but switched off." : "");

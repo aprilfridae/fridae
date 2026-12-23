@@ -9,10 +9,7 @@
 //! file of another copy of the app still running, are left alone. Unix only; on Windows nothing is recorded (the
 //! processes there are ended with `taskkill /T` as before).
 
-use crate::paths::Start;
-use std::{fs, path::Path, path::PathBuf, process::Command, sync::Mutex};
-
-use serde_json::{Value, json};
+use crate::prelude::*;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -20,25 +17,110 @@ fn folder() -> PathBuf {
     #[cfg(test)]
     return crate::paths::test_dir("procs");
     #[allow(unreachable_code)]
-    crate::paths::PATHS.work.join("processes")
+    paths::PATHS.work.join("processes")
 }
 
 /// This run's file, in a ledger folder.
-fn mine_in(dir: &std::path::Path) -> PathBuf {
-    dir.join(format!("{}.json", std::process::id()))
+fn mine_in(dir: &Path) -> PathBuf {
+    dir.join(format!("{}.json", process::id()))
 }
 
-/// What `ps` says about a process: (process group, start time, command line). None when it is gone.
+/// A process in Linux's own table. The app asks about its processes at every turn, and starting `ps` for it held up a
+/// reply's first word.
+#[cfg(any(target_os = "linux", test))]
+pub struct Row {
+    pub pid: u32,
+    pub parent: u32,
+    pub group: u32,
+    /// Not one that ended and waits to be reaped.
+    pub running: bool,
+    /// When it started, in clock ticks since the computer did.
+    pub started: u64,
+}
+
+/// A `/proc/<pid>/stat` line. The name, in brackets, may hold anything.
+#[cfg(any(target_os = "linux", test))]
+fn row(stat: &str) -> Option<Row> {
+    let (name, rest) = stat.rsplit_once(')')?;
+    let mut w = rest.split_whitespace();
+    let state = w.next()?;
+    Some(Row {
+        pid: name.split_once(' ')?.0.parse().ok()?,
+        parent: w.next()?.parse().ok()?,
+        group: w.next()?.parse().ok()?,
+        running: !matches!(state, "Z" | "X"),
+        started: w.nth(16).and_then(|t| t.parse().ok()).unwrap_or(0),
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn one(pid: u32) -> Option<Row> {
+    row(&String::from_utf8_lossy(&fs::read(format!("/proc/{pid}/stat")).ok()?))
+}
+
+#[cfg(target_os = "linux")]
+pub fn all() -> impl Iterator<Item = Row> {
+    fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| one(e.file_name().to_str()?.parse().ok()?))
+}
+
+/// A process's command line as `ps` prints it with no locale set.
+#[cfg(target_os = "linux")]
+fn command_line(pid: u32) -> Option<String> {
+    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let shown: String = raw.iter().map(|b| match b { 0 | b'\n' => ' ', b' '..=b'~' => *b as char, _ => '?' }).collect();
+    let line = shown.split_whitespace().joined(" ");
+    (!line.is_empty()).then_some(line)
+}
+
+/// When a process started, as `ps -o lstart=` words it.
+#[cfg(target_os = "linux")]
+fn start_time(ticks: u64) -> Option<String> {
+    unsafe extern "C" {
+        fn ctime_r(t: *const i64, out: *mut std::ffi::c_char) -> *const std::ffi::c_char;
+    }
+    let boot: i64 = fs::read_to_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+    // SAFETY: asks for one of the system's constants
+    let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
+    let mut out = [0; 64];
+    // SAFETY: the time is written into `out` (26 bytes) with its end, or null is returned
+    let text = unsafe {
+        let at = ctime_r(&(boot + (ticks / per_second) as i64), out.as_mut_ptr());
+        (!at.is_null()).then(|| std::ffi::CStr::from_ptr(at))?
+    };
+    Some(text.to_str().ok()?.split_whitespace().joined(" "))
+}
+
+/// A process as `ps` shows it: (process group, start time, command line). None when it is gone.
 pub fn describe(pid: u32) -> Option<(u32, String, String)> {
     if cfg!(windows) || pid <= 1 {
         return None;
     }
-    let out = Command::new("ps").args(["-o", "pgid=", "-o", "lstart=", "-o", "command=", "-p", &pid.to_string()]).env("LC_ALL", "C").run_output().ok()?;
-    parse_ps(&String::from_utf8_lossy(&out.stdout))
+    #[cfg(target_os = "linux")]
+    return one(pid).and_then(|p| Some((p.group, start_time(p.started)?, command_line(pid)?)));
+    #[cfg(not(target_os = "linux"))]
+    parse_ps(&ps(&["-o", "pgid=", "-o", "lstart=", "-o", "command=", "-p", &pid.to_string()])?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ps(args: &[&str]) -> Option<String> {
+    let out = Command::new("ps").args(args).env("LC_ALL", "C").run_output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Every process, a line each as `ps` prints them: pid, process group, parent and, when asked for, the command line.
+fn table(commands: bool) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return Some(all().map(|p| format!("{} {} {} {}\n", p.pid, p.group, p.parent, commands.then(|| command_line(p.pid)).flatten().unwrap_or_default())).collect());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let columns = ["-A", "-o", "pid=", "-o", "pgid=", "-o", "ppid=", "-o", "command="];
+        ps(&columns[..if commands { 9 } else { 7 }])
+    }
 }
 
 /// One line of `ps -o pgid= -o lstart= -o command=`: the group, the start time (always five words, as
 /// "Sun Nov 22 04:13:36 2026") and the command line.
+#[cfg(any(not(target_os = "linux"), test))]
 fn parse_ps(text: &str) -> Option<(u32, String, String)> {
     let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
     let mut words = line.split_whitespace();
@@ -47,13 +129,13 @@ fn parse_ps(text: &str) -> Option<(u32, String, String)> {
     if started.len() < 5 {
         return None;
     }
-    let command = words.collect::<Vec<_>>().join(" ");
+    let command = words.joined(" ");
     (!command.is_empty()).then(|| (pgid, started.join(" "), command))
 }
 
 /// A ledger file: {"app": {pid, started, command}, "processes": [...]}.
 fn read_in(file: &Path) -> Value {
-    fs::read_to_string(file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({"processes": []}))
+    read_json(file).filter(Value::is_object).unwrap_or_else(|| json!({"processes": []}))
 }
 
 fn write_in(file: &Path, v: &Value) {
@@ -68,13 +150,29 @@ fn write_in(file: &Path, v: &Value) {
 
 /// This app's own pid, start time and command line (read once).
 fn me() -> Value {
-    static ME: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    static ME: OnceLock<Value> = OnceLock::new();
     ME.get_or_init(|| {
-        let pid = std::process::id();
+        let pid = process::id();
         let (started, command) = describe(pid).map(|(_, s, c)| (s, c)).unwrap_or_default();
         json!({"pid": pid, "started": started, "command": command})
     })
     .clone()
+}
+
+/// A process just started, once it is what it stays: for an instant it still shows the app's own command line, then none,
+/// and a script begins as the `env` that looks its interpreter up.
+fn settled(pid: u32) -> Option<(u32, String, String)> {
+    let (began, app) = (Instant::now(), me());
+    loop {
+        let found = describe(pid);
+        let most = match &found {
+            Some((_, _, command)) if app.str("command") == Some(command.as_str()) || command.split(' ').next().is_some_and(|program| program.ends_with("/env")) => 50,
+            Some(_) => return found,
+            None => 10,
+        };
+        if began.elapsed() > millis(most) { return found; }
+        sleep(Duration::from_micros(300));
+    }
 }
 
 /// Note a process the app started (by `owner`, such as "opencode" or "claude"), once it is running.
@@ -83,17 +181,17 @@ pub fn record(owner: &str, pid: u32) {
 }
 
 /// The same, in a ledger folder (the app has one; a test of the ledger itself uses its own).
-fn record_in(dir: &std::path::Path, owner: &str, pid: u32) {
+fn record_in(dir: &Path, owner: &str, pid: u32) {
     if cfg!(windows) {
         return;
     }
-    let Some((pgid, started, command)) = describe(pid) else { return };
+    let Some((pgid, started, command)) = settled(pid) else { return };
     let app = me();
     // an app that cannot describe itself writes no ledger: another copy could not tell it from a crashed run
-    if app["started"].as_str().is_none_or(str::is_empty) {
+    if app.str("started").is_none_or(str::is_empty) {
         return;
     }
-    let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _l = lock(&LOCK);
     let file = mine_in(dir);
     let mut v = read_in(&file);
     v["app"] = app;
@@ -116,8 +214,8 @@ pub fn forget(pid: u32) {
     forget_in(&folder(), pid)
 }
 
-fn forget_in(dir: &std::path::Path, pid: u32) {
-    let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+fn forget_in(dir: &Path, pid: u32) {
+    let _l = lock(&LOCK);
     let file = mine_in(dir);
     let mut v = read_in(&file);
     let Some(list) = v["processes"].as_array_mut() else { return };
@@ -135,7 +233,7 @@ fn forget_in(dir: &std::path::Path, pid: u32) {
 /// Whether a ledger entry is still exactly the process it was: same pid, start time and command line.
 fn same(entry: &Value, now: Option<&(u32, String, String)>) -> bool {
     match now {
-        Some((_, started, command)) => entry["started"].as_str() == Some(started.as_str()) && entry["command"].as_str() == Some(command.as_str()),
+        Some((_, started, command)) => entry.str("started") == Some(started.as_str()) && entry.str("command") == Some(command.as_str()),
         None => false,
     }
 }
@@ -147,18 +245,18 @@ pub fn reap_orphans() -> usize {
     reap_in(&folder())
 }
 
-fn reap_in(dir: &std::path::Path) -> usize {
+fn reap_in(dir: &Path) -> usize {
     // the ledgers are read under the lock; asking `ps` about each process and ending them (seconds, for one that
     // takes its time) is done without it, so this run's first chats can note their processes meanwhile. Only the
     // files of other runs are acted on, and this run never writes those.
     let ledgers: Vec<(PathBuf, Value)> = {
-        let _l = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _l = lock(&LOCK);
         #[cfg_attr(test, allow(unused_mut))]
         let mut files: Vec<PathBuf> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
         // the single ledger file of earlier versions
         #[cfg(not(test))]
-        files.push(crate::paths::PATHS.work.join("processes.json"));
-        files.into_iter().filter_map(|file| fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).map(|raw| (file, raw))).collect()
+        files.push(paths::PATHS.work.join("processes.json"));
+        files.into_iter().filter_map(|file| read_json(&file).map(|raw| (file, raw))).collect()
     };
     if ledgers.is_empty() {
         return 0;
@@ -172,11 +270,11 @@ fn reap_in(dir: &std::path::Path) -> usize {
             v => (v["app"].clone(), v["processes"].as_array().cloned().unwrap_or_default()),
         };
         let app_pid = app["pid"].as_u64().map(|p| p as u32).unwrap_or(0);
-        if app["started"].as_str().is_none_or(str::is_empty) {
+        if app.str("started").is_none_or(str::is_empty) {
             continue; // not told apart from a running copy: left alone
         }
-        let this_run = app_pid == std::process::id() && app["started"] == here["started"];
-        if this_run || (app_pid != std::process::id() && same(&app, describe(app_pid).as_ref())) {
+        let this_run = app_pid == process::id() && app["started"] == here["started"];
+        if this_run || (app_pid != process::id() && same(&app, describe(app_pid).as_ref())) {
             continue; // this run's own, or a copy of the app still running: that app's to end
         }
         for e in &list {
@@ -194,13 +292,15 @@ fn reap_in(dir: &std::path::Path) -> usize {
                     }
                 }
             } else {
-                let _ = std::process::Command::new("kill").arg(pid.to_string()).stderr(std::process::Stdio::null()).run_status();
+                #[cfg(unix)]
+                // SAFETY: a signal to the one process just seen to be the app's own
+                unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
             }
         }
         let _ = fs::remove_file(&file);
     }
     let ended = groups.len();
-    crate::paths::end_trees(&groups);
+    paths::end_trees(&groups);
     ended
 }
 
@@ -211,13 +311,16 @@ pub fn tree_groups(leader: u32) -> Vec<u32> {
     if cfg!(windows) {
         return vec![leader];
     }
-    let Ok(out) = Command::new("ps").args(["-A", "-o", "pid=", "-o", "pgid=", "-o", "ppid="]).env("LC_ALL", "C").run_output() else { return vec![leader] };
-    groups_below(&String::from_utf8_lossy(&out.stdout), leader, own_group())
+    table(false).map_or_else(|| vec![leader], |ps| groups_below(&ps, leader, own_group()))
 }
 
 /// The app's own process group.
 fn own_group() -> u32 {
-    describe(std::process::id()).map(|(g, _, _)| g).unwrap_or(0)
+    #[cfg(unix)]
+    // SAFETY: only asks, and cannot fail
+    return unsafe { libc::getpgrp() } as u32;
+    #[cfg(not(unix))]
+    0
 }
 
 fn groups_below(text: &str, leader: u32, app_group: u32) -> Vec<u32> {
@@ -254,8 +357,7 @@ pub fn orphans_under(prefix: &str) -> Vec<(u32, u32)> {
     if cfg!(windows) || prefix.len() < 8 {
         return Vec::new();
     }
-    let Ok(out) = Command::new("ps").args(["-A", "-o", "pid=", "-o", "pgid=", "-o", "ppid=", "-o", "command="]).env("LC_ALL", "C").run_output() else { return Vec::new() };
-    under(&String::from_utf8_lossy(&out.stdout), prefix)
+    table(true).map_or_else(Vec::new, |ps| under(&ps, prefix))
 }
 
 /// An orphan's parent is pid 1, or (Linux desktops) the user's `systemd --user`, which takes in the orphans of the
@@ -266,12 +368,12 @@ fn under(text: &str, prefix: &str) -> Vec<(u32, u32)> {
         .filter_map(|l| {
             let mut w = l.split_whitespace();
             let (pid, pgid, ppid): (u32, u32, u32) = (w.next()?.parse().ok()?, w.next()?.parse().ok()?, w.next()?.parse().ok()?);
-            Some((pid, pgid, ppid, w.collect::<Vec<_>>().join(" ")))
+            Some((pid, pgid, ppid, w.joined(" ")))
         })
         .collect();
     let reapers: Vec<u32> = rows.iter().filter(|(_, _, _, c)| is_user_systemd(c)).map(|r| r.0).chain([1]).collect();
     rows.iter()
-        .filter(|(pid, _, ppid, command)| reapers.contains(ppid) && command.starts_with(prefix) && *pid != std::process::id())
+        .filter(|(pid, _, ppid, command)| reapers.contains(ppid) && command.starts_with(prefix) && *pid != process::id())
         .map(|&(pid, pgid, _, _)| (pid, pgid))
         .collect()
 }
@@ -292,6 +394,28 @@ mod tests {
         assert_eq!((g, s.as_str()), (48292, "Sun Nov 22 04:13:36 2026"));
         assert_eq!(c, "/Users/a/.opencode/bin/opencode serve --hostname 127.0.0.1 --port 0");
         assert!(parse_ps("").is_none() && parse_ps("12 Sun Nov 22").is_none());
+    }
+
+    #[test]
+    fn a_stat_line_gives_its_state_and_group_whatever_the_name() {
+        let read = |line| row(line).map(|r| (r.pid, r.running, r.group));
+        assert_eq!(read("4242 (sh) Z 1 4242 4242 0 -1"), Some((4242, false, 4242)));
+        assert_eq!(read("77 (a (b) c) S 1 70 70 0"), Some((77, true, 70)));
+        assert_eq!(read("garbage"), None);
+    }
+
+    /// The ledger of an app that asked `ps` is read by one that asks /proc, and the other way round.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_is_described_word_for_word_as_ps_does() {
+        let mut child = Command::new("sh").args(["-c", "exec sleep 30", "two  spaces", "new\nline", "tab\there", "caf\u{e9}"]).start().unwrap();
+        for pid in [std::process::id(), child.id()] {
+            let out = Command::new("ps").args(["-o", "pgid=", "-o", "lstart=", "-o", "command=", "-p", &pid.to_string()]).env("LC_ALL", "C").run_output().unwrap();
+            assert_eq!(settled(pid), parse_ps(&String::from_utf8_lossy(&out.stdout)));
+        }
+        assert_eq!(tree_groups(child.id()), [child.id()], "nothing of its own below it");
+        let _ = child.kill().and_then(|_| child.wait());
+        assert_eq!(describe(child.id()), None);
     }
 
     #[test]
@@ -338,7 +462,7 @@ mod tests {
         // start time no longer matches (someone else's process now)
         let mut left = spawn("32");
         let mut other = spawn("31");
-        let (g, started, command) = describe(left.id()).unwrap();
+        let (g, started, command) = settled(left.id()).unwrap();
         let crashed = json!({"app": {"pid": 999_999, "started": "Mon Jan  1 00:00:00 2001", "command": "fridae"}, "processes": [
             {"owner": "test", "pid": left.id(), "pgid": g, "started": started, "command": command},
             {"owner": "test", "pid": other.id(), "pgid": other.id(), "started": "Mon Jan  1 00:00:00 2001", "command": "sleep 31"}]});

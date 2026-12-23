@@ -1,10 +1,10 @@
 import { useRef } from "preact/hooks";
 import { useStore } from "../store";
-import { cssZoom } from "../util";
+import { cssZoom, halt, listen } from "../util";
 import { BASE, MAX, MIN, previewSideW, setSideW, sideW } from "./width";
 
 export function Grip({ id }: { id?: string } = {}) {
-  const w = useStore((s) => s.sideW), ref = useRef<HTMLDivElement>(null);
+  const w = useStore("sideW"), ref = useRef<HTMLDivElement>(null);
   const down = (ev: PointerEvent) => {
     const grip = ref.current!;
     if (ev.button !== 0) return;
@@ -29,23 +29,18 @@ export function Grip({ id }: { id?: string } = {}) {
     };
     const end = () => {
       if (raf) cancelAnimationFrame(raf);
-      grip.removeEventListener("pointermove", move);
-      grip.removeEventListener("pointerup", end);
-      grip.removeEventListener("pointercancel", end);
+      offs.forEach((off) => off());
       grip.classList.remove("drag");
       document.body.classList.remove("side-drag");
       setSideW(pending ?? sideW(), true, false, moved);
     };
-    grip.addEventListener("pointermove", move);
-    grip.addEventListener("pointerup", end);
-    grip.addEventListener("pointercancel", end);
+    const offs = [listen(grip, "pointermove", move), listen(grip, "pointerup pointercancel", end)];
   };
   const key = (ev: KeyboardEvent) => {
     const now = sideW();
     const to = ev.key === "ArrowLeft" ? now - 16 : ev.key === "ArrowRight" ? now + 16 : ev.key === "Home" ? MIN : ev.key === "End" ? MAX : ev.key === "Enter" ? BASE : null;
     if (to === null) return;
-    ev.preventDefault();
-    ev.stopPropagation();
+    halt(ev);
     setSideW(to, true, ev.key === "Home" || ev.key === "End" || ev.key === "Enter");
   };
   return (

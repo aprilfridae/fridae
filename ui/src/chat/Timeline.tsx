@@ -14,7 +14,8 @@ import { byBrowser } from "./atEnd";
 import { keep } from "./keep";
 import { H } from "./host";
 import { SelectionBar } from "./SelectionBar";
-import { Pace, still } from "../motion";
+import { Pace } from "../motion";
+import { clamp, listen, still } from "../util";
 
 /* OVER: how far past the view, each way, rows are drawn ready. A fast flick scrolls on ahead of the page's own drawing
    (the window moves what is already drawn by itself), so this must be more than a flick covers before the next rows
@@ -81,7 +82,7 @@ const scrollCtls = new WeakMap<HTMLElement, ScrollCtl>();
 export function scrollFromBar(e: WheelEvent) {
   if (!e.deltaY || e.ctrlKey || e.metaKey || e.shiftKey || e.defaultPrevented || !(e.target instanceof Element)) return;
   if (e.target.closest("textarea,input,[contenteditable],.sprout,.menu")) return;
-  const pane = e.target.closest(".dir-chat-pane, .main") ?? e.target.closest(".stage")?.querySelector("#chat-main");
+  const pane = e.target.closest(".main") ?? e.target.closest(".stage")?.querySelector("#chat-main");
   const sc = pane?.querySelector<HTMLElement>(":scope > .scroll-frame > .scroll");
   const ctl = sc && scrollCtls.get(sc);
   if (!ctl || sc.scrollHeight <= sc.clientHeight || pane?.querySelector(".sprout.on:not(.feedback), .hf-dim.on")) return;
@@ -142,15 +143,14 @@ function glide(sc: HTMLElement, col: HTMLElement, land: () => void) {
 /* the run after the end of a growing chat: every frame of a 60 Hz screen, and no more than about 80 a second on a faster one */
 const FOLLOW_MS = 13;
 
-function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: Tl; standalone?: boolean; hideHello?: boolean; relayoutRef?: { current: () => void } }) {
+function List({ tl }: { tl: Tl }) {
   const again = useAgain(), col = useRef<HTMLDivElement>(null);
-  const rows = hideHello ? tl.rows.filter((r) => r.k !== "hello") : tl.rows, n = rows.length;
+  const rows = tl.rows, n = rows.length;
   const w = useRef<{ a: number; b: number; top: number; bot: number } | null>(null);
   // Keep measurement corrections in the virtual spacer for as long as
   // it exists. Rewriting scrollTop after a timeout interrupts momentum.
   const bias = useRef(0);
   const pending = useRef<typeof w.current>(null);
-  const reportAway = (on: boolean) => { if (!standalone) setAway(on); };
   /* the rows to draw, from where the reader is; before anything is laid out, the end (or around the kept row) */
   const range = () => {
     const sc = col.current && (col.current.parentElement as HTMLElement);
@@ -333,7 +333,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       seenColH.current = c.offsetHeight; seenScH.current = sc.clientHeight;
       seenMaxTop.current = Math.max(0, sc.scrollHeight - sc.clientHeight);
       if (--wanted.left <= 0) want.current = null;
-      reportAway(true); return;
+      setAway(true); return;
     }
     const maxTopNow = Math.max(0, sc.scrollHeight - sc.clientHeight);
     if (tl.follow) {
@@ -343,7 +343,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       if (explicitSnap) {
         seenSnapSeq.current = tl.snapSeq || 0;
         userLeftAt.current = 0;
-        if (!standalone) unglide();
+        unglide();
       }
       const target = maxTopNow;
       const shrankMax = seenMaxTop.current >= 0 && target < seenMaxTop.current - 0.5;
@@ -372,7 +372,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
           followTop.current = sc.scrollTop;
           let prevFollow = 0, carry = 0;
           const tickFollow = (now: number) => {
-            const dt = prevFollow && now > prevFollow ? Math.min(50, Math.max(1, now - prevFollow)) : 8.333;
+            const dt = prevFollow && now > prevFollow ? clamp(now - prevFollow, 1, 50) : 8.333;
             prevFollow = now;
             const elem = col.current?.parentElement as HTMLElement | null;
             if (!elem || !tl.follow || gliding) { followTop.current = -1; return; }
@@ -384,7 +384,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
             if (shrank) shrinkAt.current = performance.now();
             const recentShrink = shrinkAt.current > 0 && performance.now() - shrinkAt.current < 180;
             seenMaxTop.current = end;
-            if ((grewView || shrank || recentShrink) && curTop < followTop.current && curGap <= 4) {
+            if (curTop < followTop.current && byBrowser({ following: true, readerUp: false, sliding: false, resized: grewView || shrank || recentShrink, gap: curGap })) {
               followTop.current = curTop;
             } else if (!grewView && followTop.current >= 0 && curTop < followTop.current - 2 && curGap >= 2) {
               leaveRef.current();
@@ -438,7 +438,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
     seenColH.current = c.offsetHeight;
     seenScH.current = sc.clientHeight;
     seenMaxTop.current = maxTopNow;
-    reportAway(!tl.follow);
+    setAway(!tl.follow);
   };
   const fixRef = useRef(fix); fixRef.current = fix;
   const liveRef = useRef({ rows, n, covered, scrollRange, grab }); liveRef.current = { rows, n, covered, scrollRange, grab };
@@ -456,7 +456,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       if (tl.follow) {
         tl.follow = false;
         if (w.current) liveRef.current.grab(c, sc, w.current);
-        reportAway(true);
+        setAway(true);
       }
     };
     leaveRef.current = leave;
@@ -498,7 +498,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       if (shrankMax) shrinkAt.current = performance.now();
       const recentShrink = shrinkAt.current > 0 && performance.now() - shrinkAt.current < 180;
       const recentUp = userLeftAt.current > 0 && performance.now() - userLeftAt.current < 300;
-      const bottomClamp = byBrowser({ following: tl.follow, readerUp: recentUp, sliding: gliding && !standalone, resized: grewView || shrankMax || recentShrink, gap });
+      const bottomClamp = byBrowser({ following: tl.follow, readerUp: recentUp, sliding: gliding, resized: grewView || shrankMax || recentShrink, gap });
       if (pace.on) {
         ours.current = -1;
         if (bottomClamp) {
@@ -525,7 +525,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
         anchorRow.current = null;
         anchorTop.current = null;
       }
-      reportAway(!tl.follow);
+      setAway(!tl.follow);
       if (!scrollRaf.current) scrollRaf.current = requestAnimationFrame(settleScroll);
     };
     /* the reader's own scroll stops a run to the end at once */
@@ -539,10 +539,10 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       wheelUntil = performance.now() + 100;
       if (e.deltaY < 0) {
         if (sc.scrollTop > 0 || sc.scrollHeight > sc.clientHeight + 2) leave();
-        if (!standalone) unglide();
+        unglide();
       } else if (e.deltaY > 0) {
         userLeftAt.current = 0;
-        if (!standalone) unglide();
+        unglide();
         // Trackpad momentum can reverse by a few pixels while reading.
         // Resume only at the actual bottom (allow fractional rounding).
         if (!tl.follow && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 1) {
@@ -550,7 +550,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
           tl.anchor = null;
           anchorRow.current = null;
           anchorTop.current = null;
-          reportAway(false);
+          setAway(false);
         }
       }
     };
@@ -564,10 +564,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       const r = sc.getBoundingClientRect();
       if (e.clientX >= r.right - 18 && !(e.target as HTMLElement | null)?.closest?.("button,a,input,textarea")) leave();
     };
-    sc.addEventListener("scroll", onScroll, { passive: true });
-    sc.addEventListener("wheel", onWheel, { passive: true });
-    sc.addEventListener("keydown", onKey);
-    sc.addEventListener("pointerdown", onDown);
+    const offs = [listen(sc, "scroll", onScroll, { passive: true }), listen(sc, "wheel", onWheel, { passive: true }), listen(sc, "keydown", onKey), listen(sc, "pointerdown", onDown)];
     const ro = new ResizeObserver(() => {
       if (c.offsetHeight === seenColH.current && sc.clientHeight === seenScH.current) return;
       if (!tl.follow && seenMaxTop.current >= 0 && sc.scrollHeight - sc.clientHeight > seenMaxTop.current) {
@@ -583,7 +580,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
         const curRows = liveRef.current.rows;
         const i = curRows.indexOf(row);
         if (i < 0) return;
-        stopFollow(); if (!standalone) unglide(); tl.follow = false;
+        stopFollow(); unglide(); tl.follow = false;
         let y = 0; for (let k = 0; k < i; k++) y += tall(curRows[k]);
         const el = (row as any).el as HTMLElement | undefined;
         sc.scrollTop = Math.max(0, (el && el.parentElement === c ? el.offsetTop : c.offsetTop + y + bias.current) - REVEAL_DY); ours.current = sc.scrollTop; last.current = sc.scrollTop;
@@ -600,7 +597,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
       pinBottom: () => {
         userLeftAt.current = 0;
         stopFollow();
-        if (!standalone) unglide();
+        unglide();
         tl.follow = true;
         tl.anchor = null;
         const maxTop = Math.max(0, sc.scrollHeight - sc.clientHeight);
@@ -608,7 +605,7 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
         ours.current = sc.scrollTop;
         last.current = sc.scrollTop;
         seenMaxTop.current = maxTop;
-        reportAway(false);
+        setAway(false);
       },
       nudgeBy: (dy: number) => {
         stopFollow();
@@ -627,32 +624,25 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
           ours.current = sc.scrollTop;
           last.current = sc.scrollTop;
           seenMaxTop.current = end;
-          reportAway(false);
+          setAway(false);
         }
       },
     });
-    if (relayoutRef) relayoutRef.current = () => fixRef.current();
-    if (!standalone) {
-      relayout = () => fixRef.current();
-      away.go = () => { userLeftAt.current = 0; stopFollow(); glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); }); };
-    }
+    relayout = () => fixRef.current();
+    away.go = () => { userLeftAt.current = 0; stopFollow(); glide(sc, c, () => { tl.follow = true; tl.anchor = null; again(); }); };
     return () => {
       if (!tl.follow && sc.clientHeight && w.current) liveRef.current.grab(c, sc, w.current);
       stopFollow();
       if (scrollRaf.current) { cancelAnimationFrame(scrollRaf.current); scrollRaf.current = 0; }
-      if (!standalone) unglide();
+      unglide();
       tl.subs.delete(onChange);
-      sc.removeEventListener("scroll", onScroll);
-      sc.removeEventListener("wheel", onWheel);
-      sc.removeEventListener("keydown", onKey);
-      sc.removeEventListener("pointerdown", onDown);
+      offs.forEach((off) => off());
       scrollCtls.delete(sc);
       ro.disconnect();
       for (let i = 0; i < tl.rows.length; i++) (tl.rows[i] as any).el = undefined;
-      if (relayoutRef) relayoutRef.current = () => {};
-      if (!standalone) { relayout = () => {}; setAway(false); }
+      relayout = () => {}; setAway(false);
     };
-  }, [tl, standalone]);
+  }, [tl]);
   const out = [];
   for (let i = cur.a; i <= cur.b; i++) if (rows[i]) out.push(<RowView key={rows[i].id} row={rows[i]} />);
   return (
@@ -667,45 +657,13 @@ function List({ tl, standalone = false, hideHello = false, relayoutRef }: { tl: 
 /* The list is drawn again only by its own chat's changes (`tl.subs`, a row added or gone) and its own measuring,
    not each time anything else on the page is drawn (a key typed in the message box): drawing it again measured
    every row shown, a forced layout per key in a long chat. */
-const KeptList = keep(
-  List,
-  (
-    a: { tl: Tl; standalone?: boolean; hideHello?: boolean; relayoutRef?: { current: () => void } },
-    b: { tl: Tl; standalone?: boolean; hideHello?: boolean; relayoutRef?: { current: () => void } }
-  ) => a.tl === b.tl && a.standalone === b.standalone && a.hideHello === b.hideHello
-);
+const KeptList = keep(List, (a: { tl: Tl }, b: { tl: Tl }) => a.tl === b.tl);
 
 export function Timeline() {
   useTick();
   const tl = frontTl(), p = H.agents.get(H.current);
   /* the frame stays still round the scrolling box */
   return <div class="scroll-frame"><div class="scroll" id="scroll">{tl && <KeptList key={tl.id} tl={tl} />}</div><SelectionBar p={p} /></div>;
-}
-
-/* Reusable chat timeline for secondary chat surfaces (e.g. the Agent Panel) using the exact same virtualized rows,
-   NowLine atom, and scroll-follow without touching the main chat's global handlers. */
-export function ChatTimeline({
-  tl,
-  empty,
-  banner,
-  relayoutRef,
-  scrollId,
-}: {
-  scrollId?: string;
-  tl: Tl | null;
-  empty?: any;
-  banner?: any;
-  relayoutRef?: { current: () => void };
-}) {
-  const hasVisible = !!tl && tl.rows.some((r) => r.k !== "hello");
-  return (
-    <div class="scroll-frame">
-      <div class="scroll" id={scrollId}>
-        {banner}
-        {hasVisible && tl ? <KeptList key={tl.id} tl={tl} standalone hideHello relayoutRef={relayoutRef} /> : empty}
-      </div>
-    </div>
-  );
 }
 
 /* the way back to the end of a chat the reader has scrolled up in: it grows out of the chat bar's tab (Head.tsx), the

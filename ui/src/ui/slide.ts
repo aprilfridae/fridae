@@ -8,7 +8,7 @@
    pure sub-pixel transform with nothing re-laid out. Retargeting mid-flight keeps the
    current position and speed, and the speed is capped so it never overshoots the row. */
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import { still } from "../motion";
+import { listen, still } from "../util";
 
 type Ref<T> = { current: T | null };
 
@@ -223,15 +223,11 @@ export function useNavSlide(
     };
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => applyResize(false)) : null;
     ro?.observe(el);
-    window.addEventListener("themechange", snap);
-    window.addEventListener("usertheme", snap);
-    window.addEventListener("resize", snap, { passive: true });
+    const offs = [listen(window, "themechange usertheme", snap), listen(window, "resize", snap, { passive: true })];
     return () => {
       cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener("themechange", snap);
-      window.removeEventListener("usertheme", snap);
-      window.removeEventListener("resize", snap);
+      offs.forEach((off) => off());
     };
   }, [open]);
 

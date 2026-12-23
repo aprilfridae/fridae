@@ -1,35 +1,26 @@
 //! Knowledge index (RAG) service lifecycle, Light/Heavy mode management, setup steps, and query API.
 
-use crate::paths::{self, Start};
-use std::{
-    collections::HashMap,
-    fs,
-    io::{BufRead, BufReader, Read},
-    path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{
-        Arc, Condvar, LazyLock, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    thread,
-    time::{Duration, Instant},
+use std::process::ChildStdin;
+
+use crate::prelude::*;
+use crate::store_util::{first_in, keep_tail, read_all};
+use crate::{
+    agents::BUS,
+    procs,
+    promo::EngineLine,
+    tool_child::{self, Install},
 };
-
-use serde_json::{Value, json};
-
-use crate::{agents::BUS, procs, promo::EngineLine};
 
 pub const MODES: [&str; 3] = ["off", "light", "heavy"];
 pub const SETUP_STEPS: [&str; 4] = ["models", "ollama-install", "ollama-pull", "qdrant-install"];
 const SHELVES: [&str; 5] = ["vault", "guides", "team", "game", "yours"];
-pub const RESTART_EVERY: Duration = Duration::from_secs(30);
-const LISTEN_WAIT: Duration = Duration::from_secs(60);
-const QDRANT_WAIT: Duration = Duration::from_secs(30);
-const CHECK_FRESH: Duration = Duration::from_secs(5);
-const IDLE_SLEEP: Duration = Duration::from_secs(10 * 60);
+pub const RESTART_EVERY: Duration = secs(30);
+const LISTEN_WAIT: Duration = secs(60);
+const QDRANT_WAIT: Duration = secs(30);
+const CHECK_FRESH: Duration = secs(5);
+const IDLE_SLEEP: Duration = secs(10 * 60);
 const GIVE_UP_AFTER: u32 = 5;
-const PROBE_EVERY: Duration = Duration::from_secs(30);
+const PROBE_EVERY: Duration = secs(30);
 const TEST_QUERY_MAX: usize = 500;
 pub const HEAVY_HERE: bool = cfg!(target_os = "macos");
 
@@ -49,27 +40,16 @@ fn qdrant_exe() -> PathBuf { dir().join("bin").join(if cfg!(windows) { "qdrant.e
 pub fn endpoint_file() -> PathBuf { dir().join("endpoint.json") }
 fn forget_endpoint() { let _ = fs::remove_file(endpoint_file()); }
 
-pub fn set_mode(mode: &str) -> Result<(), String> {
-    if !MODES.contains(&mode) { return Err("Pick Off, Light or Heavy.".into()); }
-    if mode == "heavy" && !HEAVY_HERE { return Err("Heavy is Mac only for now.".into()); }
-    paths::update_config(|cfg| { cfg.insert("rag_mode".into(), json!(mode)); });
+pub fn set_mode(mode: &str) -> Result {
+    if !MODES.contains(&mode) { bail!("Pick Off, Light or Heavy."); }
+    if mode == "heavy" && !HEAVY_HERE { bail!("Heavy is Mac only for now."); }
+    paths::update_config(|cfg| { cfg.set("rag_mode", json!(mode)); });
     Ok(())
 }
 
-fn new_token() -> Option<String> {
-    #[cfg(unix)]
-    {
-        let mut bytes = [0u8; 32];
-        fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).ok()?;
-        Some(paths::hex(&bytes))
-    }
-    #[cfg(not(unix))]
-    Some(paths::random_hex(4))
-}
-
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_private(path: &Path, bytes: &[u8]) -> Result {
     paths::write_atomic_file(path, bytes, true)
-        .map_err(|e| format!("Fridae could not write {}: {e}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+        .map_err(|e| format!("Fridae could not write {}: {e}", path.file_name().map(|n| n.shown()).unwrap_or_default()))
 }
 
 fn scrubbed(text: &str, token: &str) -> String {
@@ -77,12 +57,11 @@ fn scrubbed(text: &str, token: &str) -> String {
 }
 
 fn serve_command(mode: &str, data: &Path, token_file: &Path, qdrant_url: Option<&str>) -> Command {
-    let (data, token_file) = (data.display().to_string(), token_file.display().to_string());
+    let (data, token_file) = (data.shown(), token_file.shown());
     let mut args = vec!["rag", "serve", "--mode", mode, "--data", &data, "--port", "0", "--token-file", &token_file, "--exit-with-stdin"];
     if let Some(url) = qdrant_url { args.extend(["--qdrant-url", url, "--qdrant-key-file", &token_file]); }
     let mut c = paths::cli(&args);
     c.env("HF_HUB_OFFLINE", "1");
-    paths::low_priority(&mut c);
     c
 }
 
@@ -100,34 +79,20 @@ fn qdrant_command(exe: &Path, storage: &Path, http: u16, grpc: u16, token: &str)
 }
 
 fn setup_command(step: &str, mode: &str, data: &Path) -> Command {
-    let data = data.display().to_string();
+    let data = data.shown();
     let mut c = paths::cli(&["rag", "setup", step, "--mode", mode, "--data", &data, "--json-progress"]);
     paths::own_group(&mut c);
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.captured();
     c
 }
 
-fn read_all<R: Read + Send + 'static>(r: Option<R>) -> thread::JoinHandle<String> {
-    thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(mut r) = r { let _ = r.read_to_string(&mut s); }
-        s
-    })
-}
-
-fn run_json(mut cmd: Command, limit: Duration) -> Result<Value, String> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+fn run_json(mut cmd: Command, limit: Duration) -> Result<Value> {
+    cmd.captured();
     paths::own_group(&mut cmd);
-    let mut child = cmd.start().map_err(|e| format!("Could not run the tools: {e}"))?;
+    let mut child = cmd.start().context("Could not run the tools")?;
     let (out, err) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
-    let until = Instant::now() + limit;
-    let code = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s.code(),
-            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
-            _ => { paths::end_trees(&[child.id()]); let _ = child.wait(); return Err("The tools took too long to answer.".into()); }
-        }
-    };
+    let Some(ended) = paths::wait_by(&mut child, Instant::now() + limit, || false) else { bail!("The tools took too long to answer.") };
+    let code = ended.code();
     let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
     match serde_json::from_str::<Value>(out.trim()) {
         Ok(v) if v.is_object() && code == Some(0) => Ok(v),
@@ -146,9 +111,9 @@ fn setup_complete(mode: &str, check: &Value) -> bool {
     }
 }
 
-fn check_now(mode: &str) -> Result<Value, String> {
-    let data = dir().display().to_string();
-    run_json(paths::cli(&["rag", "check", "--mode", mode, "--data", &data, "--json"]), Duration::from_secs(20))
+fn check_now(mode: &str) -> Result<Value> {
+    let data = dir().shown();
+    run_json(paths::cli(&["rag", "check", "--mode", mode, "--data", &data, "--json"]), secs(20))
 }
 
 #[derive(Default)]
@@ -158,7 +123,7 @@ struct Check {
     busy: bool,
 }
 
-static CHECKS: LazyLock<Mutex<HashMap<String, Check>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CHECKS: LazyLock<Mutex<HashMap<String, Check>>> = LazyLock::new(Default::default);
 
 fn run_check(mode: &str) -> Value {
     let asked = Instant::now();
@@ -195,7 +160,7 @@ fn check_fresh(mode: &str) -> Value {
                 break;
             }
         }
-        thread::sleep(Duration::from_millis(100));
+        sleep(millis(100));
     }
     run_check(mode)
 }
@@ -205,8 +170,6 @@ fn forget_checks() {
         e.asked = e.asked.and_then(|_| Instant::now().checked_sub(CHECK_FRESH));
     }
 }
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 struct Proc {
     child: Child,
@@ -264,11 +227,11 @@ pub fn wake() {
     let should_wake = {
         let mut s = lock(&STATE);
         s.last_used = Some(Instant::now());
-        std::mem::take(&mut s.asleep)
+        mem::take(&mut s.asleep)
     };
     if should_wake {
         wake_watch();
-        if LAUNCHED.load(Ordering::SeqCst) { thread::spawn(apply_chosen); }
+        if LAUNCHED.get() { thread::spawn(apply_chosen); }
     }
 }
 
@@ -281,51 +244,26 @@ pub fn may_restart(last_start: Option<Instant>, now: Instant) -> bool {
 }
 
 fn listening_line(line: &str) -> Option<u16> {
-    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    let v: Value = parse_json(line.trim())?;
     v["listening"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0)
 }
 
-fn keep_tail(r: impl Read + Send + 'static, tail: Arc<Mutex<String>>) {
-    thread::spawn(move || {
-        for line in BufReader::new(r).lines().map_while(Result::ok) {
-            let mut t = lock(&*tail);
-            t.push_str(&line);
-            t.push('\n');
-            if t.len() > 2000 {
-                let cut = (t.len() - 2000..t.len()).find(|&i| t.is_char_boundary(i)).unwrap_or(t.len());
-                t.drain(..cut);
-            }
-        }
-    });
-}
-
-fn spawn(mut cmd: Command, owner: &str, listen: bool) -> Result<(Proc, Option<mpsc::Receiver<u16>>), String> {
+fn spawn(mut cmd: Command, owner: &str, listen: bool) -> Result<(Proc, Option<mpsc::Receiver<u16>>)> {
     cmd.stdin(if listen { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::own_group(&mut cmd);
     let mut child = {
         let mut s = lock(&STATE);
-        if s.stopping { return Err("Fridae is closing.".into()); }
-        let child = cmd.start().map_err(|e| format!("Could not start the knowledge index: {e}"))?;
+        if s.stopping { bail!("Fridae is closing."); }
+        let child = if listen { paths::start_low(&mut cmd) } else { cmd.start() }.context("Could not start the knowledge index")?;
         s.starting_pids.push(child.id());
         child
     };
     procs::record(owner, child.id());
     let tail: Arc<Mutex<String>> = Arc::default();
-    if let Some(err) = child.stderr.take() { keep_tail(err, tail.clone()); }
+    if let Some(err) = child.stderr.take() { keep_tail(err, tail.clone(), 2000); }
     let mut port = None;
     if let Some(out) = child.stdout.take() {
-        if listen {
-            let (tx, rx) = mpsc::channel::<u16>();
-            port = Some(rx);
-            thread::spawn(move || {
-                let mut told = false;
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if !told && let Some(p) = listening_line(&line) { told = true; let _ = tx.send(p); }
-                }
-            });
-        } else {
-            keep_tail(out, tail.clone());
-        }
+        if listen { port = Some(first_in(out, listening_line)); } else { keep_tail(out, tail.clone(), 2000); }
     }
     let stdin = child.stdin.take();
     Ok((Proc { child, tail, _stdin: stdin, reaped: false, code: None }, port))
@@ -360,17 +298,17 @@ fn gone_why(what: &str, p: &mut Proc, token: &str) -> Option<String> {
     Some(if said.is_empty() { format!("{what} stopped ({exit}).") } else { format!("{what} stopped ({exit}): {said}") })
 }
 
-fn wait_qdrant(port: u16, p: &mut Proc, token: &str) -> Result<(), String> {
+fn wait_qdrant(port: u16, p: &mut Proc, token: &str) -> Result {
     let (until, url) = (Instant::now() + QDRANT_WAIT, format!("http://127.0.0.1:{port}"));
     loop {
         if let Some(why) = gone_why("Qdrant", p, token) { return Err(why); }
-        if call(&url, "", "GET", "/readyz", None, Duration::from_secs(2)).is_ok_and(|(s, _)| s == 200) { return Ok(()); }
-        if Instant::now() >= until { return Err("Qdrant did not start in time.".into()); }
-        thread::sleep(Duration::from_millis(250));
+        if call(&url, "", "GET", "/readyz", None, secs(2)).is_ok_and(|(s, _)| s == 200) { return Ok(()); }
+        if Instant::now() >= until { bail!("Qdrant did not start in time."); }
+        sleep(millis(250));
     }
 }
 
-fn start(mode: &str, l: Launch) -> Result<Running, String> {
+fn start(mode: &str, l: Launch) -> Result<Running> {
     let token = l.token;
     let qdrant = match l.qdrant {
         Some((cmd, port)) => {
@@ -380,7 +318,7 @@ fn start(mode: &str, l: Launch) -> Result<Running, String> {
         }
         None => None,
     };
-    let fail = |q: Option<Proc>, e: String| -> Result<Running, String> {
+    let fail = |q: Option<Proc>, e: String| -> Result<Running> {
         if let Some(q) = q { end(q); }
         Err(e)
     };
@@ -388,13 +326,19 @@ fn start(mode: &str, l: Launch) -> Result<Running, String> {
     let rx = rx.expect("listening");
     let until = Instant::now() + LISTEN_WAIT;
     let port = loop {
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        match rx.recv_timeout(millis(200)) {
             Ok(p) => break p,
             Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < until => {
                 if let Some(why) = gone_why("The knowledge index", &mut rag, &token) { end(rag); return fail(qdrant, why); }
             }
             _ => {
-                let why = gone_why("The knowledge index", &mut rag, &token).unwrap_or_else(|| "The knowledge index did not start in time.".into());
+                // (one that is ending closes its output a moment before it has exited)
+                let soon = Instant::now() + secs(2);
+                let why = loop {
+                    if let Some(why) = gone_why("The knowledge index", &mut rag, &token) { break why; }
+                    if Instant::now() >= soon { break "The knowledge index did not start in time.".into(); }
+                    sleep(millis(10));
+                };
                 end(rag);
                 return fail(qdrant, why);
             }
@@ -425,19 +369,19 @@ fn turned_ready(url: &str) {
     }
 }
 
-fn two_free_ports() -> Result<(u16, u16), String> {
-    let why = |e: std::io::Error| format!("Fridae could not find a free port: {e}");
+fn two_free_ports() -> Result<(u16, u16)> {
+    let why = |e: io::Error| format!("Fridae could not find a free port: {e}");
     let a = std::net::TcpListener::bind("127.0.0.1:0").map_err(why)?;
     let b = std::net::TcpListener::bind("127.0.0.1:0").map_err(why)?;
     Ok((a.local_addr().map_err(why)?.port(), b.local_addr().map_err(why)?.port()))
 }
 
-fn launch_for(mode: &str) -> Result<Option<Launch>, String> {
-    if mode == "heavy" && !HEAVY_HERE { return Err("Heavy is Mac only for now.".into()); }
+fn launch_for(mode: &str) -> Result<Option<Launch>> {
+    if mode == "heavy" && !HEAVY_HERE { bail!("Heavy is Mac only for now."); }
     let check = check_fresh(mode);
-    if let Some(e) = check["error"].as_str() { return Err(e.to_string()); }
+    if let Some(e) = check.str("error") { return Err(e.to_string()); }
     if !setup_complete(mode, &check) { return Ok(None); }
-    let token = new_token().ok_or("Fridae could not make a key for the knowledge index (the system's random source could not be read), so it did not start it.")?;
+    let token = paths::secret_hex(4).ok_or("Fridae could not make a key for the knowledge index (the system's random source could not be read), so it did not start it.")?;
     let file = token_file();
     write_private(&file, token.as_bytes())?;
     let qdrant = if mode == "heavy" {
@@ -470,7 +414,7 @@ fn apply_with(mode: &str, retry: bool, launch: impl FnOnce(&str) -> Result<Optio
     apply_locked(mode, retry, launch)
 }
 
-fn apply_locked(mode: &str, retry: bool, launch: impl FnOnce(&str) -> Result<Option<Launch>, String>) -> bool {
+fn apply_locked(mode: &str, retry: bool, launch: impl FnOnce(&str) -> Result<Option<Launch>>) -> bool {
     forget_endpoint();
     stop_service();
     {
@@ -508,19 +452,19 @@ fn alive_for(mode: &str) -> bool {
     s.running.as_mut().is_some_and(|r| r.mode == mode && exited(&mut r.rag).is_none() && r.qdrant.as_mut().is_none_or(|q| exited(q).is_none()))
 }
 
-fn apply_chosen_with(retry_of: Option<&str>, force: bool, launch: impl FnOnce(&str) -> Result<Option<Launch>, String>) -> bool {
+fn apply_chosen_with(retry_of: Option<&str>, launch: impl FnOnce(&str) -> Result<Option<Launch>>) -> bool {
     let _one = lock(&APPLY);
     let chosen = paths::rag_mode();
     if retry_of.is_some_and(|m| m != chosen) {
         lock(&STATE).restart = None;
         return false;
     }
-    if !force && chosen != "off" && alive_for(&chosen) { return true; }
+    if chosen != "off" && alive_for(&chosen) { return true; }
     apply_locked(&chosen, retry_of.is_some(), launch)
 }
 
 pub fn apply_mode(_mode: &str) {
-    apply_chosen_with(None, false, launch_for);
+    apply_chosen_with(None, launch_for);
     forget_checks();
 }
 
@@ -537,7 +481,7 @@ fn user_acted() {
 }
 
 pub fn mode_changed() {
-    if LAUNCHED.load(Ordering::SeqCst) {
+    if LAUNCHED.get() {
         user_acted();
         thread::spawn(apply_chosen);
     }
@@ -550,21 +494,21 @@ fn serving(mode: &str) -> bool {
 
 pub fn start_on_launch() {
     forget_endpoint();
-    LAUNCHED.store(true, Ordering::SeqCst);
+    LAUNCHED.set(true);
     thread::spawn(|| {
         apply_chosen();
-        while !crate::agents::shutting() {
+        while !agents::shutting() {
             let wake_gen = *lock(&WATCH_WAKE.0);
             let sleep_for = {
                 let s = lock(&STATE);
                 if s.stopping { break; }
                 let chosen = paths::rag_mode();
                 if (chosen == "off" || s.asleep) && s.running.is_none() && s.restart.is_none() { None }
-                else if s.running.is_some() || s.restart.is_some() { Some(Duration::from_secs(2)) }
+                else if s.running.is_some() || s.restart.is_some() { Some(secs(2)) }
                 else { Some(PROBE_EVERY) }
             };
             let g = lock(&WATCH_WAKE.0);
-            if *g == wake_gen && !crate::agents::shutting() && !lock(&STATE).stopping {
+            if *g == wake_gen && !agents::shutting() && !lock(&STATE).stopping {
                 match sleep_for {
                     Some(d) => drop(WATCH_WAKE.1.wait_timeout(g, d)),
                     None => drop(WATCH_WAKE.1.wait(g)),
@@ -572,7 +516,7 @@ pub fn start_on_launch() {
             } else {
                 drop(g);
             }
-            if crate::agents::shutting() || lock(&STATE).stopping { break; }
+            if agents::shutting() || lock(&STATE).stopping { break; }
             tick(Instant::now());
         }
     });
@@ -582,7 +526,7 @@ fn idle_since(s: &State, now: Instant) -> Option<Instant> {
     let at = s.last_used?;
     (!s.stopping && s.running.is_some() && !s.asleep
         && now.saturating_duration_since(at) >= IDLE_SLEEP
-        && !crate::agents::agents().iter().any(|a| a.busy()))
+        && !agents::agents().iter().any(|a| a.busy()))
         .then_some(at)
 }
 
@@ -623,7 +567,7 @@ fn tick(now: Instant) {
         let s = lock(&STATE);
         s.restart.clone().filter(|_| may_restart(s.last_start, now))
     };
-    if let Some(mode) = again { apply_chosen_with(Some(&mode), false, launch_for); }
+    if let Some(mode) = again { apply_chosen_with(Some(&mode), launch_for); }
     probe(now);
     let unready = { lock(&STATE).running.as_ref().filter(|r| !r.ready).map(|r| (r.url.clone(), r.token.clone())) };
     if let Some((url, token)) = unready { let _ = service_status(&url, &token); }
@@ -643,7 +587,7 @@ fn probe(now: Instant) {
 }
 
 fn agent_for(limit: Duration) -> ureq::Agent {
-    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    static AGENTS: LazyLock<Mutex<HashMap<u64, ureq::Agent>>> = LazyLock::new(Default::default);
     let ms = limit.as_millis().min(u64::MAX as u128) as u64;
     lock(&AGENTS)
         .entry(ms)
@@ -651,7 +595,7 @@ fn agent_for(limit: Duration) -> ureq::Agent {
         .clone()
 }
 
-fn call(url: &str, token: &str, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Result<(u16, Value), String> {
+fn call(url: &str, token: &str, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Result<(u16, Value)> {
     let (agent, address, bearer) = (agent_for(limit), format!("{url}{path}"), format!("Bearer {token}"));
     macro_rules! with_auth {
         ($r:expr) => {{ let mut r = $r; if !token.is_empty() { r = r.header("Authorization", bearer.as_str()); } r }};
@@ -667,7 +611,6 @@ fn call(url: &str, token: &str, method: &str, path: &str, body: Option<&Value>, 
     Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
 }
 
-#[cfg_attr(test, allow(dead_code))]
 pub fn suggest(q: &str, kind: &str, k: usize, limit: Duration) -> Option<(String, Vec<(String, f64)>)> {
     let (ep, asleep) = {
         let mut s = lock(&STATE);
@@ -678,15 +621,15 @@ pub fn suggest(q: &str, kind: &str, k: usize, limit: Duration) -> Option<(String
     let (url, token) = ep?;
     match call(&url, &token, "POST", "/suggest", Some(&json!({"q": q, "kind": kind, "k": k})), limit) {
         Ok((200, v)) => {
-            let hits = v["hits"].as_array()?.iter().filter_map(|h| Some((h["id"].as_str()?.to_string(), h["score"].as_f64()?))).collect();
-            Some((v["model"].as_str().unwrap_or("").to_string(), hits))
+            let hits = v["hits"].as_array()?.iter().filter_map(|h| Some((h.str("id")?.to_string(), h["score"].as_f64()?))).collect();
+            Some((v.text("model").to_string(), hits))
         }
         _ => None,
     }
 }
 
 fn service_status(url: &str, token: &str) -> Value {
-    match call(url, token, "GET", "/status", None, Duration::from_secs(2)) {
+    match call(url, token, "GET", "/status", None, secs(2)) {
         Ok((200, v)) if v.is_object() => { if v["ready"] == true { turned_ready(url); } v }
         _ => Value::Null,
     }
@@ -707,31 +650,31 @@ pub fn status(asked: Option<&str>) -> Value {
 }
 
 pub fn choose(body: &Value) -> Value {
-    if let Err(e) = set_mode(body["mode"].as_str().unwrap_or("")) { return json!({"ok": false, "error": e}); }
+    if let Err(e) = set_mode(body.text("mode")) { return err_json(e); }
     user_acted();
     thread::spawn(apply_chosen);
     json!({"ok": true, "mode": paths::rag_mode()})
 }
 
 pub fn test_query(body: &Value) -> Value {
-    let q: String = body["q"].as_str().unwrap_or("").trim().chars().take(TEST_QUERY_MAX).collect();
-    if q.is_empty() { return json!({"ok": false, "error": "Type something to look for."}); }
-    let Some((url, token)) = running_endpoint() else { return json!({"ok": false, "error": "The knowledge index is not running."}) };
-    match call(&url, &token, "POST", "/query", Some(&json!({"q": q, "shelves": SHELVES, "k": 3, "project": ""})), Duration::from_secs(15)) {
+    let q = clamp_chars(body.text("q").trim(), TEST_QUERY_MAX);
+    if q.is_empty() { return err_json("Type something to look for."); }
+    let Some((url, token)) = running_endpoint() else { return err_json("The knowledge index is not running.") };
+    match call(&url, &token, "POST", "/query", Some(&json!({"q": q, "shelves": SHELVES, "k": 3, "project": ""})), secs(15)) {
         Ok((200, v)) => {
-            let hits: Vec<Value> = v["hits"].as_array().into_iter().flatten().take(3).map(|h| json!({"title": h["title"], "heading": h["heading"], "shelf": h["shelf"]})).collect();
-            let titles: Vec<String> = hits.iter().map(|h| h["title"].as_str().unwrap_or("").to_string()).collect();
+            let hits: Vec<Value> = v.items("hits").take(3).map(|h| json!({"title": h["title"], "heading": h["heading"], "shelf": h["shelf"]})).collect();
+            let titles: Vec<String> = hits.iter().map(|h| h.text("title").to_string()).collect();
             json!({"ok": true, "titles": titles, "hits": hits})
         }
-        Ok((503, _)) => json!({"ok": false, "error": "The index is still being built."}),
-        Ok((code, v)) => json!({"ok": false, "error": v["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("The knowledge index answered {code}."))}),
-        Err(e) => json!({"ok": false, "error": e}),
+        Ok((503, _)) => err_json("The index is still being built."),
+        Ok((code, v)) => err_json(v.owned("error").unwrap_or_else(|| format!("The knowledge index answered {code}."))),
+        Err(e) => err_json(e),
     }
 }
 
 pub fn rebuild() -> Value {
     let mode = paths::rag_mode();
-    if mode == "off" { return json!({"ok": false, "error": "The knowledge index is off."}); }
+    if mode == "off" { return err_json("The knowledge index is off."); }
     user_acted();
     let (running, starting) = {
         let s = lock(&STATE);
@@ -739,13 +682,13 @@ pub fn rebuild() -> Value {
     };
     if starting { return json!({"ok": true, "started": true}); }
     let Some((url, token)) = running else { thread::spawn(apply_chosen); return json!({"ok": true, "started": true}); };
-    match call(&url, &token, "POST", "/rebuild", None, Duration::from_secs(10)) {
+    match call(&url, &token, "POST", "/rebuild", None, secs(10)) {
         Ok((200, v)) => {
             if v["started"] == true { withdraw_readiness_for_rebuild(&url); }
             json!({"ok": true, "started": v["started"] == true})
         }
-        Ok((code, _)) => json!({"ok": false, "error": format!("The knowledge index answered {code}.")}),
-        Err(e) => json!({"ok": false, "error": e}),
+        Ok((code, _)) => err_json(format!("The knowledge index answered {code}.")),
+        Err(e) => err_json(e),
     }
 }
 
@@ -765,27 +708,17 @@ fn withdraw_readiness_for_rebuild(url: &str) {
     }
 }
 
-struct Setup {
-    running: bool,
-    step: String,
-    detail: String,
-    fraction: f64,
-    error: String,
-    child: Option<Child>,
-    stopping: bool,
-}
-
-static SETUP: Mutex<Setup> = Mutex::new(Setup { running: false, step: String::new(), detail: String::new(), fraction: 0.0, error: String::new(), child: None, stopping: false });
+static SETUP: Mutex<Install> = Mutex::new(Install::NEW);
 
 fn setup_state() -> Value {
     let s = lock(&SETUP);
-    json!({"running": s.running, "step": s.step, "detail": s.detail, "fraction": s.fraction, "error": s.error})
+    json!({"running": s.running, "step": s.task, "detail": s.step, "fraction": s.fraction, "error": s.error})
 }
 
 pub fn setup_line(line: &str) -> Option<(EngineLine, String)> {
     let parsed = crate::promo::engine_line(line)?;
     let error = match &parsed {
-        EngineLine::Done(..) => serde_json::from_str::<Value>(line.trim()).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_default(),
+        EngineLine::Done(..) => parse_json(line.trim()).and_then(|v| v.owned("error")).unwrap_or_default(),
         EngineLine::Progress(..) => String::new(),
     };
     Some((parsed, error))
@@ -811,51 +744,18 @@ fn setup_end(stopping: bool, done: Option<(bool, Vec<String>, String)>, code: Op
     }
 }
 
-fn run_setup(mut cmd: Command, step: String, ready: fn()) {
-    let mut child = match cmd.start() {
-        Ok(c) => c,
-        Err(e) => return finish_setup(&step, SetupEnd::Failed(format!("Could not run the tools: {e}")), ready),
-    };
-    let pid = child.id();
-    procs::record("rag-setup", pid);
-    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    {
-        let mut s = lock(&SETUP);
-        if s.stopping { crate::promo::kill_tree(&mut child); }
-        s.child = Some(child);
-    }
-    let errs = read_all(stderr);
-    let (mut detail, mut shown, mut done) = (String::new(), -1.0, None);
-    for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines()).map_while(Result::ok) {
-        match setup_line(&line) {
-            Some((EngineLine::Progress(d, f), _)) => {
-                { let mut s = lock(&SETUP); s.detail = d.clone(); s.fraction = f; }
-                if d != detail || f >= 1.0 || f - shown >= 0.01 {
-                    BUS.put("rag_setup", json!({"step": step, "detail": d, "fraction": f}));
-                    shown = f;
-                }
-                detail = d;
-            }
-            Some((EngineLine::Done(r, missing), error)) => { done = Some((r, missing, error)); break; }
-            None => {}
-        }
-    }
-    let err_text = errs.join().unwrap_or_default();
-    let child = lock(&SETUP).child.take();
-    let code = child.and_then(|mut c| c.wait().ok()).and_then(|s| s.code());
-    procs::forget(pid);
-    let stopping = lock(&SETUP).stopping;
-    finish_setup(&step, setup_end(stopping, done, code, &err_text), ready);
+fn run_setup(cmd: Command, step: String, ready: fn()) {
+    let end = tool_child::follow(&SETUP, cmd, Some("rag-setup"), |detail, f| {
+        BUS.put("rag_setup", json!({"step": step, "detail": detail, "fraction": f}));
+    });
+    finish_setup(&step, match end {
+        Ok(end) => setup_end(end.stopping, end.done, end.code, &end.stderr),
+        Err(e) => SetupEnd::Failed(format!("Could not run the tools: {e}")),
+    }, ready);
 }
 
 fn finish_setup(step: &str, end: SetupEnd, ready: fn()) {
-    {
-        let mut s = lock(&SETUP);
-        s.running = false;
-        s.child = None;
-        s.error = match &end { SetupEnd::Failed(e) => e.clone(), _ => String::new() };
-        if end == SetupEnd::Ready { s.fraction = 1.0; }
-    }
+    lock(&SETUP).end(end == SetupEnd::Ready, if let SetupEnd::Failed(e) = &end { e } else { "" });
     forget_checks();
     match end {
         SetupEnd::Ready => { BUS.put("rag_setup", json!({"done": true, "step": step})); ready(); }
@@ -871,23 +771,19 @@ fn after_setup() {
 
 fn begin_setup(step: &str) -> bool {
     let mut s = lock(&SETUP);
-    let start = !s.running && !s.stopping;
-    if start {
-        *s = Setup { running: true, step: step.to_string(), detail: String::new(), fraction: 0.0, error: String::new(), child: None, stopping: false };
-    }
-    start
+    !s.stopping && s.begin(step, "")
 }
 
 pub fn setup(body: &Value) -> Value {
-    let step = body["step"].as_str().unwrap_or("");
-    if !SETUP_STEPS.contains(&step) { return json!({"ok": false, "error": "Unknown step."}); }
+    let step = body.text("step");
+    if !SETUP_STEPS.contains(&step) { return err_json("Unknown step."); }
     let chosen = paths::rag_mode();
     let mode = match step {
-        "models" => body["mode"].as_str().filter(|m| MODES[1..].contains(m)).unwrap_or(chosen.as_str()).to_string(),
+        "models" => body.str("mode").filter(|m| MODES[1..].contains(m)).unwrap_or(chosen.as_str()).to_string(),
         _ => "heavy".to_string(),
     };
-    if mode == "off" { return json!({"ok": false, "error": "Pick Light or Heavy first."}); }
-    if mode == "heavy" && !HEAVY_HERE { return json!({"ok": false, "error": "Heavy is Mac only for now."}); }
+    if mode == "off" { return err_json("Pick Light or Heavy first."); }
+    if mode == "heavy" && !HEAVY_HERE { return err_json("Heavy is Mac only for now."); }
     user_acted();
     if begin_setup(step) {
         let (cmd, step) = (setup_command(step, &mode, &dir()), step.to_string());
@@ -901,14 +797,14 @@ pub fn shut_down() {
     {
         let mut s = lock(&SETUP);
         s.stopping = true;
-        if let Some(c) = s.child.as_mut() { crate::promo::kill_tree(c); }
+        s.kill();
     }
     let starting = {
         let mut s = lock(&STATE);
         s.stopping = true;
         s.asleep = false;
         s.restart = None;
-        std::mem::take(&mut s.starting_pids)
+        mem::take(&mut s.starting_pids)
     };
     wake_watch();
     stop_service();
@@ -940,15 +836,12 @@ mod tests {
 
     #[test]
     fn env_names_the_endpoint_file_never_the_address_or_key() {
-        let guarded = crate::paths::guarded_settings();
-        let print = crate::agents::guarded_print(&guarded);
         for no_studio in [true, false] {
             let env = crate::agents::test_servers(no_studio)["rbxkit"]["env"].clone();
             assert_eq!(env["FRIDAE_RAG_FILE"].as_str(), Some(endpoint_file().display().to_string().as_str()));
             assert!(env.get("FRIDAE_RAG_URL").is_none() && env.get("FRIDAE_RAG_TOKEN").is_none(), "{env}");
         }
         assert_eq!(endpoint_file(), dir().join("endpoint.json"));
-        assert!(!print.is_empty() && crate::agents::guarded_print(&crate::paths::guarded_settings()) == print, "keyed on the guarded settings (the mode), never the key");
     }
 
     #[test]
@@ -1011,10 +904,10 @@ mod tests {
 
     #[test]
     fn the_token_file_is_the_users_alone() {
-        let t = new_token().unwrap();
+        let t = paths::secret_hex(4).unwrap();
         assert_eq!(t.len(), 64);
         assert!(t.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(t, new_token().unwrap());
+        assert_ne!(t, paths::secret_hex(4).unwrap());
         let d = crate::paths::test_dir("rag-token");
         let _ = fs::remove_dir_all(&d);
         let file = d.join("token");

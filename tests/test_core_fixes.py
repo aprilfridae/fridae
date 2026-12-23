@@ -458,20 +458,6 @@ class RagAndVaultFixesTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="core_rag_")
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
-    def test_memstore_leads_to_iterative_handles_deep_chain_and_cycles(self):
-        if not HAS_IMG_DEPS:
-            self.skipTest("needs numpy")
-        from rbxrag.stores import MemStore
-        st = MemStore(self.tmp)
-        # Deep chain of 3000 nodes (exceeds Python default recursion limit of 1000)
-        children = {f"g{i}": [f"g{i + 1}"] for i in range(3000)}
-        self.assertTrue(st._leads_to("g0", "g3000", children))
-        self.assertFalse(st._leads_to("g0", "missing", children))
-        # Cycle
-        cyc = {"a": ["b"], "b": ["c"], "c": ["a"]}
-        self.assertFalse(st._leads_to("a", "z", cyc))
-        self.assertTrue(st._leads_to("a", "c", cyc))
-
     def test_serve_shelves_validation_last_sync_and_concurrent_new_project(self):
         from rbxrag import serve
 

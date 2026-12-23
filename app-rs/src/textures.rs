@@ -1,16 +1,10 @@
 //! Texture requests: a tool asks the user to make an image in their own Gemini
 //! chat, the window shows the prompt, and the copied image is handed back.
 
-use std::{collections::HashMap, fs, path::PathBuf, thread, time::Duration};
-
 use image::DynamicImage;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
-use crate::{
-    agents::{self, BUS},
-    paths,
-};
+use crate::prelude::*;
+use crate::agents::BUS;
 
 fn dir() -> PathBuf {
     paths::work("texture-requests")
@@ -18,14 +12,14 @@ fn dir() -> PathBuf {
 
 /// Requests that are still waiting for an image.
 pub fn pending() -> Vec<Value> {
-    let mut names: Vec<String> = fs::read_dir(dir()).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    let mut names: Vec<String> = fs::read_dir(dir()).into_iter().flatten().flatten().map(|e| e.file_name().shown()).collect();
     names.sort();
     names
         .iter()
         .filter_map(|n| n.strip_suffix(".json"))
         .filter(|stem| !dir().join(format!("{stem}.png")).exists())
         .filter_map(|stem| fs::read_to_string(dir().join(format!("{stem}.json"))).ok())
-        .filter_map(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter_map(|s| parse_json(&s))
         .filter(|r| r["id"].is_string())
         .collect()
 }
@@ -52,7 +46,7 @@ pub fn skip(rid: &str) -> bool {
 pub fn skip_for(agent_id: &str) {
     for r in pending() {
         if r["agent"] == agent_id {
-            skip(r["id"].as_str().unwrap_or(""));
+            skip(r.text("id"));
         }
     }
 }
@@ -177,8 +171,7 @@ fn clipboard_image() -> Option<DynamicImage> {
 /// A fingerprint, to tell a newly copied image from the one that was already there.
 fn mark(img: &DynamicImage) -> String {
     let small = img.resize_exact(32, 32, image::imageops::FilterType::Triangle).to_rgb8();
-    let hash = Sha256::digest(small.as_raw());
-    format!("{}-{}x{}", paths::hex(&hash), img.width(), img.height())
+    format!("{}-{}x{}", paths::sha256(small.as_raw()), img.width(), img.height())
 }
 
 /// Show texture requests in the window, and pick the image up when the user copies it.
@@ -189,14 +182,14 @@ pub fn watch() {
     let mut known: HashMap<String, Value> = HashMap::new();
     let mut baseline: Option<String> = None;
     loop {
-        thread::sleep(if known.is_empty() { crate::agents::watch_nap() } else { Duration::from_secs(1) });
-        let live: Vec<(String, Value)> = pending().into_iter().map(|r| (r["id"].as_str().unwrap_or("").to_string(), r)).collect();
+        sleep(if known.is_empty() { agents::watch_nap() } else { secs(1) });
+        let live: Vec<(String, Value)> = pending().into_iter().map(|r| (r.text("id").to_string(), r)).collect();
         for (rid, r) in &live {
             if known.contains_key(rid) {
                 continue;
             }
             let mut r = r.clone();
-            let wanted = r["agent"].as_str().unwrap_or("").to_string();
+            let wanted = r.text("agent").to_string();
             let agent = if agents::get(&wanted).is_some() { wanted } else { agents::agents().first().map(|a| a.id.clone()).unwrap_or_default() };
             r["agent"] = json!(agent);
             BUS.put("texrequest", json!({"agent": agent, "req": rid, "prompt": r["prompt"], "kind_of": r["kind"], "name": r["name"]}));
@@ -209,7 +202,7 @@ pub fn watch() {
         for rid in gone {
             let r = known.remove(&rid).unwrap_or_default();
             let skipped = dir().join(format!("{rid}.skip")).exists();
-            let agent = r["agent"].as_str().unwrap_or("").to_string();
+            let agent = r.text("agent").to_string();
             BUS.put("texdone", json!({"agent": agent, "req": rid, "ok": !skipped}));
         }
         if live.is_empty() {
@@ -286,7 +279,7 @@ pub fn paste_into_gemini() {
     thread::spawn(|| {
         let mut seen: Option<(isize, u32)> = None; // the window, and how many checks in a row it has been in front
         for _ in 0..120 {
-            thread::sleep(Duration::from_millis(250));
+            sleep(millis(250));
             let (hwnd, title) = win::front();
             if !is_gemini(&title) {
                 seen = None;

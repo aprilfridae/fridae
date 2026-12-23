@@ -24,24 +24,6 @@
   --pd-card-bg: var(--card);
 }
 
-/* Sticky frosted header */
-.pd-head {
-  flex: none;
-  padding: 20px 20px 16px;
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--panel) 84%, transparent);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.pd-title-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
 /* Interactive Project Icon button in header */
 .pd-ico-trigger {
   position: relative;
@@ -179,17 +161,6 @@
 .pd-btn.soft-accent { background: var(--press); border-color: var(--outline); }
 .pd-btn.danger-fill { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 32%, transparent); color: var(--bad-ink); }
 .pd-btn.danger-fill:hover:not(:disabled) { background: color-mix(in srgb, var(--bad) 18%, transparent); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
-
-/* Scrollable body */
-.pd-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px 20px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
 
 /* Smooth grid accordion */
 .pd-grow {
@@ -388,54 +359,6 @@
 .pd-branch-item:disabled { color: var(--faint); opacity: 0.65; cursor: default; }
 .pd-branch-item-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pd-branch-tag { font-size: 11.5px; font-weight: 400; color: var(--faint); }
-
-/* Structured git changes list */
-.pd-files {
-  display: flex;
-  flex-direction: column;
-  padding: 6px 8px;
-  max-height: 220px;
-  overflow-y: auto;
-}
-.pd-file-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 28px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  min-width: 0;
-}
-.pd-file-row:hover { background: var(--hover); }
-.pd-st-badge {
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  display: grid;
-  place-items: center;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-.pd-st-badge.u, .pd-st-badge.a { background: var(--pd-git-a-bg); color: var(--pd-git-a); }
-.pd-st-badge.m { background: var(--pd-git-m-bg); color: var(--pd-git-m); }
-.pd-st-badge.d { background: var(--pd-git-d-bg); color: var(--pd-git-d); }
-.pd-st-badge.r { background: var(--pd-git-r-bg); color: var(--pd-git-r); }
-.pd-file-path {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  line-height: 18px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pd-file-dir { color: var(--faint); }
-.pd-file-name { color: var(--text); font-weight: 500; }
-.pd-file-kind { font-size: 11.5px; color: var(--faint); flex: none; }
-.pd-files-more { padding: 4px 8px 2px 36px; font-size: 12px; color: var(--faint); }
 
 .pd-clean-bar {
   display: flex;

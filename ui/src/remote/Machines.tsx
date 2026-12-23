@@ -6,20 +6,21 @@ import { boxMachine, choose, draftCopyState, draftTargetFor } from "./remote";
 import { TROUBLE_LINE, isHome, nameOf, troubleOf } from "./route";
 import { copiedOf, moveChat, movingTo, stageOf } from "./move";
 import { chipNote, dropChipNote, sayChip } from "./notice";
-import { openPair } from "./Pair";
+import { openPair } from "./Asks";
+import { stroke } from "../ui/icons";
 import "./remote.css";
 
-const MONITOR = <svg class="mc-icon" width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.5" y="2" width="10" height="7" rx="1.2" /><path d="M4.5 11.5h4M6.5 9v2.5" /></svg>;
-const TICK = <span class="tick"><svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 5.5l2.5 2.5 4.5-5.5" /></svg></span>;
-const ARROW = <svg class="mc-to" width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5h7M6.5 3l2.5 2.5L6.5 8" /></svg>;
+const MONITOR = stroke(13, 13, 1.3, <><rect x="1.5" y="2" width="10" height="7" rx="1.2" /><path d="M4.5 11.5h4M6.5 9v2.5" /></>, "mc-icon");
+const TICK = <span class="tick">{stroke(10, 10, 1.6, "M1.5 5.5l2.5 2.5 4.5-5.5")}</span>;
+const ARROW = stroke(11, 11, 1.4, "M2 5.5h7M6.5 3l2.5 2.5L6.5 8", "mc-to");
 
 const STAGE_LINE: Record<string, string> = { wait: "Switches here when this reply is over", check: "Checking this computer…", copy: "Copying the project's files here…", go: "Starting here…" };
 const size = (n: number) => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + " KB" : n < 1e9 ? (n < 1e7 ? (n / 1e6).toFixed(1) : String(Math.round(n / 1e6))) + " MB" : (n / 1e9).toFixed(1) + " GB";
 
 function useMachine(p: any) {
-  const machines = useStore((s) => s.machines);
-  const projects = useStore((s) => s.projects);
-  useStore((s) => s.here);
+  const machines = useStore("machines");
+  const projects = useStore("projects");
+  useStore("here");
   const m = boxMachine(), started = !!p?.started;
   const dc = !started ? draftCopyState() : null;
   const dt = !started ? draftTargetFor() : null;
@@ -36,13 +37,9 @@ function useMachine(p: any) {
   return { machines, m, name, started, to, stage, pct, far, stageLine, dt, dc, draftProj };
 }
 
-export function MachineChip({ p, serverName, onServer }: { p: any; serverName?: string; onServer?: () => void }) {
+export function MachineChip({ p }: { p: any }) {
   const { name, started, to, stage, pct, far, dt } = useMachine(p), open = C.pop === "machine";
-  // Server agents keep their identity, tools and jobs on their owning machine.
-  if (serverName) return onServer
-    ? <span class="pick"><button type="button" class="chip mc" id="machine" title={"Switch agent server · " + serverName} onClick={() => { closePops(); onServer(); }}>{MONITOR}<span>{serverName}</span></button></span>
-    : <span class="chip mc fixed" id="machine" title={"This agent runs on " + serverName}>{MONITOR}<span>{serverName}</span></span>;
-  if (started && H.isHelper(p)) return <span class="chip mc fixed" id="machine" title={"This chat runs on " + name}>{MONITOR}<span>{name}</span></span>;
+  if (started && H.isHelper(p)) return <span class="chip mc fixed" id="machine" title={"This chat runs on " + name}>{MONITOR}<span class="chip-word">{name}</span></span>;
   const title = to !== null
     ? (far ? `Copying the project's files to ${nameOf(to)}: ${far}` : STAGE_LINE[stage || "wait"].replace("here", "to " + nameOf(to))).replace(/(\w)$/, "$1.")
     : dt
@@ -50,9 +47,9 @@ export function MachineChip({ p, serverName, onServer }: { p: any; serverName?: 
       : `Runs on ${name}. Press to run this chat on another of your computers.`;
   return (
     <span class="pick">
-      <button class={"chip mc" + (to !== null ? " moving" : "")} id="machine" aria-haspopup="menu" aria-expanded={open ? "true" : "false"} aria-controls="machine-menu" title={title}
+      <button class={"chip mc" + (to !== null ? " moving" : "")} id="machine" aria-haspopup="menu" aria-expanded={open} aria-controls="machine-menu" title={title}
         onClick={(ev) => { ev.stopPropagation(); togglePop("machine"); }}>
-        {MONITOR}<span>{name}</span>{to !== null && <>{ARROW}<span>{nameOf(to)}</span>{pct !== null && <span class="mc-pct">{pct + "%"}</span>}</>}
+        {MONITOR}<span class="chip-word">{name}</span>{to !== null && <>{ARROW}<span class="chip-word">{nameOf(to)}</span>{pct !== null && <span class="mc-pct">{pct + "%"}</span>}</>}
       </button>
     </span>
   );
@@ -77,7 +74,7 @@ export function MachineMenu({ p }: { p: any }) {
       : !started && dt && id === dt.to ? `Copies from ${nameOf(dt.from)} when you send`
       : "";
     return (
-      <button class="opt" role="menuitemradio" data-m={id} aria-checked={id === m ? "true" : "false"} onClick={() => pick(id)}>
+      <button class="opt" role="menuitemradio" data-m={id} aria-checked={id === m} onClick={() => pick(id)}>
         {TICK}<span class="mc-row"><span class="mc-t"><b>{label}</b>{line && <small>{line}</small>}</span>{x && <span class={"dot" + (x.online ? " ok" : "")} title={x.online ? "Online" : TROUBLE_LINE[t] || "Offline"} />}</span>
       </button>
     );

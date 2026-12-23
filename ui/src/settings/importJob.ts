@@ -11,7 +11,7 @@ export type Place = "own" | "one" | "none";
 const TABS = 5; // folders with a tab of their own, before the rest share one
 const count = (n: number) => n.toLocaleString("en-US");
 export const plural = (n: number, one: string) => `${count(n)} ${n === 1 ? one : one + "s"}`;
-const names = (all: string[]) => all.join(", ").replace(/, ([^,]*)$/, " and $1");
+export const names = (all: string[]) => all.join(", ").replace(/, ([^,]*)$/, " and $1");
 export const fresh = (l?: Listed) => (l?.threads || []).filter((t) => !t.imported);
 
 /* This page reaches a computer through the UI update before its own update does. The app there then answers "not found". */

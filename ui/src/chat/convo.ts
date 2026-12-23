@@ -1,6 +1,6 @@
 import { api, reqId } from "../api";
 import { H } from "./host";
-import { C, composerId, sendOpts } from "./compose";
+import { sendOpts } from "./compose";
 import { GO_ON } from "./cutOff";
 
 export const canRewind = (p: any) => !!p?.id && !p.busy && !H.isHelper(p) && !H.leadsRun(p) && !p.studio;
@@ -32,12 +32,11 @@ export const goOn = (p: any) => callOp("go:" + p.id, "/api/send", { agent: p.id,
 
 export async function forkFrom(p: any, upto: number) {
   if (!p?.id) return;
-  const from = composerId(), agent = C.agent;
+  const from = H.current;
   const r = await callOp("fk:" + p.id, "/api/fork", { agent: p.id, upto, client_request_id: reqId() }, true);
   if (!r) return;
   for (let i = 0; i < 40 && !H.agents.has(r.agent); i++) await new Promise((ok) => setTimeout(ok, 50));
-  if (agent?.onFork && from === p.id) { await agent.onFork(r.agent); return; }
-  if (composerId() === from) H.openChatById(r.agent);
+  if (H.current === from) H.openChatById(r.agent);
   H.sayTop("Forked into a new chat. It starts a fresh conversation that knows the chat up to there.");
 }
 

@@ -7,6 +7,7 @@ import { SearchBar } from "../sidebar/SearchBar";
 import { SlideTabs } from "../ui/SlideTabs";
 import { FoldList } from "../ui/FoldList";
 import { morphHeight } from "../ui/MorphPane";
+import { valOf } from "../util";
 
 export type MemoryKind = "about" | "rule" | "note" | "reflection";
 
@@ -233,15 +234,15 @@ export function MemoryPanel({ machine = "", serverName = "", compact = false }: 
               onChange={(v) => setForm((f) => ({ ...f, kind: v as MemoryKind }))}
               items={FORM_KINDS.map(([v, label]) => ({ id: v, label }))} />
             <input type="text" class="field" aria-label="Memory title" placeholder="Short title" value={form.title}
-              onInput={(e) => setForm((f) => ({ ...f, title: (e.target as HTMLInputElement).value }))} />
+              onInput={(e) => setForm((f) => ({ ...f, title: valOf(e) }))} />
           </div>
           {form.kind === "rule" && (
             <input type="text" class="field" aria-label="Project path (optional)" placeholder="Project path (optional)" title="Leave blank to apply to all projects"
-              value={form.proj} onInput={(e) => setForm((f) => ({ ...f, proj: (e.target as HTMLInputElement).value }))} />
+              value={form.proj} onInput={(e) => setForm((f) => ({ ...f, proj: valOf(e) }))} />
           )}
           <textarea class="field rt-textarea" aria-label="Memory content"
             placeholder="What should fridae remember?" value={form.content}
-            onInput={(e) => setForm((f) => ({ ...f, content: (e.target as HTMLTextAreaElement).value }))} />
+            onInput={(e) => setForm((f) => ({ ...f, content: valOf(e) }))} />
           <div class="mem-form-actions">
             <span class="grow"></span>
             <button type="submit" class="pill main" disabled={busy || !form.content.trim()}>

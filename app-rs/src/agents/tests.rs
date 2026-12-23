@@ -49,7 +49,7 @@ fn a_helper_claude_starts_with_its_agent_tool_is_shown_as_a_chat_under_the_chat(
     let session = format!("sess-hook-{}", std::process::id());
     let dir = crate::accounts::users_claude().join("projects").join("-home-me-game").join(&session).join("subagents");
     fs::create_dir_all(&dir).unwrap();
-    let lead = new_background_chat("Claude Lead", None).unwrap();
+    let lead = new_background_chat("Claude Lead", None);
     // any other call starts no look; the Agent call does, in the session the event names
     let call = |name: &str| json!({"type": "assistant", "session_id": session, "parent_tool_use_id": null, "message": {"content": [{"type": "tool_use", "id": "toolu_9", "name": name, "input": {"description": "Critic", "prompt": "Review it."}}]}}).to_string() + "\n";
     let last = Mutex::new((Instant::now(), false, false));
@@ -83,7 +83,7 @@ fn a_chat_goes_back_to_a_message_and_starts_a_new_conversation_that_knows_the_ch
     let a = Agent::detached_for_test("c-rewind", None);
     {
         let mut st = a.st.lock().unwrap();
-        st.log = two_turns();
+        *st.log = two_turns();
         st.session = Some("s1".into());
         st.ai = Some("claude".into());
     }
@@ -108,17 +108,17 @@ fn a_chat_goes_back_to_a_message_and_starts_a_new_conversation_that_knows_the_ch
     drop(st);
     // only what the user typed is offered
     let b = Agent::detached_for_test("c-rewind-auto", None);
-    b.st.lock().unwrap().log = vec![json!({"kind": "user", "text": "carry on", "auto": true})];
+    *b.st.lock().unwrap().log = vec![json!({"kind": "user", "text": "carry on", "auto": true})];
     assert!(b.rewind(0, "carry on").is_err());
 }
 
 #[test]
 fn a_fork_is_a_new_chat_with_the_conversation_up_to_there_and_the_chat_it_came_from_is_left_alone() {
-    let a = new_agent(Some("claude")).unwrap();
+    let a = new_agent(Some("claude"));
     {
         let mut st = a.st.lock().unwrap();
         st.name = "Doors".into();
-        st.log = two_turns();
+        *st.log = two_turns();
         st.log.insert(4, json!({"kind": "changes", "turn": 1, "files": []}));
         st.session = Some("s1".into());
     }
@@ -137,7 +137,7 @@ fn a_fork_is_a_new_chat_with_the_conversation_up_to_there_and_the_chat_it_came_f
     // past the end: all of it; and a fork of a fork is not "(fork) (fork)"
     let g = f.fork(99).unwrap();
     assert_eq!(g.name(), "Doors (fork)");
-    let e = new_agent(None).unwrap();
+    let e = new_agent(None);
     assert!(e.fork(0).is_err(), "nothing to fork yet");
     for x in [&a, &f, &g, &e] {
         remove_agent(&x.id);
@@ -159,7 +159,7 @@ fn an_exported_chat_is_clean_markdown_of_who_said_what() {
     {
         let mut st = a.st.lock().unwrap();
         st.name = "Doors: v2?".into();
-        st.log = two_turns();
+        *st.log = two_turns();
     }
     let one = a.export_markdown(&dir).unwrap();
     let two = a.export_markdown(&dir).unwrap();
@@ -286,7 +286,7 @@ fn a_cursor_chat_it_no_longer_has_starts_again_with_the_chat_so_far() {
         json!({"kind": "text", "text": "Done: lava floor at the start."}),
         json!({"kind": "user", "text": "Now make it glow"}),
     ];
-    let mut st = State { session: Some("abc".into()), log: log.clone(), ..Default::default() };
+    let mut st = State { session: Some("abc".into()), log: log.clone().into(), ..Default::default() };
     stale_chat(&mut st, "Cursor", |_| true);
     assert_eq!(st.session.as_deref(), Some("abc"), "a chat Cursor still has is resumed");
     assert!(st.handover.is_none());
@@ -329,9 +329,9 @@ fn helpers_are_not_reopened_as_chats() {
 
 #[test]
 fn closing_a_lead_closes_its_experts() {
-    let lead = new_background_chat("Lead: close test", None).unwrap();
-    let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
-    let e = spawn_expert("w-close-test", "worker", "Coder: close test", None, None, Some(&lead.id), x).unwrap();
+    let lead = new_background_chat("Lead: close test", None);
+    let x = ("coder", "Write code.");
+    let e = spawn_expert("w-close-test", "worker", "Coder: close test", None, None, Some(&lead.id), x);
     assert_eq!(helpers_of(&lead.id).len(), 1);
     remove_agent(&lead.id);
     assert!(get(&e.id).is_none(), "the expert went with its Lead");
@@ -340,10 +340,10 @@ fn closing_a_lead_closes_its_experts() {
 #[test]
 fn reopening_a_chat_never_drops_a_lead_that_has_not_spoken_yet() {
     // the race behind the flaky test above: a chat reopened elsewhere took a silent Lead for a placeholder
-    let lead = new_background_chat("Lead: reopen race", None).unwrap();
-    let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
-    let e = spawn_expert("w-reopen-race", "worker", "Coder: reopen race", None, None, Some(&lead.id), x).unwrap();
-    let saved = new_background_chat("Saved: reopen race", None).unwrap();
+    let lead = new_background_chat("Lead: reopen race", None);
+    let x = ("coder", "Write code.");
+    let e = spawn_expert("w-reopen-race", "worker", "Coder: reopen race", None, None, Some(&lead.id), x);
+    let saved = new_background_chat("Saved: reopen race", None);
     saved.put("user", json!({"text": "hello"}));
     let id = saved.id.clone();
     remove_agent(&id);
@@ -482,7 +482,7 @@ fn claudes_and_opencodes_tool_server_gets_no_budget() {
     }
     // Claude's launch hands the entry on as it is, and OpenCode's server is given `send`'s own
     let servers = test_servers(true);
-    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None });
+    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None });
     assert!(!launch.key().contains("RBXKIT_CALL_BUDGET") && !launch.key().contains("FRIDAE_TOOL_JOBS"));
     assert_eq!((crate::caps::call_budget("claude", true), crate::caps::call_budget("opencode", false)), (None, None));
     // and only agents on an AI that cuts calls off are told what "not finished yet" means
@@ -498,32 +498,23 @@ fn claudes_and_opencodes_tool_server_gets_no_budget() {
 }
 
 #[test]
-fn gemini_is_told_how_commands_are_answered_on_the_path_it_runs_on_and_that_it_can_make_images() {
-    // a process per message outside Full auto: a command is refused by the app's rule and the turn carries on
-    let turn = running_text("gemini", false, false, true);
-    assert!(turn.contains("Shell commands are refused in\nthis mode") && turn.contains("your turn carries on") && turn.contains("use the tools"), "{turn}");
-    assert!(!turn.contains("a refused step ends your turn"), "no longer true of a command: {turn}");
-    // its kept process: each command is asked about; Full auto and the other AIs: as before
-    assert!(running_text("gemini", false, true, true).contains("shown to the user, who may let that"));
-    assert_eq!(running_text("chatgpt", false, false, true), OTHER_AI_PROMPT);
-    // Full auto, on either path and for ChatGPT too: commands run, and it is never told they are refused
-    for (kind, kept) in [("gemini", false), ("gemini", true), ("chatgpt", false)] {
-        let t = running_text(kind, true, kept, true);
+fn other_ais_are_told_commands_run_and_gemini_that_it_can_make_images() {
+    // commands run, and it is never told they are refused
+    for kind in ["gemini", "chatgpt"] {
+        let t = running_text(kind, true);
         assert!(t.starts_with(OTHER_AI_FULL_PROMPT) && t.contains("shell commands") && t.contains("Run commands yourself"), "{t}");
         assert!(!t.to_lowercase().contains("refused") && !t.contains("never try"), "{t}");
     }
     // every Gemini chat: its own image tool, and the way into the project
-    for (full, kept) in [(false, false), (false, true), (true, false)] {
-        let t = running_text("gemini", full, kept, true);
-        assert!(t.contains("generate_image") && t.contains("rbx_image") && t.contains("`keep`"), "{t}");
-        assert!(t.contains("Your own generate_image tool works here"), "{t}");
-        // the user switched image generation off for agents: told so, and not to use its own tool
-        let off = running_text("gemini", full, kept, false);
-        assert!(off.contains("The user has switched off image generation for agents") && off.contains("Do not use your own generate_image tool"), "{off}");
-        assert!(!off.contains("generate_image tool works here"), "{off}");
-        assert!(off.starts_with(&t[..40]), "the rest of how it runs is the same");
-    }
-    assert!(!running_text("chatgpt", false, false, false).contains("generate_image"));
+    let t = running_text("gemini", true);
+    assert!(t.contains("generate_image") && t.contains("rbx_image") && t.contains("`keep`"), "{t}");
+    assert!(t.contains("Your own generate_image tool works here"), "{t}");
+    // the user switched image generation off for agents: told so, and not to use its own tool
+    let off = running_text("gemini", false);
+    assert!(off.contains("The user has switched off image generation for agents") && off.contains("Do not use your own generate_image tool"), "{off}");
+    assert!(!off.contains("generate_image tool works here"), "{off}");
+    assert!(off.starts_with(&t[..40]), "the rest of how it runs is the same");
+    assert!(!running_text("chatgpt", false).contains("generate_image"));
     // every AI is told of the tool that makes images, what it costs and what it is not for
     for word in ["rbx_image", "Gemini plan", "a few considered\n  ones, never batches", "never another product's\n  characters", "`transparent: true`", "rbx_image uploads nothing; uploads\n  follow the guide's upload rules"] {
         assert!(SYSTEM_PROMPT.contains(word), "{word}");
@@ -556,8 +547,6 @@ fn a_turn_that_ends_with_tool_work_still_going_says_so_once() {
     a.drop_jobs(Some(&notes), true);
     assert!(said(&a)[1].contains("rbx_generate_texture"));
     assert!(fs::read_to_string(&notes).unwrap().starts_with("{\"at\":") && fs::read_to_string(&notes).unwrap().trim_end().ends_with("\"turn\":\"ended\"}"), "the app's line, left for the server, which did not answer here");
-    assert_eq!(a.take_jobs_lost().as_deref(), Some(said(&a)[1].as_str()), "kept for the result a Lead is handed");
-    assert_eq!(a.take_jobs_lost(), None, "once");
 }
 
 /// Unattended: a turn that does nothing but wait on a job, for longer than any job may live, is ended by the app
@@ -921,38 +910,11 @@ fn stop_is_confirmed_a_turn_that_ignores_it_is_killed_after_the_wait_and_said() 
 }
 
 #[test]
-fn claudes_refused_compound_command_offers_the_program_that_is_missing() {
-    let allowed = vec!["git".to_string()];
-    let d = json!([{"tool_name": "Bash", "tool_input": {"command": "git status && rm -rf build"}}]);
-    let (card, note) = blocked_or_note(claude_blocked(&d, &allowed), &allowed);
-    assert_eq!(card.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["rm"]);
-    assert!(note.is_none(), "not the form line: rm is simply not allowed");
-    let d = json!([{"tool_name": "Bash", "tool_input": {"command": "./git status"}}]);
-    let (card, note) = blocked_or_note(claude_blocked(&d, &allowed), &allowed);
-    assert!(card.is_empty() && note.is_some(), "all allowed: it was the form");
-}
-
-#[test]
-fn claude_asks_about_the_tools_that_run_code_in_ask_me_and_offers_them_by_name() {
-    let hook = r#"{"hooks": {"PostToolUse": []}}"#;
-    let s: Value = serde_json::from_str(&claude_session_settings(Some(hook), false, &["git".into()]).unwrap()).unwrap();
-    assert_eq!(s["permissions"]["ask"], json!(["mcp__rbxkit__rbx_texture", "mcp__rbxkit__rbx_blender"]));
-    assert!(s["hooks"].is_object(), "the board's hook is kept beside them");
-    let s: Value = serde_json::from_str(&claude_session_settings(None, false, &["rbx_blender".into()]).unwrap()).unwrap();
-    assert_eq!(s["permissions"]["ask"], json!(["mcp__rbxkit__rbx_texture"]));
-    assert_eq!(claude_session_settings(None, true, &[]), None, "Full auto: they run as commands do");
-    assert_eq!(claude_session_settings(Some(hook), true, &[]).as_deref(), Some(json!({"hooks": {"PostToolUse": []}}).to_string().as_str()));
-    let d = json!([{"tool_name": "mcp__rbxkit__rbx_texture", "tool_input": {"code": "x = 1"}}, {"tool_name": "mcp__other__rbx_texture", "tool_input": {}}]);
-    let (card, _) = blocked_or_note(claude_blocked(&d, &[]), &[]);
-    assert_eq!(card, [crate::opencode::code_tool_card("rbx_texture")]);
-}
-
-#[test]
 fn claudes_deny_rules_are_absolute_on_every_system() {
-    assert_eq!(claude_edit_rule("/Users/a/Documents/Fridae Studios/config.json", false, false), "Edit(//Users/a/Documents/Fridae Studios/config.json)");
-    assert_eq!(claude_edit_rule("/Users/a/Documents/Fridae Studios/work/chats", true, false), "Edit(//Users/a/Documents/Fridae Studios/work/chats/**)");
-    assert_eq!(claude_edit_rule(r"C:\Users\a\Documents\Fridae Studios\config.json", false, true), "Edit(//c/Users/a/Documents/Fridae Studios/config.json)");
-    assert_eq!(claude_edit_rule(r"D:\Fridae\work\processes", true, true), "Edit(//d/Fridae/work/processes/**)");
+    assert_eq!(claude_rule("Edit", "/Users/a/Documents/Fridae Studios/config.json", false, false), "Edit(//Users/a/Documents/Fridae Studios/config.json)");
+    assert_eq!(claude_rule("Edit", "/Users/a/Documents/Fridae Studios/work/chats", true, false), "Edit(//Users/a/Documents/Fridae Studios/work/chats/**)");
+    assert_eq!(claude_rule("Edit", r"C:\Users\a\Documents\Fridae Studios\config.json", false, true), "Edit(//c/Users/a/Documents/Fridae Studios/config.json)");
+    assert_eq!(claude_rule("Edit", r"D:\Fridae\work\processes", true, true), "Edit(//d/Fridae/work/processes/**)");
     for r in claude_denied() {
         assert!(r.starts_with("Edit(//") || r.starts_with("Read(//"), "{r}");
     }
@@ -975,7 +937,7 @@ fn claude_may_not_read_where_a_sign_in_or_a_key_is_kept() {
     assert_eq!(claude_rule("Read", r"C:\Users\a\AppData\Fridae Studios\github", true, true), "Read(//c/Users/a/AppData/Fridae Studios/github/**)");
     // and they reach Claude Code as deny rules (held in bypass mode too)
     let servers = json!({});
-    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, full: true, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None };
+    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None };
     let args: Vec<String> = ClaudeLaunch::new(&s).args.iter().map(|a| a.to_string_lossy().to_string()).collect();
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
     assert!(args[at..].contains(&claude_rule("Read", &crate::github::folder().display().to_string(), true, cfg!(windows))));
@@ -1049,7 +1011,7 @@ fn a_failed_sign_in_with_a_kept_key_names_the_switch() {
     assert_eq!(open.len(), 1, "a is still running");
     claude_open_tools(&json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a"}]}}), &mut open);
     assert!(open.is_empty());
-    assert!(crate::paths::env_dropped("OPENAI_API_KEY", "opencode") && crate::paths::env_dropped("ANTHROPIC_API_KEY", "opencode"), "whatever the switch says");
+    assert!(crate::paths::env_dropped("OPENAI_API_KEY", "opencode", crate::paths::env_keys_on()) && crate::paths::env_dropped("ANTHROPIC_API_KEY", "opencode", crate::paths::env_keys_on()), "whatever the switch says");
     for k in ["BASH_FUNC_echo%%", "BASH_ENV", "ENV", "CDPATH", "PS4"] {
         assert!(crate::paths::shell_injected(k), "{k}");
     }
@@ -1063,10 +1025,10 @@ fn the_switch_decides_whether_provider_keys_reach_an_ai() {
     let was = paths::env_keys_on();
     for on in [false, true] {
         paths::update_config(|c| c.insert("use_env_keys".into(), json!(on)));
-        assert!(paths::env_dropped("CLAUDECODE", "claude") && paths::env_dropped("CLAUDE_CODE_SESSION_ID", "chatgpt"));
-        assert_eq!(paths::env_dropped("ANTHROPIC_API_KEY", "claude"), !on);
-        assert_eq!(paths::env_dropped("ANTHROPIC_AUTH_TOKEN", "claude"), !on);
-        assert!(!paths::env_dropped("ANTHROPIC_BASE_URL", "claude"));
+        assert!(paths::env_dropped("CLAUDECODE", "claude", paths::env_keys_on()) && paths::env_dropped("CLAUDE_CODE_SESSION_ID", "chatgpt", paths::env_keys_on()));
+        assert_eq!(paths::env_dropped("ANTHROPIC_API_KEY", "claude", paths::env_keys_on()), !on);
+        assert_eq!(paths::env_dropped("ANTHROPIC_AUTH_TOKEN", "claude", paths::env_keys_on()), !on);
+        assert!(!paths::env_dropped("ANTHROPIC_BASE_URL", "claude", paths::env_keys_on()));
     }
     paths::update_config(|c| c.insert("use_env_keys".into(), json!(was)));
 }
@@ -1181,7 +1143,7 @@ fn end_finds_the_leads_working_helpers() {
 
 #[test]
 fn opening_and_moving_more_than_eight_chats_has_no_cap() {
-    let made: Vec<Arc<Agent>> = (0..12).map(|_| new_agent(Some("claude")).expect("no open chat cap")).collect();
+    let made: Vec<Arc<Agent>> = (0..12).map(|_| new_agent(Some("claude"))).collect();
     assert_eq!(move_check("claude")["room"], true);
     let target = &made[0];
     target.put("user", json!({"text": "keep me"}));
@@ -1197,7 +1159,7 @@ fn opening_and_moving_more_than_eight_chats_has_no_cap() {
 
 #[test]
 fn a_finished_helper_stays_finished_after_a_restart() {
-    let a = new_background_chat("Designer: restart", None).unwrap();
+    let a = new_background_chat("Designer: restart", None);
     {
         let mut st = a.st.lock().unwrap();
         st.team = Some("w-restart".into());
@@ -1216,7 +1178,6 @@ fn a_finished_helper_stays_finished_after_a_restart() {
     assert_eq!(b.team().map(|t| t.0).as_deref(), Some("w-restart"));
     remove_agent(&id);
 }
-
 
 #[test]
 fn nothing_starts_once_the_app_is_quitting() {
@@ -1397,8 +1358,8 @@ fn finished_experts_free_their_slots_one_after_another() {
     // each expert stops holding a slot once its result is handed back
     let mut made = Vec::new();
     for n in 0..12 {
-        let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
-        let a = spawn_expert(&format!("w-slots-{n}"), "worker", &format!("Coder: task {n}"), None, None, Some("c-slots-lead"), x).expect("a free slot");
+        let x = ("coder", "Write code.");
+        let a = spawn_expert(&format!("w-slots-{n}"), "worker", &format!("Coder: task {n}"), None, None, Some("c-slots-lead"), x);
         assert!(a.holds_slot());
         a.mark_result();
         assert!(!a.holds_slot());
@@ -1411,8 +1372,8 @@ fn finished_experts_free_their_slots_one_after_another() {
 
 #[test]
 fn an_expert_keeps_its_instructions_when_reopened() {
-    let x = Expert { id: "ui".into(), name: "UI builder".into(), text: "Build the HUD é.".into() };
-    let a = spawn_expert("w-reopen", "worker", "UI builder: HUD", None, None, None, x).unwrap();
+    let x = ("ui", "Build the HUD é.");
+    let a = spawn_expert("w-reopen", "worker", "UI builder: HUD", None, None, None, x);
     a.put("user", json!({"text": "Make the HUD"}));
     let id = a.id.clone();
     remove_agent(&id); // saved to the (temporary) work folder
@@ -1425,7 +1386,7 @@ fn an_expert_keeps_its_instructions_when_reopened() {
 #[test]
 fn a_chat_moves_to_another_computer_whole_and_is_put_away_here() {
     let _one = one_move_at_a_time();
-    let a = new_background_chat("Moving: castle gates", None).unwrap();
+    let a = new_background_chat("Moving: castle gates", None);
     a.put("project", json!({"path": "/elsewhere/castle", "name": "Castle"}));
     a.put("user", json!({"text": "Build the castle gates"}));
     a.put("text", json!({"text": "The gates are up."}));
@@ -1485,7 +1446,7 @@ fn a_moving_chat_takes_its_pictures_and_attached_files_along() {
     fs::write(att.join("mv-test-photo.png"), b"photo here").unwrap();
     fs::write(att.join("mv-test-notes.txt"), b"notes here").unwrap();
     fs::write(img.join("mv-test-shot.png"), b"shot here").unwrap();
-    let a = new_background_chat("Moving: files", None).unwrap();
+    let a = new_background_chat("Moving: files", None);
     a.put("user", json!({"text": "Look", "images": ["/att/mv-test-photo.png"], "files": ["notes.txt"], "att": ["mv-test-photo.png", "mv-test-notes.txt"]}));
     a.put("images", json!({"urls": ["/img/mv-test-shot.png", "/img/../../evil.png"]}));
     a.put("done", json!({}));
@@ -1999,12 +1960,12 @@ fn stop_at_the_step(a: &Arc<Agent>, first: impl FnOnce(&Arc<Agent>) + Send + 'st
 fn a_hand_over_too_long_to_go_whole_keeps_its_newest_part_word_for_word_beside_a_summary() {
     // a chat that fits goes whole, as before: there is nothing to summarise, and nobody is asked
     let short = [json!({"kind": "user", "text": "Make a door"}), json!({"kind": "text", "text": "Done: the door opens."})];
-    let (text, due) = handover_plan(&short, "Claude", HANDOVER_CAP);
+    let (text, due) = handover_plan(&short, "Claude", HANDOVER_CAP, None);
     assert!(due.is_none());
     assert_eq!(text, handover_text(&short, "Claude", HANDOVER_CAP));
     // a long one: what goes when nobody writes a summary is the hand-over as it was, to the letter
     let log = long_chat();
-    let (text, due) = handover_plan(&log, "Gemini", HANDOVER_CAP);
+    let (text, due) = handover_plan(&log, "Gemini", HANDOVER_CAP, None);
     assert_eq!(text, handover_text(&log, "Gemini", HANDOVER_CAP));
     assert!(text.contains("; the oldest messages are left out"));
     let due = due.expect("older messages were left out: a summary can take their place");
@@ -2065,7 +2026,7 @@ fn keys_in_the_chat_are_masked_in_what_any_writer_is_sent() {
     let a = Agent::detached_for_test("c-own-masked", None);
     {
         let mut st = a.st.lock().unwrap();
-        st.log = long_chat();
+        *st.log = long_chat();
         st.log[2] = json!({"kind": "user", "text": format!("Question 1 my key is {key} keep it")});
         st.ai = Some("gemini".into());
     }
@@ -2220,7 +2181,7 @@ fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
     assert_eq!(a.work_folder().as_deref(), Some(here.as_str()), "its AI works in the copy");
     assert_eq!(Writer::of(&a.lock()).folder, Some(PathBuf::from(&here)), "Claude runs there and finds its sessions there");
     assert_eq!(a.project().as_deref(), Some(project.as_str()), "and the chat stays in the project: its board, notes and rules");
-    let prompt = a.build_turn_prompt(&Ask::default(), "claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false);
+    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false);
     assert!(prompt.contains(&format!("Its folder is your working directory: {here}")), "{prompt}");
     assert!(prompt.contains("THIS CHAT HAS ITS OWN GIT WORKTREE") && prompt.contains("`fridae/make-the-shop-cheaper`"));
     assert_eq!(a.tree_api("status")["status"]["branch"], "fridae/make-the-shop-cheaper");
@@ -2276,7 +2237,7 @@ fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
     assert!(b.tree_api("pr")["error"].as_str().unwrap().contains("not on its branch"));
     in_tree(&["checkout", "-q", &tree.branch]);
     assert_eq!(crate::chat_db::ChatDb::shared().read_meta(&b.id).unwrap().to_summary_json()["branch"], tree.branch.as_str(), "the sidebar shows its branch");
-    let helper = spawn_helper(None, "worker", "Helper: prices", Some(project.clone()), None, Some(&b.id)).unwrap();
+    let helper = spawn_helper(None, "worker", "Helper: prices", Some(project.clone()), None, Some(&b.id));
     assert_eq!(helper.work_folder().as_deref(), Some(here.as_str()));
     assert!(own_tree(Some(&helper), &helper.id).is_none(), "the lead's, not the helper's");
     assert!(helper.tree_api("pr")["error"].as_str().unwrap().contains("lead"));
@@ -2525,13 +2486,13 @@ fn the_routes_for_unread_snooze_and_group_take_only_what_they_can_keep() {
 
 #[test]
 fn a_fork_is_rooted_at_the_chat_it_came_from_and_starts_read_and_awake() {
-    let a = new_agent(Some("claude")).unwrap();
+    let a = new_agent(Some("claude"));
     let later = in_an_hour();
     let was = Org { unread: true, snooze_until: later, group: Some("Lava stage".into()), root: None };
     {
         let mut st = a.st.lock().unwrap();
         st.name = "Doors".into();
-        st.log = two_turns();
+        *st.log = two_turns();
         st.org = was.clone();
     }
     let n = BUS.cursor();
@@ -2707,6 +2668,64 @@ fn a_chat_deleted_while_its_save_is_under_way_is_not_brought_back() {
     crate::chat_db::ChatDb::shared().purge_chat(&a.id);
 }
 
+/// A saved chat of 900 events, opened with only its latest turns in memory.
+fn reopened_long_chat(id: &str) -> (Arc<Agent>, Vec<Value>) {
+    let mut all = vec![json!({"kind": "context", "used": 1})];
+    for n in 0..299 {
+        all.extend([json!({"kind": "user", "text": format!("message {n}")}), json!({"kind": "text", "text": format!("reply {n}")}), json!({"kind": "done"})]);
+    }
+    let a = Agent::new(id.into(), "Long chat");
+    a.lock().log = log::Log::from(all.clone());
+    a.save();
+    let (_, len, marks) = crate::chat_db::ChatDb::shared().read_outline(id).unwrap();
+    assert_eq!(len, all.len());
+    a.lock().log = log::Log::open(id, len, marks);
+    (a, all)
+}
+
+fn on_disk(id: &str) -> Vec<Value> { crate::chat_db::ChatDb::shared().read_events(id, 0, crate::chat_db::ChatDb::shared().read_outline(id).unwrap().1).unwrap() }
+
+#[test]
+fn a_chat_whose_file_lost_its_end_is_written_whole_again() {
+    let (a, mut all) = reopened_long_chat("c-lost-end");
+    let db = crate::chat_db::ChatDb::shared();
+    let rec = crate::chat_db::ChatRecord::from_json("c-lost-end", "active", &json!({"id": "c-lost-end", "name": "Long chat"}));
+    db.save_changes(&rec, &[], 800, &[]).unwrap();
+    assert_eq!(on_disk("c-lost-end").len(), 800);
+    a.save(); // (a pin or a rename: nothing new in the log)
+    assert!(on_disk("c-lost-end") == all, "{} of {} events", on_disk("c-lost-end").len(), all.len());
+    db.save_changes(&rec, &[], 800, &[]).unwrap();
+    all.push(json!({"kind": "user", "text": "one more"}));
+    a.lock().log.push(all.last().unwrap().clone());
+    a.save();
+    assert!(on_disk("c-lost-end") == all, "{} of {} events", on_disk("c-lost-end").len(), all.len());
+    db.purge_chat("c-lost-end");
+}
+
+#[test]
+fn a_save_overtaken_by_a_newer_one_takes_nothing_from_it() {
+    let (a, mut all) = reopened_long_chat("c-overtaken");
+    let (other, first) = (a.clone(), json!({"kind": "user", "text": "first"}));
+    a.lock().log.push(first.clone());
+    BEFORE_SAVE_LOCK_FOR_TEST.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move || {
+            {
+                let mut st = other.lock();
+                st.log.replace(0, json!({"kind": "context", "used": 2}));
+                st.log.push(json!({"kind": "text", "text": "second"}));
+            }
+            other.save();
+        }))
+    });
+    a.save();
+    all[0]["used"] = json!(2);
+    all.extend([first, json!({"kind": "text", "text": "second"})]);
+    assert!(on_disk("c-overtaken") == all, "{} of {} events", on_disk("c-overtaken").len(), all.len());
+    a.save();
+    assert!(on_disk("c-overtaken") == all);
+    crate::chat_db::ChatDb::shared().purge_chat("c-overtaken");
+}
+
 #[test]
 fn a_message_sent_while_a_turn_is_being_ended_waits_for_its_done() {
     let a = Agent::new("c-ending-race".into(), "Ending");
@@ -2751,7 +2770,7 @@ fn a_compaction_that_fails_before_it_starts_lets_go_of_the_chat() {
 
 #[test]
 fn what_waited_is_claimed_as_it_is_taken_so_a_message_meanwhile_waits_behind_it() {
-    let a = new_background_chat("Held claim", None).unwrap();
+    let a = new_background_chat("Held claim", None);
     {
         let mut st = a.st.lock().unwrap();
         st.ai = Some("claude".into());
@@ -2889,7 +2908,7 @@ fn deleting_a_project_closes_its_open_chats_as_the_user_would_and_leaves_the_oth
     let (path, other_path) = (dir.display().to_string(), other_dir.display().to_string());
     crate::projects::add(&path, Some("plain")).unwrap();
     let chat_in = |p: &str| {
-        let a = new_agent(None).expect("a slot");
+        let a = new_agent(None);
         a.st.lock().unwrap().project = Some(p.to_string());
         a.put("user", json!({"text": "Make a door"}));
         a
@@ -2912,7 +2931,7 @@ fn deleting_a_project_closes_its_open_chats_as_the_user_would_and_leaves_the_oth
 
 #[test]
 fn a_turn_that_failed_as_signed_out_carries_the_ai_for_its_sign_in_button() {
-    let a = new_agent(Some("cursor")).unwrap();
+    let a = new_agent(Some("cursor"));
     let last = |a: &Arc<Agent>| a.st.lock().unwrap().log.iter().rev().find(|e| e["kind"] == "error").cloned().unwrap();
     // Cursor's and Gemini's signed-out lines are the app's own (said by `acp` and by `explain`): the same line,
     // with the AI named for the button
@@ -2961,7 +2980,7 @@ fn with_toolbox<T>(url: &str, f: impl FnOnce() -> T) -> T {
 
 fn toolbox_claude_launch() -> ClaudeLaunch {
     let servers = json!({"rbxkit": {"command": "python", "args": ["mcp.py"]}});
-    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None })
+    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None })
 }
 
 /// Windows takes at most 32,767 characters on a command line, and a Studio turn's instructions with the overnight
@@ -3153,12 +3172,10 @@ fn cursor_per_message_gets_the_toolbox_with_no_key_on_disk() {
     for f in walk_files(&ws).into_iter().chain(walk_files(&cursor::config_dir())) {
         assert!(!fs::read_to_string(&f).unwrap_or_default().contains(&raw), "{}", f.display());
     }
-    // its tools are on Cursor's allow list, on both paths (one settings file)
+    // its tools are on Cursor's allow list
     let rules: Value = serde_json::from_str(&fs::read_to_string(cursor::config_dir().join("cli-config.json")).unwrap()).unwrap();
     assert!(rules["permissions"]["allow"].as_array().unwrap().contains(&json!("Mcp(fridae:*)")), "{rules}");
     assert!(l[0].4.contains("fridae_toolbox_instructions") && !l[0].4.contains("tool_search"), "{}", l[0].4);
-    // the kept process is handed the toolbox once, over its protocol
-    assert!(l[0].0.contains("http://127.0.0.1:4567/mcp") && !l[0].0.contains(&raw));
     crate::app_mcp::keys::global().revoke_chat(&a.id);
 }
 
@@ -3219,16 +3236,16 @@ fn autopilot_takes_an_app_action_as_confirmed_by_its_result() {
 
 #[test]
 fn feature_slash_commands_expand_cleanly_while_native_commands_pass_through() {
-    assert!(expand_feature_command("/swarm build auth and tests", "claude").contains("built-in subagents"));
-    assert!(expand_feature_command("/swarm build auth and tests", "claude").contains("build auth and tests"));
-    assert!(expand_feature_command("/swarm build auth and tests", "gemini").contains("worktree_swarm"));
-    assert!(expand_feature_command("/remember dockert1 is 10.0.1.8", "claude").contains("rbx_vault"));
-    assert!(expand_feature_command("/recall server architecture", "claude").contains("summarize: true"));
-    assert!(expand_feature_command("/goal make cargo test pass", "claude").contains("verification"));
-    assert!(expand_feature_command("/plan add webhooks", "claude").contains("step-by-step"));
-    assert!(expand_feature_command("/review src/server.rs", "claude").contains("adversarial"));
-    assert_eq!(expand_feature_command("/compact", "claude"), "/compact");
-    assert_eq!(expand_feature_command("just normal chat", "claude"), "just normal chat");
+    assert!(expand_feature_command("/swarm build auth and tests").contains("built-in subagents"));
+    assert!(expand_feature_command("/swarm build auth and tests").contains("build auth and tests"));
+    assert!(expand_feature_command("/swarm build auth and tests").contains("worktree_swarm"));
+    assert!(expand_feature_command("/remember dockert1 is 10.0.1.8").contains("rbx_vault"));
+    assert!(expand_feature_command("/recall server architecture").contains("summarize: true"));
+    assert!(expand_feature_command("/goal make cargo test pass").contains("verification"));
+    assert!(expand_feature_command("/plan add webhooks").contains("step-by-step"));
+    assert!(expand_feature_command("/review src/server.rs").contains("adversarial"));
+    assert_eq!(expand_feature_command("/compact"), "/compact");
+    assert_eq!(expand_feature_command("just normal chat"), "just normal chat");
 }
 
 fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
@@ -3351,19 +3368,10 @@ fn compact_is_refused_while_working_before_a_conversation_and_where_the_ai_canno
         g.st.lock().unwrap().commands = Some(vec!["compact".into()]);
         assert!(g.compact_ask("manual").is_ok());
     }
-    // Cursor: its `/compress` goes over its kept process alone; `cursor-agent -p` would take it as words
+    // Cursor: `cursor-agent -p` would take its `/compress` as words
     let cur = chat_on_first("c-compact-cursor-print");
     cur.st.lock().unwrap().ai = Some("cursor".into());
-    if !kept_wanted("cursor") && !per_turn_forced("cursor") {
-        assert_eq!(cur.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT), "a process per message");
-    }
-    cur.st.lock().unwrap().kept_asked = true;
-    cur.st.lock().unwrap().last_ask = Ask { full: true, ..Ask::default() };
-    if cur.live_allowed() {
-        assert_eq!(cur.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT), "Full auto runs a process per message");
-        cur.st.lock().unwrap().last_ask = Ask::default();
-        assert_eq!(cur.compact_ask("manual").map(|(c, _)| c), Ok("/compress"));
-    }
+    assert_eq!(cur.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT));
     // a chat that can: the chat's last settings, marked as the compaction it is, shown as nothing but its row
     a.st.lock().unwrap().session = Some("s1".into());
     a.st.lock().unwrap().last_ask = Ask { model: Some("sonnet".into()), full: true, ..Ask::default() };
@@ -3375,7 +3383,7 @@ fn compact_is_refused_while_working_before_a_conversation_and_where_the_ai_canno
     assert_eq!(a.compact_ask("manual").err(), Some(COMPACT_BUSY));
     assert!(a.busy());
     // (no turn was sent for these, so nothing lets go of them: they must not hold agent slots other tests need)
-    for c in [&a, &g, &cur] {
+    for c in [&a, &g] {
         c.st.lock().unwrap().phase = TurnPhase::Idle;
     }
 }
@@ -3414,19 +3422,6 @@ fn a_compaction_is_the_ais_command_alone_with_no_message_shown_and_its_row_open(
     assert!(st.sent.is_none(), "nothing to send again on another account");
     assert!(st.last_ask.autopilot && st.autopilot_left == 3, "the chat's settings and allowance are as they were");
     assert!(st.compact_turn.is_some());
-    drop(st);
-    // Cursor: its own `/compress`
-    let c = chat_on_first("c-compact-cursor");
-    c.st.lock().unwrap().ai = Some("cursor".into());
-    c.st.lock().unwrap().kept_asked = true; // (over its kept process only)
-    if c.live_allowed() {
-        let l = compaction_launches(&c, "manual");
-        assert_eq!(l.len(), 1);
-        assert_eq!(l[0].4, "/compress");
-    } else {
-        // (no kept Cursor process here, e.g. on Windows: it says it cannot)
-        assert_eq!(c.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT));
-    }
 }
 
 #[test]
@@ -3631,7 +3626,7 @@ fn a_side_question_to_a_chatgpt_chat_is_answered_and_frees_its_place() {
 #[test]
 fn btw_is_answered_aside_and_never_joins_the_chat() {
     let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let a = new_background_chat("Side question", None).unwrap();
+    let a = new_background_chat("Side question", None);
     a.st.lock().unwrap().ai = Some("gemini".into());
     a.put("user", json!({"text": "Build the shop"}));
     a.put("tool", json!({"label": "Reading a file"}));
@@ -3682,7 +3677,7 @@ fn btw_prompt_with_quote_includes_the_selected_passage() {
 #[test]
 fn btw_with_quote_emits_the_quote_and_never_joins_the_chat() {
     let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let a = new_background_chat("Side question with quote", None).unwrap();
+    let a = new_background_chat("Side question with quote", None);
     a.st.lock().unwrap().ai = Some("gemini".into());
     a.put("user", json!({"text": "Build the shop"}));
     a.put("text", json!({"text": "Working on it."}));
@@ -3715,7 +3710,7 @@ fn send_now_steers_claude_and_gemini_and_puts_it_first_for_the_others() {
     // OpenCode is steered through its server, during a turn that really runs there: with none (tests start no
     // AI), its message is first in line like the others'
     for (ai, steers) in [("claude", true), ("gemini", true), ("chatgpt", false), ("opencode", false)] {
-        let a = new_background_chat(&format!("Send now {ai}"), None).unwrap();
+        let a = new_background_chat(&format!("Send now {ai}"), None);
         // Gemini's turn runs in a folder whose hooks file holds the board's hook
         let ws = paths::test_dir("send-now-ws").join(ai);
         let _ = fs::remove_dir_all(&ws);
@@ -3749,7 +3744,7 @@ fn send_now_steers_claude_and_gemini_and_puts_it_first_for_the_others() {
 #[test]
 fn send_now_steers_only_a_turn_that_really_runs_with_its_hook_in_place() {
     let chat = |name: &str, ai: &str| {
-        let a = new_background_chat(name, None).unwrap();
+        let a = new_background_chat(name, None);
         let mut st = a.st.lock().unwrap();
         st.ai = Some(ai.into());
         st.queue.push(("q-1".into(), "Use blue instead".into(), Ask::default()));
@@ -3806,7 +3801,7 @@ fn send_now_steers_only_a_turn_that_really_runs_with_its_hook_in_place() {
 fn what_was_kept_for_the_next_step_comes_back_when_the_turn_ends_before_its_ai_ran() {
     // a kept process died before it began, and the process per message that was to take over would not start
     // (`spawn_turn` ends it early): what Send now had kept for the hook is back first in the queue
-    let a = new_background_chat("Steered then ended early", None).unwrap();
+    let a = new_background_chat("Steered then ended early", None);
     a.st.lock().unwrap().ai = Some("claude".into());
     assert!(crate::steer::steer_now(&a.id, "Use blue instead", &Ask::default()));
     a.st.lock().unwrap().queue.push(("q-older".into(), "older".into(), Ask::default()));
@@ -3824,7 +3819,7 @@ fn what_was_kept_for_the_next_step_comes_back_when_the_turn_ends_before_its_ai_r
 #[test]
 fn stop_keeps_what_send_now_put_first() {
     for (how, compact_then, wake) in [("compact and send", true, false), ("a wake", false, true)] {
-        let a = new_background_chat(&format!("Send now kept {how}"), None).unwrap();
+        let a = new_background_chat(&format!("Send now kept {how}"), None);
         {
             let mut st = a.st.lock().unwrap();
             st.ai = Some("chatgpt".into());
@@ -3846,7 +3841,7 @@ fn stop_keeps_what_send_now_put_first() {
 /// A Claude chat in the middle of a turn that can be steered (no process: tests start no AI).
 #[cfg(test)]
 fn steerable_chat(name: &str) -> Arc<Agent> {
-    let a = new_background_chat(name, None).unwrap();
+    let a = new_background_chat(name, None);
     {
         let mut st = a.st.lock().unwrap();
         st.ai = Some("claude".into());
@@ -3889,7 +3884,7 @@ fn interrupt_and_send_works_on_a_queued_message() {
 
 #[test]
 fn interrupt_and_send_to_a_free_chat_just_sends() {
-    let a = new_background_chat("Interrupt when free", None).unwrap();
+    let a = new_background_chat("Interrupt when free", None);
     a.st.lock().unwrap().ai = Some("claude".into());
     a.ask("Use blue instead", &Ask { steer: Some(true), interrupt: true, ..Default::default() });
     let st = a.st.lock().unwrap();
@@ -3984,8 +3979,8 @@ impl Kept for EndsAtOnce {
     fn key(&self) -> String { "k".into() }
     fn start(&self, _session: Option<&str>, _key: String) -> std::io::Result<Arc<Live>> { Err(std::io::ErrorKind::Unsupported.into()) }
     fn per_turn(&self, _session: Option<&str>, text: &str) -> (Command, String) { (Command::new("/nonexistent/fridae-no-such-ai"), text.into()) }
-    fn turn(&self, _a: &Arc<Agent>, _live: &Arc<Live>, tp: &Arc<TurnProc>, _text: &str, _last: &Mutex<(Instant, bool, bool)>, _first: bool) -> TurnEnd {
-        tp.taken();
+    fn turn(&self, run: Run<'_>) -> TurnEnd {
+        run.tp.taken();
         TurnEnd { got_result: true, ..Default::default() }
     }
 }
@@ -3993,7 +3988,7 @@ impl Kept for EndsAtOnce {
 #[test]
 fn a_steer_that_came_during_the_last_answer_is_sent_as_the_next_message() {
     for unread in [true, false] {
-        let a = new_background_chat(&format!("Steered at the end {unread}"), None).unwrap();
+        let a = new_background_chat(&format!("Steered at the end {unread}"), None);
         let live = waiting_process();
         {
             let mut st = a.st.lock().unwrap();
@@ -4119,7 +4114,7 @@ fn a_turn_that_ends_because_the_app_closes_says_so() {
 #[test]
 fn a_turn_cut_off_by_a_crash_says_so_when_the_chat_opens_again() {
     let reopened = |name: &str, phase: TurnPhase, log: &[Value]| {
-        let a = new_background_chat(name, None).unwrap();
+        let a = new_background_chat(name, None);
         {
             let mut st = a.st.lock().unwrap();
             st.log.extend(log.iter().cloned());
@@ -4149,8 +4144,8 @@ fn a_turn_cut_off_by_a_crash_says_so_when_the_chat_opens_again() {
 
 #[test]
 fn nothing_is_sent_to_a_chat_that_shows_a_gemini_helper() {
-    let lead = new_background_chat("Lead of a helper", None).unwrap();
-    let h = gemini_helper(&lead, "Frontend UI Auditor").unwrap();
+    let lead = new_background_chat("Lead of a helper", None);
+    let h = gemini_helper(&lead, "Frontend UI Auditor");
     assert!(!h.holds_slot(), "it takes no slot");
     assert_eq!(h.refuses_messages(), Some(MIRROR_ONLY));
     assert_eq!(lead.refuses_messages(), None);
@@ -4167,8 +4162,8 @@ fn nothing_is_sent_to_a_chat_that_shows_a_gemini_helper() {
 
 #[test]
 fn mirrored_helpers_never_use_up_the_slots() {
-    let lead = new_background_chat("Lead of many helpers", None).unwrap();
-    let helpers: Vec<Arc<Agent>> = (0..10).map(|n| gemini_helper(&lead, &format!("Helper {n}")).expect("a helper's chat is always made")).collect();
+    let lead = new_background_chat("Lead of many helpers", None);
+    let helpers: Vec<Arc<Agent>> = (0..10).map(|n| gemini_helper(&lead, &format!("Helper {n}"))).collect();
     for h in &helpers {
         h.mirror_working(true);
     }
@@ -4182,7 +4177,7 @@ static BTW_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[test]
 fn side_questions_are_one_at_a_time_in_a_chat_and_stop_ends_one() {
     let _held = BTW_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let a = new_background_chat("Btw one at a time", None).unwrap();
+    let a = new_background_chat("Btw one at a time", None);
     BTW_HOLD.store(true, Ordering::SeqCst);
     *BTW_STAND_IN.lock().unwrap() = Some(Ok("an answer".into()));
     let first = a.btw("first?").unwrap();
@@ -4209,7 +4204,7 @@ fn side_questions_are_one_at_a_time_in_a_chat_and_stop_ends_one() {
 
 #[test]
 fn a_compaction_the_app_was_closed_in_is_stopped_when_the_chat_reopens() {
-    let a = new_background_chat("Compacting at quit", None).unwrap();
+    let a = new_background_chat("Compacting at quit", None);
     a.put("user", json!({"text": "Build the shop"}));
     a.show_row(&CompactRow { cid: "r-quit".into(), why: "idle".into(), before: Some(250_000), state: "running" }, None, None);
     a.show_row(&CompactRow { cid: "r-old".into(), why: "manual".into(), before: Some(90_000), state: "done" }, Some(20_000), None);
@@ -4345,7 +4340,7 @@ fn explicit_steer_and_send_now_steer_live_codex_without_stopping() {
     state.set_active_for_test("th-live-1", "tu-live-1");
     live.set_state(state);
 
-    let a = new_background_chat("Codex live steer", None).unwrap();
+    let a = new_background_chat("Codex live steer", None);
     {
         let mut st = a.st.lock().unwrap();
         st.ai = Some("chatgpt".into());
@@ -4418,7 +4413,7 @@ fn a_parents_stop_cascades_to_its_helpers() {
     let _serial = crate::app_mcp::tools::testing::serial();
     // Non-Studio parent stops its running helper.
     let parent = crate::app_mcp::test_chat("claude");
-    let helper = spawn_helper(Some("team-1"), "worker", "Worker", None, None, Some(&parent.id)).unwrap();
+    let helper = spawn_helper(Some("team-1"), "worker", "Worker", None, None, Some(&parent.id));
     {
         let mut st = helper.st.lock().unwrap();
         st.phase = TurnPhase::Running;
@@ -4533,7 +4528,7 @@ fn old_events_read_by_their_marks() {
 
 #[test]
 fn rapid_deltas_coalesce_on_registered_agent_and_flush_before_put() {
-    let a = new_agent(None).unwrap();
+    let a = new_agent(None);
     // Any other test's new_agent drops idle, empty, unnamed chats as placeholders, and an unregistered chat flushes
     // every delta at once. Name this one so it is never pruned, and put it back if it was pruned before that.
     a.lock().named = true;
@@ -4649,7 +4644,7 @@ fn live_thinking_deltas_stream_ephemerally_and_persist_once_as_thinking() {
     let persisted: Vec<_> = a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "thinking").cloned().collect();
     assert_eq!(persisted.len(), 1, "thinking must persist exactly once in st.log: {persisted:?}");
     assert_eq!(persisted[0]["text"], "Plan A");
-    let st_json: Value = serde_json::from_str(&claude_launch_settings(None, true, &[])).unwrap();
+    let st_json: Value = serde_json::from_str(&claude_launch_settings(None)).unwrap();
     assert_eq!(st_json["showThinkingSummaries"], true);
     crate::app_mcp::drop_chat(&a);
 }
@@ -4671,14 +4666,10 @@ fn spent_current_account_switches_proactively_and_chat_rename_keeps_gemini_key()
         servers,
         model: Some("gemini-3-pro"),
         effort: None,
-        full: false,
-        kit: std::path::Path::new("/kit"),
-        work: &dir,
         protected: &[],
         hidden_in: &[],
         pictures: None,
         jobs: None,
-        allowed: &[],
         guarded: &guarded,
         keys_on: false,
         home: &dir,
@@ -4691,7 +4682,7 @@ fn spent_current_account_switches_proactively_and_chat_rename_keeps_gemini_key()
 #[test]
 fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
     let _one = one_move_at_a_time();
-    let a = new_background_chat("Roundtrip move", None).unwrap();
+    let a = new_background_chat("Roundtrip move", None);
     a.put("user", json!({"text": "Roundtrip start"}));
     a.put("done", json!({}));
     let id = a.id.clone();
@@ -4717,7 +4708,7 @@ fn moved_away_roundtrip_and_bus_order_prevent_saved_duplicates() {
 #[test]
 fn move_in_retires_stale_closed_duplicate_and_keeps_original_id() {
     let _one = one_move_at_a_time();
-    let a = new_background_chat("Stale closed move", None).unwrap();
+    let a = new_background_chat("Stale closed move", None);
     a.put("user", json!({"text": "Hello server"}));
     a.put("done", json!({}));
     let id = a.id.clone();
@@ -4763,8 +4754,8 @@ fn fast_saved_summary_and_claude_transcript_validation_cover_edge_cases() {
 
 #[test]
 fn purge_helper_deletes_permanently_and_never_touches_user_or_persistent_chats() {
-    let lead = new_background_chat("Lead: purge parent", None).unwrap();
-    let h = spawn_helper(Some("w-purge-1"), "worker", "Worker: one", None, None, Some(&lead.id)).unwrap();
+    let lead = new_background_chat("Lead: purge parent", None);
+    let h = spawn_helper(Some("w-purge-1"), "worker", "Worker: one", None, None, Some(&lead.id));
     let hid = h.id.clone();
     h.put("user", json!({"text": "Work"}));
     assert!(chat_exists(&hid), "helper saved during work");
@@ -4797,7 +4788,8 @@ fn purge_helper_deletes_permanently_and_never_touches_user_or_persistent_chats()
     assert!(get(&lead.id).is_some());
     assert!(chat_exists(&lead.id));
 
-    let pers = new_persistent_routine_chat("Director: stay", None, None, None).unwrap();
+    let pers = new_routine_chat("Director: stay", None, None, None);
+    pers.set_persistent(true);
     {
         let mut st = pers.st.lock().unwrap();
         st.parent = Some(lead.id.clone());
@@ -4815,27 +4807,27 @@ fn purge_helper_deletes_permanently_and_never_touches_user_or_persistent_chats()
 #[test]
 fn purge_stale_helpers_respects_done_settle_active_swarm_and_idle_ttl() {
     let now = 10_000.0;
-    let lead = new_background_chat("Lead: stale sweep", None).unwrap();
+    let lead = new_background_chat("Lead: stale sweep", None);
 
     // 1. Done Gemini mirror (settled > 5s) -> purged
-    let g = gemini_helper(&lead, "Mirror").unwrap();
+    let g = gemini_helper(&lead, "Mirror");
     g.set_last_used_for_test(now - 10.0);
 
     // 2. Done team helper (result_written, not in swarm::RUNS, settled > 5s) -> purged
-    let done_h = spawn_helper(Some("w-done"), "worker", "Done Worker", None, None, Some(&lead.id)).unwrap();
+    let done_h = spawn_helper(Some("w-done"), "worker", "Done Worker", None, None, Some(&lead.id));
     done_h.mark_result();
     done_h.set_last_used_for_test(now - 10.0);
 
     // 3. Recently idle parked helper (< 15m, !result_written) -> kept
-    let fresh_h = spawn_helper(Some("w-fresh"), "worker", "Fresh Worker", None, None, Some(&lead.id)).unwrap();
+    let fresh_h = spawn_helper(Some("w-fresh"), "worker", "Fresh Worker", None, None, Some(&lead.id));
     fresh_h.set_last_used_for_test(now - 60.0);
 
     // 4. Unused helper (>= 15m idle, even !result_written) -> purged
-    let old_h = spawn_helper(Some("w-old"), "worker", "Old Worker", None, None, Some(&lead.id)).unwrap();
+    let old_h = spawn_helper(Some("w-old"), "worker", "Old Worker", None, None, Some(&lead.id));
     old_h.set_last_used_for_test(now - HELPER_IDLE_TTL_SECS - 1.0);
 
     // 5. Currently working helper even with old timestamp -> kept
-    let busy_h = spawn_helper(Some("w-busy"), "worker", "Busy Worker", None, None, Some(&lead.id)).unwrap();
+    let busy_h = spawn_helper(Some("w-busy"), "worker", "Busy Worker", None, None, Some(&lead.id));
     {
         let mut st = busy_h.st.lock().unwrap();
         st.phase = TurnPhase::Running;
@@ -4908,11 +4900,11 @@ fn jj_fork_requires_a_separate_workspace_and_hands_over_the_snapshot() {
     fs::write(dir.join("file"),"original").unwrap();
     let one = crate::jj::make(&dir, "lead").unwrap();
     fs::write(one.folder().join("file"),"edited").unwrap();
-    let a = new_agent(Some("claude")).unwrap();
+    let a = new_agent(Some("claude"));
     {
         let mut st = a.lock();
         st.project = Some(dir.display().to_string());
-        st.log = two_turns();
+        *st.log = two_turns();
         st.tree = Some(one.clone());
     }
     let f = a.fork(99).unwrap();

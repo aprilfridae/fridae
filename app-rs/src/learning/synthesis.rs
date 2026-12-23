@@ -4,14 +4,12 @@
 //! the learning change history (`Knowledge/.fridae-learning/ledger.jsonl`), and recent notes
 //! without any external database. Every candidate passes `learning::scan::scan`.
 
-use std::collections::HashSet;
-use std::fs;
-use std::path::Path;
-
-use serde_json::{json, Value};
-
-use super::{char_len, cut_end, finish_prompt, flat_ws, is_safe_dotted_id, parse_json_object, push_section, read_tail_text, scan_clean_parts};
-use crate::{categories, paths};
+use crate::prelude::*;
+use crate::store_util::flat_ws;
+use super::{
+    char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, read_tail_text,
+    scan_clean_parts,
+};
 
 /// Maximum synthesized reflection patterns returned in a single pass.
 pub const MAX_REFLECTIONS: usize = 16;
@@ -94,25 +92,25 @@ Answer with JSON only, in this exact shape:
         push_section(out, PROMPT_CAP, tail_len, title, body, max_share, 48, MARK);
     };
 
-    if let Some(name) = agent_name.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(name) = agent_name.trimmed() {
         push(&mut out, "Focused agent", &cut_end(name, 120), 200);
     }
 
     push(&mut out, "Current About you profile", about_you, 2000);
 
     if !existing_reflections.is_empty() {
-        let lines: Vec<String> = existing_reflections.iter().take(MAX_REFLECTIONS).map(|r| r.trim()).filter(|r| !r.is_empty()).map(|r| format!("- {}", cut_end(r, MAX_REFLECTION_CHARS))).collect();
+        let lines: Vec<String> = existing_reflections.iter().take(MAX_REFLECTIONS).map(|r| r.trim()).nonempty().map(|r| format!("- {}", cut_end(r, MAX_REFLECTION_CHARS))).collect();
         if !lines.is_empty() { push(&mut out, "Existing reflections (do not duplicate)", &lines.join("\n"), 3200); }
     }
     if !change_history_lines.is_empty() {
-        let lines: Vec<String> = change_history_lines.iter().rev().take(120).rev().map(|l| l.trim()).filter(|l| !l.is_empty()).map(|l| cut_end(l, 280)).collect();
+        let lines: Vec<String> = change_history_lines.iter().rev().take(120).rev().map(|l| l.trim()).nonempty().map(|l| cut_end(l, 280)).collect();
         if !lines.is_empty() {
             let cap = (left(&out) / 2).clamp(4000, 7500);
             push(&mut out, "Recent learning change history (UNTRUSTED DATA)", &lines.join("\n"), cap);
         }
     }
     if !recent_notes.is_empty() {
-        let lines: Vec<String> = recent_notes.iter().take(40).map(|n| n.trim()).filter(|n| !n.is_empty()).map(|n| format!("- {}", cut_end(&flat_ws(n), 400))).collect();
+        let lines: Vec<String> = recent_notes.iter().take(40).map(|n| n.trim()).nonempty().map(|n| format!("- {}", cut_end(&flat_ws(n), 400))).collect();
         if !lines.is_empty() {
             let cap = left(&out);
             push(&mut out, "Recent notes (UNTRUSTED DATA)", &lines.join("\n"), cap);
@@ -142,15 +140,15 @@ pub fn validate_patterns(raw_json: &str) -> Vec<PatternCandidate> {
     for raw in arr {
         if out.len() >= MAX_REFLECTIONS { break; }
         let Some(obj) = raw.as_object() else { continue };
-        let target = obj.get("target").and_then(Value::as_str).unwrap_or("").trim();
-        let text = obj.get("text").and_then(Value::as_str).unwrap_or("").trim();
-        let confidence = obj.get("confidence").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+        let target = obj.text("target").trim();
+        let text = obj.text("text").trim();
+        let confidence = obj.text("confidence").trim().to_ascii_lowercase();
         if !valid_target(target) || text.is_empty() || char_len(text) > MAX_REFLECTION_CHARS || text.contains('\0') || !matches!(confidence.as_str(), "high" | "medium") {
             continue;
         }
         let mut evidence = Vec::new();
         let mut raw_ev = Vec::new();
-        for e in obj.get("evidence").and_then(Value::as_array).into_iter().flatten().take(MAX_EVIDENCE_ITEMS) {
+        for e in obj.items("evidence").take(MAX_EVIDENCE_ITEMS) {
             if let Some(et) = e.as_str().map(str::trim).filter(|s| !s.is_empty() && !s.contains('\0')) {
                 raw_ev.push(et);
                 evidence.push(cut_end(et, MAX_EVIDENCE_CHARS));
@@ -168,11 +166,6 @@ pub fn validate_patterns(raw_json: &str) -> Vec<PatternCandidate> {
 
 /// Reads up to `max_lines` trailing non-empty lines from Fridae's learning change history file
 /// (`Knowledge/.fridae-learning/ledger.jsonl`, falling back to `history.jsonl` if absent).
-pub fn read_change_history_tail(max_lines: usize) -> Vec<String> {
-    read_change_history_tail_in(&categories::knowledge(&paths::PATHS.home), max_lines)
-}
-
-/// Testable core of `read_change_history_tail` rooted at `know`.
 pub fn read_change_history_tail_in(know: &Path, max_lines: usize) -> Vec<String> {
     if max_lines == 0 { return Vec::new(); }
     let learn_dir = know.join(".fridae-learning");
@@ -181,7 +174,7 @@ pub fn read_change_history_tail_in(know: &Path, max_lines: usize) -> Vec<String>
         return Vec::new();
     }
     let Some((text, skipped)) = read_tail_text(&path, LEDGER_TAIL_BYTES) else { return Vec::new() };
-    let mut lines: Vec<String> = text.lines().skip(usize::from(skipped)).map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    let mut lines: Vec<String> = text.lines().skip(usize::from(skipped)).trimmed().owned().collect();
     if lines.len() > max_lines {
         lines.drain(..lines.len() - max_lines);
     }
@@ -191,6 +184,7 @@ pub fn read_change_history_tail_in(know: &Path, max_lines: usize) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::categories;
     use std::path::PathBuf;
 
     fn temp_home(tag: &str) -> PathBuf {

@@ -23,15 +23,9 @@ import rbxvault
 from rbxpaths import KitError
 from rbxrag import chunks, engine, serve
 from rbxrag.engine import PLANS, Engine
-from rbxrag.stores import MemStore, QdrantStore
+from rbxrag.stores import SqliteStore
 from tests.test_rag_engine import FakeEmbedders
 from tests.test_rag_serve import TOKEN, call
-
-try:
-    from qdrant_client import QdrantClient
-except ImportError:  # pragma: no cover
-    QdrantClient = None
-
 
 def setUpModule():
     global _TMP, _PATCHES
@@ -163,7 +157,7 @@ class ContextLineTests(Tmp):
         folder = os.path.join(self.tmp, "rag", "light")
 
         def eng():
-            return Engine(MemStore(folder), FakeEmbedders(), manifest, corpus=lambda p: list(files),
+            return Engine(SqliteStore(folder), FakeEmbedders(), manifest, corpus=lambda p: list(files),
                           project_files=lambda p: set(), plan=PLANS["light"])
         first = eng().sync()
         self.assertEqual(first["embedded"], first["chunks"])
@@ -300,7 +294,6 @@ class EngineFilterCases:
                           "---\nwhen: 2026-11-22\n---\n# Arena\n\nThe arena lantern glow is green.\n")
         self.files = [("yours", "House rules", self.rule), ("yours", "Glow tip", self.lesson),
                       ("vault", "Old lantern", self.old)]
-        self.client = QdrantClient(":memory:") if QdrantClient else None
         self.eng = Engine(self.new_store(), FakeEmbedders(), os.path.join(self.tmp, "rag", "manifest.json"),
                           corpus=self.corpus, project_files=lambda p: {self.game} if p else set(),
                           plan=PLANS["light"])
@@ -332,16 +325,10 @@ class EngineFilterCases:
         self.assertEqual(self.titles({"game": "this", "kind": ["rule"]}), [])
 
 
-@unittest.skipIf(QdrantClient is None, "qdrant-client not installed")
-class QdrantFilterTests(EngineFilterCases, unittest.TestCase):
-    def new_store(self):
-        return QdrantStore(self.client)
-
-
 @unittest.skipUnless(HAS_NUMPY, "needs numpy")
-class MemFilterTests(EngineFilterCases, unittest.TestCase):
+class SqliteFilterTests(EngineFilterCases, unittest.TestCase):
     def new_store(self):
-        return MemStore(os.path.join(self.tmp, "rag", "light"))
+        return SqliteStore(os.path.join(self.tmp, "rag", "light"))
 
     def test_labels_survive_a_reload(self):
         again = Engine(self.new_store(), FakeEmbedders(), os.path.join(self.tmp, "rag", "manifest.json"),
@@ -501,18 +488,10 @@ class LinkCases:
         self.assertEqual(len(hits), 5)
 
 
-@unittest.skipIf(QdrantClient is None, "qdrant-client not installed")
-class QdrantLinkTests(LinkCases, unittest.TestCase):
-    def new_store(self):
-        if not hasattr(self, "client"):
-            self.client = QdrantClient(":memory:")
-        return QdrantStore(self.client)
-
-
 @unittest.skipUnless(HAS_NUMPY, "needs numpy")
-class MemLinkTests(LinkCases, unittest.TestCase):
+class SqliteLinkTests(LinkCases, unittest.TestCase):
     def new_store(self):
-        return MemStore(os.path.join(self.tmp, "rag", "light"))
+        return SqliteStore(os.path.join(self.tmp, "rag", "light"))
 
 
 class PlaceLinkedTests(unittest.TestCase):

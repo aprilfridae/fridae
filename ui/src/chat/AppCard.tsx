@@ -1,15 +1,15 @@
 import { CardFold, CardWaits } from "./CardFold";
-import { api } from "../api";
 import { H } from "./host";
 import { fresh, partChanged, type Part, type Row } from "./chatStore";
 import { OUTCOME } from "./appTools";
+import { quiet } from "../util";
 
 export function AppCard({ pt, row, p, waiting }: { waiting: boolean; pt: Part; row: Row; p: any }) {
   const done = pt.said || pt.shut;
   const answer = async (allow: boolean) => {
     if (pt.sent) return;
     pt.sent = true; partChanged(row, pt);
-    const r = await api("/api/app-card", { agent: p.id, card: pt.card, answer: allow ? "allow" : "decline" }).catch(() => null);
+    const r = await quiet("/api/app-card", { agent: p.id, card: pt.card, answer: allow ? "allow" : "decline" });
     if (!r) { pt.sent = false; partChanged(row, pt); H.say("Your answer didn't reach the app. Try again."); }
   };
   return (

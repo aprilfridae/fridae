@@ -1,21 +1,13 @@
 //! Single BM25 retrieval path across unified user memory and (for Roblox projects) bundled read-only guides.
 
-use std::{
-    cell::RefCell,
-    fs,
-    hash::Hasher,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::UNIX_EPOCH,
+use std::{cell::RefCell, hash::Hasher};
+
+use crate::prelude::*;
+use crate::{
+    categories,
+    store_util::{Fx, FxMap},
 };
-
-use serde_json::{Value, json};
-
 use super::MemoryStore;
-use crate::{categories, store_util::{Fx, FxMap}};
 
 #[derive(Clone, Debug)]
 pub struct SearchHit {
@@ -89,7 +81,7 @@ fn for_each_token(text: &str, mut f: impl FnMut(&str)) {
 
 fn collapse_body(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    for line in body.lines().map(str::trim).filter(|l| !l.is_empty()) {
+    for line in body.lines().trimmed() {
         if !out.is_empty() { out.push(' '); }
         out.push_str(line);
     }
@@ -99,13 +91,8 @@ fn collapse_body(body: &str) -> String {
 fn snippet_from(collapsed: &str, collapsed_lower: Option<&str>, terms: &[String]) -> String {
     let Some(low) = collapsed_lower else { return collapsed.to_string() };
     let anchor = terms.iter().filter_map(|t| low.find(t)).min().unwrap_or(0);
-    let target = anchor.saturating_sub(40);
-    let start_byte = if collapsed.is_char_boundary(target) {
-        target
-    } else {
-        collapsed.char_indices().map(|(i, _)| i).take_while(|&i| i <= target).last().unwrap_or(0)
-    };
-    let slice: String = collapsed[start_byte..].chars().take(240).collect();
+    let start_byte = collapsed.floor_char_boundary(anchor.saturating_sub(40));
+    let slice = clamp_chars(&collapsed[start_byte..], 240);
     if start_byte > 0 { format!("...{slice}...") } else { format!("{slice}...") }
 }
 
@@ -210,7 +197,7 @@ fn memory_corpus(store: &MemoryStore) -> Arc<Corpus> {
     let rev = store.revision();
     let dir = store.dir();
     {
-        let guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&INDEX);
         if let Some(index) = guard.as_ref()
             && index.rev == rev
             && index.dir == dir
@@ -226,7 +213,7 @@ fn memory_corpus(store: &MemoryStore) -> Arc<Corpus> {
     INDEX_BUILDS.fetch_add(1, Ordering::Relaxed);
     let corpus = Arc::new(builder.finish());
     {
-        let mut guard = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&INDEX);
         *guard = Some(Index { dir: dir.to_path_buf(), rev, corpus: corpus.clone() });
     }
     corpus
@@ -269,12 +256,7 @@ fn fingerprint_guides(dir: &Path, depth: usize, fp: &mut DirFingerprint) {
         } else if ft.is_file() && bytes.ends_with(b".md") {
             let Ok(meta) = entry.metadata() else { continue };
             fp.file_count = fp.file_count.wrapping_add(1);
-            let mtime_ns = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
+            let mtime_ns = paths::changed(&meta).as_nanos() as u64;
             #[cfg(unix)]
             let ino = std::os::unix::fs::MetadataExt::ino(&meta);
             #[cfg(not(unix))]
@@ -324,7 +306,7 @@ fn arm_guides_watch(dir: &Path) -> Option<crate::store_util::DirNotify> {
 }
 
 const MAX_GUIDES_CACHE: usize = 8;
-static GUIDES_CACHE: LazyLock<Mutex<Vec<CachedGuides>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+static GUIDES_CACHE: LazyLock<Mutex<Vec<CachedGuides>>> = LazyLock::new(Default::default);
 
 fn collect_guides(dir: &Path, root: &Path, out: &mut CorpusBuilder, depth: usize, limit: usize) {
     if depth > 4 || out.docs.len() >= limit {
@@ -369,7 +351,7 @@ fn collect_guides(dir: &Path, root: &Path, out: &mut CorpusBuilder, depth: usize
 
 fn guides_corpus(bundled: &Path) -> Arc<Corpus> {
     {
-        let guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&GUIDES_CACHE);
         if let Some(hit) = guard.iter().find(|c| c.dir == bundled)
             && hit.watch.as_ref().is_some_and(|w| !w.poll_dirty())
         {
@@ -379,7 +361,7 @@ fn guides_corpus(bundled: &Path) -> Arc<Corpus> {
     let mut fp = DirFingerprint::default();
     fingerprint_guides(bundled, 0, &mut fp);
     {
-        let mut guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&GUIDES_CACHE);
         if let Some(hit) = guard.iter_mut().find(|c| c.dir == bundled && c.fp == fp) {
             if hit.watch.is_none() {
                 hit.watch = arm_guides_watch(bundled);
@@ -392,7 +374,7 @@ fn guides_corpus(bundled: &Path) -> Arc<Corpus> {
     let corpus = Arc::new(builder.finish());
     let watch = arm_guides_watch(bundled);
     {
-        let mut guard = GUIDES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = lock(&GUIDES_CACHE);
         if let Some(slot) = guard.iter_mut().find(|c| c.dir == bundled) {
             slot.fp = fp;
             slot.watch = watch;
@@ -442,7 +424,7 @@ pub fn search(
         return live.docs.iter().take(limit).map(|d| d.to_hit(&[], 1.0)).collect();
     }
 
-    let proj_key = project.map(str::trim).filter(|s| !s.is_empty()).map(categories::path_key);
+    let proj_key = project.trimmed().map(categories::path_key);
     let guide_cap = MAX_DOCS.saturating_sub(live_len);
     let guides = if include_roblox_guides && guide_cap > 0 {
         kit_dir

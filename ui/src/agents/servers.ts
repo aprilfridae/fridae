@@ -1,14 +1,10 @@
 /* Strict headless-Linux-only server discovery.
    Desktop clients (macOS/Windows) NEVER appear as servers — only hosts that explicitly report
    `always_on_capable === true` (or local headless Web UI where `web_mode === true`). */
-import { useCallback, useEffect, useMemo, useReducer } from "preact/hooks";
+import { useEffect, useMemo, useReducer } from "preact/hooks";
 import { api } from "../api";
 import { at } from "../remote/route";
 import { useStore } from "../store";
-
-export type HeadlessServer = { id: string; name: string; online: boolean };
-
-const isLocalHeadless = (st: any) => st?.web_mode === true || st?.always_on_capable === true;
 
 /* Module-level probe cache for server connections so paired machines
    are probed once per online session (retrying non-definitive failures after 15s) and
@@ -46,18 +42,14 @@ async function probeMachine(id: string): Promise<void> {
   }
 }
 
-export function useHeadlessServers(): {
-  servers: HeadlessServer[];
-  primary: HeadlessServer | null;
-  loading: boolean;
-  refresh: () => void;
-} {
-  const status = useStore((s) => s.status);
-  const here = useStore((s) => s.here);
-  const machines = useStore((s) => s.machines);
+/** The server this page's always-on things run on, if there is one. */
+export function useHeadlessServers(): { primary: { id: string; name: string } | null; loading: boolean } {
+  const status = useStore("status");
+  const here = useStore("here");
+  const machines = useStore("machines");
   const [ver, bump] = useReducer((n: number) => n + 1, 0);
 
-  const localHeadless = isLocalHeadless(status);
+  const localHeadless = status?.web_mode === true || status?.always_on_capable === true;
   const localName = (status && typeof status.here === "string" && status.here) || here || "This server";
 
   useEffect(() => {
@@ -100,30 +92,7 @@ export function useHeadlessServers(): {
     }
   }, [localHeadless, onlineKey, ver]);
 
-  const refresh = useCallback(() => {
-    if (localHeadless) return;
-    for (const m of machines) {
-      if (!m.online) continue;
-      probeCache.delete(m.id);
-      void probeMachine(m.id);
-    }
-    notifyProbeSubs();
-  }, [localHeadless, onlineKey]);
-
-  if (localHeadless) {
-    const srv: HeadlessServer = { id: "", name: localName, online: true };
-    return { servers: [srv], primary: srv, loading: false, refresh };
-  }
-
-  const onlineMachines = machines.filter((m) => m.online);
-  const servers: HeadlessServer[] = onlineMachines
-    .filter((m) => probeCache.get(m.id)?.capable === true)
-    .map((m) => ({ id: m.id, name: m.name, online: true }));
-  const loading = onlineMachines.some((m) => probeInFlight.has(m.id));
-  return { servers, primary: servers[0] || null, loading, refresh };
-}
-
-export function extractSnapshotEvents(snap: any): any[] {
-  if (Array.isArray(snap)) return snap;
-  return snap && Array.isArray(snap.events) ? snap.events : [];
+  if (localHeadless) return { primary: { id: "", name: localName }, loading: false };
+  const onlineMachines = machines.filter((m) => m.online), capable = onlineMachines.find((m) => probeCache.get(m.id)?.capable);
+  return { primary: capable ? { id: capable.id, name: capable.name } : null, loading: onlineMachines.some((m) => probeInFlight.has(m.id)) };
 }

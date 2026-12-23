@@ -1,25 +1,20 @@
-//! The per-project lock for Studio's files: `<project>/.fridae/.lock`, the same one `rbxstage.locked` takes in Python
-//! (`rbxpaths.take_lock`), and the way every lock file of the app is taken and let go.
-#![cfg_attr(not(test), allow(dead_code))]
+//! The way every lock file of the app is taken and let go, the same as `rbxpaths.take_lock` in Python.
 //!
 //! The file is made exclusively and holds "<pid> <token> start=<process start>": the token is the proof it is ours,
-//! so it is removed on the way out only while it still holds our words. It is retried for about 5 seconds and taken
-//! over only when its holder is gone (`is_stale`): never just because it looks old. Not re-entrant.
+//! so it is removed on the way out only while it still holds our words. A held one is waited for and taken over only
+//! when its holder is gone (`is_stale`): never just because it looks old. Not re-entrant.
 
-use std::{
-    fs::{self, OpenOptions},
-    io::{Read, Write},
-    path::{Path, PathBuf},
-    thread,
-    time::{Duration, Instant},
-};
+use std::fs::OpenOptions;
 
-pub const WAIT: Duration = Duration::from_secs(5);
-pub const STALE: Duration = Duration::from_secs(10);
+use crate::prelude::*;
+
+pub const WAIT: Duration = secs(5);
+pub const STALE: Duration = secs(10);
 /// A held lock whose process cannot be told apart from a new one with the same number is taken over only when it has
 /// not been touched for this long (as in Python).
-const UNREFRESHED: Duration = Duration::from_secs(300);
+const UNREFRESHED: Duration = secs(300);
 
+/// A lock file held until this is dropped.
 pub struct Guard {
     path: PathBuf,
     mine: String,
@@ -31,13 +26,9 @@ impl Drop for Guard {
     }
 }
 
-pub fn lock_path(project: &Path) -> PathBuf {
-    project.join(".fridae").join(".lock")
-}
-
 /// An error from creating the lock file that means "someone has it (or is letting go of it)": try again.
-fn is_held(kind: std::io::ErrorKind) -> bool {
-    matches!(kind, std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied)
+fn is_held(kind: io::ErrorKind) -> bool {
+    matches!(kind, io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied)
 }
 
 /// Whether process `pid` is running on this computer (0 never is).
@@ -50,7 +41,7 @@ fn pid_alive(pid: u32) -> bool {
         let Ok(p) = i32::try_from(pid) else { return false };
         // SAFETY: signal 0 only asks whether the process is there; nothing is sent
         let sent = unsafe { libc::kill(p, 0) } == 0;
-        sent || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        sent || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(windows)]
     {
@@ -79,17 +70,14 @@ fn pid_alive(pid: u32) -> bool {
 fn proc_start(pid: u32) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+        let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+        let size = mem::size_of::<libc::proc_bsdinfo>() as i32;
         // SAFETY: the buffer is a whole proc_bsdinfo of the size given
         let got = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size) };
         (got == size && info.pbi_start_tvsec != 0).then(|| format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        stat.rsplit_once(')')?.1.split_whitespace().nth(19).map(str::to_string)
-    }
+    return crate::procs::one(pid).map(|p| p.started.to_string());
     #[cfg(windows)]
     {
         #[link(name = "kernel32", kind = "raw-dylib")]
@@ -114,10 +102,10 @@ fn proc_start(pid: u32) -> Option<String> {
 
 /// What a lock file of this process holds: its pid, a token only it knows and when it started.
 fn lock_text() -> String {
-    let pid = std::process::id();
+    let pid = process::id();
     match proc_start(pid) {
-        Some(start) => format!("{pid} {} start={start}", crate::paths::random_hex(1)),
-        None => format!("{pid} {}", crate::paths::random_hex(1)),
+        Some(start) => format!("{pid} {} start={start}", paths::random_hex(1)),
+        None => format!("{pid} {}", paths::random_hex(1)),
     }
 }
 
@@ -130,7 +118,7 @@ fn read_head(path: &Path) -> Option<String> {
 
 /// Create the lock file `path` exclusively with our words in it; the words (the proof it is ours, for `free`), or
 /// None while someone has it. Any other error is returned.
-pub fn take(path: &Path) -> std::io::Result<Option<String>> {
+pub fn take(path: &Path) -> io::Result<Option<String>> {
     let mine = lock_text();
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(mut f) => {
@@ -150,12 +138,12 @@ pub fn free(path: &Path, mine: &str) {
     if !read_head(path).is_some_and(|t| t.trim() == mine) {
         return;
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + secs(2);
     while let Err(e) = fs::remove_file(path) {
-        if !cfg!(windows) || e.kind() != std::io::ErrorKind::PermissionDenied || Instant::now() > deadline {
+        if !cfg!(windows) || e.kind() != io::ErrorKind::PermissionDenied || Instant::now() > deadline {
             return;
         }
-        thread::sleep(Duration::from_millis(5));
+        sleep(millis(5));
     }
 }
 
@@ -174,7 +162,7 @@ pub fn is_stale(path: &Path, stale: Duration) -> bool {
     if !pid_alive(pid) {
         return true;
     }
-    let start = words.skip(1).find_map(|w| w.strip_prefix("start=")).filter(|s| !s.is_empty());
+    let start = words.skip(1).find_map(|w| w.strip_prefix("start=")).nonempty();
     if let (Some(was), Some(now)) = (start, proc_start(pid)) {
         return was != now;
     }
@@ -188,7 +176,7 @@ thread_local! {
 }
 
 /// A side file left by a waiter that stopped halfway through `break_stale` is cleared after this long (as in Python).
-const BREAKING_LEFT: Duration = Duration::from_secs(10);
+const BREAKING_LEFT: Duration = secs(10);
 
 /// Clear away a stale lock without ever deleting a live one, the way `rbxpaths.break_lock_if` does in Python (the
 /// two take turns on the same side file): waiters take turns on `<lock>.breaking`, so only one looks and removes at
@@ -202,7 +190,7 @@ pub fn break_stale(path: &Path, stale: Duration) -> bool {
     let side = PathBuf::from(side);
     match OpenOptions::new().write(true).create_new(true).open(&side) {
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             if fs::metadata(&side).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > BREAKING_LEFT) {
                 let _ = fs::remove_file(&side);
             }
@@ -215,36 +203,23 @@ pub fn break_stale(path: &Path, stale: Duration) -> bool {
     removed
 }
 
-pub fn acquire(project: &Path) -> Result<Guard, String> {
-    acquire_with(project, WAIT, STALE)
-}
-
-pub fn acquire_with(project: &Path, wait: Duration, stale: Duration) -> Result<Guard, String> {
-    let path = lock_path(project);
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("Could not open the project's .fridae folder: {e}"))?;
-    }
+/// Hold the lock file `path` (its folder is made when there is none), waiting up to `wait` for whoever has it. None
+/// when it could not be had.
+pub fn hold(path: PathBuf, wait: Duration, stale: Duration) -> Option<Guard> {
+    fs::create_dir_all(path.parent()?).ok()?;
     let deadline = Instant::now() + wait;
     loop {
-        match take(&path) {
-            Ok(Some(mine)) => return Ok(Guard { path, mine }),
-            Ok(None) => {
-                // on Windows a lock file that is being deleted cannot be opened yet; it is waited for like a held one,
-                // but a folder that refuses us with no lock file in it is not held by anyone
-                if !path.exists() && Instant::now() > deadline {
-                    return Err("Could not lock the project's studio run files: the .fridae folder cannot be written".into());
-                }
-                // a stale lock just cleared is tried for again at once; one that could not be cleared (another
-                // waiter is clearing it, or it cannot be removed) is waited for like a held one, never spun on
-                if is_stale(&path, stale) && break_stale(&path, stale) && Instant::now() <= deadline {
-                    continue;
-                }
-                if Instant::now() > deadline {
-                    return Err("Another Fridae process is updating this project's studio run files. Try again in a moment.".into());
-                }
-                thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => return Err(format!("Could not lock the project's studio run files: {e}")),
+        if let Ok(Some(mine)) = take(&path) {
+            return Some(Guard { path, mine });
+        }
+        // a stale lock just cleared is tried for again at once; one that could not be cleared (another waiter is
+        // clearing it, or it cannot be removed) is waited for like a held one, never spun on
+        let cleared = is_stale(&path, stale) && break_stale(&path, stale);
+        if Instant::now() > deadline {
+            return None;
+        }
+        if !cleared {
+            sleep(millis(20));
         }
     }
 }
@@ -252,6 +227,10 @@ pub fn acquire_with(project: &Path, wait: Duration, stale: Duration) -> Result<G
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lock_path(project: &Path) -> PathBuf { project.join(".fridae").join(".lock") }
+    fn acquire(project: &Path) -> Result<Guard, ()> { acquire_with(project, WAIT, STALE) }
+    fn acquire_with(project: &Path, wait: Duration, stale: Duration) -> Result<Guard, ()> { hold(lock_path(project), wait, stale).ok_or(()) }
 
     fn project(name: &str) -> PathBuf {
         let d = crate::paths::test_dir(&format!("lock-{name}")).join("My Gäme");
@@ -306,12 +285,13 @@ mod tests {
         let dir = p.join(".fridae");
         fs::create_dir_all(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let t = Instant::now();
         let r = acquire_with(&p, Duration::from_millis(100), STALE);
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
         if r.is_ok() {
             return; // running as root: nothing is denied
         }
-        assert!(r.err().unwrap().starts_with("Could not lock"), "denied with no lock file: not taken for a held lock forever");
+        assert!(t.elapsed() < Duration::from_secs(3), "denied with no lock file: not taken for a held lock forever");
     }
 
     #[test]

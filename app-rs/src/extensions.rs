@@ -1,19 +1,13 @@
 //! Official first-party plugins use declarative packages. The implementation of each
 //! capability ships with the host. No downloaded paths, commands or JavaScript run.
+
+use crate::prelude::*;
 use crate::{
     agents::BUS,
-    paths,
     plugin_registry::{
         dispatch,
         sdk::{Context, Event, Reply},
     },
-};
-use serde_json::{Value, json};
-use std::{
-    fs,
-    sync::{LazyLock, Mutex},
-    thread,
-    time::Duration,
 };
 
 const FEED: &str =
@@ -21,7 +15,7 @@ const FEED: &str =
 fn bundled() -> Value {
     serde_json::from_str(include_str!("../../official-plugins/catalog.json")).unwrap()
 }
-fn verify(c: &Value) -> Result<(), String> {
+fn verify(c: &Value) -> Result {
     let approved = bundled();
     if *c == approved {
         return Ok(());
@@ -37,7 +31,7 @@ fn verify(c: &Value) -> Result<(), String> {
     for (id, p) in approved["packages"].as_object().unwrap() {
         let candidate = &c["packages"][id];
         if candidate["hostApi"] != 1
-            || candidate["version"].as_u64().unwrap_or(0) < 1
+            || candidate.uint("version") < 1
             || ["capabilities", "jobs", "settings", "name"]
                 .iter()
                 .any(|k| candidate[*k] != p[*k])
@@ -49,8 +43,7 @@ fn verify(c: &Value) -> Result<(), String> {
     // signature over a domain-separated canonical package map. Never trust a feed key.
     let key =
         crate::ed25519_verify::decode_hex::<32>(env!("FRIDAE_UPDATE_PUBKEY")).ok_or(invalid)?;
-    let sig = c["signature"]
-        .as_str()
+    let sig = c.str("signature")
         .and_then(crate::ed25519_verify::decode_hex::<64>)
         .ok_or(invalid)?;
     let message = format!("fridae-plugins-v1\n{}\n", c["packages"]);
@@ -60,8 +53,8 @@ fn verify(c: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn download() -> Result<Value, String> {
-    let http = crate::vault_sync::build_http_agent(12);
+fn download() -> Result<Value> {
+    let http: ureq::Agent = rc::http_client(12).max_redirects(0).build().into();
     let mut req = http
         .get(FEED)
         .header("User-Agent", "Fridae-Plugins")
@@ -74,7 +67,7 @@ fn download() -> Result<Value, String> {
         .call()
         .map_err(|_| "Could not reach the official repository. Bundled plugins are available.")?;
     if r.status().as_u16() != 200 {
-        return Err("The official feed is unavailable. Using the last verified catalog.".into());
+        bail!("The official feed is unavailable. Using the last verified catalog.");
     }
     let c = r
         .body_mut()
@@ -97,10 +90,10 @@ fn initial(existing: bool) -> Value {
     }
     s
 }
-fn file() -> std::path::PathBuf {
+fn file() -> PathBuf {
     paths::work("official-plugins.json")
 }
-fn save(s: &Value) -> Result<(), String> {
+fn save(s: &Value) -> Result {
     paths::write_atomic_file(&file(), s.to_string().as_bytes(), true)
         .map_err(|e| format!("Could not save plugins. {e}"))
 }
@@ -119,7 +112,7 @@ fn registry_changed(old: &Value, approved: &Value) -> bool {
             .all(|(id, p)| current.get(id).is_none_or(|next| next == p))
 }
 
-fn load() -> Result<Value, String> {
+fn load() -> Result<Value> {
     match fs::read(file()) {
         Ok(bytes) => {
             let mut s: Value = serde_json::from_slice(&bytes)
@@ -133,7 +126,7 @@ fn load() -> Result<Value, String> {
                     .iter()
                     .any(|k| !s[*k].is_null() && !s[*k].is_object())
             {
-                return Err("Unknown plugin state. The file was kept.".into());
+                bail!("Unknown plugin state. The file was kept.");
             }
             // A host upgrade can replace a previously pinned bundle. Only the
             // saved installation choices survive, never descriptors from disk.
@@ -152,7 +145,7 @@ fn load() -> Result<Value, String> {
                 // builds. Use only this binary's definitions. Never adopt a
                 // changed descriptor for an existing ID from the saved file.
                 if !older && !registry_changed(&s["catalog"], &approved) {
-                    return Err("Plugin catalog failed verification. The file was kept.".into());
+                    bail!("Plugin catalog failed verification. The file was kept.");
                 }
                 // A removed module cannot execute. Its preferences and saved
                 // data remain available if the user installs it again later.
@@ -180,14 +173,14 @@ fn load() -> Result<Value, String> {
                         .iter()
                         .any(|k| !s[*k][id].is_null() && !s[*k][id].is_object())
                 {
-                    return Err("Invalid installed package. The file was kept.".into());
+                    bail!("Invalid installed package. The file was kept.");
                 }
             }
             Ok(s)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let existing = cfg!(test)
-                || !crate::projects::saved_paths().is_empty()
+                || !projects::saved_paths().is_empty()
                 || paths::shorts_panel_on()
                 || crate::shorts_publish::schedules_file().is_file()
                 || crate::shorts_publish::connections_file().is_file()
@@ -204,20 +197,12 @@ fn load() -> Result<Value, String> {
         Err(e) => Err(format!("Cannot read plugin settings. {e}")),
     }
 }
-static STATE: LazyLock<Mutex<Result<Value, String>>> = LazyLock::new(|| Mutex::new(load()));
+static STATE: LazyLock<Mutex<Result<Value>>> = LazyLock::new(|| Mutex::new(load()));
 fn read<T>(f: impl FnOnce(&Value) -> T) -> Option<T> {
-    STATE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    lock(&STATE)
         .as_ref()
         .ok()
         .map(f)
-}
-fn provides(s: &Value, id: &str, capability: &str) -> bool {
-    s["installs"][id] == "on"
-        && s["active"][id]["capabilities"]
-            .as_array()
-            .is_some_and(|items| items.iter().any(|v| v == capability))
 }
 pub fn enabled(id: &str) -> bool {
     read(|s| s["installs"][id] == "on" && s["active"][id].is_object()).unwrap_or(false)
@@ -235,31 +220,31 @@ pub fn option(id: &str) -> bool {
     read(|s| s["options"][id] == true).unwrap_or(false)
 }
 pub fn publishing() -> bool {
-    read(|s| provides(s, "shorts", "publish") && s["paused"] == false).unwrap_or(false)
+    read(|s| s["installs"]["shorts"] == "on" && s["active"]["shorts"].items("capabilities").any(|c| c == "publish") && s["paused"] == false).unwrap_or(false)
 }
 pub fn method() -> String {
-    read(|s| s["method"].as_str().unwrap_or("auto").to_owned()).unwrap_or_else(|| "auto".into())
+    read(|s| s.str("method").unwrap_or("auto").to_owned()).unwrap_or_else(|| "auto".into())
 }
 fn describe(s: &Value) -> Value {
     let mut v = json!({"ok":true,"sdk":1,"preferences":s["preferences"],"installs":s["installs"],"options":s["options"],"method":s["method"],"paused":s["paused"],
-        "packages":s["catalog"]["packages"],"revision":s["revision"].as_u64().unwrap_or(0)});
-    v["feed"] = json!(s["checked"].as_bool().unwrap_or(false));
+        "packages":s["catalog"]["packages"],"revision":s.uint("revision")});
+    v["feed"] = json!(s.flag("checked"));
     v
 }
 pub fn status() -> Value {
-    match &*STATE.lock().unwrap_or_else(|e| e.into_inner()) {
+    match &*lock(&STATE) {
         Ok(s) => describe(s),
-        Err(e) => json!({"ok":false,"error":e}),
+        Err(e) => err_json(e),
     }
 }
 
 fn change(s: &mut Value, b: &Value) -> Reply {
-    let id = b["id"].as_str().unwrap_or("");
-    let action = b["action"].as_str().unwrap_or("");
+    let id = b.text("id");
+    let action = b.text("action");
     // The two global controls belong to the host. Pre-SDK clients use flat
     // option names and resume. Route those requests through the same handlers.
     match action {
-        "method" if matches!(b["value"].as_str(), Some("git" | "jj" | "auto")) => {
+        "method" if matches!(b.str("value"), Some("git" | "jj" | "auto")) => {
             s["method"] = b["value"].clone();
             return Ok(Value::Null);
         }
@@ -271,7 +256,7 @@ fn change(s: &mut Value, b: &Value) -> Reply {
             let owner = match id {
                 "guides" | "skills" => "vault",
                 "studioPlay" | "studioLogs" => "roblox",
-                _ => return Err("Unknown setting.".into()),
+                _ => bail!("Unknown setting."),
             };
             return change(
                 s,
@@ -284,7 +269,7 @@ fn change(s: &mut Value, b: &Value) -> Reply {
         _ => {}
     }
     if !s["catalog"]["packages"][id].is_object() {
-        return Err("Unknown plugin.".into());
+        bail!("Unknown plugin.");
     }
     let event = match action {
         "install" if s["installs"][id].is_null() => {
@@ -306,30 +291,29 @@ fn change(s: &mut Value, b: &Value) -> Reply {
             Event::Removed
         }
         "invoke" if s["installs"][id] == "on" => {
-            let name = b["command"]
-                .as_str()
+            let name = b.str("command")
                 .filter(|n| !n.is_empty() && n.len() <= 64)
                 .ok_or("Invalid plugin command.")?;
             if b["input"].to_string().len() > 65536 {
-                return Err("Plugin input exceeds 64 KiB.".into());
+                bail!("Plugin input exceeds 64 KiB.");
             }
             Event::Command {
                 name,
                 input: &b["input"],
             }
         }
-        _ => return Err("That plugin action is unavailable. Refresh Settings.".into()),
+        _ => bail!("That plugin action is unavailable. Refresh Settings."),
     };
     dispatch(&mut Context::new(id, s), event)
 }
 
-fn apply(b: &Value) -> Result<Value, String> {
+fn apply(b: &Value) -> Result<Value> {
     let catalog = if b["action"] == "check" {
         Some(download()?)
     } else {
         None
     };
-    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock(&STATE);
     let state = guard.as_mut().map_err(|e| e.clone())?;
     let mut next = state.clone();
     let mut reply = Value::Null;
@@ -339,7 +323,7 @@ fn apply(b: &Value) -> Result<Value, String> {
         }
         for (id, p) in c["packages"].as_object().unwrap() {
             if p["version"].as_u64() < next["catalog"]["packages"][id]["version"].as_u64() {
-                return Err("Older plugin catalog rejected.".into());
+                bail!("Older plugin catalog rejected.");
             }
             if !next["installs"][id].is_null() {
                 next["active"][id] = p.clone();
@@ -350,7 +334,7 @@ fn apply(b: &Value) -> Result<Value, String> {
     } else {
         reply = change(&mut next, b)?;
     }
-    next["revision"] = json!(state["revision"].as_u64().unwrap_or(0) + 1);
+    next["revision"] = json!(state.uint("revision") + 1);
     save(&next)?;
     *state = next;
     let mut result = describe(state);
@@ -374,7 +358,7 @@ fn apply(b: &Value) -> Result<Value, String> {
     Ok(result)
 }
 pub fn handle(b: &Value) -> Value {
-    apply(b).unwrap_or_else(|e| json!({"ok":false,"error":e}))
+    apply(b).unwrap_or_else(|e| err_json(e))
 }
 
 pub fn blocked(path: &str, body: &Value) -> Option<&'static str> {
@@ -383,7 +367,7 @@ pub fn blocked(path: &str, body: &Value) -> Option<&'static str> {
     }
     if path == "/api/shorts/schedule"
         && !body.is_null()
-        && !matches!(body["action"].as_str(), Some("cancel" | "delete"))
+        && !matches!(body.str("action"), Some("cancel" | "delete"))
         && !publishing()
     {
         return Some("Posting is paused. Review the schedule and resume in Settings → Shorts.");
@@ -395,8 +379,8 @@ pub fn blocked(path: &str, body: &Value) -> Option<&'static str> {
         return Some("Enable Fridae Vault in Settings → Plugins.");
     }
     if matches!(path, "/api/new" | "/api/project") {
-        let kind = body["kind"].as_str().unwrap_or("");
-        if crate::projects::kind_word(Some(kind)) == Some("game") && !enabled("roblox") {
+        let kind = body.text("kind");
+        if projects::kind_word(Some(kind)) == Some("game") && !enabled("roblox") {
             return Some("Install or enable Roblox first.");
         }
         if (kind.trim().eq_ignore_ascii_case("shorts")
@@ -414,13 +398,13 @@ pub fn start() {
     let _ = status();
     thread::spawn(|| {
         loop {
-            thread::sleep(Duration::from_secs(45));
+            sleep(secs(45));
             if option("auto")
                 && read(|s| s["active"].as_object().is_some_and(|m| !m.is_empty())) == Some(true)
             {
                 let _ = apply(&json!({"action":"check","automatic":true}));
             }
-            thread::sleep(Duration::from_secs(6 * 3600));
+            sleep(secs(6 * 3600));
         }
     });
 }

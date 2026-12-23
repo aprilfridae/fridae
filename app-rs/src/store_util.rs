@@ -2,19 +2,13 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
-    ffi::OsString,
-    fs,
     hash::{BuildHasherDefault, Hasher},
-    io::{BufReader, Write},
-    path::{Path, PathBuf},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    io::{BufRead, BufReader},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
 
-use crate::paths;
+use crate::prelude::*;
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Fx(u64);
@@ -76,18 +70,6 @@ macro_rules! str_enum {
                     _ => None,
                 }
             }
-
-            /// Serializes this variant as a JSON string value.
-            #[allow(dead_code)]
-            pub fn to_json(&self) -> serde_json::Value {
-                serde_json::Value::String(self.as_str().to_string())
-            }
-
-            /// Deserializes this variant from a JSON string value.
-            #[allow(dead_code)]
-            pub fn from_json(v: &serde_json::Value) -> Option<Self> {
-                v.as_str().and_then(Self::parse)
-            }
         }
 
         impl std::fmt::Display for $Name {
@@ -102,7 +84,7 @@ thread_local! {
     static JSON_WRITE_BUF: RefCell<Vec<u8>> = RefCell::new(Vec::with_capacity(8192));
 }
 
-fn write_json_inner<T: Serialize>(path: &Path, val: &T, private: bool, pretty: bool, durable: bool) -> Result<(), String> {
+fn write_json_inner<T: Serialize>(path: &Path, val: &T, private: bool, pretty: bool, durable: bool) -> Result {
     JSON_WRITE_BUF.with(|cell| {
         let mut buf = cell.borrow_mut();
         buf.clear();
@@ -112,7 +94,7 @@ fn write_json_inner<T: Serialize>(path: &Path, val: &T, private: bool, pretty: b
         let io_res = if durable {
             paths::write_atomic_with(path, private, false, write)
         } else {
-            paths::write_atomic_fast_with(path, private, false, write)
+            paths::write_atomic_fast_with(path, private, write)
         };
         let res = io_res.map_err(|e| format!("write {} failed: {e}", path.display()));
         if buf.capacity() > 512 * 1024 {
@@ -123,17 +105,17 @@ fn write_json_inner<T: Serialize>(path: &Path, val: &T, private: bool, pretty: b
 }
 
 /// Atomically serializes `val` as compact JSON to `path` with full sync durability.
-pub fn atomic_write_json<T: Serialize>(path: &Path, val: &T, private: bool) -> Result<(), String> {
+pub fn atomic_write_json<T: Serialize>(path: &Path, val: &T, private: bool) -> Result {
     write_json_inner(path, val, private, false, true)
 }
 
 /// Atomically serializes `val` as pretty-printed JSON to `path` with full sync durability.
-pub fn atomic_write_json_pretty<T: Serialize>(path: &Path, val: &T, private: bool) -> Result<(), String> {
+pub fn atomic_write_json_pretty<T: Serialize>(path: &Path, val: &T, private: bool) -> Result {
     write_json_inner(path, val, private, true, true)
 }
 
 /// Atomically serializes rebuildable cache/metadata JSON to `path` without `sync_all`.
-pub(crate) fn atomic_write_json_fast<T: Serialize>(path: &Path, val: &T, private: bool) -> Result<(), String> {
+pub(crate) fn atomic_write_json_fast<T: Serialize>(path: &Path, val: &T, private: bool) -> Result {
     write_json_inner(path, val, private, false, false)
 }
 
@@ -211,7 +193,7 @@ impl FileSig {
             (m.creation_time(), m.last_write_time())
         };
         let mtime = m.modified().ok();
-        let mtime_ns = mtime.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+        let mtime_ns = paths::changed(&m).as_nanos() as u64;
         Self {
             exists: true, len: m.len(), mtime, mtime_ns, ino,
             #[cfg(unix)] ctime, #[cfg(unix)] ctime_nsec,
@@ -222,25 +204,43 @@ impl FileSig {
     /// True if mtime lacks sub-second precision and is recent enough that a same-second write could collide.
     pub(crate) fn coarse_and_recent(self) -> bool {
         let Some(mtime) = self.mtime else { return self.exists; };
-        let subsec = mtime.duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+        let subsec = paths::unix(mtime).subsec_nanos();
         #[cfg(unix)]
         let coarse = subsec == 0 && self.ctime_nsec == 0;
         #[cfg(not(unix))]
         let coarse = subsec == 0;
-        coarse && mtime.elapsed().is_ok_and(|age| age < Duration::from_secs(2))
+        coarse && mtime.elapsed().is_ok_and(|age| age < secs(2))
+    }
+}
+
+/// A count that goes up when something changes, and a way to wait until it does.
+pub(crate) struct Tick(Mutex<u64>, Condvar);
+
+impl Tick {
+    pub(crate) const fn new() -> Self { Self(Mutex::new(0), Condvar::new()) }
+    pub(crate) fn now(&self) -> u64 { *lock(&self.0) }
+    pub(crate) fn wake(&self) {
+        let mut count = lock(&self.0);
+        *count = count.wrapping_add(1);
+        self.1.notify_all();
+    }
+    /// Returns at once when the count has moved on from `seen`.
+    pub(crate) fn wait(&self, seen: u64, at_most: Duration) {
+        let count = lock(&self.0);
+        if *count == seen { drop(self.1.wait_for(count, at_most)); }
     }
 }
 
 /// Truncates `s` to at most `max` Unicode scalar values without splitting UTF-8 codepoints.
 pub fn clamp_chars(s: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
     match s.char_indices().nth(max) {
         Some((idx, _)) => s[..idx].to_string(),
         None => s.to_string(),
     }
 }
+
+/// The letters and digits of `s`, with one dash for whatever is between them.
+pub fn dashed(s: &str) -> String { s.split(|c: char| !c.is_ascii_alphanumeric()).nonempty().joined("-") }
 
 /// Strips control characters, trims whitespace, and truncates to `max_chars` Unicode scalar values.
 pub fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
@@ -249,9 +249,68 @@ pub fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
     clamp_chars(trimmed, max_chars).trim().to_string()
 }
 
+/// Trimmed text, or nothing when that leaves nothing.
+pub fn trimmed(v: Option<String>) -> Option<String> { v.as_deref().trimmed().owned() }
+
+/// On one line, with single spaces.
+pub(crate) fn flat_ws(s: &str) -> String { s.split_whitespace().joined(" ") }
+
+/// Whole seconds since 1970.
+pub fn now_unix() -> i64 { paths::now_secs().floor() as i64 }
+pub fn now_iso() -> String { crate::civil::iso(now_unix()) }
+
+/// A pipe read to its end; the first `cap` bytes are kept.
+pub(crate) fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let _ = (&mut r).take(cap).read_to_end(&mut out);
+    let _ = io::copy(&mut r, &mut io::sink());
+    out
+}
+
+/// A regular expression made while the app runs, compiled once while it stays in use.
+pub(crate) fn compiled(pattern: &str) -> Option<regex::Regex> {
+    static KEPT: Mutex<BTreeMap<String, Option<regex::Regex>>> = Mutex::new(BTreeMap::new());
+    let mut kept = lock(&KEPT);
+    if kept.len() >= 48 && !kept.contains_key(pattern) { kept.clear(); }
+    kept.entry(pattern.into()).or_insert_with(|| regex::Regex::new(pattern).ok()).clone()
+}
+
+/// Reads a child's output to its end in a thread of its own, keeping the last `most` bytes of it.
+pub(crate) fn keep_tail(mut pipe: impl Read + Send + 'static, tail: Arc<Mutex<String>>, most: usize) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut part = [0u8; 4096];
+        while let Ok(n @ 1..) = pipe.read(&mut part) {
+            let mut kept = lock(&tail);
+            kept.push_str(&String::from_utf8_lossy(&part[..n]));
+            if kept.len() > most {
+                let cut = kept.ceil_char_boundary(kept.len() - most);
+                kept.drain(..cut);
+            }
+        }
+    })
+}
+
+/// Reads a child's output to its end in a thread of its own, and passes on the first thing `find` sees in a line of it.
+pub(crate) fn first_in<T: Send + 'static>(pipe: impl Read + Send + 'static, find: fn(&str) -> Option<T>) -> mpsc::Receiver<T> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        for found in BufReader::new(pipe).lines().map_while(Result::ok).filter_map(|l| find(&l)) { let _ = tx.try_send(found); }
+    });
+    rx
+}
+
+/// A child's output, read by a thread of its own so a full pipe never holds the child up.
+pub(crate) fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<String> {
+    thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut r) = pipe { let _ = r.read_to_string(&mut s); }
+        s
+    })
+}
+
 /// Returns a trimmed, non-empty string if `v` is a JSON string.
 pub fn opt_str(v: &Value) -> Option<String> {
-    v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    v.as_str().trimmed().owned()
 }
 
 /// Extracts and trims non-empty string field `k` from JSON object `v`.
@@ -308,7 +367,7 @@ fn strip_nested_nulls(v: &Value) -> Value {
 }
 
 fn probe_field<T: DeserializeOwned>(key: &str, val: Value) -> bool {
-    let mut m = serde_json::Map::with_capacity(1);
+    let mut m = Map::with_capacity(1);
     m.insert(key.to_string(), val);
     serde_json::from_value::<T>(Value::Object(m)).is_ok()
 }
@@ -330,15 +389,15 @@ fn clean_field<T: DeserializeOwned>(key: &str, val: Value) -> Option<Value> {
                         return Some(el);
                     }
                     let obj = el.as_object()?;
-                    let sub: serde_json::Map<String, Value> = obj
+                    let sub: Object = obj
                         .iter()
                         .filter_map(|(sk, sv)| {
-                            let one = Value::Object(serde_json::Map::from_iter([(sk.clone(), sv.clone())]));
+                            let one = Value::Object(Map::from_iter([(sk.clone(), sv.clone())]));
                             if probe_field::<T>(key, Value::Array(vec![one])) {
                                 Some((sk.clone(), sv.clone()))
                             } else if let Some(s) = sv.as_str() {
                                 let lc = Value::String(s.trim().to_ascii_lowercase());
-                                let one_lc = Value::Object(serde_json::Map::from_iter([(sk.clone(), lc.clone())]));
+                                let one_lc = Value::Object(Map::from_iter([(sk.clone(), lc.clone())]));
                                 probe_field::<T>(key, Value::Array(vec![one_lc])).then(|| (sk.clone(), lc))
                             } else {
                                 None
@@ -352,9 +411,9 @@ fn clean_field<T: DeserializeOwned>(key: &str, val: Value) -> Option<Value> {
             probe_field::<T>(key, Value::Array(kept.clone())).then_some(Value::Array(kept))
         }
         Value::Object(map) => {
-            let kept: serde_json::Map<String, Value> = map
+            let kept: Object = map
                 .into_iter()
-                .filter(|(mk, mv)| probe_field::<T>(key, Value::Object(serde_json::Map::from_iter([(mk.clone(), mv.clone())]))))
+                .filter(|(mk, mv)| probe_field::<T>(key, Value::Object(Map::from_iter([(mk.clone(), mv.clone())]))))
                 .collect();
             probe_field::<T>(key, Value::Object(kept.clone())).then_some(Value::Object(kept))
         }
@@ -363,7 +422,7 @@ fn clean_field<T: DeserializeOwned>(key: &str, val: Value) -> Option<Value> {
 }
 
 #[cold]
-fn recover_json_object<T: DeserializeOwned>(raw: &serde_json::Map<String, Value>) -> Option<T> {
+fn recover_json_object<T: DeserializeOwned>(raw: &Object) -> Option<T> {
     let cleaned = match strip_nested_nulls(&Value::Object(raw.clone())) {
         Value::Object(m) => m,
         _ => return None,
@@ -371,7 +430,7 @@ fn recover_json_object<T: DeserializeOwned>(raw: &serde_json::Map<String, Value>
     if let Ok(parsed) = serde_json::from_value(Value::Object(cleaned.clone())) {
         return Some(parsed);
     }
-    let out: serde_json::Map<String, Value> = cleaned
+    let out: Object = cleaned
         .into_iter()
         .filter_map(|(k, val)| clean_field::<T>(&k, val).map(|c| (k, c)))
         .collect();
@@ -386,12 +445,12 @@ pub(crate) fn from_json_lenient<T: DeserializeOwned>(v: &Value) -> Option<T> {
 
 /// Builds a canonical `{"ok": false, "error": ...}` JSON payload.
 pub(crate) fn err_json(msg: impl AsRef<str>) -> Value {
-    serde_json::json!({"ok": false, "error": msg.as_ref()})
+    json!({"ok": false, "error": msg.as_ref()})
 }
 
 /// Returns trimmed single-line text capped to `max` chars, or `None` when empty/non-string.
 pub(crate) fn clean_opt_line(v: &Value, max: usize) -> Option<String> {
-    opt_str(v).map(|s| sanitize_single_line(&s, max)).filter(|s| !s.is_empty())
+    opt_str(v).map(|s| sanitize_single_line(&s, max)).nonempty()
 }
 
 /// Combined byte length of all keys and values in a notepad map.
@@ -470,7 +529,7 @@ impl DirNotify {
             } else if n == 0 {
                 break;
             } else {
-                match std::io::Error::last_os_error().raw_os_error() {
+                match io::Error::last_os_error().raw_os_error() {
                     Some(e) if e == libc::EAGAIN || e == libc::EWOULDBLOCK => break,
                     Some(e) if e == libc::EINTR => continue,
                     _ => return true,
@@ -487,7 +546,7 @@ impl DirNotify {
 
     /// Block up to `timeout` waiting for any filesystem event (returns `true` if an event fired).
     #[cfg(target_os = "linux")]
-    pub(crate) fn wait(&self, timeout: std::time::Duration) -> bool {
+    pub(crate) fn wait(&self, timeout: Duration) -> bool {
         let mut pfd = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
         let ms = timeout.as_millis().min(i32::MAX as u128) as libc::c_int;
         let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
@@ -499,8 +558,8 @@ impl DirNotify {
     }
 
     #[cfg(not(target_os = "linux"))]
-    pub(crate) fn wait(&self, timeout: std::time::Duration) -> bool {
-        std::thread::sleep(timeout);
+    pub(crate) fn wait(&self, timeout: Duration) -> bool {
+        sleep(timeout);
         true
     }
 }
@@ -543,7 +602,6 @@ mod tests {
         assert_eq!(SampleMode::parse("  FULL_CHECK "), Some(SampleMode::FullCheck));
         assert_eq!(SampleMode::parse("unknown"), None);
         assert_eq!(SampleMode::FullCheck.to_string(), "full_check");
-        assert_eq!(SampleMode::from_json(&SampleMode::Fast.to_json()), Some(SampleMode::Fast));
     }
 
     #[test]

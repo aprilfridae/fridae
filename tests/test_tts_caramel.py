@@ -38,12 +38,6 @@ def _write_test_wav(path, seconds=0.5, rate=48000):
 
 
 class CaramelCoreTests(unittest.TestCase):
-    def test_strip_pause_tokens_removes_only_known_markers(self):
-        self.assertEqual(
-            rbxcaramel.strip_pause_tokens("Wait <p:200> look at this <p:500> right now <p:900> done."),
-            "Wait look at this right now done.",
-        )
-        self.assertEqual(rbxcaramel.strip_pause_tokens("  hello   world  "), "hello world")
 
     def test_chunk_script_keeps_short_text_intact(self):
         text = "Welcome back! <p:200> Here is the new synth patch."

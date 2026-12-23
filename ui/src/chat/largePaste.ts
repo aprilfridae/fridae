@@ -1,3 +1,4 @@
+import { clamp } from "../util";
 /* Long composer pastes: text pasted into the message box is attached as a .txt file when it is at least
    32 KiB, or when inserting it would take the outgoing message past the app's 120,000-character message
    limit (the same ceiling as chat_relay::check_msg_len and app_mcp's MAX_MESSAGE). Ctrl/Cmd+Shift+V always
@@ -67,8 +68,8 @@ export function planTextPaste(input: TextPasteInput): PastePlan {
   const value = String(input.currentValue ?? "");
   const rawStart = input.selectionStart ?? value.length;
   const rawEnd = input.selectionEnd ?? rawStart;
-  const start = Math.max(0, Math.min(value.length, Math.min(rawStart, rawEnd)));
-  const end = Math.max(start, Math.min(value.length, Math.max(rawStart, rawEnd)));
+  const start = clamp(Math.min(rawStart, rawEnd), 0, value.length);
+  const end = clamp(Math.max(rawStart, rawEnd), start, value.length);
   const next = value.slice(0, start) + text + value.slice(end);
   const extra = Math.max(0, input.extraChars ?? 0);
   if (codePointCount(next) + extra > MESSAGE_LIMIT_CHARS) return { attach: true, reason: "limit" };

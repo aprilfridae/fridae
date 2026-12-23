@@ -10,23 +10,14 @@
 //! more build after it, and a project built moments ago is not built again (`AGAIN_AFTER`). A build that fails says why
 //! in the map's `state.json`, and a chat goes on without the map.
 
-use crate::paths::{self, Start};
-use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    process::Stdio,
-    sync::{LazyLock, Mutex},
-    thread,
-    time::{Duration, Instant},
-};
+use crate::prelude::*;
 
 /// A project built this recently is not built again for a turn's end (a chat that answers quickly, many chats at once).
-const AGAIN_AFTER: Duration = Duration::from_secs(60);
+const AGAIN_AFTER: Duration = secs(60);
 /// Overview asks for a fresh map when the one it has is older than this.
 const STALE_SECS: u64 = 10 * 60;
 /// A build that takes longer is ended (a huge folder picked as a project); the map then says so.
-const LIMIT: Duration = Duration::from_secs(5 * 60);
+const LIMIT: Duration = secs(5 * 60);
 /// ... and Overview tries such a folder again only this long after (a chat's turns still bring it up to date).
 const RETRY_TIMED_OUT_SECS: u64 = 6 * 60 * 60;
 
@@ -98,7 +89,7 @@ impl Plan {
             return false;
         }
         self.queue.push(project.to_string());
-        !std::mem::replace(&mut self.worker, true)
+        !mem::replace(&mut self.worker, true)
     }
 
     /// The next project to build, marking it running; None when nothing is waiting (the worker then stops).
@@ -128,14 +119,14 @@ impl Plan {
     }
 }
 
-static PLAN: LazyLock<Mutex<Plan>> = LazyLock::new(|| Mutex::new(Plan::default()));
+static PLAN: LazyLock<Mutex<Plan>> = LazyLock::new(Default::default);
 
 /// Bring a project's map up to date in the background. `soon`: skip it when it was built moments ago.
 pub fn refresh(project: &str, soon: bool) {
-    if !mappable(project) || crate::agents::shutting() {
+    if !mappable(project) || agents::shutting() {
         return;
     }
-    let start = PLAN.lock().unwrap_or_else(|e| e.into_inner()).ask(project.trim(), soon, Instant::now());
+    let start = lock(&PLAN).ask(project.trim(), soon, Instant::now());
     #[cfg(test)]
     {
         let _ = start;
@@ -157,61 +148,46 @@ pub fn after_turn(project: Option<&str>) {
 /// Builds every waiting project, one after another.
 fn work() {
     loop {
-        let Some(project) = PLAN.lock().unwrap_or_else(|e| e.into_inner()).next() else { return };
-        if !crate::agents::shutting() {
+        let Some(project) = lock(&PLAN).next() else { return };
+        if !agents::shutting() {
             build(&project);
         }
-        PLAN.lock().unwrap_or_else(|e| e.into_inner()).done(&project, Instant::now());
-        crate::agents::BUS.put("codemap", json!({"project": project}));
+        lock(&PLAN).done(&project, Instant::now());
+        agents::BUS.put("codemap", json!({"project": project}));
     }
 }
 
 /// One `rbx codemap build`, ended if it runs past `LIMIT`.
 fn build(project: &str) {
     let out = dir(project);
-    let (p, o) = (project.to_string(), out.display().to_string());
+    let (p, o) = (project.to_string(), out.shown());
     let mut c = paths::cli(&["codemap", "build", "--project", &p, "--out", &o]);
     // the same map from the same code every time (Graphify groups files with a hash-ordered method)
     c.env("PYTHONHASHSEED", "0");
     paths::own_group(&mut c);
-    paths::low_priority(&mut c);
-    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let Ok(mut child) = c.start() else { return };
+    c.silent();
+    let Ok(mut child) = paths::start_low(&mut c) else { return };
     let pid = child.id();
     crate::procs::record("codemap", pid); // ended at the next start if the app stops meanwhile
     let until = Instant::now() + LIMIT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < until && !crate::agents::shutting() => thread::sleep(Duration::from_millis(200)),
-            _ => {
-                paths::end_trees(&[pid]);
-                let _ = child.wait();
-                // only a build that really ran out of time is marked so (and left for hours); one ended because the
-                // app is closing is simply built again next time
-                if Instant::now() >= until {
-                    let _ = std::fs::create_dir_all(&out);
-                    let _ = std::fs::write(out.join("state.json"), timed_out_state(project).to_string());
-                }
-                break;
-            }
-        }
+    let ended = paths::wait_by(&mut child, until, agents::shutting);
+    // only a build that really ran out of time is marked so (and left for hours); one ended because the app is closing
+    // is simply built again next time
+    if ended.is_none() && Instant::now() >= until {
+        let _ = fs::create_dir_all(&out);
+        let _ = fs::write(out.join("state.json"), timed_out_state(project).to_string());
     }
     crate::procs::forget(pid);
 }
 
 /// What a build stopped for time leaves: tried again only after `RETRY_TIMED_OUT_SECS`.
 fn timed_out_state(project: &str) -> Value {
-    json!({"project": project, "ok": false, "timed_out": true, "built": now_secs(),
+    json!({"project": project, "ok": false, "timed_out": true, "built": rc::unix_now(),
         "error": "The map took more than five minutes to build, so it was stopped: the folder may hold far more than code."})
 }
 
 fn read(path: &Path) -> Value {
-    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
-}
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
 }
 
 /// What Overview draws for a project: `{state, building, files, links}`. Asks for a build when there is no map yet or
@@ -222,14 +198,14 @@ pub fn view(project: &str) -> Value {
     }
     let d = dir(project);
     let state = read(&d.join("state.json"));
-    let built = state["built"].as_u64().unwrap_or(0);
+    let built = state.uint("built");
     let stale = if state["timed_out"] == true { RETRY_TIMED_OUT_SECS } else { STALE_SECS };
     // a poll while its build waits or runs asks for nothing more (the build under way is the fresh map)
-    if !PLAN.lock().unwrap_or_else(|e| e.into_inner()).busy(project.trim()) && (state.is_null() || now_secs().saturating_sub(built) > stale) {
+    if !lock(&PLAN).busy(project.trim()) && (state.is_null() || rc::unix_now().saturating_sub(built) > stale) {
         refresh(project, false);
     }
     let files = read(&d.join("files.json"));
-    let busy = PLAN.lock().unwrap_or_else(|e| e.into_inner()).busy(project.trim());
+    let busy = lock(&PLAN).busy(project.trim());
     json!({
         "state": state, "building": busy,
         "files": files.get("files").cloned().unwrap_or(json!([])),
@@ -273,7 +249,7 @@ pub fn files(project: &str, most: usize) -> Vec<String> {
     for _ in 0..=LIST_DEPTH {
         let mut next = Vec::new();
         for (dir, rel) in level {
-            let Ok(read) = std::fs::read_dir(&dir) else { continue };
+            let Ok(read) = fs::read_dir(&dir) else { continue };
             let mut entries: Vec<_> = read.flatten().collect();
             entries.sort_by_key(|e| e.file_name());
             for e in entries {
@@ -281,7 +257,7 @@ pub fn files(project: &str, most: usize) -> Vec<String> {
                 if looked > LIST_LOOKED || out.len() >= most {
                     return out;
                 }
-                let name = e.file_name().to_string_lossy().to_string();
+                let name = e.file_name().shown();
                 let Ok(kind) = e.file_type() else { continue };
                 let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
                 if kind.is_symlink() || SKIP_DIRS.iter().any(|d| d.eq_ignore_ascii_case(&name)) {
@@ -375,7 +351,7 @@ mod tests {
         let p = project.display().to_string();
         let d = dir(&p);
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join("state.json"), json!({"ok": true, "built": now_secs()}).to_string()).unwrap();
+        std::fs::write(d.join("state.json"), json!({"ok": true, "built": crate::remote_common::unix_now()}).to_string()).unwrap();
         std::fs::write(d.join("files.json"), json!({"files": [{"id": "a.luau", "label": "a.luau"}], "links": [["a.luau", "b.luau", 2, "uses"]], "total_files": 2}).to_string()).unwrap();
         let v = view(&p);
         assert_eq!(v["state"]["ok"], true);

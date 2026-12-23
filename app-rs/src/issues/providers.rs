@@ -4,10 +4,10 @@
 //! selected by the caller and performs a single bounded HTTPS operation. It never
 //! follows redirects and never includes credentials in returned errors.
 
-use std::{collections::HashSet, io::Read, sync::LazyLock, time::Duration};
-
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
-use serde_json::{Value, json};
+
+use crate::prelude::*;
+use crate::memory::encode_query_component;
 
 const GITHUB_API: &str = "https://api.github.com";
 const GITLAB_API: &str = "https://gitlab.com/api/v4";
@@ -37,7 +37,7 @@ pub(super) fn request(
     email: &str,
     site: &str,
     body: &Value,
-) -> Result<Value, String> {
+) -> Result<Value> {
     request_with_base(provider, scope, token, email, site, body, None)
 }
 
@@ -49,22 +49,20 @@ fn request_with_base(
     site: &str,
     body: &Value,
     base_override: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value> {
     let canonical = match provider.trim().to_ascii_lowercase().as_str() {
         "github" => "github",
         "gitlab" | "gitlab.com" => "gitlab",
         "linear" => "linear",
         "jira" | "jira-cloud" | "jira cloud" => "jira",
-        _ => return Err("Unsupported issue tracker provider.".into()),
+        _ => bail!("Unsupported issue tracker provider."),
     };
     let action = body
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("")
+        .text("action")
         .trim()
         .to_ascii_lowercase();
     if !matches!(action.as_str(), "list" | "create" | "comment" | "status") {
-        return Err("Unsupported issue tracker action.".into());
+        bail!("Unsupported issue tracker action.");
     }
     match canonical {
         "github" => {
@@ -90,44 +88,17 @@ fn request_with_base(
 // ----------------------------------------------------------------------------- common helpers
 
 fn http_agent() -> ureq::Agent {
-    use ureq::tls::{TlsConfig, TlsProvider};
-    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .build(),
-            )
-            .build()
-            .into()
-    });
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| rc::http_client(20).max_redirects(0).proxy(None).build().into());
     AGENT.clone()
 }
 
-/// RFC 3986 percent-encoding for path segments and query values.
-fn enc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn checked_token<'a>(who: &str, token: &'a str) -> Result<&'a str, String> {
+fn checked_token<'a>(who: &str, token: &'a str) -> Result<&'a str> {
     let token = token.trim();
     if token.is_empty() {
-        return Err(format!("{who} token is missing."));
+        bail!("{who} token is missing.");
     }
     if token.len() > 8192 || token.chars().any(|c| c.is_control()) {
-        return Err(format!("{who} token is invalid."));
+        bail!("{who} token is invalid.");
     }
     Ok(token)
 }
@@ -172,10 +143,9 @@ fn redact(text: &str, secrets: &[String]) -> String {
                 word
             }
         })
-        .collect::<Vec<_>>()
-        .join(" ");
+        .joined(" ");
     if collapsed.chars().count() > 240 {
-        let mut short: String = collapsed.chars().take(240).collect();
+        let mut short = clamp_chars(&collapsed, 240);
         short.push_str("...");
         short
     } else {
@@ -194,7 +164,7 @@ fn send(
     url: &str,
     headers: &[(&str, String)],
     payload: Option<&Value>,
-) -> Result<Reply, String> {
+) -> Result<Reply> {
     let agent = http_agent();
     let result = if method == "GET" {
         let mut req = agent.get(url);
@@ -207,7 +177,7 @@ fn send(
             "POST" => agent.post(url),
             "PATCH" => agent.patch(url),
             "PUT" => agent.put(url),
-            _ => return Err("Unsupported request method.".into()),
+            _ => bail!("Unsupported request method."),
         };
         for (name, value) in headers {
             req = req.header(*name, value.as_str());
@@ -215,7 +185,7 @@ fn send(
         let bytes = serde_json::to_vec(payload.ok_or("Missing request body.")?)
             .map_err(|_| "Could not prepare the request.")?;
         if bytes.len() > MAX_REQUEST_BODY {
-            return Err("The request is too large.".into());
+            bail!("The request is too large.");
         }
         req.header("Content-Type", "application/json")
             .send(bytes.as_slice())
@@ -229,7 +199,7 @@ fn send(
         .read_to_end(&mut buf)
         .map_err(|_| format!("Could not read the reply from {who}."))?;
     if buf.len() > MAX_RESPONSE {
-        return Err(format!("The reply from {who} is too large."));
+        bail!("The reply from {who} is too large.");
     }
     let json = if buf.is_empty() {
         Value::Null
@@ -275,7 +245,7 @@ fn provider_message(provider: &str, value: &Value) -> String {
         "Linear" => {
             if let Some(errors) = value.get("errors").and_then(Value::as_array) {
                 for err in errors {
-                    if let Some(msg) = err.get("message").and_then(Value::as_str) {
+                    if let Some(msg) = err.str("message") {
                         parts.push(msg.to_string());
                     }
                 }
@@ -300,11 +270,11 @@ fn provider_message(provider: &str, value: &Value) -> String {
     parts.join("; ")
 }
 
-fn expect_ok(provider: &str, reply: Reply, secrets: &[String]) -> Result<Value, String> {
+fn expect_ok(provider: &str, reply: Reply, secrets: &[String]) -> Result<Value> {
     if (300..400).contains(&reply.status) {
-        return Err(format!(
+        bail!(
             "{provider} returned a redirect, which is not allowed."
-        ));
+        );
     }
     if (200..300).contains(&reply.status) {
         return Ok(reply.json);
@@ -328,14 +298,10 @@ fn expect_ok(provider: &str, reply: Reply, secrets: &[String]) -> Result<Value, 
 
 fn status_of(
     provider: &str,
-    reply: Result<Reply, String>,
+    reply: Result<Reply>,
     secrets: &[String],
-) -> Result<Value, String> {
+) -> Result<Value> {
     expect_ok(provider, reply?, secrets)
-}
-
-fn ok_value() -> Value {
-    json!({"ok": true})
 }
 
 fn list_value(issues: Vec<Value>, states: Vec<Value>) -> Value {
@@ -356,8 +322,7 @@ fn id_string(value: &Value) -> String {
 
 fn str_or(value: &Value, key: &str, fallback: &str) -> String {
     value
-        .get(key)
-        .and_then(Value::as_str)
+        .str(key)
         .unwrap_or(fallback)
         .to_string()
 }
@@ -384,336 +349,204 @@ fn make_state(id: &str, name: &str) -> Value {
     json!({"id": id, "name": name})
 }
 
-fn checked_text(body: &Value, key: &str) -> Result<Option<String>, String> {
-    match body.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => {
-            if s.len() > MAX_INPUT_TEXT {
-                Err("Text field is too long.".into())
-            } else {
-                Ok(Some(s.clone()))
-            }
-        }
+fn checked_text(body: &Value, key: &str) -> Result<Option<String>> {
+    match &body[key] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.len() > MAX_INPUT_TEXT => Err("Text field is too long.".into()),
+        Value::String(s) => Ok(Some(s.clone())),
         _ => Err("Invalid text field.".into()),
     }
 }
 
-fn required_text(body: &Value, key: &str, missing: &str, max: usize) -> Result<String, String> {
+fn required_text(body: &Value, key: &str, missing: &str, max: usize) -> Result<String> {
     let value = checked_text(body, key)?.unwrap_or_default();
     if value.trim().is_empty() {
         return Err(missing.into());
     }
     if value.len() > max {
-        return Err("Text field is too long.".into());
+        bail!("Text field is too long.");
     }
     Ok(value)
 }
 
-fn query_text(body: &Value) -> Result<Option<String>, String> {
-    match body.get("query") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => {
-            let t = s.trim();
-            if t.is_empty() {
-                Ok(None)
-            } else if t.len() > MAX_QUERY {
-                Err("Search query is too long.".into())
-            } else {
-                Ok(Some(t.to_string()))
-            }
-        }
-        _ => Err("Invalid search query.".into()),
+/// The trimmed words under `key`, if there are any; `long` and `wrong` say what is the matter with others.
+fn short_text(body: &Value, key: &str, max: usize, long: &str, wrong: &str) -> Result<Option<String>> {
+    match &body[key] {
+        Value::Null => Ok(None),
+        Value::String(s) if s.trim().len() > max => Err(long.into()),
+        Value::String(s) => Ok(Some(s.trim().to_string()).nonempty()),
+        _ => Err(wrong.into()),
     }
 }
 
-fn state_text(body: &Value) -> Result<Option<String>, String> {
-    match body.get("state") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) => {
-            let t = s.trim();
-            if t.is_empty() {
-                Ok(None)
-            } else if t.len() > 256 {
-                Err("State name is too long.".into())
-            } else {
-                Ok(Some(t.to_string()))
-            }
-        }
-        _ => Err("Invalid state.".into()),
-    }
-}
+fn query_text(body: &Value) -> Result<Option<String>> { short_text(body, "query", MAX_QUERY, "Search query is too long.", "Invalid search query.") }
+fn state_text(body: &Value) -> Result<Option<String>> { short_text(body, "state", 256, "State name is too long.", "Invalid state.") }
 
-fn id_text(body: &Value) -> Result<String, String> {
+fn id_text(body: &Value) -> Result<String> {
     let value = match body.get("id") {
         Some(Value::String(s)) => s.trim().to_string(),
         Some(Value::Number(n)) => n.to_string(),
-        _ => return Err("Issue id is required.".into()),
+        _ => bail!("Issue id is required."),
     };
     if value.is_empty() || value.len() > MAX_ID {
-        return Err("Invalid issue id.".into());
+        bail!("Invalid issue id.");
     }
     Ok(value)
 }
 
-fn validate_segment(segment: &str) -> Result<(), String> {
+fn validate_segment(segment: &str) -> Result {
     if segment.is_empty()
         || segment.len() > 100
         || segment == "."
         || segment == ".."
         || !segment
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .is_plain("-_.")
     {
-        return Err("Invalid repository scope.".into());
+        bail!("Invalid repository scope.");
     }
     Ok(())
 }
 
-fn split_scope(scope: &str, min: usize, max: usize) -> Result<Vec<String>, String> {
+/// The parts of `owner/repo`, or of a group path of up to `max` parts.
+fn split_scope(scope: &str, max: usize) -> Result<Vec<String>> {
     let raw = scope.trim();
     if raw.is_empty() || raw.len() > 256 {
-        return Err("Invalid repository scope.".into());
+        bail!("Invalid repository scope.");
     }
     let parts: Vec<&str> = raw.split('/').collect();
-    if parts.len() < min || parts.len() > max {
-        return Err("Invalid repository scope.".into());
+    if !(2..=max).contains(&parts.len()) {
+        bail!("Invalid repository scope.");
     }
     for part in &parts {
         validate_segment(part)?;
     }
-    Ok(parts.into_iter().map(str::to_string).collect())
+    Ok(parts.into_iter().owned().collect())
 }
 
-fn strip_number_id(id: &str) -> Result<String, String> {
+fn strip_number_id(id: &str) -> Result<String> {
     let raw = id.trim().trim_start_matches('#');
-    if raw.is_empty() || raw.len() > 20 || !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("Invalid issue id.".into());
+    if raw.is_empty() || raw.len() > 20 || !raw.is_digits() {
+        bail!("Invalid issue id.");
     }
     let n: u64 = raw.parse().map_err(|_| "Invalid issue id.".to_string())?;
     if n == 0 {
-        return Err("Invalid issue id.".into());
+        bail!("Invalid issue id.");
     }
     Ok(n.to_string())
 }
 
-// ----------------------------------------------------------------------------- GitHub
+// ----------------------------------------------------------------------------- GitHub and GitLab.com
 
-fn github_states() -> Vec<Value> {
-    vec![make_state("open", "Open"), make_state("closed", "Closed")]
+/// The two trackers that keep a repository's issues behind a REST address and differ only in names.
+struct Tracker {
+    who: &'static str,
+    /// Where the repository's issues are.
+    issues: String,
+    /// Where the listed ones are asked for.
+    list: String,
+    headers: Vec<(&'static str, String)>,
+    secrets: Vec<String>,
+    /// The states an issue can have, the open one first.
+    states: Vec<Value>,
+    /// What an issue calls its number, address and description, and where its comments are.
+    number: &'static str,
+    address: &'static str,
+    description: &'static str,
+    comments: &'static str,
+    /// How a state is set.
+    method: &'static str,
+    state: &'static str,
 }
 
-fn github_request(
-    scope: &str,
-    token: &str,
-    action: &str,
-    body: &Value,
-    base_override: Option<&str>,
-) -> Result<Value, String> {
-    let who = "GitHub";
+fn github_request(scope: &str, token: &str, action: &str, body: &Value, base_override: Option<&str>) -> Result<Value> {
     let base = base_override.unwrap_or(GITHUB_API).trim_end_matches('/');
-    let parts = split_scope(scope, 2, 2)?;
-    let owner = parts[0].as_str();
-    let repo = parts[1].as_str();
-    let repo_path = format!("{}/{}", enc(owner), enc(repo));
-    let secrets = secret_list(&[token, &bearer(token)]);
-    let headers = vec![
-        ("Accept", "application/vnd.github+json".to_string()),
-        ("Authorization", bearer(token)),
-        ("X-GitHub-Api-Version", "2022-11-28".to_string()),
-        ("User-Agent", USER_AGENT.to_string()),
-    ];
-
-    match action {
-        "list" => {
-            let query = query_text(body)?;
-            let url = if let Some(q) = query {
-                let search = format!("repo:{owner}/{repo} is:issue {q}");
-                format!("{base}/search/issues?q={}&per_page=50", enc(&search))
-            } else {
-                format!("{base}/repos/{repo_path}/issues?state=all&per_page=50")
-            };
-            let value = status_of(who, send(who, "GET", &url, &headers, None), &secrets)?;
-            let items: &[Value] = if let Some(arr) = value.as_array() {
-                arr.as_slice()
-            } else if let Some(arr) = value.get("items").and_then(Value::as_array) {
-                arr.as_slice()
-            } else {
-                &[]
-            };
-            let mut issues = Vec::new();
-            for item in items {
-                if item.get("pull_request").is_some()
-                    || item["repository_url"].as_str().is_some_and(|u| {
-                        !u.eq_ignore_ascii_case(&format!("{base}/repos/{repo_path}"))
-                    })
-                {
-                    continue;
-                }
-                let Some(number) = item.get("number").and_then(Value::as_u64) else {
-                    continue;
-                };
-                let id = number.to_string();
-                let key = format!("#{number}");
-                let title = str_or(item, "title", "");
-                let state = str_or(item, "state", "open").to_ascii_lowercase();
-                let url = str_or(item, "html_url", "");
-                let description = str_or(item, "body", "");
-                issues.push(make_issue(&id, &key, &title, &state, &url, &description));
-            }
-            Ok(list_value(issues, github_states()))
-        }
-        "create" => {
-            let title = required_text(body, "title", "Title is required.", MAX_TITLE)?;
-            let description = checked_text(body, "description")?;
-            let mut payload = json!({"title": title});
-            if let Some(description) = description {
-                payload["body"] = Value::String(description);
-            }
-            let url = format!("{base}/repos/{repo_path}/issues");
-            status_of(
-                who,
-                send(who, "POST", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        "comment" => {
-            let id = strip_number_id(&id_text(body)?)?;
-            let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
-            let url = format!("{base}/repos/{repo_path}/issues/{id}/comments");
-            let payload = json!({"body": comment});
-            status_of(
-                who,
-                send(who, "POST", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        "status" => {
-            let id = strip_number_id(&id_text(body)?)?;
-            let Some(state) = state_text(body)? else {
-                return Ok(states_value(github_states()));
-            };
-            let mapped = match state.to_ascii_lowercase().as_str() {
-                "open" | "opened" | "reopen" => "open",
-                "closed" | "close" => "closed",
-                _ => return Err("Unknown GitHub issue state.".into()),
-            };
-            let url = format!("{base}/repos/{repo_path}/issues/{id}");
-            let payload = json!({"state": mapped});
-            status_of(
-                who,
-                send(who, "PATCH", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        _ => Err("Unsupported issue tracker action.".into()),
-    }
+    let parts = split_scope(scope, 2)?;
+    let (owner, repo) = (parts[0].as_str(), parts[1].as_str());
+    let home = format!("{base}/repos/{}/{}", encode_query_component(owner), encode_query_component(repo));
+    let list = match if action == "list" { query_text(body)? } else { None } {
+        Some(q) => format!("{base}/search/issues?q={}&per_page=50", encode_query_component(&format!("repo:{owner}/{repo} is:issue {q}"))),
+        None => format!("{home}/issues?state=all&per_page=50"),
+    };
+    let tracker = Tracker {
+        who: "GitHub", issues: format!("{home}/issues"), list,
+        headers: vec![
+            ("Accept", "application/vnd.github+json".to_string()),
+            ("Authorization", bearer(token)),
+            ("X-GitHub-Api-Version", "2022-11-28".to_string()),
+            ("User-Agent", USER_AGENT.to_string()),
+        ],
+        secrets: secret_list(&[token, &bearer(token)]),
+        states: vec![make_state("open", "Open"), make_state("closed", "Closed")],
+        number: "number", address: "html_url", description: "body", comments: "comments", method: "PATCH", state: "state",
+    };
+    // a pull request is listed as an issue too, and a search finds other repositories' issues
+    tracker.request(action, body, |issue| issue.get("pull_request").is_none() && issue.str("repository_url").is_none_or(|u| u.eq_ignore_ascii_case(&home)), |state| match state {
+        "open" | "opened" | "reopen" => Some("open"),
+        "closed" | "close" => Some("closed"),
+        _ => None,
+    })
 }
 
-// ----------------------------------------------------------------------------- GitLab.com
-
-fn gitlab_states() -> Vec<Value> {
-    vec![
-        make_state("opened", "Opened"),
-        make_state("closed", "Closed"),
-    ]
-}
-
-fn gitlab_request(
-    scope: &str,
-    token: &str,
-    action: &str,
-    body: &Value,
-    base_override: Option<&str>,
-) -> Result<Value, String> {
-    let who = "GitLab";
+fn gitlab_request(scope: &str, token: &str, action: &str, body: &Value, base_override: Option<&str>) -> Result<Value> {
     let base = base_override.unwrap_or(GITLAB_API).trim_end_matches('/');
-    let parts = split_scope(scope, 2, 20)?;
-    let project = enc(&parts.join("/"));
-    let secrets = secret_list(&[token]);
-    let headers = vec![
-        ("Accept", "application/json".to_string()),
-        ("PRIVATE-TOKEN", token.to_string()),
-        ("User-Agent", USER_AGENT.to_string()),
-    ];
+    let issues = format!("{base}/projects/{}/issues", encode_query_component(&split_scope(scope, 20)?.join("/")));
+    let mut list = format!("{issues}?per_page=50&order_by=updated_at&sort=desc");
+    if action == "list" && let Some(q) = query_text(body)? {
+        list.push_str("&search=");
+        list.push_str(&encode_query_component(&q));
+    }
+    let tracker = Tracker {
+        who: "GitLab", issues, list,
+        headers: vec![("Accept", "application/json".to_string()), ("PRIVATE-TOKEN", token.to_string()), ("User-Agent", USER_AGENT.to_string())],
+        secrets: secret_list(&[token]),
+        states: vec![make_state("opened", "Opened"), make_state("closed", "Closed")],
+        number: "iid", address: "web_url", description: "description", comments: "notes", method: "PUT", state: "state_event",
+    };
+    tracker.request(action, body, |_| true, |state| match state {
+        "opened" | "open" | "reopen" | "reopened" => Some("reopen"),
+        "closed" | "close" => Some("close"),
+        _ => None,
+    })
+}
 
-    match action {
-        "list" => {
-            let query = query_text(body)?;
-            let mut url = format!(
-                "{base}/projects/{project}/issues?per_page=50&order_by=updated_at&sort=desc"
-            );
-            if let Some(q) = query {
-                url.push_str("&search=");
-                url.push_str(&enc(&q));
+impl Tracker {
+    /// `ours` says which listed issues to show; `state_word` what the tracker calls a wanted state.
+    fn request(self, action: &str, body: &Value, ours: impl Fn(&Value) -> bool, state_word: impl Fn(&str) -> Option<&'static str>) -> Result<Value> {
+        let call = |method: &str, url: &str, payload: Option<&Value>| status_of(self.who, send(self.who, method, url, &self.headers, payload), &self.secrets);
+        match action {
+            "list" => {
+                let value = call("GET", &self.list, None)?;
+                let items = value.as_array().or_else(|| value["items"].as_array()).map_or(&[][..], Vec::as_slice);
+                let open = self.states[0].text("id");
+                let issues = items.iter().filter(|item| ours(item)).filter_map(|item| {
+                    let number = id_string(&item[self.number]);
+                    let state = str_or(item, "state", open).to_ascii_lowercase();
+                    (!number.is_empty()).then(|| make_issue(&number, &format!("#{number}"), item.text("title"), &state, item.text(self.address), item.text(self.description)))
+                }).collect();
+                Ok(list_value(issues, self.states))
             }
-            let value = status_of(who, send(who, "GET", &url, &headers, None), &secrets)?;
-            let mut issues = Vec::new();
-            if let Some(items) = value.as_array() {
-                for item in items {
-                    let iid = match item.get("iid") {
-                        Some(v) if !id_string(v).is_empty() => id_string(v),
-                        _ => continue,
-                    };
-                    let key = format!("#{iid}");
-                    let title = str_or(item, "title", "");
-                    let state = str_or(item, "state", "opened").to_ascii_lowercase();
-                    let url = str_or(item, "web_url", "");
-                    let description = str_or(item, "description", "");
-                    issues.push(make_issue(&iid, &key, &title, &state, &url, &description));
+            "create" => {
+                let mut payload = json!({"title": required_text(body, "title", "Title is required.", MAX_TITLE)?});
+                if let Some(description) = checked_text(body, "description")? {
+                    payload[self.description] = Value::String(description);
                 }
+                call("POST", &self.issues, Some(&payload)).map(|_| rc::ok_json())
             }
-            Ok(list_value(issues, gitlab_states()))
-        }
-        "create" => {
-            let title = required_text(body, "title", "Title is required.", MAX_TITLE)?;
-            let description = checked_text(body, "description")?;
-            let mut payload = json!({"title": title});
-            if let Some(description) = description {
-                payload["description"] = Value::String(description);
+            "comment" => {
+                let id = strip_number_id(&id_text(body)?)?;
+                let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
+                call("POST", &format!("{}/{id}/{}", self.issues, self.comments), Some(&json!({"body": comment}))).map(|_| rc::ok_json())
             }
-            let url = format!("{base}/projects/{project}/issues");
-            status_of(
-                who,
-                send(who, "POST", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
+            "status" => {
+                let id = strip_number_id(&id_text(body)?)?;
+                let Some(state) = state_text(body)? else {
+                    return Ok(states_value(self.states));
+                };
+                let Some(word) = state_word(&state.to_ascii_lowercase()) else { bail!("Unknown {} issue state.", self.who) };
+                call(self.method, &format!("{}/{id}", self.issues), Some(&json!({self.state: word}))).map(|_| rc::ok_json())
+            }
+            _ => Err("Unsupported issue tracker action.".into()),
         }
-        "comment" => {
-            let id = strip_number_id(&id_text(body)?)?;
-            let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
-            let url = format!("{base}/projects/{project}/issues/{id}/notes");
-            let payload = json!({"body": comment});
-            status_of(
-                who,
-                send(who, "POST", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        "status" => {
-            let id = strip_number_id(&id_text(body)?)?;
-            let Some(state) = state_text(body)? else {
-                return Ok(states_value(gitlab_states()));
-            };
-            let event = match state.to_ascii_lowercase().as_str() {
-                "opened" | "open" | "reopen" | "reopened" => "reopen",
-                "closed" | "close" => "close",
-                _ => return Err("Unknown GitLab issue state.".into()),
-            };
-            let url = format!("{base}/projects/{project}/issues/{id}");
-            let payload = json!({"state_event": event});
-            status_of(
-                who,
-                send(who, "PUT", &url, &headers, Some(&payload)),
-                &secrets,
-            )?;
-            Ok(ok_value())
-        }
-        _ => Err("Unsupported issue tracker action.".into()),
     }
 }
 
@@ -774,26 +607,24 @@ mutation UpdateIssue($id: String!, $input: IssueUpdateInput!) {
 }
 "#;
 
-fn linear_scope(scope: &str) -> Result<String, String> {
+fn linear_scope(scope: &str) -> Result<String> {
     let key = scope.trim();
     if key.is_empty()
         || key.len() > 64
         || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            .is_plain("-_")
     {
-        return Err("Invalid Linear team key.".into());
+        bail!("Invalid Linear team key.");
     }
     Ok(key.to_string())
 }
 
-fn linear_issue_id(body: &Value) -> Result<String, String> {
+fn linear_issue_id(body: &Value) -> Result<String> {
     let id = id_text(body)?;
     if !id
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        .is_plain("-_")
     {
-        return Err("Invalid issue id.".into());
+        bail!("Invalid issue id.");
     }
     Ok(id)
 }
@@ -819,7 +650,7 @@ fn linear_graphql(
     query: &str,
     variables: Value,
     secrets: &[String],
-) -> Result<Value, String> {
+) -> Result<Value> {
     let headers = vec![
         ("Accept", "application/json".to_string()),
         ("Authorization", linear_auth(token)),
@@ -835,7 +666,7 @@ fn linear_graphql(
         if !errors.is_empty() {
             let mut parts = Vec::new();
             for err in errors {
-                if let Some(msg) = err.get("message").and_then(Value::as_str) {
+                if let Some(msg) = err.str("message") {
                     parts.push(msg.to_string());
                 }
             }
@@ -874,7 +705,7 @@ fn linear_team_info(
     token: &str,
     team_key: &str,
     secrets: &[String],
-) -> Result<(String, Vec<Value>), String> {
+) -> Result<(String, Vec<Value>)> {
     let value = linear_graphql(
         endpoint,
         token,
@@ -884,11 +715,11 @@ fn linear_team_info(
     )?;
     let team = &value["data"]["teams"]["nodes"][0];
     if !team.is_object() {
-        return Err("Linear team was not found.".into());
+        bail!("Linear team was not found.");
     }
     let team_id = id_string(&team["id"]);
     if team_id.is_empty() {
-        return Err("Linear team was not found.".into());
+        bail!("Linear team was not found.");
     }
     Ok((team_id, linear_state_list(team)))
 }
@@ -898,7 +729,7 @@ fn linear_resolve_issue(
     token: &str,
     id: &str,
     secrets: &[String],
-) -> Result<String, String> {
+) -> Result<String> {
     if looks_like_uuid(id) {
         return Ok(id.to_string());
     }
@@ -911,9 +742,13 @@ fn linear_resolve_issue(
     )?;
     let issue_id = id_string(&value["data"]["issue"]["id"]);
     if issue_id.is_empty() {
-        return Err("Linear issue was not found.".into());
+        bail!("Linear issue was not found.");
     }
     Ok(issue_id)
+}
+
+fn did(value: Value, what: &str, failed: &str) -> Result<Value> {
+    if value["data"][what]["success"] == true { Ok(rc::ok_json()) } else { Err(failed.into()) }
 }
 
 fn linear_request(
@@ -922,10 +757,11 @@ fn linear_request(
     action: &str,
     body: &Value,
     base_override: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value> {
     let endpoint = base_override.unwrap_or(LINEAR_API);
     let team_key = linear_scope(scope)?;
     let secrets = secret_list(&[token, &linear_auth(token)]);
+    let ask = |query: &str, variables: Value| linear_graphql(endpoint, token, query, variables, &secrets);
 
     match action {
         "list" => {
@@ -937,13 +773,7 @@ fn linear_request(
                     {"description": {"containsIgnoreCase": q}}
                 ]);
             }
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_LIST_QUERY,
-                json!({"team": team_key, "first": 50, "filter": filter}),
-                &secrets,
-            )?;
+            let value = ask(LINEAR_LIST_QUERY, json!({"team": team_key, "first": 50, "filter": filter}))?;
             let mut issues = Vec::new();
             if let Some(nodes) = value["data"]["issues"]["nodes"].as_array() {
                 for node in nodes {
@@ -955,9 +785,7 @@ fn linear_request(
                         identifier
                     };
                     let title = str_or(node, "title", "");
-                    let state_name = node["state"]["name"]
-                        .as_str()
-                        .map(str::to_string)
+                    let state_name = node["state"].owned("name")
                         .or_else(|| {
                             let id = id_string(&node["state"]["id"]);
                             (!id.is_empty()).then_some(id)
@@ -976,13 +804,13 @@ fn linear_request(
                 }
             }
             if !value["data"]["teams"]["nodes"][0].is_object() {
-                return Err("Linear team was not found.".into());
+                bail!("Linear team was not found.");
             }
             let mut states = linear_state_list(&value["data"]["teams"]["nodes"][0]);
             if states.is_empty() {
                 let mut seen = HashSet::new();
                 for issue in &issues {
-                    let name = issue["state"].as_str().unwrap_or("");
+                    let name = issue.text("state");
                     if !name.is_empty() && seen.insert(name.to_string()) {
                         states.push(make_state(name, name));
                     }
@@ -998,33 +826,13 @@ fn linear_request(
             if let Some(description) = description {
                 input["description"] = Value::String(description);
             }
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_CREATE_QUERY,
-                json!({"input": input}),
-                &secrets,
-            )?;
-            if value["data"]["issueCreate"]["success"].as_bool() != Some(true) {
-                return Err("Linear did not create the issue.".into());
-            }
-            Ok(ok_value())
+            did(ask(LINEAR_CREATE_QUERY, json!({"input": input}))?, "issueCreate", "Linear did not create the issue.")
         }
         "comment" => {
             let id = linear_issue_id(body)?;
             let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
             let issue_id = linear_resolve_issue(endpoint, token, &id, &secrets)?;
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_COMMENT_MUTATION,
-                json!({"input": {"issueId": issue_id, "body": comment}}),
-                &secrets,
-            )?;
-            if value["data"]["commentCreate"]["success"].as_bool() != Some(true) {
-                return Err("Linear did not add the comment.".into());
-            }
-            Ok(ok_value())
+            did(ask(LINEAR_COMMENT_MUTATION, json!({"input": {"issueId": issue_id, "body": comment}}))?, "commentCreate", "Linear did not add the comment.")
         }
         "status" => {
             let Some(want) = state_text(body)? else {
@@ -1032,42 +840,26 @@ fn linear_request(
                 return Ok(states_value(states));
             };
             let id = linear_issue_id(body)?;
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_ISSUE_STATES_QUERY,
-                json!({"issue": id, "team": team_key}),
-                &secrets,
-            )?;
+            let value = ask(LINEAR_ISSUE_STATES_QUERY, json!({"issue": id, "team": team_key}))?;
             let issue_id = id_string(&value["data"]["issue"]["id"]);
             if issue_id.is_empty() {
-                return Err("Linear issue was not found.".into());
+                bail!("Linear issue was not found.");
             }
             let states = linear_state_list(&value["data"]["teams"]["nodes"][0]);
             let wanted_lower = want.to_ascii_lowercase();
             let found = states.iter().find(|state| {
-                let sid = state["id"].as_str().unwrap_or("");
-                let name = state["name"].as_str().unwrap_or("");
+                let sid = state.text("id");
+                let name = state.text("name");
                 sid == want || name.eq_ignore_ascii_case(&wanted_lower)
             });
             let Some(state) = found else {
                 return Ok(states_value(states));
             };
-            let state_id = state["id"].as_str().unwrap_or("").to_string();
+            let state_id = state.text("id").to_string();
             if state_id.is_empty() {
-                return Err("Linear state is invalid.".into());
+                bail!("Linear state is invalid.");
             }
-            let value = linear_graphql(
-                endpoint,
-                token,
-                LINEAR_UPDATE_MUTATION,
-                json!({"id": issue_id, "input": {"stateId": state_id}}),
-                &secrets,
-            )?;
-            if value["data"]["issueUpdate"]["success"].as_bool() != Some(true) {
-                return Err("Linear did not update the issue.".into());
-            }
-            Ok(ok_value())
+            did(ask(LINEAR_UPDATE_MUTATION, json!({"id": issue_id, "input": {"stateId": state_id}}))?, "issueUpdate", "Linear did not update the issue.")
         }
         _ => Err("Unsupported issue tracker action.".into()),
     }
@@ -1081,13 +873,13 @@ struct JiraTransition {
     to_name: String,
 }
 
-fn jira_host(site: &str) -> Result<String, String> {
+fn jira_host(site: &str) -> Result<String> {
     let host = site.trim().to_ascii_lowercase();
     if host.is_empty() || host.len() > 253 {
-        return Err("Invalid Jira site. Use a *.atlassian.net host.".into());
+        bail!("Invalid Jira site. Use a *.atlassian.net host.");
     }
     let Some(label) = host.strip_suffix(".atlassian.net") else {
-        return Err("Invalid Jira site. Use a *.atlassian.net host.".into());
+        bail!("Invalid Jira site. Use a *.atlassian.net host.");
     };
     if label.is_empty()
         || label.len() > 63
@@ -1098,28 +890,27 @@ fn jira_host(site: &str) -> Result<String, String> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     {
-        return Err("Invalid Jira site. Use a *.atlassian.net host.".into());
+        bail!("Invalid Jira site. Use a *.atlassian.net host.");
     }
     Ok(host)
 }
 
-fn jira_key(value: &str, label: &str) -> Result<String, String> {
+fn jira_key(value: &str, label: &str) -> Result<String> {
     let key = value.trim();
     if key.is_empty()
         || key.len() > 64
         || !key
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            .is_plain("-_")
     {
-        return Err(format!("Invalid {label}."));
+        bail!("Invalid {label}.");
     }
     Ok(key.to_string())
 }
 
-fn jira_auth(token: &str, email: &str) -> Result<(String, Vec<String>), String> {
+fn jira_auth(token: &str, email: &str) -> Result<(String, Vec<String>)> {
     let email = email.trim();
     if email.is_empty() || email.len() > 320 || email.chars().any(|c| c.is_control()) {
-        return Err("Jira email is required.".into());
+        bail!("Jira email is required.");
     }
     let basic = B64.encode(format!("{email}:{token}"));
     let auth = format!("Basic {basic}");
@@ -1133,7 +924,7 @@ fn jira_send(
     headers: &[(&str, String)],
     payload: Option<&Value>,
     secrets: &[String],
-) -> Result<Value, String> {
+) -> Result<Value> {
     status_of("Jira", send("Jira", method, url, headers, payload), secrets)
 }
 
@@ -1161,9 +952,9 @@ fn adf_walk(value: &Value, out: &mut String) {
             }
         }
         Value::Object(map) => {
-            let ty = map.get("type").and_then(Value::as_str).unwrap_or("");
+            let ty = map.text("type");
             if ty == "text" {
-                if let Some(text) = map.get("text").and_then(Value::as_str) {
+                if let Some(text) = map.str("text") {
                     out.push_str(text);
                 }
                 return;
@@ -1250,8 +1041,8 @@ fn jira_fetch_statuses(
     headers: &[(&str, String)],
     project_key: &str,
     secrets: &[String],
-) -> Result<Vec<Value>, String> {
-    let url = format!("{base}/rest/api/3/project/{}/statuses", enc(project_key));
+) -> Result<Vec<Value>> {
+    let url = format!("{base}/rest/api/3/project/{}/statuses", encode_query_component(project_key));
     let value = jira_send("GET", &url, headers, None, secrets)?;
     Ok(jira_status_listing(&value))
 }
@@ -1261,8 +1052,8 @@ fn jira_fetch_transitions(
     headers: &[(&str, String)],
     issue_id: &str,
     secrets: &[String],
-) -> Result<Vec<JiraTransition>, String> {
-    let url = format!("{base}/rest/api/3/issue/{}/transitions", enc(issue_id));
+) -> Result<Vec<JiraTransition>> {
+    let url = format!("{base}/rest/api/3/issue/{}/transitions", encode_query_component(issue_id));
     let value = jira_send("GET", &url, headers, None, secrets)?;
     let mut out = Vec::new();
     if let Some(items) = value["transitions"].as_array() {
@@ -1272,10 +1063,8 @@ fn jira_fetch_transitions(
                 continue;
             }
             let to_name = str_or(&item["to"], "name", "");
-            let name = item["name"]
-                .as_str()
-                .map(str::to_string)
-                .filter(|s| !s.is_empty())
+            let name = item.owned("name")
+                .nonempty()
                 .unwrap_or_else(|| to_name.clone());
             out.push(JiraTransition { id, name, to_name });
         }
@@ -1291,7 +1080,7 @@ fn jira_request(
     action: &str,
     body: &Value,
     base_override: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<Value> {
     let host = jira_host(site)?;
     let base = base_override
         .map(|b| b.trim_end_matches('/').to_string())
@@ -1317,7 +1106,7 @@ fn jira_request(
             jql.push_str(" ORDER BY updated DESC");
             let url = format!(
                 "{base}/rest/api/3/search/jql?jql={}&fields=summary,status,description&maxResults=50",
-                enc(&jql)
+                encode_query_component(&jql)
             );
             let value = jira_send("GET", &url, &headers, None, &secrets)?;
             let mut issues = Vec::new();
@@ -1335,7 +1124,7 @@ fn jira_request(
                     let url = if key.is_empty() {
                         String::new()
                     } else {
-                        format!("https://{host}/browse/{}", enc(&key))
+                        format!("https://{host}/browse/{}", encode_query_component(&key))
                     };
                     issues.push(make_issue(&id, &key, &title, &state, &url, &description));
                 }
@@ -1346,7 +1135,7 @@ fn jira_request(
                     let mut fallback = Vec::new();
                     let mut seen = HashSet::new();
                     for issue in &issues {
-                        let name = issue["state"].as_str().unwrap_or("");
+                        let name = issue.text("state");
                         if !name.is_empty() && seen.insert(name.to_string()) {
                             fallback.push(make_state(name, name));
                         }
@@ -1373,15 +1162,15 @@ fn jira_request(
             let payload = json!({"fields": fields});
             let url = format!("{base}/rest/api/3/issue");
             jira_send("POST", &url, &headers, Some(&payload), &secrets)?;
-            Ok(ok_value())
+            Ok(rc::ok_json())
         }
         "comment" => {
             let id = jira_key(&id_text(body)?, "issue id")?;
             let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
             let payload = json!({"body": adf_document(&comment)});
-            let url = format!("{base}/rest/api/3/issue/{}/comment", enc(&id));
+            let url = format!("{base}/rest/api/3/issue/{}/comment", encode_query_component(&id));
             jira_send("POST", &url, &headers, Some(&payload), &secrets)?;
-            Ok(ok_value())
+            Ok(rc::ok_json())
         }
         "status" => {
             let id = jira_key(&id_text(body)?, "issue id")?;
@@ -1402,9 +1191,9 @@ fn jira_request(
                 return Ok(states_value(states));
             };
             let payload = json!({"transition": {"id": transition.id}});
-            let url = format!("{base}/rest/api/3/issue/{}/transitions", enc(&id));
+            let url = format!("{base}/rest/api/3/issue/{}/transitions", encode_query_component(&id));
             jira_send("POST", &url, &headers, Some(&payload), &secrets)?;
-            Ok(ok_value())
+            Ok(rc::ok_json())
         }
         _ => Err("Unsupported issue tracker action.".into()),
     }
@@ -1558,10 +1347,10 @@ mod tests {
 
     #[test]
     fn url_encoding_is_rfc3986() {
-        assert_eq!(enc("group/sub repo"), "group%2Fsub%20repo");
-        assert_eq!(enc("a+b&c=d"), "a%2Bb%26c%3Dd");
-        assert_eq!(enc("safe-._~"), "safe-._~");
-        assert_eq!(enc("é"), "%C3%A9");
+        assert_eq!(encode_query_component("group/sub repo"), "group%2Fsub%20repo");
+        assert_eq!(encode_query_component("a+b&c=d"), "a%2Bb%26c%3Dd");
+        assert_eq!(encode_query_component("safe-._~"), "safe-._~");
+        assert_eq!(encode_query_component("é"), "%C3%A9");
     }
 
     #[test]

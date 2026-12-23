@@ -3,19 +3,20 @@ import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
 import { H } from "./host";
 import { sendFlags, type BusySend } from "./busySend";
-import { ComposerDrafts } from "./composerDrafts";
 import { optimisticUser, poke, rollbackOptimistic, tlOf, toLatest } from "./chatStore";
 import { HERE, at, bare, nameOf, troubleOf, troubleSaid } from "../remote/route";
-import { openPair } from "../remote/Pair";
+import { openPair } from "../remote/Asks";
 import { dropChipNote, sayChip } from "../remote/notice";
 import { boxMachine, boxStatus, draftTargetFor, isDraftCopying } from "../remote/remote";
-import { compactNow, idleDue, keeps, setKeep } from "./compact";
+import { compactNow, idleDue } from "./compact";
 import { askBtw, submitBtwFromComposer } from "./Btw";
 import { clearQuotes, formatQuotesForMessage, quotesOf, restoreQuotes, setQuoteChatKey, type ReplyQuote } from "./quotes";
 import { openRoutines, openSetup } from "../windows";
 import { onComposerSentOrCleared } from "./voice";
 import { canMultiModel, clearMultiTargets, multiTargets, setCompareMode } from "./multiModel";
 import { shortsSendOpts } from "./shortsPicks";
+import { quiet } from "../util";
+import { remember, remembered, rememberedObject } from "../saved";
 
 export const MODELS: [string, string, string][] = [["fable", "Fable", ""], ["opus", "Opus", ""], ["sonnet", "Sonnet", ""], ["haiku", "Haiku", ""]];
 const EFFORTS: [string, string][] = [["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra"], ["max", "Max"]];
@@ -31,33 +32,16 @@ export type Att = {
   abort?: AbortController; uploadId?: string;
 };
 
-const get = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
-const keep = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} };
-const json = (k: string) => { try { return JSON.parse(localStorage.getItem(k) || "{}"); } catch { return {}; } };
-
-export type AgentPick = { ai?: string; model?: string | null; effort?: string | null; account?: string | null };
-export type AgentComposer = {
-  chatId: string; machine: string; name: string; serverName: string;
-  ai: string; model: string; effort: string; account?: string | null; saving: boolean;
-  onMachine?: () => void; onNewChat: () => void; onFork?: (id: string) => void;
-  onPick: (choice: AgentPick) => void;
-};
-
-export const drafts = new ComposerDrafts<Att>();
 export const C = {
-  runMode: "full", autoPilot: false, overNight: false, fullAuto: true,
-  selfTest: get("selftest") === "1", geminiMode: get("gemini") === "1",
-  chosenModel: json("models") as Record<string, string>, chosenEffort: json("efforts") as Record<string, string>,
-  agent: null as AgentComposer | null,
-  get pending() { return drafts.current.pending; },
-  set pending(list: Att[]) { drafts.current.pending = list; },
+  selfTest: remembered("selftest") === "1", geminiMode: remembered("gemini") === "1",
+  chosenModel: rememberedObject("models") as Record<string, string>, chosenEffort: rememberedObject("efforts") as Record<string, string>,
+  pending: [] as Att[], box: null as HTMLTextAreaElement | null,
   pop: "", draftAccount: null as { ai: string; name: string } | null,
-  followUp: (get("followup") === "steer" ? "steer" : "queue") as FollowUp,
-  get box() { return drafts.box; },
+  followUp: (remembered("followup") === "steer" ? "steer" : "queue") as FollowUp,
 };
-export function setSelfTest(v: boolean) { C.selfTest = v; keep("selftest", v ? "1" : "0"); poke(); }
-export function setGeminiMode(v: boolean) { C.geminiMode = !!v; keep("gemini", C.geminiMode ? "1" : "0"); poke(); }
-export function setFollowUp(mode: FollowUp) { C.followUp = mode; keep("followup", mode); store.set({ followUp: mode }); poke(); }
+export function setSelfTest(v: boolean) { C.selfTest = v; remember("selftest", v ? "1" : "0"); poke(); }
+export function setGeminiMode(v: boolean) { C.geminiMode = !!v; remember("gemini", C.geminiMode ? "1" : "0"); poke(); }
+export function setFollowUp(mode: FollowUp) { C.followUp = mode; remember("followup", mode); store.set({ followUp: mode }); poke(); }
 
 export async function steerOldestQueued(p: any): Promise<boolean> {
   if (!p?.q?.items?.length || p.q.paused) return false;
@@ -72,7 +56,7 @@ export async function steerOldestQueued(p: any): Promise<boolean> {
 export async function editNewestQueued(p: any): Promise<boolean> {
   if (!p?.q?.items?.length || !C.box) return false;
   const last = p.q.items[p.q.items.length - 1];
-  const r = await api("/api/unqueue", { agent: p.id, qid: last.qid }).catch(() => null);
+  const r = await quiet("/api/unqueue", { agent: p.id, qid: last.qid });
   if (!r?.ok) return false;
   if (cur() !== p || !C.box) { note("Removed a queued message from " + p.name + ": " + last.text); return false; }
   const curText = text().trim();
@@ -82,30 +66,28 @@ export async function editNewestQueued(p: any): Promise<boolean> {
 
 export const MAX_ATTACH = 10, MAX_BYTES = 10_000_000_000;
 const CHUNK_FALLBACK_BYTES = 8 * 1024 * 1024, VISION_PREVIEW_THRESHOLD = 4 * 1024 * 1024, VISION_MAX_DIM = 2048;
-// The main Chat selection stays put while the Agents panel owns the dock.
-export const composerId = () => C.agent?.chatId ?? H.current;
-setQuoteChatKey(() => composerId());
-const cur = () => H.agents.get(composerId());
+setQuoteChatKey(() => H.current);
+const cur = () => H.agents.get(H.current);
 export const note = (text: string) => H.say(text);
 
-export function closePops(but?: string) { if (C.pop && C.pop !== but) { C.pop = ""; dropChipNote(); poke(); } }
+export function closePops() { if (C.pop) { C.pop = ""; dropChipNote(); poke(); } }
 export function togglePop(name: string) { C.pop = C.pop === name ? "" : name; if (C.pop !== "machine") dropChipNote(); poke(); return C.pop === name; }
 
-export function modelsFor(ai: string, aiStatus?: any): [string, string, string][] {
-  const st = aiStatus !== undefined ? (aiStatus || {}) : (boxStatus()?.ai || H.status.ai || {});
-  const listed: [string, string][] = (aiStatus === undefined ? placeModels(ai) : null) || st.models?.[ai] || [];
+const boxAi = () => boxStatus()?.ai || H.status.ai || {};
+export function modelsFor(ai: string): [string, string, string][] {
+  const st = boxAi(), listed: [string, string][] = placeModels(ai) || st.models?.[ai] || [];
   if (ai === "claude") {
     if (!listed.length) return MODELS;
     return [...listed.map(([id, label]): [string, string, string] => [id, label, id]),
       ...MODELS.filter(([id]) => !listed.some(([found]) => found === id))
         .map(([id, label]): [string, string, string] => [id, label + " (auto)", ""])];
   }
-  if (ai === "opencode") return openCodeModels(listed, st);
+  if (ai === "opencode") return openCodeModels(listed, st.default_models?.opencode);
   return listed.map(([id, name]): [string,string,string] => [id, name.replace(/^Gemini /, ""), id]);
 }
 
 function placeModels(ai: string): [string, string][] | null {
-  const rootAi = boxStatus()?.ai || H.status.ai || {}, by = rootAi.models_by_place?.[ai] as Record<string, [string, string][]> | undefined;
+  const rootAi = boxAi(), by = rootAi.models_by_place?.[ai] as Record<string, [string, string][]> | undefined;
   if (!by) return null;
   const p = pickerChat(cur());
   let n: number = p && H.chatAi(p) === ai ? (p.accountPick || p.account || (p.started ? 1 : 0)) : 0;
@@ -132,9 +114,7 @@ function prettyModel(m: string): string {
   return out.join(" ") + (free ? " (free)" : "");
 }
 
-function openCodeModels(listed: [string, string][], aiStatus?: any): [string, string, string][] {
-  const st = aiStatus !== undefined ? (aiStatus || {}) : (H.status.ai || {});
-  const using = st.default_models?.opencode;
+function openCodeModels(listed: [string, string][], using?: string): [string, string, string][] {
   if (!listed.some(([id]) => id.startsWith("opencode-go/"))) return listed.map(([id, name]) => [id, name, id]);
   return listed
     .filter(([id]) => id.startsWith("opencode-go/") || id === using)
@@ -150,12 +130,12 @@ function openCodeModels(listed: [string, string][], aiStatus?: any): [string, st
 // Each chat keeps its own model and effort. The app-wide pick (C.chosenModel) is only the default for chats
 // that have not picked one; a chat that has sent before falls back to the model its last message ran on.
 type ChatPick = { ai: string; model?: string; effort?: string; at: number };
-const chatPicks: Record<string, ChatPick> = json("chatPicks");
+const chatPicks: Record<string, ChatPick> = rememberedObject("chatPicks");
 const MAX_CHAT_PICKS = 400;
 function keepChatPicks() {
   const ids = Object.keys(chatPicks);
   if (ids.length > MAX_CHAT_PICKS) ids.sort((a, b) => chatPicks[a].at - chatPicks[b].at).slice(0, ids.length - MAX_CHAT_PICKS).forEach((id) => delete chatPicks[id]);
-  keep("chatPicks", JSON.stringify(chatPicks));
+  remember("chatPicks", chatPicks);
 }
 export function chatPickOf(p: any, ai: string): ChatPick | null {
   const own = p?.id ? chatPicks[p.id] : null;
@@ -189,14 +169,14 @@ export function modelOf(p: any): string {
   return list.some((m) => m[0] === dflt) ? dflt : list[0]?.[0] || "";
 }
 export const effortOf = (p: any): string => { const ai = H.chatAi(p); return chatPickOf(p, ai)?.effort || C.chosenEffort[ai] || "high"; };
-export function pickModel(ai: string, id: string) { setChatPick(ai, { model: id }); C.chosenModel[ai] = id; keep("models", JSON.stringify(C.chosenModel)); poke(); }
-export function pickEffort(ai: string, id: string) { setChatPick(ai, { effort: id }); C.chosenEffort[ai] = id; keep("efforts", JSON.stringify(C.chosenEffort)); poke(); }
+export function pickModel(ai: string, id: string) { setChatPick(ai, { model: id }); C.chosenModel[ai] = id; remember("models", C.chosenModel); poke(); }
+export function pickEffort(ai: string, id: string) { setChatPick(ai, { effort: id }); C.chosenEffort[ai] = id; remember("efforts", C.chosenEffort); poke(); }
 
 export async function pickOpenCodeModel(id: string) {
   setChatPick("opencode", { model: id });
   if (H.status.ai?.default_models) H.status.ai.default_models.opencode = id;
   poke();
-  const r = await api("/api/opencode", { action: "model", model: id }).catch(() => null);
+  const r = await quiet("/api/opencode", { action: "model", model: id });
   if (!r?.ok) note(r?.error || "Could not save that pick. Try again.");
   H.refresh();
 }
@@ -207,8 +187,8 @@ export async function moveOpenCodePick() {
   if (ocPickMoving || !old || !oc || !list.length) return;
   ocPickMoving = true;
   let settled = !!oc.pick || !list.some((m) => m[0] === old), sent = false;
-  if (!settled) { const r = await api("/api/opencode", { action: "model", model: old }).catch(() => null); settled = sent = !!r?.ok; }
-  if (settled) { delete C.chosenModel.opencode; keep("models", JSON.stringify(C.chosenModel)); }
+  if (!settled) { const r = await quiet("/api/opencode", { action: "model", model: old }); settled = sent = !!r?.ok; }
+  if (settled) { delete C.chosenModel.opencode; remember("models", C.chosenModel); }
   ocPickMoving = false;
   if (sent) H.refresh();
 }
@@ -238,8 +218,8 @@ const wayRank = (way: string) => {
 };
 
 export type ModelRow = { id: string; name: string; note: string; levels: Record<string, string> | null };
-export function modelRows(ai: string, aiStatus?: any): ModelRow[] {
-  const list = modelsFor(ai, aiStatus), count: Record<string, number> = {};
+export function modelRows(ai: string): ModelRow[] {
+  const list = modelsFor(ai), count: Record<string, number> = {};
   for (const [id] of list) { const b = splitWay(id)[0]; count[b] = (count[b] || 0) + 1; }
   const out: ModelRow[] = [], fam: Record<string, ModelRow> = {};
   for (const [id, name, note] of list) {
@@ -251,8 +231,8 @@ export function modelRows(ai: string, aiStatus?: any): ModelRow[] {
   }
   return out;
 }
-export const rowOf = (ai: string, model: string, aiStatus?: any) =>
-  modelRows(ai, aiStatus).find((r) => (r.levels ? Object.values(r.levels).includes(model) : r.id === model));
+export const rowOf = (ai: string, model: string) =>
+  modelRows(ai).find((r) => (r.levels ? Object.values(r.levels).includes(model) : r.id === model));
 
 function chooseModel(ai: string, id: string, way?: string): Promise<void> | void {
   const lv = (way || "").split("-").find((w) => LEVELS.includes(w));
@@ -271,9 +251,8 @@ export function resolveRowPick(r: ModelRow, effort: string, model: string): { id
   const best = Object.keys(r.levels).sort((a, b) => cost(a) - cost(b))[0];
   return { id: r.levels[best], way: best, effort: best.split("-").find((w) => LEVELS.includes(w)) };
 }
-export function effortLevelsFor(ai: string, model: string, aiStatus?: any): [string, string][] {
-  const src = aiStatus !== undefined ? (aiStatus || {}) : (boxStatus()?.ai || H.status.ai || {});
-  const allowed: unknown = src?.model_efforts?.[ai]?.[model];
+export function effortLevelsFor(ai: string, model: string): [string, string][] {
+  const allowed: unknown = boxAi().model_efforts?.[ai]?.[model];
   if (Array.isArray(allowed) && allowed.length) {
     const out: [string, string][] = [];
     for (const raw of allowed) {
@@ -308,28 +287,19 @@ export function pickRow(ai: string, r: ModelRow, effort: string, model: string) 
 }
 
 export type EffortChoice = { levels: [string, string][]; on: string; pick(id: string): Promise<void> | void };
-export function effortChoiceFor(
-  ai: string, model: string, effort: string, aiStatus: any,
-  onPickModel: (id: string, way: string) => Promise<void> | void,
-  onPickEffort: (id: string) => Promise<void> | void,
-): EffortChoice | null {
-  const r = rowOf(ai, model, aiStatus);
-  if (r?.levels) {
-    const ways = Object.keys(r.levels).sort((a, b) => wayRank(a) - wayRank(b));
-    return { levels: ways.map((w) => [w, wayName(w)] as [string, string]), on: splitWay(model)[1], pick: (id) => onPickModel(r.levels![id], id) };
+export function effortChoice(ai: string, model: string, effort: string): EffortChoice | null {
+  const levels = rowOf(ai, model)?.levels;
+  if (levels) {
+    const ways = Object.keys(levels).sort((a, b) => wayRank(a) - wayRank(b));
+    return { levels: ways.map((w) => [w, wayName(w)] as [string, string]), on: splitWay(model)[1], pick: (id) => chooseModel(ai, levels[id], id) };
   }
-  const caps = aiStatus !== undefined ? (aiStatus?.caps?.[ai] || {}) : H.caps(ai);
-  if (caps.effort === false || (aiStatus !== undefined && ai !== "claude" && caps.effort !== true)) return null;
-  if (ai === "gemini" && /orchestrator/i.test(model)) return null;
-  const levels = effortLevelsFor(ai, model, aiStatus);
-  return { levels, on: clampEffort(effort, levels), pick: onPickEffort };
+  if (H.caps(ai).effort === false || (ai === "gemini" && /orchestrator/i.test(model))) return null;
+  const known = effortLevelsFor(ai, model);
+  return { levels: known, on: clampEffort(effort, known), pick: (id) => pickEffort(ai, id) };
 }
-export const effortChoice = (ai: string, model: string, effort: string) =>
-  effortChoiceFor(ai, model, effort, undefined, (id, way) => chooseModel(ai, id, way), (id) => pickEffort(ai, id));
 
-export function modelParts(ai: string, name: string, aiStatus?: any): [string, string] {
-  const caps = aiStatus !== undefined ? (aiStatus?.caps?.[ai] || {}) : H.caps(ai);
-  const at = (caps.grouped_models ?? ai === "opencode") ? name.indexOf(" · ") : -1;
+export function modelParts(ai: string, name: string): [string, string] {
+  const at = (H.caps(ai).grouped_models ?? ai === "opencode") ? name.indexOf(" · ") : -1;
   return at < 0 ? ["", name] : [name.slice(0, at), name.slice(at + 3)];
 }
 
@@ -340,7 +310,7 @@ export function pickerChat(p: any) {
   return pending ? { ...p, ai: pending.target } : p;
 }
 
-export async function switchAi(id: string, focusModel: () => void, selectingModel = false) {
+export async function switchAi(id: string, focusModel: () => void) {
   const p = cur();
   if (!p) { H.setDraftAi(id); poke(); H.paintNeeds(); return; }
   const pending = switches.get(p.id);
@@ -362,22 +332,22 @@ export async function switchAi(id: string, focusModel: () => void, selectingMode
     switches.delete(p.id);
     poke(); H.paintNeeds();
   }
-  if (!selectingModel || state.target !== id) tellPick(p);
+  tellPick(p);
 }
 
 export const text = () => C.box?.value || "";
 
 let typedWas = "";
 export function fit() { const b = C.box; if (b) { b.style.height = "auto"; b.style.height = Math.min(b.scrollHeight, 168) + "px"; } typedWas = ""; poke(); }
-export function typed(slashOn: boolean) {
+export function typed() {
   const b = C.box;
   if (!b) return;
   const before = b.style.height;
   b.style.height = "auto";
   const h = Math.min(b.scrollHeight, 168) + "px";
   b.style.height = h;
-  const v = b.value, at = slashOn ? mentionAt() : null;
-  const key = `${h}|${v.trim() ? 1 : 0}|${slashOn && SLASH.test(v) ? v.toLowerCase() : ""}|${at ? `${at.from}:${at.q}` : ""}`;
+  const v = b.value, at = mentionAt();
+  const key = `${h}|${v.trim() ? 1 : 0}|${SLASH.test(v) ? v.toLowerCase() : ""}|${at ? `${at.from}:${at.q}` : ""}`;
   if (key !== typedWas || before !== h) { typedWas = key; poke(); }
 }
 
@@ -447,15 +417,19 @@ export function setText(v: string, caretAtEnd?: boolean) {
   b.value = v; fit();
   if (caretAtEnd) { b.focus(); b.setSelectionRange(v.length, v.length); }
 }
-export const focusBox = () => C.box?.focus();
+/** With less motion everything has a 1 ms transition, so a chat coming back from behind a panel stays hidden for another
+    frame or two, and a hidden box takes no focus: it asks again unless something else took it. */
+export function focusBox(tries = 4) {
+  C.box?.focus();
+  if (tries && document.activeElement === document.body) requestAnimationFrame(() => focusBox(tries - 1));
+}
 
-export const sendOpts = (p: any, overrides?: Record<string, unknown>) => {
-  const agent = C.agent && p?.id === C.agent.chatId ? C.agent : null;
-  const model = (agent ? agent.model : modelOf(p)) || null, effort = agent ? agent.effort : effortOf(p);
-  if (!agent) holdChatPick(p, model, effort);
+export const sendOpts = (p: any) => {
+  const model = modelOf(p) || null, effort = effortOf(p);
+  holdChatPick(p, model, effort);
   /* a Shorts project's chat also says which voice and style guide its shorts use */
   const shorts = shortsSendOpts(projectOf(p));
-  return { selftest: C.selfTest, gemini: C.geminiMode, autopilot: C.autoPilot, overnight: C.overNight, full: C.fullAuto, model, effort, ...shorts, ...overrides };
+  return { selftest: C.selfTest, gemini: C.geminiMode, autopilot: false, overnight: false, full: true, model, effort, ...shorts };
 };
 
 export function kickoffChat(p: any, kind: string) {
@@ -463,6 +437,8 @@ export function kickoffChat(p: any, kind: string) {
   const said = kind === "new" ? "This is a new game. Interview me about the idea before building anything." : "This is a game I am already working on. Read through it and get up to speed.";
   api("/api/send", { agent: p.id, text: said, kickoff: kind, model: modelOf(p) || null, effort: effortOf(p), selftest: false, gemini: false, attachments: [], client_request_id: reqId() });
 }
+
+/** Send words the app wrote for the user, such as an answer picked in a menu. */
 export function sendApp(p: any, said: string) {
   api("/api/send", { agent: p.id, text: said, app: true, ...sendOpts(p), attachments: [], client_request_id: reqId() });
 }
@@ -470,7 +446,6 @@ export function sendApp(p: any, said: string) {
 function offline() {
   const m = boxMachine(), t = troubleOf(m);
   if (t) {
-    if (C.agent) { note(troubleSaid(m)); return true; }
     const x = store.get().machines.find((y) => y.id === m);
     if (x && (t === "unpaired" || t === "changed")) sayChip(troubleSaid(m), { label: "Pair again", run: () => openPair(x) });
     else sayChip(troubleSaid(m));
@@ -486,9 +461,7 @@ function offline() {
 
 export function send(asked?: BusySend) {
   if (switches.has(cur()?.id)) { note("Still switching providers. Try sending again in a moment."); return; }
-  if (!C.box || (C.agent && !cur())) return;
-  if (C.agent?.saving) { note("Wait for the agent settings to finish saving."); return; }
-  if (!C.agent && isDraftCopying()) return;
+  if (!C.box || isDraftCopying()) return;
   if (C.pending.some(a => (a.target || "") !== boxMachine())) {
     note("These files belong to another computer. Remove them or switch back before sending.");
     return;
@@ -517,8 +490,8 @@ export function send(asked?: BusySend) {
   if (!said && !ready.length && !hasQuotes) return;
   if (said === "/compact" && !ready.length) { compactNow(p).then((ok) => { if (ok && cur() === p && text().trim() === "/compact") { C.box!.value = ""; fit(); } }); return; }
   const way = !p.busy ? undefined : asked ?? (C.followUp === "steer" ? "steer" : undefined);
-  const first = idleDue(p) && !keeps(p);
-  C.box!.value = ""; C.pending = []; fit(); setKeep(p, false);
+  const first = idleDue(p);
+  C.box!.value = ""; C.pending = []; fit(); poke();
   onComposerSentOrCleared();
   const quotes = clearQuotes();
   plainSend(p, formatQuotesForMessage(quotes, said), ready, first, way, said, quotes);
@@ -537,11 +510,11 @@ async function sendFromDraft() {
   if (!id) return;
   if (draftQuotes.length) {
     const moved = clearQuotes("draft");
-    restoreQuotes(moved, composerId() || id);
+    restoreQuotes(moved, H.current || id);
     poke();
   }
   const pane = H.agents.get(id);
-  if (!C.agent && H.current === id && pane) send();
+  if (H.current === id && pane) send();
 }
 
 async function sendMultiFromDraft(p?: any) {
@@ -554,7 +527,7 @@ async function sendMultiFromDraft(p?: any) {
   if ((!raw && !quotes.length && !ready.length) || C.pending.some((a) => !a.name && !a.failed)) return;
   const finalText = quotes.length ? formatQuotesForMessage(quotes, raw) : raw;
   const machine = boxMachine();
-  const r = await api(at(machine, "/api/multi-send"), {
+  const r = await quiet(at(machine, "/api/multi-send"), {
     project: bare(String(H.curProj)), method:workspaceFor(String(H.curProj)),
     text: finalText,
     attachments: ready.map((a) => a.name),
@@ -562,7 +535,7 @@ async function sendMultiFromDraft(p?: any) {
     self_test: C.selfTest,
     gemini_mode: C.geminiMode,
     client_request_id: reqId(),
-  }).catch(() => null);
+  });
   if (r?.ok && r.chats?.length) {
     C.box.value = ""; C.pending = []; clearQuotes(); fit();
     for (const a of ready) { if (a.blobUrl && a.preview) { try { URL.revokeObjectURL(a.preview); } catch {} a.blobUrl = false; } }
@@ -618,11 +591,11 @@ function unsent(p: any, said: string, ready: Att[], quotes: ReplyQuote[] = []) {
 
 
 const waitingAsk = () => { const p = cur(); return p?.asks ? Object.keys(p.asks).find((k) => p.asks[k]?.k === "tex") || null : null; };
-const sendTextureBlob = (ask: string, blob: Blob, to = boxMachine()) => { const r = new FileReader(); r.onload = () => api(at(to, "/api/texture"), { id: ask, action: "image", data: r.result }); r.readAsDataURL(blob); };
+const sendTextureBlob = (ask: string, blob: Blob) => { const r = new FileReader(); r.onload = () => api(at(boxMachine(), "/api/texture"), { id: ask, action: "image", data: r.result }); r.readAsDataURL(blob); };
 
-function releaseAtt(a: Att, abortRemote = true) {
+function releaseAtt(a: Att) {
   a.abort?.abort();
-  if (abortRemote && a.uploadId) {
+  if (a.uploadId) {
     const id = a.uploadId;
     a.uploadId = undefined;
     void api(at(a.target || "", "/api/attach/abort"), { id }).catch(() => {});
@@ -633,7 +606,7 @@ function releaseAtt(a: Att, abortRemote = true) {
   }
 }
 
-export function removeAtt(a: Att) { releaseAtt(a, true); C.pending = C.pending.filter((b) => b !== a); poke(); }
+export function removeAtt(a: Att) { releaseAtt(a); C.pending = C.pending.filter((b) => b !== a); poke(); }
 export function addFile(file: File | null): boolean {
   if (!file || !C.box) return false;
   if (H.view === "chat" && H.isHelper(cur())) { note("An expert's chat is read only. Open the chat that started it to send it a file."); return false; }
@@ -696,16 +669,14 @@ async function uploadLegacyJson(a: Att, file: File): Promise<any> {
 }
 
 async function upload(a: Att, file: File) {
-  // An upload remains owned by its original draft while another dock is in front.
-  const owner = drafts.current;
   const ac = new AbortController();
   a.abort = ac;
   const target = a.target || "";
   const fail = (msg?: string) => {
-    if (!owner.pending.includes(a)) return;
-    releaseAtt(a, true);
+    if (!C.pending.includes(a)) return;
+    releaseAtt(a);
     a.failed = true;
-    owner.pending = owner.pending.filter((b) => b !== a);
+    C.pending = C.pending.filter((b) => b !== a);
     note(msg || `Could not attach ${a.label}.`);
     poke();
   };
@@ -713,8 +684,8 @@ async function upload(a: Att, file: File) {
     // Generate a crisp <=2048px vision preview in parallel for huge images (>4 MB)
     // while streaming the untouched full-resolution file to disk in 8 MB chunks.
     const previewTask = makeVisionPreview(file);
-    const started = await api(at(target, "/api/attach/start"), { filename: file.name || "", size: file.size }).catch(() => null);
-    if (!owner.pending.includes(a) || ac.signal.aborted) return;
+    const started = await quiet(at(target, "/api/attach/start"), { filename: file.name || "", size: file.size });
+    if (!C.pending.includes(a) || ac.signal.aborted) return;
 
     let res: any = null;
     if (started?.ok && started.id) {
@@ -722,7 +693,7 @@ async function upload(a: Att, file: File) {
       a.uploadId = id;
       let lastPct = -1;
       for (let offset = 0; offset < file.size; offset += chunkBytes) {
-        if (!owner.pending.includes(a) || ac.signal.aborted) { releaseAtt(a, true); return; }
+        if (!C.pending.includes(a) || ac.signal.aborted) { releaseAtt(a); return; }
         const slice = file.slice(offset, Math.min(file.size, offset + chunkBytes));
         const cr = await apiRaw(
           at(target, `/api/attach/chunk?id=${encodeURIComponent(id)}&offset=${offset}`),
@@ -737,7 +708,7 @@ async function upload(a: Att, file: File) {
         );
         if (!cr?.ok) { fail(cr?.error || `Could not upload ${a.label}.`); return; }
       }
-      if (!owner.pending.includes(a) || ac.signal.aborted) { releaseAtt(a, true); return; }
+      if (!C.pending.includes(a) || ac.signal.aborted) { releaseAtt(a); return; }
       const preview = await previewTask;
       res = await api(at(target, "/api/attach/finish"), preview ? { id, preview } : { id });
       a.uploadId = undefined;
@@ -749,7 +720,7 @@ async function upload(a: Att, file: File) {
       return;
     }
 
-    if (!owner.pending.includes(a) || ac.signal.aborted) return;
+    if (!C.pending.includes(a) || ac.signal.aborted) return;
     if (res?.ok && res.name) {
       a.name = res.name;
       a.image = res.kind === "image";
@@ -792,9 +763,4 @@ export async function attachedHere(e: any) {
   if (C.pending.length >= MAX_ATTACH) { note(`Up to ${MAX_ATTACH} files per message.`); return; }
   C.pending.push({ image: e.kind === "image", label: e.label, preview: e.kind === "image" ? url : "", name: e.name, failed: false });
   poke();
-}
-
-export async function copyText(said: string) {
-  try { await navigator.clipboard.writeText(said); return true; } catch {}
-  try { return (await api("/api/copy", { text: said })).ok; } catch { return false; }
 }

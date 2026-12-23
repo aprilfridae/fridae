@@ -51,5 +51,4 @@ export async function engineInstall() {
   if (r?.ok === false) { job = { running: false, error: r.error || "The install could not start." }; paint(); return; }
   if (r?.install) { job = r.install; paint(); }
 }
-export const engineReady = () => !!engine?.ready;
-export const engineKnown = () => !!engine;
+

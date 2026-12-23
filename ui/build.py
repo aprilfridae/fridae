@@ -57,6 +57,9 @@ def bundle(watch=False):
            "--define:__FRIDAE_UI_VERSION__=" + json.dumps(ui_version),
            # the Mermaid renderer for diagrams in replies: its own chunk, fetched with the first diagram (chat/diagram.ts)
            "--alias:pele=" + os.path.join(UI, "vendor", "pele", "pele.js"),
+           # the page's own code stays one file: as every screen that loads later counts it as its own too, none of it
+           # is split off to be shared (it came in three dozen small files, each a request the first load waited for)
+           "--inject:" + os.path.join(UI, "src", "main.tsx"),
            "--minify", "--target=es2020", "--legal-comments=none",
            "--outdir=" + UI, "--entry-names=app", "--chunk-names=chunks/[name]-[hash]"]
     # the 3D views: Three.js's add-ons import it as "three", which is the vendored copy
@@ -131,6 +134,12 @@ def update_boot_preloads(meta_path):
                 seen.add(name)
                 order.append(name)
                 queue.append(target)
+    for name in order:  # nearly all of it runs at once: compiled whole on a thread of its own (V8's hint), not piecemeal on the page's
+        path = os.path.join(CHUNKS_DIR, name)
+        with open(path, encoding="utf-8") as fh:
+            code = fh.read()
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("//# allFunctionsCalledOnLoad\n" + code)
     tags = "\n".join(f'<link rel="modulepreload" href="chunks/{name}">' for name in order)
     block = f"{start_mark}\n{tags}\n{end_mark}" if tags else f"{start_mark}{end_mark}"
     updated = html[:a] + block + html[b + len(end_mark):]

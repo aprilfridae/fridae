@@ -7,15 +7,14 @@
 //! scratchpad/notepad updates. Every output field passes `learning::scan::scan` before anything is
 //! applied or proposed through `rbx learn apply|propose`.
 
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex};
-
-use serde_json::{json, Value};
-
-use super::{char_len, cut_end, finish_prompt, flat_ws, is_safe_dotted_id, parse_json_object, push_section, scan_clean_parts};
+use crate::prelude::*;
 use crate::agents::Writer;
-use crate::learning::{review, scan, validate};
-use crate::paths;
+use crate::learning::{
+    review, scan,
+    validate::{self, MAX_ITEMS, NOTE_CAP, SKILL_CAP, TITLE_CAP},
+};
+use crate::store_util::flat_ws;
+use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, scan_clean_parts};
 
 /// Trigger mid-run trajectory consolidation after this many autonomous tool steps.
 pub const DUE_AUTONOMOUS_STEPS: usize = 40;
@@ -23,14 +22,6 @@ pub const DUE_AUTONOMOUS_STEPS: usize = 40;
 pub const MIN_TRAJECTORY_STEPS: usize = 15;
 /// Maximum character length for the trajectory synthesis prompt.
 pub const PROMPT_CAP: usize = 24_000;
-/// Maximum items accepted from a single trajectory synthesis pass.
-pub const MAX_ITEMS: usize = 5;
-/// Maximum characters for a trajectory note body.
-pub const NOTE_CAP: usize = 1500;
-/// Maximum characters for a title or skill name.
-pub const TITLE_CAP: usize = 80;
-/// Maximum characters for a skill body or patch replacement.
-pub const SKILL_CAP: usize = 60_000;
 /// Maximum characters for a skill description.
 pub const DESC_CAP: usize = 400;
 /// Maximum characters for a notepad update key.
@@ -60,7 +51,7 @@ struct TrajectoryGuard(String);
 
 impl Drop for TrajectoryGuard {
     fn drop(&mut self) {
-        TRAJECTORY_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        lock(&TRAJECTORY_RUNNING).remove(&self.0);
     }
 }
 
@@ -79,12 +70,12 @@ const TRAJ_CUT_MARK: &str = "\n[… middle of trajectory cut …]\n";
 
 fn traj_meta_lines(ctx: &TrajectoryContext) -> Vec<String> {
     let mut meta = Vec::new();
-    if let Some(p) = ctx.project.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(p) = ctx.project.as_deref().nonblank() {
         meta.push(format!("- project: {}", cut_end(p.trim(), 120)));
     }
-    if let Some(name) = ctx.agent_name.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(name) = ctx.agent_name.as_deref().nonblank() {
         meta.push(format!("- agent: {}", cut_end(name.trim(), 80)));
-    } else if let Some(id) = ctx.agent_id.as_deref().filter(|s| !s.trim().is_empty()) {
+    } else if let Some(id) = ctx.agent_id.as_deref().nonblank() {
         meta.push(format!("- agent_id: {}", cut_end(id.trim(), 80)));
     }
     meta.push(format!("- tool_steps: {}", ctx.tool_steps));
@@ -92,15 +83,10 @@ fn traj_meta_lines(ctx: &TrajectoryContext) -> Vec<String> {
 }
 
 fn push_traj_failures(out: &mut String, ctx: &TrajectoryContext, tail_len: usize, title: &str) {
-    let fails: Vec<String> = ctx.verify_failures.iter().take(10).filter(|f| !f.trim().is_empty()).map(|f| format!("- {}", cut_end(&flat_ws(f), 260))).collect();
+    let fails: Vec<String> = ctx.verify_failures.iter().take(10).nonblank().map(|f| format!("- {}", cut_end(&flat_ws(f), 260))).collect();
     if !fails.is_empty() {
         push_section(out, PROMPT_CAP, tail_len, title, &fails.join("\n"), 2400, 48, TRAJ_CUT_MARK);
     }
-}
-
-/// Formats a chat log into a compact transcript excerpt suitable for trajectory synthesis.
-pub fn format_transcript(log: &[Value]) -> String {
-    validate::span_of(log, 0).context
 }
 
 /// Builds a focused, bounded (`<= 24_000` chars) mid-run consolidation prompt asking the fast reviewer
@@ -186,7 +172,7 @@ Answer with JSON only, in this exact shape:
     push_traj_failures(&mut out, ctx, tail_len, "Verification failures encountered before passing");
 
     if !existing_skills.is_empty() {
-        let skills: Vec<String> = existing_skills.iter().take(60).filter(|s| !s.trim().is_empty()).map(|s| cut_end(s.trim(), 60)).collect();
+        let skills: Vec<String> = existing_skills.iter().take(60).nonblank().map(|s| cut_end(s.trim(), 60)).collect();
         if !skills.is_empty() { push_section(&mut out, PROMPT_CAP, tail_len, "Existing skills (do not duplicate)", &skills.join(", "), 1800, 48, TRAJ_CUT_MARK); }
     }
     let room = PROMPT_CAP.saturating_sub(char_len(&out) + tail_len);
@@ -258,10 +244,10 @@ pub fn validate_trajectory_items(raw_json: &str, loaded_skills: &[String]) -> Ve
     for raw in &items {
         if kept.len() >= MAX_ITEMS { break; }
         let Some(obj) = raw.as_object() else { continue };
-        let s = |k: &str| obj.get(k).and_then(Value::as_str).unwrap_or("");
+        let s = |k: &str| obj.text(k);
         let kind = s("kind").trim();
         let valid_shape = match kind {
-            "note" => !s("text").trim().is_empty() && char_len(s("text")) <= NOTE_CAP && char_len(s("title")) <= TITLE_CAP && obj.get("scope").and_then(Value::as_str).is_none_or(|sc| matches!(sc, "game" | "all")),
+            "note" => !s("text").trim().is_empty() && char_len(s("text")) <= NOTE_CAP && char_len(s("title")) <= TITLE_CAP && obj.str("scope").is_none_or(|sc| matches!(sc, "game" | "all")),
             "skill_new" => is_kebab_case(s("name").trim()) && !s("text").trim().is_empty() && char_len(s("text")) <= SKILL_CAP && char_len(s("description")) <= DESC_CAP,
             "skill_patch" => !s("skill").trim().is_empty() && resolve_loaded_skill_name(s("skill").trim(), loaded_skills).is_some() && !s("old").is_empty() && char_len(s("new")) <= SKILL_CAP,
             _ => false,
@@ -269,17 +255,17 @@ pub fn validate_trajectory_items(raw_json: &str, loaded_skills: &[String]) -> Ve
         if !valid_shape || !item_passes_scan(raw) { continue; }
         let mut tagged = raw.clone();
         if let Some(map) = tagged.as_object_mut() {
-            map.insert("by".into(), json!("trajectory"));
+            map.set("by", json!("trajectory"));
             if kind == "note" && !map.contains_key("scope") {
-                map.insert("scope".into(), json!("game"));
+                map.set("scope", json!("game"));
             }
-            if kind == "skill_new" && let Some(n) = map.get("name").and_then(Value::as_str).map(|s| s.trim().to_string()) {
-                map.insert("name".into(), json!(n));
+            if kind == "skill_new" && let Some(n) = map.str("name").map(|s| s.trim().to_string()) {
+                map.set("name", json!(n));
             }
             if kind == "skill_patch"
-                && let Some(canonical) = map.get("skill").and_then(Value::as_str).and_then(|s| resolve_loaded_skill_name(s, loaded_skills))
+                && let Some(canonical) = map.str("skill").and_then(|s| resolve_loaded_skill_name(s, loaded_skills))
             {
-                map.insert("skill".into(), json!(canonical));
+                map.set("skill", json!(canonical));
             }
         }
         kept.push(tagged);
@@ -311,31 +297,23 @@ pub fn parse_notepad_updates(raw_json: &str) -> Vec<(String, String)> {
 /// Callback invoked with sanitized `(key, value)` notepad updates extracted from a trajectory review.
 pub type NotepadCallback = Box<dyn Fn(Vec<(String, String)>) + Send + 'static>;
 
-/// Executes a trajectory review synchronously on the current thread (called by `spawn_trajectory_review`).
-#[cfg_attr(test, allow(dead_code))]
-fn run_trajectory_sync(ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
-    run_trajectory_sync_in(&crate::categories::knowledge(&paths::PATHS.home), ctx, log, ai, model, auto_save, on_notepad);
-}
-
-/// Testable core of `run_trajectory_sync` rooted at `know`.
-fn run_trajectory_sync_in(know: &std::path::Path, ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
+/// A trajectory review on the current thread, with the notes folder `know`.
+fn run_trajectory_sync(know: &Path, ctx: TrajectoryContext, log: Vec<Value>, ai: String, auto_save: bool, on_notepad: Option<NotepadCallback>) {
     // Mid-run consolidation only extracts notepad updates; skip the LLM call if nobody is listening.
     if !ctx.verified_passed && on_notepad.is_none() { return; }
-    let fallback_model = model.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    let base = if let Some(agent) = crate::agents::get(&ctx.chat_id) {
+    let base = if let Some(agent) = agents::get(&ctx.chat_id) {
         let mut w = agent.chat_writer();
         if !ai.trim().is_empty() { w.ai = ai; }
-        if let Some(m) = fallback_model { w.model = Some(m); }
         w
     } else {
-        Writer { ai, account: 1, model: fallback_model, session: None, ..Writer::default() }
+        Writer { ai, account: 1, ..Writer::default() }
     };
     // Always preserve `reviewer_writer`'s chosen smaller reviewer model (never overwrite with the chat's primary model).
     let Some(writer) = review::reviewer_writer(&base) else { return };
-    let transcript = format_transcript(&log);
+    let transcript = validate::span_of(&log, 0).context;
     let (editable_ids, prompt) = if ctx.verified_passed {
         let editable_ids: Vec<String> = review::partition_loaded_skills(know, &ctx.loaded_skills).0.into_iter().map(|(id, _)| id).collect();
-        let existing_skills: Vec<String> = crate::skills::names(ctx.project.as_deref()).into_iter().filter_map(|v| v["id"].as_str().map(str::to_string)).collect();
+        let existing_skills: Vec<String> = crate::skills::names(ctx.project.as_deref()).into_iter().filter_map(|v| v.owned("id")).collect();
         let prompt_ctx = TrajectoryContext { loaded_skills: editable_ids.clone(), ..ctx.clone() };
         let prompt = build_trajectory_prompt(&prompt_ctx, &transcript, &existing_skills);
         (editable_ids, prompt)
@@ -364,14 +342,14 @@ fn run_trajectory_sync_in(know: &std::path::Path, ctx: TrajectoryContext, log: V
 /// validates all items with `validate_trajectory_items`, applies or proposes via `rbx learn apply|propose`
 /// (respecting `auto_save` and the user's "Ask me first" setting), and invokes `on_notepad` when
 /// sanitized notepad updates are returned. At most one trajectory review runs per `chat_id` at a time.
-pub fn spawn_trajectory_review(ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
+pub fn spawn_trajectory_review(ctx: TrajectoryContext, log: Vec<Value>, ai: String, auto_save: bool, on_notepad: Option<NotepadCallback>) {
     let key = if ctx.chat_id.is_empty() { format!("anon-{}", &paths::random_hex(1)[..8]) } else { ctx.chat_id.clone() };
-    let inserted = TRAJECTORY_RUNNING.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone());
+    let inserted = lock(&TRAJECTORY_RUNNING).insert(key.clone());
     if !inserted { return; }
     let guard = TrajectoryGuard(key);
-    std::thread::spawn(move || {
+    thread::spawn(move || {
         let _guard = guard;
-        run_trajectory_sync(ctx, log, ai, model, auto_save, on_notepad);
+        run_trajectory_sync(&crate::skill_usage::knowledge(), ctx, log, ai, auto_save, on_notepad);
     });
 }
 
@@ -614,12 +592,11 @@ mod tests {
 
         let captured: std::sync::Arc<Mutex<Vec<(String, String)>>> = Default::default();
         let cap_cb = captured.clone();
-        run_trajectory_sync_in(
+        run_trajectory_sync(
             &know,
             ctx,
             vec![json!({"kind": "user", "text": "Keep refactoring"})],
             "claude".to_string(),
-            None,
             true,
             Some(Box::new(move |u| {
                 *cap_cb.lock().unwrap() = u;
@@ -683,12 +660,11 @@ mod tests {
         *review::STAND_IN.lock().unwrap() = Some((answer, None));
         *review::APPLY_STAND_IN.lock().unwrap() = Some((json!([{"ok": true}]), None));
 
-        run_trajectory_sync_in(
+        run_trajectory_sync(
             &know,
             ctx,
             vec![json!({"kind": "user", "text": "Fix menu motion"})],
             "claude".to_string(),
-            Some("opus".to_string()),
             true,
             None,
         );

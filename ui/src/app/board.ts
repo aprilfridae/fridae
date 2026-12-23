@@ -1,10 +1,12 @@
 import {
-  SW, aiName, api, app, bdName, composerEl, docEl, el, esc, fridaeApp, hasOpenModal, hooks,
+  SW, aiName, api, app, bdName, composerEl, docEl, el, fridaeApp, hasOpenModal, hooks,
   isHelper, projKey, putAttr, putText, putTitle, setScale, swTip, swarmOf, thingOf,
 } from "./state";
 import { TAB_W, TAB_H, setClipPath } from "../chat/PullBar";
-import { still } from "../motion";
 import { sideDrawerPaths } from "../chat/tab";
+import { clamp, clockTime, halt, still } from "../util";
+import { remember, remembered } from "../saved";
+import { esc } from "../chat/highlight";
 
 export function teamsToStore() {
   const teams: Record<string, any> = {};
@@ -80,10 +82,9 @@ export function swarmFocus(p: any) {
 }
 
 let bdShut = false, bdNarrow = false, bdNarrowOpen = false;
-try { bdShut = localStorage.getItem("board-shut") === "1"; } catch {}
+bdShut = remembered("board-shut") === "1";
 const BD_FOOT_H = 64, BD_FOOT_W = 16, BD_OPEN_MS = 260, BD_CLOSE_MS = 220;
 const bdEase = (u: number) => (u >= 1 ? 1 : u <= 0 ? 0 : 1 - Math.pow(1 - u, 2.1));
-const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 let bdMetrics = { w: TAB_H, h: TAB_W, open: false, panelW: 340, tabW: TAB_H, H: 500, boxW: 360 };
 let bdBoxDim = { w: 0, h: 0 };
 const bdSpring = {
@@ -94,7 +95,7 @@ const bdSpring = {
 function bdWant() {
   const bodyEl = document.querySelector(".body") as HTMLElement | null;
   const H = Math.max(TAB_W, bodyEl?.clientHeight || 500);
-  const panelW = bdNarrow ? Math.max(240, Math.min(300, Math.round((bodyEl?.clientWidth || 900) * 0.42))) : 340;
+  const panelW = bdNarrow ? clamp(Math.round((bodyEl?.clientWidth || 900) * 0.42), 240, 300) : 340;
   const u = docEl("bd-unread") as HTMLElement | null;
   const badgeW = u && !u.hidden ? Math.max(16, Math.ceil(Math.max(u.offsetWidth, u.scrollWidth) || (u.textContent || "").length * 7 + 6)) : 0;
   const tabW = badgeW ? Math.max(24, badgeW + 8) : TAB_H, open = bdNarrow ? bdNarrowOpen : !bdShut;
@@ -108,13 +109,13 @@ function bdDraw(t = bdMetrics) {
   const s = bdSpring;
   board.style.setProperty("--bd-w", t.panelW + "px");
   if (t.open) s.peak = t.panelW;
-  const dw = Math.max(TAB_H * 0.6, s.w), dh = Math.max(TAB_W * 0.6, Math.min(t.H, s.h));
+  const dw = Math.max(TAB_H * 0.6, s.w), dh = clamp(s.h, TAB_W * 0.6, t.H);
   if (t.open && !s.arrived) {
     const sd = Math.abs(dw - t.w) < 0.8 ? 0 : Math.sign(dw - t.w);
     if (sd === 0 || (s.side && sd !== s.side)) s.arrived = true;
     else s.side = sd;
   }
-  const there = t.open && s.arrived, k = there ? 1 : clamp01((dw - t.tabW) / Math.max(1, s.peak - t.tabW)), f = clamp01((k - 0.6) / 0.4);
+  const there = t.open && s.arrived, k = there ? 1 : clamp((dw - t.tabW) / Math.max(1, s.peak - t.tabW)), f = clamp((k - 0.6) / 0.4);
   const boxW = Math.max(t.boxW, Math.ceil(dw + BD_FOOT_W + 4));
   const p = sideDrawerPaths(dw, dh, t.H, boxW, { h: BD_FOOT_H, w: BD_FOOT_W, f });
   board.style.width = (!t.open && k < 0.01 ? 0 : Math.max(0, dw - t.tabW * (1 - k))).toFixed(2) + "px";
@@ -135,7 +136,7 @@ function bdDraw(t = bdMetrics) {
 
   const panel = docEl("bd-panel") as HTMLElement | null;
   if (panel) {
-    const op = there ? 1 : clamp01(Math.min((k - 0.35) / 0.55, t.open ? 1 - Math.max(0, dw - t.w) / 40 : 1));
+    const op = there ? 1 : clamp(Math.min((k - 0.35) / 0.55, t.open ? 1 - Math.max(0, dw - t.w) / 40 : 1));
     Object.assign(panel.style, { left: "", right: "0", opacity: String(op), pointerEvents: op > 0.2 ? "auto" : "none" });
     panel.toggleAttribute("inert", !t.open);
   }
@@ -174,7 +175,7 @@ function bdSync(animate: boolean) {
   s.running = true;
   const step = (now: number) => {
     s.raf = 0;
-    const goal = bdMetrics, u = clamp01((now - s.t0) / Math.max(1, s.dur)), e = bdEase(u);
+    const goal = bdMetrics, u = clamp((now - s.t0) / Math.max(1, s.dur)), e = bdEase(u);
     s.w = s.fromW + (s.toW - s.fromW) * e; s.h = s.fromH + (s.toH - s.fromH) * e;
     if (u >= 1) { s.w = s.toW; s.h = s.toH; if (goal.open) s.arrived = true; }
     bdDraw(goal);
@@ -211,7 +212,7 @@ const bdHas = (l: any, name: string) =>
 const bdKeep = (l: any) => (bdFilter.f === "me" ? bdToMe(l) : bdFilter.f === "one" ? bdHas(l, bdFilter.name) : true);
 const bdTime = (t: number, long?: boolean) => {
   const d = new Date(t > 1e12 ? t : t * 1000);
-  return long ? d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit", second: "2-digit" }) : d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return long ? d.toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit", second: "2-digit" }) : clockTime(d);
 };
 const bdWho = (name: string) => { const n = bdName(name); return bdIsMe(n) ? "You" : n === "lead" ? "Lead" : n === "all" ? "everyone" : !n || n === "system" || n === "app" ? "fridae" : n; };
 function bdTo(l: any) {
@@ -449,7 +450,7 @@ export function paintBoard(animate = false) {
 
 function bdOpen(on: boolean) {
   if (bdNarrow) bdNarrowOpen = on;
-  else { bdShut = !on; try { localStorage.setItem("board-shut", on ? "0" : "1"); } catch {} }
+  else { bdShut = !on; remember("board-shut", on ? "0" : "1"); }
   paintBoard(true);
   if (on) {
     docEl("bd-panel")?.removeAttribute("inert");
@@ -474,7 +475,13 @@ export function panelOpened(first: Element | null) {
   if (!app.panelFrom) app.panelFrom = document.activeElement;
   if (document.body.classList.contains("pd-open")) (document.querySelector(".app") as any).inert = true;
   else document.querySelectorAll(".stage, #side > :not(.side-foot)").forEach((x: any) => { x.inert = true; });
+  const at = document.activeElement as HTMLElement | null;
   if (first) (first as HTMLElement).focus({ preventScroll: true });
+  else if (at && "selectionStart" in at && at.closest("[inert]")) {
+    // It loses focus and caret anyway, but until then the browser keeps laying out the hidden page to find that caret.
+    at.blur();
+    getSelection()?.removeAllRanges();
+  }
 }
 
 export function panelClosed() {
@@ -520,7 +527,7 @@ export function bindBoardAndGlobalListeners() {
       if (docEl("bd-ac").classList.contains("on") && bdAc.items.length) {
         if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); bdAc.at = (bdAc.at + (e.key === "ArrowDown" ? 1 : -1) + bdAc.items.length) % bdAc.items.length; bdAcPaint(); return; }
         if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); bdPick(bdAc.at); return; }
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeAc(); return; }
+        if (e.key === "Escape") { halt(e); closeAc(); return; }
       }
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); bdPost(); }
     });

@@ -130,17 +130,13 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(seen[0]["pid"], os.getpid())
         self.assertFalse(os.path.exists(lock))
 
-    def test_node_download_url(self):
-        self.assertTrue(engine.node_url("win32", "AMD64").endswith("win-x64.zip"))
-        self.assertTrue(engine.node_url("darwin", "arm64").endswith("darwin-arm64.tar.gz"))
-        self.assertTrue(engine.node_url("darwin", "x86_64").endswith("darwin-x64.tar.gz"))
-        self.assertIn("v22.1.0", engine.node_url("darwin", "arm64", "v22.1.0"))
-        self.assertTrue(engine.node_url("linux", "x86_64").endswith("linux-x64.tar.gz"))
-        self.assertTrue(engine.node_url("linux", "aarch64").endswith("linux-arm64.tar.gz"))
-        with self.assertRaises(EngineError):
-            engine.node_url("linux", "i686")
-        with self.assertRaises(EngineError):
-            engine.node_url("freebsd", "x86_64")
+    def test_the_node_download_for_each_computer(self):
+        for plat, machine, want in (("win32", "AMD64", ("win-x64", "zip")), ("darwin", "arm64", ("darwin-arm64", "tar.gz")), ("darwin", "x86_64", ("darwin-x64", "tar.gz")),
+                                    ("linux", "x86_64", ("linux-x64", "tar.gz")), ("linux", "aarch64", ("linux-arm64", "tar.gz"))):
+            self.assertEqual(engine._platform_key(plat, machine), want)
+        for plat, machine in (("linux", "i686"), ("freebsd", "x86_64")):
+            with self.assertRaises(EngineError):
+                engine._platform_key(plat, machine)
 
     def test_checksum_mismatch_rejected(self):
         f = os.path.join(self.tmp, "a.bin")

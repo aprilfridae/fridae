@@ -3,7 +3,8 @@
 import { api } from "../api";
 import { cell } from "../store";
 import { connectionId, PLATFORMS, type Connection } from "../promos/model";
-import { dayIndex, dayStarts, keepPref, readPref, type WindowDays } from "./usage";
+import { dayIndex, dayStarts, readPref, type WindowDays } from "./usage";
+import { remember } from "../saved";
 
 /* Picks in the Stats rail: "social" is All socials, "social:youtube" one service. */
 export const SOCIAL = "social";
@@ -21,7 +22,7 @@ const add = (a: Tot, x: Partial<Tot>) => {
 const addTo = (map: Record<string, Tot>, key: string, x: Partial<Tot>) => add((map[key] ||= emptyTot()), x);
 
 export const socialMetric = cell<SocialMetric>(readPref("stats_social_metric", ["views", "likes", "posts"], "views"));
-export const setSocialMetric = (m: SocialMetric) => { socialMetric.set(m); keepPref("stats_social_metric", m); };
+export const setSocialMetric = (m: SocialMetric) => { socialMetric.set(m); remember("stats_social_metric", m); };
 export const METRIC_WORD: Record<SocialMetric, string> = { views: "Views", likes: "Likes", posts: "Posts" };
 
 /* 12,482 reads 12.5k: a view count keeps one more figure than a token count does. */

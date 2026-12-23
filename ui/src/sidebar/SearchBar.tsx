@@ -1,7 +1,9 @@
 import type { ComponentChildren } from "preact";
 import { useRef } from "preact/hooks";
+import { stroke } from "../ui/icons";
+import { halt } from "../util";
 
-const SearchIcon = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.6" /><path d="M10.5 10.5 14 14" /></svg>;
+const SearchIcon = stroke(14, 16, 1.5, <><circle cx="7" cy="7" r="4.6" /><path d="M10.5 10.5 14 14" /></>);
 
 type Props = {
   id?: string; label: string; placeholder?: string; clearLabel?: string;
@@ -17,8 +19,7 @@ export function SearchBar(p: Props) {
   const keyDown = (event: KeyboardEvent) => {
     p.onKeyDown?.(event);
     if (event.key === "Escape" && p.value && !event.isComposing && !event.defaultPrevented && !event.cancelBubble) {
-      event.preventDefault();
-      event.stopPropagation();
+      halt(event);
       p.onValue("");
     }
   };

@@ -1,9 +1,11 @@
 /* Types, app catalog, icons, and shared form/row primitives for IntegrationsTab. */
 import type { ComponentChildren, JSX } from "preact";
-import type { ServerAgent, TaskPriority } from "./agents";
-import { FormField, svgIcon } from "./shared";
+import { stroke } from "../ui/icons";
+import { valOf } from "../util";
+import { FormField } from "./shared";
 
 export type McpTransport = "stdio" | "http";
+export type TaskPriority = "urgent" | "high" | "normal" | "low";
 
 export type McpIntegration = {
   id: string;
@@ -17,8 +19,6 @@ export type McpIntegration = {
   url?: string;
   headers?: Record<string, string>;
   agent_ids?: string[];
-  created_at?: number;
-  updated_at?: number;
 };
 
 export type OutboundKind = "discord" | "slack" | "telegram" | "ntfy" | "webhook";
@@ -31,7 +31,6 @@ export type OutboundChannel = {
   url?: string;
   events?: string[];
   agent_ids?: string[];
-  telegram_bot_token?: string;
   telegram_chat_id?: string;
   telegram_inbound?: boolean;
   telegram_agent_id?: string | null;
@@ -43,17 +42,11 @@ export type InboundWebhook = {
   id: string;
   name: string;
   enabled: boolean;
-  secret?: string;
   endpoint_path?: string;
   endpoint?: string;
-  agent_id?: string | null;
   priority?: TaskPriority;
-  project?: string | null;
-  prompt_template?: string;
-  verify_cmd?: string | null;
   hits?: number;
   hit_count?: number;
-  last_hit_at?: number | null;
 };
 
 export type SiteCredential = {
@@ -62,13 +55,9 @@ export type SiteCredential = {
   domain: string;
   login_url?: string;
   username: string;
-  password?: string;
-  has_password?: boolean;
   has_totp?: boolean;
   notes?: string;
   agent_ids?: string[];
-  created_at?: number;
-  updated_at?: number;
 };
 
 export type HooksReply = {
@@ -81,20 +70,12 @@ export type HooksReply = {
   error?: string;
 };
 
-export type IntegrationsTabProps = {
-  machine: string;
-  agents: ServerAgent[];
-  selectedAgentId?: string | null;
-  serverDefaultId?: string;
-};
-
 export type AppCat = "all" | "alerts" | "productivity" | "design" | "dev";
 
 export type AppField = {
   key: string;
   label: string;
   placeholder: string;
-  hint?: string;
   secret?: boolean;
   required?: boolean;
   defaultVal?: string;
@@ -106,7 +87,6 @@ export type McpConfig = {
   command?: string;
   args?: string[];
   envMap?: Record<string, string>;
-  urlField?: string;
   authHeaderField?: string;
   authPrefix?: string;
 };
@@ -116,10 +96,8 @@ export type AppSpec = {
   name: string;
   cat: Exclude<AppCat, "all">;
   kind: "channel" | "mcp" | "local";
-  perBot?: boolean;
   tagline: string;
   whereHint?: string;
-  iconBg?: string;
   fields?: AppField[];
   channelKind?: OutboundKind;
   mcp?: McpConfig;
@@ -139,7 +117,7 @@ export type CredDraft = {
 
 export const DEFAULT_EVENTS = ["done", "failed", "blocked", "circuit_open"];
 
-const ico = (d: JSX.Element) => svgIcon(d, 16, 1.45);
+const ico = (d: JSX.Element) => stroke(16, 16, 1.45, d);
 const globeIcon = ico(<><circle cx="8" cy="8" r="5.5" /><path d="M2.8 8h10.4M8 2.5a8.5 8.5 0 0 1 0 11M8 2.5a8.5 8.5 0 0 0 0 11" /></>);
 
 export const APP_ICONS: Record<string, JSX.Element> = {
@@ -172,11 +150,11 @@ export const APP_ICONS: Record<string, JSX.Element> = {
 
 const channelApp = (
   id: OutboundKind, name: string, tagline: string, whereHint: string, fields: AppField[]
-): AppSpec => ({ id, name, cat: "alerts", kind: "channel", perBot: true, channelKind: id, tagline, whereHint, fields });
+): AppSpec => ({ id, name, cat: "alerts", kind: "channel", channelKind: id, tagline, whereHint, fields });
 
 const mcpApp = (
   id: string, name: string, cat: Exclude<AppCat, "all">, tagline: string, mcp: Omit<McpConfig, "name">,
-  opts?: { perBot?: boolean; whereHint?: string; fields?: AppField[] }
+  opts?: { whereHint?: string; fields?: AppField[] }
 ): AppSpec => ({ id, name, cat, kind: "mcp", tagline, mcp: { name: id, ...mcp }, ...opts });
 
 export const APPS: AppSpec[] = [
@@ -200,7 +178,6 @@ export const APPS: AppSpec[] = [
   mcpApp("gmail", "Gmail", "productivity", "Read, search, draft, and send emails per bot.",
     { transport: "stdio", command: "fridae-mcp-gmail", args: [], envMap: { GMAIL_EMAIL: "email", GMAIL_APP_PASSWORD: "appPassword", GMAIL_OAUTH_CREDENTIALS: "creds" } },
     {
-      perBot: true,
       whereHint: "Google Account → Security → 2-Step Verification → App passwords (myaccount.google.com/apppasswords). Or provide an OAuth JSON path.",
       fields: [
         { key: "email", label: "Gmail Address", placeholder: "you@gmail.com" },
@@ -211,7 +188,6 @@ export const APPS: AppSpec[] = [
   mcpApp("instagram", "Instagram", "productivity", "Posts, insights, comments & publishing per bot.",
     { transport: "stdio", command: "fridae-mcp-instagram", args: [], envMap: { INSTAGRAM_ACCESS_TOKEN: "token", INSTAGRAM_ACCOUNT_ID: "accountId" } },
     {
-      perBot: true,
       whereHint: "Paste a Meta Graph API token for Business/Creator accounts. For personal Instagram accounts or DMs, add a login scoped to that bot under Website Logins below and use Real Chrome.",
       fields: [
         { key: "token", label: "Graph API Access Token", placeholder: "EAAB...", secret: true, required: true },
@@ -221,21 +197,18 @@ export const APPS: AppSpec[] = [
   mcpApp("google-calendar", "Google Calendar", "productivity", "Check events and schedule time.",
     { transport: "stdio", command: "npx", args: ["-y", "@cocal/google-calendar-mcp"], envMap: { GOOGLE_OAUTH_CREDENTIALS: "creds" } },
     {
-      perBot: true,
       whereHint: "Optional path to your Google OAuth credentials JSON on this server.",
       fields: [{ key: "creds", label: "Credentials JSON path (optional)", placeholder: "/home/user/.gmail-mcp/gcp-oauth.keys.json" }],
     }),
   mcpApp("notion", "Notion", "productivity", "Search pages and update notes.",
     { transport: "stdio", command: "npx", args: ["-y", "@notionhq/notion-mcp-server"], envMap: { NOTION_TOKEN: "token" } },
     {
-      perBot: true,
       whereHint: "Create an internal integration at notion.so/my-integrations and copy its secret.",
       fields: [{ key: "token", label: "Integration Secret", placeholder: "ntn_...", secret: true, required: true }],
     }),
   mcpApp("linear", "Linear", "productivity", "Track issues, bugs, and sprints.",
     { transport: "http", authHeaderField: "key", authPrefix: "Bearer " },
     {
-      perBot: true,
       whereHint: "Linear → Settings → API → Personal API keys.",
       fields: [
         { key: "url", label: "Endpoint URL", placeholder: "https://mcp.linear.app/mcp", defaultVal: "https://mcp.linear.app/mcp", required: true },
@@ -246,7 +219,6 @@ export const APPS: AppSpec[] = [
   mcpApp("figma", "Figma", "design", "Inspect frames, styles, and tokens.",
     { transport: "stdio", command: "npx", args: ["-y", "figma-developer-mcp", "--stdio"], envMap: { FIGMA_API_KEY: "token" } },
     {
-      perBot: true,
       whereHint: "Figma → Account Settings → Security → Generate new personal access token.",
       fields: [{ key: "token", label: "Personal Access Token", placeholder: "figd_...", secret: true, required: true }],
     }),
@@ -256,7 +228,6 @@ export const APPS: AppSpec[] = [
   mcpApp("github", "GitHub", "dev", "Issues, PRs, branches, and code.",
     { transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], envMap: { GITHUB_PERSONAL_ACCESS_TOKEN: "token" } },
     {
-      perBot: true,
       whereHint: "GitHub → Settings → Developer settings → Personal access tokens.",
       fields: [{ key: "token", label: "Personal Access Token", placeholder: "ghp_... or github_pat_...", secret: true, required: true }],
     }),
@@ -269,7 +240,6 @@ export const APPS: AppSpec[] = [
   mcpApp("home-assistant", "Home Assistant", "dev", "Control smart-home devices & sensors.",
     { transport: "http", authHeaderField: "token", authPrefix: "Bearer " },
     {
-      perBot: true,
       whereHint: "Home Assistant → Profile → Long-lived access tokens.",
       fields: [
         { key: "url", label: "Server URL", placeholder: "http://homeassistant.local:8123/mcp_server/sse", required: true },
@@ -286,43 +256,17 @@ export const CATS: { id: AppCat; label: string }[] = [
   { id: "dev", label: "Dev & Tools" },
 ];
 
-export const EMPTY_CRED = (agentId = ""): CredDraft => ({
-  editId: null, label: "", domain: "", loginUrl: "", user: "", pass: "", totp: "", notes: "", agentId,
-});
+export const EMPTY_CRED: CredDraft = {
+  editId: null, label: "", domain: "", loginUrl: "", user: "", pass: "", totp: "", notes: "", agentId: "",
+};
 
-const slugify = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-
-export function uniqueMcpName(base: string, existing: McpIntegration[], ownerName?: string): string {
-  const slug = ownerName ? slugify(ownerName) : "";
-  const seed = slug ? `${base}-${slug}` : base;
+export function uniqueMcpName(base: string, existing: McpIntegration[]): string {
   const taken = new Set(existing.map((m) => m.name.toLowerCase()));
-  if (!taken.has(seed.toLowerCase())) return seed;
-  for (let n = 2; n < 99; n++) {
-    const cand = `${seed}-${n}`;
-    if (!taken.has(cand.toLowerCase())) return cand;
-  }
-  return `${seed}-${Date.now() % 1000}`;
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let n = 2; n < 99; n++) if (!taken.has(`${base}-${n}`.toLowerCase())) return `${base}-${n}`;
+  return `${base}-${Date.now() % 1000}`;
 }
 
-export const valOf = (e: Event) => (e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement).value;
-
-export function BotSelectOptions(p: {
-  specialists: ServerAgent[];
-  currentId?: string;
-  emptyLabel: string;
-  emptyLast?: boolean;
-}) {
-  const emptyOpt = <option value="">{p.emptyLabel}</option>;
-  return (
-    <>
-      {!p.emptyLast && emptyOpt}
-      {p.specialists.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-      {p.currentId && !p.specialists.some((a) => a.id === p.currentId) &&
-        <option disabled value={p.currentId}>Restricted</option>}
-      {p.emptyLast && emptyOpt}
-    </>
-  );
-}
 
 export function ConnectedRow(p: {
   dot: string; icon?: JSX.Element; title: ComponentChildren; subtitle: ComponentChildren;
@@ -353,13 +297,8 @@ export function FieldList(p: {
         const fid = f.id || p.prefix + f.key;
         return (
           <FormField key={f.key} id={fid} label={f.label}>
-            {f.secret ? (
-              <input id={fid} type="password" class="field" placeholder={f.placeholder}
-                value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
-            ) : (
-              <input id={fid} type="text" class="field" placeholder={f.placeholder}
-                value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
-            )}
+            <input id={fid} type={(f.secret ? "password" : "text") as "text"} class="field" placeholder={f.placeholder}
+              value={p.vals[f.key] || ""} onInput={(e) => p.onChange(f.key, valOf(e))} />
           </FormField>
         );
       })}

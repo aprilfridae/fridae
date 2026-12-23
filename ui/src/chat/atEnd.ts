@@ -1,5 +1,6 @@
 /* A chat that is at its end stays there while it grows. The page also moves by itself: when the chat gets shorter (a
-   thought folds away) or its window taller, the browser puts it back to the new end. That is not the reader. */
+   thought folds away) or its window taller, the browser puts it back to the new end. That is not the reader, however far from the end it is by the time it is
+   looked at: more may have been written since. */
 type Move = {
   following: boolean;   /* the chat was being kept at its end */
   readerUp: boolean;    /* the reader has just scrolled up */
@@ -10,4 +11,4 @@ type Move = {
 
 /** Whether the browser made this move, so the chat goes on being kept at its end. */
 export const byBrowser = (m: Move): boolean =>
-  m.following && !m.readerUp && (m.sliding || m.gap <= 2 || (m.resized && m.gap <= 4));
+  m.following && !m.readerUp && (m.sliding || m.resized || m.gap <= 2);

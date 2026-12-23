@@ -5,6 +5,7 @@ import { cell } from "../store";
 import { ago, quiet } from "../util";
 import { Group } from "../ui/Group";
 import { whenShown } from "./state";
+import { prName } from "../app/state";
 
 export type Change = {
   id: string; at: number; by: string; chat?: string | null; chat_name?: string; chat_ai?: string;
@@ -44,11 +45,10 @@ async function open(c: Change) {
   if (!r?.ok) { note[c.id] = "That file isn't there any more."; paint(); }
 }
 
-const base = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
 export function title(c: Change) {
   if (c.kind === "profile") return "About you";
   const parts = c.path.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] === "SKILL.md" ? parts[parts.length - 2] || "Skill" : base(c.path).replace(/\.md$/i, "");
+  return parts[parts.length - 1] === "SKILL.md" ? parts[parts.length - 2] || "Skill" : prName(c.path).replace(/\.md$/i, "");
 }
 const NOUN: Record<string, string> = { note: "note", rule: "rule", skill: "skill", profile: "About you" };
 const DID: Record<string, string> = { edit: "edited", patch: "patched", archive: "put away", restore: "restored", trash: "moved to the Trash", undo: "undone" };

@@ -2,11 +2,9 @@
 //! empty start. It is decided once, the first time the app can tell: a brand-new install (no AI signed in, no project
 //! and no chat) gets the card, and any other install never does. The answer is kept in the settings file
 //! (`first_run`: "open" while the card shows, "done" once it is finished or skipped), so the card goes away for good.
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::{Value, json};
-
-use crate::{agents, opencode, paths, projects};
+use crate::prelude::*;
+use crate::opencode;
 
 const KEY: &str = "first_run";
 static DONE: AtomicBool = AtomicBool::new(false);
@@ -18,7 +16,7 @@ fn existing_chats() -> usize {
     saved + agents::agents().iter().filter(|a| a.has_messages()).count()
 }
 
-pub(crate) fn open_in(cfg: &serde_json::Map<String, Value>) -> bool {
+pub(crate) fn open_in(cfg: &Object) -> bool {
     if !cfg!(test) && DONE.load(Ordering::Relaxed) {
         return false;
     }
@@ -44,7 +42,7 @@ pub(crate) fn open_in(cfg: &serde_json::Map<String, Value>) -> bool {
 #[cfg(test)]
 pub fn open() -> bool { open_in(&paths::load_config_arc()) }
 
-fn finish_in(cfg: &mut serde_json::Map<String, Value>) {
+fn finish_in(cfg: &mut Object) {
     cfg.insert(KEY.into(), json!("done"));
     cfg.entry(paths::AUTONOMOUS_AGENTS_KEY).or_insert(json!(false));
 }
@@ -83,7 +81,7 @@ fn brand_new(s: &Seen) -> Option<bool> {
         if v["offered"] != true || !s.installed.contains(&id.as_str()) {
             continue;
         }
-        match v["state"].as_str() {
+        match v.str("state") {
             Some("in") => return Some(false),
             Some("out") => {}
             _ if v["checked"] != true => known = false,

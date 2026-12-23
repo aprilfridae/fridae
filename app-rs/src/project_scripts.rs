@@ -11,30 +11,21 @@
 //!   background), `on_chat_settled` stops `stopOnSettle` scripts and starts `runOnSettle` ones in a worktree, and
 //!   `stop_for_chat` ends every script a deleted chat left running.
 
-use std::{
-    collections::{HashMap, VecDeque},
-    fs,
-    io::{BufRead, BufReader},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Arc, LazyLock, Mutex, OnceLock},
-    thread,
-    time::{Duration, Instant},
-};
+use std::io::{BufRead, BufReader};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
-use crate::paths::Start;
+use crate::prelude::*;
+use crate::store_util::dashed;
 
 pub const MAX_SCRIPTS: usize = 50;
 pub const MAX_NAME: usize = 60;
 pub const MAX_COMMAND: usize = 2000;
 pub const MAX_OUTPUT_LINES: usize = 200;
 const MAX_RUNS: usize = 40;
-const RUN_TIMEOUT: Duration = Duration::from_secs(300);
-const POLL_EVERY: Duration = Duration::from_millis(1500);
+const RUN_TIMEOUT: Duration = secs(300);
+const POLL_EVERY: Duration = millis(1500);
 
 static LOCAL_LOCK: Mutex<()> = Mutex::new(());
 
@@ -80,31 +71,17 @@ fn valid_icon(icon: &str) -> String {
 }
 
 fn slugify(raw: &str) -> String {
-    let mut out = String::new();
-    for c in raw.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    let cut: String = trimmed.chars().take(48).collect();
-    let cut = cut.trim_matches('-');
-    if cut.is_empty() { "script".into() } else { cut.to_string() }
-}
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    s.chars().take(max).collect()
+    let id = clamp_chars(&dashed(raw).to_ascii_lowercase(), 48);
+    if id.is_empty() { "script".into() } else { id.trim_end_matches('-').into() }
 }
 
 impl ProjectScript {
     fn normalized(mut self, source: Option<&str>) -> ProjectScript {
-        self.name = truncate_chars(self.name.trim(), MAX_NAME).trim().to_string();
+        self.name = clamp_chars(self.name.trim(), MAX_NAME).trim().to_string();
         if self.name.is_empty() {
             self.name = "Script".into();
         }
-        self.command = truncate_chars(self.command.trim(), MAX_COMMAND).trim().to_string();
+        self.command = clamp_chars(self.command.trim(), MAX_COMMAND).trim().to_string();
         self.icon = valid_icon(self.icon.trim());
         self.id = self.id.trim().to_string();
         if self.id.is_empty() {
@@ -112,7 +89,7 @@ impl ProjectScript {
         }
         self.preview_url = self.preview_url.and_then(|u| {
             let u = u.trim().to_string();
-            (!u.is_empty()).then(|| truncate_chars(&u, 500))
+            (!u.is_empty()).then(|| clamp_chars(&u, 500))
         });
         if let Some(src) = source {
             self.source = Some(src.to_string());
@@ -155,12 +132,12 @@ fn local_path() -> PathBuf {
     }
     #[cfg(not(test))]
     {
-        crate::paths::PATHS.work.join("project-scripts.json")
+        paths::PATHS.work.join("project-scripts.json")
     }
 }
 
 fn local_key(project: &Path) -> String {
-    fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()).display().to_string()
+    fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf()).shown()
 }
 
 fn read_local_unlocked() -> HashMap<String, Vec<ProjectScript>> {
@@ -171,14 +148,14 @@ fn read_local_unlocked() -> HashMap<String, Vec<ProjectScript>> {
         .unwrap_or_default()
 }
 
-fn write_local_unlocked(map: &HashMap<String, Vec<ProjectScript>>) -> Result<(), String> {
+fn write_local_unlocked(map: &HashMap<String, Vec<ProjectScript>>) -> Result {
     let path = local_path();
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("Could not save local scripts: {e}"))?;
+        fs::create_dir_all(dir).context("Could not save local scripts")?;
     }
     let tmp = path.with_extension("json.tmp");
-    let text = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-    fs::write(&tmp, text).map_err(|e| format!("Could not save local scripts: {e}"))?;
+    let text = serde_json::to_string_pretty(map).str_err()?;
+    fs::write(&tmp, text).context("Could not save local scripts")?;
     if let Err(e) = fs::rename(&tmp, &path) {
         let _ = fs::remove_file(&path);
         fs::rename(&tmp, &path).map_err(|_| format!("Could not save local scripts: {e}"))?;
@@ -188,13 +165,13 @@ fn write_local_unlocked(map: &HashMap<String, Vec<ProjectScript>>) -> Result<(),
 
 fn local_for(project: &Path) -> Vec<ProjectScript> {
     let key = local_key(project);
-    let _guard = LOCAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock(&LOCAL_LOCK);
     read_local_unlocked().remove(&key).unwrap_or_default()
 }
 
-fn save_local_script(project: &Path, script: ProjectScript) -> Result<(), String> {
+fn save_local_script(project: &Path, script: ProjectScript) -> Result {
     let key = local_key(project);
-    let _guard = LOCAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock(&LOCAL_LOCK);
     let mut map = read_local_unlocked();
     let list = map.entry(key).or_default();
     if let Some(pos) = list.iter().position(|s| s.id == script.id) {
@@ -209,9 +186,9 @@ fn save_local_script(project: &Path, script: ProjectScript) -> Result<(), String
     write_local_unlocked(&map)
 }
 
-fn remove_local_script(project: &Path, id: &str) -> Result<bool, String> {
+fn remove_local_script(project: &Path, id: &str) -> Result<bool> {
     let key = local_key(project);
-    let _guard = LOCAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock(&LOCAL_LOCK);
     let mut map = read_local_unlocked();
     let Some(list) = map.get_mut(&key) else { return Ok(false) };
     let before = list.len();
@@ -279,8 +256,8 @@ fn list_scripts_for(project: &Path, worktree_folder: &Path) -> (Vec<ProjectScrip
 /// A port-matching pattern compiled once and kept by its source text (`None` if it cannot compile), so a run's
 /// output polling never builds the same regex twice.
 fn cached_regex(pattern: &str) -> Option<Regex> {
-    static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(Default::default);
+    let mut cache = lock(&CACHE);
     cache.entry(pattern.to_string()).or_insert_with(|| Regex::new(pattern).ok()).clone()
 }
 
@@ -363,7 +340,7 @@ where
 #[cfg(target_os = "linux")]
 fn socket_ports(pid: u32) -> Vec<u16> {
     let pids = tree_pids(pid);
-    let mut inodes = std::collections::HashSet::new();
+    let mut inodes = HashSet::new();
     for p in pids {
         if let Ok(fds) = fs::read_dir(format!("/proc/{p}/fd")) {
             for fd in fds.flatten() {
@@ -413,36 +390,19 @@ fn socket_ports(_pid: u32) -> Vec<u16> {
     Vec::new()
 }
 
-/// `pid`, its descendants by PPID and every process in its process group (POSIX `/proc/<p>/stat`).
+/// `root`, everything below it and every process in their groups.
 #[cfg(target_os = "linux")]
 fn tree_pids(root: u32) -> Vec<u32> {
-    use std::collections::{HashMap, HashSet};
-    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut groups: HashMap<u32, Vec<u32>> = HashMap::new();
-    let Ok(entries) = fs::read_dir("/proc") else { return vec![root] };
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
-        let Ok(text) = fs::read_to_string(entry.path().join("stat")) else { continue };
-        let Some(after_comm) = text.rfind(')').map(|i| &text[i + 1..]) else { continue };
-        // after ")": state, ppid, pgrp, ...
-        let mut fields = after_comm.split_whitespace();
-        let _state = fields.next();
-        let Some(ppid) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        let Some(pgrp) = fields.next().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        children.entry(ppid).or_default().push(pid);
-        groups.entry(pgrp).or_default().push(pid);
-    }
+    let all: Vec<_> = crate::procs::all().collect();
     let mut pids = vec![root];
-    let mut seen = HashSet::from([root]);
-    let mut i = 0;
-    while i < pids.len() {
-        let cur = pids[i];
-        for &p in children.get(&cur).into_iter().flatten().chain(groups.get(&cur).into_iter().flatten()) {
-            if seen.insert(p) {
-                pids.push(p);
+    let mut at = 0;
+    while let Some(&above) = pids.get(at) {
+        for p in &all {
+            if (p.parent == above || p.group == above) && !pids.contains(&p.pid) {
+                pids.push(p.pid);
             }
         }
-        i += 1;
+        at += 1;
     }
     pids
 }
@@ -465,12 +425,12 @@ pub(crate) fn running_under(tree: &Path) -> bool {
     })
 }
 
-fn lock_runs() -> std::sync::MutexGuard<'static, RunMap> {
-    runs().lock().unwrap_or_else(|e| e.into_inner())
+fn lock_runs() -> MutexGuard<'static, RunMap> {
+    lock(&runs())
 }
 
 fn emit_fields(project: &str, chat_id: Option<&str>, run_id: &str, status: &str, ports: &[u16]) {
-    crate::agents::BUS.put(
+    agents::BUS.put(
         "project_scripts",
         json!({
             "project": project,
@@ -483,7 +443,7 @@ fn emit_fields(project: &str, chat_id: Option<&str>, run_id: &str, status: &str,
 }
 
 fn snapshot_of(arc: &Arc<Mutex<ScriptRun>>) -> ScriptRun {
-    arc.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    lock(&arc).clone()
 }
 
 fn emit_arc(arc: &Arc<Mutex<ScriptRun>>) {
@@ -492,7 +452,7 @@ fn emit_arc(arc: &Arc<Mutex<ScriptRun>>) {
 }
 
 fn push_output(arc: &Arc<Mutex<ScriptRun>>, line: &str) {
-    let mut r = arc.lock().unwrap_or_else(|e| e.into_inner());
+    let mut r = lock(&arc);
     if r.output.len() >= MAX_OUTPUT_LINES {
         r.output.pop_front();
     }
@@ -505,7 +465,7 @@ fn prune_finished(map: &mut RunMap) {
         let oldest = map
             .iter()
             .filter_map(|(id, arc)| {
-                let r = arc.lock().unwrap_or_else(|e| e.into_inner());
+                let r = lock(&arc);
                 (r.status != "running").then(|| (id.clone(), r.ended_at.unwrap_or(r.started_at)))
             })
             .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -521,9 +481,9 @@ fn prune_finished(map: &mut RunMap) {
 fn poll_ports(arc: Arc<Mutex<ScriptRun>>, run_id: String) {
     let mut output_ports = OutputPorts::default();
     loop {
-        thread::sleep(POLL_EVERY);
+        sleep(POLL_EVERY);
         let (pid, mut ports) = {
-            let r = arc.lock().unwrap_or_else(|e| e.into_inner());
+            let r = lock(&arc);
             if r.status != "running" {
                 break;
             }
@@ -538,7 +498,7 @@ fn poll_ports(arc: Arc<Mutex<ScriptRun>>, run_id: String) {
         }
         ports.sort_unstable();
         let changed = {
-            let mut r = arc.lock().unwrap_or_else(|e| e.into_inner());
+            let mut r = lock(&arc);
             if r.status == "running" && r.ports != ports {
                 r.ports = ports;
                 true
@@ -553,15 +513,15 @@ fn poll_ports(arc: Arc<Mutex<ScriptRun>>, run_id: String) {
     }
 }
 
-fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option<&str>, branch: Option<&str>) -> Result<String, String> {
+fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option<&str>, branch: Option<&str>) -> Result<String> {
     let command = script.command.trim();
     if command.is_empty() {
-        return Err("This script has no command.".into());
+        bail!("This script has no command.");
     }
     if !cwd.is_dir() {
-        return Err(format!("The folder {} isn't there.", cwd.display()));
+        bail!("The folder {} isn't there.", cwd.display());
     }
-    let run_id = format!("sr-{}", crate::paths::random_hex(8));
+    let run_id = format!("sr-{}", paths::random_hex(8));
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", command]);
@@ -576,12 +536,10 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
         .env("FRIDAE_WORKTREE_PATH", cwd)
         .env("FRIDAE_BRANCH", branch.unwrap_or(""))
         .env("FRIDAE_CHAT_ID", chat_id.unwrap_or(""))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    crate::paths::quiet(&mut cmd);
-    crate::paths::own_group(&mut cmd);
-    let mut child = cmd.start().map_err(|e| format!("Could not start the script: {e}"))?;
+        .captured();
+    paths::quiet(&mut cmd);
+    paths::own_group(&mut cmd);
+    let mut child = cmd.start().context("Could not start the script")?;
     let pid = child.id();
 
     let run = ScriptRun {
@@ -589,15 +547,15 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
         script_id: script.id.clone(),
         name: script.name.clone(),
         icon: script.icon.clone(),
-        project: project.display().to_string(),
-        cwd: cwd.display().to_string(),
-        chat_id: chat_id.map(str::to_string),
-        branch: branch.map(str::to_string),
+        project: project.shown(),
+        cwd: cwd.shown(),
+        chat_id: chat_id.owned(),
+        branch: branch.owned(),
         command: command.to_string(),
         pid: Some(pid),
         status: "running".into(),
         exit_code: None,
-        started_at: crate::paths::now_secs(),
+        started_at: paths::now_secs(),
         ended_at: None,
         ports: Vec::new(),
         preview_url: script.preview_url.clone(),
@@ -649,12 +607,12 @@ fn spawn_run(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option
         let success = status.as_ref().is_ok_and(|s| s.success());
         let code = status.as_ref().ok().and_then(|s| s.code());
         let (snapshot, was_running) = {
-            let mut r = wait_arc.lock().unwrap_or_else(|e| e.into_inner());
+            let mut r = lock(&wait_arc);
             let was_running = r.status == "running";
             r.exit_code = code;
             if was_running {
                 r.status = if success { "ok".into() } else { "failed".into() };
-                r.ended_at = Some(crate::paths::now_secs());
+                r.ended_at = Some(paths::now_secs());
                 let lines: Vec<String> = r.output.iter().cloned().collect();
                 let mut ports = r.ports.clone();
                 for p in detect_ports(None, lines.iter().map(String::as_str)) {
@@ -686,8 +644,8 @@ fn list_runs(project: &str) -> Vec<ScriptRun> {
         let map = lock_runs();
         map.values()
             .filter(|arc| {
-                let r = arc.lock().unwrap_or_else(|e| e.into_inner());
-                project.is_empty() || crate::projects::same(&r.project, project)
+                let r = lock(&arc);
+                project.is_empty() || projects::same(&r.project, project)
             })
             .cloned()
             .collect()
@@ -701,16 +659,16 @@ fn list_runs(project: &str) -> Vec<ScriptRun> {
 pub fn stop_run(run_id: &str) -> bool {
     let Some(arc) = ({ lock_runs().get(run_id).cloned() }) else { return false };
     let (pid, snapshot) = {
-        let mut r = arc.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = lock(&arc);
         if r.status != "running" {
             return false;
         }
         r.status = "stopped".into();
-        r.ended_at = Some(crate::paths::now_secs());
+        r.ended_at = Some(paths::now_secs());
         (r.pid, r.clone())
     };
     if let Some(pid) = pid {
-        crate::paths::end_trees(&[pid]);
+        paths::end_trees(&[pid]);
         crate::procs::forget(pid);
     }
     emit_fields(&snapshot.project, snapshot.chat_id.as_deref(), &snapshot.run_id, &snapshot.status, &snapshot.ports);
@@ -728,16 +686,16 @@ fn wait_run(run_id: &str, timeout: Duration) -> Option<ScriptRun> {
             stop_run(run_id);
             return get_run(run_id);
         }
-        thread::sleep(Duration::from_millis(40));
+        sleep(millis(40));
     }
 }
 
-fn run_and_wait(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option<&str>, branch: Option<&str>, timeout: Duration) -> Result<ScriptRun, String> {
+fn run_and_wait(project: &Path, cwd: &Path, script: &ProjectScript, chat_id: Option<&str>, branch: Option<&str>, timeout: Duration) -> Result<ScriptRun> {
     let run_id = spawn_run(project, cwd, script, chat_id, branch)?;
     wait_run(&run_id, timeout).ok_or_else(|| "The script run disappeared.".to_string())
 }
 
-fn setup_summary(script: &ProjectScript, result: Result<ScriptRun, String>) -> String {
+fn setup_summary(script: &ProjectScript, result: Result<ScriptRun>) -> String {
     match result {
         Ok(r) if r.status == "ok" => format!("Ran setup script '{}'", script.name),
         Ok(r) => {
@@ -777,18 +735,7 @@ pub fn on_worktree_created(project: &Path, worktree_folder: &Path, chat_id: Opti
 /// When a chat settles: stop its running `stopOnSettle` scripts, and in a worktree run its `runOnSettle` scripts
 /// sequentially in the background.
 pub fn on_chat_settled(chat_id: &str, project: Option<&Path>, worktree_folder: Option<&Path>, is_worktree: bool) {
-    let to_stop: Vec<String> = {
-        let map = lock_runs();
-        map.iter()
-            .filter_map(|(id, arc)| {
-                let r = arc.lock().unwrap_or_else(|e| e.into_inner());
-                (r.status == "running" && r.chat_id.as_deref() == Some(chat_id) && r.stop_on_settle).then(|| id.clone())
-            })
-            .collect()
-    };
-    for id in to_stop {
-        stop_run(&id);
-    }
+    stop_runs(chat_id, |r| r.stop_on_settle);
     if !is_worktree {
         return;
     }
@@ -802,21 +749,15 @@ pub fn on_chat_settled(chat_id: &str, project: Option<&Path>, worktree_folder: O
     });
 }
 
-/// Stop every running script started by this chat (when the chat is deleted).
-pub fn stop_for_chat(chat_id: &str) {
-    let to_stop: Vec<String> = {
-        let map = lock_runs();
-        map.iter()
-            .filter_map(|(id, arc)| {
-                let r = arc.lock().unwrap_or_else(|e| e.into_inner());
-                (r.status == "running" && r.chat_id.as_deref() == Some(chat_id)).then(|| id.clone())
-            })
-            .collect()
-    };
-    for id in to_stop {
-        stop_run(&id);
-    }
+/// Stops the running scripts this chat started, of those that `which` picks.
+fn stop_runs(chat_id: &str, which: fn(&ScriptRun) -> bool) {
+    let picked = |run: &ScriptRun| run.status == "running" && run.chat_id.as_deref() == Some(chat_id) && which(run);
+    let ids: Vec<String> = lock_runs().iter().filter(|(_, run)| picked(&lock(run))).map(|(id, _)| id.clone()).collect();
+    for id in ids { stop_run(&id); }
 }
+
+/// Stop every running script started by this chat (when the chat is deleted).
+pub fn stop_for_chat(chat_id: &str) { stop_runs(chat_id, |_| true); }
 
 // ------------------------------------------------------------------------------------------------ HTTP API
 
@@ -827,7 +768,7 @@ fn api_get_for(project: &Path, project_str: &str) -> Value {
 }
 
 /// `GET /api/project-scripts?project=...&chat=...`
-pub fn api_get(project: &str, _chat: Option<&str>) -> Value {
+pub fn api_get(project: &str) -> Value {
     let project = project.trim();
     if project.is_empty() {
         return json!({"ok": true, "scripts": [], "runs": [], "config_file": null});
@@ -836,115 +777,113 @@ pub fn api_get(project: &str, _chat: Option<&str>) -> Value {
 }
 
 fn body_run(body: &Value) -> Value {
-    let project = body["project"].as_str().unwrap_or("").trim();
+    let project = body.text("project").trim();
     if project.is_empty() {
-        return json!({"ok": false, "error": "No project folder was given."});
+        return err_json("No project folder was given.");
     }
-    let script_id = body["scriptId"]
-        .as_str()
-        .or_else(|| body["script_id"].as_str())
-        .or_else(|| body["id"].as_str())
+    let script_id = body.str("scriptId")
+        .or_else(|| body.str("script_id"))
+        .or_else(|| body.str("id"))
         .unwrap_or("")
         .trim();
     if script_id.is_empty() {
-        return json!({"ok": false, "error": "No script was chosen."});
+        return err_json("No script was chosen.");
     }
     let project_path = Path::new(project);
-    let cwd = body["cwd"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| project_path.to_path_buf());
+    let cwd = body.filled("cwd").map(PathBuf::from).unwrap_or_else(|| project_path.to_path_buf());
     let (scripts, _) = list_scripts_for(project_path, &cwd);
     let Some(script) = scripts.into_iter().find(|s| s.id == script_id) else {
-        return json!({"ok": false, "error": "That script is no longer in the project's scripts."});
+        return err_json("That script is no longer in the project's scripts.");
     };
-    let chat_id = body["chat"].as_str().map(str::trim).filter(|s| !s.is_empty());
-    let branch = body["branch"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let chat_id = body.filled("chat");
+    let branch = body.filled("branch");
     match spawn_run(project_path, &cwd, &script, chat_id, branch) {
         Ok(run_id) => {
             let run = get_run(&run_id);
             json!({"ok": true, "run_id": run_id, "run": run})
         }
-        Err(e) => json!({"ok": false, "error": e}),
+        Err(e) => err_json(e),
     }
 }
 
 fn body_save(body: &Value) -> Value {
-    let project = body["project"].as_str().unwrap_or("").trim();
+    let project = body.text("project").trim();
     if project.is_empty() {
-        return json!({"ok": false, "error": "No project folder was given."});
+        return err_json("No project folder was given.");
     }
     let path = Path::new(project);
     let remove = body["remove"].as_bool() == Some(true) || body["delete"].as_bool() == Some(true);
     if remove {
-        let id = body["id"]
-            .as_str()
-            .or_else(|| body["scriptId"].as_str())
-            .or_else(|| body["script"]["id"].as_str())
+        let id = body.str("id")
+            .or_else(|| body.str("scriptId"))
+            .or_else(|| body["script"].str("id"))
             .unwrap_or("")
             .trim();
         if id.is_empty() {
-            return json!({"ok": false, "error": "No script was chosen."});
+            return err_json("No script was chosen.");
         }
         match remove_local_script(path, id) {
             Ok(_) => return api_get_for(path, project),
-            Err(e) => return json!({"ok": false, "error": e}),
+            Err(e) => return err_json(e),
         }
     }
     let raw = &body["script"];
     if !raw.is_object() {
-        return json!({"ok": false, "error": "No script was given."});
+        return err_json("No script was given.");
     }
     let Ok(script) = serde_json::from_value::<ProjectScript>(raw.clone()) else {
-        return json!({"ok": false, "error": "That script could not be read."});
+        return err_json("That script could not be read.");
     };
     let mut script = script.normalized(Some("local"));
     script.source = Some("local".into());
     if script.command.is_empty() {
-        return json!({"ok": false, "error": "A script needs a command."});
+        return err_json("A script needs a command.");
     }
     match save_local_script(path, script) {
         Ok(()) => api_get_for(path, project),
-        Err(e) => json!({"ok": false, "error": e}),
+        Err(e) => err_json(e),
     }
 }
 
 fn body_clear(body: &Value) -> Value {
     let mut map = lock_runs();
-    if let Some(id) = body["runId"].as_str().or_else(|| body["run_id"].as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(id) = body.str("runId").or_else(|| body.str("run_id")).trimmed() {
         map.remove(id);
         return json!({"ok": true});
     }
-    let project = body["project"].as_str().unwrap_or("").trim();
+    let project = body.text("project").trim();
     map.retain(|_, arc| {
-        let r = arc.lock().unwrap_or_else(|e| e.into_inner());
-        r.status == "running" || (!project.is_empty() && !crate::projects::same(&r.project, project))
+        let r = lock(&arc);
+        r.status == "running" || (!project.is_empty() && !projects::same(&r.project, project))
     });
     json!({"ok": true})
 }
 
 /// `POST /api/project-scripts` with `action`: `"run"`, `"stop"`, `"logs"`, `"save"` or `"clear"`.
 pub fn api_post(body: &Value) -> Value {
-    match body["action"].as_str().unwrap_or("") {
+    match body.text("action") {
         "run" => body_run(body),
         "stop" => {
-            let id = body["runId"].as_str().or_else(|| body["run_id"].as_str()).unwrap_or("").trim();
+            let id = body.str("runId").or_else(|| body.str("run_id")).unwrap_or("").trim();
             if id.is_empty() {
-                return json!({"ok": false, "error": "No run was given."});
+                return err_json("No run was given.");
             }
             if stop_run(id) {
                 json!({"ok": true, "run": get_run(id)})
             } else {
-                json!({"ok": false, "error": "That script isn't running."})
+                err_json("That script isn't running.")
             }
         }
         "logs" => {
-            let id = body["runId"].as_str().or_else(|| body["run_id"].as_str()).unwrap_or("").trim();
+            let id = body.str("runId").or_else(|| body.str("run_id")).unwrap_or("").trim();
             match get_run(id) {
                 Some(r) => json!({"ok": true, "run_id": r.run_id, "status": r.status, "ports": r.ports, "output": r.output}),
-                None => json!({"ok": false, "error": "That run is gone."}),
+                None => err_json("That run is gone."),
             }
         }
         "save" => body_save(body),
         "clear" => body_clear(body),
-        _ => json!({"ok": false, "error": "Unknown action."}),
+        _ => err_json("Unknown action."),
     }
 }
 
@@ -1037,7 +976,7 @@ mod tests {
         }));
         assert_eq!(r["ok"], true, "{r}");
 
-        let r = api_get(&project, None);
+        let r = api_get(&project);
         let scripts = r["scripts"].as_array().unwrap();
         assert_eq!(scripts.len(), 3);
         let dev = scripts.iter().find(|s| s["id"] == "dev").unwrap();
@@ -1146,7 +1085,7 @@ mod tests {
         assert_eq!(done.ports, vec![4321]);
         assert_eq!(done.script_id, script_id);
         assert!(done.ended_at.is_some());
-        assert_eq!(api_get(&project, None)["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(api_get(&project)["runs"].as_array().unwrap().len(), 1);
         let _ = api_post(&json!({"action": "save", "project": project, "remove": true, "id": script_id}));
         let _ = api_post(&json!({"action": "clear", "runId": run_id}));
     }
@@ -1267,8 +1206,9 @@ mod tests {
         let expected = format!("{}|{}|{}|{}", worktree.display(), dir.display(), "fridae/setup-test", "chat-setup");
         assert_eq!(env.trim_end(), expected);
         // The asynchronous script runs in the background.
-        assert!(wait_until(6000, || worktree.join("boot-marker.txt").is_file()), "async setup script wrote its marker");
-        assert_eq!(fs::read_to_string(worktree.join("boot-marker.txt")).unwrap().trim(), "booted");
+        // (the file is there a moment before its words are)
+        let said = || fs::read_to_string(worktree.join("boot-marker.txt")).unwrap_or_default();
+        assert!(wait_until(6000, || said().trim() == "booted"), "async setup script wrote its marker: {:?}", said());
         // A script without runOnWorktreeCreate did not run.
         thread::sleep(Duration::from_millis(150));
         assert!(!worktree.join("never-marker.txt").exists());

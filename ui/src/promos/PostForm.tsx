@@ -68,7 +68,7 @@ export function PostForm({ card, posts, preset, onDone }: { card: Card; posts: P
           const note = state === "posted" ? "Posted" : state === "scheduled" ? "Scheduled" : state === "posting" ? "Posting…" : !connectionReady(a) ? (a.expired ? "Sign-in expired" : "Not connected") : "";
           return (
             <div class={"sh-acct" + (ok ? "" : " off")} key={id}>
-              <button type="button" role="checkbox" aria-checked={on ? "true" : "false"} disabled={!ok} data-acct={id} onClick={() => toggle(id)}
+              <button type="button" role="checkbox" aria-checked={on} disabled={!ok} data-acct={id} onClick={() => toggle(id)}
                 title={ok ? PLATFORM_POST[a.platform] || platformName(a.platform) : `${platformName(a.platform)} ${handleOf(a)}: ${note.toLowerCase()}`}>
                 <span class="sh-box" aria-hidden="true">{on && Check}</span>
                 <span class="sh-acct-mark" aria-hidden="true"><PlatformIcon id={a.platform} size={14} /></span>

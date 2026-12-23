@@ -1,12 +1,13 @@
 import { store } from "../store";
-import { still } from "../motion";
+import { clamp, still } from "../util";
+import { remember, remembered } from "../saved";
 
 export const MIN = 200, MAX = 480, BASE = 260;
 const SIDE_ANIM_MS = 260;
 let w = BASE, drawnW = BASE, animRaf = 0, rootSyncTimer: any = 0;
 export const sideW = () => w;
 
-const clampW = (v: number) => Math.max(MIN, Math.min(MAX, Math.round(v)));
+const clampW = (v: number) => clamp(Math.round(v), MIN, MAX);
 const fmtPx = (px: number) => (Math.round(px * 100) / 100) + "px";
 
 function setLiveEl(el: HTMLElement | null, val: string) {
@@ -28,7 +29,6 @@ function applyLiveW(px: number) {
   if (b) {
     if (b.classList.contains("setup")) setLiveEl(document.getElementById("sd"), val);
     else if (b.classList.contains("usage")) setLiveEl(document.getElementById("ud"), val);
-    else if (b.classList.contains("routines")) setLiveEl(document.getElementById("rd"), val);
     if (document.documentElement.dataset.transparent === "1") setLiveEl(b, val);
   }
 }
@@ -44,7 +44,6 @@ function commitRootW(px: number, deferRoot = false) {
   setLiveEl(document.querySelector<HTMLElement>(".app"), val);
   setLiveEl(document.getElementById("sd"), val);
   setLiveEl(document.getElementById("ud"), val);
-  setLiveEl(document.getElementById("rd"), val);
   if (document.body && document.documentElement.dataset.transparent === "1") setLiveEl(document.body, val);
   clearTimeout(rootSyncTimer);
   if (deferRoot && typeof setTimeout === "function") {
@@ -76,13 +75,9 @@ export function setSideW(v: number, keep?: boolean, smooth?: boolean, deferRoot?
   const prev = drawnW;
   w = clampW(v);
   store.set({ sideW: w });
-  if (keep) {
-    try {
-      if (w === BASE) localStorage.removeItem("side-w");
-      else localStorage.setItem("side-w", String(w));
-    } catch {}
-  }
-  if (!smooth || still() || Math.abs(w - prev) < 0.5 || typeof requestAnimationFrame !== "function") {
+  if (keep) remember("side-w", w === BASE ? null : w);
+  const reduced = still();
+  if (!smooth || reduced || Math.abs(w - prev) < 0.5 || typeof requestAnimationFrame !== "function") {
     commitRootW(w, !!deferRoot);
     return;
   }
@@ -103,5 +98,4 @@ export function setSideW(v: number, keep?: boolean, smooth?: boolean, deferRoot?
   animRaf = requestAnimationFrame(step);
 }
 
-setSideW(BASE);
-try { const v = parseInt(localStorage.getItem("side-w") || "", 10); if (v) setSideW(v); } catch {}
+setSideW(parseInt(remembered("side-w") || "", 10) || BASE);

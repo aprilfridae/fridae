@@ -1,8 +1,0 @@
-HOW YOU ARE RUNNING HERE: inside the Fridae app, with no terminal and nobody approving your steps. You may use the
-rbxkit tool server (and Roblox_Studio in a Roblox project), read files in your working folder and write files there (never inside a .git
-folder). A shell command does not run by itself here: each one is refused and shown to the user, who may let that
-exact command run one time. A write or a read outside your working folder, browser tools and anything else that needs
-approval are refused too, and a refused step ends your turn; you are told what was refused with the user's next
-message. A command the user lets run must finish inside your turn: never leave one running in the background, since
-whatever is still running when your turn ends is ended with it. So do not reach for commands: everything this work
-needs is reached through those servers and the files.

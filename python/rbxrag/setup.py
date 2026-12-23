@@ -1,5 +1,5 @@
 """Idempotent knowledge-index setup steps: models, ollama-install, ollama-pull, qdrant-install."""
-import hashlib, http.client, inspect, json, os, platform, shutil, subprocess, sys, tarfile, time, urllib.error, urllib.request
+import inspect, json, os, platform, shutil, subprocess, sys, tarfile, time, urllib.error, urllib.request
 
 import rbxpaths
 from rbxrag import models
@@ -34,12 +34,6 @@ def _arch():
 def qdrant_url(arch=None):
     return "https://github.com/qdrant/qdrant/releases/download/%s/%s" % (QDRANT_VERSION, QDRANT_ASSET[arch or _arch()])
 
-def sha256_of(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 # ------------------------------------------------------------------ helpers
@@ -53,29 +47,7 @@ def http_json(url, body=None, timeout=2.0):
         return None
 
 def download(url, dest, on_fraction=None, timeout=60):
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    part = dest + ".part"
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(part, "wb") as f:
-            total, got = int(r.headers.get("Content-Length") or 0), 0
-            for chunk in iter(lambda: r.read(1 << 20), b""):
-                f.write(chunk)
-                got += len(chunk)
-                if on_fraction and total:
-                    on_fraction(min(1.0, got / total))
-        if total and got != total:
-            raise SetupError("The download of %s stopped early (%d of %d bytes). Try again." % (url, got, total))
-        rbxpaths.replace(part, dest)
-    except SetupError:
-        rbxpaths.rm_quiet(part)
-        raise
-    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
-        rbxpaths.rm_quiet(part)
-        raise SetupError("Could not download %s: %s. Check the internet connection and try again." % (url, e))
-    except BaseException:
-        rbxpaths.rm_quiet(part)
-        raise
+    rbxpaths.download(url, dest, SetupError, url, "The download of " + url, USER_AGENT, on_fraction, timeout)
 
 def fastembed_download(kind, name, cache_dir):
     models.load_fastembed(kind, name, cache_dir, local_only=False, lazy=True)
@@ -236,7 +208,7 @@ def step_qdrant_install(mode, data, progress, fetch=download, url=None, sha256=N
     try:
         progress("qdrant-install: download", 0.0)
         fetch(url, dest, lambda f: progress("qdrant-install: download", f))
-        if sha256_of(dest) != want:
+        if rbxpaths.sha256_of(dest) != want:
             raise SetupError("The Qdrant download does not match its published checksum, so it was deleted and not "
                              "installed. Try again.")
         os.makedirs(os.path.dirname(out), exist_ok=True)

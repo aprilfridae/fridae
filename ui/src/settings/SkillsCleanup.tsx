@@ -2,7 +2,7 @@
 import { useEffect } from "preact/hooks";
 import { api } from "../api";
 import { cell } from "../store";
-import { quiet } from "../util";
+import { dayMonth, quiet } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
@@ -39,7 +39,7 @@ async function open(it: Item) {
 function line(it: Item) {
   const by = (it.made_by === "reviewer" ? "made by fridae's reviewer" : "made by an AI") + (it.chat_name ? ` in “${it.chat_name}”` : "");
   if (it.state === "archived") {
-    const at = it.archived_at ? new Date(it.archived_at * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
+    const at = it.archived_at ? dayMonth(new Date(it.archived_at * 1000)) : "";
     return `${at ? "Put away " + at : "Put away"} · ${by}`;
   }
   const since = it.last_used || it.made_at, d = Math.max(0, Math.floor((Date.now() / 1000 - since) / 86400));

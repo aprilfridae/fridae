@@ -1,11 +1,11 @@
 //! settings_read and settings_update: the app's identity and a short fixed list of app-wide preferences, each changed
 //! through the same code its Setup control runs (port of T3's environment_read and environment_preferences_update).
 
-use serde_json::{Map, Value, json};
-
-use super::{ai_name, opt_bool, opt_text, reads, words, writes_environment};
-use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, fail, tool_def};
-use crate::paths;
+use crate::prelude::*;
+use crate::app_mcp::{
+    Call, Hints, Outcome, ToolDef, access, card::CardSpec, empty_schema, events, invalid, tool_def,
+};
+use super::{opt_bool, opt_text, reads, words, writes_environment};
 
 /// The settings an agent may change: (argument, config key, Setup's words, guarded so always a card).
 const SETTABLE: [(&str, &str, &str, bool); 5] = [
@@ -24,13 +24,13 @@ const NEVER_SETTABLE: [&str; 10] = [
 
 pub fn defs() -> Vec<ToolDef> {
     vec![
-        tool_def("settings_read", "Read settings", "Read this app's identity and preferences. AIs and models: `fridae_capabilities`.", empty_schema, Hints::READ, reads, labels_read, read),
-        tool_def("settings_update", "Change settings", "Update app-wide preferences. Omitted fields are unchanged. Below Full auto, and always for some, the user is asked first with a card in this chat. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, labels_update, update),
+        tool_def("settings_read", "Read settings", "Read this app's identity and preferences. AIs and models: `fridae_capabilities`.", empty_schema, Hints::READ, reads, |_| words("Read", "Reading", "Read", "settings", "Read", "setting list", "setting lists"), read),
+        tool_def("settings_update", "Change settings", "Update app-wide preferences. Omitted fields are unchanged. Below Full auto, and always for some, the user is asked first with a card in this chat. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, |_| words("Change", "Changing", "Changed", "settings", "Changed", "setting", "settings"), update),
     ]
 }
 
 fn schema_update() -> Value {
-    let props: Map<String, Value> = SETTABLE
+    let props: Object = SETTABLE
         .iter()
         .map(|&(arg, _, desc, guarded)| {
             let text = format!("{desc}.{}", if guarded { " The user is always asked first." } else { "" });
@@ -40,9 +40,6 @@ fn schema_update() -> Value {
         .collect();
     json!({"type": "object", "properties": props})
 }
-
-fn labels_read(_: &Map<String, Value>) -> (Labels, Summary) { words("Read", "Reading", "Read", "settings", "Read", "setting list", "setting lists") }
-fn labels_update(_: &Map<String, Value>) -> (Labels, Summary) { words("Change", "Changing", "Changed", "settings", "Changed", "setting", "settings") }
 
 /// Each settable preference as it is now (never a key or a secret).
 fn preferences() -> Value {
@@ -55,9 +52,9 @@ fn preferences() -> Value {
     })
 }
 
-fn read(_call: &Call, _args: &Map<String, Value>) -> Outcome {
-    let labels: Map<String, Value> = SETTABLE.iter().map(|(arg, _, words, _)| (arg.to_string(), json!(words))).collect();
-    Ok(json!({"app": "Fridae", "version": paths::VERSION, "platform": std::env::consts::OS, "preferences": preferences(), "labels": labels, "neverSettable": NEVER_SETTABLE}))
+fn read(_call: &Call, _args: &Object) -> Outcome {
+    let labels: Object = SETTABLE.iter().map(|(arg, _, words, _)| (arg.to_string(), json!(words))).collect();
+    Ok(json!({"app": "Fridae", "version": paths::VERSION, "platform": env::consts::OS, "preferences": preferences(), "labels": labels, "neverSettable": NEVER_SETTABLE}))
 }
 
 /// One change asked for.
@@ -69,7 +66,7 @@ enum Change {
 impl Change {
     fn line(&self) -> String {
         match self {
-            Change::Ai(ai) => format!("Start new chats on {}.", ai_name(ai)),
+            Change::Ai(ai) => format!("Start new chats on {}.", agents::ai_label(ai)),
             Change::Switch(_, _, words, on) => format!("Turn {} \"{words}\".", if *on { "on" } else { "off" }),
         }
     }
@@ -85,7 +82,7 @@ impl Change {
     fn apply(&self) {
         match self {
             Change::Ai(ai) => paths::update_config(|cfg| {
-                cfg.insert("chat_ai".into(), json!(ai));
+                cfg.set("chat_ai", json!(ai));
             }),
             Change::Switch("autoUpdate", _, _, on) => crate::update::set_auto(*on),
             Change::Switch(_, key, _, on) => paths::update_config(|cfg| {
@@ -100,11 +97,11 @@ fn card_for(changes: &[Change]) -> CardSpec {
     match changes {
         [Change::Ai(_)] => CardSpec { title: "Change a setting".into(), text: changes[0].line(), allow: "Change it".into() },
         [Change::Switch(_, _, _, on)] => CardSpec { title: "Change a setting".into(), text: changes[0].line(), allow: if *on { "Turn it on" } else { "Turn it off" }.into() },
-        _ => CardSpec { title: "Change settings".into(), text: changes.iter().map(Change::line).collect::<Vec<_>>().join(" "), allow: "Change them".into() },
+        _ => CardSpec { title: "Change settings".into(), text: changes.iter().map(Change::line).joined(" "), allow: "Change them".into() },
     }
 }
 
-fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
+fn update(call: &Call, args: &Object) -> Outcome {
     let mut changes = Vec::new();
     let mut changed: Vec<&'static str> = Vec::new();
     let mut always = false;
@@ -118,7 +115,7 @@ fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
             let ai = opt_text(args, arg)?.unwrap_or_default();
             let ai = ai.trim();
             if !paths::AIS.contains(&ai) {
-                return Err(fail("invalid_request", format!("That AI is not one Fridae offers here. Use one of: {}.", paths::AIS.join(", "))));
+                return Err(invalid(format!("That AI is not one Fridae offers here. Use one of: {}.", paths::AIS.join(", "))));
             }
             changes.push(Change::Ai(ai.to_string()));
             applied = true;
@@ -133,7 +130,7 @@ fn update(call: &Call, args: &Map<String, Value>) -> Outcome {
         }
     }
     if changes.is_empty() {
-        return Err(fail("invalid_request", "Pass at least one setting to change. settings_read lists them."));
+        return Err(invalid("Pass at least one setting to change. settings_read lists them."));
     }
     let caller = access::writing_caller(call.scope)?;
     access::environment_gate(call, &caller, card_for(&changes), always)?;

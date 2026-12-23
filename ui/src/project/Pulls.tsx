@@ -1,14 +1,9 @@
 /* The project's open pull requests, first in the Git tab of Changes. Nothing shows while there are none. */
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
-import { known } from "../chat/appTools";
+import { known, openPage } from "../chat/appTools";
 import { H } from "../chat/host";
-import { mergeOf, openPage, plural, sayOf, sizeOf, toneOf, unsettled, type Pull } from "../chat/pull";
-import { cell } from "../store";
-
-/* Counts up when the server says a project's requests changed (events.ts). */
-const told = cell({ project: "", n: 0 });
-export const pullsChanged = (project: string) => told.set({ project, n: told.get().n + 1 });
+import { mergeOf, plural, sayOf, sizeOf, told, toneOf, unsettled, type Pull } from "../chat/pull";
 
 export function Pulls({ path, merged }: { path: string; merged(): void }) {
   const news = told.use(), [all, setAll] = useState<Pull[]>([]), [more, setMore] = useState(0);

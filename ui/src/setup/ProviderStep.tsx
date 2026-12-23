@@ -5,10 +5,10 @@ import { store, useStore, type Ai } from "../store";
 import { linkLine, noticeOf, openLink, pressOpenCode, pressSignIn, signInConfirm, watchSignIns } from "../ai";
 import { firstDefault, providerAction, readyProviders, setupBusy, setupChoices } from "../providerSetup";
 import { AiLogo } from "../ui/AiLogo";
-import { Arrow, Chevron } from "../ui/icons";
+import { Arrow, Chevron, stroke } from "../ui/icons";
 import { CopyBtn, Press } from "../ui/controls";
 
-const tick = <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 8.5 6 12 13 4" /></svg>;
+const tick = stroke(16, 16, 1.6, "M2.5 8.5 6 12 13 4");
 const label = { install: "Install", retry: "Try again", queued: "Queued", installing: "Installing…", checking: "Checking…",
   login: "Sign in", resume: "Resume", verify: "Verify", pending: "Finishing…", connected: "Connected", manual: "Details" };
 
@@ -59,7 +59,7 @@ function Handoff({ provider: [id, name], ai, busy, act, back, error }: {
 }
 
 export function ProviderStep({ preview, next }: { preview: boolean; next: () => void }) {
-  const ai = useStore(s => s.status.ai), mine = useStore(s => s.ais);
+  const ai = useStore(s => s.status.ai), mine = useStore("ais");
   const providers = setupChoices(ai, mine), ready = readyProviders(ai || {});
   const [active, setActive] = useState(""), [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(""), [error, setError] = useState("");

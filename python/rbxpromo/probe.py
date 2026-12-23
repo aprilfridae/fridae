@@ -9,11 +9,7 @@ MOTION_FPS, WINDOW, TOP = 4, 1.0, 10
 AUDIO_RATE, AUDIO_TIMEOUT = 8000, 900
 
 def _run_json(args):
-    r = subprocess.run([engine.ffprobe(), "-v", "error", "-of", "json"] + args,
-                       env=engine.tool_env(), stdin=subprocess.DEVNULL, capture_output=True, timeout=120,
-                       creationflags=rbxpaths.no_window())
-    if r.returncode != 0:
-        raise ValueError("ffprobe could not read the clip: " + r.stderr.decode("utf-8", "replace").strip()[-300:])
+    r = engine.run_tool([engine.ffprobe(), "-v", "error", "-of", "json"] + args, 120, "ffprobe could not read the clip")
     return json.loads(r.stdout.decode("utf-8", "replace") or "{}")
 
 def _rate(s):

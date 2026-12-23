@@ -1,7 +1,7 @@
 """Paths, atomic file I/O, write-confinement, and lock-file helpers for rbxkit."""
 import contextlib, json, os, re, sys, time
 
-VERSION = "3.0.35"
+VERSION = "3.0.36"
 UPDATE_REPO = "aprilfridae/fridae"
 FORMER_REPO = "aprilfridae/fridae-studios"
 UPDATE_PUBKEY = ""
@@ -114,6 +114,37 @@ def trust_certificates(bundles=CA_BUNDLES):
             continue
     return None
 
+def sha256_of(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+def download(url, dest, error, what, stopped, agent, on_fraction=None, timeout=60):
+    """Fetches `url` to `dest`, which appears only when all of it is there. A failure raises `error` in words: `what`
+    could not be downloaded, or `stopped` (the start of that sentence) stopped early."""
+    import http.client, urllib.error, urllib.request
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    part = dest + ".part"
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": agent}), timeout=timeout) as r, open(part, "wb") as f:
+            total, got = int(r.headers.get("Content-Length") or 0), 0
+            for chunk in iter(lambda: r.read(1 << 20), b""):
+                f.write(chunk)
+                got += len(chunk)
+                if on_fraction and total:
+                    on_fraction(min(1.0, got / total))
+        if total and got != total:
+            raise error("%s stopped early (%d of %d bytes). Try again." % (stopped, got, total))
+        replace(part, dest)
+    except BaseException as e:
+        rm_quiet(part)
+        if isinstance(e, (urllib.error.URLError, http.client.HTTPException, OSError, ValueError)) and not isinstance(e, error):
+            raise error("Could not download %s: %s. Check the internet connection and try again." % (what, e))
+        raise
+
 def studio_content_dir(platform=None, env=None):
     import glob
     platform, env = platform or sys.platform, os.environ if env is None else env
@@ -167,6 +198,18 @@ def _atomic_to(path, write_fn):
     except BaseException:
         rm_quiet(tmp)
         raise
+
+def save_image(img, path, fmt="PNG", **kw):
+    """Save a picture whole or not at all."""
+    _atomic_to(path, lambda tmp: img.save(tmp, format=fmt, **kw))
+
+def say(line=""):
+    print(line, flush=True)
+
+def fill(text):
+    """A guide's text with the kit's own folder in it."""
+    return text.replace("{{RBXKIT}}", SRC.replace("\\", "/")).replace("{{RBXKIT_WIN}}", SRC)
+
 
 def write_atomic(path, data, newline=None):
     def _write(tmp):
@@ -362,9 +405,6 @@ def lock_info(path):
         elif key == "start" and value:
             out["start"] = value
     return out
-
-def lock_owner(path):
-    return lock_info(path)["pid"]
 
 def take_lock(path):
     mine = _lock_text(os.getpid(), os.urandom(8).hex())

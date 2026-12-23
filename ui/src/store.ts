@@ -1,6 +1,6 @@
 /* Shared reactive store and local cell primitives for Preact screens. */
-import { type RoutinesSnapshot } from "./routines/routines";
 import { useEffect, useReducer, useRef } from "preact/hooks";
+import { remembered } from "./saved";
 
 export type Project = { plugin_access?:{roblox:boolean; shorts:boolean}; shorts?: boolean; path: string; name: string; type?: string; kind?: string; bible?: boolean; kind_set?: boolean; machine?: string; box?: string; box_set?: boolean; icon?: string; icon_color?: string };
 export type Machine = { id: string; name: string; addr: string; port: number; fp: string; online: boolean; last_seen?: number; paired?: boolean; trouble?: string };
@@ -19,7 +19,7 @@ export type Chat = {
   /** the chat's own worktree branch, when it works in one */ branch?: string;
 };
 export type Steps = { n: number; recent: { label: string; t: number }[] };
-export type Member = { id: string; name?: string; role?: string; status?: string; ai?: string; model?: string; studio_turn?: boolean };
+export type Member = { id: string; name?: string; role?: string; status?: string; ai?: string; model?: string };
 export type Team = { run: string | null; members: Member[] };
 export type Ai = [string, string, string, string];
 export type FollowUp = "queue" | "steer";
@@ -36,24 +36,23 @@ export type State = {
   light: Light | null; status: any; polls: number; ais: Ai[]; curProj: string;
   settings: { open: boolean; page: string; n: number; target?: string };
   usageOpen: boolean; usage: UsageToday | null;
-  routinesOpen: boolean; routinesTab?: string | null; routines: RoutinesSnapshot | null;
   gh: any; ghNote: string; ghBusy: boolean; engine: EngineRow | null;
   saved: { chats: any[]; deleted: any[] }; setupOut: string; scale: number; sideW: number;
   theme: { id: string; mode: string }; followUp: FollowUp;
   nav: Nav; chats: Chat[]; steps: Record<string, Steps>; teams: Record<string, Team>;
   notConnected: string[] | null; machines: Machine[]; here: string;
-  directorChatIds: string[]; agentChatIds: string[]; wizardPreview: boolean;
+  wizardPreview: boolean;
 };
 
-const readFollowUp = (): FollowUp => { try { return localStorage.getItem("followup") === "steer" ? "steer" : "queue"; } catch { return "queue"; } };
+const readFollowUp = (): FollowUp => remembered("followup") === "steer" ? "steer" : "queue";
 let state: State = {
   projects: [], projReply: { projects: [] }, review: {}, reviewDone: {}, reviewJump: null, light: null,
   status: {}, polls: 0, ais: [], curProj: "", settings: { open: false, page: "general", n: 0 },
-  usageOpen: false, usage: null, routinesOpen: false, routines: null, gh: null, ghNote: "", ghBusy: false,
+  usageOpen: false, usage: null, gh: null, ghNote: "", ghBusy: false,
   engine: null, saved: { chats: [], deleted: [] }, setupOut: "", scale: 100, sideW: 260,
   theme: { id: "fridae", mode: "dark" }, followUp: readFollowUp(),
   nav: { view: "chat", proj: null, chat: null, home: null }, chats: [], steps: {}, teams: {},
-  notConnected: null, machines: [], here: "", directorChatIds: [], agentChatIds: [], wizardPreview: false,
+  notConnected: null, machines: [], here: "", wizardPreview: false,
 };
 const subs = new Set<() => void>();
 
@@ -69,7 +68,11 @@ export const store = {
   subscribe(f: () => void) { subs.add(f); return () => { subs.delete(f); }; },
 };
 
-export function useStore<T>(select: (s: State) => T): T {
+/** A field of the store, or what `by` makes of it; draws the component again when that changes. */
+export function useStore<K extends keyof State>(by: K): State[K];
+export function useStore<T>(by: (s: State) => T): T;
+export function useStore(by: any) {
+  const select = typeof by === "string" ? (s: any) => s[by] : by;
   const [, again] = useReducer((n: number) => n + 1, 0);
   const value = select(state), last = useRef(value), sel = useRef(select);
   last.current = value; sel.current = select;

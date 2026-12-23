@@ -1,5 +1,5 @@
 import { useRef, useState } from "preact/hooks";
-import { still } from "../motion";
+import { still } from "../util";
 
 // Keep removed cards in their old slots until the slot's exit animation ends.
 // A poll which brings the same key back cancels removal.

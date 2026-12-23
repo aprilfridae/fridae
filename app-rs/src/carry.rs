@@ -28,16 +28,9 @@
 //! - Antigravity (`gemini`): not carried. Its conversation is a SQLite file whose workspace sits in a protobuf
 //!   inside it, which the app cannot rewrite without a SQLite library; it goes over as the text hand-over.
 
-use std::{
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
-
 use base64::Engine;
-use serde_json::{Value, json};
 
-use crate::paths;
+use crate::prelude::*;
 
 /// The most a conversation's files may come to: a moving chat goes in one request of at most 64 MB
 /// (`remote_host::BODY_LIMIT`), base64 makes these a third bigger, and the chat's own events go too.
@@ -80,14 +73,14 @@ impl Native {
     /// a plain id, plain relative paths (each once), and no more than `MOST` in all. Anything else is not used.
     pub fn read(v: &Value) -> Option<Native> {
         let b64 = base64::engine::general_purpose::STANDARD;
-        let ai = v["ai"].as_str().filter(|a| CARRIED.contains(a))?;
-        let session = v["session"].as_str().filter(|s| plain(s))?;
+        let ai = v.str("ai").filter(|a| CARRIED.contains(a))?;
+        let session = v.str("session").filter(|s| plain(s))?;
         let list = v["files"].as_array().filter(|l| !l.is_empty() && l.len() <= MOST_FILES)?;
         let mut files: Vec<File> = Vec::new();
         let mut size = 0;
         for f in list {
-            let path = f["path"].as_str().filter(|p| safe_path(p))?;
-            let data = b64.decode(f["data"].as_str()?).ok()?;
+            let path = f.str("path").filter(|p| safe_path(p))?;
+            let data = b64.decode(f.str("data")?).ok()?;
             size += data.len();
             if size > MOST || files.iter().any(|g| g.path == path) {
                 return None;
@@ -135,13 +128,13 @@ pub fn copy_of(ai: &str, session: &str, path: &Path) -> Option<Native> {
 const COPY_READ_MOST: u64 = 256_000_000;
 
 fn new_id() -> String {
-    let h = crate::remote_common::random_hex(16);
+    let h = rc::random_hex(16);
     format!("{}-{}-4{}-a{}-{}", &h[..8], &h[8..12], &h[13..16], &h[17..20], &h[20..32])
 }
 
 /// An id that is safe as a file or folder name: letters, digits, '-' and '_'.
 fn plain(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    !s.is_empty() && s.len() <= 100 && s.is_plain("-_")
 }
 
 /// A relative path that stays inside the folder it is joined to, on every system.
@@ -171,13 +164,13 @@ pub fn export(ai: &str, session: &str, account: Option<&str>) -> Option<Native> 
 
 /// The conversation put in the AI's store on this computer, for the account the chat's message runs on (`account`,
 /// None: the user's own) and the folder its AI works in (`folder`). The id to resume, or why it could not be.
-pub fn install(n: &Native, account: Option<&str>, folder: &Path) -> Result<String, String> {
-    let at = folder.display().to_string();
+pub fn install(n: &Native, account: Option<&str>, folder: &Path) -> Result<String> {
+    let at = folder.shown();
     match n.ai.as_str() {
         "claude" => claude_install(&claude_config(account, true).ok_or("That Claude account isn't set up here.")?, n, folder),
         "chatgpt" => codex_install(&codex_config(account, true).ok_or("That ChatGPT account isn't set up here.")?, n, &at),
         // Cursor finds its chats by the MD5 of the folder's real path (as `project_slug` names it), links followed
-        "cursor" => cursor_install(&crate::cursor::config_dir(), n, &paths::real_as_far_as_exists(folder).display().to_string()),
+        "cursor" => cursor_install(&crate::cursor::config_dir(), n, &paths::real_as_far_as_exists(folder).shown()),
         "opencode" => opencode_install(n, folder),
         _ => Err("This AI's conversations are not carried.".into()),
     }
@@ -192,7 +185,7 @@ enum Fit {
     Same,
 }
 
-fn fits(dest: &Path, data: &[u8]) -> Result<Fit, String> {
+fn fits(dest: &Path, data: &[u8]) -> Result<Fit> {
     match fs::symlink_metadata(dest) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Fit::New),
         Ok(m) if m.is_file() && m.len() == data.len() as u64 && fs::read(dest).is_ok_and(|have| have == data) => Ok(Fit::Same),
@@ -202,7 +195,7 @@ fn fits(dest: &Path, data: &[u8]) -> Result<Fit, String> {
 
 /// The files written where they go, in their order: all of them looked at first, so none is written when one of
 /// them is there already and differs. A file that is there and the same is left as it is.
-fn add_all(list: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+fn add_all(list: &[(PathBuf, Vec<u8>)]) -> Result {
     let fit: Vec<Fit> = list.iter().map(|(dest, data)| fits(dest, data)).collect::<Result<_, _>>()?;
     for ((dest, data), fit) in list.iter().zip(fit) {
         if fit == Fit::New {
@@ -215,11 +208,11 @@ fn add_all(list: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
 /// One new file: written beside it first, then linked into place, which fails rather than replace a file that
 /// appeared meanwhile. (Where hard links are not to be had, it is made with "create new", which never replaces one
 /// either.) Only the user can read it, as the AIs keep their conversations.
-fn add(dest: &Path, data: &[u8]) -> Result<(), String> {
+fn add(dest: &Path, data: &[u8]) -> Result {
     let dir = dest.parent().ok_or("No folder for a file.")?;
     let name = dest.file_name().ok_or("No name for a file.")?.to_string_lossy().to_string();
     fs::create_dir_all(dir).map_err(|e| format!("Couldn't make {}: {e}", dir.display()))?;
-    let tmp = dir.join(format!(".{name}.fridae-carry-{}-{}", std::process::id(), paths::random_hex(1)));
+    let tmp = dir.join(format!(".{name}.fridae-carry-{}-{}", process::id(), paths::random_hex(1)));
     let written = create_new(&tmp, data);
     let placed = written.and_then(|()| match fs::hard_link(&tmp, dest) {
         Ok(()) => Ok(()),
@@ -261,7 +254,7 @@ fn files_under(dir: &Path) -> Vec<(String, PathBuf)> {
     fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
-            let name = e.file_name().to_string_lossy().to_string();
+            let name = e.file_name().shown();
             let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
             if m.is_dir() {
                 walk(&e.path(), &r, out);
@@ -294,10 +287,14 @@ fn newest(list: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
 /// The Claude Code config folder of an account: an added one's (made ready for a command when `prepare`, as a turn
 /// does), or the user's own.
 pub(crate) fn claude_config(account: Option<&str>, prepare: bool) -> Option<PathBuf> {
+    config_of("claude", account, prepare, own_claude)
+}
+
+fn config_of(ai: &str, account: Option<&str>, prepare: bool, own: fn() -> PathBuf) -> Option<PathBuf> {
     match account {
-        Some(name) if prepare => crate::accounts::prepare_of("claude", name),
-        Some(name) => crate::accounts::folder_of("claude", name),
-        None => Some(own_claude()),
+        Some(name) if prepare => accounts::prepare_of(ai, name),
+        Some(name) => accounts::folder_of(ai, name),
+        None => Some(own()),
     }
 }
 
@@ -305,12 +302,12 @@ pub(crate) fn claude_config(account: Option<&str>, prepare: bool) -> Option<Path
 /// the app's own changes HOME, which moves `~/.claude` unless `CLAUDE_CONFIG_DIR` says otherwise).
 fn own_claude() -> PathBuf {
     #[cfg(not(test))]
-    if std::env::var_os("CLAUDE_CONFIG_DIR").is_none_or(|v| v.is_empty())
-        && let Some(home) = crate::agents::claude_home()
+    if env::var_os("CLAUDE_CONFIG_DIR").is_none_or(|v| v.is_empty())
+        && let Some(home) = agents::claude_home()
     {
         return home.join(".claude");
     }
-    crate::accounts::users_claude()
+    accounts::users_claude()
 }
 
 /// The folder Claude Code keeps a working folder's conversations in, under `<config>/projects`: the folder's path
@@ -345,10 +342,10 @@ fn base36(mut n: u64) -> String {
 /// The working folder as Claude Code sees it: its real path (it names the folder by `process.cwd()`), without
 /// Windows' `\\?\` prefix.
 pub fn claude_cwd(folder: &Path) -> String {
-    let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()).display().to_string();
+    let real = fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()).shown();
     match real.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
-        None => real.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(real),
+        None => real.strip_prefix(r"\\?\").owned().unwrap_or(real),
     }
 }
 
@@ -385,11 +382,11 @@ fn claude_export(config: &Path, session: &str) -> Option<Vec<File>> {
 
 /// The conversation put where Claude Code finds it for `folder`: its project folder there. The transcript goes last,
 /// so the conversation is only there once all of it is.
-fn claude_install(config: &Path, n: &Native, folder: &Path) -> Result<String, String> {
+fn claude_install(config: &Path, n: &Native, folder: &Path) -> Result<String> {
     let main = format!("{}.jsonl", n.session);
     let side = format!("{}/", n.session);
     if !n.files.iter().any(|f| f.path == main) || n.files.iter().any(|f| f.path != main && !f.path.starts_with(&side)) {
-        return Err("Those aren't the files of a Claude Code conversation.".into());
+        bail!("Those aren't the files of a Claude Code conversation.");
     }
     let dir = config.join("projects").join(claude_project_name(&claude_cwd(folder)));
     let mut list: Vec<(PathBuf, Vec<u8>)> = n.files.iter().filter(|f| f.path != main).map(|f| (dir.join(&f.path), f.data.clone())).collect();
@@ -405,16 +402,12 @@ fn codex_home() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("codex-home");
     #[allow(unreachable_code)]
-    std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
+    accounts::said_or_home("CODEX_HOME", ".codex")
 }
 
 /// The Codex home folder of an account: an added one's (made ready when `prepare`), or the user's own.
 fn codex_config(account: Option<&str>, prepare: bool) -> Option<PathBuf> {
-    match account {
-        Some(name) if prepare => crate::accounts::prepare_of("chatgpt", name),
-        Some(name) => crate::accounts::folder_of("chatgpt", name),
-        None => Some(codex_home()),
-    }
+    config_of("chatgpt", account, prepare, codex_home)
 }
 
 pub(crate) fn codex_rollout(session: &str, codex_dir: Option<&Path>) -> Option<PathBuf> {
@@ -431,7 +424,7 @@ fn rollouts(home: &Path, session: &str) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: usize, end: &str, out: &mut Vec<PathBuf>) {
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
             let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
-            let name = e.file_name().to_string_lossy().to_string();
+            let name = e.file_name().shown();
             if m.is_dir() && depth < 6 {
                 walk(&e.path(), depth + 1, end, out);
             } else if m.is_file() && name.starts_with("rollout-") && name.ends_with(end) && safe_path(&name) {
@@ -460,7 +453,7 @@ fn codex_export(home: &Path, session: &str) -> Option<Vec<File>> {
     if !head["payload"]["history_base"].is_null() {
         return None;
     }
-    let rel = found.strip_prefix(home).ok()?.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/");
+    let rel = found.strip_prefix(home).ok()?.components().map(|c| c.as_os_str().shown()).joined("/");
     Some(vec![File { path: rel, data }])
 }
 
@@ -473,11 +466,11 @@ fn codex_head(data: &[u8], session: &str) -> Option<Value> {
 
 /// The conversation put in Codex's folder here, its first line saying the folder it works in now. One Codex already
 /// has (by any file name) is resumed only when it is this very copy.
-fn codex_install(home: &Path, n: &Native, cwd: &str) -> Result<String, String> {
-    let [f] = n.files.as_slice() else { return Err("A Codex conversation is one file.".into()) };
+fn codex_install(home: &Path, n: &Native, cwd: &str) -> Result<String> {
+    let [f] = n.files.as_slice() else { bail!("A Codex conversation is one file.") };
     let name = f.path.rsplit('/').next().unwrap_or("");
     if !f.path.starts_with("sessions/") || !name.starts_with("rollout-") || !name.ends_with(&format!("-{}.jsonl", n.session)) {
-        return Err("That isn't the file of a Codex conversation.".into());
+        bail!("That isn't the file of a Codex conversation.");
     }
     let data = codex_moved(&f.data, &n.session, cwd).ok_or("That isn't the file of a Codex conversation.")?;
     if let Some(have) = rollouts(home, &n.session).first() {
@@ -496,7 +489,7 @@ fn codex_moved(data: &[u8], session: &str, cwd: &str) -> Option<Vec<u8>> {
     let mut head = codex_head(data, session)?;
     let nl = data.iter().position(|b| *b == b'\n')?;
     let p = &mut head["payload"];
-    let source = p["cwd"].as_str().map(str::to_string);
+    let source = p.owned("cwd");
     p["cwd"] = json!(cwd);
     if let Some(o) = p.as_object_mut() {
         o.remove("dynamic_tools");
@@ -561,23 +554,23 @@ fn cursor_export(config: &Path, session: &str) -> Option<Vec<File>> {
 /// The conversation put in the app's Cursor store, for the workspace the chat's Cursor works in here: a process per
 /// message finds its chats by the MD5 of that folder's path (measured: `~/.cursor/chats/<md5("/Users/…")>`). Its
 /// `meta.json` says that folder too.
-fn cursor_install(config: &Path, n: &Native, workspace: &str) -> Result<String, String> {
+fn cursor_install(config: &Path, n: &Native, workspace: &str) -> Result<String> {
     let kind = n.files.first().and_then(|f| f.path.split_once('/')).map(|(k, _)| k).unwrap_or("");
     let base = match kind {
         "chat" => config.join("chats").join(md5_hex(workspace.as_bytes())).join(&n.session),
         "acp" => config.join("acp-sessions").join(&n.session),
-        _ => return Err("Those aren't the files of a Cursor conversation.".into()),
+        _ => bail!("Those aren't the files of a Cursor conversation."),
     };
     let mut list = Vec::new();
     for f in &n.files {
         let Some(rest) = f.path.strip_prefix(kind).and_then(|r| r.strip_prefix('/')) else {
-            return Err("Those aren't the files of a Cursor conversation.".into());
+            bail!("Those aren't the files of a Cursor conversation.");
         };
         let data = if rest == "meta.json" { with_cwd(&f.data, workspace) } else { f.data.clone() };
         list.push((base.join(rest), data));
     }
     if !list.iter().any(|(p, _)| p.file_name().is_some_and(|n| n == "store.db")) {
-        return Err("A Cursor conversation without its store.".into());
+        bail!("A Cursor conversation without its store.");
     }
     add_all(&list)?;
     Ok(n.session.clone())
@@ -587,7 +580,7 @@ fn cursor_install(config: &Path, n: &Native, workspace: &str) -> Result<String, 
 fn with_cwd(data: &[u8], cwd: &str) -> Vec<u8> {
     match serde_json::from_slice::<Value>(data) {
         Ok(Value::Object(mut m)) if m.contains_key("cwd") => {
-            m.insert("cwd".into(), json!(cwd));
+            m.set("cwd", json!(cwd));
             serde_json::to_vec(&Value::Object(m)).unwrap_or_else(|_| data.to_vec())
         }
         _ => data.to_vec(),
@@ -650,7 +643,7 @@ fn opencode_export(session: &str) -> Option<Vec<File>> {
     }
 }
 
-fn opencode_install(n: &Native, folder: &Path) -> Result<String, String> {
+fn opencode_install(n: &Native, folder: &Path) -> Result<String> {
     #[cfg(test)]
     {
         let _ = (n, folder);
@@ -661,11 +654,11 @@ fn opencode_install(n: &Native, folder: &Path) -> Result<String, String> {
 }
 
 /// How a conversation is handed to OpenCode's server: its status and answer (`opencode::import_session`).
-type Import<'a> = dyn Fn(&Value) -> Result<(u16, Value), String> + 'a;
+type Import<'a> = dyn Fn(&Value) -> Result<(u16, Value)> + 'a;
 
 /// The conversation imported into OpenCode for `folder` (`import`: the server's answer, `saved`: its export of a
 /// conversation it has). One OpenCode already has (it answers 409) is resumed only when its messages are these.
-fn opencode_install_with(n: &Native, folder: &Path, import: &Import<'_>, saved: &dyn Fn(&str) -> Option<Value>) -> Result<String, String> {
+fn opencode_install_with(n: &Native, folder: &Path, import: &Import<'_>, saved: &dyn Fn(&str) -> Option<Value>) -> Result<String> {
     let wrong = || "That isn't an OpenCode conversation.".to_string();
     let [f] = n.files.as_slice() else { return Err(wrong()) };
     let mut body: Value = serde_json::from_slice(&f.data).map_err(|_| wrong())?;
@@ -674,12 +667,12 @@ fn opencode_install_with(n: &Native, folder: &Path, import: &Import<'_>, saved: 
     }
     body["location"] = json!({"directory": folder});
     match import(&body)? {
-        (200..=299, v) => Ok(v["data"]["id"].as_str().filter(|id| plain(id)).unwrap_or(&n.session).to_string()),
+        (200..=299, v) => Ok(v["data"].str("id").filter(|id| plain(id)).unwrap_or(&n.session).to_string()),
         (409, _) => match saved(&n.session) {
             Some(have) if have["messages"] == body["messages"] => Ok(n.session.clone()),
             _ => Err("OpenCode has another copy of this conversation here, so it was left as it is.".into()),
         },
-        (code, v) => Err(format!("OpenCode didn't take the conversation ({code}: {}).", v.to_string().chars().take(200).collect::<String>())),
+        (code, v) => Err(format!("OpenCode didn't take the conversation ({code}: {}).", clamp_chars(&v.to_string(), 200))),
     }
 }
 

@@ -14,9 +14,8 @@ pub mod tools;
 #[cfg(test)]
 mod e2e_tests;
 
-use std::sync::{Mutex, atomic::AtomicBool};
+use crate::prelude::*;
 
-use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 /// The toolbox's server name, as every AI is handed it (tools read `mcp__fridae__chat_launch`, etc.).
@@ -42,7 +41,7 @@ pub fn set_endpoint_for_test(url: Option<String>) { *ENDPOINT_FOR_TEST.lock().un
 /// A project's id for agents: "p" + first 12 hex of SHA-256 of its normalized folder path.
 pub fn project_id(path: &str) -> String {
     let norm = path.replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    format!("p{}", &crate::paths::hex(&Sha256::digest(norm.as_bytes()))[..12])
+    format!("p{}", &paths::hex(&Sha256::digest(norm.as_bytes()))[..12])
 }
 
 /// A link title with `[`, `]` and `\` escaped, so the markdown link stays one link.
@@ -57,7 +56,7 @@ fn link_title(title: &str) -> String {
 
 /// Shared schema and argument helpers for `app_mcp::tools`.
 pub(crate) fn obj_schema(entries: &[(&str, Value)], required: &[&str]) -> Value {
-    let props: Map<String, Value> = entries.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
+    let props: Object = entries.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect();
     if required.is_empty() { json!({"type": "object", "properties": props}) } else { json!({"type": "object", "properties": props, "required": required}) }
 }
 pub(crate) fn empty_schema() -> Value { json!({"type": "object", "properties": {}}) }
@@ -72,16 +71,15 @@ pub(crate) fn prop_int(min: i64, max: Option<i64>, desc: &str) -> Value {
     if let Some(m) = max { v["maximum"] = json!(m); }
     with_desc(v, desc)
 }
-pub(crate) fn trim_opt_str(args: &Map<String, Value>, key: &str) -> Result<Option<String>, Failure> {
-    Ok(tools::opt_text(args, key)?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+pub(crate) fn trim_opt_str(args: &Object, key: &str) -> Result<Option<String>, Failure> {
+    Ok(tools::opt_text(args, key)?.map(|s| s.trim().to_string()).nonempty())
 }
-pub(crate) fn clean_ws(s: &str) -> String { s.split_whitespace().collect::<Vec<_>>().join(" ") }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) const fn tool_def(
     name: &'static str, title: &'static str, description: &'static str, schema: fn() -> Value, hints: Hints,
-    access: fn(&Map<String, Value>) -> Access, labels: fn(&Map<String, Value>) -> (Labels, Summary),
-    handler: fn(&Call, &Map<String, Value>) -> Outcome,
+    access: fn(&Object) -> Access, labels: fn(&Object) -> (Labels, Summary),
+    handler: fn(&Call, &Object) -> Outcome,
 ) -> ToolDef {
     ToolDef { name, title, description, schema, hints, access, labels, handler }
 }
@@ -123,9 +121,9 @@ pub struct ToolDef {
     pub description: &'static str,
     pub schema: fn() -> Value,
     pub hints: Hints,
-    pub access: fn(&Map<String, Value>) -> Access,
-    pub labels: fn(&Map<String, Value>) -> (Labels, Summary),
-    pub handler: fn(&Call, &Map<String, Value>) -> Outcome,
+    pub access: fn(&Object) -> Access,
+    pub labels: fn(&Object) -> (Labels, Summary),
+    pub handler: fn(&Call, &Object) -> Outcome,
 }
 
 /// One call of a tool, as its handler sees it.
@@ -141,8 +139,8 @@ impl<'a> Call<'a> {
         Call { scope, cancelled, exposure, links: Mutex::new(Vec::new()) }
     }
     /// Chips for this call's tool row: `{"kind": "chat"|"project", "id", "title"}` each.
-    pub fn links(&self, links: Vec<Value>) { self.links.lock().unwrap_or_else(|e| e.into_inner()).extend(links); }
-    fn taken_links(&self) -> Vec<Value> { std::mem::take(&mut *self.links.lock().unwrap_or_else(|e| e.into_inner())) }
+    pub fn links(&self, links: Vec<Value>) { lock(&self.links).extend(links); }
+    fn taken_links(&self) -> Vec<Value> { mem::take(&mut *lock(&self.links)) }
 }
 
 /// A declared failure: one of `CODES` and a message for the agent.
@@ -150,6 +148,9 @@ impl<'a> Call<'a> {
 pub struct Failure { pub code: &'static str, pub message: String }
 
 pub type Outcome = Result<Value, Failure>;
+
+/// The refusal of something that was asked for in a way no tool takes.
+pub(crate) fn invalid(why: impl Into<String>) -> Failure { fail("invalid_request", why) }
 
 pub fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     debug_assert!(CODES.contains(&code), "undeclared failure code {code}");
@@ -190,14 +191,14 @@ const MAX_NAMED_ARGUMENTS: usize = 5;
 const MAX_ARGUMENT_NAME_CHARS: usize = 64;
 
 /// Check args against schema `properties` and drop null fields; refuse unknown arguments by name.
-pub fn check_args(def: &ToolDef, args: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+pub fn check_args(def: &ToolDef, args: &Object) -> Result<Object> {
     let accepted: Vec<String> = (def.schema)()["properties"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
     let unknown: Vec<&String> = args.keys().filter(|k| !accepted.contains(k)).collect();
     if !unknown.is_empty() {
         let named: Vec<String> = unknown.iter().take(MAX_NAMED_ARGUMENTS).map(|k| Value::String(tools::cut(k, MAX_ARGUMENT_NAME_CHARS)).to_string()).collect();
         let more = if unknown.len() > named.len() { format!(" and {} more", unknown.len() - named.len()) } else { String::new() };
         let accepted_text = if accepted.is_empty() { "none".to_string() } else { accepted.join(", ") };
-        return Err(format!("Unknown argument{} {}{more}. Accepted arguments: {accepted_text}.", if unknown.len() == 1 { "" } else { "s" }, named.join(", ")));
+        bail!("Unknown argument{} {}{more}. Accepted arguments: {accepted_text}.", if unknown.len() == 1 { "" } else { "s" }, named.join(", "));
     }
     Ok(args.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect())
 }
@@ -222,7 +223,7 @@ pub fn now_for(w: &Wire) -> Option<String> { Some(tools::now_text(&keys::global(
 
 /// Fridae's toolbox as a disk tool-list entry (stdio bridge; endpoint/key come via `Wire::bridge_env`).
 pub fn bridge_entry() -> Value {
-    let exe = crate::paths::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let exe = paths::current_exe().map(|p| p.shown()).unwrap_or_default();
     json!({"command": exe, "args": ["--mcp-bridge"]})
 }
 
@@ -260,12 +261,12 @@ thread_local! {
 
 /// Tools whose `clientRequestId` replays the first answer instead of acting twice.
 pub const IDEMPOTENT: [&str; 5] = ["worktree_swarm", "chat_launch", "chat_send", "chat_interrupt", "chat_update"];
-const REPLAY_FOR: std::time::Duration = std::time::Duration::from_secs(3600);
+const REPLAY_FOR: Duration = secs(3600);
 const REPLAY_MAX: usize = 1024;
 
 type ReplayKey = (String, String, String);
-static REPLAYS: Mutex<Option<std::collections::HashMap<ReplayKey, (std::time::Instant, Option<Value>)>>> = Mutex::new(None);
-static REPLAY_DONE: std::sync::Condvar = std::sync::Condvar::new();
+static REPLAYS: Mutex<Option<HashMap<ReplayKey, (Instant, Option<Value>)>>> = Mutex::new(None);
+static REPLAY_DONE: Condvar = Condvar::new();
 
 fn is_idempotent(name: &str) -> bool { IDEMPOTENT.contains(&name) || (cfg!(test) && name.starts_with("test_count")) }
 
@@ -275,23 +276,23 @@ fn mark_running_for_test(key: &ReplayKey, at: std::time::Instant) {
 }
 
 fn replay_begin(key: &ReplayKey, cancelled: &AtomicBool) -> Option<Value> {
-    let mut guard = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock(&REPLAYS);
     loop {
-        if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+        if cancelled.get() {
             return Some(fail_result(&Failure { code: "cancelled", message: "The call was cancelled while the same request was still running.".into() }));
         }
         let map = guard.get_or_insert_with(Default::default);
         map.retain(|_, (at, _)| at.elapsed() < REPLAY_FOR);
         match map.get(key) {
             Some((_, Some(v))) => return Some(v.clone()),
-            Some((_, None)) => guard = REPLAY_DONE.wait_timeout(guard, std::time::Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0,
+            Some((_, None)) => guard = REPLAY_DONE.wait_for(guard, secs(1)),
             None => {
                 if map.len() >= REPLAY_MAX
                     && let Some(k) = map.iter().filter(|(_, (_, v))| v.is_some()).min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone())
                 {
                     map.remove(&k);
                 }
-                map.insert(key.clone(), (std::time::Instant::now(), None));
+                map.insert(key.clone(), (Instant::now(), None));
                 return None;
             }
         }
@@ -299,10 +300,10 @@ fn replay_begin(key: &ReplayKey, cancelled: &AtomicBool) -> Option<Value> {
 }
 
 fn replay_end(key: &ReplayKey, answer: Option<Value>) {
-    let mut guard = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = lock(&REPLAYS);
     let map = guard.get_or_insert_with(Default::default);
     match answer {
-        Some(v) => { map.insert(key.clone(), (std::time::Instant::now(), Some(v))); }
+        Some(v) => { map.insert(key.clone(), (Instant::now(), Some(v))); }
         None => { map.remove(key); }
     }
     REPLAY_DONE.notify_all();
@@ -325,7 +326,7 @@ pub fn call_tool(scope: &keys::Scope, name: &str, args: Value, cancelled: &Atomi
     let args = check_args(&def, &args).map_err(|m| (-32602, m))?;
     // A swarm poll must always reflect current state, even if the client repeats the start key.
     let can_replay = is_idempotent(name) && (name != "worktree_swarm" || tools::text(&args, "action") == Some("start"));
-    let replay = args.get("clientRequestId").and_then(Value::as_str).filter(|_| can_replay)
+    let replay = args.str("clientRequestId").filter(|_| can_replay)
         .map(|id| (scope.namespace.clone(), name.to_string(), id.to_string()));
     if let Some(v) = replay.as_ref().and_then(|k| replay_begin(k, cancelled)) { return Ok(v); }
     let mut guard = ReplayGuard(replay);
@@ -339,7 +340,7 @@ impl Drop for ReplayGuard {
     fn drop(&mut self) { if let Some(key) = self.0.take() { replay_end(&key, None); } }
 }
 
-fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cancelled: &AtomicBool, exposure: exposure::Mode) -> (Value, bool) {
+fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Object, cancelled: &AtomicBool, exposure: exposure::Mode) -> (Value, bool) {
     let allowed = match (def.access)(args) {
         Access::Reads | Access::ReadsAsCaller => access::read_caller(scope).map(|_| ()),
         Access::WritesThreads | Access::StartsThreads | Access::WritesEnvironment => access::writing_caller(scope).map(|_| ()),
@@ -351,9 +352,9 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cance
     if swarm_poll && let Err(f) = &allowed {
         return (tool_failure(f, true), false);
     }
-    let call_id = crate::remote_common::random_hex(8);
+    let call_id = rc::random_hex(8);
     let (labels, summary) = (def.labels)(args);
-    let row_to = crate::agents::get(&scope.chat).filter(|_| def.name != "tool_call");
+    let row_to = agents::get(&scope.chat).filter(|_| def.name != "tool_call");
     let row = |status: &str, label: String, links: Vec<Value>| {
         if let Some(agent) = &row_to {
             agent.put("apptool", json!({"call": call_id, "tool": def.name, "status": status, "label": label,
@@ -385,7 +386,7 @@ fn run_tool(def: &ToolDef, scope: &keys::Scope, args: &Map<String, Value>, cance
 /// Tests: a new open chat on `ai`.
 #[cfg(test)]
 pub(crate) fn test_chat(ai: &str) -> std::sync::Arc<crate::agents::Agent> {
-    crate::agents::new_agent(Some(ai)).expect("new chat")
+    crate::agents::new_agent(Some(ai))
 }
 
 /// Tests: close a test chat and revoke its key.
@@ -447,9 +448,9 @@ static WROTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::n
 /// A random UUIDv4 (no `uuid` crate): 16 secure random bytes, version 4, variant 10.
 pub fn uuid_v4() -> String {
     let mut b = [0u8; 16];
-    crate::remote_common::random(&mut b);
+    rc::random(&mut b);
     (b[6], b[8]) = ((b[6] & 0x0f) | 0x40, (b[8] & 0x3f) | 0x80);
-    let h = crate::paths::hex(&b);
+    let h = paths::hex(&b);
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 

@@ -396,7 +396,7 @@ class GuideToolTests(unittest.TestCase):
         self.assertGreater(len(rbxkit_mcp._one_guide("workflow").encode("utf-8")), rbxkit_mcp.OUTLINE_OVER)
 
     def test_every_guide_still_loads(self):
-        for topic in rbxkit_mcp.GUIDES:
+        for topic in rbxkit_mcp.KIT_GUIDES:
             text = rbxkit_mcp.guide_text(topic)
             self.assertTrue(text, topic)
             if topic not in rbxkit_mcp.ALWAYS_WHOLE:
@@ -445,7 +445,7 @@ class GuideToolTests(unittest.TestCase):
 
     def test_claude_code_skill_names_are_accepted(self):
         for alias, topic in rbxkit_mcp.GUIDE_ALIASES.items():
-            self.assertIn(topic, rbxkit_mcp.GUIDES, alias)
+            self.assertIn(topic, rbxkit_mcp.KIT_GUIDES, alias)
             res, text = self.guide(topic=alias)
             self.assertFalse(res["isError"], alias)
             self.assertIn("GUIDE: " + topic + " ", text, alias)
@@ -453,7 +453,7 @@ class GuideToolTests(unittest.TestCase):
         self.assertIn("GUIDE: ui-design", text)
         import install
         for topic, name in install.CLAUDE_SKILL_NAMES.items():
-            self.assertEqual(rbxkit_mcp.resolve_alias(name), topic, name)
+            self.assertEqual(rbxkit_mcp.GUIDE_ALIASES.get(name, name), topic, name)
 
     def test_tool_schema(self):
         tools = {t["name"]: t for t in rbxkit_mcp.handle({"method": "tools/list"})["tools"]}

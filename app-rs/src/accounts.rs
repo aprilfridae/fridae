@@ -1,17 +1,6 @@
 //! Secondary AI accounts: isolated config/home folders, per-account macOS keychains, and limit rollover.
 
-use std::{
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-    sync::{Arc, Condvar, LazyLock, Mutex},
-    time::{Duration, SystemTime},
-};
-
-use regex::Regex;
-use serde_json::{Map, Value, json};
-
-use crate::paths;
+use crate::prelude::*;
 
 pub const AIS: [&str; 5] = ["claude", "gemini", "chatgpt", "cursor", "opencode"];
 pub const SETTING: &str = "second_accounts";
@@ -20,10 +9,9 @@ pub const TRY_AGAIN: f64 = 3600.0;
 pub const KEYCHAIN: &str = "fridae.keychain-db";
 pub const KEPT_FROM_SECOND: [&str; 3] = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"];
 
-const GEMINI_ADDED_HERE: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 const KEYCHAIN_KEY: &str = ".fridae-keychain-key";
 const KEYCHAIN_LIST_FILE: &str = "com.apple.security.plist";
-const SECURITY_LIMIT: Duration = Duration::from_secs(5);
+const SECURITY_LIMIT: Duration = secs(5);
 const SIGN_IN_PLACES: [&str; 8] = ["config", "data", ".credentials.json", ".claude.json", ".gemini", "Library", KEYCHAIN_KEY, "auth.json"];
 const CLAUDE_LINKED: [&str; 9] = ["settings.json", "skills", "plugins", "agents", "commands", "CLAUDE.md", "rules", "output-styles", "keybindings.json"];
 #[cfg(not(windows))]
@@ -216,43 +204,39 @@ pub fn stand_in_now() -> Option<StandIn> { STAND_IN.with(|s| s.borrow().clone())
 pub fn stand_in_here(given: &StandIn) { STAND_IN.with(|s| *s.borrow_mut() = Some(given.clone())); }
 
 pub fn offered(ai: &str) -> bool {
-    match ai { "claude" | "chatgpt" | "opencode" => true, "cursor" => crate::caps::available(ai), "gemini" => GEMINI_ADDED_HERE, _ => false }
-}
-
-pub fn not_offered_why(ai: &str) -> Option<&'static str> {
-    (ai == "gemini" && !GEMINI_ADDED_HERE).then_some("A second Gemini account isn't available on Linux yet: it could share the sign-in of your own.")
+    match ai { "claude" | "chatgpt" | "opencode" | "gemini" => true, "cursor" => crate::caps::available(ai), _ => false }
 }
 
 fn random_bytes(bytes: &mut [u8]) -> bool {
     #[cfg(not(windows))]
-    return fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, bytes)).is_ok();
+    return fs::File::open("/dev/urandom").and_then(|mut f| io::Read::read_exact(&mut f, bytes)).is_ok();
     #[cfg(windows)]
     {
         use std::hash::{BuildHasher, Hasher};
-        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         for chunk in bytes.chunks_mut(8) {
             let mut h = std::collections::hash_map::RandomState::new().build_hasher();
             h.write_u128(nanos);
-            h.write_u32(std::process::id());
-            h.write_u64(COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            h.write_u32(process::id());
+            h.write_u64(COUNT.fetch_add(1, Ordering::Relaxed));
             chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
         }
         true
     }
 }
 
-pub fn add(ai: &str) -> Result<String, String> {
-    if !offered(ai) { return Err("Another account is not offered for that AI here.".to_string()); }
-    if list(ai).len() >= MOST { return Err(format!("{MOST} added accounts is the most Fridae keeps for one AI. Remove one first.")); }
+pub fn add(ai: &str) -> Result<String> {
+    if !offered(ai) { bail!("Another account is not offered for that AI here."); }
+    if list(ai).len() >= MOST { bail!("{MOST} added accounts is the most Fridae keeps for one AI. Remove one first."); }
     let mut bytes = [0u8; 6];
-    if !random_bytes(&mut bytes) { return Err("Fridae could not make a name for the account's folder.".to_string()); }
+    if !random_bytes(&mut bytes) { bail!("Fridae could not make a name for the account's folder."); }
     let name = format!("{ai}-2-{}", paths::hex(&bytes));
     debug_assert!(name_ok(ai, &name));
     change_list(ai, |names| names.push(name.clone()));
     invalidate_usable_cache();
     note_left(ai, None);
-    if prepare_of(ai, &name).is_none() { return Err("Fridae could not make the account's folder.".to_string()); }
+    if prepare_of(ai, &name).is_none() { bail!("Fridae could not make the account's folder."); }
     let res = ready_of(ai, &name).map(|_| name).ok_or_else(|| "Fridae could not make a keychain for the account.".to_string());
     invalidate_usable_cache();
     if res.is_ok() { crate::limits::wake_watch(); }
@@ -288,14 +272,14 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
     let dir = folder_of(ai, name);
     if ai == "opencode" && let Some(d) = &dir { crate::opencode::forget_profile(d); }
     change_list(ai, |names| names.retain(|n| n != name));
-    if let Some(used) = USED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    if let Some(used) = lock(&USED).as_mut() {
         used.remove(&(ai.to_string(), name.to_string()));
     }
     crate::limits::forget(ai, name);
     if let Some(d) = &dir {
-        KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f != d);
-        KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner()).retain(|f| f != d);
-        UNLOCKED_KEYCHAINS.lock().unwrap_or_else(|e| e.into_inner()).remove(&d.join("Library/Keychains").join(KEYCHAIN));
+        lock(&KEYCHAIN_FAILED).retain(|f| f != d);
+        lock(&KEYCHAIN_CHANGED).retain(|f| f != d);
+        lock(&UNLOCKED_KEYCHAINS).remove(&d.join("Library/Keychains").join(KEYCHAIN));
     }
     let dir = dir.filter(|d| d.parent() == Some(base().as_path()) && real_folder(&base()))?;
     let gone = remove_folder(&dir);
@@ -304,9 +288,9 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
     crate::limits::wake_watch();
     if cfg!(not(test)) {
         let (ai, name, again) = (ai.to_string(), name.to_string(), dir.clone());
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for wait in [5, 35] {
-                std::thread::sleep(Duration::from_secs(wait));
+                sleep(secs(wait));
                 if fs::symlink_metadata(&again).is_ok() && folder_of(&ai, &name).is_none() {
                     if remove_folder(&again) { forget_left(&ai, &again); } else { note_left(&ai, Some(again.clone())); }
                 }
@@ -319,7 +303,7 @@ pub fn remove(ai: &str, name: &str) -> Option<PathBuf> {
 static LEFT: Mutex<Option<HashMap<String, Vec<PathBuf>>>> = Mutex::new(None);
 
 fn note_left(ai: &str, left: Option<PathBuf>) {
-    let mut g = LEFT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = lock(&LEFT);
     let all = g.get_or_insert_with(HashMap::new);
     match left {
         Some(dir) => {
@@ -331,13 +315,13 @@ fn note_left(ai: &str, left: Option<PathBuf>) {
 }
 
 fn forget_left(ai: &str, dir: &Path) {
-    if let Some(of_ai) = LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.get_mut(ai)) {
+    if let Some(of_ai) = lock(&LEFT).as_mut().and_then(|m| m.get_mut(ai)) {
         of_ai.retain(|d| d != dir);
     }
 }
 
 fn left(ai: &str) -> Vec<PathBuf> {
-    LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+    lock(&LEFT).as_ref()
         .and_then(|m| m.get(ai).cloned()).unwrap_or_default()
         .into_iter().filter(|d| fs::symlink_metadata(d).is_ok()).collect()
 }
@@ -403,9 +387,8 @@ fn remove_all(path: &Path) {
     if fs::remove_dir_all(path).is_ok() { return; }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         fn open_up(dir: &Path) {
-            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+            paths::set_mode(dir, 0o700);
             for e in fs::read_dir(dir).into_iter().flatten().flatten() {
                 if e.file_type().is_ok_and(|t| t.is_dir()) { open_up(&e.path()); }
             }
@@ -453,14 +436,19 @@ pub(crate) fn users_claude() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("users-claude");
     #[allow(unreachable_code)]
-    std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".claude"))
+    said_or_home("CLAUDE_CONFIG_DIR", ".claude")
+}
+
+/// The folder an environment variable names, else this one in the user's home folder.
+pub(crate) fn said_or_home(var: &str, usual: &str) -> PathBuf {
+    env::var_os(var).nonempty().map_or_else(|| paths::home_dir().join(usual), PathBuf::from)
 }
 
 pub(crate) fn users_codex() -> PathBuf {
     #[cfg(test)]
     return paths::test_dir("users-codex");
     #[allow(unreachable_code)]
-    std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| paths::home_dir().join(".codex"))
+    said_or_home("CODEX_HOME", ".codex")
 }
 
 pub fn prepare_of(ai: &str, name: &str) -> Option<PathBuf> {
@@ -481,7 +469,7 @@ fn ensure_codex_file_store(dir: &Path) -> bool {
     let cfg = dir.join("config.toml");
     match fs::symlink_metadata(&cfg) {
         Ok(m) => m.file_type().is_file() && !is_link(&m),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => place_whole(&cfg, CODEX_FILE_STORE_CONFIG, true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => place_whole(&cfg, CODEX_FILE_STORE_CONFIG, true),
         Err(_) => false,
     }
 }
@@ -507,30 +495,30 @@ pub fn ready_of_until(ai: &str, name: &str, stop: &dyn Fn() -> bool) -> Option<P
     (ai != "gemini" || keychain_open(&dir, stop)).then_some(dir)
 }
 
-type UsableCacheMap = HashMap<(String, String), (std::time::Instant, bool)>;
-static USABLE_CACHE: LazyLock<Mutex<UsableCacheMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+type UsableCacheMap = HashMap<(String, String), (Instant, bool)>;
+static USABLE_CACHE: LazyLock<Mutex<UsableCacheMap>> = LazyLock::new(Default::default);
 
 fn invalidate_usable_cache() {
-    USABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    lock(&USABLE_CACHE).clear();
 }
 
 fn usable_of_dir(ai: &str, name: &str, dir: &Path) -> bool {
-    if KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == dir)
-        || (ai == "gemini" && KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == dir))
+    if lock(&KEYCHAIN_FAILED).iter().any(|p| p == dir)
+        || (ai == "gemini" && lock(&KEYCHAIN_CHANGED).iter().any(|p| p == dir))
     {
         return false;
     }
     if cfg!(not(test)) {
-        let guard = USABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&USABLE_CACHE);
         if let Some((at, ok)) = guard.get(&(ai.to_string(), name.to_string()))
-            && at.elapsed() < Duration::from_secs(2)
+            && at.elapsed() < secs(2)
         {
             return *ok;
         }
     }
     let ok = usable_of_dir_uncached(ai, dir);
     if cfg!(not(test)) {
-        USABLE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert((ai.to_string(), name.to_string()), (std::time::Instant::now(), ok));
+        lock(&USABLE_CACHE).insert((ai.to_string(), name.to_string()), (Instant::now(), ok));
     }
     ok
 }
@@ -558,7 +546,7 @@ fn usable_of_dir_uncached(ai: &str, dir: &Path) -> bool {
             }
         }
     }
-    !KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == dir)
+    !lock(&KEYCHAIN_FAILED).iter().any(|p| p == dir)
 }
 
 fn usable_of(ai: &str, name: &str) -> bool {
@@ -573,7 +561,7 @@ pub fn keychain_changed(ai: &str, name: &str) -> bool {
 static KEYCHAIN_CHANGED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 fn keychain_changed_in(home: &Path) -> bool {
-    let mut noted = KEYCHAIN_CHANGED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut noted = lock(&KEYCHAIN_CHANGED);
     if noted.iter().any(|h| h == home) { return true; }
     let changed = !keychain_its_own(home, &paths::home_dir()) || (keychain_used() && list_file(home) == ListFile::Changed);
     if changed {
@@ -605,7 +593,7 @@ fn keychain_its_own(home: &Path, users: &Path) -> bool {
     for entry in entries.flatten() {
         let meta = match fs::symlink_metadata(entry.path()) {
             Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(_) => return false,
         };
         if meta.file_type().is_symlink() { return false; }
@@ -617,7 +605,7 @@ fn keychain_its_own(home: &Path, users: &Path) -> bool {
             if shared(&meta) {
                 let mut still = true;
                 for _ in 0..3 {
-                    std::thread::sleep(Duration::from_millis(60));
+                    sleep(millis(60));
                     still = fs::symlink_metadata(entry.path()).is_ok_and(|m| shared(&m) || m.file_type().is_symlink());
                     if !still { break; }
                 }
@@ -630,17 +618,17 @@ fn keychain_its_own(home: &Path, users: &Path) -> bool {
 
 static KEYCHAIN_LOCKS: Mutex<Option<HashMap<PathBuf, Arc<Mutex<()>>>>> = Mutex::new(None);
 static KEYCHAIN_FAILED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-static NEW_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static UNLOCKED_KEYCHAINS: LazyLock<Mutex<HashMap<PathBuf, Option<(SystemTime, u64)>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static NEW_FILE: AtomicU64 = AtomicU64::new(0);
+static UNLOCKED_KEYCHAINS: LazyLock<Mutex<HashMap<PathBuf, Option<(SystemTime, u64)>>>> = LazyLock::new(Default::default);
 
 fn keychain_lock(home: &Path) -> Arc<Mutex<()>> {
-    KEYCHAIN_LOCKS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(home.to_path_buf()).or_default().clone()
+    lock(&KEYCHAIN_LOCKS).get_or_insert_with(HashMap::new).entry(home.to_path_buf()).or_default().clone()
 }
 
 fn beside(file: &Path) -> PathBuf {
-    let n = NEW_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    file.with_file_name(format!(".fridae-new-{}-{n}-{name}", std::process::id()))
+    let n = NEW_FILE.fetch_add(1, Ordering::Relaxed);
+    let name = file.file_name().map(|n| n.shown()).unwrap_or_default();
+    file.with_file_name(format!(".fridae-new-{}-{n}-{name}", process::id()))
 }
 
 fn place_whole(file: &Path, text: &str, private: bool) -> bool {
@@ -654,7 +642,7 @@ fn place_whole(file: &Path, text: &str, private: bool) -> bool {
     }
     #[cfg(not(unix))]
     let _ = private;
-    let written = options.open(&new).and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()).and_then(|_| f.sync_all())).is_ok();
+    let written = options.open(&new).and_then(|mut f| io::Write::write_all(&mut f, text.as_bytes()).and_then(|_| f.sync_all())).is_ok();
     let placed = written && fs::hard_link(&new, file).is_ok();
     let _ = fs::remove_file(&new);
     placed
@@ -666,7 +654,7 @@ enum ListFile { Missing, Ours, Changed }
 fn list_file(home: &Path) -> ListFile {
     let list = home.join("Library/Preferences").join(KEYCHAIN_LIST_FILE);
     match fs::symlink_metadata(&list) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ListFile::Missing,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => ListFile::Missing,
         Ok(m) if m.file_type().is_file() && fs::read(&list).is_ok_and(|b| b == KEYCHAIN_LIST.as_bytes()) => ListFile::Ours,
         _ => ListFile::Changed,
     }
@@ -677,11 +665,7 @@ fn list_its_own(home: &Path) -> bool {
     let preferences = library.join("Preferences");
     for dir in [&library, &library.join("Keychains"), &preferences] {
         if fs::symlink_metadata(dir).is_err() && fs::create_dir(dir).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
-            }
+            paths::set_mode(dir, 0o700);
         }
         if !real_folder(dir) { return false; }
     }
@@ -706,13 +690,13 @@ fn new_keychain_key(home: &Path) -> Option<String> {
     let file = home.join(KEYCHAIN_KEY);
     if fs::symlink_metadata(&file).is_ok() { return None; }
     let mut bytes = [0u8; 24];
-    fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut bytes)).ok()?;
+    fs::File::open("/dev/urandom").and_then(|mut f| io::Read::read_exact(&mut f, &mut bytes)).ok()?;
     let key = paths::hex(&bytes);
     place_whole(&file, &key, true).then_some(key)
 }
 
-fn security_command(home: &Path) -> std::process::Command {
-    let mut cmd = std::process::Command::new("/usr/bin/security");
+fn security_command(home: &Path) -> Command {
+    let mut cmd = Command::new("/usr/bin/security");
     cmd.arg("-i").current_dir(home);
     self::home(&mut cmd, home);
     cmd
@@ -735,11 +719,6 @@ type SecurityFails = Vec<(PathBuf, &'static str)>;
 #[cfg(test)]
 pub static SECURITY_FOR_TEST: Mutex<(Vec<(PathBuf, String)>, SecurityFails)> = Mutex::new((Vec::new(), Vec::new()));
 
-fn keychain_sig(path: &Path) -> Option<(SystemTime, u64)> {
-    let m = fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
-}
-
 #[cfg(test)]
 fn security_stand_in(home: &Path, feed: &str, stop: &dyn Fn() -> bool) -> bool {
     let mut g = SECURITY_FOR_TEST.lock().unwrap_or_else(|e| e.into_inner());
@@ -756,10 +735,10 @@ fn security_stand_in(home: &Path, feed: &str, stop: &dyn Fn() -> bool) -> bool {
 
 fn keychain_open(home: &Path, stop: &dyn Fn() -> bool) -> bool {
     if !keychain_used() { return true; }
-    let lock = keychain_lock(home);
-    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let turns = keychain_lock(home);
+    let _one = lock(&turns);
     let open = keychain_open_in(home, stop);
-    let mut failed = KEYCHAIN_FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failed = lock(&KEYCHAIN_FAILED);
     failed.retain(|f| f != home);
     if !open && !stop() { failed.push(home.to_path_buf()); }
     drop(failed);
@@ -781,15 +760,15 @@ fn keychain_open_in(home: &Path, stop: &dyn Fn() -> bool) -> bool {
         }
     };
     if !real_file(&file) || keychain_changed_in(home) { return false; }
-    let sig = keychain_sig(&file);
+    let sig = projects::file_stamp(&file);
     #[cfg(not(test))]
     {
-        let cached = sig.is_some() && UNLOCKED_KEYCHAINS.lock().unwrap_or_else(|e| e.into_inner()).get(&file).is_some_and(|p| *p == sig);
+        let cached = sig.is_some() && lock(&UNLOCKED_KEYCHAINS).get(&file).is_some_and(|p| *p == sig);
         if cached { return true; }
     }
     let ok = security(home, unlock_feed(&key), stop) && security(home, settings_feed(), stop);
     if ok && sig.is_some() {
-        UNLOCKED_KEYCHAINS.lock().unwrap_or_else(|e| e.into_inner()).insert(file, sig);
+        lock(&UNLOCKED_KEYCHAINS).insert(file, sig);
     }
     ok
 }
@@ -806,8 +785,7 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
     let _ = fs::create_dir_all(dir);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        paths::set_mode(dir, 0o700);
         for name in names {
             let (from, to) = (users.join(name), dir.join(name));
             if fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink()) && !to.exists() {
@@ -843,14 +821,11 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
         }
         if made != listed { write_marker(dir, &made); }
     }
-    #[cfg(not(any(unix, windows)))]
-    let _ = (users, names);
 }
 
 /// Make the home folders leading to a nested link (for example `.config/gh`) without following links out of it.
 #[cfg(unix)]
 fn parent_its_own(dir: &Path, to: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     let Some(parent) = to.parent() else { return false };
     let Ok(rel) = parent.strip_prefix(dir) else { return false };
     let mut cur = dir.to_path_buf();
@@ -860,9 +835,9 @@ fn parent_its_own(dir: &Path, to: &Path) -> bool {
             Ok(m) => {
                 if is_link(&m) || !m.is_dir() { return false; }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 if fs::create_dir(&cur).is_err() { return false; }
-                let _ = fs::set_permissions(&cur, fs::Permissions::from_mode(0o700));
+                paths::set_mode(&cur, 0o700);
             }
             Err(_) => return false,
         }
@@ -871,13 +846,10 @@ fn parent_its_own(dir: &Path, to: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn junction(target: &Path, link: &Path) -> Result<(), String> {
-    use crate::paths::Start;
-    use std::io::Read;
-    use std::time::Instant;
+fn junction(target: &Path, link: &Path) -> Result {
     let plain = |p: &Path| {
         let s = p.to_string_lossy().replace('/', "\\");
-        s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
+        s.strip_prefix(r"\\?\").owned().unwrap_or(s)
     };
     // The runners' %TEMP% often carries an 8.3 short name (RUNNER~1) and `mklink` rejects that link path with
     // "The filename, directory name, or volume label syntax is incorrect." Use the long form of both paths.
@@ -885,55 +857,53 @@ fn junction(target: &Path, link: &Path) -> Result<(), String> {
         let s = fs::canonicalize(p).ok()?.to_string_lossy().replace('/', "\\");
         Some(s.strip_prefix(r"\\?\").unwrap_or(s.as_str()).to_string())
     };
-    let name = link.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = link.file_name().map(|n| n.shown()).unwrap_or_default();
     let l = link.parent().and_then(canon).map(|dir| format!("{}\\{name}", dir.trim_end_matches('\\'))).unwrap_or_else(|| plain(link));
     let t = canon(target).unwrap_or_else(|| plain(target));
     if !target.is_absolute() || !link.is_absolute() {
-        return Err(format!("not absolute: target {t:?}, link {l:?}"));
+        bail!("not absolute: target {t:?}, link {l:?}");
     }
     if [&t, &l].iter().any(|s| s.contains(['"', '\'', '%', '\r', '\n'])) {
-        return Err(format!("unsafe characters: target {t:?}, link {l:?}"));
+        bail!("unsafe characters: target {t:?}, link {l:?}");
     }
     // `cmd /C mklink` cannot parse these paths on the Windows runners (three argument forms all failed), so create
     // the junction through PowerShell's Win32 call instead. stdin is null and a kill after 10 s keeps a stuck child
     // from holding the whole test run; stdout/stderr are read for the caller's own message.
-    let mut c = std::process::Command::new("powershell");
+    let mut c = Command::new("powershell");
     c.args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(format!("New-Item -ItemType Junction -Path '{l}' -Target '{t}' | Out-Null"))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .captured();
     paths::quiet(&mut c);
-    let mut child = c.start().map_err(|e| format!("could not start the junction command: {e}"))?;
+    let mut child = c.start().context("could not start the junction command")?;
     let (mut out, mut err) = (String::new(), String::new());
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + secs(10);
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) if Instant::now() < deadline => sleep(millis(50)),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
                 let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
-                return Err(format!("junction command timed out after 10s (stdout {out:?}, stderr {err:?})"));
+                bail!("junction command timed out after 10s (stdout {out:?}, stderr {err:?})");
             }
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("junction command wait failed: {e}"));
+                bail!("junction command wait failed: {e}");
             }
         }
     };
     let _ = child.stdout.take().map(|mut p| p.read_to_string(&mut out));
     let _ = child.stderr.take().map(|mut p| p.read_to_string(&mut err));
     if !status.success() || fs::symlink_metadata(link).is_err() || !fs::symlink_metadata(link).is_ok_and(|m| is_link(&m)) {
-        return Err(format!("junction {l:?} -> {t:?} -> {status} (stdout {out:?}, stderr {err:?}; link exists {})", link.exists()));
+        bail!("junction {l:?} -> {t:?} -> {status} (stdout {out:?}, stderr {err:?}; link exists {})", link.exists());
     }
     if !leads_to(link, target) {
         let to = fs::read_link(link).ok();
         remove_link(link);
-        return Err(format!("junction created a link to {to:?}, not {t:?}"));
+        bail!("junction created a link to {to:?}, not {t:?}");
     }
     Ok(())
 }
@@ -959,7 +929,7 @@ fn write_marker(dir: &Path, names: &[String]) {
 
 #[cfg(windows)]
 fn cmd_exe() -> PathBuf {
-    std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute())
+    env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows")).join("System32/cmd.exe")
 }
 
@@ -1000,7 +970,7 @@ fn hard_link_in(dir: &Path, name: &str, from: &Path) -> bool {
     true
 }
 
-pub fn env_of(cmd: &mut std::process::Command, ai: &str, account: Option<&str>) -> bool {
+pub fn env_of(cmd: &mut Command, ai: &str, account: Option<&str>) -> bool {
     let Some(name) = account else { return true };
     match (ai, ready_of(ai, name)) {
         ("claude", Some(dir)) => { point(cmd, &dir); true }
@@ -1012,16 +982,16 @@ pub fn env_of(cmd: &mut std::process::Command, ai: &str, account: Option<&str>) 
     }
 }
 
-pub fn codex_home(cmd: &mut std::process::Command, dir: &Path) {
+pub fn codex_home(cmd: &mut Command, dir: &Path) {
     cmd.env("CODEX_HOME", dir);
 }
 
-pub fn home(cmd: &mut std::process::Command, dir: &Path) {
+pub fn home(cmd: &mut Command, dir: &Path) {
     cmd.env("HOME", dir);
     #[cfg(windows)]
     {
         cmd.env("USERPROFILE", dir).env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
-        crate::paths::quiet_gemini_updater(dir);
+        paths::quiet_gemini_updater(dir);
     }
     #[cfg(target_os = "linux")]
     {
@@ -1033,7 +1003,7 @@ pub fn home(cmd: &mut std::process::Command, dir: &Path) {
     }
 }
 
-pub fn point(cmd: &mut std::process::Command, dir: &Path) {
+pub fn point(cmd: &mut Command, dir: &Path) {
     cmd.env("CLAUDE_CONFIG_DIR", dir).env("CLAUDE_SECURESTORAGE_CONFIG_DIR", dir);
 }
 
@@ -1049,7 +1019,7 @@ fn with_stamp_map<R>(global: &Mutex<Option<StampMap>>, reset_field: bool, f: imp
         return (true, f(&mut m.lock().unwrap_or_else(|e| e.into_inner())));
     }
     let _ = reset_field;
-    (false, f(global.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new)))
+    (false, f(lock(&global).get_or_insert_with(HashMap::new)))
 }
 
 fn note_reset_at(key: (String, String), at: f64) {
@@ -1092,7 +1062,7 @@ pub fn freshly_reset(ai: &str, added: &[String], slots: &[bool], since: f64, cur
     best.map(|(n, _)| n)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn mark_used_of(ai: &str, account: Option<&str>, until: f64) { mark_used_for(ai, account, None, until); }
 
 fn usage_key(ai: &str, account: Option<&str>, model: Option<&str>) -> (String, String) {
@@ -1162,7 +1132,7 @@ pub fn slots_for(ai: &str, added: &[String], model: Option<&str>, now: f64) -> V
 fn offers_model(ai: &str, account: Option<&str>, model: Option<&str>) -> bool {
     #[cfg(test)]
     if STAND_IN.with(|s| s.borrow().is_some()) { return true; }
-    let Some(id) = model.filter(|s| !s.is_empty()) else { return true };
+    let Some(id) = model.nonempty() else { return true };
     match ai {
         "gemini" => crate::antigravity::offers_for(account, id),
         "opencode" => crate::opencode::offers_for(account, id),
@@ -1236,7 +1206,7 @@ impl TurnGate {
         TurnGate { st: Mutex::new(GateState { account: None, holders: Vec::new(), next: 1 }), cv: Condvar::new() }
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, GateState> { self.st.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn state(&self) -> MutexGuard<'_, GateState> { lock(&self.st) }
 
     /// The account turns run on now ("" for the user's own), if any turn holds the gate.
     pub fn running(&self) -> Option<String> { self.state().account.clone() }
@@ -1279,7 +1249,7 @@ impl TurnGate {
             }
             let st = self.state();
             if st.account.as_deref().is_some_and(|a| a != account) {
-                drop(self.cv.wait_timeout(st, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()));
+                drop(self.cv.wait_timeout(st, millis(500)).unwrap_or_else(|e| e.into_inner()));
             }
         }
     }
@@ -1333,7 +1303,7 @@ pub fn resets_in(said: &str) -> Option<f64> {
 }
 
 pub fn resets_at_clock(said: &str, day_secs: f64) -> Option<f64> {
-    static CLOCK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\breset(?:s)?(?: at)? (\d{1,2})(?::(\d{2}))?\s?(am|pm)\b").unwrap());
+    static CLOCK: Pattern = Pattern::new(r"\breset(?:s)?(?: at)? (\d{1,2})(?::(\d{2}))?\s?(am|pm)\b");
     let low = said.to_lowercase();
     let c = CLOCK.captures(&low)?;
     let after = low[c.get(0)?.end()..].trim_start();
@@ -1345,30 +1315,14 @@ pub fn resets_at_clock(said: &str, day_secs: f64) -> Option<f64> {
     Some(if ahead <= 0.0 { ahead + 86_400.0 } else { ahead })
 }
 
+/// Seconds since midnight, by the clock of the user.
 pub fn day_secs(now: f64) -> Option<f64> {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        #[derive(Default)]
-        struct SystemTime { y: u16, mo: u16, wd: u16, d: u16, h: u16, mi: u16, s: u16, ms: u16 }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn FileTimeToSystemTime(ft: *const u64, st: *mut SystemTime) -> i32;
-            fn SystemTimeToTzSpecificLocalTime(tz: *const std::ffi::c_void, utc: *const SystemTime, local: *mut SystemTime) -> i32;
-        }
-        if !(0.0..1.0e11).contains(&now) { return None; }
-        let ft: u64 = (now as u64 + 11_644_473_600) * 10_000_000;
-        let (mut utc, mut local) = (SystemTime::default(), SystemTime::default());
-        let ok = unsafe { FileTimeToSystemTime(&ft, &mut utc) != 0 && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0 };
-        ok.then(|| f64::from(u32::from(local.h) * 3600 + u32::from(local.mi) * 60 + u32::from(local.s)))
-    }
-    #[cfg(not(windows))]
-    paths::local_time(now as i64).map(|tm| f64::from(tm.hour * 3600 + tm.min * 60 + tm.sec))
+    crate::routines::epoch_to_local(now as i64).map(|t| f64::from(t.hour) * 3600.0 + f64::from(t.minute) * 60.0 + f64::from(t.second))
 }
 
 pub fn event_reset(event: &Value) -> Option<f64> {
     let info = &event["rate_limit_info"];
-    let reached = |v: &Value| v["status"].as_str().is_some_and(|s| s != "allowed" && s != "allowed_warning");
+    let reached = |v: &Value| v.str("status").is_some_and(|s| s != "allowed" && s != "allowed_warning");
     if reached(info) && let Some(t) = info["resetsAt"].as_f64().filter(|t| *t > 0.0) { return Some(t); }
     info["unifiedWindows"].as_object().into_iter().flatten().map(|(_, w)| w)
         .filter(|w| reached(w)).filter_map(|w| w["resetsAt"].as_f64()).filter(|t| *t > 0.0).reduce(f64::max)
@@ -1391,7 +1345,7 @@ pub fn state() -> Value {
     let lists = all_lists();
     let base_dir = base();
     let has_used = with_stamp_map(&USED, false, |m| !m.is_empty()).1;
-    let has_left = LEFT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| !m.is_empty());
+    let has_left = lock(&LEFT).as_ref().is_some_and(|m| !m.is_empty());
     let mut out = Map::with_capacity(AIS.len());
     for (idx, ai) in AIS.iter().copied().enumerate() {
         let accounts: Vec<Value> = lists[idx].iter().enumerate().map(|(i, name)| {
@@ -1403,9 +1357,9 @@ pub fn state() -> Value {
                    "ready": usable && signed_in_of(ai, name), "changed": changed,
                    "used": used})
         }).collect();
-        let left: Vec<String> = if has_left { left(ai).iter().map(|d| d.display().to_string()).collect() } else { Vec::new() };
+        let left: Vec<String> = if has_left { left(ai).iter().map(|d| d.shown()).collect() } else { Vec::new() };
         let own_used = if has_used { used_until_of(ai, None, now) } else { None };
-        out.insert(ai.to_string(), json!({"offered": offered(ai), "why_not": not_offered_why(ai), "used": own_used, "accounts": accounts, "left": left, "most": MOST}));
+        out.insert(ai.to_string(), json!({"offered": offered(ai), "why_not": null, "used": own_used, "accounts": accounts, "left": left, "most": MOST}));
     }
     Value::Object(out)
 }
@@ -1673,8 +1627,7 @@ mod tests {
     fn offered_per_ai() {
         assert!(offered("claude"));
         assert!(offered("gemini"), "Gemini's added accounts are offered everywhere: a keychain of their own on a Mac, a token file of their own on Windows and Linux");
-        assert_eq!(not_offered_why("gemini").is_some(), !offered("gemini"), "where it is not offered the window says why");
-        assert_eq!(not_offered_why("claude"), None);
+        assert!(offered("gemini") && offered("claude"));
         assert!(offered("cursor") == crate::caps::available("cursor") && offered("opencode") && !offered(""));
         assert_eq!(state()["claude"]["offered"], true);
         assert_eq!(state()["gemini"]["offered"], offered("gemini"), "the page is told what is offered here");

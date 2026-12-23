@@ -4,15 +4,13 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, useStore } from "../store";
 import { shown } from "./state";
-import { ago } from "../util";
+import { ago, halt, valOf } from "../util";
 import { Group } from "../ui/Group";
 import { SettingsRow } from "../ui/SettingsRow";
 import { Switch } from "../ui/Switch";
 import { CopyBtn, ListRow, Press } from "../ui/controls";
 import { PairGroup, pairShown } from "../remote/Pair";
 import { loadMachines } from "../remote/remote";
-import { host as appHost } from "../host";
-import { closeRoutines } from "../windows";
 
 type Device = { id: string; name: string; paired_at: number; last_seen: number };
 type Host = { on: boolean; port: number | null; name: string; system_name?: string; devices: Device[]; code: { text: string; expires: number } | null; error: string | null };
@@ -56,15 +54,14 @@ function NameRow({ h }: { h: Host }) {
     <SettingsRow id="set-remote-name" title="Name" labelFor="remote-name"
       desc={sys ? `How this computer shows here and on your other computers. Leave it empty to use its own name, ${sys}.` : "How this computer shows here and on your other computers."}
       ctl={<input class="field" id="remote-name" type="text" autocomplete="off" spellcheck={false} maxLength={60} placeholder={sys || "Name"} value={text}
-        onInput={(e) => { setTyping(true); setText((e.target as HTMLInputElement).value); }}
-        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setText(given); setTyping(false); } }}
+        onInput={(e) => { setTyping(true); setText(valOf(e)); }}
+        onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") { halt(e); setText(given); setTyping(false); } }}
         onBlur={save} />} />
   );
 }
 
 export function Remote() {
-  const _s = useStore((st) => st.settings), h = host.use();
-  const headlessHost = useStore((st) => !!st.status?.web_mode || !!st.status?.always_on_capable);
+  const _s = useStore("settings"), h = host.use();
   const here = !!_s && shown("remote");
   const [pairing, setPairing] = useState(false);
   useEffect(() => {

@@ -1,28 +1,15 @@
 //! Plan usage limits per (AI, account), persisted in `<work>/limits.json` via background probes and turn events.
 
-use std::{
-    collections::HashSet,
-    io::{BufRead, BufReader, Write},
-    path::PathBuf,
-    process::{Command, Stdio},
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
-    time::{Duration, Instant, SystemTime},
-};
+use std::io::{BufRead, BufReader};
 
-use serde_json::{Map, Value, json};
-
-use crate::paths;
+use crate::prelude::*;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
 pub const OWN: &str = "own";
-pub const EVERY: Duration = Duration::from_secs(300);
-pub const RETRY: Duration = Duration::from_secs(30);
-const PROBE_WAIT: Duration = Duration::from_secs(45);
+pub const EVERY: Duration = secs(300);
+pub const RETRY: Duration = secs(30);
+const PROBE_WAIT: Duration = secs(45);
 const VERIFY: &str = "Google wants this Gemini account verified before it can be used.";
 
 const HOUR: f64 = 3600.0;
@@ -31,7 +18,7 @@ const WEEK: f64 = 7.0 * 24.0 * HOUR;
 const MONTH: f64 = 30.0 * 24.0 * HOUR;
 
 fn file() -> PathBuf { paths::work("limits.json") }
-fn store_ai(ai: &str) -> &str { if ai == "chatgpt" { "codex" } else { ai } }
+pub(crate) fn store_ai(ai: &str) -> &str { if ai == "chatgpt" { "codex" } else { ai } }
 fn accounts_ai(ai: &str) -> &str { if ai == "codex" { "chatgpt" } else { ai } }
 fn key(ai: &str, account: &str) -> String { format!("{}:{account}", store_ai(ai)) }
 fn is_spent(w: &Value) -> bool { w["used"].as_f64().is_some_and(|u| u >= 0.99) }
@@ -82,12 +69,7 @@ pub fn iso_secs(s: &str) -> Option<f64> {
         }
         _ => return None,
     };
-    let y = if mo <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
-    let days = era * 146_097 + (yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719_468;
-    Some((days * 86_400 + h * 3600 + mi * 60 + sec - offset) as f64 + frac)
+    Some((crate::civil::days(y, mo, d) * 86_400 + h * 3600 + mi * 60 + sec - offset) as f64 + frac)
 }
 
 fn share(used: &Value, limit: &Value) -> Option<f64> {
@@ -119,16 +101,16 @@ pub fn claude_usage_windows(resp: &Value) -> Option<Vec<Value>> {
         let w = &r[id];
         let Some(used) = w["utilization"].as_f64().filter(|u| u.is_finite()) else { continue };
         let (label, length) = claude_named(id).unwrap_or_default();
-        out.push(window(id, label, used / 100.0, w["resets_at"].as_str().and_then(iso_secs).unwrap_or(0.0), length));
+        out.push(window(id, label, used / 100.0, w.str("resets_at").and_then(iso_secs).unwrap_or(0.0), length));
     }
-    for m in r["model_scoped"].as_array().into_iter().flatten() {
+    for m in r.items("model_scoped") {
         let (Some(name), Some(used)) = (
-            m["display_name"].as_str().map(str::trim).filter(|n| !n.is_empty()),
+            m.filled("display_name"),
             m["utilization"].as_f64().filter(|u| u.is_finite()),
         ) else { continue };
         let id = scoped_id(name);
         if out.iter().any(|w| w["id"] == id.as_str()) { continue; }
-        let mut w = window(&id, &format!("Weekly · {name}"), used / 100.0, m["resets_at"].as_str().and_then(iso_secs).unwrap_or(0.0), WEEK);
+        let mut w = window(&id, &format!("Weekly · {name}"), used / 100.0, m.str("resets_at").and_then(iso_secs).unwrap_or(0.0), WEEK);
         w["scoped"] = json!(true);
         out.push(w);
     }
@@ -142,12 +124,12 @@ pub fn event_windows(event: &Value, known: &[Value]) -> Vec<Value> {
     let info = &event["rate_limit_info"];
     let mut found: Vec<(String, f64, f64)> = info["unifiedWindows"]
         .as_object().into_iter().flatten()
-        .filter_map(|(k, w)| Some((k.clone(), w["utilization"].as_f64()?, w["resetsAt"].as_f64().unwrap_or(0.0))))
+        .filter_map(|(k, w)| Some((k.clone(), w["utilization"].as_f64()?, w.float("resetsAt"))))
         .collect();
-    if let (Some(key), Some(u)) = (info["rateLimitType"].as_str(), info["utilization"].as_f64())
+    if let (Some(key), Some(u)) = (info.str("rateLimitType"), info["utilization"].as_f64())
         && !found.iter().any(|(k, ..)| k == key)
     {
-        found.push((key.to_string(), u, info["resetsAt"].as_f64().unwrap_or(0.0)));
+        found.push((key.to_string(), u, info.float("resetsAt")));
     }
     let mut out = Vec::new();
     for (key, used, resets) in found {
@@ -157,7 +139,7 @@ pub fn event_windows(event: &Value, known: &[Value]) -> Vec<Value> {
         } else if key == "seven_day_overage_included"
             && let Some(k) = known.iter().find(|w| w["scoped"] == true)
         {
-            let mut w = window(k["id"].as_str().unwrap_or_default(), k["label"].as_str().unwrap_or_default(), used, resets, WEEK);
+            let mut w = window(k.text("id"), k.text("label"), used, resets, WEEK);
             w["scoped"] = json!(true);
             out.push(w);
         }
@@ -168,14 +150,14 @@ pub fn event_windows(event: &Value, known: &[Value]) -> Vec<Value> {
 pub fn codex_windows(result: &Value) -> Vec<Value> {
     let main = &result["rateLimits"];
     let by_id = &result["rateLimitsByLimitId"];
-    let main_id = main["limitId"].as_str().unwrap_or("codex");
+    let main_id = main.str("limitId").unwrap_or("codex");
     let mut out = if main_id == "codex" && main.is_object() { codex_snapshot(main) } else { codex_snapshot(&by_id["codex"]) };
     // An extra model's snapshot must not exhaust every model on this plan.
     for (model, snap) in by_id.as_object().into_iter().flatten() {
         if model == "codex" || model.is_empty() { continue; }
         for mut w in codex_snapshot(snap) {
-            w["id"] = json!(format!("{}_model_{model}", w["id"].as_str().unwrap_or_default()));
-            w["label"] = json!(format!("{} · {model}", w["label"].as_str().unwrap_or_default()));
+            w["id"] = json!(format!("{}_model_{model}", w.text("id")));
+            w["label"] = json!(format!("{} · {model}", w.text("label")));
             out.push(w);
         }
     }
@@ -183,7 +165,7 @@ pub fn codex_windows(result: &Value) -> Vec<Value> {
 }
 
 fn codex_snapshot(snap: &Value) -> Vec<Value> {
-    let monthly = matches!(snap["planType"].as_str(), Some("free" | "go"));
+    let monthly = matches!(snap.str("planType"), Some("free" | "go"));
     let mut out = Vec::new();
     for (pos, fallback) in [("primary", if monthly { MONTH } else { SESSION }), ("secondary", WEEK)] {
         let w = &snap[pos];
@@ -194,7 +176,7 @@ fn codex_snapshot(snap: &Value) -> Vec<Value> {
             else if (length - SESSION).abs() < 1.0 { ("five_hour", "Session") }
             else { ("session", "Session") };
         if !out.iter().any(|o: &Value| o["id"] == id) {
-            out.push(window(id, label, used / 100.0, w["resetsAt"].as_f64().unwrap_or(0.0), length));
+            out.push(window(id, label, used / 100.0, w.float("resetsAt"), length));
         }
     }
     out
@@ -202,10 +184,10 @@ fn codex_snapshot(snap: &Value) -> Vec<Value> {
 
 pub fn gemini_windows(line: &Value) -> Vec<Value> {
     let mut out = Vec::new();
-    for g in line["command"]["data"]["groups"].as_array().into_iter().flatten() {
-        let buckets: Vec<&Value> = g["buckets"].as_array().into_iter().flatten().collect();
-        let resets = |b: &Value| b["reset_time"].as_str().and_then(iso_secs).filter(|t| *t > 0.0).unwrap_or(0.0);
-        let name = g["name"].as_str().unwrap_or("").trim();
+    for g in line["command"]["data"].items("groups") {
+        let buckets: Vec<&Value> = g.items("buckets").collect();
+        let resets = |b: &Value| b.str("reset_time").and_then(iso_secs).filter(|t| *t > 0.0).unwrap_or(0.0);
+        let name = g.text("name").trim();
         let gemini = name.eq_ignore_ascii_case("gemini models") || name.eq_ignore_ascii_case("gemini");
         if !gemini && buckets.iter().all(|b| b["remaining_fraction"].as_f64().is_none_or(|r| r >= 1.0) && resets(b) == 0.0) {
             continue;
@@ -213,7 +195,7 @@ pub fn gemini_windows(line: &Value) -> Vec<Value> {
         let short = name.strip_suffix(" models").or_else(|| name.strip_suffix(" Models")).unwrap_or(name).trim();
         for b in buckets {
             let Some(left) = b["remaining_fraction"].as_f64().filter(|r| r.is_finite()) else { continue };
-            let (id, label, length) = match b["window"].as_str() {
+            let (id, label, length) = match b.str("window") {
                 Some("5h") => ("five_hour", "Session", SESSION),
                 Some("weekly") => ("seven_day", "Weekly", WEEK),
                 _ => continue,
@@ -239,7 +221,7 @@ pub enum Said {
     Event(Value),
 }
 
-pub fn apply(store: &mut Map<String, Value>, ai: &str, account: &str, said: Said, now: f64) {
+pub fn apply(store: &mut Object, ai: &str, account: &str, said: Said, now: f64) {
     let k = key(ai, account);
     let entry = || json!({"ai": ai, "account": account, "checked": 0, "windows": []});
     match said {
@@ -263,8 +245,8 @@ pub fn apply(store: &mut Map<String, Value>, ai: &str, account: &str, said: Said
     }
 }
 
-static STORE_CACHE: Mutex<Option<(PathBuf, crate::store_util::FileSig, Arc<Map<String, Value>>)>> = Mutex::new(None);
-static EMPTY_STORE: std::sync::LazyLock<Arc<Map<String, Value>>> = std::sync::LazyLock::new(|| Arc::new(Map::new()));
+static STORE_CACHE: Mutex<Option<(PathBuf, crate::store_util::FileSig, Arc<Object>)>> = Mutex::new(None);
+static EMPTY_STORE: LazyLock<Arc<Object>> = LazyLock::new(|| Arc::new(Map::new()));
 static WATCH_WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 static WATCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WATCH_FORCE: AtomicBool = AtomicBool::new(false);
@@ -273,23 +255,23 @@ static LAST_PROBE: Mutex<Option<Instant>> = Mutex::new(None);
 
 pub fn wake_watch() {
     let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-    WATCH_ACTIVE.store(true, Ordering::SeqCst);
-    WATCH_FORCE.store(true, Ordering::SeqCst);
+    WATCH_ACTIVE.set(true);
+    WATCH_FORCE.set(true);
     WATCH_WAKE.1.notify_all();
 }
 
 pub fn note_activity() {
     let _g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-    WATCH_ACTIVE.store(true, Ordering::SeqCst);
-    if WATCH_PARKED.load(Ordering::SeqCst) { WATCH_WAKE.1.notify_all(); }
+    WATCH_ACTIVE.set(true);
+    if WATCH_PARKED.get() { WATCH_WAKE.1.notify_all(); }
 }
 
 pub fn stale(max_age: Duration) -> bool {
-    LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t.elapsed() >= max_age)
+    lock(&LAST_PROBE).is_none_or(|t| t.elapsed() >= max_age)
 }
 
 fn probe_remaining(max_age: Duration) -> Option<Duration> {
-    let elapsed = (*LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()))?.elapsed();
+    let elapsed = (*lock(&LAST_PROBE))?.elapsed();
     max_age.checked_sub(elapsed).filter(|d| !d.is_zero())
 }
 
@@ -306,11 +288,11 @@ pub(crate) fn quota_pool(ai: &str, model: Option<&str>) -> Option<&'static str> 
 }
 
 pub fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
-    let id = window["id"].as_str().unwrap_or("");
+    let id = window.text("id");
     if matches!(id, "five_hour" | "seven_day" | "monthly" | "session" | "primary" | "secondary") || !id.contains('_') {
         return true;
     }
-    let Some(pm) = pinned_model.map(str::trim).filter(|s| !s.is_empty()) else { return false };
+    let Some(pm) = pinned_model.trimmed() else { return false };
     if let Some((_, model)) = id.split_once("_model_") {
         return model.eq_ignore_ascii_case(pm);
     }
@@ -326,13 +308,13 @@ pub fn window_applies(window: &Value, pinned_model: Option<&str>) -> bool {
 }
 
 fn applies_to(ai: &str, w: &Value, model: Option<&str>) -> bool {
-    if ai == "gemini" && matches!(w["id"].as_str(), Some("five_hour" | "seven_day")) {
+    if ai == "gemini" && matches!(w.str("id"), Some("five_hour" | "seven_day")) {
         return quota_pool(ai, model) == Some("gemini");
     }
     window_applies(w, model)
 }
 
-pub fn account_spent_in(store: &Map<String, Value>, ai: &str, account: &str, model: Option<&str>, now: f64) -> bool {
+pub fn account_spent_in(store: &Object, ai: &str, account: &str, model: Option<&str>, now: f64) -> bool {
     store.get(&key(ai, account)).and_then(|e| e["windows"].as_array()).is_some_and(|ws| {
         ws.iter().any(|w| applies_to(ai, w, model) && is_spent(w) && active_window(w, now))
     })
@@ -342,7 +324,7 @@ pub fn account_spent(ai: &str, account: Option<&str>, model: Option<&str>, now: 
     account_spent_in(&read_arc(), ai, account.unwrap_or(OWN), model, now)
 }
 
-pub fn max_used_in(store: &Map<String, Value>, ai: &str, account: &str, model: Option<&str>, now: f64) -> Option<f64> {
+pub fn max_used_in(store: &Object, ai: &str, account: &str, model: Option<&str>, now: f64) -> Option<f64> {
     store.get(&key(ai, account))?.get("windows")?.as_array()?.iter()
         .filter(|w| applies_to(ai, w, model) && active_window(w, now))
         .filter_map(|w| w["used"].as_f64())
@@ -387,13 +369,8 @@ pub fn mark_exhausted(ai: &str, account: Option<&str>, model: Option<&str>, rese
     });
 }
 
-pub fn gemini_spent_in(store: &Map<String, Value>, account: &str, now: f64) -> bool {
+pub fn gemini_spent_in(store: &Object, account: &str, now: f64) -> bool {
     account_spent_in(store, "gemini", account, None, now)
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn gemini_spent(account: Option<&str>, now: f64) -> bool {
-    gemini_spent_in(&read_arc(), account.unwrap_or(OWN), now)
 }
 
 pub fn recently_reset_at(ai: &str, account: Option<&str>, now: f64) -> f64 {
@@ -406,41 +383,41 @@ pub fn recently_reset_at(ai: &str, account: Option<&str>, now: f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
-fn read_arc() -> Arc<Map<String, Value>> {
+fn read_arc() -> Arc<Object> {
     let path = file();
     let sig = crate::store_util::FileSig::of(&path);
     if !sig.exists {
-        *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *lock(&STORE_CACHE) = None;
         return EMPTY_STORE.clone();
     }
     if !(cfg!(test) && sig.coarse_and_recent()) {
-        let guard = STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = lock(&STORE_CACHE);
         if let Some(hit) = guard.as_ref().filter(|c| c.0 == path && c.1 == sig) {
             return hit.2.clone();
         }
     }
     let map = Arc::new(
-        std::fs::read(&path).ok()
+        fs::read(&path).ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| v["accounts"].as_object().cloned())
             .unwrap_or_default(),
     );
-    *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, sig, map.clone()));
+    *lock(&STORE_CACHE) = Some((path, sig, map.clone()));
     map
 }
 
-fn read() -> Map<String, Value> {
+fn read() -> Object {
     (*read_arc()).clone()
 }
 
-fn write(store: &Map<String, Value>) {
+fn write(store: &Object) {
     let path = file();
     let _ = crate::store_util::atomic_write_json_fast(&path, &json!({"accounts": store}), false);
-    *STORE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), crate::store_util::FileSig::of(&path), Arc::new(store.clone())));
+    *lock(&STORE_CACHE) = Some((path.clone(), crate::store_util::FileSig::of(&path), Arc::new(store.clone())));
 }
 
-fn mutate_store<R>(f: impl FnOnce(&mut Map<String, Value>) -> (bool, R)) -> R {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+fn mutate_store<R>(f: impl FnOnce(&mut Object) -> (bool, R)) -> R {
+    let _guard = lock(&LOCK);
     let mut store = read();
     let (dirty, out) = f(&mut store);
     if dirty { write(&store); }
@@ -451,7 +428,7 @@ pub fn note(ai: &str, account: &str, said: Said) {
     let now = paths::now_secs();
     let acct_opt = (account != OWN).then_some(account);
     let acc_ai = accounts_ai(ai);
-    let was_used_up = crate::accounts::used_until_of(acc_ai, acct_opt, now).is_some();
+    let was_used_up = accounts::used_until_of(acc_ai, acct_opt, now).is_some();
     let (had_exhausted, now_clear, gemini_flipped) = mutate_store(|store| {
         let k = key(ai, account);
         let had = store.get(&k).and_then(|e| e["windows"].as_array()).is_some_and(|ws| ws.iter().any(is_spent));
@@ -464,12 +441,12 @@ pub fn note(ai: &str, account: &str, said: Said) {
         (true, (had, clear, flipped))
     });
     if (was_used_up || had_exhausted) && now_clear {
-        crate::accounts::mark_reset_of(acc_ai, acct_opt, now);
+        accounts::mark_reset_of(acc_ai, acct_opt, now);
     }
     #[cfg(not(test))]
     if gemini_flipped {
-        let id = acct_opt.map_or_else(|| "gemini".to_string(), |name| crate::accounts::id_of("gemini", name));
-        std::thread::spawn(move || crate::signin::check(&id, true));
+        let id = acct_opt.map_or_else(|| "gemini".to_string(), |name| accounts::id_of("gemini", name));
+        thread::spawn(move || crate::signin::check(&id, true));
     }
     #[cfg(test)]
     let _ = gemini_flipped;
@@ -485,17 +462,17 @@ pub fn near(ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
     near_in(&read_arc(), ai, account, share, now)
 }
 
-pub fn near_in(store: &Map<String, Value>, ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
+pub fn near_in(store: &Object, ai: &str, account: &str, share: f64, now: f64) -> Option<String> {
     store.get(&key(ai, account))?.get("windows")?.as_array()?.iter()
         .find(|w| w["used"].as_f64().is_some_and(|u| u >= share) && active_window(w, now))
-        .map(|w| format!("{}@{}", w["id"].as_str().unwrap_or("limit"), w["resets"].as_f64().unwrap_or(0.0)))
+        .map(|w| format!("{}@{}", w.str("id").unwrap_or("limit"), w.float("resets")))
 }
 
 fn place(ai: &str, account: &str) -> Option<(String, u8)> {
     let name = match ai { "claude" => "Claude", "gemini" => "Gemini", "codex" => "ChatGPT", "cursor" => "Cursor", "opencode" => "OpenCode", _ => return None };
     let acc_ai = accounts_ai(ai);
-    let n = if account == OWN { 1 } else { crate::accounts::position(acc_ai, account)? };
-    let id = if account == OWN { acc_ai.to_string() } else { crate::accounts::id_of(acc_ai, account) };
+    let n = if account == OWN { 1 } else { accounts::position(acc_ai, account)? };
+    let id = if account == OWN { acc_ai.to_string() } else { accounts::id_of(acc_ai, account) };
     Some((named(name, crate::signin::who(&id).as_deref(), n), n))
 }
 
@@ -503,17 +480,17 @@ fn named(name: &str, who: Option<&str>, n: u8) -> String {
     match who { Some(w) => format!("{name} · {w}"), None => format!("{name} · Account {n}") }
 }
 
-pub fn shape(store: &Map<String, Value>, now: f64, place: &dyn Fn(&str, &str) -> Option<(String, u8)>) -> Value {
+pub fn shape(store: &Object, now: f64, place: &dyn Fn(&str, &str) -> Option<(String, u8)>) -> Value {
     let mut rows: Vec<(u8, u8, Value)> = Vec::new();
     for e in store.values() {
-        let (Some(ai), Some(account)) = (e["ai"].as_str(), e["account"].as_str()) else { continue };
+        let (Some(ai), Some(account)) = (e.str("ai"), e.str("account")) else { continue };
         let Some((label, n)) = place(ai, account) else { continue };
-        let windows: Vec<Value> = e["windows"].as_array().into_iter().flatten()
+        let windows: Vec<Value> = e.items("windows")
             .filter(|w| active_window(w, now))
             .map(|w| json!({"id": w["id"], "label": w["label"], "used": w["used"], "resets": w["resets"], "length": w["length"]}))
             .collect();
-        let mut row = json!({"ai": ai, "account": account, "label": label, "checked": e["checked"].as_f64().unwrap_or(0.0), "windows": windows});
-        if let Some(err) = e["error"].as_str().filter(|s| !s.is_empty()) { row["error"] = json!(err); }
+        let mut row = json!({"ai": ai, "account": account, "label": label, "checked": e.float("checked"), "windows": windows});
+        if let Some(err) = e.str("error").nonempty() { row["error"] = json!(err); }
         let order = ["claude", "gemini", "codex", "cursor", "opencode"].iter().position(|a| *a == ai).unwrap_or(9) as u8;
         rows.push((order, n, row));
     }
@@ -540,16 +517,16 @@ pub(crate) fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) ->
     let err_text = Arc::new(Mutex::new(String::new()));
     if let Some(mut err) = child.stderr.take() {
         let keep = err_text.clone();
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             let mut all = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(&mut err, 64 * 1024), &mut all);
-            *keep.lock().unwrap_or_else(|e| e.into_inner()) = String::from_utf8_lossy(&all).to_string();
-            let _ = std::io::copy(&mut err, &mut std::io::sink());
+            let _ = io::Read::read_to_end(&mut io::Read::take(&mut err, 64 * 1024), &mut all);
+            *lock(&keep) = String::from_utf8_lossy(&all).to_string();
+            let _ = io::copy(&mut err, &mut io::sink());
         });
     }
     let (tx, rx) = mpsc::channel::<String>();
     if let Some(out) = child.stdout.take() {
-        std::thread::spawn(move || {
+        thread::spawn(move || {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 if tx.send(line).is_err() { break; }
             }
@@ -557,24 +534,21 @@ pub(crate) fn ask(mut cmd: Command, input: &[String], wanted: &dyn Fn(&Value) ->
     }
     let until = Instant::now() + limit;
     let answer = loop {
-        if crate::agents::shutting() { break Err(String::new()); }
+        if agents::shutting() { break Err(String::new()); }
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() { break Err(format!("{what} did not answer in time.")); }
-        match rx.recv_timeout(left.min(Duration::from_millis(200))) {
+        match rx.recv_timeout(left.min(millis(200))) {
             Ok(line) => if let Ok(v) = serde_json::from_str::<Value>(&line) && wanted(&v) { break Ok(v); }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break Err(format!("{what} ended without answering.")),
         }
     };
     drop(stdin);
-    let closed = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < closed && matches!(child.try_wait(), Ok(None)) { std::thread::sleep(Duration::from_millis(50)); }
-    if matches!(child.try_wait(), Ok(None)) { paths::end_trees(&[pid]); }
-    let _ = child.wait();
+    paths::wait_by(&mut child, Instant::now() + secs(3), || false);
     crate::procs::forget(pid);
-    let read_by = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < read_by && Arc::strong_count(&err_text) > 1 { std::thread::sleep(Duration::from_millis(20)); }
-    let err = err_text.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let read_by = Instant::now() + millis(500);
+    while Instant::now() < read_by && Arc::strong_count(&err_text) > 1 { sleep(millis(20)); }
+    let err = lock(&err_text).clone();
     answer.map_err(|why| (why, err))
 }
 
@@ -586,7 +560,7 @@ fn probe_command(exe: PathBuf, args: &[&str], ai: &str) -> Command {
     let mut cmd = Command::new(exe);
     cmd.args(args);
     let dir = paths::work("probe");
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
     cmd.current_dir(dir);
     paths::child_env(&mut cmd, ai);
     cmd
@@ -595,7 +569,7 @@ fn probe_command(exe: PathBuf, args: &[&str], ai: &str) -> Command {
 // Forced refreshes and retries for other providers also pass through this gate.
 // None reserves an account in flight. Never hold the mutex while running the CLI.
 #[derive(Default)]
-struct ClaudeGate(Mutex<std::collections::HashMap<String, Option<Instant>>>);
+struct ClaudeGate(Mutex<HashMap<String, Option<Instant>>>);
 
 impl ClaudeGate {
     fn run(&self, account: &str, now: impl Fn() -> Instant, probe: impl FnOnce() -> Option<Said>) -> Option<Said> {
@@ -608,7 +582,7 @@ impl ClaudeGate {
 
         let result = probe();
         let delay = match result {
-            Some(Said::Failed(_) | Said::None) => Duration::from_secs(30 * 60),
+            Some(Said::Failed(_) | Said::None) => secs(30 * 60),
             _ => EVERY,
         };
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(account.to_owned(), Some(now() + delay));
@@ -617,8 +591,8 @@ impl ClaudeGate {
 }
 
 pub fn probe_claude(account: Option<&str>) -> Option<Said> {
-    static GATE: std::sync::LazyLock<ClaudeGate> = std::sync::LazyLock::new(ClaudeGate::default);
-    GATE.run(account.filter(|s| !s.is_empty()).unwrap_or(OWN), Instant::now, || read_claude_usage(account))
+    static GATE: LazyLock<ClaudeGate> = LazyLock::new(ClaudeGate::default);
+    GATE.run(account.nonempty().unwrap_or(OWN), Instant::now, || read_claude_usage(account))
 }
 
 fn read_claude_usage(account: Option<&str>) -> Option<Said> {
@@ -628,8 +602,8 @@ fn read_claude_usage(account: Option<&str>) -> Option<Said> {
           "--strict-mcp-config", "--mcp-config", r#"{"mcpServers":{}}"#, "--settings", r#"{"disableAllHooks":true}"#],
         "claude",
     );
-    if let Some(h) = crate::agents::claude_home() { cmd.env("HOME", h); }
-    if !crate::accounts::env_of(&mut cmd, "claude", account) { return None; }
+    if let Some(h) = agents::claude_home() { cmd.env("HOME", h); }
+    if !accounts::env_of(&mut cmd, "claude", account) { return None; }
     let wanted = |v: &Value| v["type"] == "control_response" && v["response"]["request_id"] == "fridae_usage";
     Some(match ask(cmd, &[usage_request()], &wanted, PROBE_WAIT, "Claude Code") {
         Ok(v) if v["response"]["subtype"] == "success" => claude_usage_windows(&v["response"]["response"]).map_or(Said::None, Said::Probed),
@@ -640,7 +614,7 @@ fn read_claude_usage(account: Option<&str>) -> Option<Said> {
 
 pub(crate) fn codex_account_request(account: Option<&str>, method: &str, params: Value, wait: Duration) -> Option<Result<Value, (String, String)>> {
     let mut cmd = probe_command(paths::find_codex()?, &["app-server"], "chatgpt");
-    if !crate::accounts::env_of(&mut cmd, "chatgpt", account) { return None; }
+    if !accounts::env_of(&mut cmd, "chatgpt", account) { return None; }
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "fridae_studios", "title": "Fridae", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": false}}}).to_string(),
         json!({"jsonrpc": "2.0", "method": "initialized"}).to_string(),
@@ -652,7 +626,7 @@ pub(crate) fn codex_account_request(account: Option<&str>, method: &str, params:
 pub fn probe_codex(account: Option<&str>) -> Option<Said> {
     Some(match codex_account_request(account, "account/rateLimits/read", Value::Null, PROBE_WAIT)? {
         Ok(v) if v["result"].is_object() => Said::Probed(codex_windows(&v["result"])),
-        Ok(v) if v["error"]["message"].as_str().is_some_and(|m| m.to_lowercase().contains("auth")) => Said::None,
+        Ok(v) if v["error"].str("message").is_some_and(|m| m.to_lowercase().contains("auth")) => Said::None,
         Ok(_) => Said::Failed("Codex could not read the usage limits.".into()),
         Err((why, _)) => Said::Failed(why),
     })
@@ -661,7 +635,7 @@ pub fn probe_codex(account: Option<&str>) -> Option<Said> {
 pub fn probe_gemini(account: Option<&str>) -> Option<Said> {
     let mut cmd = probe_command(paths::find_antigravity()?, &["-p", "/usage", "--output-format", "stream-json"], "gemini");
     if account.is_some() {
-        if !crate::accounts::env_of(&mut cmd, "gemini", account) { return None; }
+        if !accounts::env_of(&mut cmd, "gemini", account) { return None; }
     } else if let Some(h) = crate::antigravity::home_override() {
         cmd.env("HOME", h);
     }
@@ -670,7 +644,7 @@ pub fn probe_gemini(account: Option<&str>) -> Option<Said> {
         .and_then(|(_, v)| v.map(PathBuf::from))
         .unwrap_or_else(paths::home_dir);
     let began = SystemTime::now();
-    let answer = ask(cmd, &[], &|v| v["event"] == "command_result" || v["event"] == "result", Duration::from_secs(30), "Gemini");
+    let answer = ask(cmd, &[], &|v| v["event"] == "command_result" || v["event"] == "result", secs(30), "Gemini");
     if matches!(&answer, Ok(v) if v["event"] == "command_result") {
         return answer.ok().map(|v| Said::Probed(gemini_windows(&v)));
     }
@@ -693,7 +667,7 @@ pub fn probe_all() -> bool {
     let mut ok = true;
     let mut keep = |ai: &str, account: &str, said: Option<Said>| {
         let Some(said) = said else { return };
-        if crate::agents::shutting() { return; }
+        if agents::shutting() { return; }
         if let Said::Failed(why) = &said {
             if why.is_empty() { return; }
             ok = false;
@@ -701,12 +675,12 @@ pub fn probe_all() -> bool {
         note(ai, account, said);
     };
     let mut probe_multi = |ai: &str, probe: fn(Option<&str>) -> Option<Said>| -> bool {
-        if crate::agents::shutting() { return false; }
+        if agents::shutting() { return false; }
         let acc_ai = accounts_ai(ai);
         keep(ai, OWN, probe(None));
-        for name in crate::accounts::list(acc_ai) {
-            if crate::agents::shutting() { return false; }
-            if crate::accounts::signed_out_of(acc_ai, &name) {
+        for name in accounts::list(acc_ai) {
+            if agents::shutting() { return false; }
+            if accounts::signed_out_of(acc_ai, &name) {
                 note(ai, &name, Said::None);
             } else {
                 keep(ai, &name, probe(Some(&name)));
@@ -715,7 +689,7 @@ pub fn probe_all() -> bool {
         true
     };
     if !probe_multi("claude", probe_claude) || !probe_multi("gemini", probe_gemini) || !probe_multi("codex", probe_codex) { return false; }
-    *LAST_PROBE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    *lock(&LAST_PROBE) = Some(Instant::now());
     ok
 }
 
@@ -726,11 +700,11 @@ pub fn forget(ai: &str, account: &str) {
 fn any_exhausted() -> bool {
     let now = paths::now_secs();
     let mut active = HashSet::new();
-    for ai in crate::accounts::AIS {
+    for ai in accounts::AIS {
         active.insert(key(ai, OWN));
-        if crate::accounts::used_until_of(ai, None, now).is_some() { return true; }
-        for name in crate::accounts::list(ai) {
-            if crate::accounts::used_until_of(ai, Some(&name), now).is_some() { return true; }
+        if accounts::used_until_of(ai, None, now).is_some() { return true; }
+        for name in accounts::list(ai) {
+            if accounts::used_until_of(ai, Some(&name), now).is_some() { return true; }
             active.insert(key(ai, &name));
         }
     }
@@ -741,21 +715,21 @@ fn any_exhausted() -> bool {
 pub fn watch() {
     {
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-        if !WATCH_ACTIVE.swap(false, Ordering::SeqCst)
-            && !WATCH_FORCE.load(Ordering::SeqCst)
-            && !crate::agents::shutting()
+        if !WATCH_ACTIVE.replace(false)
+            && !WATCH_FORCE.get()
+            && !agents::shutting()
         {
-            drop(WATCH_WAKE.1.wait_timeout(g, Duration::from_secs(12)));
+            drop(WATCH_WAKE.1.wait_timeout(g, secs(12)));
         }
     }
     let (mut fails, mut wait) = (0u32, EVERY);
-    while !crate::agents::shutting() {
-        let forced = WATCH_FORCE.swap(false, Ordering::SeqCst);
+    while !agents::shutting() {
+        let forced = WATCH_FORCE.replace(false);
         if !forced && let Some(sleep_for) = probe_remaining(wait) {
             if !sleep_for.is_zero() {
                 let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-                if !WATCH_FORCE.load(Ordering::SeqCst)
-                    && !crate::agents::shutting()
+                if !WATCH_FORCE.get()
+                    && !agents::shutting()
                 {
                     drop(WATCH_WAKE.1.wait_timeout(g, sleep_for));
                 }
@@ -764,21 +738,21 @@ pub fn watch() {
         }
         wait = if probe_all() { fails = 0; EVERY } else { fails += 1; RETRY.saturating_mul(1 << (fails - 1).min(6)).min(EVERY) };
         let g = WATCH_WAKE.0.lock().unwrap_or_else(|e| e.into_inner());
-        let active = WATCH_ACTIVE.swap(false, Ordering::SeqCst)
-            || crate::agents::agents().iter().any(|a| a.busy()) || any_exhausted() || fails > 0;
+        let active = WATCH_ACTIVE.replace(false)
+            || agents::agents().iter().any(|a| a.busy()) || any_exhausted() || fails > 0;
         if active {
-            if !wait.is_zero() && !WATCH_FORCE.load(Ordering::SeqCst) && !crate::agents::shutting() {
+            if !wait.is_zero() && !WATCH_FORCE.get() && !agents::shutting() {
                 drop(WATCH_WAKE.1.wait_timeout(g, wait));
             }
         } else {
-            WATCH_PARKED.store(true, Ordering::SeqCst);
-            if !WATCH_ACTIVE.load(Ordering::SeqCst)
-                && !WATCH_FORCE.load(Ordering::SeqCst)
-                && !crate::agents::shutting()
+            WATCH_PARKED.set(true);
+            if !WATCH_ACTIVE.get()
+                && !WATCH_FORCE.get()
+                && !agents::shutting()
             {
                 drop(WATCH_WAKE.1.wait(g));
             }
-            WATCH_PARKED.store(false, Ordering::SeqCst);
+            WATCH_PARKED.set(false);
         }
     }
 }

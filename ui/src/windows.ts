@@ -1,4 +1,4 @@
-/* Opening and closing full-window overlays (Settings, Usage, Agents/Routines). */
+/* Opening and closing full-window overlays (Settings, Usage). */
 import { store } from "./store";
 import { host } from "./host";
 import { closeSettings, openSettings } from "./settings/state";
@@ -15,7 +15,7 @@ const closeOverlay = (cls: string, onClose: () => void) => {
 
 export function openSetup(page?: string) {
   goScreen(() => {
-    host.closePops(); host.closeProject(); closeUsage(); closeRoutines();
+    host.closePops(); host.closeProject(); closeUsage();
     body().add("setup"); host.panelOpened(null);
     store.set({ curProj: store.get().nav.proj || "" });
     openSettings(typeof page === "string" ? page : undefined);
@@ -26,16 +26,15 @@ export const closeSetup = () => closeOverlay("setup", closeSettings);
 
 export function openUsage() {
   goScreen(() => {
-    host.closePops(); host.closeProject(); closeSetup(); closeRoutines();
+    host.closePops(); host.closeProject(); closeSetup();
     body().add("usage"); host.panelOpened(document.querySelector("#us-list button.on"));
     store.set({ usageOpen: true }); loadUsage(); host.refresh();
   });
 }
 export const closeUsage = () => closeOverlay("usage", () => store.set({ usageOpen: false }));
 
-export function openRoutines(initialTab?: string) {
-  if (initialTab === "skills") { openSetup("skills"); return; }
+/* A chat's scheduled jobs open in the bar over it. */
+export function openRoutines() {
   closeSetup(); closeUsage();
   window.dispatchEvent(new Event("fridae-chat-jobs"));
 }
-export const closeRoutines = () => closeOverlay("routines", () => store.set({ routinesOpen: false }));

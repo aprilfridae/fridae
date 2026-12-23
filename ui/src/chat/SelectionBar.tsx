@@ -4,8 +4,9 @@ import { C } from "./compose";
 import { poke } from "./chatStore";
 import { addQuote } from "./quotes";
 import { openBtwWithQuote } from "./Btw";
-import { still } from "../motion";
+import { stroke } from "../ui/icons";
 import "./selectionBar.css";
+import { clamp, listen, still } from "../util";
 
 type Picked = { text: string; rowKey?: string; col: HTMLElement; range: Range; canAsk: boolean };
 
@@ -75,15 +76,11 @@ export function jumpToQuoteSource(rowKey?: string) {
 }
 
 const QUOTE_ICON = (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M3.2 8.6c0-2.5 1.3-4.1 3.6-4.8M3.2 8.6h3.2V12H3.2V8.6ZM9.2 8.6c0-2.5 1.3-4.1 3.6-4.8M9.2 8.6h3.2V12H9.2V8.6Z" />
-  </svg>
+  stroke(14, 16, 1.5, "M3.2 8.6c0-2.5 1.3-4.1 3.6-4.8M3.2 8.6h3.2V12H3.2V8.6ZM9.2 8.6c0-2.5 1.3-4.1 3.6-4.8M9.2 8.6h3.2V12H9.2V8.6Z")
 );
 const SIDE_ICON = (
-  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M3 4.6a1.6 1.6 0 0 1 1.6-1.6h6.8A1.6 1.6 0 0 1 13 4.6v4.2a1.6 1.6 0 0 1-1.6 1.6H7.2L4.2 13v-2.6A1.6 1.6 0 0 1 3 8.8V4.6Z" />
-    <path d="M6 5.8h4M6 8h2.6" />
-  </svg>
+  stroke(14, 16, 1.5, <><path d="M3 4.6a1.6 1.6 0 0 1 1.6-1.6h6.8A1.6 1.6 0 0 1 13 4.6v4.2a1.6 1.6 0 0 1-1.6 1.6H7.2L4.2 13v-2.6A1.6 1.6 0 0 1 3 8.8V4.6Z" />
+    <path d="M6 5.8h4M6 8h2.6" /></>)
 );
 
 export function SelectionBar({ p }: { p?: any }) {
@@ -158,7 +155,7 @@ export function SelectionBar({ p }: { p?: any }) {
     const left = Math.max(minLeft, colRect.left - bw - gap);
     const minTop = Math.max(56, sr.top + 8);
     const maxTop = Math.min(window.innerHeight - bh - 12, sr.bottom - bh - 8);
-    const top = Math.max(minTop, Math.min(maxTop, start.top - 3));
+    const top = clamp(start.top - 3, minTop, maxTop);
 
     el.style.left = Math.round(left) + "px";
     el.style.top = Math.round(top) + "px";
@@ -203,23 +200,16 @@ export function SelectionBar({ p }: { p?: any }) {
         if (!place(el, cur)) hide();
       });
     };
-    document.addEventListener("mousedown", onMouseDown, true);
-    window.addEventListener("mouseup", onMouseUp, true);
-    document.addEventListener("keyup", schedule, true);
-    document.addEventListener("selectionchange", onSelectionChange);
-    window.addEventListener("resize", syncPosition);
-    const sc = document.getElementById("scroll");
-    sc?.addEventListener("scroll", syncPosition, { passive: true });
+    const offs = [
+      listen(document, "mousedown", onMouseDown, true), listen(window, "mouseup", onMouseUp, true), listen(document, "keyup", schedule, true),
+      listen(document, "selectionchange", onSelectionChange), listen(window, "resize", syncPosition),
+      listen(document.getElementById("scroll"), "scroll", syncPosition, { passive: true }),
+    ];
     return () => {
       if (raf.current) { cancelAnimationFrame(raf.current); raf.current = 0; }
       if (scrollRaf.current) { cancelAnimationFrame(scrollRaf.current); scrollRaf.current = 0; }
       if (leaveTimer.current) { clearTimeout(leaveTimer.current); leaveTimer.current = 0; }
-      document.removeEventListener("mousedown", onMouseDown, true);
-      window.removeEventListener("mouseup", onMouseUp, true);
-      document.removeEventListener("keyup", schedule, true);
-      document.removeEventListener("selectionchange", onSelectionChange);
-      window.removeEventListener("resize", syncPosition);
-      sc?.removeEventListener("scroll", syncPosition);
+      offs.forEach((off) => off());
     };
   }, []);
 
@@ -253,6 +243,12 @@ export function SelectionBar({ p }: { p?: any }) {
   const showSide = shown.canAsk && canAsk;
   const activeIdx = hoverIdx !== null ? (showSide ? hoverIdx : 0) : (showSide ? lastIdx : 0);
   const hoverAt = (idx: number) => { setLastIdx(idx); setHoverIdx(idx); };
+  const button = (idx: number, label: string, icon: any, act: () => void) => (
+    <button type="button" class={"sel-btn" + (hoverIdx === idx ? " hot" : "")} aria-label={label}
+      onMouseEnter={() => hoverAt(idx)} onFocus={() => hoverAt(idx)} onBlur={() => setHoverIdx(null)} onMouseDown={(e) => e.preventDefault()} onClick={act}>
+      {icon}
+    </button>
+  );
 
   return (
     <div
@@ -269,33 +265,9 @@ export function SelectionBar({ p }: { p?: any }) {
         aria-hidden="true"
         style={{ transform: `translate3d(0, ${activeIdx * 31}px, 0)` }}
       />
-      <button
-        type="button"
-        class={"sel-btn" + (hoverIdx === 0 ? " hot" : "")}
-        aria-label="Quote"
-        onMouseEnter={() => hoverAt(0)}
-        onFocus={() => hoverAt(0)}
-        onBlur={() => setHoverIdx(null)}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={quoteSelection}
-      >
-        {QUOTE_ICON}
-      </button>
+      {button(0, "Quote", QUOTE_ICON, quoteSelection)}
       {showSide && <span class="sel-sep" aria-hidden="true" />}
-      {showSide && (
-        <button
-          type="button"
-          class={"sel-btn" + (hoverIdx === 1 ? " hot" : "")}
-          aria-label="Ask in side chat"
-          onMouseEnter={() => hoverAt(1)}
-          onFocus={() => hoverAt(1)}
-          onBlur={() => setHoverIdx(null)}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={askSelection}
-        >
-          {SIDE_ICON}
-        </button>
-      )}
+      {showSide && button(1, "Ask in side chat", SIDE_ICON, askSelection)}
     </div>
   );
 }

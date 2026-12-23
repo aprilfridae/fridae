@@ -1,91 +1,39 @@
-//! ChatGPT via OpenAI's headless `codex exec` CLI (`--json`, `-c sandbox_mode="workspace-write"` in Ask me,
+//! ChatGPT via OpenAI's headless `codex exec` CLI (`--json`,
 //! `--dangerously-bypass-approvals-and-sandbox` in Full auto / Studio).
 //!
 //! Tool servers and Fridae's toolbox are passed per-turn via `-c` overrides rather than workspace files.
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
-    io::{Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Instant, SystemTime},
-};
+use std::io::{Seek, SeekFrom};
 
-use serde_json::{Map, Value, json};
+use crate::prelude::*;
+use crate::catalog::{Catalog, Efforts, Models};
 
+#[cfg(test)]
+use crate::catalog::{BINARY_CHECK_SECS, REFRESH_TTL_SECS, refresh_due};
 use crate::{
     antigravity::{Out, pictures_in},
-    live::{backoff_secs, is_http_server, is_link, is_picture_tool, lock, push_tool_out, run_captured},
-    paths,
+    live::{is_http_server, is_link, is_picture_tool, push_tool_out, run_captured},
 };
 
 const BEGIN: &str = "# fridae-studios:begin (written by Fridae Studios; edit outside these two lines)";
 const END: &str = "# fridae-studios:end";
 const BUILTIN_SERVERS: [&str; 5] = ["rbxkit", "Roblox_Studio", "agy_fast", "fridae", "fridae-direct"];
 
-const REFRESH_TTL_SECS: u64 = 5 * 60;
-const BINARY_CHECK_SECS: u64 = 30;
-
-type BinaryFp = (PathBuf, Option<SystemTime>);
-
-#[derive(Default)]
-struct ModelCache {
-    models: Vec<(String, String)>,
-    efforts: BTreeMap<String, Vec<String>>,
-    last_probe: Option<Instant>,
-    last_fp_check: Option<Instant>,
-    failures: u32,
-    binary_fp: Option<BinaryFp>,
-}
-
-/// Cached Codex models, per-model reasoning efforts, probe timestamps, and binary fingerprint.
-static MODELS: Mutex<ModelCache> = Mutex::new(ModelCache {
-    models: Vec::new(),
-    efforts: BTreeMap::new(),
-    last_probe: None,
-    last_fp_check: None,
-    failures: 0,
-    binary_fp: None,
-});
-static LOADING: AtomicBool = AtomicBool::new(false);
-
-fn binary_fingerprint() -> Option<BinaryFp> {
-    let exe = paths::find_codex()?;
-    let real = fs::canonicalize(&exe).unwrap_or(exe);
-    let mtime = fs::metadata(&real).ok().and_then(|m| m.modified().ok());
-    Some((real, mtime))
-}
-
-fn refresh_due(empty: bool, elapsed_secs: Option<u64>, failures: u32, binary_changed: bool) -> bool {
-    let Some(elapsed) = elapsed_secs else { return true };
-    if empty {
-        elapsed >= backoff_secs(failures)
-    } else {
-        elapsed >= REFRESH_TTL_SECS || (binary_changed && elapsed >= BINARY_CHECK_SECS)
-    }
-}
+static CATALOG: Catalog = Catalog::new(paths::find_codex);
 
 /// Parses `codex debug models` JSON into priority-ordered `(slug, display_name)` pairs and per-model effort lists.
-pub fn parse_catalog(raw: &str) -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
-    let Ok(d) = serde_json::from_str::<Value>(raw) else { return (Vec::new(), BTreeMap::new()) };
-    let mut list: Vec<(i64, String, String, Vec<String>)> = d["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
+pub fn parse_catalog(raw: &str) -> (Models, Efforts) {
+    let Some(d) = parse_json(raw) else { return Default::default() };
+    let mut list: Vec<(i64, String, String, Vec<String>)> = d.items("models")
         .filter(|m| m["visibility"] == "list")
         .filter_map(|m| {
-            let slug = m["slug"].as_str()?.to_string();
-            let name = m["display_name"].as_str()?.to_string();
+            let slug = m.str("slug")?.to_string();
+            let name = m.str("display_name")?.to_string();
             let priority = m["priority"].as_i64().unwrap_or(99);
             let mut efforts = Vec::new();
-            for lvl in m["supported_reasoning_levels"].as_array().into_iter().flatten() {
-                if let Some(e) = lvl["effort"].as_str()
-                    && crate::agents::ALL_EFFORTS.contains(&e)
+            for lvl in m.items("supported_reasoning_levels") {
+                if let Some(e) = lvl.str("effort")
+                    && agents::ALL_EFFORTS.contains(&e)
                     && !efforts.iter().any(|x| x == e)
                 {
                     efforts.push(e.to_string());
@@ -114,159 +62,73 @@ pub fn parse_models(raw: &str) -> Vec<(String, String)> {
 
 /// Fetches Codex's model catalog (`codex debug models`) in the background (with backoff via `refresh_models`).
 pub fn load_models() {
-    if LOADING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    {
-        let mut m = lock(&MODELS);
-        let now = Instant::now();
-        m.last_probe = Some(now);
-        m.last_fp_check = Some(now);
-    }
-    std::thread::spawn(|| {
-        let fp = binary_fingerprint();
-        let probe_with = |exe: &Path, account: Option<&str>| -> (Vec<(String, String)>, BTreeMap<String, Vec<String>>) {
-            let mut cmd = Command::new(exe);
+    if !CATALOG.begin() { return; }
+    thread::spawn(|| CATALOG.ask(|exe| {
+        let probe_with = |account: Option<&str>| {
+            let mut cmd = Command::new(&exe);
             cmd.args(["debug", "models"]);
             paths::child_env(&mut cmd, "chatgpt");
-            if !crate::accounts::env_of(&mut cmd, "chatgpt", account) {
-                return (Vec::new(), BTreeMap::new());
-            }
-            run_captured(&mut cmd, std::time::Duration::from_secs(60), false)
-                .map(|(out, _)| parse_catalog(&out))
-                .unwrap_or_default()
+            if !accounts::env_of(&mut cmd, "chatgpt", account) { return Default::default(); }
+            run_captured(&mut cmd, secs(60), false).map(|(out, _)| parse_catalog(&out)).unwrap_or_default()
         };
-        let (list, efforts) = paths::find_codex()
-            .map(|exe| {
-                let first = if crate::signin::known_out("chatgpt") { (Vec::new(), BTreeMap::new()) } else { probe_with(&exe, None) };
-                if !first.0.is_empty() {
-                    return first;
-                }
-                for name in crate::accounts::list("chatgpt") {
-                    if crate::accounts::ready("chatgpt", &name) {
-                        let got = probe_with(&exe, Some(&name));
-                        if !got.0.is_empty() {
-                            return got;
-                        }
-                    }
-                }
-                if crate::signin::known_out("chatgpt") { probe_with(&exe, None) } else { first }
-            })
-            .unwrap_or_default();
-        let mut m = lock(&MODELS);
-        let now = Instant::now();
-        m.last_probe = Some(now);
-        m.last_fp_check = Some(now);
-        if !list.is_empty() {
-            m.models = list;
-            m.efforts = efforts;
-            m.failures = 0;
-            m.binary_fp = fp;
-        } else {
-            m.failures = m.failures.saturating_add(1);
+        let first = if crate::signin::known_out("chatgpt") { Default::default() } else { probe_with(None) };
+        if !first.0.is_empty() { return first; }
+        for name in accounts::list("chatgpt") {
+            if accounts::ready("chatgpt", &name) {
+                let got = probe_with(Some(&name));
+                if !got.0.is_empty() { return got; }
+            }
         }
-        LOADING.store(false, Ordering::SeqCst);
-    });
+        if crate::signin::known_out("chatgpt") { probe_with(None) } else { first }
+    }));
 }
 
-/// Refreshes Codex's model catalog: retries with backoff when empty, every 5 minutes once loaded,
-/// or immediately after `codex` is upgraded on disk.
+/// Refreshes Codex's model catalog, when that is due.
 pub fn refresh_models() {
-    let (empty, elapsed, failures, check_fp, prev_fp) = {
-        let mut m = lock(&MODELS);
-        let empty = m.models.is_empty();
-        let elapsed = m.last_probe.map(|t| t.elapsed().as_secs());
-        let check_fp = !empty
-            && elapsed.is_some_and(|e| e >= BINARY_CHECK_SECS && e < REFRESH_TTL_SECS)
-            && m.last_fp_check.is_none_or(|t| t.elapsed().as_secs() >= BINARY_CHECK_SECS);
-        if check_fp {
-            m.last_fp_check = Some(Instant::now());
-        }
-        (empty, elapsed, m.failures, check_fp, if check_fp { m.binary_fp.clone() } else { None })
-    };
-    let binary_changed = check_fp && binary_fingerprint() != prev_fp;
-    if refresh_due(empty, elapsed, failures, binary_changed) {
-        load_models();
-    }
+    if CATALOG.due() { load_models(); }
 }
 
 /// Models Codex offers as `(id, name)`, best first (empty until loaded).
-pub fn models() -> Vec<(String, String)> {
-    lock(&MODELS).models.clone()
-}
+pub fn models() -> Models { CATALOG.models() }
 
 /// Supported reasoning efforts per Codex model slug (only models whose catalog lists efforts).
-pub fn model_efforts() -> BTreeMap<String, Vec<String>> {
-    lock(&MODELS).efforts.clone()
-}
+pub fn model_efforts() -> Efforts { CATALOG.with(|_, efforts| efforts.clone()) }
 
 /// Supported reasoning efforts for `model` (or the default Codex model when `None`), if known from the catalog.
 pub fn efforts_for(model: Option<&str>) -> Option<Vec<String>> {
-    let m = lock(&MODELS);
-    let key = model.map(str::to_string).or_else(|| {
-        m.models.iter().find(|(id, _)| id.contains("astra")).or(m.models.first()).map(|(id, _)| id.clone())
-    })?;
-    m.efforts.get(&key).cloned()
+    CATALOG.with(|models, efforts| efforts.get(model.or_else(|| default_of(models))?).cloned())
 }
 
 /// Union of reasoning efforts supported across loaded Codex models (in canonical order), falling back to base efforts.
 pub fn all_efforts() -> Vec<String> {
-    let m = lock(&MODELS);
-    let mut out: Vec<String> = crate::agents::ALL_EFFORTS
-        .iter()
-        .filter(|e| m.efforts.values().any(|list| list.iter().any(|x| x == **e)))
-        .map(|e| (*e).to_string())
-        .collect();
-    if out.is_empty() {
-        out = crate::agents::EFFORTS.iter().map(|e| (*e).to_string()).collect();
-    }
-    out
+    let known: Vec<String> = CATALOG.with(|_, efforts| {
+        agents::ALL_EFFORTS.iter().filter(|e| efforts.values().any(|list| list.iter().any(|x| x == **e))).map(|e| (*e).to_string()).collect()
+    });
+    if known.is_empty() { agents::EFFORTS.map(str::to_string).to_vec() } else { known }
+}
+
+fn default_of(models: &Models) -> Option<&str> {
+    models.iter().find(|(id, _)| id.contains("astra")).or(models.first()).map(|(id, _)| id.as_str())
 }
 
 /// Default ChatGPT model: newest Astra, else first listed.
-pub fn default_model() -> Option<String> {
-    let list = models();
-    list.iter().find(|(id, _)| id.contains("astra")).or(list.first()).map(|(id, _)| id.clone())
+pub fn default_model() -> Option<String> { CATALOG.with(|models, _| default_of(models).owned()) }
+
+/// What a step of Codex's own tools is called in the chat, and what it was given. `codex exec` and the app server name
+/// the same steps in their own way.
+pub(crate) fn own_tool(kind: &str, item: &Value) -> Option<(&'static str, Option<Value>)> {
+    let given = |of: &Value, key: &str| of.str(key).nonblank().map(|v| json!({key: v}));
+    Some(match kind {
+        "command_execution" | "commandExecution" => ("run_command", given(item, "command")),
+        "file_change" | "fileChange" => ("Edit", given(&item["changes"][0], "path")),
+        "web_search" | "webSearch" => ("WebSearch", given(item, "query")),
+        "imageView" => ("Read", given(item, "path")),
+        _ => return None,
+    })
 }
 
-/// Builds the `codex exec` (or `codex exec resume`) command for one turn in `workspace` with per-turn `-c` MCP overrides.
-///
-/// Uses `-c sandbox_mode="workspace-write"` in Ask me (so both `exec` and `exec resume` accept it — `exec resume`
-/// rejects `--sandbox`), and `--dangerously-bypass-approvals-and-sandbox` in Full auto / Studio. Options always precede
-/// positional `[SESSION_ID]` and `-` (stdin prompt).
-#[allow(clippy::too_many_arguments)]
-pub fn command(
-    exe: &Path,
-    workspace: &Path,
-    servers: &Value,
-    thread: Option<&str>,
-    model: Option<&str>,
-    effort: Option<&str>,
-    full: bool,
-    toolbox: Option<&crate::app_mcp::Wire>,
-    images: &[PathBuf],
-) -> Command {
-    unwrite_servers(workspace);
-    let mut cmd = Command::new(exe);
-    cmd.arg("exec");
-    if thread.is_some() {
-        cmd.arg("resume");
-    }
-    cmd.args(["--json", "--skip-git-repo-check"]);
-    if full {
-        cmd.arg("--dangerously-bypass-approvals-and-sandbox");
-    } else {
-        cmd.args(["-c", "sandbox_mode=\"workspace-write\""]);
-    }
-    if let Some(model) = model {
-        cmd.args(["--model", model]);
-    }
-    if let Some(e) = effort {
-        cmd.args(["-c", &format!("model_reasoning_effort={}", quoted(e))]);
-    }
-    for img in images {
-        cmd.arg("-i").arg(img);
-    }
+/// Gives a run its MCP servers and the app's own toolbox as `-c` overrides.
+fn add_servers(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_mcp::Wire>) {
     let (overrides, extra_env) = server_overrides(servers);
     for o in overrides {
         cmd.args(["-c", &o]);
@@ -280,6 +142,39 @@ pub fn command(
         }
         cmd.env("FRIDAE_MCP_KEY", &w.raw);
     }
+}
+
+/// Builds the `codex exec` (or `codex exec resume`) command for one turn in `workspace` with per-turn `-c` MCP overrides.
+///
+/// Runs with `--dangerously-bypass-approvals-and-sandbox` (Full auto, the only mode). Options always precede positional `[SESSION_ID]` and `-` (stdin prompt).
+#[allow(clippy::too_many_arguments)]
+pub fn command(
+    exe: &Path,
+    workspace: &Path,
+    servers: &Value,
+    thread: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+    toolbox: Option<&crate::app_mcp::Wire>,
+    images: &[PathBuf],
+) -> Command {
+    unwrite_servers(workspace);
+    let mut cmd = Command::new(exe);
+    cmd.arg("exec");
+    if thread.is_some() {
+        cmd.arg("resume");
+    }
+    cmd.args(["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]);
+    if let Some(model) = model {
+        cmd.args(["--model", model]);
+    }
+    if let Some(e) = effort {
+        cmd.args(["-c", &format!("model_reasoning_effort={}", quoted(e))]);
+    }
+    for img in images {
+        cmd.arg("-i").arg(img);
+    }
+    add_servers(&mut cmd, servers, toolbox);
     if let Some(id) = thread {
         cmd.arg(id);
     }
@@ -295,26 +190,12 @@ pub fn app_server_command(
     exe: &Path,
     workspace: &Path,
     servers: &Value,
-    full: bool,
     toolbox: Option<&crate::app_mcp::Wire>,
 ) -> Command {
     unwrite_servers(workspace);
     let mut cmd = Command::new(exe);
-    cmd.args(["app-server", "--stdio"]);
-    cmd.args(["-c", if full { "sandbox_mode=\"danger-full-access\"" } else { "sandbox_mode=\"workspace-write\"" }]);
-    let (overrides, extra_env) = server_overrides(servers);
-    for o in overrides {
-        cmd.args(["-c", &o]);
-    }
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    if let Some(w) = toolbox {
-        for o in toolbox_overrides(&w.url) {
-            cmd.args(["-c", &o]);
-        }
-        cmd.env("FRIDAE_MCP_KEY", &w.raw);
-    }
+    cmd.args(["app-server", "--stdio", "-c", "sandbox_mode=\"danger-full-access\""]);
+    add_servers(&mut cmd, servers, toolbox);
     cmd.current_dir(workspace);
     cmd
 }
@@ -345,13 +226,13 @@ pub fn aside_command(exe: &Path, folder: &Path, thread: Option<&str>, model: Opt
 }
 
 /// A side run's answer: its final message (commentary such as "I'll check…" left out), and what it used.
-pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn), String> {
+pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn)> {
     let (mut last, mut fin, mut used, mut failed) = (None, None, crate::usage::Turn::default(), None);
-    for e in printed.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    for e in printed.lines().filter_map(|l| parse_json(l)) {
         let item = &e["item"];
-        match e["type"].as_str().unwrap_or("") {
+        match e.text("type") {
             "item.completed" if item["type"] == "agent_message" => {
-                if let Some(t) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                if let Some(t) = item.str("text").nonblank() {
                     if item["phase"] == "final_answer" {
                         fin = Some(t.to_string());
                     }
@@ -359,7 +240,7 @@ pub fn aside_reply(printed: &str) -> Result<(String, crate::usage::Turn), String
                 }
             }
             "turn.completed" => used = crate::usage::Turn::from_codex(&e["usage"]),
-            "turn.failed" | "error" => failed = e["error"]["message"].as_str().or(e["message"].as_str()).map(str::to_string),
+            "turn.failed" | "error" => failed = e["error"].str("message").or(e.str("message")).owned(),
             _ => {}
         }
     }
@@ -393,7 +274,7 @@ fn quoted(s: &str) -> String {
 }
 
 fn plain_key(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    !name.is_empty() && name.is_plain("_-")
 }
 
 /// Converts MCP server specs into per-turn `-c mcp_servers.<name>.*` overrides and secret env pairs.
@@ -401,7 +282,7 @@ fn server_overrides(servers: &Value) -> (Vec<String>, Vec<(String, String)>) {
     let (mut out, mut extra_env, mut hdr_idx) = (Vec::new(), Vec::new(), 0usize);
     for (name, server) in servers.as_object().unwrap_or(&Map::new()).iter().filter(|(n, _)| plain_key(n)) {
         if is_http_server(server) {
-            let Some(url) = server["url"].as_str().filter(|u| !u.is_empty()) else { continue };
+            let Some(url) = server.str("url").nonempty() else { continue };
             out.push(format!("mcp_servers.{name}.url={}", quoted(url)));
             let mut env_hdr_pairs = Vec::new();
             for (hk, hv) in server["headers"].as_object().into_iter().flatten() {
@@ -416,9 +297,9 @@ fn server_overrides(servers: &Value) -> (Vec<String>, Vec<(String, String)>) {
                 out.push(format!("mcp_servers.{name}.env_http_headers={{{}}}", env_hdr_pairs.join(", ")));
             }
         } else {
-            let args: Vec<String> = server["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(quoted).collect();
+            let args: Vec<String> = server.items("args").filter_map(Value::as_str).map(quoted).collect();
             out.extend([
-                format!("mcp_servers.{name}.command={}", quoted(server["command"].as_str().unwrap_or(""))),
+                format!("mcp_servers.{name}.command={}", quoted(server.text("command"))),
                 format!("mcp_servers.{name}.args=[{}]", args.join(",")),
                 format!("mcp_servers.{name}.startup_timeout_sec=30"),
             ]);
@@ -472,10 +353,10 @@ pub struct Turn {
 }
 
 fn reported_model(log: &str, started: f64, turn: Option<&str>) -> Option<String> {
-    log.lines().rev().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find_map(|v| {
-        if v["type"] != "token_usage_record" || crate::limits::iso_secs(v["timestamp"].as_str()?)? < started { return None; }
-        if turn.is_some_and(|id| v["payload"]["turn_id"].as_str() != Some(id)) { return None; }
-        v["payload"]["model"].as_str().filter(|m| crate::expert_ai::model_id_ok(m)).map(str::to_string)
+    log.lines().rev().filter_map(|line| parse_json(line)).find_map(|v| {
+        if v["type"] != "token_usage_record" || crate::limits::iso_secs(v.str("timestamp")?)? < started { return None; }
+        if turn.is_some_and(|id| v["payload"].str("turn_id") != Some(id)) { return None; }
+        v["payload"].str("model").filter(|m| crate::expert_ai::model_id_ok(m)).owned()
     })
 }
 
@@ -492,20 +373,20 @@ impl Turn {
     pub fn feed(&mut self, e: &Value) -> Vec<Out> {
         let mut out = Vec::new();
         let item = &e["item"];
-        match e["type"].as_str().unwrap_or("") {
+        match e.text("type") {
             "thread.started" => {
-                if let Some(id) = e["thread_id"].as_str().filter(|s| !s.is_empty()) {
+                if let Some(id) = e.str("thread_id").nonempty() {
                     out.push(Out::Conversation(id.to_string()));
                 }
             }
             kind @ ("item.started" | "item.completed") => {
-                let id = item["id"].as_str().unwrap_or("").to_string();
+                let id = item.text("id").to_string();
                 let done = kind == "item.completed";
                 let mut tool_args: Option<Value> = None;
-                let tool = match item["type"].as_str().unwrap_or("") {
+                let tool = match item.text("type") {
                     "reasoning" if done => {
-                        let th = item["text"].as_str().map(str::to_string).or_else(|| {
-                            let joined = item["summary"].as_array()?.iter().filter_map(|s| s.as_str().or_else(|| s["text"].as_str())).collect::<Vec<_>>().join("\n");
+                        let th = item.owned("text").or_else(|| {
+                            let joined = item["summary"].as_array()?.iter().filter_map(|s| s.as_str().or_else(|| s.str("text"))).joined("\n");
                             (!joined.trim().is_empty()).then_some(joined)
                         }).unwrap_or_default();
                         if !th.trim().is_empty() {
@@ -514,26 +395,14 @@ impl Turn {
                         None
                     }
                     "agent_message" if done => {
-                        if let Some(text) = item["text"].as_str().filter(|t| !t.trim().is_empty()) {
+                        if let Some(text) = item.str("text").nonblank() {
                             out.push(Out::Text(text.to_string()));
                         }
                         None
                     }
-                    "command_execution" => {
-                        tool_args = item["command"].as_str().filter(|s| !s.trim().is_empty()).map(|c| json!({"command": c}));
-                        Some("run_command".to_string())
-                    }
-                    "file_change" => {
-                        tool_args = item["changes"].as_array().and_then(|a| a.first()).and_then(|c| c["path"].as_str()).filter(|s| !s.trim().is_empty()).map(|p| json!({"path": p}));
-                        Some("Edit".to_string())
-                    }
-                    "web_search" => {
-                        tool_args = item["query"].as_str().filter(|s| !s.trim().is_empty()).map(|q| json!({"query": q}));
-                        Some("WebSearch".to_string())
-                    }
                     "mcp_tool_call" => {
-                        let tool = item["tool"].as_str().or(item["name"].as_str()).unwrap_or("a tool");
-                        if let Some(server) = item["server"].as_str().filter(|s| matches!(*s, "fridae" | "fridae-direct")) {
+                        let tool = item.str("tool").or(item.str("name")).unwrap_or("a tool");
+                        if let Some(server) = item.str("server").filter(|s| matches!(*s, "fridae" | "fridae-direct")) {
                             if self.shown.insert(id) {
                                 out.push(Out::Tool(format!("{server}.{tool}")));
                             }
@@ -550,7 +419,10 @@ impl Turn {
                         }
                         Some(tool.to_string())
                     }
-                    _ => None,
+                    kind => own_tool(kind, item).map(|(name, args)| {
+                        tool_args = args;
+                        name.to_string()
+                    }),
                 };
                 if let Some(name) = tool.filter(|_| self.shown.insert(id)) {
                     push_tool_out(&mut out, name, tool_args);
@@ -561,7 +433,7 @@ impl Turn {
                 out.push(Out::Finished);
             }
             "turn.failed" | "error" => {
-                let why = e["error"]["message"].as_str().or(e["message"].as_str()).filter(|s| !s.is_empty()).unwrap_or("ChatGPT stopped with an error.");
+                let why = e["error"].str("message").or(e.str("message")).nonempty().unwrap_or("ChatGPT stopped with an error.");
                 out.push(Out::Error(why.to_string()));
                 out.push(Out::Finished);
             }
@@ -630,11 +502,10 @@ mod tests {
         fs::create_dir_all(&ws).unwrap();
         let w = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-codex-raw".into(), deferred: false };
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
-        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, Some(&w), &[]);
+        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, Some(&w), &[]);
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(!args.iter().any(|a| a == "--trust"));
         for want in [
-            "sandbox_mode=\"workspace-write\"",
             "mcp_servers.fridae.url=\"http://127.0.0.1:5/mcp\"",
             "mcp_servers.fridae.bearer_token_env_var=\"FRIDAE_MCP_KEY\"",
             "mcp_servers.fridae.tool_timeout_sec=3900",
@@ -649,7 +520,7 @@ mod tests {
             let at = args.iter().position(|a| a == want).unwrap_or_else(|| panic!("{want} in {args:?}"));
             assert_eq!(args[at - 1], "-c");
         }
-        assert!(!args.iter().any(|a| a == "--sandbox" || a == "--dangerously-bypass-approvals-and-sandbox"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--sandbox"), "{args:?}");
         assert!(args.iter().any(|a| a.starts_with("developer_instructions=") && a.contains("Ordinary coding tasks need no Fridae tools.")));
         assert!(!args.iter().any(|a| a.contains("k-codex-raw")), "the key is never an argument");
         let env: Vec<(String, Option<String>)> = cmd.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string()))).collect();
@@ -657,7 +528,7 @@ mod tests {
         assert!(!ws.join(".codex").join("config.toml").exists(), "nothing is written in the workspace");
         assert!(args.iter().any(|a| a == "mcp_servers.rbxkit.command=\"python3\""), "{args:?}");
         // without the toolbox: none of it
-        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, None, &[]);
+        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, None, &[]);
         assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("fridae")));
         assert!(!cmd.get_envs().any(|(k, _)| k == "FRIDAE_MCP_KEY"));
         let _ = fs::remove_dir_all(&ws);
@@ -669,7 +540,7 @@ mod tests {
         let _ = fs::remove_dir_all(&ws);
         fs::create_dir_all(&ws).unwrap();
         let img = ws.join("shot.png");
-        let cmd = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), Some("gpt-6.2-sol"), Some("high"), true, None, std::slice::from_ref(&img));
+        let cmd = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), Some("gpt-6.2-sol"), Some("high"), None, std::slice::from_ref(&img));
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(!args.iter().any(|a| a == "--trust"));
         assert_eq!(&args[..2], ["exec", "resume"]);
@@ -679,12 +550,6 @@ mod tests {
         let img_at = args.iter().position(|a| a == "-i").expect("-i flag");
         assert_eq!(args[img_at + 1], img.to_string_lossy());
         assert_eq!(&args[args.len() - 2..], ["sess-42", "-"], "session id and stdin dash come last: {args:?}");
-        // Ask me resume uses -c sandbox_mode="workspace-write" instead of --sandbox
-        let ask = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), None, None, false, None, &[]);
-        let ask_args: Vec<String> = ask.get_args().map(|a| a.to_string_lossy().to_string()).collect();
-        assert!(ask_args.contains(&"sandbox_mode=\"workspace-write\"".to_string()), "{ask_args:?}");
-        assert!(!ask_args.contains(&"--sandbox".to_string()), "{ask_args:?}");
-        assert_eq!(&ask_args[ask_args.len() - 2..], ["sess-42", "-"]);
         let _ = fs::remove_dir_all(&ws);
     }
 
@@ -707,7 +572,7 @@ mod tests {
     fn refresh_due_handles_backoff_ttl_and_binary_upgrades() {
         assert!(refresh_due(true, None, 0, false));
         assert!(!refresh_due(true, Some(1), 1, false));
-        assert!(refresh_due(true, Some(backoff_secs(1)), 1, false));
+        assert!(refresh_due(true, Some(crate::live::backoff_secs(1)), 1, false));
         // Loaded catalog stays fresh until TTL unless the codex binary changed
         assert!(!refresh_due(false, Some(60), 0, false));
         assert!(!refresh_due(false, Some(10), 0, true), "respects binary check cooldown");
@@ -745,7 +610,7 @@ mod tests {
         fs::create_dir_all(&ws).unwrap();
         let w = crate::app_mcp::Wire { url: "http://127.0.0.1:9/mcp".into(), raw: "k-as-raw".into(), deferred: false };
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
-        let cmd = app_server_command(Path::new("/bin/codex"), &ws, &servers, true, Some(&w));
+        let cmd = app_server_command(Path::new("/bin/codex"), &ws, &servers, Some(&w));
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert_eq!(&args[..2], ["app-server", "--stdio"]);
         assert!(args.contains(&"sandbox_mode=\"danger-full-access\"".to_string()), "{args:?}");

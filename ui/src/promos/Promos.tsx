@@ -51,7 +51,7 @@ function tileFlag(e: Entry): { text: string; tone: string } | null {
 function Tile({ e, on, pick }: { e: Entry; on: boolean; pick: (id: string) => void }) {
   const c = e.card, flag = tileFlag(e), marks = marksOf(e), [line, full] = tileLine(e);
   return (
-    <button type="button" class={"sh-tile" + (on ? " on" : "")} data-id={c.id} data-state={e.posts.state} aria-haspopup="dialog" aria-expanded={on ? "true" : "false"} onClick={() => pick(c.id)}>
+    <button type="button" class={"sh-tile" + (on ? " on" : "")} data-id={c.id} data-state={e.posts.state} aria-haspopup="dialog" aria-expanded={on} onClick={() => pick(c.id)}>
       <span class="sh-cover">
         {c.delivery ? <DeliveryCover key={c.delivery.url} c={c}/> :
           <img src={promoSrc(c, "cover")} onError={() => { if (c.remote || e.posts.state === "ready") void checkMissing(c); }} alt="" loading="lazy" draggable={false} />}
@@ -80,7 +80,7 @@ export function Promos() {
   const cards = useGallery(items);
   const seek = shortsSeek.use(), account = shortsAccount.use(), query = shortsQuery.use(), openId = shortsOpen.use();
   const libLoading = libraryLoading.use(), libError = libraryError.use();
-  const projects = useStore((s) => s.projects), here = useStore((s) => s.nav.proj);
+  const projects = useStore("projects"), here = useStore((s) => s.nav.proj);
   const devices=useStore(s=>s.machines.filter(m=>m.online).map(m=>m.id).sort().join(","));
   useEffect(()=>{restoreDrafts(projects);syncDrafts();void backfill(syncDrafts);},[projects]);
   useEffect(()=>{void loadPaired();void backfill(syncDrafts);},[devices]);

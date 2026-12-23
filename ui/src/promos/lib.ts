@@ -5,6 +5,8 @@ import { eligibleDrafts, pairedCard, restoreDrafts, type Delivery } from "./draf
 import { cell, store } from "../store";
 import type { Schedule } from "./model";
 import { baseName } from "../project/kind";
+import { quiet } from "../util";
+import { remember, remembered } from "../saved";
 
 type Quality = { passed?: boolean; ok?: boolean; notes?: string[]; problems?: string[] };
 export type CardBeat = { id?: string; time: number; label: string };
@@ -19,10 +21,6 @@ export type Card = {
   summary?: string; user_note?: string; beats?: CardBeat[]; versions?: CardVersion[];
   review?: Record<string, string>;
 };
-export function qualityPassed(c: Card): boolean {
-  const check = c.check || c.checks;
-  return check?.passed ?? check?.ok ?? false;
-}
 export const lib = cell(new Map<string, Card>());
 export const libRev = cell(0);
 // Old desktop builds can retain cards after their source folder disappears.
@@ -47,12 +45,10 @@ const hideKey = (c: Card) => "shorts-hidden:" + c.id;
 const version = (c: Card) => c.delivery?.url || JSON.stringify([c.created, c.mtime, c.revision]);
 export function hideLocal(c: Card, hide: boolean) {
   if (lib.get().get(c.id) !== c) return false;
-  try {
-    if (hide) { localStorage.setItem(hideKey(c), version(c)); hidden.add(c); }
-    else { localStorage.removeItem(hideKey(c)); hidden.delete(c); }
-    lib.poke();
-    return true;
-  } catch { return false; }
+  if (!remember(hideKey(c), hide ? version(c) : null)) return false;
+  if (hide) hidden.add(c); else hidden.delete(c);
+  lib.poke();
+  return true;
 }
 
 export function useGallery(items: Schedule[]) {
@@ -70,7 +66,7 @@ export function upsert(card: Card | null | undefined, batch=false) {
   if (!card?.id) return false;
   const had = lib.get().get(card.id);
   if (had && (card.delivery ? had.delivery?.url === card.delivery.url : (had.mtime || 0) >= (card.mtime || 0))) return false;
-  try { if (localStorage.getItem(hideKey(card)) === version(card)) hidden.add(card); } catch {}
+  if (remembered(hideKey(card)) === version(card)) hidden.add(card);
   lib.get().set(card.id, card);
   if (!batch && !card.delivery) syncDrafts();
   libRev.set(libRev.get() + 1);
@@ -104,7 +100,7 @@ export async function loadPaired() {
   prune(c=>!keep.has(c.remote!.machine));
   syncDrafts();
   await Promise.all(active.map(async m=>{
-    const result=await api(at(m.id,"/api/shorts")).catch(()=>null);
+    const result=await quiet(at(m.id,"/api/shorts"));
     if (seq!==peerLoad || !Array.isArray(result?.cards)) return;
     const ids=new Set<string>();
     for (const raw of result.cards) {
@@ -153,12 +149,6 @@ export const chatKnown = (id?: string) => promoProj(id) !== null;
 
 export const styleName = (s?: string) => { const t = String(s || "").replace(/-/g, " "); return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; };
 export const promoLen = (secs?: number) => { const s = Math.round(Number(secs) || 0); return s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : ""; };
-export const formatTimestamp = (secs: number) => {
-  const s = Math.max(0, Math.floor(Number(secs) || 0));
-  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-};
-export const cardSourceLabel = (c: Card) =>
-  c.guide_name || (c.source === "original" || c.production_id ? "Original" : styleName(c.style) || "Short");
 export const promoWhen = (c: Card) => Date.parse(c.created || "") || (c.mtime || 0) * 1000;
 
 export const promoName = (c: Card) => c.title || (c.folder ? baseName(c.folder) : c.id || "Short");

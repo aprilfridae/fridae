@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { still } from "../motion";
+import { still } from "../util";
 
 // Keep only the previous face during a swap. Both faces lay out at the real
 // column width, so wrapping, custom answers and media need no height estimates.

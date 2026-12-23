@@ -15,29 +15,16 @@
 //! The sweep runs from a background watcher started by the app (desktop and headless), wakes after a chat turn
 //! ends, and can also be called directly with [`sweep_merged`] (used by regression tests).
 
-use std::{
-    collections::HashSet,
-    fs,
-    path::{Component, Path, PathBuf},
-    sync::{
-        Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
-    time::{Duration, Instant},
-};
+use std::path::Component;
 
-use serde_json::{Value, json};
-
+use crate::prelude::*;
 use crate::{
-    agents,
     chat_db::{ChatDb, ChatRecord},
     chat_tree::{self, ChatTree},
-    projects,
 };
 
-const DEFAULT_INTERVAL: Duration = Duration::from_secs(300);
-const INITIAL_DELAY: Duration = Duration::from_secs(5);
+const DEFAULT_INTERVAL: Duration = secs(300);
+const INITIAL_DELAY: Duration = secs(5);
 
 #[cfg(test)]
 static SWEEP: Mutex<()> = Mutex::new(());
@@ -70,7 +57,7 @@ pub(crate) struct KeptTree {
 
 #[cfg(test)]
 impl CleanupReport {
-    pub(crate) fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> serde_json::Value {
         json!({
             "removed": self.removed.iter().map(|r| json!({
                 "path": r.path, "branch": r.branch, "base": r.base, "chats": r.chat_ids, "reason": r.reason
@@ -89,20 +76,20 @@ pub(crate) fn sweep_merged() -> CleanupReport {
 
 /// Let the background watcher sweep soon (for example just after a turn ends).
 pub(crate) fn wake() {
-    let (lock, cv) = &WAKE;
-    let mut n = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let (mutex, cv) = &WAKE;
+    let mut n = lock(mutex);
     *n = n.wrapping_add(1);
     cv.notify_all();
 }
 
 /// Start the automatic cleanup watcher once (the app calls this at launch).
 pub(crate) fn start_watcher() {
-    if STARTED.swap(true, Ordering::SeqCst) {
+    if STARTED.replace(true) {
         return;
     }
     thread::spawn(|| {
-        let (lock, cv) = &WAKE;
-        let mut seen = *lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (mutex, cv) = &WAKE;
+        let mut seen = *lock(mutex);
         let mut wait = INITIAL_DELAY;
         loop {
             let deadline = Instant::now() + wait;
@@ -114,14 +101,14 @@ pub(crate) fn start_watcher() {
                 if now >= deadline {
                     break;
                 }
-                let g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let g = lock(mutex);
                 if *g != seen {
                     seen = *g;
                     break;
                 }
                 let remain = deadline
                     .saturating_duration_since(now)
-                    .min(Duration::from_secs(1));
+                    .min(secs(1));
                 let (g, _) = cv
                     .wait_timeout(g, remain)
                     .unwrap_or_else(|e| e.into_inner());
@@ -148,7 +135,7 @@ pub(crate) fn start_watcher() {
 }
 
 fn sweep_interval() -> Duration {
-    std::env::var("FRIDAE_WORKTREE_CLEANUP_SECS")
+    env::var("FRIDAE_WORKTREE_CLEANUP_SECS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|&n| n >= 5)
@@ -228,8 +215,7 @@ fn managed_worktree(path: &Path, root: &Path, only_repo: Option<&Path>) -> Manag
         );
     }
     let leaf = path
-        .file_name()
-        .and_then(|n| n.to_str())
+        .name_text()
         .unwrap_or("")
         .to_string();
     if leaf.is_empty() {
@@ -250,7 +236,7 @@ fn managed_worktree(path: &Path, root: &Path, only_repo: Option<&Path>) -> Manag
     if common == normalize(&path.join(".git")) {
         return ManagedCheck::Keep("folder is a main checkout, not a linked worktree".into());
     }
-    let repo_top = match common.file_name().and_then(|n| n.to_str()) {
+    let repo_top = match common.name_text() {
         Some(".git") => common.parent().map(Path::to_path_buf),
         _ => None,
     };
@@ -316,7 +302,7 @@ fn local_default_branch(repo_top: &Path) -> Option<String> {
 
 fn proof_bases(metadata_base: Option<&str>, repo_top: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(b) = metadata_base.map(str::trim).filter(|b| !b.is_empty())
+    if let Some(b) = metadata_base.trimmed()
         && chat_tree::branch_ok(b)
         && chat_tree::branch_exists(repo_top, b)
     {
@@ -347,7 +333,7 @@ fn branch_moved(repo_top: &Path, branch: &str) -> bool {
     let hashes: Vec<&str> = out
         .lines()
         .map(str::trim)
-        .filter(|l| l.len() >= 7 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .filter(|l| l.len() >= 7 && l.is_hex())
         .collect();
     match (hashes.first(), hashes.last()) {
         (Some(newest), Some(oldest)) => newest != oldest,
@@ -356,13 +342,12 @@ fn branch_moved(repo_top: &Path, branch: &str) -> bool {
 }
 
 struct Proof {
-    #[allow(dead_code)]
     base: String,
     head: String,
     reason: String,
 }
 
-fn merge_proof(repo_top: &Path, tree: &ChatTree, bases: &[String]) -> Result<Proof, String> {
+fn merge_proof(repo_top: &Path, tree: &ChatTree, bases: &[String]) -> Result<Proof> {
     let branch = &tree.branch;
     let head = branch_sha(repo_top, branch).ok_or_else(|| format!("branch {branch} is missing"))?;
     let (ok_head, head_now) = projects::git_in(
@@ -371,10 +356,10 @@ fn merge_proof(repo_top: &Path, tree: &ChatTree, bases: &[String]) -> Result<Pro
     );
     let head_now = head_now.trim().to_string();
     if !ok_head || head_now != head {
-        return Err("repository or branch changed".into());
+        bail!("repository or branch changed");
     }
     if bases.is_empty() {
-        return Err("no local base or default branch".into());
+        bail!("no local base or default branch");
     }
     let moved = branch_moved(repo_top, branch);
     let mut unchanged = false;
@@ -456,9 +441,9 @@ fn git_state_path(worktree: &Path, name: &str) -> Option<PathBuf> {
 /// A worktree is clean only when tracked changes, untracked files **and ignored files** are all absent, and no Git
 /// operation is paused in it. Fridae's own `.agents` tool files are excluded from the status check, as they are in
 /// `projects::changed_count`.
-fn is_clean(worktree: &Path) -> Result<(), String> {
+fn is_clean(worktree: &Path) -> Result {
     if crate::project_scripts::running_under(worktree) {
-        return Err("A project script is still running in the worktree".into());
+        bail!("A project script is still running in the worktree");
     }
     for name in [
         "MERGE_HEAD",
@@ -471,10 +456,10 @@ fn is_clean(worktree: &Path) -> Result<(), String> {
         "sequencer",
     ] {
         let Some(p) = git_state_path(worktree, name) else {
-            return Err("Could not inspect the worktree's Git state".into());
+            bail!("Could not inspect the worktree's Git state");
         };
         if fs::symlink_metadata(&p).is_ok() {
-            return Err(format!("Git operation in progress ({name})"));
+            bail!("Git operation in progress ({name})");
         }
     }
     let lock = git_state_path(worktree, "index").map(|p| {
@@ -483,12 +468,12 @@ fn is_clean(worktree: &Path) -> Result<(), String> {
         PathBuf::from(s)
     });
     let Some(lock) = lock else {
-        return Err("Could not inspect the worktree's Git index".into());
+        bail!("Could not inspect the worktree's Git index");
     };
     if fs::symlink_metadata(&lock).is_ok()
         || git_state_path(worktree, "index.lock").is_some_and(|p| fs::symlink_metadata(p).is_ok())
     {
-        return Err("Git operation in progress (index.lock)".into());
+        bail!("Git operation in progress (index.lock)");
     }
     let args = [
         "status",
@@ -500,19 +485,19 @@ fn is_clean(worktree: &Path) -> Result<(), String> {
     ];
     let (ok, out) = projects::git_in(worktree, &args);
     if !ok {
-        return Err(format!("Could not read worktree status: {}", out.trim()));
+        bail!("Could not read worktree status: {}", out.trim());
     }
     if out.is_empty() {
         return Ok(());
     }
     let mut kind = "uncommitted changes";
     let mut first = String::new();
-    for rec in out.split('\0').filter(|r| !r.is_empty()) {
+    for rec in out.split('\0').nonempty() {
         if rec.len() < 3 {
             continue;
         }
         let Some(code) = rec.get(..2) else {
-            return Err("Local changes".into());
+            bail!("Local changes");
         };
         let name = rec
             .get(3..)
@@ -536,19 +521,31 @@ fn is_clean(worktree: &Path) -> Result<(), String> {
     }
 }
 
+/// Windows refuses to delete a folder a program that just ended still had open: Git has then emptied the worktree and
+/// left its folder. That goes a moment later. A folder with anything in it stays.
+fn remove_emptied(folder: &Path) -> bool {
+    let until = Instant::now() + secs(3);
+    while fs::read_dir(folder).is_ok_and(|mut left| left.next().is_none()) {
+        if fs::remove_dir(folder).is_ok() { return true; }
+        if Instant::now() >= until { break; }
+        sleep(millis(100));
+    }
+    false
+}
+
 /// Remove through Git without `--force`, prune stale registrations and keep the branch.
-fn remove_worktree_nonforce(managed: &Managed) -> Result<(), String> {
-    let path_str = managed.path_canon.display().to_string();
+fn remove_worktree_nonforce(managed: &Managed) -> Result {
+    let path_str = managed.path_canon.shown();
     let (ok, why) = projects::git_in(&managed.repo_top, &["worktree", "remove", &path_str]);
-    if !ok {
-        return Err(format!(
+    if !ok && !remove_emptied(&managed.path_canon) {
+        bail!(
             "Git refused to remove the worktree: {}",
             why.trim()
-        ));
+        );
     }
 
     if managed.path_canon.exists() || managed.path_actual.exists() {
-        return Err("The worktree folder was not removed".into());
+        bail!("The worktree folder was not removed");
     }
     let (list_ok, listing) =
         projects::git_in(&managed.repo_top, &["worktree", "list", "--porcelain"]);
@@ -558,7 +555,7 @@ fn remove_worktree_nonforce(managed: &Managed) -> Result<(), String> {
             .filter_map(|l| l.strip_prefix("worktree "))
             .any(|p| normalize(Path::new(p)) == managed.path_canon);
         if still {
-            return Err("The worktree registration is still present".into());
+            bail!("The worktree registration is still present");
         }
     }
     Ok(())
@@ -578,8 +575,6 @@ struct Prepared {
     managed: Managed,
     tree: ChatTree,
     bases: Vec<String>,
-    #[allow(dead_code)]
-    base: String,
     head: String,
 }
 
@@ -602,7 +597,7 @@ fn inspect_candidate(
         ManagedCheck::Skip => return CandidateAction::Skip,
         ManagedCheck::Keep(reason) => return CandidateAction::Keep(reason, branch_label(raw)),
     };
-    let raw_str = raw.display().to_string();
+    let raw_str = raw.shown();
     let owner_tree = open
         .iter()
         .filter(|s| !s.borrowed)
@@ -684,7 +679,6 @@ fn inspect_candidate(
         managed,
         tree,
         bases,
-        base: proof.base,
         head: proof.head,
     })
 }
@@ -716,7 +710,7 @@ fn sweep_in(root: &Path, only_repo: Option<&Path>) -> CleanupReport {
         let Some(tv) = rec
             .tree_json
             .as_deref()
-            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|s| parse_json(s))
         else {
             continue;
         };
@@ -764,7 +758,7 @@ fn sweep_in(root: &Path, only_repo: Option<&Path>) -> CleanupReport {
         if !seen.insert(key.clone()) {
             continue;
         }
-        let raw_str = raw.display().to_string();
+        let raw_str = raw.shown();
         match inspect_candidate(&raw, &key, root, only_repo, &open, &saved) {
             CandidateAction::Skip => {}
             CandidateAction::Keep(reason, branch) => report.kept.push(KeptTree {
@@ -790,18 +784,18 @@ fn sweep_in(root: &Path, only_repo: Option<&Path>) -> CleanupReport {
                 } = prepared;
                 let removal = agents::with_idle_open_trees(&path_str, || {
                     if !chat_tree::valid_worker(&tree) {
-                        return Err("repository or branch changed".into());
+                        bail!("repository or branch changed");
                     }
                     let (ok_head, head_now) = projects::git_in(
                         Path::new(&tree.path),
                         &["rev-parse", "--verify", "--quiet", "HEAD"],
                     );
                     if !ok_head || head_now.trim() != head {
-                        return Err("commit changed since check".into());
+                        bail!("commit changed since check");
                     }
                     let proof_now = merge_proof(&managed.repo_top, &tree, &bases)?;
                     if proof_now.head != head {
-                        return Err("branch changed since check".into());
+                        bail!("branch changed since check");
                     }
                     is_clean(&managed.path_actual)?;
                     remove_worktree_nonforce(&managed)?;
@@ -819,7 +813,7 @@ fn sweep_in(root: &Path, only_repo: Option<&Path>) -> CleanupReport {
                             let Some(tv) = rec
                                 .tree_json
                                 .as_deref()
-                                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                                .and_then(|s| parse_json(s))
                             else {
                                 continue;
                             };
@@ -854,7 +848,7 @@ fn sweep_in(root: &Path, only_repo: Option<&Path>) -> CleanupReport {
         }
     }
     if report.cleared_saved > 0 {
-        crate::agents::BUS.put("history_changed", json!({}));
+        agents::BUS.put("history_changed", json!({}));
     }
     report
 }
@@ -1108,6 +1102,17 @@ mod tests {
                 .contains("ignored")
         );
         dispose_repo(&dir);
+    }
+
+    #[test]
+    fn only_a_folder_git_has_emptied_is_removed_after_it_refused() {
+        let dir = paths::test_dir("emptied").join(paths::random_hex(4));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("work.txt"), "x").unwrap();
+        assert!(!remove_emptied(&dir) && dir.join("work.txt").exists(), "one with work in it stays");
+        fs::remove_file(dir.join("work.txt")).unwrap();
+        assert!(remove_emptied(&dir) && !dir.exists());
+        assert!(!remove_emptied(&dir), "nothing there");
     }
 
     #[test]

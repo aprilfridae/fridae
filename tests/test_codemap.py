@@ -264,7 +264,7 @@ class Build(unittest.TestCase):
             for k in range(150):
                 write(project, "src/ReplicatedStorage/Shared/M%d.luau" % k, "local x = %d\nreturn {x = x}\n" % k)
             results = []
-            ts = [threading.Thread(target=lambda: results.append(cm.sync_shadow(project, out))) for _ in range(4)]
+            ts = [threading.Thread(target=lambda: results.append(cm._sync_shadow(project, out))) for _ in range(4)]
             [t.start() for t in ts]
             [t.join() for t in ts]
             self.assertEqual(len(results), 4)
@@ -355,7 +355,7 @@ class Build(unittest.TestCase):
             rec["files"]["build-out/old.py"] = "1:1"
             with open(sync_path, "w", encoding="utf-8") as f:
                 json.dump(rec, f)
-            cm.sync_shadow(project, out)
+            cm._sync_shadow(project, out)
             self.assertFalse(os.path.exists(stale_shadow))
             self.assertFalse(os.path.exists(os.path.join(out, "shadow", "build-out")))
         finally:

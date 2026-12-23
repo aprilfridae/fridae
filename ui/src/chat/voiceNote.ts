@@ -2,9 +2,10 @@
    speech endpoint, never to the attachment or chat APIs. */
 import { api } from "../api";
 import { cell } from "../store";
-import { C, composerId, note, setText } from "./compose";
+import { C, note, setText } from "./compose";
 import { H } from "./host";
 import { Dictation, dictationPrefix } from "./dictation";
+import { clamp } from "../util";
 
 export type VoiceState = { on: boolean; prefix: string; phase: "idle" | "starting" | "listening" | "finishing"; text: string; status: string };
 const idle: VoiceState = { on: false, prefix: "", phase: "idle", text: "", status: "" };
@@ -41,7 +42,7 @@ function toWav(parts: Float32Array[], sampleRate: number): Blob {
   v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sampleRate, true);
   v.setUint32(28, sampleRate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
   let o = 44;
-  for (const p of parts) for (let i = 0; i < p.length; i++, o += 2) { const s = Math.max(-1, Math.min(1, p[i])); v.setInt16(o, s < 0 ? s * 32768 : s * 32767, true); }
+  for (const p of parts) for (let i = 0; i < p.length; i++, o += 2) { const s = clamp(p[i], -1, 1); v.setInt16(o, s < 0 ? s * 32768 : s * 32767, true); }
   return new Blob([buf], { type: "audio/wav" });
 }
 
@@ -75,7 +76,7 @@ export function voiceLevel(buffer: Float32Array<ArrayBuffer>) {
 }
 
 function sameDraft(s: Session) {
-  return s.chat === composerId() && s.project === H.curProj && s.view === H.view && s.box === C.box && s.box.value === s.original;
+  return s.chat === H.current && s.project === H.curProj && s.view === H.view && s.box === C.box && s.box.value === s.original;
 }
 
 async function prepare(s: Session) {
@@ -100,7 +101,7 @@ async function decode(s: Session, rate: number, parts: Float32Array[]) {
 export async function startVoice() {
   if (current || !C.box) return;
   if (!voiceSupported()) { note(noMicrophone()); return; }
-  const s: Session = { chat: composerId(), project: H.curProj, view: H.view, box: C.box, original: C.box.value };
+  const s: Session = { chat: H.current, project: H.curProj, view: H.view, box: C.box, original: C.box.value };
   current = s;
   patch({ on: true, prefix: dictationPrefix(s.original), phase: "starting", status: "Preparing dictation…" });
   try {

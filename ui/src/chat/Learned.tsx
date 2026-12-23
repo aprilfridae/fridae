@@ -3,19 +3,20 @@ import { api } from "../api";
 import { openSetup } from "../windows";
 import { touch, type Row } from "./chatStore";
 import { STIFF, DAMP, stepSpring } from "./PullBar";
-import { still } from "../motion";
 import { followScrollBottom, nudgeScrollBy, syncScrollIfFollowing } from "./Timeline";
 import { GuideIcon } from "./ShortsMenus";
+import { stroke } from "../ui/icons";
 import "./learned.css";
+import { clamp, listen, still } from "../util";
 
 const DAMP_CLOSE = Math.ceil(2 * Math.sqrt(STIFF));
 type Item = { id: string; kind: string; title: string; summary: string; because?: string; status: string; entry?: string; undo?: string; path?: string; flag?: string; why?: string; busy?: boolean; review?: string };
 export type Learned = { review: string; items: Item[]; by?: string; ask?: boolean; asked?: boolean; nothing?: boolean; quiet?: boolean; error?: string; source?: boolean; open?: boolean };
 
-const svg = (d: any) => <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{d}</svg>;
+const svg = (d: any) => stroke(14, 16, 1.4, d);
 const SPARK = svg(<><path d="M7 2.5l1.1 3.2 3.2 1.1-3.2 1.1L7 11.1 5.9 7.9 2.7 6.8l3.2-1.1z" /><path d="M12 10.2l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5z" /></>);
-const CHEV = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5L8 6l-3.5 3.5" /></svg>;
-const CLOSE = <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>;
+const CHEV = stroke(12, 12, 1.5, "M4.5 2.5L8 6l-3.5 3.5");
+const CLOSE = stroke(12, 12, 1.6, "M2.5 2.5l7 7M9.5 2.5l-7 7");
 const MARKS: Record<string, any> = {
   note: svg(<><path d="M4 2h5.5L12 4.5V14H4z" /><path d="M9.5 2v2.5H12M6 8h4M6 10.5h3" /></>),
   rule: svg(<path d="M3 4.5h10M3 8h10M3 11.5h6.5" />),
@@ -109,8 +110,8 @@ export function LearnedChip({ row }: { row: Row }) {
       const r = sc.getBoundingClientRect();
       if (e.clientX >= r.right - 18 && !(e.target as HTMLElement | null)?.closest?.("button,a,input,textarea")) cancel();
     };
-    sc.addEventListener("wheel", onWheel, { passive: true }); sc.addEventListener("pointerdown", onDown);
-    sp.current.offCancel = () => { sc.removeEventListener("wheel", onWheel); sc.removeEventListener("pointerdown", onDown); };
+    const offs = [listen(sc, "wheel", onWheel, { passive: true }), listen(sc, "pointerdown", onDown)];
+    sp.current.offCancel = () => offs.forEach((off) => off());
   };
   const applyFollow = (preOverflow?: number) => {
     const s = sp.current, sc = s.scrollEl;
@@ -143,7 +144,7 @@ export function LearnedChip({ row }: { row: Row }) {
     if (!w || !c) return;
     const th = s.opening ? s.fh : s.ch, dw = Math.max(s.opening ? s.cw * 0.6 : s.cw, s.w), dh = Math.max(s.opening ? s.ch * 0.6 : s.ch, s.opening ? s.h : s.ch + Math.round(s.h - s.ch));
     if (s.opening && !s.arrived) { const sd = Math.abs(dh - th) < 0.5 ? 0 : Math.sign(dh - th); if (sd === 0 || (s.side && sd !== s.side)) s.arrived = true; else s.side = sd; }
-    const there = s.opening && s.arrived, k = there ? 1 : Math.max(0, Math.min(1, (dh - s.ch) / Math.max(1, s.peak - s.ch)));
+    const there = s.opening && s.arrived, k = there ? 1 : clamp((dh - s.ch) / Math.max(1, s.peak - s.ch));
     const preOverflow = s.opening && s.followMode === "reveal" && s.scrollEl ? c.getBoundingClientRect().top + dh - (s.scrollEl.getBoundingClientRect().bottom - (s.padBot || 124)) : undefined;
     const inner = s.innerEl || (s.innerEl = c.querySelector<HTMLElement>(".lc-in"));
     Object.assign(c.style, { width: dw.toFixed(2) + "px", height: dh.toFixed(2) + "px", borderRadius: (s.fr * (1 + k) / 2).toFixed(2) + "px" });
@@ -153,7 +154,7 @@ export function LearnedChip({ row }: { row: Row }) {
     if (chip.current) chip.current.style.opacity = String(Math.max(0, 1 - k * 2.5));
     if (inner) {
       inner.style.width = Math.max(0, s.fw - 2) + "px";
-      inner.style.opacity = String(there ? 1 : Math.max(0, Math.min((k - 0.55) / 0.45, s.opening ? 1 - Math.max(0, dh - th) / 40 : 1)));
+      inner.style.opacity = String(there ? 1 : clamp((k - 0.55) / 0.45, 0, s.opening ? 1 - Math.max(0, dh - th) / 40 : 1));
     }
   };
 
@@ -163,7 +164,7 @@ export function LearnedChip({ row }: { row: Row }) {
     s.running = true;
     let then = performance.now();
     const step = (now: number) => {
-      let left = Math.min(1 / 30, Math.max(0, (now - then) / 1000)); then = now;
+      let left = clamp((now - then) / 1000, 0, 1 / 30); then = now;
       const tw = s.opening ? s.fw : s.cw, th = s.opening ? s.fh : s.ch, damp = s.opening ? DAMP : DAMP_CLOSE;
       while (left > 0) { const dt = Math.min(0.004, left); left -= dt; stepSpring(s, tw, th, STIFF, damp, dt); }
       const done = Math.abs(tw - s.w) < 0.3 && Math.abs(th - s.h) < 0.3 && Math.abs(s.vw) < 2 && Math.abs(s.vh) < 2;

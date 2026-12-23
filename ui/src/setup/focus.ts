@@ -1,4 +1,5 @@
 import { useLayoutEffect } from "preact/hooks";
+import { listen } from "../util";
 
 // Keep keyboard navigation inside the current sheet. Native pickers and nested
 // dialogs can still handle their own keys and restore the opener afterwards.
@@ -23,9 +24,9 @@ export function useSheetFocus(ref: { current: HTMLElement | null }, active: bool
         (e.shiftKey ? last : first).focus();
       }
     };
-    window.addEventListener("keydown", trap, true);
+    const off = listen(window, "keydown", trap, true);
     return () => {
-      window.removeEventListener("keydown", trap, true);
+      off();
       if (back?.isConnected && !back.closest("[inert]") && (document.activeElement === document.body || root.contains(document.activeElement))) back.focus({ preventScroll: true });
     };
   }, [active]);

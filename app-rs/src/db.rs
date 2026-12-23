@@ -3,21 +3,17 @@
 //! Uses `rusqlite` with `bundled` SQLite so desktop and headless builds across macOS, Windows, and
 //! Linux need no system `libsqlite3` headers and always ship with FTS5 enabled.
 
-use std::{fs, path::Path, time::Duration};
-
 use rusqlite::Connection;
+
+use crate::prelude::*;
 
 /// Opens (or creates) a SQLite database at `path` with WAL journaling, `NORMAL` sync, foreign keys,
 /// and a 5-second busy timeout. When `private` is true, enforces `0700` on the parent directory and
 /// `0600` on the database file on Unix.
-pub fn open_db(path: &Path, private: bool) -> Result<Connection, String> {
+pub fn open_db(path: &Path, private: bool) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("could not create db dir {}: {e}", parent.display()))?;
-        #[cfg(unix)]
-        if private {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
+        if private { paths::set_mode(parent, 0o700); }
     }
     let conn = Connection::open(path).map_err(|e| format!("could not open sqlite db {}: {e}", path.display()))?;
     configure_connection(&conn)?;
@@ -29,31 +25,28 @@ pub fn open_db(path: &Path, private: bool) -> Result<Connection, String> {
 }
 
 /// Applies standard Fridae pragmas to an open SQLite connection.
-pub fn configure_connection(conn: &Connection) -> Result<(), String> {
-    conn.busy_timeout(Duration::from_millis(5_000))
-        .map_err(|e| format!("sqlite busy_timeout failed: {e}"))?;
+pub fn configure_connection(conn: &Connection) -> Result {
+    conn.busy_timeout(millis(5_000))
+        .context("sqlite busy_timeout failed")?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA temp_store = MEMORY;
-         PRAGMA cache_size = -32000;
-         PRAGMA mmap_size = 268435456;",
+         PRAGMA cache_size = -4000;",
     )
-    .map_err(|e| format!("sqlite pragmas failed: {e}"))
+    .context("sqlite pragmas failed")
 }
 
 #[cfg(unix)]
 pub fn set_private_db_perms(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = fs::Permissions::from_mode(0o600);
-    let _ = fs::set_permissions(path, mode.clone());
+    paths::set_mode(path, 0o600);
     for suffix in ["-wal", "-shm"] {
         let mut s = path.as_os_str().to_os_string();
         s.push(suffix);
-        let sidecar = std::path::PathBuf::from(s);
+        let sidecar = PathBuf::from(s);
         if sidecar.exists() {
-            let _ = fs::set_permissions(&sidecar, mode.clone());
+            paths::set_mode(&sidecar, 0o600);
         }
     }
 }
@@ -65,7 +58,7 @@ pub fn fts5_quote(term: &str) -> String {
 }
 
 /// Builds a safe FTS5 `OR` query from already-tokenized terms, ignoring empty strings.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn fts5_or_query<'a>(terms: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let parts: Vec<String> = terms
         .into_iter()
@@ -77,7 +70,7 @@ pub fn fts5_or_query<'a>(terms: impl IntoIterator<Item = &'a str>) -> Option<Str
 }
 
 /// Builds a safe FTS5 `AND` query from already-tokenized terms/phrases, ignoring empty strings.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn fts5_and_query<'a>(terms: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let parts: Vec<String> = terms
         .into_iter()

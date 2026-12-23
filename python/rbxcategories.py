@@ -1,5 +1,5 @@
 """Categories in Knowledge: chooser, category resolution, skill/game folder layout, and shipped provenance."""
-import difflib, os, re, unicodedata
+import os, re, unicodedata
 
 import rbxpaths
 
@@ -21,7 +21,6 @@ _SAFE_LEAD_RE = re.compile(r"^[\s._]+")
 _SAFE_TRAIL_RE = re.compile(r"[\s.]+$")
 _DEV_RE = re.compile(r"(com|lpt)[0-9¹²³]")
 _SEC_NUM_RE = re.compile(r"^\d+[ ._-]*")
-_SEP_SPLIT_RE = re.compile(r"[\\/]")
 
 
 class CategoryError(ValueError):
@@ -134,6 +133,7 @@ def resolve(given, there=None, root=None):
     for c in there:
         if key(c) == k:
             return c, False
+    import difflib
     best, ratio = max(((c, difflib.SequenceMatcher(None, key(c), k).ratio()) for c in there), key=lambda x: x[1], default=(None, 0.0))
     return (best, False) if best is not None and len(k) >= 5 and ratio >= 0.88 else (name, True)
 

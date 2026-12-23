@@ -14,8 +14,12 @@ test("the reader can stop a chat on its way to the end", () => {
   assert.equal(byBrowser({ ...move, sliding: true, following: false, gap: 152 }), false);
 });
 
-test("a chat at its end is let go when it is moved away from there", () => {
+test("a chat at its end that got shorter and longer again stays there", () => {
   assert.equal(byBrowser({ ...move, resized: true, gap: 3 }), true);
+  assert.equal(byBrowser({ ...move, resized: true, gap: 21 }), true);
+});
+
+test("a chat at its end is let go when it is moved away from there", () => {
   assert.equal(byBrowser({ ...move, gap: 3 }), false);
-  assert.equal(byBrowser({ ...move, resized: true, gap: 21 }), false);
+  assert.equal(byBrowser({ ...move, readerUp: true, resized: true, gap: 21 }), false);
 });

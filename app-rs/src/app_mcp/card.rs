@@ -4,19 +4,8 @@
 //! The card goes to the page as an `appcard` event on the chat; the answer comes back from the page over
 //! `POST /api/app-card`, never through the agent. A card's id is 16 random bytes and is bound to its chat.
 
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
-
-use serde_json::json;
-
+use crate::prelude::*;
 use super::{Failure, fail};
-use crate::agents;
 
 /// What the card says: a title naming the action ("Rename project"), one plain sentence, and the allow button's words
 /// ("Rename it"; the quieter button is always "Don't").
@@ -51,14 +40,14 @@ impl Answer {
 }
 
 /// How often a waiting card looks for its answer.
-pub const POLL: Duration = Duration::from_millis(500);
+pub const POLL: Duration = millis(500);
 /// How long a card waits (client tool timeouts are 65 minutes, so this always ends first).
-pub const WAIT: Duration = Duration::from_secs(600);
+pub const WAIT: Duration = secs(600);
 /// Gemini's agy cuts any tool call at 3 minutes, so its cards close a little before.
-pub const WAIT_GEMINI: Duration = Duration::from_secs(170);
+pub const WAIT_GEMINI: Duration = secs(170);
 
 fn poll() -> Duration {
-    if cfg!(test) { Duration::from_millis(20) } else { POLL }
+    if cfg!(test) { millis(20) } else { POLL }
 }
 
 /// How long a card for a chat on `ai` waits. Tests: 2 s, and 600 ms for Gemini.
@@ -66,8 +55,8 @@ pub fn wait_for(ai: &str) -> Duration {
     match (cfg!(test), ai == "gemini") {
         (false, false) => WAIT,
         (false, true) => WAIT_GEMINI,
-        (true, false) => Duration::from_secs(2),
-        (true, true) => Duration::from_millis(600),
+        (true, false) => secs(2),
+        (true, true) => millis(600),
     }
 }
 
@@ -75,20 +64,20 @@ pub fn wait_for(ai: &str) -> Duration {
 static PENDING: Mutex<Option<HashMap<String, (String, Option<bool>)>>> = Mutex::new(None);
 
 fn pending<R>(f: impl FnOnce(&mut HashMap<String, (String, Option<bool>)>) -> R) -> R {
-    f(PENDING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new))
+    f(lock(&PENDING).get_or_insert_with(HashMap::new))
 }
 
 /// Shows the card in the chat and holds the call until the user answers, the run ends, the call is cancelled, or the
 /// wait runs out. Always closes the card (`appcard_done`).
 pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &AtomicBool) -> Answer {
-    let card = crate::remote_common::random_hex(16);
+    let card = rc::random_hex(16);
     pending(|p| p.insert(card.clone(), (agent.id.clone(), None)));
     agent.put("appcard", json!({"card": card, "title": spec.title, "text": spec.text, "allow": spec.allow}));
     let (started, wait, turn) = (Instant::now(), wait_for(ai), turn_of(agent));
     let answer = loop {
         // the run ended or restarted (another turn began, perhaps within one poll): the card was for that run, so it
         // closes, and this is looked at before the answer, so a press on a stale card never counts
-        if cancelled.load(Ordering::SeqCst) || !agent.is_working() || agent.is_closed() || turn_of(agent) != turn {
+        if cancelled.get() || !agent.is_working() || agent.is_closed() || turn_of(agent) != turn {
             break Answer::Cancelled;
         }
         match pending(|p| p.get(&card).and_then(|(_, a)| *a)) {
@@ -99,7 +88,7 @@ pub fn ask(agent: &Arc<agents::Agent>, ai: &str, spec: CardSpec, cancelled: &Ato
         if started.elapsed() >= wait {
             break Answer::TimedOut;
         }
-        std::thread::sleep(poll());
+        sleep(poll());
     };
     pending(|p| p.remove(&card));
     agent.put("appcard_done", json!({"card": card, "title": spec.title, "outcome": answer.outcome()}));

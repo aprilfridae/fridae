@@ -19,8 +19,8 @@ import { catalog, installs } from "./catalog";
 import { Marketplace, PluginPage, Workspaces, PluginNotice } from "./Plugins";
 import { General } from "./General";
 import { useHeadlessServers } from "../agents/servers";
-import { still } from "../motion";
 import "./sheet.css";
+import { halt, listen, still } from "../util";
 
 /* `asks`: the page has to ask what it shows, and says itself when that is there. */
 function lazyPage(load: () => Promise<ComponentType<any>>, asks?: boolean): ComponentType<{ onReady?: () => void }> {
@@ -58,7 +58,7 @@ const LazyComputersToolsPage = lazyPage(async () => {
     const { primary } = useHeadlessServers();
     return <><Remote /><Tools />{primary && <Group id="set-connections" title="Integrations">
       <Fold id="set-connections-fold" title="App integrations" hint={primary.name}>
-        <IntegrationsTab machine={primary.id} agents={[]} />
+        <IntegrationsTab machine={primary.id} />
       </Fold>
     </Group>}</>;
   };
@@ -123,7 +123,7 @@ function reveal(body: HTMLElement, id: string) {
 }
 
 export function Settings() {
-  const s = useStore(s => s.settings), status = useStore(s => s.status), waiting = skillsWaiting.use();
+  const s = useStore("settings"), status = useStore("status"), waiting = skillsWaiting.use();
   const { open, n } = s;
   const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null), navPill = useRef<HTMLSpanElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -133,7 +133,7 @@ export function Settings() {
   const installed = installs.use();
   const plugin = catalog.find(p => p.id === here.id);
   const navId = plugin && !installed[plugin.id] ? "plugins" : here.id;
-  const results = searchSettings(query, !!status.web_mode, !!(status.web_mode || status.always_on_capable));
+  const results = searchSettings(query, !!status.web_mode);
   const selected = results[index];
   const go = (id: string, target?: string) => {
     setQuery(""); setIndex(0);
@@ -169,8 +169,8 @@ export function Settings() {
         frame = requestAnimationFrame(() => search.current?.select());
       } else search.current?.select();
     };
-    window.addEventListener("keydown", find, true);
-    return () => { window.removeEventListener("keydown", find, true); cancelAnimationFrame(frame); };
+    const off = listen(window, "keydown", find, true);
+    return () => { off(); cancelAnimationFrame(frame); };
   }, [open]);
   if (!open) return null;
 
@@ -178,7 +178,7 @@ export function Settings() {
   const Page = VIEWS[here.id] || General;
   const keys = (e: KeyboardEvent) => {
     if (e.isComposing || e.defaultPrevented) return;
-    if (e.key === "Escape" && query) { e.preventDefault(); e.stopPropagation(); setQuery(""); search.current?.focus(); }
+    if (e.key === "Escape" && query) { halt(e); setQuery(""); search.current?.focus(); }
   };
   const searchKey = (e: KeyboardEvent) => {
     if (e.isComposing || e.altKey || e.metaKey || e.ctrlKey || !results.length) return;

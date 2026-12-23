@@ -1,6 +1,5 @@
-import { cssZoom } from "../util";
+import { clamp, cssZoom, still } from "../util";
 import { boxOf, grow, redraw, shrink } from "./fold";
-import { still } from "../motion";
 
 let sideEase: { anims: Animation[]; tidy(): void } | null = null;
 export const isEasing = () => !!sideEase;
@@ -53,7 +52,7 @@ export function easeList(key: string, open: boolean) {
   const full = box.offsetHeight, tall = Math.min(full, Math.max(0, seen));
   const g = gapless(box.parentElement!, box), { shut, wide } = g.frames(full);
   const timing: KeyframeAnimationOptions = {
-    duration: Math.round(Math.max(200, Math.min(320, 150 + tall * 0.35))),
+    duration: Math.round(clamp(150 + tall * 0.35, 200, 320)),
     easing: "cubic-bezier(0.33, 1, 0.68, 1)",
     fill: open ? "none" : "forwards",
   };

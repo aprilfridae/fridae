@@ -3,23 +3,16 @@
 //! Reads stdout on a background thread over a bounded channel, drains stderr into a tail buffer,
 //! guards PID signalling/reaping under `ending`, and ends or hands over (`adopt_strays`) stray turns.
 
-use crate::paths::Start;
-use std::{
-    collections::VecDeque, ffi::OsString, io::{BufReader, Write}, path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU32, Ordering}, mpsc},
-    thread, time::{Duration, Instant},
-};
+use std::{io::BufReader, process::ChildStdin, sync::atomic::AtomicU32};
 
-use serde_json::{Value, json};
+use crate::prelude::*;
+use crate::{antigravity::Out, procs};
 
-use crate::{antigravity::Out, paths, procs, store_util::clamp_chars};
-
-pub const CLOSE_WAIT: Duration = Duration::from_secs(5);
-pub const IDLE: Duration = Duration::from_secs(30 * 60);
+pub const CLOSE_WAIT: Duration = secs(5);
+pub const IDLE: Duration = secs(30 * 60);
 pub const KEEP: usize = 10;
-pub const ADOPT_FOR: Duration = Duration::from_secs(2 * 60 * 60);
-const HAND_OVER: Duration = Duration::from_secs(30);
+pub const ADOPT_FOR: Duration = secs(2 * 60 * 60);
+const HAND_OVER: Duration = secs(30);
 const LINES_HELD: usize = 4096;
 
 /// One line of output (`None` when dropped for exceeding `paths::LINE_CAP`).
@@ -27,17 +20,13 @@ pub type Line = Option<Vec<u8>>;
 type Stopper = Box<dyn Fn() -> bool + Send + Sync>;
 type Waker = Box<dyn FnOnce() + Send>;
 type State = Arc<dyn std::any::Any + Send + Sync>;
-type Tap = Option<Arc<Mutex<std::fs::File>>>;
+type Tap = Option<Arc<Mutex<fs::File>>>;
 /// Sees every stdout line as it arrives, also between turns (Claude sends `prompt_suggestion` after a turn's result).
 type Aside = Box<dyn Fn(&[u8]) + Send>;
 
-pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub(crate) fn debug_env(key: &str) -> Option<OsString> {
     #[cfg(debug_assertions)]
-    { std::env::var_os(key).filter(|v| !v.is_empty()) }
+    { env::var_os(key).nonempty() }
     #[cfg(not(debug_assertions))]
     { let _ = key; None }
 }
@@ -50,7 +39,7 @@ pub(crate) fn app_data_dir(home: &Path, xdg_data: Option<OsString>, sub: &str) -
     let base = if cfg!(target_os = "macos") {
         home.join("Library").join("Application Support")
     } else {
-        xdg_data.filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".local").join("share"))
+        xdg_data.nonempty().map(PathBuf::from).unwrap_or_else(|| home.join(".local").join("share"))
     };
     base.join(paths::DATA_DIR).join(sub)
 }
@@ -60,7 +49,7 @@ pub(crate) fn is_link(path: &Path) -> bool {
 }
 
 pub(crate) fn is_http_server(server: &Value) -> bool {
-    server["type"].as_str() == Some("http") || (server["url"].is_string() && server["command"].is_null())
+    server.str("type") == Some("http") || (server["url"].is_string() && server["command"].is_null())
 }
 
 pub(crate) fn is_picture_tool(tool: &str) -> bool {
@@ -68,7 +57,7 @@ pub(crate) fn is_picture_tool(tool: &str) -> bool {
 }
 
 pub(crate) fn flush_thought(buf: &mut String, out: &mut Vec<Out>) {
-    let th = std::mem::take(buf);
+    let th = mem::take(buf);
     if !th.trim().is_empty() {
         out.push(Out::Thinking(th.trim_end().to_string()));
     }
@@ -89,13 +78,7 @@ pub(crate) fn under_key(p: &str, q: &str) -> bool {
 }
 
 pub(crate) fn read_json_obj(path: &Path) -> Value {
-    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
-}
-
-pub(crate) fn push_blocked(list: &mut Vec<Value>, name: &str, command: &str) {
-    if !list.iter().any(|b| b["name"] == name) {
-        list.push(json!({"name": name, "command": clamp_chars(command, 200)}));
-    }
+    read_json(path).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 pub(crate) fn push_tool_out(out: &mut Vec<Out>, name: String, args: Option<Value>) {
@@ -123,7 +106,7 @@ fn take_waker(waker: &Mutex<Option<Waker>>, adopting: &Mutex<Option<Instant>>) -
         }
         let since = *lock(adopting);
         match since {
-            Some(t) if t.elapsed() < HAND_OVER => thread::sleep(Duration::from_millis(50)),
+            Some(t) if t.elapsed() < HAND_OVER => sleep(millis(50)),
             _ => return None,
         }
     }
@@ -139,8 +122,8 @@ fn end_unless_reaped(ending: &Mutex<bool>, groups: impl FnOnce() -> Vec<u32>) {
 
 fn tap_for(owner: &str, pid: u32) -> Tap {
     let dir = debug_path("FRIDAE_LIVE_RECORD")?;
-    std::fs::create_dir_all(&dir).ok()?;
-    std::fs::File::create(dir.join(format!("{owner}-{pid}.wire"))).ok().map(|f| Arc::new(Mutex::new(f)))
+    fs::create_dir_all(&dir).ok()?;
+    fs::File::create(dir.join(format!("{owner}-{pid}.wire"))).ok().map(|f| Arc::new(Mutex::new(f)))
 }
 
 fn tapped(tap: &Tap, mark: &str, line: &[u8]) {
@@ -172,14 +155,13 @@ pub struct Live {
     adopting: Arc<Mutex<Option<Instant>>>,
     stopper: Mutex<Option<Stopper>>,
     state: Mutex<Option<State>>,
-    stays: AtomicBool,
     tap: Tap,
     aside: Arc<Mutex<Option<Aside>>>,
 }
 
 impl Live {
     /// Starts `cmd` with piped stdio, records it in `procs`, and monitors stdout for stray turns.
-    pub fn start_as(mut cmd: Command, key: String, owner: &'static str, stray: fn(&[u8]) -> bool) -> std::io::Result<Arc<Live>> {
+    pub fn start_as(mut cmd: Command, key: String, owner: &'static str, stray: fn(&[u8]) -> bool) -> io::Result<Arc<Live>> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.start()?;
         let pid = child.id();
@@ -202,14 +184,14 @@ impl Live {
                             see(l);
                         }
                     }
-                    if !in_turn.load(Ordering::SeqCst) && !strayed.load(Ordering::SeqCst) && line.as_deref().is_some_and(stray) {
+                    if !in_turn.get() && !strayed.get() && line.as_deref().is_some_and(stray) {
                         match take_waker(&waker, &adopting) {
                             Some(wake) => {
-                                in_turn.store(true, Ordering::SeqCst);
+                                in_turn.set(true);
                                 thread::spawn(wake);
                             }
                             None => {
-                                strayed.store(true, Ordering::SeqCst);
+                                strayed.set(true);
                                 let ending = ending.clone();
                                 thread::spawn(move || end_unless_reaped(&ending, || procs::tree_groups(pid)));
                             }
@@ -233,14 +215,14 @@ impl Live {
             lines: Mutex::new(rx), err_reader: Mutex::new(err_reader),
             marks_turns: AtomicBool::new(false), turns: AtomicU32::new(0),
             idle_since: Mutex::new(Instant::now()), requests: AtomicU32::new(0),
-            stopper: Mutex::new(None), state: Mutex::new(None), stays: AtomicBool::new(false),
+            stopper: Mutex::new(None), state: Mutex::new(None),
         }))
     }
 
     /// Writes one serialized JSON line to stdin under the stdin lock.
-    pub fn write(&self, line: &Value) -> std::io::Result<()> {
+    pub fn write(&self, line: &Value) -> io::Result<()> {
         let mut stdin = lock(&self.stdin);
-        let Some(pipe) = stdin.as_mut() else { return Err(std::io::ErrorKind::BrokenPipe.into()) };
+        let Some(pipe) = stdin.as_mut() else { return Err(io::ErrorKind::BrokenPipe.into()) };
         let encoded = line.to_string();
         tapped(&self.tap, "> ", encoded.as_bytes());
         pipe.write_all(encoded.as_bytes())?;
@@ -254,13 +236,11 @@ impl Live {
     pub fn set_aside(&self, see: impl Fn(&[u8]) + Send + 'static) { *lock(&self.aside) = Some(Box::new(see)); }
     pub fn ask_stop(&self) -> Option<bool> { lock(&self.stopper).as_ref().map(|stop| stop()) }
     pub fn matches_key(&self, k: &str) -> bool { *lock(&self.key) == k }
-    #[cfg_attr(test, allow(dead_code))]
     pub fn set_key(&self, k: String) { *lock(&self.key) = k; }
     pub fn set_state(&self, state: State) { *lock(&self.state) = Some(state); }
     pub fn state(&self) -> Option<State> { lock(&self.state).clone() }
-    pub fn ends_by_signal(&self) { self.stays.store(true, Ordering::SeqCst); }
-    pub fn set_in_turn(&self, on: bool) { self.in_turn.store(on, Ordering::SeqCst); }
-    pub fn strayed(&self) -> bool { self.strayed.load(Ordering::SeqCst) }
+    pub fn set_in_turn(&self, on: bool) { self.in_turn.set(on); }
+    pub fn strayed(&self) -> bool { self.strayed.get() }
     pub fn expect_adoption(&self) { *lock(&self.adopting) = Some(Instant::now()); }
     pub fn adopt_strays(&self, wake: impl FnOnce() + Send + 'static) {
         *lock(&self.waker) = Some(Box::new(wake));
@@ -274,26 +254,22 @@ impl Live {
 
     /// Ends an unadopted self-initiated turn as stray.
     pub fn end_strayed(&self) {
-        self.strayed.store(true, Ordering::SeqCst);
-        self.in_turn.store(false, Ordering::SeqCst);
+        self.strayed.set(true);
+        self.in_turn.set(false);
         let pid = self.pid;
         end_unless_reaped(&self.ending, || procs::tree_groups(pid));
     }
 
-    /// Closes stdin (signalling immediately if `stays`) and waits up to `wait` for stdout EOF.
+    /// Closes stdin and waits up to `wait` for stdout EOF.
     pub fn shut(&self, wait: Duration) -> bool {
         drop(lock(&self.stdin).take());
-        if self.stays.load(Ordering::SeqCst) {
-            let (groups, ending) = (procs::tree_groups(self.pid), self.ending.clone());
-            thread::spawn(move || end_unless_reaped(&ending, || groups));
-        }
         let until = Instant::now() + wait;
         let rx = loop {
             match self.lines.try_lock() {
                 Ok(g) => break g,
                 Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
                 Err(std::sync::TryLockError::WouldBlock) if Instant::now() >= until => return false,
-                Err(std::sync::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(20)),
+                Err(std::sync::TryLockError::WouldBlock) => sleep(millis(20)),
             }
         };
         loop {
@@ -326,7 +302,7 @@ impl Live {
         let reader = lock(&self.err_reader).take();
         let until = Instant::now() + wait;
         while reader.as_ref().is_some_and(|r| !r.is_finished()) && Instant::now() < until {
-            thread::sleep(Duration::from_millis(50));
+            sleep(millis(50));
         }
         paths::tail_text(&self.err_tail)
     }
@@ -360,7 +336,7 @@ impl Live {
         if graceful {
             drop(lock(&self.stdin).take());
         }
-        if graceful && !self.stays.load(Ordering::SeqCst) && paths::leader_exited(self.pid, CLOSE_WAIT) {
+        if graceful && paths::leader_exited(self.pid, CLOSE_WAIT) {
             paths::end_group_soon(self.pid);
             let others: Vec<u32> = groups.into_iter().filter(|&g| g != self.pid).collect();
             paths::end_trees(&others);
@@ -370,7 +346,7 @@ impl Live {
         self.reap_holding(&mut reaped);
     }
 
-    /// Gracefully closes stdin (giving `CLOSE_WAIT` unless `stays`), ends remaining trees, and reaps.
+    /// Gracefully closes stdin (giving `CLOSE_WAIT`), ends remaining trees, and reaps.
     pub fn close(&self) {
         self.stop_and_reap(true);
     }

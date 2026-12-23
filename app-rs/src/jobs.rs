@@ -14,18 +14,11 @@
 //!   ends every job with all it started and answers `{"dropped": [..]}`. From the same lines the app knows which
 //!   tools' work was thrown away, and says so in the chat in one line.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
-use serde_json::{Value, json};
-
-use crate::paths::{self, PATHS};
+use crate::prelude::*;
 
 /// How long the app waits for a kept process's tool server to say its jobs are gone. The server looks at the file
 /// five times a second and kills a job's processes 0.3 s after asking them to end.
-pub const DROP_WAIT: Duration = Duration::from_secs(3);
+pub const DROP_WAIT: Duration = secs(3);
 
 /// The chat's notes file.
 pub fn file(chat_id: &str) -> PathBuf {
@@ -38,8 +31,8 @@ pub fn set(servers: &mut Value, budget: Option<u32>, notes: Option<&Path>) {
     let Some(env) = servers.get_mut("rbxkit").and_then(|s| s.get_mut("env")).and_then(Value::as_object_mut) else { return };
     match (budget, notes) {
         (Some(b), Some(f)) => {
-            env.insert("RBXKIT_CALL_BUDGET".into(), json!(b.to_string()));
-            env.insert("FRIDAE_TOOL_JOBS".into(), json!(f.display().to_string()));
+            env.set("RBXKIT_CALL_BUDGET", json!(b.to_string()));
+            env.set("FRIDAE_TOOL_JOBS", json!(f.shown()));
         }
         _ => {
             env.remove("RBXKIT_CALL_BUDGET");
@@ -57,11 +50,11 @@ const WHOLE_CAP: u64 = 4 * 1024 * 1024;
 
 /// As `read_from`, up to `cap`, and whether that was the whole file.
 fn read_capped(file: &Path, from: u64, cap: u64) -> Option<(String, u64, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     let mut bytes = Vec::new();
     let mut f = fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
-    f.by_ref().take(cap).read_to_end(&mut bytes).ok()?;
+    (&f).take(cap).read_to_end(&mut bytes).ok()?;
     let whole = f.read(&mut [0u8; 1]).unwrap_or(0) == 0;
     let n = bytes.len() as u64;
     Some((String::from_utf8_lossy(&bytes).into_owned(), n, whole))
@@ -85,12 +78,12 @@ fn tool_name(v: &Value) -> String {
 /// The tools whose jobs were started and neither given back nor cancelled nor dropped, by the file's lines.
 fn outstanding(text: &str) -> Vec<String> {
     let mut open: Vec<(String, String)> = Vec::new();
-    for line in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    for line in text.lines().filter_map(|l| parse_json(l)) {
         if let Some(names) = line["dropped"].as_array() {
             open.retain(|(job, _)| !names.iter().any(|n| n == job.as_str()));
         }
-        let Some(job) = line["job"].as_str() else { continue };
-        match line["at"].as_str() {
+        let Some(job) = line.str("job") else { continue };
+        match line.str("at") {
             Some("started") => open.push((job.to_string(), tool_name(&line["tool"]))),
             Some("collected") => open.retain(|(j, _)| j != job),
             _ => {}
@@ -114,7 +107,7 @@ fn ended_line(at: f64) -> String {
 /// Whether the file holds nothing but such a line: the app's own, left for a server that was slow to read it.
 fn only_our_line(text: &str) -> bool {
     let mut lines = text.lines();
-    let first = lines.next().and_then(|l| serde_json::from_str::<Value>(l).ok());
+    let first = lines.next().and_then(|l| parse_json(l));
     lines.next().is_none() && first.is_some_and(|v| v["turn"] == "ended")
 }
 
@@ -139,7 +132,7 @@ pub fn end_turn(file: &Path, wait: Option<Duration>) -> Vec<String> {
         // the server's answer comes after the app's line, so it is looked for from there on: a file grown past
         // READ_CAP before it would otherwise hide the answer, and the turn's end would wait out the whole `wait`
         let told = fs::OpenOptions::new().append(true).open(file).and_then(|mut f| {
-            std::io::Write::write_all(&mut f, ended.as_bytes())?;
+            io::Write::write_all(&mut f, ended.as_bytes())?;
             Ok(f.metadata()?.len().saturating_sub(ended.len() as u64))
         });
         let until = Instant::now() + wait;
@@ -148,11 +141,11 @@ pub fn end_turn(file: &Path, wait: Option<Duration>) -> Vec<String> {
             if answered || Instant::now() >= until {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(25));
+            sleep(millis(25));
             let (now, _) = read_from(file, from).unwrap_or_default();
             // what comes after the app's own line is the server's, from here on
             seen = from + ended.len() as u64;
-            answered = now.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|l| answer(&l));
+            answered = now.lines().filter_map(|l| parse_json(l)).any(|l| answer(&l));
         }
     }
     leave(file, seen, whole, if answered { "" } else { ended.as_str() });
@@ -174,14 +167,14 @@ static BEFORE_LEAVING: Mutex<Option<(PathBuf, Box<dyn Fn() + Send>)>> = Mutex::n
 /// rewrite. The handle holds the file's own lock while it does (a Mac and Linux: a tool server that takes it as it
 /// writes waits for it; Windows' lock would make that server's write fail instead, so none is taken there).
 fn leave(file: &Path, seen: u64, whole: bool, ours: &str) {
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::{Seek, SeekFrom};
     #[cfg(test)]
     if let Some((f, hook)) = BEFORE_LEAVING.lock().unwrap().as_ref()
         && f == file
     {
         hook();
     }
-    let _one = REWRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = lock(&REWRITING);
     let Ok(mut f) = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(file) else { return };
     #[cfg(unix)]
     let _ = f.lock();

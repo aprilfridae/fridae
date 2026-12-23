@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { shortsEnabled, guideLinks, voiceOptions, defaultVoiceOptions, voiceReady, voiceList, voiceShortLabel, isSupertonicVoice, isElevenLabsVoice, NO_VOICE, connectionReady, isDraft, scheduleBody, splitSpeech } from "../src/promos/model";
-import { cardSourceLabel, formatTimestamp, qualityPassed } from "../src/promos/lib";
+import { shortsEnabled, voiceOptions, defaultVoiceOptions, voiceReady, voiceList, isSupertonicVoice, isElevenLabsVoice, NO_VOICE, connectionReady, isDraft, scheduleBody, splitSpeech } from "../src/promos/model";
 import { replyText } from "../src/promos/voice";
 import { searchSettings } from "../src/settings/search";
 import { resolvePage } from "../src/settings/state";
@@ -10,12 +9,6 @@ test("Shorts is opt-in even for existing games, and either switch is sufficient"
   assert.equal(shortsEnabled({}, undefined), false);
   for (const global of [false, true]) for (const project of [false, true])
     assert.equal(shortsEnabled({ shorts_panel: global }, { shorts: project }), global || project);
-});
-test("guide references deduplicate links, preserving queries and the plain brief", () => {
-  const url = "https://www.tiktok.com/@artist/video/123?a=b";
-  assert.deepEqual(guideLinks(`Open quietly. ${url} ${url}\nhttps://youtu.be/abc.`),
-    { text: "Open quietly.", links: [url, "https://youtu.be/abc"] });
-  assert.deepEqual(guideLinks("no link"), { text: "no link", links: [] });
 });
 test("Caramel preview uses a supported voice and respects quality and tone", () => {
   assert.deepEqual(voiceOptions({ voice: "af_heart", tone: "happy", best_of: 1 }), { voice: "caramel-2-female", tone: "happy", best_of: 1 });
@@ -59,19 +52,11 @@ test("an expired sign-in cannot post, and only a TikTok inbox post is a draft", 
   assert.equal(isDraft({ platform: "youtube", tiktok_mode: "inbox" }), false);
 });
 
-test("the sidebar and player agree on quality for legacy and current cards", () => {
-  assert.equal(qualityPassed({id:"old", check:{passed:true}}), true);
-  assert.equal(qualityPassed({id:"new", checks:{ok:true}}), true);
-  assert.equal(qualityPassed({id:"mixed", checks:{passed:true}}), true);
-  assert.equal(qualityPassed({id:"other", check:{ok:true}}), true);
-  assert.equal(qualityPassed({id:"review", check:{passed:false, ok:true}}), false);
-  assert.equal(qualityPassed({id:"missing"}), false);
-});
 test("speech ignores partial replies, tool output and private thinking", () => {
   assert.equal(replyText([{k:"prose",text:"Ready"}, {k:"steps",text:"logs"}, {k:"thinking",text:"draft"},
     {k:"prose",text:"still working",streaming:true}]),"Ready");
 });
-test("Supertonic 3, No voice, and general Shorts metadata helpers work cleanly", () => {
+test("Supertonic 3 and No voice are told apart, and the default falls back to what is there", () => {
   assert.equal(isSupertonicVoice("supertonic-0"), true);
   assert.equal(isSupertonicVoice("supertonic-9"), true);
   assert.equal(isSupertonicVoice("supertonic-10"), false);
@@ -83,15 +68,7 @@ test("Supertonic 3, No voice, and general Shorts metadata helpers work cleanly",
   assert.equal(defaultVoiceOptions({ model: true, supertonic: true, settings: { voice: "caramel-2-female", tone: "normal", best_of: 4 } }).voice, "caramel-2-female");
   assert.equal(defaultVoiceOptions({ model: true, supertonic: false, settings: { voice: "supertonic-0", tone: "normal", best_of: 4 } }).voice, "caramel-2-female");
   assert.equal(defaultVoiceOptions({ model: false, supertonic: false, elevenlabs: { connected: true, voices: [{ id: "elevenlabs:21m00Tcm4TlvDq8ikWAM", label: "Rachel" }] }, settings: { voice: "supertonic-0", tone: "normal", best_of: 4 } }).voice, "elevenlabs:21m00Tcm4TlvDq8ikWAM");
-  assert.equal(voiceShortLabel(NO_VOICE), "No voice");
-  assert.equal(voiceShortLabel("supertonic-0"), "Supertonic 3");
-  assert.equal(voiceShortLabel("supertonic-5"), "Supertonic 3 · 6");
   assert.ok(voiceList({ supertonic: true } as any, true).some(([id]) => id === "supertonic-0"));
-  assert.equal(cardSourceLabel({ id: "a", guide_name: "Stream highlights" }), "Stream highlights");
-  assert.equal(cardSourceLabel({ id: "b", source: "original" }), "Original");
-  assert.equal(cardSourceLabel({ id: "c" }), "Short");
-  assert.equal(formatTimestamp(0), "00:00");
-  assert.equal(formatTimestamp(83.9), "01:23");
   assert.equal(searchSettings("supertonic")[0].target, "set-engine");
   assert.equal(searchSettings("onnx")[0].target, "set-engine");
 });

@@ -5,13 +5,10 @@
 //! administrator, no password. Fridae checks afterwards whether it finds the program (`paths::find_ai`); that, not the
 //! installer's exit code, says whether it worked. Signing in stays the AI's own, as before.
 
-use crate::paths::{self, Start};
-use serde_json::{json, Value};
-use std::collections::{BTreeMap, VecDeque};
-use std::io::Read;
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::process::ExitStatus;
+
+use crate::prelude::*;
+use crate::store_util::keep_tail;
 
 /// Each maker's installer on a Mac or Linux, as its install page gives it (checked 2026-11-30): Anthropic's
 /// (code.claude.com/docs/en/setup), Google's (antigravity.google/docs/cli/install), OpenAI's (the Codex README),
@@ -43,7 +40,7 @@ const SITES: [(&str, &str); 5] = [
     ("opencode", "https://opencode.ai/docs"),
 ];
 /// The longest one installer may take before it is stopped.
-const LONGEST: Duration = Duration::from_secs(10 * 60);
+const LONGEST: Duration = secs(10 * 60);
 
 /// The program and arguments that install `ai` here, if its maker gives an installer for this system.
 pub fn installer(ai: &str, windows: bool) -> Option<(String, Vec<String>)> {
@@ -69,8 +66,8 @@ struct Jobs {
 
 static JOBS: Mutex<Jobs> = Mutex::new(Jobs { waiting: VecDeque::new(), now: None, done: BTreeMap::new() });
 
-fn jobs() -> std::sync::MutexGuard<'static, Jobs> {
-    JOBS.lock().unwrap_or_else(|e| e.into_inner())
+fn jobs() -> MutexGuard<'static, Jobs> {
+    lock(&JOBS)
 }
 
 /// What `ask` (the AIs pressed, by id) comes to here: the ones to install, and a line for each that is not. Never
@@ -103,12 +100,12 @@ fn name(ai: &str) -> &'static str {
 /// Settings' Install, beside each AI that is not installed: queues it and starts the installers one at a time.
 pub fn start(ask: &[String]) -> Value {
     #[cfg(unix)]
-    if paths::which("curl").is_none() && !std::path::Path::new("/usr/bin/curl").exists() {
-        return json!({"ok": false, "error": "The installers need curl, which this computer doesn't have. Install curl, then try again."});
+    if paths::which("curl").is_none() && !Path::new("/usr/bin/curl").exists() {
+        return err_json("The installers need curl, which this computer doesn't have. Install curl, then try again.");
     }
     let (run, not) = plan(ask, |a| paths::find_ai(a).is_some(), cfg!(windows), SETUP_IDS);
     if let Some(first) = queue(&JOBS, &run) {
-        std::thread::spawn(move || work(&JOBS, first, |ai| install(ai, LONGEST)));
+        thread::spawn(move || work(&JOBS, first, |ai| install(ai, LONGEST)));
     }
     json!({"ok": true, "started": run, "not_here": not, "install": state()})
 }
@@ -117,7 +114,7 @@ pub fn start(ask: &[String]) -> Value {
 /// the same hold of the list, and returned for a new worker to start with. So two presses at once never start two
 /// workers: the second finds the first's installing already.
 fn queue(jobs: &Mutex<Jobs>, run: &[String]) -> Option<String> {
-    let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
+    let mut j = lock(&jobs);
     for ai in run {
         if j.now.as_deref() != Some(ai) && !j.waiting.contains(ai) {
             j.done.remove(ai);
@@ -138,7 +135,7 @@ fn work(jobs: &Mutex<Jobs>, first: String, run: impl Fn(&str) -> (bool, String))
     let mut ai = Some(first);
     while let Some(this) = ai {
         let got = run(&this);
-        let mut j = jobs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut j = lock(&jobs);
         j.done.insert(this, got);
         ai = j.waiting.pop_front();
         j.now = ai.clone();
@@ -149,7 +146,7 @@ fn work(jobs: &Mutex<Jobs>, first: String, run: impl Fn(&str) -> (bool, String))
 pub fn state() -> Value {
     let j = jobs();
     let can: Vec<&str> = SETUP_IDS.iter().copied().filter(|a| installer(a, cfg!(windows)).is_some()).collect();
-    let done: serde_json::Map<String, Value> = j.done.iter().map(|(a, (ok, note))| (a.clone(), json!({"ok": ok, "note": note}))).collect();
+    let done: Object = j.done.iter().map(|(a, (ok, note))| (a.clone(), json!({"ok": ok, "note": note}))).collect();
     json!({"can": can, "now": j.now, "waiting": j.waiting, "done": done})
 }
 
@@ -180,58 +177,27 @@ fn install(ai: &str, limit: Duration) -> (bool, String) {
 /// ("timed out" when it was stopped). The two are read apart: read into one, which came last was down to which reader
 /// ran first, and a busy computer showed an "Installing..." where the error was.
 fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.captured();
     paths::quiet(&mut cmd);
     paths::own_group(&mut cmd);
     let Ok(mut child) = cmd.start() else { return (None, String::new()) };
     // ended at the app's next start if it closes meanwhile, never left running on its own
     crate::procs::record("installer", child.id());
     let (said, erred) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(String::new())));
-    let readers: Vec<_> = [child.stdout.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, said.clone())), child.stderr.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, erred.clone()))]
-        .into_iter()
-        .flatten()
-        .map(|(mut r, out)| {
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = r.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
-                    o.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    // keep the tail: only the last line is shown
-                    if o.len() > 16_384 {
-                        let cut = o.len() - 8_192;
-                        let cut = (cut..o.len()).find(|i| o.is_char_boundary(*i)).unwrap_or(o.len());
-                        o.drain(..cut);
-                    }
-                }
-            })
-        })
-        .collect();
-    let began = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            // (the app closing ends it too, with all it started)
-            Ok(None) if began.elapsed() < limit && !crate::agents::shutting() => std::thread::sleep(Duration::from_millis(200)),
-            _ => {
-                paths::end_trees(&[child.id()]);
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
+    let out = child.stdout.take().map(|p| keep_tail(p, said.clone(), 8_192));
+    let err = child.stderr.take().map(|p| keep_tail(p, erred.clone(), 8_192));
+    // (the app closing ends it too, with all it started)
+    let status = paths::wait_by(&mut child, Instant::now() + limit, agents::shutting);
     crate::procs::forget(child.id());
     // A helper started by the installer can inherit its pipes and outlive the installer.
-    let drain = Instant::now() + Duration::from_millis(400);
-    while readers.iter().any(|r| !r.is_finished()) && Instant::now() < drain {
-        std::thread::sleep(Duration::from_millis(10));
+    let drain = Instant::now() + millis(400);
+    while [&out, &err].into_iter().flatten().any(|r| !r.is_finished()) && Instant::now() < drain {
+        sleep(millis(10));
     }
     if status.is_none() {
         return (None, "timed out".into());
     }
-    let last = |b: &Arc<Mutex<String>>| last_line(&b.lock().unwrap_or_else(|e| e.into_inner()));
+    let last = |b: &Arc<Mutex<String>>| last_line(&lock(&b));
     let err = last(&erred);
     (status, if err.is_empty() { last(&said) } else { err })
 }
@@ -260,7 +226,7 @@ fn last_line(text: &str) -> String {
             plain.push(c);
         }
     }
-    plain.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect()
+    clamp_chars(plain.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or(""), 200)
 }
 
 #[cfg(test)]

@@ -75,7 +75,7 @@ const entries: Record<string, Entry[]> = {
   ],
 };
 const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-export function searchSettings(query: string, web?: boolean, server?: boolean): Hit[] {
+export function searchSettings(query: string, web?: boolean): Hit[] {
   const q = words(query);
   if (!q) return [];
   const parts = q.split(" ");

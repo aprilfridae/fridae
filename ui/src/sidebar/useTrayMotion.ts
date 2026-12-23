@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { still } from "../motion";
+import { clamp, listen, still } from "../util";
 
 const RATE_OPEN = 20, RATE_CLOSE = 24, RATE_OP = 26;
 
@@ -40,7 +40,7 @@ export function useTrayMotion(tray: string, maxHeight: (inner: HTMLElement) => n
       st.raf = 0;
       const el = trayWrapRef.current;
       if (!el) return;
-      const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
+      const dt = clamp((now - last) / 1000, 0.001, 0.05);
       last = now;
       const rateH = st.targetH === 0 ? RATE_CLOSE : RATE_OPEN;
       if (feel === "weighted") {
@@ -64,7 +64,7 @@ export function useTrayMotion(tray: string, maxHeight: (inner: HTMLElement) => n
         return;
       }
       el.style.height = Math.max(0, st.h).toFixed(2) + "px";
-      el.style.opacity = Math.max(0, Math.min(1, st.op)).toFixed(3);
+      el.style.opacity = clamp(st.op).toFixed(3);
       st.raf = requestAnimationFrame(step);
     };
     st.raf = requestAnimationFrame(step);
@@ -94,9 +94,8 @@ export function useTrayMotion(tray: string, maxHeight: (inner: HTMLElement) => n
     if (!inner || renderedTray === "closed") return;
     const ro = new ResizeObserver(() => measureRef.current());
     ro.observe(inner);
-    const onResize = () => measureRef.current();
-    window.addEventListener("resize", onResize, { passive: true });
-    return () => { ro.disconnect(); window.removeEventListener("resize", onResize); };
+    const off = listen(window, "resize", () => measureRef.current(), { passive: true });
+    return () => { ro.disconnect(); off(); };
   }, [renderedTray]);
 
   useEffect(() => () => { cancelAnimationFrame(animRef.current.raf); }, []);

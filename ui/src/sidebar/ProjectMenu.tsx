@@ -3,7 +3,7 @@ import { orgMap, groupNames, orgOf, orgReady, setGroup, setUnread, settleChats, 
 import { api } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
-import { cssZoom } from "../util";
+import { clamp, cssZoom, listen } from "../util";
 import { askDelete } from "./DeleteProject";
 import { askDeleteChat } from "./DeleteChat";
 import { renameChat, renameProject } from "./Rename";
@@ -11,8 +11,10 @@ import { machineOf } from "../remote/route";
 import { closeSidebarTray } from "./scope";
 import { BOXES, boxOfProject } from "./model";
 import { apps, loadApps, openIn } from "../project/apps";
-import { openProject } from "../project/Project";
+import { openProject } from "../project/strip";
 import { moveChat, moveTargets } from "./moveChat";
+import { stroke } from "../ui/icons";
+import { moveProjectBox } from "./ProjectBar";
 
 type At = Element | { x: number; y: number };
 /** Project, chat, expert or no project. A chat can open the group or move panel. */
@@ -81,11 +83,7 @@ export const archiveChat = (id: string, name: string) =>
   runChatOp("arch:" + id, "/api/chat-archive", { id }, "Could not archive the chat.", `“${name}” is archived. To open it again or put it back, go to Settings › Chats.`);
 
 async function moveToBox(path: string, box: string, label: string) {
-  let r: any;
-  try { r = await api("/api/project", { action: "box", path, box }); } catch { r = null; }
-  if (!r?.ok) { host.sayTop(r?.error || "Could not move the project to " + label + "."); return; }
-  await host.loadProjects();
-  const row = projRow(path);
+  const row = await moveProjectBox(path, box, label) && projRow(path);
   if (row) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
 }
 
@@ -97,18 +95,16 @@ export function ProjectMenu() {
     if (!el || !m.on) return;
     const z = cssZoom(), at = m.at as any, r = at.getBoundingClientRect ? at.getBoundingClientRect() : null;
     const left = r ? r.left / z : at.x / z;
-    el.style.left = Math.max(8, Math.min(left, innerWidth / z - el.offsetWidth - 8)) + "px";
-    el.style.top = Math.max(8, Math.min((r ? r.bottom + 4 : at.y) / z, innerHeight / z - el.offsetHeight - 8)) + "px";
+    el.style.left = clamp(left, 8, innerWidth / z - el.offsetWidth - 8) + "px";
+    el.style.top = clamp((r ? r.bottom + 4 : at.y) / z, 8, innerHeight / z - el.offsetHeight - 8) + "px";
     el.querySelector<HTMLElement>("[data-first], button")?.focus();
   }, [m.n]);
 
   useEffect(() => {
     const away = (ev: MouseEvent) => { const t = ev.target as Element; if (menu.get().on && !t.closest("#proj-menu, .p-more")) closeMenu(false); };
     const shut = () => closeMenu(false);
-    document.addEventListener("mousedown", away);
-    window.addEventListener("blur", shut);
-    window.addEventListener("resize", shut);
-    return () => { document.removeEventListener("mousedown", away); window.removeEventListener("blur", shut); window.removeEventListener("resize", shut); };
+    const offs = [listen(document, "mousedown", away), listen(window, "blur resize", shut)];
+    return () => offs.forEach((off) => off());
   }, []);
 
   const keys = (ev: KeyboardEvent) => {
@@ -129,7 +125,7 @@ export function ProjectMenu() {
   /* a row that opens one of the chat's panels in place: the menu stays where it is */
   const go = (text: string, kind: MenuKind) => (
     <button role="menuitem" class="menu-go" tabIndex={-1} aria-haspopup="menu" onClick={() => menu.set({ ...menu.get(), kind, n: menu.get().n + 1 })}>
-      <span>{text}</span><svg aria-hidden="true" width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>
+      <span>{text}</span>{stroke(9, 9, 1.5, "M3 1.5l3 3-3 3")}
     </button>
   );
   const back = () => rowOf(keyOf(m.kind, path))?.focus();
@@ -144,7 +140,7 @@ export function ProjectMenu() {
       <>
         <div class="menu-sub" role="presentation">Add to group</div>
         {names.length > 0 && <div class="menu-moves" role="presentation">{names.map((n) => (
-          <button role="menuitemradio" aria-checked={o.group === n ? "true" : "false"} tabIndex={-1} onClick={() => put(n)}>{n}</button>
+          <button role="menuitemradio" aria-checked={o.group === n} tabIndex={-1} onClick={() => put(n)}>{n}</button>
         ))}</div>}
         <form class="menu-form" onSubmit={(ev) => { ev.preventDefault(); const v = ((ev.currentTarget as HTMLFormElement).elements.namedItem("g") as HTMLInputElement).value.trim(); if (v) put(v.slice(0, 60)); }}>
           <input name="g" class="menu-in" type="text" maxLength={60} placeholder="New group" aria-label="New group's name" data-first={names.length ? undefined : true} autocomplete="off" />

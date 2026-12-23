@@ -3,8 +3,6 @@
 .ps-tools :is(.icon,.ctx-btn,.ctx-meter) { display:grid; place-items:center; width:34px; height:34px; padding:0; border:0; background:none; border-radius:var(--r-s); color:var(--dim) }
 .ps-tools :is(.icon,.ctx-btn,.ctx-meter) svg { width:17px; height:17px }
 .ps-tools .icon.on,.ps-tools :is(.icon,.ctx-meter,.ctx-btn):hover:not(:disabled) { color:var(--text); background:var(--ctl-hover) }
-.ps-caret { flex:none; color:var(--dim); transition:transform var(--t-mid) var(--ease) }
-#b-proj[aria-expanded=true] .ps-caret, #project-settings[aria-expanded=true] svg:last-child { transform:rotate(180deg) }
 #b-proj.with-ico>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 
 /* Project shortcuts and expandable settings. */
@@ -18,7 +16,7 @@
 .project-strip .pd-path-text { flex:0 1 auto }
 .project-strip .pd-quick { padding:0 var(--inset) 16px }
 .project-strip .pd-quick .pd-btn { min-height:34px; padding:0 12px }
-#project-settings,#pd-del-start { margin-left:auto }
+#pd-del-start { margin-left:auto }
 .ps-settings,.project-strip>.ps-line,.project-strip #pd-icon-picker { margin:0 var(--inset) }
 .ps-line,.ps-name { display:flex; align-items:center; gap:8px; min-width:0; font-size:13px }
 .ps-line { flex-wrap:wrap; min-height:66px; padding:10px 0; border-top:1px solid var(--line) }
@@ -30,9 +28,6 @@
 .ps-line .pd-danger-bar { background:none; border:none; height:32px; font-size:13px; padding:0 10px }
 .ps-line .ps-danger,.ps-line .pd-danger-l { color:var(--dim) }
 .ps-line .ps-danger:hover,.ps-line .pd-danger-bar:hover .pd-danger-l { color:var(--bad-ink) }
-
-/* Changes sections share one sky and sliding tab bar. */
-.changes-panel .cd-x { margin-left:auto; align-self:flex-start; background:color-mix(in srgb,var(--bg) 76%,transparent); border-radius:50%; color:var(--text) }
 .changes-panel .wg-tabs { margin:0 var(--inset) 14px; border-radius:11px }
 .changes-panel .wg-tab { min-width:60px; flex:1 1 0; padding:0 5px }
 .changes-panel .cd-sheet,.repo-panel { padding:0; border-top:1px solid var(--line) }
@@ -106,7 +101,7 @@
   .repo-columns #pd-msg { min-height:48px; height:48px }
   .repo-columns .pd-composer { padding:10px }
   .ps-label { flex-basis:100% }
-  #project-settings,#pd-del-start { margin-left:0 }
+  #pd-del-start { margin-left:0 }
 }
 .sky-heading :is(.pd-ico-trigger,.t3-badge.xl) { width:44px; height:44px; border-radius:12px }
 .sky-heading .t3-badge.xl svg { width:24px; height:24px }
@@ -169,7 +164,6 @@
 .project-name-edit .pd-btn.sm { padding:0 7px; min-width:0 }
 .project-name-edit small { grid-column:1/-1; line-height:1.4; color:var(--bad-ink) }
 .sky-title:has(.project-name-edit) { width:100%; max-width:100% }
-.dir-top-badge:is(:hover,[aria-expanded=true]) { background:var(--ctl-hover); border-radius:var(--r-s) }
 .project-strip .sky-heading:has(.project-name-edit) .sky-art { visibility:hidden }
 .chat-setting-actions .pd-btn.ps-danger svg,.project-strip #pd-del .pd-danger-l svg { color:inherit }
 :is(.chat-setting-actions .pd-btn.ps-danger,.project-strip #pd-del .pd-danger-l) { color:color-mix(in srgb,var(--bad-ink) 65%,var(--text)) }

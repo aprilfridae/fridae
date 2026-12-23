@@ -12,19 +12,15 @@
 //!   on the other one is left alone, nothing is deleted. Folders that are downloaded or built again (`SKIP_DIRS`)
 //!   stay behind; the project's git history goes, but never over the other computer's own `.git/config` (its line
 //!   endings and file modes are that system's).
+
 use std::{
-    collections::HashMap,
-    fs,
-    io::{Read, Seek, SeekFrom, Write},
-    path::{Component, Path, PathBuf},
-    sync::Mutex,
+    io::{Seek, SeekFrom},
+    path::Component,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
-use crate::projects;
+use crate::prelude::*;
 
 /// Folders that are downloaded or built again on each computer: never copied.
 const SKIP_DIRS: &[&str] = &["node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".gradle", ".next", ".turbo", ".parcel-cache", "build-out"];
@@ -61,22 +57,8 @@ fn skipped(rel: &str, is_dir: bool, parent: &Path) -> bool {
     SKIP_FILES.contains(&name) || name.ends_with(PART) || (rel.starts_with(".git/") && name.ends_with(".lock"))
 }
 
-fn hash_of(path: &Path) -> std::io::Result<String> {
-    let mut f = fs::File::open(path)?;
-    let mut h = Sha256::new();
-    let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(crate::remote_common::hex(&h.finalize()))
-}
-
 /// The project's files, but for what stays behind. Links are not followed.
-pub fn list(root: &Path) -> Result<Vec<File>, String> {
+pub fn list(root: &Path) -> Result<Vec<File>> {
     list_files(root, false)
 }
 
@@ -87,9 +69,9 @@ fn workspace_private(rel: &str) -> bool {
         || crate::chat_tree::looks_secret(&rel.to_ascii_lowercase())
 }
 
-fn list_files(root: &Path, workspace: bool) -> Result<Vec<File>, String> {
+fn list_files(root: &Path, workspace: bool) -> Result<Vec<File>> {
     if !root.is_dir() {
-        return Err(format!("{} isn't there.", root.display()));
+        bail!("{} isn't there.", root.display());
     }
     let mut out = Vec::new();
     let mut todo = vec![(root.to_path_buf(), String::new())];
@@ -103,8 +85,8 @@ fn list_files(root: &Path, workspace: bool) -> Result<Vec<File>, String> {
         for entry in entries {
             let Ok(e) = entry else { if workspace { return Err(unreadable()); } continue };
             let Ok(kind) = e.file_type() else { if workspace { return Err(unreadable()); } continue };
-            let Some(name) = e.file_name().to_str().map(str::to_string) else {
-                if workspace { return Err("A workspace file name can't be copied to another computer.".into()); }
+            let Some(name) = e.file_name().to_str().owned() else {
+                if workspace { bail!("A workspace file name can't be copied to another computer."); }
                 continue;
             };
             let rel = format!("{prefix}{name}");
@@ -115,10 +97,10 @@ fn list_files(root: &Path, workspace: bool) -> Result<Vec<File>, String> {
                 todo.push((e.path(), format!("{rel}/")));
             } else if kind.is_file() {
                 if out.len() >= MOST_FILES {
-                    return Err("This project has too many files to copy to another computer.".into());
+                    bail!("This project has too many files to copy to another computer.");
                 }
                 let size = e.metadata().map(|m| m.len()).unwrap_or(0);
-                let hash = hash_of(&e.path()).map_err(|_| format!("Couldn't read {rel}."))?;
+                let hash = paths::sha256_file(&e.path()).map_err(|_| format!("Couldn't read {rel}."))?;
                 out.push(File { rel, size, hash });
             }
         }
@@ -160,15 +142,15 @@ fn no_links(root: &Path, path: &Path) -> bool {
 }
 
 /// Part of a file, `len` bytes from `offset`. Only a plain file really inside the project: never through a link.
-pub fn read_piece(root: &Path, rel: &str, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+pub fn read_piece(root: &Path, rel: &str, offset: u64, len: usize) -> Result<Vec<u8>> {
     let path = inside(root, rel).ok_or("That file isn't in the project.")?;
     if len > PIECE {
-        return Err("Too much at once.".into());
+        bail!("Too much at once.");
     }
     let real_root = fs::canonicalize(root).map_err(|_| "The project isn't there.")?;
     let real = fs::canonicalize(&path).map_err(|_| format!("Couldn't read {rel}."))?;
     if !no_links(root, &path) || !real.starts_with(&real_root) || !real.is_file() {
-        return Err("That file isn't in the project.".into());
+        bail!("That file isn't in the project.");
     }
     let mut f = fs::File::open(&real).map_err(|_| format!("Couldn't read {rel}."))?;
     f.seek(SeekFrom::Start(offset)).map_err(|_| format!("Couldn't read {rel}."))?;
@@ -182,41 +164,41 @@ pub fn read_piece(root: &Path, rel: &str, offset: u64, len: usize) -> Result<Vec
 /// (the SHA-256 the other computer listed: a file changed there while it was read arrives torn, and is refused) and
 /// saved to the disk before it goes in place. A different file already in its place is first set aside, under
 /// `aside` (`aside_dir`), never lost.
-pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8], hash: Option<&str>, aside: Option<&Path>) -> Result<(), String> {
+pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8], hash: Option<&str>, aside: Option<&Path>) -> Result {
     let path = inside(root, rel).ok_or("That file isn't in the project.")?;
     let parent = path.parent().ok_or("That file isn't in the project.")?;
     // a folder that is a link could lead out of the project: looked at before any folder is made
     if !no_links(root, parent) {
-        return Err("That file isn't in the project.".into());
+        bail!("That file isn't in the project.");
     }
     fs::create_dir_all(parent).map_err(|_| format!("Couldn't make the folder for {rel}."))?;
     let (real_root, real_parent) = (fs::canonicalize(root).map_err(|_| "The project isn't there.")?, fs::canonicalize(parent).map_err(|_| "The project isn't there.")?);
     if !real_parent.starts_with(&real_root) || !no_links(root, parent) {
-        return Err("That file isn't in the project.".into());
+        bail!("That file isn't in the project.");
     }
-    let part = parent.join(format!("{}{PART}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
+    let part = parent.join(format!("{}{PART}", path.name_text().unwrap_or("file")));
     let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
     let mut f = if offset == 0 {
         // a new file of its own (a link left there is taken away, never written through)
         let _ = fs::remove_file(&part);
         fs::OpenOptions::new().write(true).create_new(true).open(&part)
     } else if is_link(&part) {
-        return Err("That file isn't in the project.".into());
+        bail!("That file isn't in the project.");
     } else {
         fs::OpenOptions::new().append(true).open(&part)
     }
     .map_err(|_| format!("Couldn't write {rel}."))?;
     if f.metadata().map(|m| m.len()).unwrap_or(u64::MAX) != offset {
-        return Err(format!("{rel} came in the wrong order."));
+        bail!("{rel} came in the wrong order.");
     }
     f.write_all(data).map_err(|_| format!("Couldn't write {rel}."))?;
     if offset.saturating_add(data.len() as u64) >= total {
         f.sync_all().map_err(|_| format!("Couldn't write {rel}."))?;
         drop(f);
-        if let Some(want) = hash.filter(|h| !h.is_empty()) {
-            if hash_of(&part).ok().as_deref() != Some(want) {
+        if let Some(want) = hash.nonempty() {
+            if paths::sha256_file(&part).ok().as_deref() != Some(want) {
                 let _ = fs::remove_file(&part);
-                return Err(format!("{rel} changed while it was being copied. Try again once nothing is writing to it."));
+                bail!("{rel} changed while it was being copied. Try again once nothing is writing to it.");
             }
         }
         // (a link in its place is replaced as it is, and never followed)
@@ -235,13 +217,13 @@ pub fn write_piece(root: &Path, rel: &str, offset: u64, total: u64, data: &[u8],
 fn aside_dir(root: &Path, stamp: &str) -> Option<PathBuf> {
     let name = root.file_name()?.to_str()?;
     let stamp: String = stamp.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
-    (!stamp.is_empty()).then(|| crate::paths::work("moved-aside").join(name).join(stamp))
+    (!stamp.is_empty()).then(|| paths::work("moved-aside").join(name).join(stamp))
 }
 
 /// Two of the project's files whose names differ only in capital letters: one would replace the other on a computer
 /// whose folders don't tell them apart (a Mac's, Windows').
 fn case_clash(files: &[File]) -> Option<(String, String)> {
-    let mut seen: std::collections::HashMap<String, &str> = std::collections::HashMap::new();
+    let mut seen: HashMap<String, &str> = HashMap::new();
     for f in files {
         if let Some(other) = seen.insert(f.rel.to_lowercase(), &f.rel) {
             return Some((other.to_string(), f.rel.clone()));
@@ -265,7 +247,7 @@ fn files_of(v: &Value) -> Vec<File> {
 
 /// What to send: every file of `from` that `to` lacks or has otherwise, but never over `to`'s own `.git/config`.
 pub fn wanted(from: &[File], to: &[File]) -> Vec<File> {
-    let there: std::collections::HashMap<&str, &File> = to.iter().map(|f| (f.rel.as_str(), f)).collect();
+    let there: HashMap<&str, &File> = to.iter().map(|f| (f.rel.as_str(), f)).collect();
     from.iter()
         .filter(|f| !jj_metadata(&f.rel))
         .filter(|f| match there.get(f.rel.as_str()) {
@@ -279,20 +261,20 @@ pub fn wanted(from: &[File], to: &[File]) -> Vec<File> {
 
 /// This computer's project called `name` (any case), else one made for it in the usual projects folder (or the
 /// folder of that name there, if one is waiting).
-fn target(name: &str, kind: Option<&str>) -> Result<String, String> {
+fn target(name: &str, kind: Option<&str>) -> Result<String> {
     let name = name.trim();
     // no name would be the projects folder itself, every project in it
     if !name.chars().any(char::is_alphanumeric) {
-        return Err("That project has no name to copy it under.".into());
+        bail!("That project has no name to copy it under.");
     }
-    if let Some(p) = projects::list().into_iter().find(|p| p["name"].as_str().is_some_and(|n| n.trim().eq_ignore_ascii_case(name))) {
-        return Ok(p["path"].as_str().unwrap_or("").to_string());
+    if let Some(p) = projects::list().into_iter().find(|p| p.str("name").is_some_and(|n| n.trim().eq_ignore_ascii_case(name))) {
+        return Ok(p.text("path").to_string());
     }
     let folder: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).collect();
     let parent = if projects::kind_word(kind) == Some("plain") { projects::default_parent_plain() } else { projects::default_parent() };
     let dir = parent.join(folder.trim());
-    let made = if dir.is_dir() { projects::add(&dir.display().to_string(), kind) } else { projects::create(name, Some(&parent.display().to_string()), false, kind) };
-    made.map(|p| p["path"].as_str().unwrap_or("").to_string())
+    let made = if dir.is_dir() { projects::add(&dir.shown(), kind) } else { projects::create(name, Some(&parent.shown()), false, kind) };
+    made.map(|p| p.text("path").to_string())
 }
 
 fn ok(mut v: Value) -> Value {
@@ -301,33 +283,33 @@ fn ok(mut v: Value) -> Value {
 }
 
 fn refused(why: impl Into<String>) -> Value {
-    json!({"ok": false, "error": why.into()})
+    err_json(why.into())
 }
 
 /// `POST /api/project-copy` (all but `copy`, which `copy` itself sends to each computer). Only a project on this
 /// computer's list is read or written.
 pub fn api(body: &Value) -> Value {
-    let path = body["path"].as_str().unwrap_or("").to_string();
+    let path = body.text("path").to_string();
     // The page's coordinator may be either peer or a third computer. Only
     // the source can resolve its local workspace lease.
     if body["action"] == "copy" { return copy(body); }
     if let Some(key) = path.strip_prefix("fridae-workspace:") {
-        if !matches!(body["action"].as_str(), Some("list" | "read")) {
+        if !matches!(body.str("action"), Some("list" | "read")) {
             return refused("A moving workspace is read-only.");
         }
-        return match crate::agents::moving_workspace(key) {
+        return match agents::moving_workspace(key) {
             Ok((project, root)) => on_root(&project, &root, body, true),
             Err(e) => refused(e),
         };
     }
     let known = !path.is_empty() && projects::known(&path);
-    match body["action"].as_str().unwrap_or("") {
+    match body.text("action") {
         // how far a copy this app is running has got (`copy` with that `job`), for the page while it waits
-        "progress" => match PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).get(body["job"].as_str().unwrap_or("")) {
+        "progress" => match lock(&PROGRESS).get(body.text("job")) {
             Some(&(done, total)) => ok(json!({"done": done, "total": total})),
             None => refused("No such copy."),
         },
-        "target" => match target(body["name"].as_str().unwrap_or(""), body["kind"].as_str()) {
+        "target" => match target(body.text("name"), body.str("kind")) {
             Ok(p) => on(&p, body),
             Err(e) => refused(e),
         },
@@ -342,7 +324,7 @@ pub fn on(path: &str, body: &Value) -> Value {
 }
 
 fn on_root(path: &str, root: &Path, body: &Value, workspace: bool) -> Value {
-    match body["action"].as_str().unwrap_or("") {
+    match body.text("action") {
         "list" | "target" => match if workspace { list_files(root, true) } else { list(root) } {
             Ok(files) => {
                 let d = projects::describe(path);
@@ -354,7 +336,7 @@ fn on_root(path: &str, root: &Path, body: &Value, workspace: bool) -> Value {
         "read" => {
             let mut out = Vec::new();
             let mut total = 0usize;
-            for p in body["pieces"].as_array().into_iter().flatten() {
+            for p in body.items("pieces") {
                 let (rel, offset, len) = (p[0].as_str().unwrap_or(""), p[1].as_u64().unwrap_or(0), usize::try_from(p[2].as_u64().unwrap_or(0)).unwrap_or(usize::MAX));
                 total = total.saturating_add(len);
                 if total > PIECE {
@@ -369,8 +351,8 @@ fn on_root(path: &str, root: &Path, body: &Value, workspace: bool) -> Value {
             ok(json!({"data": out}))
         }
         "write" => {
-            let aside = body["aside"].as_str().and_then(|s| aside_dir(root, s));
-            for p in body["pieces"].as_array().into_iter().flatten() {
+            let aside = body.str("aside").and_then(|s| aside_dir(root, s));
+            for p in body.items("pieces") {
                 let (rel, offset, total) = (p[0].as_str().unwrap_or(""), p[1].as_u64().unwrap_or(0), p[2].as_u64().unwrap_or(0));
                 let Ok(data) = B64.decode(p[3].as_str().unwrap_or("")) else { return refused("A piece came broken.") };
                 if let Err(e) = write_piece(root, rel, offset, total, &data, p[4].as_str(), aside.as_deref()) {
@@ -390,7 +372,7 @@ fn call(m: &str, body: Value) -> Value {
     }
     let raw = body.to_string().into_bytes();
     let heads = [("Content-Type".to_string(), "application/json".to_string())];
-    let a = crate::remote_client::forward_within(crate::remote_client::book(), m, "POST", "/api/project-copy", &heads, &raw, std::time::Duration::from_secs(600));
+    let a = crate::remote_client::forward_within(crate::remote_client::book(), m, "POST", "/api/project-copy", &heads, &raw, secs(600));
     let mut text = Vec::new();
     let _ = a.body.take(64_000_000).read_to_end(&mut text);
     match serde_json::from_slice::<Value>(&text) {
@@ -400,11 +382,11 @@ fn call(m: &str, body: Value) -> Value {
 }
 
 /// The copies running now, by the page's `job`: (bytes sent, bytes to send).
-static PROGRESS: std::sync::LazyLock<Mutex<HashMap<String, (u64, u64)>>> = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+static PROGRESS: LazyLock<Mutex<HashMap<String, (u64, u64)>>> = LazyLock::new(Default::default);
 
 /// A copy's progress (`None`: it is over).
 fn note_progress(job: &str, at: Option<(u64, u64)>) {
-    let mut all = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = lock(&PROGRESS);
     match at {
         Some(at) => {
             all.insert(job.to_string(), at);
@@ -418,12 +400,12 @@ fn note_progress(job: &str, at: Option<(u64, u64)>) {
 /// `copy` `{from, path, to, job}`: the project at `path` on computer `from` copied to `to` ("" is this one). With a
 /// `job` (the page's own id for it), how far it has got can be asked meanwhile (`progress`).
 fn copy(body: &Value) -> Value {
-    let (from, to) = (body["from"].as_str().unwrap_or("").to_string(), body["to"].as_str().unwrap_or("").to_string());
+    let (from, to) = (body.text("from").to_string(), body.text("to").to_string());
     if from == to {
         return refused("That's the same computer.");
     }
-    let path = body["path"].as_str().unwrap_or("").to_string();
-    let job: String = body["job"].as_str().unwrap_or("").chars().take(64).collect();
+    let path = body.text("path").to_string();
+    let job = clamp_chars(body.text("job"), 64);
     let tell = |done: u64, total: u64| {
         if !job.is_empty() {
             note_progress(&job, Some((done, total)));
@@ -453,7 +435,7 @@ pub fn copy_reporting(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value
     if there["ok"] != true {
         return there;
     }
-    let to_path = there["path"].as_str().unwrap_or("").to_string();
+    let to_path = there.text("path").to_string();
     let theirs = files_of(&there["files"]);
     let send = wanted(&files_of(&have["files"]), &theirs);
     if there["case_blind"] == true && let Some((a, b)) = case_clash(&files_of(&have["files"])) {
@@ -461,8 +443,8 @@ pub fn copy_reporting(src: &dyn Fn(Value) -> Value, dst: &dyn Fn(Value) -> Value
     }
     // the other computer's own copies of the files that are replaced are kept there, all under one folder for this copy
     let replaced = send.iter().filter(|f| theirs.iter().any(|t| t.rel == f.rel)).count();
-    let aside = format!("{}-{}", (crate::paths::now_secs() * 1000.0) as u64, &crate::paths::random_hex(4)[..6]);
-    let hashes: std::collections::HashMap<&str, &str> = send.iter().map(|f| (f.rel.as_str(), f.hash.as_str())).collect();
+    let aside = format!("{}-{}", (paths::now_secs() * 1000.0) as u64, &paths::random_hex(4)[..6]);
+    let hashes: HashMap<&str, &str> = send.iter().map(|f| (f.rel.as_str(), f.hash.as_str())).collect();
     // in pieces of at most PIECE bytes, a large file in several
     let mut batch: Vec<(String, u64, usize, u64)> = Vec::new();
     let mut size = 0usize;
@@ -654,7 +636,7 @@ mod tests {
         assert!(write_piece(&b, "notes.txt", 0, 5, b"other", Some(&wrong), None).unwrap_err().contains("changed while"));
         assert_eq!(fs::read(b.join("notes.txt")).unwrap(), b"mine");
         assert!(!b.join(format!("notes.txt{PART}")).exists());
-        let right = hash_of(&{ put(&a, "x.txt", b"other"); a.join("x.txt") }).unwrap();
+        let right = paths::sha256_file(&{ put(&a, "x.txt", b"other"); a.join("x.txt") }).unwrap();
         assert!(write_piece(&b, "notes.txt", 0, 5, b"other", Some(&right), None).is_ok());
         // capital letters
         let f = |rel: &str| File { rel: rel.into(), size: 1, hash: String::new() };

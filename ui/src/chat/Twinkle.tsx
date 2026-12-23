@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { BUSY_MS, Pace, onStill, still } from "../motion";
-import { elapsed } from "../util";
+import { BUSY_MS, Pace, onStill } from "../motion";
+import { clamp, elapsed, listen, still } from "../util";
 
 type Atom = { c: HTMLCanvasElement; w: number; h: number; variant: "full" | "mini" | "dots"; run: boolean; vis: boolean; drawn: boolean; born: number };
 const atoms = new Set<Atom>(), atomByEl = new WeakMap<Element, Atom>();
@@ -10,7 +10,6 @@ const pace = new Pace(BUSY_MS);
 const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
 const drawAtom = (a: Atom, t: number) => (a.variant === "mini" ? drawMini(a, t) : a.variant === "dots" ? drawDots(a, t) : draw(a, t));
 const mix = (p: number, q: number, w: number) => p + (q - p) * w;
-const clamp01 = (al: number) => Math.max(0, Math.min(1, al));
 
 function ensureVisObs(): IntersectionObserver | null {
   if (visObs || typeof IntersectionObserver !== "function") return visObs;
@@ -69,7 +68,7 @@ function resolveAccentRgb(light: boolean): [number, number, number] {
   const rgbm = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(resolved);
   if (rgbm) return [Math.round(+rgbm[1]), Math.round(+rgbm[2]), Math.round(+rgbm[3])];
   const srgbm = /^color\(\s*srgb\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)/i.exec(resolved);
-  if (srgbm) { const c = (v: string) => Math.max(0, Math.min(255, Math.round(parseFloat(v) * 255))); return [c(srgbm[1]), c(srgbm[2]), c(srgbm[3])]; }
+  if (srgbm) { const c = (v: string) => clamp(Math.round(parseFloat(v) * 255), 0, 255); return [c(srgbm[1]), c(srgbm[2]), c(srgbm[3])]; }
   if (!inkCtx) { const cv = document.createElement("canvas"); cv.width = cv.height = 1; inkCtx = cv.getContext("2d", { willReadFrequently: true }); }
   if (!inkCtx) return fb;
   inkCtx.clearRect(0, 0, 1, 1); inkCtx.fillStyle = fbRgb; inkCtx.fillStyle = resolved; inkCtx.fillRect(0, 0, 1, 1);
@@ -123,7 +122,7 @@ function bezier(x1: number, y1: number, x2: number, y2: number) {
     for (let i = 0; i < 8; i++) {
       const d = 3 * x1 * (1 - t) * (1 - t) + 6 * (x2 - x1) * t * (1 - t) + 3 * (1 - x2) * t * t;
       if (Math.abs(d) < 1e-6) break;
-      t = Math.min(1, Math.max(0, t - (at(x1, x2, t) - x) / d));
+      t = clamp(t - (at(x1, x2, t) - x) / d);
     }
     return at(y1, y2, t);
   };
@@ -210,16 +209,16 @@ function draw(a: Atom, now: number) {
       if (st.a !== st.b) form(st.b, i, tk, PB);
       const w = st.a !== st.b ? st.w : 0, p = PTS[i][k], z = w ? mix(PA.z, PB.z, w) : PA.z, f = 1 + 0.22 * z;
       p.x = (w ? mix(PA.x, PB.x, w) : PA.x) * R * f; p.y = (w ? mix(PA.y, PB.y, w) : PA.y) * R * f;
-      p.z = z; p.f = f; p.a = clamp01(w ? mix(PA.a, PB.a, w) : PA.a); p.s = Math.max(0.3, w ? mix(PA.s, PB.s, w) : PA.s);
+      p.z = z; p.f = f; p.a = clamp(w ? mix(PA.a, PB.a, w) : PA.a); p.s = Math.max(0.3, w ? mix(PA.s, PB.s, w) : PA.s);
     }
   }
-  const wc = clamp01(NOW.w), trailW = mix(LOOK[NOW.a].trail, LOOK[NOW.b].trail, wc), coreW = mix(LOOK[NOW.a].core, LOOK[NOW.b].core, wc);
+  const wc = clamp(NOW.w), trailW = mix(LOOK[NOW.a].trail, LOOK[NOW.b].trail, wc), coreW = mix(LOOK[NOW.a].core, LOOK[NOW.b].core, wc);
   const lines = (list: [number, number][], al: number) => {
     if (al < 0.01) return;
     g.lineWidth = 0.6;
     for (const [p, q] of list) {
       const P0 = PTS[p][0], Q0 = PTS[q][0];
-      g.globalAlpha = clamp01(al * Math.min(P0.a, Q0.a) * (0.5 + 0.25 * (P0.z + Q0.z + 2) / 2));
+      g.globalAlpha = clamp(al * Math.min(P0.a, Q0.a) * (0.5 + 0.25 * (P0.z + Q0.z + 2) / 2));
       g.beginPath(); g.moveTo(c + P0.x, c + P0.y); g.lineTo(c + Q0.x, c + Q0.y); g.stroke();
     }
   };
@@ -234,17 +233,17 @@ function draw(a: Atom, now: number) {
       const p = PTS[it.o][it.k], q = PTS[it.o][it.kEnd], shows = Math.min(p.a, q.a) * trailW;
       if (shows < 0.01) continue;
       const fade = 1 - (it.k + it.kEnd) * 0.5 / (TRAIL + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
-      g.globalAlpha = clamp01(Math.pow(fade, 1.6) * near * (light ? 0.6 : 0.8) * shows);
+      g.globalAlpha = clamp(Math.pow(fade, 1.6) * near * (light ? 0.6 : 0.8) * shows);
       g.lineWidth = (0.2 + 1.0 * fade) * p.f * p.s;
       strokeTrail(g, PTS[it.o], c, it.k, it.kEnd);
     } else if (it.kind === 1) {
       const p = PTS[it.o][0];
       if (p.a < 0.01) continue;
-      g.globalAlpha = clamp01((0.45 + 0.55 * ((p.z + 1) / 2)) * p.a);
+      g.globalAlpha = clamp((0.45 + 0.55 * ((p.z + 1) / 2)) * p.a);
       drawStar(g, sprites.star, c + p.x, c + p.y, (0.95 * p.f + 0.3 * Math.max(0, p.z)) * p.s, 2.2);
     } else if (coreW > 0.01) {
       const rc = S * 0.1 * (1 + 0.12 * Math.sin(t * 2.3)) * (0.35 + 0.65 * coreW), gr = rc * 2.4;
-      g.globalAlpha = clamp01(coreW);
+      g.globalAlpha = clamp(coreW);
       g.drawImage(sprites.core, c - gr, c - gr, gr * 2, gr * 2);
       g.save(); g.translate(c, c); g.rotate(t * 0.6);
       const arm = rc * (2.1 + 0.4 * Math.sin(t * 1.7));
@@ -280,12 +279,12 @@ function drawMini(a: Atom, now: number) {
     if (it.kind === 0) {
       if (it.k > maxK) continue;
       const p = MINI_PTS[it.o][it.k], q = MINI_PTS[it.o][it.kEnd], fade = 1 - (it.k + it.kEnd) * 0.5 / (maxK + 1), near = 0.45 + 0.55 * ((p.z + q.z) / 4 + 0.5);
-      g.globalAlpha = clamp01(Math.pow(fade, 1.5) * near * (light ? 0.72 : 0.88));
+      g.globalAlpha = clamp(Math.pow(fade, 1.5) * near * (light ? 0.72 : 0.88));
       g.lineWidth = (0.28 + 0.92 * fade) * p.f * scale;
       strokeTrail(g, MINI_PTS[it.o], c, it.k, it.kEnd);
     } else if (it.kind === 1) {
       const p = MINI_PTS[it.o][0];
-      g.globalAlpha = clamp01(0.45 + 0.55 * ((p.z + 1) / 2));
+      g.globalAlpha = clamp(0.45 + 0.55 * ((p.z + 1) / 2));
       drawStar(g, sprites.star, c + p.x, c + p.y, (0.95 * p.f + 0.24 * Math.max(0, p.z)) * scale, 2.1);
     } else {
       const rc = S * 0.13 * (reduced ? 1 : 1 + 0.1 * Math.sin(t * 2.6)), gr = rc * 2.2;
@@ -315,7 +314,7 @@ function drawDots(a: Atom, now: number) {
         const yk = dotY(j, t - k * DOTS_DT);
         if (Math.abs(yk - prevY) > 0.12) {
           const fade = 1 - k / (DOTS_TRAIL + 1);
-          g.globalAlpha = clamp01(Math.pow(fade, 1.7) * (light ? 0.34 : 0.42));
+          g.globalAlpha = clamp(Math.pow(fade, 1.7) * (light ? 0.34 : 0.42));
           g.lineWidth = rad * (0.25 + 0.75 * fade);
           g.beginPath(); g.moveTo(x, prevY); g.lineTo(x, yk); g.stroke();
         }
@@ -323,7 +322,7 @@ function drawDots(a: Atom, now: number) {
       }
     }
     const y = dotY(j, t), lift = reduced ? 0 : Math.max(0, (baseY - y) / Math.max(1, hopH));
-    g.globalAlpha = clamp01(0.78 + 0.22 * lift);
+    g.globalAlpha = clamp(0.78 + 0.22 * lift);
     drawStar(g, sprites.star, x, y, rad * (1 + 0.1 * lift), 2.0);
   }
   g.globalAlpha = 1; a.drawn = true;
@@ -429,8 +428,8 @@ export function NowLine({ on, text, tip, since }: { on: boolean; text: string; t
     const start = () => { if (!t && !document.hidden) t = window.setInterval(() => again((x) => x + 1), 1000); };
     const stop = () => { if (t) { clearInterval(t); t = 0; } };
     const vis = () => { if (document.hidden) stop(); else { again((x) => x + 1); start(); } };
-    start(); document.addEventListener("visibilitychange", vis);
-    return () => { stop(); document.removeEventListener("visibilitychange", vis); };
+    start(); const off = listen(document, "visibilitychange", vis);
+    return () => { stop(); off(); };
   }, [on, since > 0]);
   if (gone && !on) return null;
   const now = words.current;

@@ -1,15 +1,12 @@
 use std::{
-    collections::{HashMap, HashSet},
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
-    sync::LazyLock,
+    fs::File,
+    io::{Seek, SeekFrom},
 };
 
 use regex::Regex;
-use serde_json::{Value, json};
 
-use super::{Found, Log, PEEK_MOST, Session, each_line, from_fridae, has, in_parallel, modified, name_or, time_of};
+use crate::prelude::*;
+use super::{Found, Log, PEEK_MOST, Session, Step, each_line, files_in, from_fridae, has, in_parallel, modified, name_or, time_of};
 
 const TAIL: u64 = 262_144;
 const PICTURES_MOST: usize = 8;
@@ -19,7 +16,7 @@ static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
     let each: Vec<String> = tags.iter().map(|t| format!(r"<{t}\b[^>]*>.*?</{t}>")).collect();
     Regex::new(&format!("(?s){}", each.join("|"))).unwrap()
 });
-static COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<command-name>\s*(.*?)\s*</command-name>(?:.*?<command-args>\s*(.*?)\s*</command-args>)?").unwrap());
+static COMMAND: Pattern = Pattern::new(r"(?s)<command-name>\s*(.*?)\s*</command-name>(?:.*?<command-args>\s*(.*?)\s*</command-args>)?");
 
 fn is_log(line: &[u8]) -> bool {
     has(line, "\"type\":\"api-request") || has(line, "\"type\":\"file-history")
@@ -37,7 +34,7 @@ pub fn said(text: &str) -> String {
 fn words(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
-        Value::Array(parts) => parts.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n\n"),
+        Value::Array(parts) => parts.iter().filter(|b| b["type"] == "text").filter_map(|b| b.str("text")).joined("\n\n"),
         _ => String::new(),
     }
 }
@@ -48,11 +45,11 @@ fn typed(row: &Value) -> Option<&Value> {
     }
     if row["type"] == "attachment" {
         let a = &row["attachment"];
-        let by_user = a["type"] == "queued_command" && a["isMeta"] != true && a["commandMode"].as_str().is_none_or(|m| m == "prompt") && a["origin"]["kind"].as_str().is_none_or(|k| k == "human");
+        let by_user = a["type"] == "queued_command" && a["isMeta"] != true && a.str("commandMode").is_none_or(|m| m == "prompt") && a["origin"].str("kind").is_none_or(|k| k == "human");
         return by_user.then_some(&a["prompt"]);
     }
     let hidden = ["isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"].iter().any(|k| row[*k] == true);
-    if row["type"] != "user" || hidden || row["origin"]["kind"].as_str().is_some_and(|k| k != "human") {
+    if row["type"] != "user" || hidden || row["origin"].str("kind").is_some_and(|k| k != "human") {
         return None;
     }
     let content = &row["message"]["content"];
@@ -70,7 +67,7 @@ fn origin(entry: &str) -> &'static str {
 }
 
 pub fn tail(path: &Path) -> Vec<u8> {
-    let read = || -> std::io::Result<Vec<u8>> {
+    let read = || -> io::Result<Vec<u8>> {
         let mut f = File::open(path)?;
         let from = f.metadata()?.len().saturating_sub(TAIL);
         f.seek(SeekFrom::Start(from))?;
@@ -89,9 +86,9 @@ fn peek(path: &Path) -> Option<Found> {
     let id = path.file_stem()?.to_str()?.to_string();
     let (mut entry, mut cwd, mut first, mut title, mut given, mut own) = (String::new(), None::<String>, String::new(), None::<String>, None::<String>, false);
     let mut names = |row: &Value| {
-        if let Some(t) = row["customTitle"].as_str() {
+        if let Some(t) = row.str("customTitle") {
             given = Some(t.to_string());
-        } else if let Some(t) = row["aiTitle"].as_str().or(row["summary"].as_str().filter(|_| row["type"] == "summary")) {
+        } else if let Some(t) = row.str("aiTitle").or(row.str("summary").filter(|_| row["type"] == "summary")) {
             title = Some(t.to_string());
         }
     };
@@ -101,11 +98,11 @@ fn peek(path: &Path) -> Option<Found> {
         }
         let Ok(row) = serde_json::from_slice::<Value>(line) else { return true };
         names(&row);
-        if entry.is_empty() && let Some(e) = row["entrypoint"].as_str() {
+        if entry.is_empty() && let Some(e) = row.str("entrypoint") {
             entry = e.to_string();
         }
         if cwd.is_none() {
-            cwd = row["cwd"].as_str().map(str::to_string);
+            cwd = row.owned("cwd");
         }
         if let Some(content) = typed(&row) {
             let raw = words(content);
@@ -143,12 +140,7 @@ fn peek(path: &Path) -> Option<Found> {
 
 fn files(root: &Path) -> Vec<PathBuf> {
     let folders = fs::read_dir(root.join("projects")).into_iter().flatten().flatten().map(|d| d.path()).filter(|p| p.is_dir());
-    let mut out: Vec<PathBuf> = folders
-        .flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "jsonl") && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with("agent-")))
-        .collect();
-    out.sort();
-    out
+    files_in(folders, |name| name.ends_with(".jsonl") && !name.starts_with("agent-"))
 }
 
 pub fn file_of(root: &Path, session: &str) -> Option<PathBuf> {
@@ -168,17 +160,9 @@ struct Row {
     steps: Vec<Step>,
 }
 
-enum Step {
-    User(String, Vec<String>),
-    Text(String),
-    Tool(String, Value, String),
-    Out(String, Value, bool),
-    Error(String),
-}
-
 fn pictures(content: &Value) -> Vec<String> {
     let parts = content.as_array().into_iter().flatten().filter(|b| b["type"] == "image");
-    parts.filter_map(|b| b["source"]["data"].as_str()).take(PICTURES_MOST).filter_map(crate::attach::save_chat_image_b64).collect()
+    parts.filter_map(|b| b["source"].str("data")).take(PICTURES_MOST).filter_map(crate::attach::save_chat_image_b64).collect()
 }
 
 fn short(content: &Value) -> Value {
@@ -195,14 +179,14 @@ fn steps(row: &Value) -> Vec<Step> {
     }
     let mut out = Vec::new();
     let failed = row["isApiErrorMessage"] == true;
-    for b in row["message"]["content"].as_array().into_iter().flatten() {
-        match (row["type"].as_str(), b["type"].as_str()) {
+    for b in row["message"].items("content") {
+        match (row.str("type"), b.str("type")) {
             (Some("assistant"), Some("text")) => {
-                let text = b["text"].as_str().unwrap_or("").to_string();
+                let text = b.text("text").to_string();
                 out.push(if failed { Step::Error(text) } else { Step::Text(text) });
             }
-            (Some("assistant"), Some("tool_use" | "server_tool_use")) => out.push(Step::Tool(b["name"].as_str().unwrap_or("").into(), b["input"].clone(), b["id"].as_str().unwrap_or("").into())),
-            (Some("user"), Some("tool_result")) => out.push(Step::Out(b["tool_use_id"].as_str().unwrap_or("").into(), short(&b["content"]), b["is_error"] == true)),
+            (Some("assistant"), Some("tool_use" | "server_tool_use")) => out.push(Step::Tool(b.text("name").into(), b["input"].clone(), b.text("id").into())),
+            (Some("user"), Some("tool_result")) => out.push(Step::Out(b.text("tool_use_id").into(), short(&b["content"]), b["is_error"] == true)),
             _ => {}
         }
     }
@@ -226,7 +210,7 @@ fn kept(rows: &[Row]) -> Vec<bool> {
     asked.into_iter().map(|a| a.is_none_or(|a| active.contains(&a))).collect()
 }
 
-pub fn load(found: &Found) -> Result<Vec<Value>, String> {
+pub fn load(found: &Found) -> Result<Vec<Value>> {
     let path = found.session.as_ref().and_then(|s| s.file.as_deref()).ok_or("Its file is gone.")?;
     let mut rows: Vec<Row> = Vec::new();
     each_line(path, usize::MAX, |line| {
@@ -234,31 +218,23 @@ pub fn load(found: &Found) -> Result<Vec<Value>, String> {
             return true;
         }
         let Ok(row) = serde_json::from_slice::<Value>(line) else { return true };
-        let Some(uuid) = row["uuid"].as_str() else { return true };
+        let Some(uuid) = row.str("uuid") else { return true };
         if row["isSidechain"] == true {
             return true;
         }
         let steps = steps(&row);
         rows.push(Row {
             uuid: uuid.to_string(),
-            parent: row["parentUuid"].as_str().or(row["logicalParentUuid"].as_str()).map(str::to_string),
+            parent: row.str("parentUuid").or(row.str("logicalParentUuid")).owned(),
             human: matches!(steps.first(), Some(Step::User(..))),
             steps,
         });
         true
     })
-    .map_err(|e| format!("Couldn't read it: {e}"))?;
+    .context("Couldn't read it")?;
     let keep = kept(&rows);
     let mut log = Log::default();
-    for step in rows.into_iter().zip(keep).filter(|(_, k)| *k).flat_map(|(r, _)| r.steps) {
-        match step {
-            Step::User(text, images) => log.user(&text, images),
-            Step::Text(text) => log.text(&text),
-            Step::Tool(name, input, call) => log.tool(&name, &input, &call),
-            Step::Out(call, content, error) => log.tool_out(&call, &content, error),
-            Step::Error(text) => log.error(&text),
-        }
-    }
+    rows.into_iter().zip(keep).filter(|(_, k)| *k).flat_map(|(r, _)| r.steps).for_each(|step| log.step(step));
     Ok(log.finish())
 }
 

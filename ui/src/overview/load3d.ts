@@ -35,8 +35,3 @@ export function watchMotion(onChange: (still: boolean) => void) {
   onChange(still());
   return onStill(() => onChange(still()));
 }
-
-export function onEv(off: (() => void)[], target: EventTarget, name: string, fn: (ev: any) => void) {
-  target.addEventListener(name, fn);
-  off.push(() => target.removeEventListener(name, fn));
-}

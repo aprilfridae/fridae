@@ -20,7 +20,7 @@ You need:
 
 Then unzip this folder somewhere permanent and double-click **`install/install.bat`**
 (or run `python python/install.py`). It installs the required Python libraries
-(`numpy`, `pillow`, `opencv-python`, `fastembed`, `qdrant-client`, `graphifyy`), finds
+(`numpy`, `pillow`, `opencv-python`, `fastembed`, `graphifyy`), finds
 Blender, and connects rbxkit to the agents it finds on your computer. Restart
 your agent afterwards.
 
@@ -1068,7 +1068,10 @@ default); `FRIDAE_GEMINI_PER_TURN=1` turns it off whatever else is set; Windows 
   told of (all debug builds only). `agy models` runs with the real HOME at start and writes its own housekeeping
   under `~/.gemini/antigravity-cli`. `work/processes/<app pid>.json` shows one `gemini` entry across messages.
 
-## Cursor: one `cursor-agent acp` process kept open per chat (built, on request, Ask me only)
+## Cursor: one `cursor-agent acp` process kept open per chat (removed: it ran in Ask me only)
+
+This is the record of what was measured; the code went with Ask me ("Good to know"). A chat whose conversation is still
+from such a process gets a new one that is handed the chat so far (`CursorLaunch::next`).
 
 A Cursor chat can keep one process, `cursor-agent acp`, open across turns. It is the same client as Gemini's
 (`acp.rs`, as `acp::Agent::Cursor`), the same holder (`live.rs`) and the same rules for keeping a process
@@ -3615,7 +3618,7 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 - `install/` - from source on Windows: `install.bat`; and `START-HERE-app.txt` (the packaged app's
   `START HERE.txt`).
 - `blender/` - the Blender tools.
-- `python/rbxkit_mcp.py` - the MCP server agents connect to.
+- `python/rbxkit_mcp.py` - the MCP server agents connect to; the server itself is `python/rbxtools.py`, a module, so Python can reuse its compiled copy.
 - `python/rbxcodemap.py` - the code map's builder (Graphify, the Luau pass and the Roblox links); `app-rs/src/codemap.rs` keeps the maps up to date.
 - `studio/` - Luau that runs in Roblox Studio.
 - `vault/` - Fridae's own knowledge (Obsidian-readable), one folder per category: `Roblox/` (the Roblox notes in
@@ -3632,13 +3635,19 @@ wry on WebKitGTK 4.1, arboard. `cargo build --no-default-features` has no window
 
 ## Good to know
 
+- **There is one run mode: Full auto** (`agents::full_auto`, `app_mcp::access::RUNTIME`). No chat asks the user before
+  it runs something, whatever a message, another chat or an older window asked for. What only Ask me used is no longer
+  in the code: the cards for refused commands with "Allow" and "Run it once", the app's own check of a command's
+  programs, the rules that made the tools that run code ask, Gemini's `command(*)` rule and the answers to its commands
+  and reads, ChatGPT's `workspace-write` sandbox, and Cursor's kept `cursor-agent acp` process, which ran in Ask me
+  only. Where sections of this file describe them, they are the record of what was measured. What no AI may read or
+  write (the app's own files, sign-ins and keys, the home folder's hidden files) is refused as before.
 - **What each AI can do** is one table, `app-rs/src/caps.rs`, pinned by its tests and sent to the page as
   `status.ai.caps`. Columns: runs experts; offered in the menus (`pickable`: not Codex); resumes a session; reports
   usage; reports plan limits (Claude only); returns images from tools; a sandbox of its own the app uses (Codex,
   Cursor); answers permission requests live (OpenCode); takes the effort setting (not Cursor or OpenCode); grouped
-  model menu (OpenCode); which of Ask me, Full auto and Studio it keeps to by its own rules (all of them, for every
-  AI, today); and whether this computer offers it. A mode an AI cannot keep to is not offered in the page and a
-  message asking for it runs as Ask me with a note (`caps::mode_for`). The Experts table's AIs, Studio's "helpers
+  model menu (OpenCode); which modes it keeps to by its own rules (all of them, for every AI, today); and
+  whether this computer offers it. The Experts table's AIs, Studio's "helpers
   work here", the effort setting, the usage popover's limit rows, the model menu's grouping and the run-mode buttons
   read it. What still names an AI is how each one is driven (its command, parser, error wording, Cursor's
   worker-server, OpenCode's server), plus Claude's model list in the page.

@@ -1,18 +1,8 @@
 //! Browser sign-in. Keep attempts and PKCE verifiers off disk. Only a pending
 //! state can reach the helper through the public callback.
-use crate::{
-    agents::BUS,
-    paths::{self, Start},
-    shorts_publish, tts,
-};
-use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    io::Write,
-    process::Stdio,
-    sync::{LazyLock, Mutex},
-    time::{Duration, Instant},
-};
+
+use crate::prelude::*;
+use crate::{agents::BUS, shorts_publish, tts};
 
 struct Attempt {
     time: Instant,
@@ -22,11 +12,11 @@ struct Attempt {
     state: String,
     phase: &'static str,
 }
-const TTL: Duration = Duration::from_secs(600);
+const TTL: Duration = secs(600);
 static LOGINS: LazyLock<Mutex<HashMap<String, Attempt>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+    LazyLock::new(Default::default);
 fn failed() -> Value {
-    json!({"ok":false,"error":"Could not finish sign-in. Check the server setup and try again."})
+    err_json("Could not finish sign-in. Check the server setup and try again.")
 }
 fn helper(body: Value) -> Value {
     let run = || -> Option<Value> {
@@ -58,9 +48,9 @@ pub fn metadata() -> Option<Value> {
         return None;
     }
     let config = paths::private_dir().join("shorts-login.json");
-    let origin = std::env::var("FRIDAE_SHORTS_ORIGIN").ok().or_else(|| {
-        let v: Value = serde_json::from_slice(&std::fs::read(config).ok()?).ok()?;
-        v["origin"].as_str().map(str::to_string)
+    let origin = env::var("FRIDAE_SHORTS_ORIGIN").ok().or_else(|| {
+        let v: Value = serde_json::from_slice(&fs::read(config).ok()?).ok()?;
+        v.owned("origin")
     })?;
     let origin = origin.trim_end_matches('/');
     if !origin.strip_prefix("https://").is_some_and(|v| {
@@ -80,17 +70,17 @@ pub fn metadata() -> Option<Value> {
 
 pub fn api(body: &Value) -> Value {
     if !crate::extensions::enabled("shorts") {
-        return json!({"ok":false,"error":"Enable Shorts first."});
+        return err_json("Enable Shorts first.");
     }
-    let action = body["action"].as_str().unwrap_or("status");
-    let id = body["attempt"].as_str().unwrap_or("");
+    let action = body.str("action").unwrap_or("status");
+    let id = body.text("attempt");
     if matches!(action, "status" | "audio" | "disconnect") {
         return helper(
             json!({"action":action,"music":body["music"],"sound_effect":body["sound_effect"]}),
         );
     }
     {
-        let mut sessions = LOGINS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sessions = lock(&LOGINS);
         sessions.retain(|_, s| s.time.elapsed() < TTL);
         if action == "cancel" || action == "poll" {
             let phase = sessions.get(id).map(|s| s.phase).unwrap_or("expired");
@@ -105,8 +95,8 @@ pub fn api(body: &Value) -> Value {
             return failed();
         }
     }
-    let p = body["platform"].as_str().unwrap_or("");
-    let owner = body["owner"].as_str().unwrap_or("");
+    let p = body.text("platform");
+    let owner = body.text("owner");
     if action != "start"
         || !matches!(p, "youtube" | "tiktok" | "instagram" | "elevenlabs")
         || owner.len() > 160
@@ -120,7 +110,7 @@ pub fn api(body: &Value) -> Value {
     if result["ok"] != true {
         return failed();
     }
-    LOGINS.lock().unwrap_or_else(|e| e.into_inner()).insert(
+    lock(&LOGINS).insert(
         client_id.clone(),
         Attempt {
             time: Instant::now(),
@@ -150,7 +140,7 @@ fn claim(
     } else {
         "exchanging"
     };
-    let verifier = std::mem::take(&mut s.verifier);
+    let verifier = mem::take(&mut s.verifier);
     Some((
         id.clone(),
         json!({"action":"finish","platform":s.platform,"verifier":verifier,"owner":s.owner,"code":code}),
@@ -161,7 +151,7 @@ pub fn callback(state: &str, code: &str) -> bool {
         return false;
     }
     let Some((id, input)) = claim(
-        &mut LOGINS.lock().unwrap_or_else(|e| e.into_inner()),
+        &mut lock(&LOGINS),
         state,
         code,
     ) else {
@@ -171,9 +161,7 @@ pub fn callback(state: &str, code: &str) -> bool {
         return false;
     }
     let ok = helper(input)["ok"] == true;
-    if let Some(s) = LOGINS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    if let Some(s) = lock(&LOGINS)
         .get_mut(&id)
     {
         s.phase = if ok { "success" } else { "failed" };

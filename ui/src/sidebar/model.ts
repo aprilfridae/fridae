@@ -1,6 +1,6 @@
 import type { Chat, Member, State } from "../store";
 import { needsCount, needsStrong } from "../review/model";
-import { ago } from "../util";
+import { ago, noSlash } from "../util";
 import { SW, bornAt, memberOf, splitExpert, swTip, thingOf } from "./team";
 import { TROUBLE_SHORT, bare, isHome, machineOf, troubleOf } from "../remote/route";
 import { movingTo } from "../remote/move";
@@ -15,18 +15,13 @@ export const boxOfProject = (x: { box?: string; kind?: string; type?: string }) 
   BOXES.some((b) => b[0] === x.box) ? x.box! : (x.kind || x.type) === "game" ? "game" : "program";
 export const nameKey = (x: { name?: string; path: string }) => (x.name || "").trim().toLowerCase() || x.path;
 
-export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "reviewDone" | "saved" | "teams" | "ais" | "machines" | "directorChatIds" | "agentChatIds" | "here"> & {
+export type Slice = Pick<State, "nav" | "chats" | "projects" | "review" | "reviewDone" | "saved" | "teams" | "ais" | "machines" | "here"> & {
   defaultAi: string;
   scope?: string;
   query?: string;
 };
 
-export const isChat = (p: Chat, directorIds?: string[], agentIds?: string[]) =>
-  !p.helper && !p.persistent && !p.agentOwner &&
-  !directorIds?.includes(p.id) && !agentIds?.includes(p.id);
-
-const isSavedAgentOwned = (c: any, directorIds: string[], agentIds?: string[]) =>
-  !!c.persistent || !!c.agent_owner || directorIds.includes(c.id) || !!agentIds?.includes(c.id);
+export const isChat = (p: Chat) => !p.helper && !p.persistent && !p.agentOwner;
 
 export function projState(s: Pick<State, "review" | "reviewDone" | "chats">, path: string) {
   const r = s.review[path];
@@ -47,13 +42,12 @@ export function expertsOf(s: Slice, p: Chat): Expert[] {
     all.set(id, x);
   };
   const liveIds = new Set<string>();
-  const openIds = new Set(s.chats.map((h) => h.id));
   const savedChats = (s.saved.chats || []) as any[];
-  const savedIds = new Set(savedChats.map((c) => c.id));
   for (const h of s.chats) if (h.parent === p.id) liveIds.add(h.id);
   for (const c of savedChats) if (c.parent === p.id) liveIds.add(c.id);
   const team = s.teams[p.id];
   if (team?.run) {
+    const openIds = new Set(s.chats.map((h) => h.id)), savedIds = new Set(savedChats.map((c) => c.id));
     for (const m of team.members || []) {
       if (!m?.id) continue;
       if (openIds.has(m.id) || savedIds.has(m.id) || !["merged", "stopped"].includes(m.status || "")) {
@@ -82,7 +76,7 @@ export function xpState(h: Chat): [string, string] {
   return [words, h.busy ? " live" : h.started && h.last !== "Stopped" && h.last !== "Needs attention" ? " ok" : ""];
 }
 
-export type ExpertRow = { t: "expert"; key: string; id: string; of: string; cls: string; dot: string; ai: string; who: string; job: string; small: string; turnTip: string; tip: string; on: boolean; tab: number };
+export type ExpertRow = { t: "expert"; key: string; id: string; of: string; cls: string; dot: string; ai: string; who: string; job: string; small: string; tip: string; on: boolean; tab: number };
 export type MoreRow = { t: "more"; key: string; id: string; text: string; open: boolean; tip: string };
 export type BoxRow = { t: "box"; key: string; id: string; domId: string; cls: string; label: string; inert: boolean; rows: Row[] };
 export type ThreadCardRow = {
@@ -125,30 +119,28 @@ export function rowsOf(s: Slice): Row[] {
     const state: [string, string] = sw && !doing ? [sw.word, sw.dot] : h ? xpState(h) : [x.when ? ago(x.when / 1000) : "closed", ""];
     const aiId = m?.ai || (h ? chatAi(h) : x.ai || (lead ? chatAi(lead) : s.defaultAi));
     const ai = x.runsOn || (m?.ai ? aiName(m.ai) + (m.model ? " · " + m.model : "") : aiName(aiId));
-    const turn = !!m?.studio_turn, thing = thingOf(projects, lead ? lead.project : nav.proj);
+    const thing = thingOf(projects, lead ? lead.project : nav.proj);
     return {
       t: "expert", key, id: x.id, of: lead ? lead.id : "", on, dot: state[1], ai: aiId,
-      cls: (on ? " on" : "") + (doing ? " busy" : "") + (turn ? " st-turn" : ""), who, job,
+      cls: (on ? " on" : "") + (doing ? " busy" : ""), who, job,
       small: `${state[0]} · ${ai}`,
-      turnTip: turn ? "It has the Studio turn: the only one changing the live place right now. The others carry on with their own copies." : "",
-      tip: [[who, job, state[0], ai].filter(Boolean).join(" · ") + ".", sw ? swTip(m!.status, thing, m!.role) : "", turn ? "It has the Studio turn." : "", lead ? "" : "The chat that started it is closed."].filter(Boolean).join(" "),
+      tip: [[who, job, state[0], ai].filter(Boolean).join(" · ") + ".", sw ? swTip(m!.status, thing, m!.role) : "", lead ? "" : "The chat that started it is closed."].filter(Boolean).join(" "),
       tab: !lead || tab === key ? 0 : -1,
     };
   };
 
   const groups = groupProjects(projects, s.machines);
   const activeScope = resolveActiveScope(s.scope || "", groups, nav.proj);
-  const normPath = (p: string) => p.replace(/[\\/]+$/, "");
   const pathMeta = new Map<string, { key: string; name: string; badge: ProjectBadge }>();
   for (const g of groups) {
     const meta = { key: g.key, name: g.name, badge: g.badge };
-    for (const p of g.paths) { pathMeta.set(p, meta); pathMeta.set(normPath(p), meta); }
+    for (const p of g.paths) { pathMeta.set(p, meta); pathMeta.set(noSlash(p), meta); }
   }
   const metaFor = (projPath: string) => {
     if (!projPath || isHome(projPath)) return { key: "__loose__", name: "No project", badge: projectBadge("") };
-    const hit = pathMeta.get(projPath) || pathMeta.get(normPath(projPath));
+    const hit = pathMeta.get(projPath) || pathMeta.get(noSlash(projPath));
     if (hit) return hit;
-    const pr = projects.find((x) => x.path === projPath || normPath(x.path) === normPath(projPath));
+    const pr = projects.find((x) => x.path === projPath || noSlash(x.path) === noSlash(projPath));
     const rawName = pr?.name || bare(projPath).split(/[\\/]/).filter(Boolean).pop() || "Project";
     return { key: rawName.trim().toLowerCase() || projPath, name: rawName, badge: projectBadgeFor(projects, projPath, rawName) };
   };
@@ -164,7 +156,7 @@ export function rowsOf(s: Slice): Row[] {
 
   type CardItem = {
     id: string; name: string; projPath: string; groupKey: string; projName: string; badge: ProjectBadge;
-    hostName: string; ts: number; saved: boolean; pane?: Chat; ai: string; branch: string;
+    ts: number; saved: boolean; pane?: Chat; ai: string; branch: string;
   };
   const byBare = new Map<string, CardItem>();
   const rank = (x: CardItem) => [+(x.id === front), +(!!x.pane?.busy), +(movingTo(x.id) === null), x.ts];
@@ -175,13 +167,13 @@ export function rowsOf(s: Slice): Row[] {
   };
 
   for (const p of chats) {
-    if (!isChat(p, s.directorChatIds, s.agentChatIds)) continue;
+    if (!isChat(p)) continue;
     if (!(p.started || p.busy || p.id === front || (!p.own && p.want))) continue;
     const meta = metaFor(p.project || ""), rawId = bare(p.id);
     const savedMeta = savedById.get(p.id) || savedByBare.get(rawId);
     const cand: CardItem = {
       id: p.id, name: p.name || "New chat", projPath: p.project || "",
-      groupKey: meta.key, projName: meta.name, badge: meta.badge, hostName: hostFor(p.id),
+      groupKey: meta.key, projName: meta.name, badge: meta.badge,
       ts: Math.max(savedMeta?.updated || 0, bornAt(rawId) / 1000), saved: false, pane: p, ai: chatAi(p),
       branch: p.branch || savedMeta?.branch || "",
     };
@@ -190,11 +182,11 @@ export function rowsOf(s: Slice): Row[] {
   }
 
   for (const c of savedChats) {
-    if (!c?.id || c.parent || isSavedAgentOwned(c, s.directorChatIds, s.agentChatIds)) continue;
+    if (!c?.id || c.parent || c.persistent || c.agent_owner) continue;
     const meta = metaFor(c.project || ""), rawId = bare(c.id);
     const cand: CardItem = {
       id: c.id, name: c.name || "Untitled", projPath: c.project || "",
-      groupKey: meta.key, projName: meta.name, badge: meta.badge, hostName: hostFor(c.id),
+      groupKey: meta.key, projName: meta.name, badge: meta.badge,
       ts: c.updated || bornAt(rawId) / 1000, saved: true, ai: c.ai || s.defaultAi, branch: typeof c.branch === "string" ? c.branch : "",
     };
     const prev = byBare.get(rawId);
@@ -204,12 +196,12 @@ export function rowsOf(s: Slice): Row[] {
   const q = (s.query || "").trim().toLowerCase();
   const visible = [...byBare.values()].filter((item) => {
     if (activeScope !== ALL_PROJECTS && item.groupKey !== activeScope) return false;
-    return !q || `${item.name}\0${item.projName}\0${item.hostName}`.toLowerCase().includes(q);
+    return !q || `${item.name}\0${item.projName}\0${hostFor(item.id)}`.toLowerCase().includes(q);
   });
   const hidden = new Set(settling.get().ids), now = Date.now() / 1000;
   const cardRows = (item: CardItem, sec: SecId): Row[] => {
     const out: Row[] = [];
-    const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id);
+    const p = item.pane, xs = p ? expertsOf(s, p) : [], o = orgOf(s.saved, item.id), hostName = hostFor(item.id);
     const active = xs.some((x) => xpRecent(x, front)), open = xs.length > 0 && !!p && xpOpen(p.id, active);
     const at = xs.filter((x) => x.pane?.busy).length, on = item.id === front;
     const live = !!p && (p.busy || at > 0), asking = !!p?.asking && !on;
@@ -220,13 +212,13 @@ export function rowsOf(s: Slice): Row[] {
       unread ? "finished while you were elsewhere" : "", wake ? "snoozed until " + wake : "",
       pins.has(item.id) ? "pinned" : "", item.branch ? "on its own branch, " + item.branch : "", aiName(item.ai), state,
       xs.length ? `${xs.length} ${xs.length === 1 ? "expert" : "experts"}${at ? `, ${at} working` : ""}` : "",
-      item.hostName,
+      hostName,
     ].filter(Boolean).join(" · ");
 
     out.push({
       t: "card", key: "c:" + item.id, id: item.id, name: item.name,
       projectPath: item.projPath, projectName: item.projName, badge: item.badge,
-      hostName: item.hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
+      hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
       unread, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, branch: item.branch,
     });
