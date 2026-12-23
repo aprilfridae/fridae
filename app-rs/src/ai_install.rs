@@ -8,6 +8,7 @@
 use std::process::ExitStatus;
 
 use crate::prelude::*;
+use crate::store_util::keep_tail;
 
 /// Each maker's installer on a Mac or Linux, as its install page gives it (checked 2026-11-30): Anthropic's
 /// (code.claude.com/docs/en/setup), Google's (antigravity.google/docs/cli/install), OpenAI's (the Codex README),
@@ -183,28 +184,8 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
     // ended at the app's next start if it closes meanwhile, never left running on its own
     crate::procs::record("installer", child.id());
     let (said, erred) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(String::new())));
-    let readers: Vec<_> = [child.stdout.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, said.clone())), child.stderr.take().map(|s| (Box::new(s) as Box<dyn Read + Send>, erred.clone()))]
-        .into_iter()
-        .flatten()
-        .map(|(mut r, out)| {
-            thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                while let Ok(n) = r.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let mut o = lock(&out);
-                    o.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    // keep the tail: only the last line is shown
-                    if o.len() > 16_384 {
-                        let cut = o.len() - 8_192;
-                        let cut = (cut..o.len()).find(|i| o.is_char_boundary(*i)).unwrap_or(o.len());
-                        o.drain(..cut);
-                    }
-                }
-            })
-        })
-        .collect();
+    let out = child.stdout.take().map(|p| keep_tail(p, said.clone(), 8_192));
+    let err = child.stderr.take().map(|p| keep_tail(p, erred.clone(), 8_192));
     let began = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -221,7 +202,7 @@ fn run_for(mut cmd: Command, limit: Duration) -> (Option<ExitStatus>, String) {
     crate::procs::forget(child.id());
     // A helper started by the installer can inherit its pipes and outlive the installer.
     let drain = Instant::now() + millis(400);
-    while readers.iter().any(|r| !r.is_finished()) && Instant::now() < drain {
+    while [&out, &err].into_iter().flatten().any(|r| !r.is_finished()) && Instant::now() < drain {
         sleep(millis(10));
     }
     if status.is_none() {

@@ -1,12 +1,9 @@
 //! Knowledge index (RAG) service lifecycle, Light/Heavy mode management, setup steps, and query API.
 
-use std::{
-    io::{BufRead, BufReader},
-    process::ChildStdin,
-};
+use std::process::ChildStdin;
 
 use crate::prelude::*;
-use crate::store_util::read_all;
+use crate::store_util::{first_in, keep_tail, read_all};
 use crate::{
     agents::BUS,
     procs,
@@ -258,20 +255,6 @@ fn listening_line(line: &str) -> Option<u16> {
     v["listening"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p > 0)
 }
 
-fn keep_tail(r: impl Read + Send + 'static, tail: Arc<Mutex<String>>) {
-    thread::spawn(move || {
-        for line in BufReader::new(r).lines().map_while(Result::ok) {
-            let mut t = lock(&*tail);
-            t.push_str(&line);
-            t.push('\n');
-            if t.len() > 2000 {
-                let cut = (t.len() - 2000..t.len()).find(|&i| t.is_char_boundary(i)).unwrap_or(t.len());
-                t.drain(..cut);
-            }
-        }
-    });
-}
-
 fn spawn(mut cmd: Command, owner: &str, listen: bool) -> Result<(Proc, Option<mpsc::Receiver<u16>>)> {
     cmd.stdin(if listen { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     paths::own_group(&mut cmd);
@@ -284,21 +267,10 @@ fn spawn(mut cmd: Command, owner: &str, listen: bool) -> Result<(Proc, Option<mp
     };
     procs::record(owner, child.id());
     let tail: Arc<Mutex<String>> = Arc::default();
-    if let Some(err) = child.stderr.take() { keep_tail(err, tail.clone()); }
+    if let Some(err) = child.stderr.take() { keep_tail(err, tail.clone(), 2000); }
     let mut port = None;
     if let Some(out) = child.stdout.take() {
-        if listen {
-            let (tx, rx) = mpsc::channel::<u16>();
-            port = Some(rx);
-            thread::spawn(move || {
-                let mut told = false;
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    if !told && let Some(p) = listening_line(&line) { told = true; let _ = tx.send(p); }
-                }
-            });
-        } else {
-            keep_tail(out, tail.clone());
-        }
+        if listen { port = Some(first_in(out, listening_line)); } else { keep_tail(out, tail.clone(), 2000); }
     }
     let stdin = child.stdin.take();
     Ok((Proc { child, tail, _stdin: stdin, reaped: false, code: None }, port))

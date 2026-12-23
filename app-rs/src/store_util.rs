@@ -3,7 +3,7 @@
 use std::{
     cell::RefCell,
     hash::{BuildHasherDefault, Hasher},
-    io::BufReader,
+    io::{BufRead, BufReader},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -233,9 +233,6 @@ impl Tick {
 
 /// Truncates `s` to at most `max` Unicode scalar values without splitting UTF-8 codepoints.
 pub fn clamp_chars(s: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
     match s.char_indices().nth(max) {
         Some((idx, _)) => s[..idx].to_string(),
         None => s.to_string(),
@@ -264,6 +261,38 @@ pub(crate) fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {
     let _ = (&mut r).take(cap).read_to_end(&mut out);
     let _ = io::copy(&mut r, &mut io::sink());
     out
+}
+
+/// A regular expression made while the app runs, compiled once while it stays in use.
+pub(crate) fn compiled(pattern: &str) -> Option<regex::Regex> {
+    static KEPT: Mutex<BTreeMap<String, Option<regex::Regex>>> = Mutex::new(BTreeMap::new());
+    let mut kept = lock(&KEPT);
+    if kept.len() >= 48 && !kept.contains_key(pattern) { kept.clear(); }
+    kept.entry(pattern.into()).or_insert_with(|| regex::Regex::new(pattern).ok()).clone()
+}
+
+/// Reads a child's output to its end in a thread of its own, keeping the last `most` bytes of it.
+pub(crate) fn keep_tail(mut pipe: impl Read + Send + 'static, tail: Arc<Mutex<String>>, most: usize) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let mut part = [0u8; 4096];
+        while let Ok(n @ 1..) = pipe.read(&mut part) {
+            let mut kept = lock(&tail);
+            kept.push_str(&String::from_utf8_lossy(&part[..n]));
+            if kept.len() > most {
+                let cut = kept.ceil_char_boundary(kept.len() - most);
+                kept.drain(..cut);
+            }
+        }
+    })
+}
+
+/// Reads a child's output to its end in a thread of its own, and passes on the first thing `find` sees in a line of it.
+pub(crate) fn first_in<T: Send + 'static>(pipe: impl Read + Send + 'static, find: fn(&str) -> Option<T>) -> mpsc::Receiver<T> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        for found in BufReader::new(pipe).lines().map_while(Result::ok).filter_map(|l| find(&l)) { let _ = tx.try_send(found); }
+    });
+    rx
 }
 
 /// A child's output, read by a thread of its own so a full pipe never holds the child up.

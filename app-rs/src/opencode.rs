@@ -33,7 +33,7 @@ use crate::{
         under_key,
     },
     procs,
-    store_util::{atomic_write_json_fast, atomic_write_json_pretty},
+    store_util::{atomic_write_json_fast, atomic_write_json_pretty, first_in, keep_tail},
 };
 
 static MODELS: Mutex<(Vec<(String, String)>, Option<Instant>, u32)> = Mutex::new((Vec::new(), None, 0));
@@ -1197,35 +1197,11 @@ fn start_server_in(exe: &Path, dir: &Path) -> Result<Server> {
     paths::own_group(&mut cmd);
     let mut child = paths::end_with_app(&mut cmd).context("Could not start OpenCode")?;
     procs::record("opencode", child.id());
-    let (tx, rx) = mpsc::channel::<u16>();
-    let stdout = child.stdout.take();
-    thread::spawn(move || {
-        let Some(out) = stdout else { return };
-        let mut told = false;
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if !told && let Some(p) = listening_port(&line) {
-                told = true;
-                let _ = tx.send(p);
-            }
-        }
-    });
+    let started = first_in(child.stdout.take().unwrap(), listening_port);
     let tail: Arc<Mutex<String>> = Arc::default();
-    if let Some(err) = child.stderr.take() {
-        let tail = tail.clone();
-        thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                let mut t = lock(&tail);
-                t.push_str(&line);
-                t.push('\n');
-                if t.len() > 2000 {
-                    let cut = (t.len() - 2000..t.len()).find(|&i| t.is_char_boundary(i)).unwrap_or(t.len());
-                    t.drain(..cut);
-                }
-            }
-        });
-    }
+    if let Some(err) = child.stderr.take() { keep_tail(err, tail.clone(), 2000); }
     let auth = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("opencode:{pw}")));
-    let port = match rx.recv_timeout(secs(30)) {
+    let port = match started.recv_timeout(secs(30)) {
         Ok(p) => p,
         Err(_) => {
             abandon(child, dir);

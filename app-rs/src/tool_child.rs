@@ -10,7 +10,7 @@ use crate::prelude::*;
 use crate::{
     procs,
     promo::{EngineLine, kill_tree},
-    store_util::read_all,
+    store_util::{keep_tail, read_all},
 };
 
 /// An install in the background: what was asked for, the step it is at, and how the last one ended.
@@ -136,22 +136,7 @@ impl Worker {
         let mut writer = child.stdin.take().unwrap();
         let mut reader = BufReader::new(child.stdout.take().unwrap());
         let stderr_tail = Arc::new(Mutex::new(String::new()));
-        let err_reader = child.stderr.take().map(|mut err_pipe| {
-            let tail = Arc::clone(&stderr_tail);
-            thread::spawn(move || {
-                let mut buf = [0u8; 512];
-                while let Ok(n) = err_pipe.read(&mut buf) {
-                    if n == 0 { break; }
-                    let mut s = lock(&tail);
-                    s.push_str(&String::from_utf8_lossy(&buf[..n]));
-                    if s.len() > 2048 {
-                        let mut start = s.len() - 2048;
-                        while start < s.len() && !s.is_char_boundary(start) { start += 1; }
-                        s.drain(..start);
-                    }
-                }
-            })
-        });
+        let err_reader = child.stderr.take().map(|p| keep_tail(p, stderr_tail.clone(), 2048));
         let (input, requests) = mpsc::channel::<[Vec<u8>; 2]>();
         let (answers, output) = mpsc::channel();
         // A full pipe can block as well as an empty one. Keep both operations

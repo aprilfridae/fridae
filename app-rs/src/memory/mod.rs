@@ -775,13 +775,7 @@ fn refresh_cache_async<T: Clone + Send + 'static>(
         return;
     }
     thread::spawn(move || {
-        struct Reset(&'static AtomicBool);
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
-            }
-        }
-        let _reset = Reset(flag);
+        let _reset = paths::Lowers(flag);
         let fetched = sync::primary_server_peer()
             .and_then(|peer| sync::remote_get(&peer.id, endpoint))
             .and_then(|v| extract(&v));

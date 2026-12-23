@@ -5,7 +5,7 @@
 use regex::Regex;
 
 use crate::prelude::*;
-use crate::store_util::flat_ws;
+use crate::store_util::{compiled, flat_ws};
 
 /// One thing the scan found: its `kind` ("secret", "injection" or "exfil") and `what`, in a few words (a secret is
 /// never repeated in it).
@@ -68,20 +68,9 @@ fn shown(s: &str) -> String {
     if s.chars().count() > 60 { format!("{}...", clamp_chars(&s, 57)) } else { s }
 }
 
-/// The login name's whole-word matcher, compiled once per name instead of on every scan.
+/// The login name's whole-word matcher.
 fn user_regex(user: &str) -> Regex {
-    const MAX: usize = 16;
-    static CACHE: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(Default::default);
-    let mut cache = lock(&CACHE);
-    if let Some(re) = cache.get(user) {
-        return re.clone();
-    }
-    if cache.len() >= MAX {
-        cache.clear();
-    }
-    let re = Regex::new(&format!(r"\b{}\b", regex::escape(user))).expect("username regex");
-    cache.insert(user.to_string(), re.clone());
-    re
+    compiled(&format!(r"\b{}\b", regex::escape(user))).expect("username regex")
 }
 
 /// The user's home folder and login name taken out (they are fine in notes) before secrets are looked for.

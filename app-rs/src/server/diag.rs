@@ -6,7 +6,7 @@
 use regex::Regex;
 
 use crate::prelude::*;
-use crate::{agents::BUS, paths::VERSION, plugin, store_util};
+use crate::{agents::BUS, paths::VERSION, plugin, store_util::{self, compiled}};
 
 /// The most recent errors the report lists, and how much of each.
 const ERRORS: usize = 15;
@@ -188,23 +188,6 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// Compiled this-machine scrub patterns, keyed by source: a report runs the same home folder and login name
-/// every time, so each pattern is compiled once and reused.
-fn scrub_regex(pattern: &str) -> Option<Regex> {
-    const MAX: usize = 32;
-    static CACHE: LazyLock<Mutex<HashMap<String, Option<Regex>>>> = LazyLock::new(Default::default);
-    let mut cache = lock(&CACHE);
-    if let Some(re) = cache.get(pattern) {
-        return re.clone();
-    }
-    if cache.len() >= MAX {
-        cache.clear();
-    }
-    let re = Regex::new(pattern).ok();
-    cache.insert(pattern.to_string(), re.clone());
-    re
-}
-
 fn clean_with(text: &str, home: &str, user: &str) -> String {
     let mut s = text.to_string();
     // this computer's own home folder first, whatever its name, written with either slash
@@ -212,7 +195,7 @@ fn clean_with(text: &str, home: &str, user: &str) -> String {
     if home.len() > 1 {
         for h in [home.to_string(), home.replace('\\', "/"), home.replace('/', "\\")] {
             let pattern = format!("(?i){}", regex::escape(&h));
-            s = scrub_regex(&pattern).map(|re| re.replace_all(&s, "~").into_owned()).unwrap_or(s);
+            s = compiled(&pattern).map(|re| re.replace_all(&s, "~").into_owned()).unwrap_or(s);
         }
     }
     for (re, to) in RULES.iter() {
@@ -226,7 +209,7 @@ fn clean_with(text: &str, home: &str, user: &str) -> String {
         let is_path = tok.starts_with('/') || (tok.contains('/') && tok.contains('.') && tok.matches('/').count() >= 3);
         if tok.chars().any(|ch| ch.is_ascii_digit()) && tok.chars().any(|ch| ch.is_ascii_alphabetic()) && !is_path { "[secret]" } else { tok }.to_string()
     }).into_owned();
-    if user.chars().count() >= 3 && let Some(re) = scrub_regex(&format!(r"(?i)\b{}\b", regex::escape(user))) {
+    if user.chars().count() >= 3 && let Some(re) = compiled(&format!(r"(?i)\b{}\b", regex::escape(user))) {
         s = re.replace_all(&s, "[user]").into_owned();
     }
     s

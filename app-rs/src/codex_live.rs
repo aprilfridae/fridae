@@ -501,51 +501,23 @@ pub fn turn(
     let thread_id = match existing_thread {
         Some(tid) => tid,
         None => {
-            let mut resumed: Option<String> = None;
+            let mut open = |old: Option<&str>| {
+                let mut params = json!({"cwd": spec.workspace.shown(), "approvalPolicy": "never", "sandbox": sandbox_mode(spec.full)});
+                if let Some(id) = old { params["threadId"] = json!(id); }
+                if let Some(m) = &spec.model { params["model"] = json!(m); }
+                rpc_call(live, &rx, host, spec.full, if old.is_some() { "thread/resume" } else { "thread/start" }, params, THREAD_WAIT)
+                    .map(|res| res["thread"].str("id").nonempty().or(old).owned())
+            };
+            let mut thread = None;
             if let Some(sid) = resume.nonempty() {
-                let mut params = json!({
-                    "threadId": sid,
-                    "cwd": spec.workspace.shown(),
-                    "approvalPolicy": "never",
-                    "sandbox": sandbox_mode(spec.full),
-                });
-                if let Some(m) = &spec.model {
-                    params["model"] = json!(m);
-                }
-                match rpc_call(live, &rx, host, spec.full, "thread/resume", params, THREAD_WAIT) {
-                    Ok(res) => {
-                        let tid = res["thread"].str("id").nonempty().unwrap_or(sid).to_string();
-                        resumed = Some(tid);
-                    }
-                    Err(CallErr::Rpc(_)) => {
-                        // Thread missing or incompatible on disk — start a fresh thread with handover context.
-                        if let Some(h) = fresh_handover.nonempty() {
-                            prompt_text = h.to_string();
-                        }
-                    }
+                match open(Some(sid)) {
+                    Ok(id) => thread = id,
+                    // Thread missing or incompatible on disk — start a fresh thread with handover context.
+                    Err(CallErr::Rpc(_)) => if let Some(h) = fresh_handover.nonempty() { prompt_text = h.to_string(); }
                     Err(_) => return End { ended: true, ..Default::default() },
                 }
             }
-            let tid = match resumed {
-                Some(t) => t,
-                None => {
-                    let mut params = json!({
-                        "cwd": spec.workspace.shown(),
-                        "approvalPolicy": "never",
-                        "sandbox": sandbox_mode(spec.full),
-                    });
-                    if let Some(m) = &spec.model {
-                        params["model"] = json!(m);
-                    }
-                    match rpc_call(live, &rx, host, spec.full, "thread/start", params, THREAD_WAIT) {
-                        Ok(res) => match res["thread"].str("id").nonempty() {
-                            Some(t) => t.to_string(),
-                            None => return End { ended: true, ..Default::default() },
-                        },
-                        Err(_) => return End { ended: true, ..Default::default() },
-                    }
-                }
-            };
+            let Some(tid) = thread.or_else(|| open(None).ok().flatten()) else { return End { ended: true, ..Default::default() } };
             {
                 let mut g = lock(&state.inner);
                 g.thread_id = Some(tid.clone());

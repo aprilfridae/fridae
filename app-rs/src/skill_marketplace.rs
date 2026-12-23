@@ -413,39 +413,29 @@ fn is_tags_path(stack: &[(usize, String)]) -> bool {
     matches!(keys.as_slice(), ["tags"] | ["metadata", "tags"] | ["metadata", "hermes", "tags"])
 }
 
-fn split_yaml_kv(line: &str) -> Option<(&str, &str)> {
-    let bytes = line.as_bytes();
+/// The places and bytes of a line that are outside quotes.
+fn unquoted(s: &str) -> impl Iterator<Item = (usize, u8)> {
     let (mut in_single, mut in_double) = (false, false);
-    for (i, &b) in bytes.iter().enumerate() {
+    s.bytes().enumerate().filter(move |(_, b)| {
         match b {
             b'\'' if !in_double => in_single = !in_single,
             b'"' if !in_single => in_double = !in_double,
-            b':' if !in_single && !in_double
-                && i > 0
-                && (i + 1 == bytes.len() || matches!(bytes[i + 1], b' ' | b'\t')) =>
-            {
-                return Some((&line[..i], &line[i + 1..]));
-            }
-            _ => {}
+            _ => return !in_single && !in_double,
         }
-    }
-    None
+        false
+    })
+}
+
+fn is_gap(b: Option<&u8>) -> bool { matches!(b, None | Some(b' ' | b'\t')) }
+
+fn split_yaml_kv(line: &str) -> Option<(&str, &str)> {
+    let (i, _) = unquoted(line).find(|(i, b)| *b == b':' && *i > 0 && is_gap(line.as_bytes().get(i + 1)))?;
+    Some((&line[..i], &line[i + 1..]))
 }
 
 fn strip_unquoted_comment(s: &str) -> &str {
-    let bytes = s.as_bytes();
-    let (mut in_single, mut in_double) = (false, false);
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'\'' if !in_double => in_single = !in_single,
-            b'"' if !in_single => in_double = !in_double,
-            b'#' if !in_single && !in_double && (i == 0 || matches!(bytes[i - 1], b' ' | b'\t')) => {
-                return s[..i].trim_end();
-            }
-            _ => {}
-        }
-    }
-    s.trim()
+    let from = unquoted(s).find(|(i, b)| *b == b'#' && is_gap(i.checked_sub(1).and_then(|i| s.as_bytes().get(i))));
+    from.map_or(s.trim(), |(i, _)| s[..i].trim_end())
 }
 
 fn unquote_yaml_scalar(s: &str) -> String {

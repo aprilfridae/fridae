@@ -427,36 +427,24 @@ fn settings_json(s: &TtsSettings) -> Value {
     })
 }
 
+/// What was sent as `key`, as `read` understands it; `wrong` says what it should have been.
+fn sent<T>(body: &Value, key: &str, read: impl Fn(&Value) -> Option<T>, wrong: impl Fn() -> String) -> Result<Value> where T: Into<Value> {
+    body.get(key).filter(|v| !v.is_null()).map_or(Ok(Value::Null), |v| read(v).map(Into::into).ok_or_else(wrong))
+}
+
+fn sent_settings(body: &Value) -> Result<[(&'static str, Value); 4]> {
+    let voice = sent(body, "voice", |v| v.as_str().filter(|x| is_valid_voice(x)).owned(),
+        || format!("Unknown voice. Choose from: {}, or an elevenlabs:<id> voice.", ALL_VOICES.join(", ")))?;
+    let tone = sent(body, "tone", |v| v.as_str().filter(|x| TONES.contains(x)).owned(), || format!("Unknown tone. Choose from: {}.", TONES.join(", ")))?;
+    let best_of = sent(body, "best_of", |v| v.as_u64().filter(|n| (1..=4).contains(n)), || "best_of must be an integer between 1 and 4.".into())?;
+    Ok([(KEY_VOICE, voice), (KEY_TONE, tone), (KEY_BEST_OF, best_of), (KEY_SPEAK_REPLIES, json!(body["speak_replies"].as_bool()))])
+}
+
 /// POST /api/tts/settings {voice?, tone?, best_of?, speak_replies?}
 pub fn set_settings(body: &Value) -> Value {
-    let voice = match body.get("voice") {
-        None | Some(Value::Null) => None,
-        Some(v) => match v.as_str().filter(|x| is_valid_voice(x)) {
-            Some(x) => Some(x.to_string()),
-            None => return err_json(format!("Unknown voice. Choose from: {}, or an elevenlabs:<id> voice.", ALL_VOICES.join(", "))),
-        },
-    };
-    let tone = match body.get("tone") {
-        None | Some(Value::Null) => None,
-        Some(t) => match t.as_str().filter(|x| TONES.contains(x)) {
-            Some(x) => Some(x.to_string()),
-            None => return err_json(format!("Unknown tone. Choose from: {}.", TONES.join(", "))),
-        },
-    };
-    let best_of = match body.get("best_of") {
-        None | Some(Value::Null) => None,
-        Some(b) => match b.as_u64().filter(|&n| (1..=4).contains(&n)) {
-            Some(n) => Some(n as u8),
-            None => return err_json("best_of must be an integer between 1 and 4."),
-        },
-    };
-    let speak_replies = body.get("speak_replies").and_then(Value::as_bool);
-
-    paths::update_config(|cfg| {
-        if let Some(v) = &voice { cfg.insert(KEY_VOICE.into(), json!(v)); }
-        if let Some(t) = &tone { cfg.insert(KEY_TONE.into(), json!(t)); }
-        if let Some(b) = best_of { cfg.insert(KEY_BEST_OF.into(), json!(b)); }
-        if let Some(on) = speak_replies { cfg.insert(KEY_SPEAK_REPLIES.into(), json!(on)); }
+    let given = match sent_settings(body) { Ok(g) => g, Err(e) => return err_json(e) };
+    paths::update_config(|cfg| for (key, value) in given {
+        if !value.is_null() { cfg.insert(key.into(), value); }
     });
     BUS.put("settings_changed", json!({"what": "tts"}));
     json!({"ok": true, "settings": settings_json(&settings())})

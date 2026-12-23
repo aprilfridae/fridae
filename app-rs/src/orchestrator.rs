@@ -225,22 +225,13 @@ impl EffectLane {
                     }
                 }
             };
-            // Guard ensures `pending` always decrements and notifies even if a job panics.
-            struct Finish<'a>(&'a EffectLane, String);
-            impl Drop for Finish<'_> {
-                fn drop(&mut self) {
-                    let mut map = self.0.lanes.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(lane) = map.get_mut(&self.1) {
-                        lane.pending = lane.pending.saturating_sub(1);
-                        if lane.pending == 0 && lane.queue.is_empty() && !lane.active {
-                            map.remove(&self.1);
-                        }
-                    }
-                    self.0.cond.notify_all();
-                }
-            }
-            let _finish = Finish(self, chat_id.clone());
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            let mut map = lock(&self.lanes);
+            if let Some(lane) = map.get_mut(&chat_id) {
+                lane.pending = lane.pending.saturating_sub(1);
+                if lane.pending == 0 && lane.queue.is_empty() && !lane.active { map.remove(&chat_id); }
+            }
+            self.cond.notify_all();
         }
     }
 

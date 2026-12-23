@@ -1,6 +1,7 @@
 //! Project registry, kind/box detection, safe git operations, checkpoints, and Trash removal.
 
 use crate::prelude::*;
+use crate::chat_tree::canon;
 use crate::store_util::read_capped;
 
 /// Safe git flags: disable hooks, fsmonitor, gpg signing, pager, and `ext::` transport helpers.
@@ -578,14 +579,17 @@ fn trash_refusal(dir: &Path, protected: &[PathBuf], others: &[PathBuf]) -> Optio
     trash_refusal_with(dir, protected, &[], &[], others)
 }
 
+/// Fridae's own folders, and those projects are made in.
+fn own_folders() -> ([PathBuf; 5], [PathBuf; 2]) {
+    ([&PATHS.home, &PATHS.kit, &PATHS.work, &PATHS.install, &paths::private_dir()].map(|p| canon(p)), [default_parent(), default_parent_plain()].map(|p| canon(&p)))
+}
+
 pub fn delete(path: &str, trash: bool) -> Result {
     if !known(path) { bail!("That is not one of your projects."); }
     if trash {
         let missing = || "That folder is no longer there. Remove it from Fridae instead.".to_string();
         let meta = fs::symlink_metadata(path).map_err(|_| missing())?;
-        let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let internal = [canon(&PATHS.home), canon(&PATHS.kit), canon(&PATHS.work), canon(&PATHS.install), canon(&paths::private_dir())];
-        let allowed = [canon(&default_parent()), canon(&default_parent_plain())];
+        let (internal, allowed) = own_folders();
         let mut protected: Vec<PathBuf> = internal.iter().chain(allowed.iter()).cloned().collect();
         let home = paths::home_dir();
         if !home.as_os_str().is_empty() { protected.push(canon(&home)); }
@@ -735,10 +739,8 @@ const USUAL_FOLDERS: [&str; 13] = ["Desktop", "Documents", "Downloads", "Picture
 /// in the home folder (Documents, Desktop…); inside Fridae's own folders but outside its projects folders; or a folder
 /// holding another of the user's projects.
 fn too_wide_for_git(dir: &Path) -> bool {
-    let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let me = canon(dir);
-    let internal = [canon(&PATHS.home), canon(&PATHS.kit), canon(&PATHS.work), canon(&PATHS.install), canon(&paths::private_dir())];
-    let allowed = [canon(&default_parent()), canon(&default_parent_plain())];
+    let (internal, allowed) = own_folders();
     let others: Vec<PathBuf> = saved().iter().filter_map(|p| p.str("path")).map(|p| canon(Path::new(p))).filter(|p| *p != me).collect();
     let home = paths::home_dir();
     too_wide_for_git_with(&me, &if home.as_os_str().is_empty() { home } else { canon(&home) }, &internal, &allowed, &others)

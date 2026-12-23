@@ -73,15 +73,15 @@ pub fn default_of(ai: &str) -> Option<String> {
 
 /// Display name of a model id ("opus" -> "Opus", etc.).
 pub fn model_name(ai: &str, id: &str) -> String {
-    let listed = match ai {
-        "claude" => crate::claude_live::models().into_iter().find(|(m, _)| m == id).map(|(_, n)| n),
-        "gemini" => antigravity::models().iter().find(|(m, _)| m == id).map(|(_, n)| n.clone()),
-        "chatgpt" => codex::models().into_iter().find(|(m, _)| m == id).map(|(_, n)| n),
-        "cursor" => cursor::models().into_iter().find(|(m, _)| m == id).map(|(_, n)| n),
-        "opencode" => Some(opencode::model_name(id)),
-        _ => None,
+    let models = match ai {
+        "claude" => crate::claude_live::models(),
+        "gemini" => antigravity::models(),
+        "chatgpt" => codex::models(),
+        "cursor" => cursor::models(),
+        "opencode" => return opencode::model_name(id),
+        _ => Vec::new(),
     };
-    listed.unwrap_or_else(|| {
+    models.into_iter().find(|(m, _)| m == id).map(|(_, n)| n).unwrap_or_else(|| {
         let mut c = id.chars();
         c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
     })

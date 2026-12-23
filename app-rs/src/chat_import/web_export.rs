@@ -197,18 +197,14 @@ fn chatgpt(v: &Value, whole: bool, pictures: &mut Pictures) -> Option<Thread> {
             _ => {}
         }
     }
-    if first.is_empty() {
-        return None;
-    }
-    let found = Found {
-        name: name_or(v.str("title").filter(|t| *t != "New chat"), &first),
-        origin: "ChatGPT".into(),
-        ai: "chatgpt".into(),
-        project: None,
-        updated: time_of(&v["update_time"]).or(time_of(&v["create_time"])).unwrap_or(0.0),
-        session: None,
-        id,
-    };
+    imported(v.str("title").filter(|t| *t != "New chat"), &first, ("ChatGPT", "chatgpt"), [&v["update_time"], &v["create_time"]], id, log)
+}
+
+/// The conversation as the import lists it; none when its user never said anything.
+fn imported(name: Option<&str>, first: &str, (origin, ai): (&str, &str), times: [&Value; 2], id: String, log: Log) -> Option<Thread> {
+    if first.is_empty() { return None; }
+    let updated = times.into_iter().find_map(time_of).unwrap_or(0.0);
+    let found = Found { name: name_or(name, first), origin: origin.into(), ai: ai.into(), project: None, updated, session: None, id };
     Some(Thread { found, events: log.finish() })
 }
 
@@ -262,17 +258,5 @@ fn claude(v: &Value, whole: bool) -> Option<Thread> {
             }
         }
     }
-    if first.is_empty() {
-        return None;
-    }
-    let found = Found {
-        name: name_or(v.str("name"), &first),
-        origin: "Claude".into(),
-        ai: "claude".into(),
-        project: None,
-        updated: time_of(&v["updated_at"]).or(time_of(&v["created_at"])).unwrap_or(0.0),
-        session: None,
-        id,
-    };
-    Some(Thread { found, events: log.finish() })
+    imported(v.str("name"), &first, ("Claude", "claude"), [&v["updated_at"], &v["created_at"]], id, log)
 }

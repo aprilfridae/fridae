@@ -753,17 +753,9 @@ pub fn uninstall_in(know: &Path) -> Result<(VaultSyncState, usize)> {
     Ok((cleared, removed))
 }
 
-struct BusyGuard;
-impl BusyGuard {
-    fn acquire() -> Self {
-        BUSY.set(true);
-        Self
-    }
-}
-impl Drop for BusyGuard {
-    fn drop(&mut self) {
-        BUSY.set(false);
-    }
+fn busy() -> paths::Lowers {
+    BUSY.set(true);
+    paths::Lowers(&BUSY)
 }
 
 fn status_payload(st: &VaultSyncState) -> Value {
@@ -867,7 +859,7 @@ pub fn handle(body: &Value) -> Value {
     match action.as_str() {
         "install" | "update" => {
             let _guard = lock(&OP_LOCK);
-            let _busy = BusyGuard::acquire();
+            let _busy = busy();
             set_last_error(None);
             let repo = body.str("repo");
             let branch = body.str("branch");
@@ -892,7 +884,7 @@ pub fn handle(body: &Value) -> Value {
         }
         "check" => {
             let _guard = lock(&OP_LOCK);
-            let _busy = BusyGuard::acquire();
+            let _busy = busy();
             set_last_error(None);
             let res = check_updates_in(&know);
             drop(_busy);
@@ -920,7 +912,7 @@ pub fn handle(body: &Value) -> Value {
         }
         "uninstall" => {
             let _guard = lock(&OP_LOCK);
-            let _busy = BusyGuard::acquire();
+            let _busy = busy();
             set_last_error(None);
             let res = uninstall_in(&know);
             drop(_busy);
@@ -972,7 +964,7 @@ pub fn start_watcher() {
                 if crate::extensions::job("vault", "vault-sync") && st.installed && st.auto_update && let Ok(checked) = check_updates_in(&know) {
                     let needs_update = checked.installed_sha.as_deref() != checked.latest_sha.as_deref();
                     if needs_update && let Some(latest_sha) = checked.latest_sha.clone() {
-                        let _busy = BusyGuard::acquire();
+                        let _busy = busy();
                         match install_or_update_in(&know, None, None, false, Some((latest_sha, checked.etag.clone()))) {
                             Ok((updated, report)) => {
                                 set_last_error(None);

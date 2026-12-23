@@ -226,41 +226,19 @@ fn send_file_stream(path: PathBuf, if_none_match: &str, accept_encoding: &str, r
     }
     if head_only {
         stream_resp(200, headers, Box::new(io::empty()), Some(len as usize))
-    } else if want_gzip {
-        headers.push(header("Content-Encoding", "gzip"));
-        if cacheable
-            && let Some(gz) = cached_static_bytes(&path, len, mtime_ns, &tag, &last_mod, true)
-        {
-            let gz_len = gz.len();
-            return stream_resp(200, headers, Box::new(ArcBytesReader { data: gz, pos: 0 }), Some(gz_len));
-        }
-        let Ok(file) = fs::File::open(&path) else { return media::missing() };
-        stream_resp(200, headers, Box::new(flate2::read::GzEncoder::new(file, flate2::Compression::new(6))), None)
     } else {
-        if cacheable && !sandbox
-            && let Some(raw) = cached_static_bytes(&path, len, mtime_ns, &tag, &last_mod, false)
-        {
-            let raw_len = raw.len();
-            return stream_resp(200, headers, Box::new(ArcBytesReader { data: raw, pos: 0 }), Some(raw_len));
+        if want_gzip { headers.push(header("Content-Encoding", "gzip")); }
+        let cached = if cacheable && (want_gzip || !sandbox) { cached_static_bytes(&path, len, mtime_ns, &tag, &last_mod, want_gzip) } else { None };
+        if let Some(bytes) = cached {
+            let size = bytes.len();
+            return stream_resp(200, headers, Box::new(Cursor::new(bytes)), Some(size));
         }
         let Ok(file) = fs::File::open(&path) else { return media::missing() };
-        stream_resp(200, headers, Box::new(file), Some(len as usize))
-    }
-}
-
-/// Zero-copy `Read` adapter over a shared `Arc<Vec<u8>>` for cached static assets (raw or pre-gzipped).
-struct ArcBytesReader {
-    data: Arc<Vec<u8>>,
-    pos: usize,
-}
-
-impl Read for ArcBytesReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let rem = &self.data[self.pos..];
-        let n = rem.len().min(buf.len());
-        buf[..n].copy_from_slice(&rem[..n]);
-        self.pos += n;
-        Ok(n)
+        if want_gzip {
+            stream_resp(200, headers, Box::new(flate2::read::GzEncoder::new(file, flate2::Compression::new(6))), None)
+        } else {
+            stream_resp(200, headers, Box::new(file), Some(len as usize))
+        }
     }
 }
 
@@ -269,8 +247,8 @@ struct CachedStatic {
     mtime_ns: u128,
     tag: String,
     last_mod: Option<String>,
-    raw: Option<Arc<Vec<u8>>>,
-    gz: Option<Arc<Vec<u8>>>,
+    raw: Option<Arc<[u8]>>,
+    gz: Option<Arc<[u8]>>,
 }
 
 const STATIC_CACHE_MAX_FILES: usize = 128;
@@ -284,7 +262,7 @@ fn static_cache_meta(path: &Path, len: u64, mtime_ns: u128) -> Option<(String, O
     (entry.len == len && entry.mtime_ns == mtime_ns).then(|| (entry.tag.clone(), entry.last_mod.clone()))
 }
 
-fn cached_static_bytes(path: &Path, len: u64, mtime_ns: u128, tag: &str, last_mod: &Option<String>, gzip: bool) -> Option<Arc<Vec<u8>>> {
+fn cached_static_bytes(path: &Path, len: u64, mtime_ns: u128, tag: &str, last_mod: &Option<String>, gzip: bool) -> Option<Arc<[u8]>> {
     {
         let cache = read_lock(&STATIC_CACHE);
         if let Some(entry) = cache.get(path)
@@ -309,15 +287,13 @@ fn cached_static_bytes(path: &Path, len: u64, mtime_ns: u128, tag: &str, last_mo
     {
         return None;
     }
-    let bytes = if gzip {
+    let bytes: Arc<[u8]> = if gzip {
         let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity((raw_bytes.len() / 3).max(512)), flate2::Compression::new(6));
-        io::Write::write_all(&mut enc, &raw_bytes).ok()?;
-        let mut out = enc.finish().ok()?;
-        out.shrink_to_fit();
-        Arc::new(out)
+        enc.write_all(&raw_bytes).ok()?;
+        enc.finish().ok()?
     } else {
-        Arc::new(raw_bytes)
-    };
+        raw_bytes
+    }.into();
     let mut cache = write_lock(&STATIC_CACHE);
     if cache.len() >= STATIC_CACHE_MAX_FILES && !cache.contains_key(path) {
         cache.clear();
@@ -1138,46 +1114,26 @@ fn post(path: &str, body: Value) -> Reply {
                 }
                 Err(e) => json_err(e),
             };
-            match text_of("action").as_str() {
-                "create" => {
-                    let raw_kind = body.str("kind");
-                    let is_shorts_kind = raw_kind.is_some_and(|k| k.trim().eq_ignore_ascii_case("shorts"));
-                    let kind_arg = if is_shorts_kind { Some("plain") } else { raw_kind };
-                    let want_shorts = body["shorts"].as_bool().or(is_shorts_kind.then_some(true));
-                    done(projects::create(&text_of("name"), body.str("parent"), flag("git"), kind_arg).and_then(|mut p| {
-                        if let Some(on) = want_shorts
-                            && let Some(made_path) = p.owned("path")
-                        {
-                            let note = p["note"].clone();
-                            p = projects::set_shorts(&made_path, on)?;
-                            p["note"] = note;
-                        }
-                        Ok(p)
-                    }))
+            // "shorts" is a kind of its own only in what is sent: a plain project with Shorts on
+            let is_shorts_kind = body.str("kind").is_some_and(|k| k.trim().eq_ignore_ascii_case("shorts"));
+            let kind_arg = if is_shorts_kind { Some("plain") } else { body.str("kind") };
+            let want_shorts = body["shorts"].as_bool().or(is_shorts_kind.then_some(true));
+            let with_shorts = |mut p: Value| -> Result<Value> {
+                if let Some(on) = want_shorts
+                    && let Some(made_path) = p.owned("path")
+                {
+                    let note = p["note"].clone();
+                    p = projects::set_shorts(&made_path, on)?;
+                    p["note"] = note;
                 }
-                "add" | "use" => {
-                    let act_name = text_of("action");
-                    let raw_kind = body.str("kind");
-                    let is_shorts_kind = raw_kind.is_some_and(|k| k.trim().eq_ignore_ascii_case("shorts"));
-                    let kind_arg = if is_shorts_kind { Some("plain") } else { raw_kind };
-                    let want_shorts = body["shorts"].as_bool().or(is_shorts_kind.then_some(true));
-                    let already_known = projects::known(&path);
+                Ok(p)
+            };
+            match text_of("action").as_str() {
+                "create" => done(projects::create(&text_of("name"), body.str("parent"), flag("git"), kind_arg).and_then(with_shorts)),
+                act @ ("add" | "use") => {
                     let dedicated_shorts = is_shorts_kind || (kind_arg != Some("game") && want_shorts == Some(true));
-                    let init_git = if act_name == "use" || already_known {
-                        body.flag("git")
-                    } else {
-                        body["git"].as_bool().unwrap_or(!dedicated_shorts)
-                    };
-                    done(projects::add_with_git(&path, kind_arg, init_git).and_then(|mut p| {
-                        if let Some(on) = want_shorts
-                            && let Some(added_path) = p.owned("path")
-                        {
-                            let note = p["note"].clone();
-                            p = projects::set_shorts(&added_path, on)?;
-                            p["note"] = note;
-                        }
-                        Ok(p)
-                    }))
+                    let git_unsaid = !dedicated_shorts && act == "add" && !projects::known(&path);
+                    done(projects::add_with_git(&path, kind_arg, body["git"].as_bool().unwrap_or(git_unsaid)).and_then(with_shorts))
                 }
                 "kind" => done(projects::set_kind(&path, &text_of("kind"))),
                 "shorts" => done(projects::set_shorts(&path, flag("on"))),
