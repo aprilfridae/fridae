@@ -2,7 +2,7 @@
 //! of T3's orchestrator_capabilities).
 
 use crate::prelude::*;
-use crate::app_mcp::{Call, Labels, Outcome, Summary, ToolDef, obj_schema, prop_str_max, tool_def, trim_opt_str};
+use crate::app_mcp::{Call, Outcome, ToolDef, obj_schema, prop_str_max, tool_def, trim_opt_str};
 use super::{READ_IDEM, ai_name, max_len, reads, words};
 
 /// How many models each AI shows when no `search` is given.
@@ -11,15 +11,11 @@ const SHORT: usize = 12;
 const FOUND: usize = 50;
 
 pub fn defs() -> Vec<ToolDef> {
-    vec![tool_def("fridae_capabilities", "Get AIs and models", "List AIs, models, efforts, accounts, and runtime modes for `chat_launch` and `chat_configure`. Short list. `search` finds others. Any catalog model works.", schema, READ_IDEM, reads, labels, handler)]
+    vec![tool_def("fridae_capabilities", "Get AIs and models", "List AIs, models, efforts, accounts, and runtime modes for `chat_launch` and `chat_configure`. Short list. `search` finds others. Any catalog model works.", schema, READ_IDEM, reads, |_| words("Get", "Getting", "Got", "AIs and models", "Got", "AI list", "AI lists"), handler)]
 }
 
 fn schema() -> Value {
     obj_schema(&[("search", prop_str_max(200, "Match model ids and labels. Replaces the short list."))], &[])
-}
-
-fn labels(_: &Object) -> (Labels, Summary) {
-    words("Get", "Getting", "Got", "AIs and models", "Got", "AI list", "AI lists")
 }
 
 /// The models to show: the first `SHORT`, or those matching `search` (id or label, any case); and how many are left out.

@@ -1262,7 +1262,8 @@ fn answer(path: &str, body: &Value) -> Option<Value> {
             json!({"ok": true, "commands": paths::set_allowed(&names, flag("allow"))})
         }
         "/api/settings-start" => ok_if(paths::answer_start_note(flag("take_file"))),
-        "/api/run-once" => ok_if(opencode::approve_once(&text_of("agent"), &text_of("command"))),
+        // (a refused command's card once offered to run it one time; in Full auto there is never one)
+        "/api/run-once" => ok_if(false),
         "/api/git" => projects::git(&text_of("path"), &text_of("action"), body),
         "/api/pick-files" => json!({"paths": promo::pick_files(&text_of("kind"))}),
         "/api/copy" => ok_if(textures::set_clipboard_text(&text_of("text"))),

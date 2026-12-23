@@ -482,7 +482,7 @@ fn claudes_and_opencodes_tool_server_gets_no_budget() {
     }
     // Claude's launch hands the entry on as it is, and OpenCode's server is given `send`'s own
     let servers = test_servers(true);
-    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None });
+    let launch = ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None });
     assert!(!launch.key().contains("RBXKIT_CALL_BUDGET") && !launch.key().contains("FRIDAE_TOOL_JOBS"));
     assert_eq!((crate::caps::call_budget("claude", true), crate::caps::call_budget("opencode", false)), (None, None));
     // and only agents on an AI that cuts calls off are told what "not finished yet" means
@@ -498,32 +498,23 @@ fn claudes_and_opencodes_tool_server_gets_no_budget() {
 }
 
 #[test]
-fn gemini_is_told_how_commands_are_answered_on_the_path_it_runs_on_and_that_it_can_make_images() {
-    // a process per message outside Full auto: a command is refused by the app's rule and the turn carries on
-    let turn = running_text("gemini", false, false, true);
-    assert!(turn.contains("Shell commands are refused in\nthis mode") && turn.contains("your turn carries on") && turn.contains("use the tools"), "{turn}");
-    assert!(!turn.contains("a refused step ends your turn"), "no longer true of a command: {turn}");
-    // its kept process: each command is asked about; Full auto and the other AIs: as before
-    assert!(running_text("gemini", false, true, true).contains("shown to the user, who may let that"));
-    assert_eq!(running_text("chatgpt", false, false, true), OTHER_AI_PROMPT);
-    // Full auto, on either path and for ChatGPT too: commands run, and it is never told they are refused
-    for (kind, kept) in [("gemini", false), ("gemini", true), ("chatgpt", false)] {
-        let t = running_text(kind, true, kept, true);
+fn other_ais_are_told_commands_run_and_gemini_that_it_can_make_images() {
+    // commands run, and it is never told they are refused
+    for kind in ["gemini", "chatgpt"] {
+        let t = running_text(kind, true);
         assert!(t.starts_with(OTHER_AI_FULL_PROMPT) && t.contains("shell commands") && t.contains("Run commands yourself"), "{t}");
         assert!(!t.to_lowercase().contains("refused") && !t.contains("never try"), "{t}");
     }
     // every Gemini chat: its own image tool, and the way into the project
-    for (full, kept) in [(false, false), (false, true), (true, false)] {
-        let t = running_text("gemini", full, kept, true);
-        assert!(t.contains("generate_image") && t.contains("rbx_image") && t.contains("`keep`"), "{t}");
-        assert!(t.contains("Your own generate_image tool works here"), "{t}");
-        // the user switched image generation off for agents: told so, and not to use its own tool
-        let off = running_text("gemini", full, kept, false);
-        assert!(off.contains("The user has switched off image generation for agents") && off.contains("Do not use your own generate_image tool"), "{off}");
-        assert!(!off.contains("generate_image tool works here"), "{off}");
-        assert!(off.starts_with(&t[..40]), "the rest of how it runs is the same");
-    }
-    assert!(!running_text("chatgpt", false, false, false).contains("generate_image"));
+    let t = running_text("gemini", true);
+    assert!(t.contains("generate_image") && t.contains("rbx_image") && t.contains("`keep`"), "{t}");
+    assert!(t.contains("Your own generate_image tool works here"), "{t}");
+    // the user switched image generation off for agents: told so, and not to use its own tool
+    let off = running_text("gemini", false);
+    assert!(off.contains("The user has switched off image generation for agents") && off.contains("Do not use your own generate_image tool"), "{off}");
+    assert!(!off.contains("generate_image tool works here"), "{off}");
+    assert!(off.starts_with(&t[..40]), "the rest of how it runs is the same");
+    assert!(!running_text("chatgpt", false).contains("generate_image"));
     // every AI is told of the tool that makes images, what it costs and what it is not for
     for word in ["rbx_image", "Gemini plan", "a few considered\n  ones, never batches", "never another product's\n  characters", "`transparent: true`", "rbx_image uploads nothing; uploads\n  follow the guide's upload rules"] {
         assert!(SYSTEM_PROMPT.contains(word), "{word}");
@@ -921,33 +912,6 @@ fn stop_is_confirmed_a_turn_that_ignores_it_is_killed_after_the_wait_and_said() 
 }
 
 #[test]
-fn claudes_refused_compound_command_offers_the_program_that_is_missing() {
-    let allowed = vec!["git".to_string()];
-    let d = json!([{"tool_name": "Bash", "tool_input": {"command": "git status && rm -rf build"}}]);
-    let (card, note) = blocked_or_note(claude_blocked(&d, &allowed), &allowed);
-    assert_eq!(card.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["rm"]);
-    assert!(note.is_none(), "not the form line: rm is simply not allowed");
-    let d = json!([{"tool_name": "Bash", "tool_input": {"command": "./git status"}}]);
-    let (card, note) = blocked_or_note(claude_blocked(&d, &allowed), &allowed);
-    assert!(card.is_empty() && note.is_some(), "all allowed: it was the form");
-}
-
-#[test]
-fn claude_asks_about_the_tools_that_run_code_in_ask_me_and_offers_them_by_name() {
-    let hook = r#"{"hooks": {"PostToolUse": []}}"#;
-    let s: Value = serde_json::from_str(&claude_session_settings(Some(hook), false, &["git".into()]).unwrap()).unwrap();
-    assert_eq!(s["permissions"]["ask"], json!(["mcp__rbxkit__rbx_texture", "mcp__rbxkit__rbx_blender"]));
-    assert!(s["hooks"].is_object(), "the board's hook is kept beside them");
-    let s: Value = serde_json::from_str(&claude_session_settings(None, false, &["rbx_blender".into()]).unwrap()).unwrap();
-    assert_eq!(s["permissions"]["ask"], json!(["mcp__rbxkit__rbx_texture"]));
-    assert_eq!(claude_session_settings(None, true, &[]), None, "Full auto: they run as commands do");
-    assert_eq!(claude_session_settings(Some(hook), true, &[]).as_deref(), Some(json!({"hooks": {"PostToolUse": []}}).to_string().as_str()));
-    let d = json!([{"tool_name": "mcp__rbxkit__rbx_texture", "tool_input": {"code": "x = 1"}}, {"tool_name": "mcp__other__rbx_texture", "tool_input": {}}]);
-    let (card, _) = blocked_or_note(claude_blocked(&d, &[]), &[]);
-    assert_eq!(card, [crate::opencode::code_tool_card("rbx_texture")]);
-}
-
-#[test]
 fn claudes_deny_rules_are_absolute_on_every_system() {
     assert_eq!(claude_edit_rule("/Users/a/Documents/Fridae Studios/config.json", false, false), "Edit(//Users/a/Documents/Fridae Studios/config.json)");
     assert_eq!(claude_edit_rule("/Users/a/Documents/Fridae Studios/work/chats", true, false), "Edit(//Users/a/Documents/Fridae Studios/work/chats/**)");
@@ -975,7 +939,7 @@ fn claude_may_not_read_where_a_sign_in_or_a_key_is_kept() {
     assert_eq!(claude_rule("Read", r"C:\Users\a\AppData\Fridae Studios\github", true, true), "Read(//c/Users/a/AppData/Fridae Studios/github/**)");
     // and they reach Claude Code as deny rules (held in bypass mode too)
     let servers = json!({});
-    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, full: true, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None };
+    let s = ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &denied, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None };
     let args: Vec<String> = ClaudeLaunch::new(&s).args.iter().map(|a| a.to_string_lossy().to_string()).collect();
     let at = args.iter().position(|a| a == "--disallowedTools").unwrap();
     assert!(args[at..].contains(&claude_rule("Read", &crate::github::folder().display().to_string(), true, cfg!(windows))));
@@ -2219,7 +2183,7 @@ fn a_chat_in_its_own_worktree_works_in_its_copy_until_it_is_deleted_or_moved() {
     assert_eq!(a.work_folder().as_deref(), Some(here.as_str()), "its AI works in the copy");
     assert_eq!(Writer::of(&a.lock()).folder, Some(PathBuf::from(&here)), "Claude runs there and finds its sessions there");
     assert_eq!(a.project().as_deref(), Some(project.as_str()), "and the chat stays in the project: its board, notes and rules");
-    let prompt = a.build_turn_prompt(&Ask::default(), "claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false);
+    let prompt = a.build_turn_prompt("claude", "", Some(&project), None, None, None, &mut json!({}), Path::new(&here), false);
     assert!(prompt.contains(&format!("Its folder is your working directory: {here}")), "{prompt}");
     assert!(prompt.contains("THIS CHAT HAS ITS OWN GIT WORKTREE") && prompt.contains("`fridae/make-the-shop-cheaper`"));
     assert_eq!(a.tree_api("status")["status"]["branch"], "fridae/make-the-shop-cheaper");
@@ -2960,7 +2924,7 @@ fn with_toolbox<T>(url: &str, f: impl FnOnce() -> T) -> T {
 
 fn toolbox_claude_launch() -> ClaudeLaunch {
     let servers = json!({"rbxkit": {"command": "python", "args": ["mcp.py"]}});
-    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], full: false, prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None })
+    ClaudeLaunch::new(&ClaudeSettings { config_dir: None, exe: std::path::Path::new("/bin/claude"), mcp_config: std::path::Path::new("/work/agent-tools/c1.json"), servers: &servers, allowed: &[], denied: &[], prompt: "p", prompt_file: std::path::Path::new("/work/agent-tools/c1.prompt.md"), kit: std::path::Path::new("/kit"), project: None, model: None, effort: None, work: std::path::Path::new("/work"), keys_on: false, settings: None })
 }
 
 /// Windows takes at most 32,767 characters on a command line, and a Studio turn's instructions with the overnight
@@ -3152,12 +3116,10 @@ fn cursor_per_message_gets_the_toolbox_with_no_key_on_disk() {
     for f in walk_files(&ws).into_iter().chain(walk_files(&cursor::config_dir())) {
         assert!(!fs::read_to_string(&f).unwrap_or_default().contains(&raw), "{}", f.display());
     }
-    // its tools are on Cursor's allow list, on both paths (one settings file)
+    // its tools are on Cursor's allow list
     let rules: Value = serde_json::from_str(&fs::read_to_string(cursor::config_dir().join("cli-config.json")).unwrap()).unwrap();
     assert!(rules["permissions"]["allow"].as_array().unwrap().contains(&json!("Mcp(fridae:*)")), "{rules}");
     assert!(l[0].4.contains("fridae_toolbox_instructions") && !l[0].4.contains("tool_search"), "{}", l[0].4);
-    // the kept process is handed the toolbox once, over its protocol
-    assert!(l[0].0.contains("http://127.0.0.1:4567/mcp") && !l[0].0.contains(&raw));
     crate::app_mcp::keys::global().revoke_chat(&a.id);
 }
 
@@ -3350,19 +3312,10 @@ fn compact_is_refused_while_working_before_a_conversation_and_where_the_ai_canno
         g.st.lock().unwrap().commands = Some(vec!["compact".into()]);
         assert!(g.compact_ask("manual").is_ok());
     }
-    // Cursor: its `/compress` goes over its kept process alone; `cursor-agent -p` would take it as words
+    // Cursor: `cursor-agent -p` would take its `/compress` as words
     let cur = chat_on_first("c-compact-cursor-print");
     cur.st.lock().unwrap().ai = Some("cursor".into());
-    if !kept_wanted("cursor") && !per_turn_forced("cursor") {
-        assert_eq!(cur.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT), "a process per message");
-    }
-    cur.st.lock().unwrap().kept_asked = true;
-    cur.st.lock().unwrap().last_ask = Ask { full: true, ..Ask::default() };
-    if cur.live_allowed() {
-        assert_eq!(cur.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT), "Full auto runs a process per message");
-        cur.st.lock().unwrap().last_ask = Ask::default();
-        assert_eq!(cur.compact_ask("manual").map(|(c, _)| c), Ok("/compress"));
-    }
+    assert_eq!(cur.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT));
     // a chat that can: the chat's last settings, marked as the compaction it is, shown as nothing but its row
     a.st.lock().unwrap().session = Some("s1".into());
     a.st.lock().unwrap().last_ask = Ask { model: Some("sonnet".into()), full: true, ..Ask::default() };
@@ -3374,7 +3327,7 @@ fn compact_is_refused_while_working_before_a_conversation_and_where_the_ai_canno
     assert_eq!(a.compact_ask("manual").err(), Some(COMPACT_BUSY));
     assert!(a.busy());
     // (no turn was sent for these, so nothing lets go of them: they must not hold agent slots other tests need)
-    for c in [&a, &g, &cur] {
+    for c in [&a, &g] {
         c.st.lock().unwrap().phase = TurnPhase::Idle;
     }
 }
@@ -3413,19 +3366,6 @@ fn a_compaction_is_the_ais_command_alone_with_no_message_shown_and_its_row_open(
     assert!(st.sent.is_none(), "nothing to send again on another account");
     assert!(st.last_ask.autopilot && st.autopilot_left == 3, "the chat's settings and allowance are as they were");
     assert!(st.compact_turn.is_some());
-    drop(st);
-    // Cursor: its own `/compress`
-    let c = chat_on_first("c-compact-cursor");
-    c.st.lock().unwrap().ai = Some("cursor".into());
-    c.st.lock().unwrap().kept_asked = true; // (over its kept process only)
-    if c.live_allowed() {
-        let l = compaction_launches(&c, "manual");
-        assert_eq!(l.len(), 1);
-        assert_eq!(l[0].4, "/compress");
-    } else {
-        // (no kept Cursor process here, e.g. on Windows: it says it cannot)
-        assert_eq!(c.compact_ask("manual").err(), Some(crate::acp::NO_COMPACT));
-    }
 }
 
 #[test]
@@ -4344,7 +4284,7 @@ fn live_thinking_deltas_stream_ephemerally_and_persist_once_as_thinking() {
     let persisted: Vec<_> = a.st.lock().unwrap().log.iter().filter(|e| e["kind"] == "thinking").cloned().collect();
     assert_eq!(persisted.len(), 1, "thinking must persist exactly once in st.log: {persisted:?}");
     assert_eq!(persisted[0]["text"], "Plan A");
-    let st_json: Value = serde_json::from_str(&claude_launch_settings(None, true, &[])).unwrap();
+    let st_json: Value = serde_json::from_str(&claude_launch_settings(None)).unwrap();
     assert_eq!(st_json["showThinkingSummaries"], true);
     crate::app_mcp::drop_chat(&a);
 }
@@ -4366,14 +4306,10 @@ fn spent_current_account_switches_proactively_and_chat_rename_keeps_gemini_key()
         servers,
         model: Some("gemini-3-pro"),
         effort: None,
-        full: false,
-        kit: std::path::Path::new("/kit"),
-        work: &dir,
         protected: &[],
         hidden_in: &[],
         pictures: None,
         jobs: None,
-        allowed: &[],
         guarded: &guarded,
         keys_on: false,
         home: &dir,

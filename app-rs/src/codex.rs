@@ -1,4 +1,4 @@
-//! ChatGPT via OpenAI's headless `codex exec` CLI (`--json`, `-c sandbox_mode="workspace-write"` in Ask me,
+//! ChatGPT via OpenAI's headless `codex exec` CLI (`--json`,
 //! `--dangerously-bypass-approvals-and-sandbox` in Full auto / Studio).
 //!
 //! Tool servers and Fridae's toolbox are passed per-turn via `-c` overrides rather than workspace files.
@@ -146,9 +146,7 @@ fn add_servers(cmd: &mut Command, servers: &Value, toolbox: Option<&crate::app_m
 
 /// Builds the `codex exec` (or `codex exec resume`) command for one turn in `workspace` with per-turn `-c` MCP overrides.
 ///
-/// Uses `-c sandbox_mode="workspace-write"` in Ask me (so both `exec` and `exec resume` accept it — `exec resume`
-/// rejects `--sandbox`), and `--dangerously-bypass-approvals-and-sandbox` in Full auto / Studio. Options always precede
-/// positional `[SESSION_ID]` and `-` (stdin prompt).
+/// Runs with `--dangerously-bypass-approvals-and-sandbox` (Full auto, the only mode). Options always precede positional `[SESSION_ID]` and `-` (stdin prompt).
 #[allow(clippy::too_many_arguments)]
 pub fn command(
     exe: &Path,
@@ -157,7 +155,6 @@ pub fn command(
     thread: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
-    full: bool,
     toolbox: Option<&crate::app_mcp::Wire>,
     images: &[PathBuf],
 ) -> Command {
@@ -167,12 +164,7 @@ pub fn command(
     if thread.is_some() {
         cmd.arg("resume");
     }
-    cmd.args(["--json", "--skip-git-repo-check"]);
-    if full {
-        cmd.arg("--dangerously-bypass-approvals-and-sandbox");
-    } else {
-        cmd.args(["-c", "sandbox_mode=\"workspace-write\""]);
-    }
+    cmd.args(["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]);
     if let Some(model) = model {
         cmd.args(["--model", model]);
     }
@@ -198,13 +190,11 @@ pub fn app_server_command(
     exe: &Path,
     workspace: &Path,
     servers: &Value,
-    full: bool,
     toolbox: Option<&crate::app_mcp::Wire>,
 ) -> Command {
     unwrite_servers(workspace);
     let mut cmd = Command::new(exe);
-    cmd.args(["app-server", "--stdio"]);
-    cmd.args(["-c", if full { "sandbox_mode=\"danger-full-access\"" } else { "sandbox_mode=\"workspace-write\"" }]);
+    cmd.args(["app-server", "--stdio", "-c", "sandbox_mode=\"danger-full-access\""]);
     add_servers(&mut cmd, servers, toolbox);
     cmd.current_dir(workspace);
     cmd
@@ -512,11 +502,10 @@ mod tests {
         fs::create_dir_all(&ws).unwrap();
         let w = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-codex-raw".into(), deferred: false };
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
-        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, Some(&w), &[]);
+        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, Some(&w), &[]);
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(!args.iter().any(|a| a == "--trust"));
         for want in [
-            "sandbox_mode=\"workspace-write\"",
             "mcp_servers.fridae.url=\"http://127.0.0.1:5/mcp\"",
             "mcp_servers.fridae.bearer_token_env_var=\"FRIDAE_MCP_KEY\"",
             "mcp_servers.fridae.tool_timeout_sec=3900",
@@ -531,7 +520,7 @@ mod tests {
             let at = args.iter().position(|a| a == want).unwrap_or_else(|| panic!("{want} in {args:?}"));
             assert_eq!(args[at - 1], "-c");
         }
-        assert!(!args.iter().any(|a| a == "--sandbox" || a == "--dangerously-bypass-approvals-and-sandbox"), "{args:?}");
+        assert!(!args.iter().any(|a| a == "--sandbox"), "{args:?}");
         assert!(args.iter().any(|a| a.starts_with("developer_instructions=") && a.contains("Ordinary coding tasks need no Fridae tools.")));
         assert!(!args.iter().any(|a| a.contains("k-codex-raw")), "the key is never an argument");
         let env: Vec<(String, Option<String>)> = cmd.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string()))).collect();
@@ -539,7 +528,7 @@ mod tests {
         assert!(!ws.join(".codex").join("config.toml").exists(), "nothing is written in the workspace");
         assert!(args.iter().any(|a| a == "mcp_servers.rbxkit.command=\"python3\""), "{args:?}");
         // without the toolbox: none of it
-        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, false, None, &[]);
+        let cmd = command(Path::new("/bin/codex"), &ws, &servers, None, None, None, None, &[]);
         assert!(!cmd.get_args().any(|a| a.to_string_lossy().contains("fridae")));
         assert!(!cmd.get_envs().any(|(k, _)| k == "FRIDAE_MCP_KEY"));
         let _ = fs::remove_dir_all(&ws);
@@ -551,7 +540,7 @@ mod tests {
         let _ = fs::remove_dir_all(&ws);
         fs::create_dir_all(&ws).unwrap();
         let img = ws.join("shot.png");
-        let cmd = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), Some("gpt-6.2-sol"), Some("high"), true, None, std::slice::from_ref(&img));
+        let cmd = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), Some("gpt-6.2-sol"), Some("high"), None, std::slice::from_ref(&img));
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(!args.iter().any(|a| a == "--trust"));
         assert_eq!(&args[..2], ["exec", "resume"]);
@@ -561,12 +550,6 @@ mod tests {
         let img_at = args.iter().position(|a| a == "-i").expect("-i flag");
         assert_eq!(args[img_at + 1], img.to_string_lossy());
         assert_eq!(&args[args.len() - 2..], ["sess-42", "-"], "session id and stdin dash come last: {args:?}");
-        // Ask me resume uses -c sandbox_mode="workspace-write" instead of --sandbox
-        let ask = command(Path::new("/bin/codex"), &ws, &json!({}), Some("sess-42"), None, None, false, None, &[]);
-        let ask_args: Vec<String> = ask.get_args().map(|a| a.to_string_lossy().to_string()).collect();
-        assert!(ask_args.contains(&"sandbox_mode=\"workspace-write\"".to_string()), "{ask_args:?}");
-        assert!(!ask_args.contains(&"--sandbox".to_string()), "{ask_args:?}");
-        assert_eq!(&ask_args[ask_args.len() - 2..], ["sess-42", "-"]);
         let _ = fs::remove_dir_all(&ws);
     }
 
@@ -627,7 +610,7 @@ mod tests {
         fs::create_dir_all(&ws).unwrap();
         let w = crate::app_mcp::Wire { url: "http://127.0.0.1:9/mcp".into(), raw: "k-as-raw".into(), deferred: false };
         let servers = json!({"rbxkit": {"command": "python3", "args": ["mcp.py"]}});
-        let cmd = app_server_command(Path::new("/bin/codex"), &ws, &servers, true, Some(&w));
+        let cmd = app_server_command(Path::new("/bin/codex"), &ws, &servers, Some(&w));
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
         assert_eq!(&args[..2], ["app-server", "--stdio"]);
         assert!(args.contains(&"sandbox_mode=\"danger-full-access\"".to_string()), "{args:?}");

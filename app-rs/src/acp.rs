@@ -1,4 +1,4 @@
-//! Agent Client Protocol (ACP, JSON-RPC 2.0 over stdio, protocol v1) client for kept-open processes (`agy acp`, `cursor-agent acp`).
+//! Agent Client Protocol (ACP, JSON-RPC 2.0 over stdio, protocol v1) client for Gemini's kept-open process (`agy acp`).
 //!
 //! Handles initialize/session lifecycle, permission gating (`decide`), turn update translation (`Turn`), and cancellation.
 
@@ -7,51 +7,32 @@ use std::{path::Component, sync::Weak};
 use crate::prelude::*;
 use crate::{
     antigravity::{self, Out},
-    live::{Line, Live, flush_thought, push_blocked, push_tool_out, push_unique, under_key},
+    live::{Line, Live, flush_thought, push_tool_out, push_unique, under_key},
     opencode, usage,
 };
 
 /// ACP protocol version supported by Fridae.
 pub const PROTOCOL: u64 = 1;
-/// Whether Fridae auto-approves allowed shell commands in Ask me for Gemini ACP.
-pub const COMMANDS_BY_APP: bool = false;
-/// Whether `agy acp` prompts before out-of-workspace reads (gating web fetches).
-pub const READS_ASKED: bool = true;
-/// Compaction slash commands and fallback notice.
+/// Compaction slash command and fallback notice.
 pub const COMPACT: &str = "/compact";
-pub const CURSOR_COMPACT: &str = "/compress";
 pub const NO_COMPACT: &str = "This AI can't compact its chat.";
 
 const WRITERS: &[&str] = &["write_file"];
 const READERS: &[&str] = &["read_file"];
-const OWN_FOLDER_ONLY: &[&str] = &["generate_image"];
 const STOPPED_THERE: &str = "Gemini stopped there.";
 const TOOLBOX_TIMEOUT_SECONDS: u64 = 3900;
 const COMMANDS_WAIT: Duration = millis(if cfg!(test) { 300 } else { 3000 });
 const RESUME_AGAIN: Duration = millis(if cfg!(test) { 150 } else { 1000 });
 const GEMINI_RENEWED: &str = "Gemini could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Gemini's replies, without tool steps).";
 const LOST_CONVERSATION: &str = "Gemini could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.";
-const CURSOR_RENEWED: &str = "Cursor could not find this chat's earlier conversation, so it started a new one, which was handed the chat so far as text (the user's messages and Cursor's replies, without tool steps).";
-const CURSOR_LOST: &str = "Cursor could not find this chat's earlier conversation, so it started a new one and does not remember the chat so far. Tell it again what matters.";
-
-/// Which ACP agent backs a kept process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Agent {
-    #[default]
-    Agy,
-    Cursor,
-}
-
 // ------------------------------------------------------------------ the gate
 
 /// Per-turn permission policy for ACP `session/request_permission` decisions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rules {
-    pub full: bool,
     pub agent_id: String,
     pub servers: Vec<String>,
-    pub writes: Vec<PathBuf>,
-    pub reads: Vec<PathBuf>,
+    pub workspace: PathBuf,
     pub protected: Vec<PathBuf>,
     pub hidden_in: Vec<PathBuf>,
     pub secrets: Vec<PathBuf>,
@@ -125,25 +106,19 @@ fn inside(p: &Path, dir: &Path) -> bool {
 fn low(p: &Path) -> String { paths::compare_key(p) }
 fn under(p: &str, q: &str) -> bool { under_key(p, q) }
 
-fn never_written(p: &Path, rules: &Rules, holding: bool) -> bool {
+/// Whether `p` is a protected place, lies in one or holds one.
+fn never_written(p: &Path, rules: &Rules) -> bool {
     let lp = low(p);
     let places: Vec<String> = rules.protected.iter().map(|q| low(&paths::real_as_far_as_exists(q))).collect();
-    if places.iter().any(|q| under(&lp, q) || (holding && under(q, &lp))) { return true; }
+    if places.iter().any(|q| under(&lp, q) || under(q, &lp)) { return true; }
     rules.hidden_in.iter().any(|h| {
         let lh = low(&paths::real_as_far_as_exists(h));
         if lh.is_empty() { return false; }
-        if holding && under(&lh, &lp) { return true; }
+        if under(&lh, &lp) { return true; }
         match Path::new(&lp).strip_prefix(&lh).ok().and_then(|rest| rest.components().next()) {
             Some(Component::Normal(first)) => first.to_string_lossy().starts_with('.') || first == "library",
             _ => false,
         }
-    })
-}
-
-fn ask_me_never(p: &Path) -> Option<&'static str> {
-    p.components().find_map(|c| {
-        let name = c.as_os_str().to_string_lossy().to_lowercase();
-        paths::ASK_ME_NEVER_UNDER.iter().copied().find(|n| *n == name)
     })
 }
 
@@ -224,21 +199,8 @@ fn server_tool<'a>(name: &'a str, servers: &'a [String]) -> Option<(&'a str, &'a
         .filter(|(server, tool)| *server != "rbxkit" || tool.starts_with("rbx_"))
 }
 
-fn once_card(agent_id: &str, text: &str, reason: &str) -> Out {
-    let no = opencode::not_offered(text);
-    let card = vec![json!({"command": text, "shown": opencode::visible(text), "reason": reason, "once": no.is_none(), "no_once": no})];
-    opencode::note_refused(agent_id, &card);
-    Out::Refused(card)
-}
-
-fn lookup_text(tool: &Value) -> String {
-    let raw = &tool["rawInput"];
-    let what = ["Url", "url", "query", "Query"].iter().find_map(|k| raw[*k].as_str()).owned().unwrap_or_else(|| raw.to_string());
-    format!("web lookup: {}", clamp_chars(&what, 250))
-}
-
-/// Evaluates an ACP `session/request_permission` `toolCall` against `rules` and `allowed` programs.
-pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) -> Verdict {
+/// Evaluates an ACP `session/request_permission` `toolCall` against `rules`.
+pub fn decide(tool: &Value, rules: &Rules, session: &str) -> Verdict {
     let nope = |m: String| Verdict::refuse(format!("{m} {STOPPED_THERE}"));
     if !tool.is_object() || tool.str("toolCallId").is_none_or(str::is_empty) {
         return nope("Gemini asked to do something Fridae could not read, so it was refused.".into());
@@ -250,27 +212,16 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
     if kind == "switch_mode" {
         return nope(format!("Gemini asked to change how it asks before its steps (\"{what}\"), which Fridae never lets it, so it was refused."));
     }
-    if let Some((server, t)) = server_tool(name, &rules.servers) {
-        if let Some(code) = opencode::RUNS_CODE.iter().find(|c| server == "rbxkit" && t == **c).filter(|c| !rules.full && !allowed.iter().any(|a| a == **c)) {
-            return Verdict {
-                allow: false,
-                outs: vec![Out::Blocked(vec![opencode::code_tool_card(code)])],
-                note: Some(format!("[Fridae did not run {code} in your last turn, and the turn ended there: it runs code, as a command does, and the user has not allowed it. The user was shown it and may allow it. Do not try it another way.]")),
-            };
-        }
-        return Verdict::allow();
-    }
-    if (OWN_FOLDER_ONLY.contains(&name) || (name == "invoke_subagent" && raw["TypeName"] == "image-generator")) && !rules.images {
+    if server_tool(name, &rules.servers).is_some() { return Verdict::allow(); }
+    if (name == "generate_image" || (name == "invoke_subagent" && raw["TypeName"] == "image-generator")) && !rules.images {
         return nope("Gemini asked to generate an image, which you have switched off for agents in Setup, Images (\"Agents may generate images with Gemini\"), so it was refused.".into());
     }
-    let command = raw.str("CommandLine");
-    let is_command = command.is_some() || kind == "execute" || name == "run_command";
     let writes = matches!(kind, "edit" | "delete" | "move") || WRITERS.contains(&name);
     let reads = !writes && (matches!(kind, "read" | "search") || READERS.contains(&name));
-    let named = named_paths(tool, rules.full.then(|| rules.writes.first().map(PathBuf::as_path)).flatten());
+    let named = named_paths(tool, Some(&rules.workspace));
     let scratch = rules.agent_dir.join("brain").join(session);
     let own_scratch = |p: &Path| !session.is_empty() && session.is_plain("-") && inside(p, &scratch);
-    let own = |p: &Path| !own_scratch(p) && never_written(p, rules, true);
+    let own = |p: &Path| !own_scratch(p) && never_written(p, rules);
     let secret = |p: &Path| {
         let lp = low(p);
         !own_scratch(p) && rules.secrets.iter().map(|q| low(&paths::real_as_far_as_exists(q))).any(|q| under(&lp, &q) || (kind == "search" && under(&q, &lp)))
@@ -278,75 +229,18 @@ pub fn decide(tool: &Value, rules: &Rules, session: &str, allowed: &[String]) ->
     if let Ok(found) = &named && let Some(p) = found.iter().find(|p| secret(p)) {
         return nope(format!("Gemini tried to use {}, where Fridae keeps a sign-in or a key, which no AI may read or change, so it was refused.", p.display()));
     }
-    if is_command {
-        if rules.full { return Verdict::allow(); }
-        let Some(command) = command.nonblank() else {
-            return nope(format!("Gemini asked to run a command Fridae could not read (\"{what}\"), so it was refused."));
-        };
-        let request = [command.to_string()];
-        if opencode::take_once(&rules.agent_id, "shell", &request, if COMMANDS_BY_APP { allowed } else { &[] }) {
-            return Verdict::allow();
-        }
-        let d = opencode::decide("shell", &request, allowed);
-        if d.once && COMMANDS_BY_APP { return Verdict::allow(); }
-        let mut outs = Vec::new();
-        if d.once {
-            outs.push(once_card(&rules.agent_id, command, "Fridae cannot check how Gemini's own shell would run it, so on Gemini every command is asked about, also for programs you have allowed."));
-        }
-        if !d.blocked.is_empty() { outs.push(Out::Blocked(d.blocked)); }
-        if !d.refused.is_empty() {
-            opencode::note_refused(&rules.agent_id, &d.refused);
-            outs.push(Out::Refused(d.refused));
-        }
-        if outs.is_empty() {
-            outs.push(Out::Error(format!("Gemini tried to run a command that is not allowed here (\"{what}\"). {STOPPED_THERE}")));
-        }
-        return Verdict {
-            allow: false,
-            outs,
-            note: Some(format!("[Fridae did not run this command of your last turn, and the turn ended there: {}. The user was shown it and may allow it. Do not try it another way.]", clamp_chars(command, 300))),
-        };
-    }
+    if raw["CommandLine"].is_string() || kind == "execute" || name == "run_command" { return Verdict::allow(); }
     let Ok(paths) = named else {
         return nope(format!("Gemini asked to use \"{what}\" on a path Fridae could not check, so it was refused."));
     };
-    if rules.full && reads { return Verdict::allow(); }
+    if reads { return Verdict::allow(); }
     if writes && paths.is_empty() {
         return nope(format!("Gemini asked to change a file without saying which (\"{what}\"), so it was refused."));
     }
-    if (rules.full || writes) && let Some(p) = paths.iter().find(|p| own(p)) {
-        return nope(format!("Gemini tried to write {}, which no AI's file tools may change (Fridae's own files, hidden files in your home folder), so it was refused.", p.display()));
+    match paths.iter().find(|p| own(p)) {
+        Some(p) => nope(format!("Gemini tried to write {}, which no AI's file tools may change (Fridae's own files, hidden files in your home folder), so it was refused.", p.display())),
+        None => Verdict::allow(),
     }
-    if rules.full { return Verdict::allow(); }
-    if writes {
-        if let Some((p, n)) = paths.iter().filter(|p| !own_scratch(p)).find_map(|p| ask_me_never(p).map(|n| (p, n))) {
-            return nope(format!("Gemini tried to write {}, inside a {n} folder, which no file tool may change in Ask me (what is written there can run when an allowed program does), so it was refused.", p.display()));
-        }
-        return match paths.iter().find(|p| !(rules.writes.iter().any(|d| inside(p, d)) || own_scratch(p))) {
-            Some(p) => Verdict::refuse(format!("Gemini tried to write {}, which is outside this chat's folder, so it was refused. {STOPPED_THERE} In Ask me it writes only in the chat's own folder or its game.", p.display())),
-            None => Verdict::allow(),
-        };
-    }
-    if reads {
-        let may = |p: &Path| (rules.writes.iter().chain(&rules.reads).any(|d| inside(p, d)) && !never_written(p, rules, false)) || own_scratch(p);
-        if paths.is_empty() {
-            return nope(format!("Gemini asked to read something without saying where (\"{what}\"), so it was refused."));
-        }
-        return match paths.iter().find(|p| !may(p)) {
-            Some(p) => nope(format!("Gemini tried to read {}, which is outside this chat's folders, so it was refused.", p.display())),
-            None => Verdict::allow(),
-        };
-    }
-    if kind == "fetch" && paths.is_empty() {
-        if READS_ASKED { return Verdict::allow(); }
-        let text = lookup_text(tool);
-        if opencode::take_exact(&rules.agent_id, &text) { return Verdict::allow(); }
-        let card = once_card(&rules.agent_id, &text, "on this connection Gemini can read files anywhere on this computer without asking, so what it sends to the web is asked about each time.");
-        return Verdict { allow: false, outs: vec![card], note: Some("[Fridae did not let your last turn look something up on the web, and the turn ended there. The user was shown it and may allow it.]".into()) };
-    }
-    let plain_name = matches!(&raw["ImageName"], Value::Null) || raw.str("ImageName").is_some_and(|n| !n.contains(['/', '\\']) && !n.contains(".."));
-    if OWN_FOLDER_ONLY.contains(&name) && plain_name && paths.iter().all(|p| own_scratch(p)) { return Verdict::allow(); }
-    Verdict::refuse(format!("Gemini asked to use \"{what}\", which Fridae does not let it do in Ask me, so it was refused. {STOPPED_THERE} Ask again, and tell it to use the building tools."))
 }
 
 fn answer(options: &Value, allow: bool) -> Value {
@@ -380,13 +274,6 @@ fn mode_in(options: &Value) -> Option<&str> { config_value_in(options, "mode") }
 /// Translates one ACP turn's `session/update` notifications into normalized `Out` events.
 #[derive(Default)]
 pub struct Turn {
-    agent: Agent,
-    full: bool,
-    kinds: HashMap<String, String>,
-    commands: HashMap<String, String>,
-    named: HashSet<String>,
-    tools: HashMap<String, String>,
-    blocked: Vec<Value>,
     servers: Vec<String>,
     text: String,
     thought_buf: String,
@@ -408,10 +295,8 @@ pub struct Turn {
 }
 
 impl Turn {
-    #[cfg(test)]
-    pub fn new(servers: &[String], pictures: Option<&Path>) -> Turn { Turn::of(Agent::Agy, false, servers, pictures) }
-    pub fn of(agent: Agent, full: bool, servers: &[String], pictures: Option<&Path>) -> Turn {
-        Turn { agent, full, servers: servers.to_vec(), pictures: pictures.map(Path::to_path_buf), ..Default::default() }
+    pub fn new(servers: &[String], pictures: Option<&Path>) -> Turn {
+        Turn { servers: servers.to_vec(), pictures: pictures.map(Path::to_path_buf), ..Default::default() }
     }
     pub fn watch(&mut self, dir: PathBuf) { self.made.watch(dir); }
     pub fn tool_open(&self) -> bool { !self.open.is_empty() }
@@ -436,7 +321,7 @@ impl Turn {
         antigravity::pictures_in(&named.join("\n"))
     }
 
-    fn track_tool_status(&mut self, id: &str, status: &str, our_tool: Option<&str>, check_generated: bool, out: &mut Vec<Out>) {
+    fn track_tool_status(&mut self, id: &str, status: &str, our_tool: Option<&str>, out: &mut Vec<Out>) {
         match status {
             "completed" | "failed" => {
                 self.open.remove(id);
@@ -445,7 +330,7 @@ impl Turn {
                     let pictures = self.new_pictures();
                     if !pictures.is_empty() && status == "completed" { out.push(Out::Pictures(pictures)); }
                 }
-                if check_generated { self.generated(false, out); }
+                self.generated(false, out);
             }
             _ => {
                 self.open.insert(id.to_string());
@@ -458,13 +343,11 @@ impl Turn {
         let text = mem::take(&mut self.text);
         let flushed_before = mem::replace(&mut self.lead_flushed, false);
         if text.trim().is_empty() { return; }
-        if self.agent == Agent::Agy
-            && let Some(quota) = antigravity::quota_in_text(&text)
-        {
+        if let Some(quota) = antigravity::quota_in_text(&text) {
             self.quota_err.get_or_insert(quota);
             return;
         }
-        if !flushed_before && self.agent == Agent::Agy { out.push(Out::TextDelta(text.clone())); }
+        if !flushed_before { out.push(Out::TextDelta(text.clone())); }
         self.said = true;
         out.push(Out::Text(text.trim_end().to_string()));
     }
@@ -482,29 +365,23 @@ impl Turn {
                 if let Some(piece) = u["content"].str("text").filter(|_| u["content"]["type"] == "text") {
                     flush_thought(&mut self.thought_buf, &mut out);
                     self.began = true;
-                    antigravity::stream_text_delta(&mut self.text, &mut self.lead_flushed, piece, self.agent == Agent::Agy, &mut out);
+                    antigravity::stream_text_delta(&mut self.text, &mut self.lead_flushed, piece, &mut out);
                 }
             }
             "agent_thought_chunk" => {
                 let first = !mem::replace(&mut self.thought, true);
                 let piece = u["content"].str("text").or_else(|| u.str("content")).nonempty();
-                if self.agent == Agent::Cursor {
-                    self.flush(&mut out);
-                } else {
-                    if !self.text.is_empty() {
-                        self.flush_text(&mut out);
-                    }
-                    if first && piece.is_none() {
-                        out.push(Out::Starting("thinking"));
-                    }
+                if !self.text.is_empty() {
+                    self.flush_text(&mut out);
+                }
+                if first && piece.is_none() {
+                    out.push(Out::Starting("thinking"));
                 }
                 if let Some(p) = piece {
                     self.thought_buf.push_str(p);
                     out.push(Out::ThinkingDelta(p.to_string()));
                 }
             }
-            "tool_call" | "tool_call_update" if self.agent == Agent::Cursor => self.cursor_tool(u, &mut out),
-            "current_mode_update" if self.agent == Agent::Cursor => {}
             "tool_call" | "tool_call_update" => {
                 let Some(id) = u.str("toolCallId").nonempty() else { return out };
                 self.began = true;
@@ -522,7 +399,7 @@ impl Turn {
                         None => {}
                     }
                 }
-                self.track_tool_status(id, u.text("status"), ours.map(|(_, t)| t), true, &mut out);
+                self.track_tool_status(id, u.text("status"), ours.map(|(_, t)| t), &mut out);
             }
             "usage_update" => {
                 if let Some(used) = u["used"].as_u64() {
@@ -545,7 +422,7 @@ impl Turn {
             }
             "available_commands_update" => out.push(Out::Commands(command_names(u))),
             "config_option_update" => {
-                if self.agent != Agent::Cursor && mode_in(&u["configOptions"]).is_some_and(|m| m != "default") {
+                if mode_in(&u["configOptions"]).is_some_and(|m| m != "default") {
                     self.mode_lost = true;
                 }
                 if let Some(model) = reported_model(u) { out.push(Out::Model(model.into())); }
@@ -556,102 +433,38 @@ impl Turn {
         out
     }
 
-    fn cursor_tool(&mut self, u: &Value, out: &mut Vec<Out>) {
-        let Some(id) = u.str("toolCallId").nonempty() else { return };
-        self.began = true;
-        if self.seen.insert(id.to_string()) { self.flush(out); }
-        if let Some(k) = u.str("kind").nonempty() { self.kinds.insert(id.to_string(), k.to_string()); }
-        let raw = &u["rawInput"];
-        if let Some(c) = raw.str("command").nonblank() {
-            self.commands.insert(id.to_string(), c.to_string());
-        }
-        if let Some(tool) = raw.str("toolName").nonempty() {
-            let server = raw.str("providerIdentifier").or(raw.str("serverIdentifier")).unwrap_or("");
-            self.tools.insert(id.to_string(), if server.is_empty() { tool.to_string() } else { format!("mcp__{server}__{tool}") });
-        }
-        let ours = self.tools.get(id).and_then(|n| n.strip_prefix("mcp__")).and_then(|n| n.split_once("__")).filter(|(server, _)| self.servers.iter().any(|s| s == server)).map(|(_, tool)| tool.to_string());
-        if !self.named.contains(id) {
-            if let Some(name) = self.tools.get(id) {
-                self.named.insert(id.to_string());
-                out.push(Out::ToolArgs(name.clone(), raw["args"].clone()));
-            } else if let Some(label) = match self.kinds.get(id).map(String::as_str).unwrap_or("") {
-                "execute" => Some("run_command"),
-                "edit" => Some("Edit"),
-                "delete" => Some("Delete"),
-                "move" => Some("Move"),
-                "read" => Some("Read"),
-                "search" => Some("Grep"),
-                "fetch" => Some("WebFetch"),
-                _ => None,
-            } {
-                self.named.insert(id.to_string());
-                push_tool_out(out, label.into(), tool_detail(raw, u.str("title"), ""));
-            }
-        }
-        self.track_tool_status(id, u.text("status"), ours.as_deref(), false, out);
-    }
-
-    fn cursor_request(&mut self, tool: &Value) -> Verdict {
-        let id = tool.text("toolCallId");
-        let kind = tool.str("kind").or(self.kinds.get(id).map(String::as_str)).unwrap_or("");
-        if kind == "execute" && !self.full {
-            let titled = tool.str("title").map(str::trim).and_then(|t| t.strip_prefix('`')).and_then(|t| t.strip_suffix('`')).owned();
-            let command = self.commands.get(id).cloned().or(titled).unwrap_or_default();
-            let missing: Vec<String> = tool.items("content")
-                .filter_map(|c| c["content"].str("text")?.trim().strip_prefix("Not in allowlist:"))
-                .flat_map(|list| list.split(',').filter_map(paths::program_name))
-                .collect();
-            if !command.is_empty() {
-                for name in if missing.is_empty() { paths::program_name(&command).into_iter().collect() } else { missing } {
-                    push_blocked(&mut self.blocked, &name, &command);
-                }
-            }
-        }
-        self.refused = true;
-        self.began = true;
-        Verdict { allow: false, outs: Vec::new(), note: None }
-    }
-
     /// Translates the final `session/prompt` response into usage, error/stop events, and `Out::Finished`.
     pub fn finish(&mut self, answer: &Value) -> Vec<Out> {
         let mut out = Vec::new();
         self.flush(&mut out);
-        let cursor = self.agent == Agent::Cursor;
-        let label = if cursor { "Cursor" } else { "Gemini" };
-        if cursor && !self.blocked.is_empty() { out.push(Out::Blocked(mem::take(&mut self.blocked))); }
         if let Some(e) = answer.get("error") {
             let said = said_in(e);
             let msg = if signed_out(e) {
-                (if cursor { crate::cursor::SIGNED_OUT } else { antigravity::SIGNED_OUT }).to_string()
+                antigravity::SIGNED_OUT.to_string()
             } else if said.is_empty() {
-                format!("{label} could not run this message.")
+                "Gemini could not run this message.".to_string()
             } else {
-                format!("{label} could not run this message: {said}")
+                format!("Gemini could not run this message: {said}")
             };
             out.extend([Out::Failed(msg), Out::Finished]);
             return out;
         }
-        if !cursor && let Some(quota) = self.quota_err.take() {
+        if let Some(quota) = self.quota_err.take() {
             out.extend([Out::Failed(quota), Out::Finished]);
             return out;
         }
         let r = &answer["result"];
-        if cursor {
-            if self.began || self.thought { out.push(Out::Usage(usage::Turn::not_reported())); }
-        } else {
-            self.generated(true, &mut out);
-            if r["usage"].is_object() { out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"]))); }
-        }
+        self.generated(true, &mut out);
+        if r["usage"].is_object() { out.push(Out::Usage(usage::Turn::from_agy_acp(&r["usage"]))); }
         match r.text("stopReason") {
             "end_turn" => {
-                let empty = !self.said && !self.compacted && self.seen.is_empty() && (cursor || (!self.refused && !self.generated_pics));
-                if empty {
-                    out.push(Out::Error(format!("{label} ended this turn without saying anything.")));
+                if !(self.said || self.compacted || self.refused || self.generated_pics) && self.seen.is_empty() {
+                    out.push(Out::Error("Gemini ended this turn without saying anything.".into()));
                 }
             }
             "cancelled" => {}
-            "refusal" => out.push(Out::Failed(format!("{label} refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets."))),
-            other => out.push(Out::Error(format!("{label} stopped: {}.", if other.is_empty() { "no reason given" } else { other }))),
+            "refusal" => out.push(Out::Failed("Gemini refused this message: its usage limit was reached, or it would not answer. Try again once the limit resets.".into())),
+            other => out.push(Out::Error(format!("Gemini stopped: {}.", if other.is_empty() { "no reason given" } else { other }))),
         }
         out.push(Out::Finished);
         out
@@ -688,7 +501,6 @@ fn said_in(error: &Value) -> String {
 /// Launch/turn specification for a kept ACP process.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spec {
-    pub agent: Agent,
     pub cwd: PathBuf,
     pub servers: Value,
     pub model: Option<String>,
@@ -839,7 +651,6 @@ enum CallError {
 struct Client<'a> {
     live: &'a Arc<Live>,
     host: &'a mut dyn Host,
-    agent: Agent,
     commands: Option<Vec<String>>,
 }
 
@@ -858,15 +669,9 @@ impl Client<'_> {
         let id = self.live.next_request();
         if !self.send(&rpc_req(id, method, params)) { return Err(CallError::Closed); }
         let deadline = Instant::now() + secs(90);
-        let mut saw_replay = false;
         loop {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else { return Err(CallError::Closed) };
-            let wait = if method == "session/load" && saw_replay { left.min(secs(2)) } else { left };
-            let line = match rx.recv_timeout(wait) {
-                Ok(l) => l,
-                Err(mpsc::RecvTimeoutError::Timeout) if method == "session/load" && saw_replay => return Ok(json!({})),
-                Err(_) => return Err(CallError::Closed),
-            };
+            let Ok(line) = rx.recv_timeout(left) else { return Err(CallError::Closed) };
             let Some(m) = parse_rpc(line) else { continue };
             self.host.activity(false, false);
             if m["method"].is_string() {
@@ -874,10 +679,8 @@ impl Client<'_> {
                     self.refuse_request(&m);
                 } else if m["params"]["update"]["sessionUpdate"] == "available_commands_update" {
                     self.commands = Some(command_names(&m["params"]["update"]));
-                } else if self.agent == Agent::Agy && mode_in(&m["params"]["update"]["configOptions"]).is_some_and(|mode| mode != "default") && method == "session/set_config_option" {
+                } else if mode_in(&m["params"]["update"]["configOptions"]).is_some_and(|mode| mode != "default") && method == "session/set_config_option" {
                     return Err(CallError::Closed);
-                } else if method == "session/load" && m["method"] == "session/update" {
-                    saw_replay = true;
                 }
                 continue;
             }
@@ -901,10 +704,6 @@ impl Client<'_> {
         }
     }
 
-    fn mode_ok(&self, settled: &Value) -> bool {
-        self.agent == Agent::Cursor || !mode_in(&settled["configOptions"]).is_some_and(|m| m != "default")
-    }
-
     fn refuse_request(&self, m: &Value) {
         let reply = if m["method"] == "session/request_permission" {
             rpc_res(&m["id"], answer(&m["params"]["options"], false))
@@ -919,22 +718,21 @@ fn lost_session(error: &Value) -> bool {
     error.str("message").is_some_and(|m| m.contains("Failed to read session"))
 }
 
-fn cursor_lost(error: &Value) -> bool {
-    let said = said_in(error).to_lowercase();
-    said.contains("session") && said.contains("not found")
+/// Whether every step still asks (the mode the app needs), as far as the answer says.
+fn mode_ok(settled: &Value) -> bool {
+    mode_in(&settled["configOptions"]).is_none_or(|m| m == "default")
 }
 
 /// True if `text` is a lost/renewed conversation notice that should remain visible during compaction.
 pub fn is_conversation_notice(text: &str) -> bool {
-    matches!(text, GEMINI_RENEWED | LOST_CONVERSATION | CURSOR_RENEWED | CURSOR_LOST)
+    matches!(text, GEMINI_RENEWED | LOST_CONVERSATION)
 }
 
 /// Runs one turn on a kept ACP process (initializing/resuming if needed, then streaming `session/prompt`).
 pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fresh: Option<&str>, host: &mut dyn Host) -> End {
     let mut text = text;
     let rx = live.lines();
-    let cursor = spec.agent == Agent::Cursor;
-    let mut c = Client { live, host, agent: spec.agent, commands: None };
+    let mut c = Client { live, host, commands: None };
     let gone = |c: &mut Client, unfit: bool| {
         c.host.end();
         End { ended: true, unfit, background: false }
@@ -958,7 +756,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                     need_mode_check = true;
                 }
             }
-            if need_mode_check && !c.mode_ok(&settled) { return gone(&mut c, false); }
+            if need_mode_check && !mode_ok(&settled) { return gone(&mut c, false); }
             s
         }
         None => {
@@ -979,15 +777,14 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             if resume.is_some() { c.host.out(Out::Starting("resume")); }
             let mut opened = match resume {
                 Some(id) => {
-                    let mut tried = c.call(&rx, if cursor { "session/load" } else { "session/resume" }, place(Some(id)));
-                    if !cursor && matches!(&tried, Err(CallError::Rpc(e)) if !signed_out(e)) {
+                    let mut tried = c.call(&rx, "session/resume", place(Some(id)));
+                    if matches!(&tried, Err(CallError::Rpc(e)) if !signed_out(e)) {
                         sleep(RESUME_AGAIN);
                         tried = c.call(&rx, "session/resume", place(Some(id)));
                     }
                     match tried {
-                        Err(CallError::Rpc(e)) if if cursor { cursor_lost(&e) } else { lost_session(&e) } => {
-                            let (renewed, lost) = if cursor { (CURSOR_RENEWED, CURSOR_LOST) } else { (GEMINI_RENEWED, LOST_CONVERSATION) };
-                            c.host.out(Out::Error(if let Some(first) = fresh { text = first; renewed } else { lost }.into()));
+                        Err(CallError::Rpc(e)) if lost_session(&e) => {
+                            c.host.out(Out::Error(if let Some(first) = fresh { text = first; GEMINI_RENEWED } else { LOST_CONVERSATION }.into()));
                             c.call(&rx, "session/new", place(None))
                         }
                         Err(CallError::Rpc(e)) if !signed_out(&e) => return gone(&mut c, false),
@@ -1012,17 +809,17 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 },
                 Err(CallError::Rpc(e)) if signed_out(&e) => {
                     c.host.heard();
-                    c.out_all(vec![Out::Failed(if cursor { crate::cursor::SIGNED_OUT } else { antigravity::SIGNED_OUT }.into()), Out::Finished]);
+                    c.out_all(vec![Out::Failed(antigravity::SIGNED_OUT.into()), Out::Finished]);
                     return gone(&mut c, false);
                 }
                 Err(_) => return gone(&mut c, false),
             };
-            if !cursor && c.call(&rx, "session/set_mode", json!({"sessionId": id, "modeId": "default"})).is_err() {
+            if c.call(&rx, "session/set_mode", json!({"sessionId": id, "modeId": "default"})).is_err() {
                 return gone(&mut c, false);
             }
             let mut effective_model = init_model.clone();
             for (want, init_val, config_id) in [(&spec.model, &init_model, "model"), (&spec.effort, &init_thought, "thought_level")] {
-                if let Some(val) = want && (cursor || init_val.as_deref() != Some(val.as_str()))
+                if let Some(val) = want && init_val.as_deref() != Some(val.as_str())
                     && let Err(unfit) = c.set_config(&rx, &id, config_id, val, &mut settled)
                 {
                     return gone(&mut c, unfit);
@@ -1030,7 +827,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 if let Some(model) = reported_model(&settled) { effective_model = Some(model.to_string()); }
                 else if config_id == "model" && want.is_some() && want != init_val { effective_model = None; }
             }
-            if !c.mode_ok(&settled) { return gone(&mut c, false); }
+            if !mode_ok(&settled) { return gone(&mut c, false); }
             let s = Arc::new(Session {
                 id, can_close, commands: Mutex::new(c.commands.take()),
                 model: Mutex::new(spec.model.clone()), effort: Mutex::new(spec.effort.clone()),
@@ -1045,10 +842,9 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
     c.host.out(Out::Conversation(session.id.clone()));
     let cmds = lock(&session.commands).clone();
     if let Some(list) = cmds { c.host.out(Out::Commands(list)); }
-    if let Some(m) = lock(&session.reported_model).clone() {
-        c.host.out(Out::Model(if cursor { crate::cursor::kept_model_name(&m) } else { m }));
-    }
-    if text.trim() == COMPACT && !cursor {
+    if let Some(m) = lock(&session.reported_model).clone() { c.host.out(Out::Model(m)); }
+    let is_compact = text.trim() == COMPACT;
+    if is_compact {
         let known_before = lock(&session.commands).clone();
         if known_before.is_none() {
             let until = Instant::now() + COMMANDS_WAIT;
@@ -1070,16 +866,15 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
             return End::default();
         }
     }
-    let is_compact = text.trim() == if cursor { CURSOR_COMPACT } else { COMPACT };
     let began = SystemTime::now();
     let prompt = live.next_request();
     let text = first_prompt(text, spec.toolbox.as_ref(), new_session);
     if !c.send(&rpc_req(prompt, "session/prompt", json!({"sessionId": session.id, "prompt": [{"type": "text", "text": text}]}))) {
         return gone(&mut c, false);
     }
-    let mut t = Turn::of(spec.agent, spec.rules.full, &spec.rules.servers, spec.pictures.as_deref());
+    let mut t = Turn::new(&spec.rules.servers, spec.pictures.as_deref());
     t.compacted = is_compact;
-    if let Some(dir) = antigravity::conversation_dir(&spec.rules.agent_dir, &session.id).filter(|_| !cursor) {
+    if let Some(dir) = antigravity::conversation_dir(&spec.rules.agent_dir, &session.id) {
         c.host.out(Out::Helpers(dir.clone(), began));
         t.watch(dir);
     }
@@ -1104,7 +899,7 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
                 if !c.send(&rpc_res(&m["id"], cancelled())) { return gone(&mut c, false); }
                 continue;
             }
-            let v = if cursor { t.cursor_request(&p["toolCall"]) } else { decide(&p["toolCall"], &spec.rules, &session.id, &paths::allowed_commands()) };
+            let v = decide(&p["toolCall"], &spec.rules, &session.id);
             t.refused |= !v.allow;
             c.out_all(v.outs);
             if let Some(note) = &v.note { c.host.note(note); }
@@ -1139,18 +934,16 @@ pub fn turn(live: &Arc<Live>, spec: &Spec, resume: Option<&str>, text: &str, fre
 mod tests {
     use super::*;
 
-    fn rules(full: bool) -> (Rules, PathBuf) {
+    fn rules() -> (Rules, PathBuf) {
         let root = paths::test_dir("acp-gate");
         for d in ["ws/sub", "ws/.git/hooks", "ws/nested/.git", "kit", "work/chats", "home/.ssh", "home/Library", "home/games", "gemini/antigravity-cli/brain/s-1", "attachments"] {
             std::fs::create_dir_all(root.join(d)).unwrap();
         }
         std::fs::write(root.join("kit/config.json"), "{}").unwrap();
         let r = Rules {
-            full,
             agent_id: "gate-chat".into(),
             servers: vec!["rbxkit".into(), "Roblox_Studio".into()],
-            writes: vec![root.join("ws")],
-            reads: vec![root.join("kit"), root.join("attachments")],
+            workspace: root.join("ws"),
             protected: vec![root.join("kit/config.json"), root.join("work/chats"), root.join("work/usage.jsonl"), root.join("ws/.agents/mcp_config.json")],
             hidden_in: vec![root.join("home")],
             secrets: vec![root.join("support/github"), root.join("support/settings.json")],
@@ -1183,106 +976,45 @@ mod tests {
     fn said(v: &Verdict) -> String {
         v.outs.iter().map(|o| match o {
             Out::Error(t) => t.clone(),
-            Out::Blocked(c) => format!("blocked {}", Value::Array(c.clone())),
-            Out::Refused(c) => format!("refused {}", Value::Array(c.clone())),
             _ => String::new(),
         }).collect::<Vec<_>>().join("\n")
     }
 
     #[test]
-    fn a_place_that_holds_a_sign_in_is_never_read_in_any_mode() {
-        for full in [false, true] {
-            let (mut r, root) = rules(full);
-            std::fs::create_dir_all(root.join("support/github")).unwrap();
-            std::fs::write(root.join("support/github/token"), "gho_x").unwrap();
-            // the gate is the same whatever the chat's folders: even one that holds the sign-in's folder
-            r.reads.push(root.join("support"));
-            let token = root.join("support/github/token");
-            for tool in [read(&token), call("grep_search", "search", json!({"SearchPath": root.join("support/github")}), &[]), write(&token), call("view_file", "other", json!({"AbsolutePath": token}), &[])] {
-                let v = decide(&tool, &r, "s-1", &[]);
-                assert!(!v.allow && said(&v).contains("sign-in or a key"), "full {full}: {tool}: {}", said(&v));
-            }
-            // in any case of letters, and a secret file (as the settings with the Gemini key) too
-            let upper = PathBuf::from(token.display().to_string().replace("github/token", "GITHUB/TOKEN"));
-            assert!(!decide(&read(&upper), &r, "s-1", &[]).allow);
-            assert!(!decide(&read(&root.join("support/settings.json")), &r, "s-1", &[]).allow);
-            // a search over a folder that holds it, and a neighbour that is no secret
-            assert!(!decide(&call("grep_search", "search", json!({"SearchPath": root.join("support")}), &[]), &r, "s-1", &[]).allow);
-            assert!(decide(&read(&root.join("kit/readme.md")), &r, "s-1", &[]).allow, "full {full}");
+    fn a_place_that_holds_a_sign_in_is_never_read() {
+        let (r, root) = rules();
+        std::fs::create_dir_all(root.join("support/github")).unwrap();
+        std::fs::write(root.join("support/github/token"), "gho_x").unwrap();
+        let token = root.join("support/github/token");
+        for tool in [read(&token), call("grep_search", "search", json!({"SearchPath": root.join("support/github")}), &[]), write(&token), call("view_file", "other", json!({"AbsolutePath": token}), &[])] {
+            let v = decide(&tool, &r, "s-1");
+            assert!(!v.allow && said(&v).contains("sign-in or a key"), "{tool}: {}", said(&v));
         }
+        // in any case of letters, and a secret file (as the settings with the Gemini key) too
+        let upper = PathBuf::from(token.display().to_string().replace("github/token", "GITHUB/TOKEN"));
+        assert!(!decide(&read(&upper), &r, "s-1").allow);
+        assert!(!decide(&read(&root.join("support/settings.json")), &r, "s-1").allow);
+        // a search over a folder that holds it, and a neighbour that is no secret
+        assert!(!decide(&call("grep_search", "search", json!({"SearchPath": root.join("support")}), &[]), &r, "s-1").allow);
+        assert!(decide(&read(&root.join("kit/readme.md")), &r, "s-1").allow);
     }
 
     #[test]
-    fn ask_me_lets_through_the_apps_tools_and_writes_in_the_workspace_only() {
-        let (r, root) = rules(false);
-        let ok = |t: &Value| decide(t, &r, "s-1", &[]).allow;
-        // the app's own tool servers, by agy's names for their tools (both recorded)
-        assert!(ok(&call("mcp_rbxkit_rbx_board", "other", json!({"action": "list"}), &[])));
-        assert!(ok(&call("mcp_Roblox_Studio_get_studio_state", "other", json!({}), &[])));
-        // another server's tool (one of the user's own in agy's settings), and one whose name only starts like the app's
-        for other in ["mcp_other_do", "mcp_rbxkit_x_do", "mcp_rbxkit_extra_rbx_board", "mcp_Roblox_tool"] {
-            let v = decide(&call(other, "other", json!({}), &[]), &r, "s-1", &[]);
-            assert!(!v.allow && said(&v).contains("does not let it do in Ask me"), "{other}: {}", said(&v));
-        }
-        // a write inside the workspace, a new file in a folder of it; content that starts like a path is no path
-        assert!(ok(&write(&root.join("ws/note.txt"))));
-        assert!(ok(&write(&root.join("ws/sub/deep/new.lua"))));
-        // outside it: the kit, the home folder, another chat's folder
-        for p in ["kit/readme.md", "other/x.txt", "ws-other/x.txt", "home/games/x.txt"] {
-            let v = decide(&write(&root.join(p)), &r, "s-1", &[]);
-            assert!(!v.allow && said(&v).contains("outside this chat's folder"), "{p}: {}", said(&v));
-            assert!(v.note.is_some_and(|n| n.contains("refused")), "the agent is told with the next message");
-        }
-        // its own scratch folder for this conversation, and no other conversation's
-        assert!(ok(&write(&root.join("gemini/antigravity-cli/brain/s-1/task.md"))));
-        assert!(!ok(&write(&root.join("gemini/antigravity-cli/brain/s-2/task.md"))));
-        assert!(!ok(&write(&root.join("gemini/antigravity-cli/settings.json"))));
-        // anything else the app does not know, and a change of the mode in which every step asks
-        assert!(!ok(&call("browser_subagent", "other", json!({"Task": "open a page"}), &[])));
-        assert!(!ok(&call("command_status", "other", json!({"CommandId": "c1"}), &[])), "a name no recording has");
-    }
-
-    #[test]
-    fn its_own_image_tool_is_let_through_and_only_into_its_own_folder_for_the_conversation() {
-        let (r, root) = rules(false);
-        let ok = |t: &Value| decide(t, &r, "s-1", &[]).allow;
+    fn its_own_image_tool_is_let_through_unless_the_user_switched_it_off() {
+        let (mut r, _) = rules();
         // as agy's image helper calls it (read in the helper's own transcript): a prompt, a shape, a name, no path
         let asked = json!({"AspectRatio": "1:1", "ImageName": "grey_skipping_stone", "Prompt": "A clean studio photograph of a skipping stone."});
-        assert!(ok(&call("generate_image", "other", asked.clone(), &[])));
-        // should a version say where the picture goes: its folder for this conversation, and nowhere else
-        let own = root.join("gemini/antigravity-cli/brain/s-1/grey_skipping_stone_1.jpg");
-        assert!(ok(&call("generate_image", "other", asked.clone(), &[&own])));
-        for p in ["gemini/antigravity-cli/brain/s-2/x.jpg", "home/games/x.jpg", "ws/x.jpg", "kit/config.json"] {
-            let v = decide(&call("generate_image", "other", asked.clone(), &[&root.join(p)]), &r, "s-1", &[]);
-            assert!(!v.allow && said(&v).contains("does not let it do in Ask me"), "{p}: {}", said(&v));
-        }
-        // as a write it is judged as any write is; a path the app cannot read is refused
-        assert!(!ok(&call("generate_image", "edit", asked.clone(), &[&root.join("home/games/x.jpg")])));
-        assert!(!ok(&call("generate_image", "other", json!({"Prompt": "x", "Path": "../x.jpg"}), &[])));
-        // the picture's name is a plain name: one that would leave the folder is refused
-        for bad in [json!("../../x"), json!("a/b"), json!("a\\b"), json!(".."), json!(7), json!(["x"])] {
-            assert!(!ok(&call("generate_image", "other", json!({"Prompt": "x", "ImageName": bad}), &[])), "{bad}");
-        }
-        // only that tool: another of its own that the app does not know stays refused
-        assert!(!ok(&call("generate_video", "other", json!({"Prompt": "a cat"}), &[])));
-        // Full auto lets it through as before
-        let (mut full, _) = rules(true);
-        assert!(decide(&call("generate_image", "other", asked.clone(), &[]), &full, "s-1", &[]).allow);
-        // the user switched image generation off for agents: refused in Ask me and in Full auto, the tool and the
-        // helper agy runs it in (as recorded, `acp-image.wire`), and the chat is told why
+        // and the helper agy runs it in (as recorded, `acp-image.wire`)
         let helper = json!({"Model": "inherit", "Prompt": "Generate an image: a single red apple.", "Role": "Image Generator", "TypeName": "image-generator"});
-        let mut ask_me = r.clone();
-        ask_me.images = false;
-        full.images = false;
-        for rules in [&ask_me, &full] {
-            for tool in [call("generate_image", "other", asked.clone(), &[]), call("invoke_subagent", "other", helper.clone(), &[])] {
-                let v = decide(&tool, rules, "s-1", &[]);
-                assert!(!v.allow && said(&v).contains("switched off for agents in Setup"), "{}", said(&v));
-            }
+        let both = [call("generate_image", "other", asked, &[]), call("invoke_subagent", "other", helper, &[])];
+        assert!(both.iter().all(|t| decide(t, &r, "s-1").allow));
+        r.images = false;
+        for tool in &both {
+            let v = decide(tool, &r, "s-1");
+            assert!(!v.allow && said(&v).contains("switched off for agents in Setup"), "{}", said(&v));
         }
-        // with the switch on, another kind of helper is judged as before (Full auto lets it through)
-        full.images = true;
-        assert!(decide(&call("invoke_subagent", "other", helper, &[]), &full, "s-1", &[]).allow);
+        // another kind of helper makes no pictures
+        assert!(decide(&call("invoke_subagent", "other", json!({"TypeName": "researcher"}), &[]), &r, "s-1").allow);
     }
 
     fn step(kind: &str, id: &str, name: &str, status: &str, raw: Value) -> Value {
@@ -1326,113 +1058,53 @@ mod tests {
     }
 
     #[test]
-    fn a_read_agy_asks_about_passes_only_in_the_chats_folders_and_never_for_the_apps_own_files() {
-        // measured: agy asks before reading a file outside its workspace (`acp-read-outside.wire`), not inside it
-        let (mut r, root) = rules(false);
-        let ok = |r: &Rules, p: &str| decide(&read(&root.join(p)), r, "s-1", &[]).allow;
-        for p in ["ws/a.lua", "kit/guide.md", "attachments/a.png", "gemini/antigravity-cli/brain/s-1/plan.md"] {
-            assert!(ok(&r, p), "{p}");
-        }
-        for p in ["elsewhere/secret.txt", "home/.ssh/id_rsa", "work/chats/c2.json", "gemini/antigravity-cli/brain/s-2/plan.md"] {
-            let v = decide(&read(&root.join(p)), &r, "s-1", &[]);
-            assert!(!v.allow && said(&v).contains("outside this chat's folders"), "{p}: {}", said(&v));
-        }
-        // the app's settings in a folder the chat may read (running from source the kit holds them), another chat's
-        // saved state were the work folder readable, in any case of letters
-        assert!(!ok(&r, "kit/config.json") && !ok(&r, "kit/CONFIG.JSON"));
-        r.reads.push(root.join("work"));
-        assert!(!ok(&r, "work/chats/c2.json") && !ok(&r, "work/CHATS/c2.json") && !ok(&r, "work/usage.jsonl"));
-        assert!(ok(&r, "work/notes.md"));
-        assert!(!decide(&call("read_file", "read", json!({}), &[]), &r, "s-1", &[]).allow, "a read that does not say where");
-        // a search of the web names no file and is not the app's to stop (measured: agy does not ask); were it to
-        // ask as a fetch, it passes where reads are kept to the chat's folders
-        assert_eq!(decide(&call("some_fetch", "fetch", json!({"Url": "https://example.com/a"}), &[]), &r, "s-1", &[]).allow, READS_ASKED);
-    }
-
-    #[test]
-    fn nothing_is_written_under_a_git_folder_in_ask_me() {
-        let (r, root) = rules(false);
-        // a hook, an alias or a pager written there would run when an allowed `git` runs
-        for p in ["ws/.git/config", "ws/.git/hooks/pre-commit", "ws/nested/.git/config", "ws/.GIT/config", "ws/sub/.Git/hooks/post-checkout", "ws/.git"] {
-            let v = decide(&write(&root.join(p)), &r, "s-1", &["git".to_string()]);
-            assert!(!v.allow && said(&v).contains(".git folder"), "{p}: {}", said(&v));
-        }
-        // by any tool that changes files: an edit, a delete, a move into it, a diff that names it
-        assert!(!decide(&call("some_editor", "edit", json!({"TargetFile": root.join("ws/.git/config")}), &[]), &r, "s-1", &[]).allow);
-        assert!(!decide(&call("remove", "delete", json!({}), &[&root.join("ws/.git/hooks")]), &r, "s-1", &[]).allow);
-        assert!(!decide(&call("rename", "move", json!({"Path": root.join("ws/a.txt"), "NewPath": root.join("ws/.git/hooks/pre-push")}), &[]), &r, "s-1", &[]).allow);
-        let mut by_diff = call("some_editor", "edit", json!({}), &[&root.join("ws/a.txt")]);
-        by_diff["content"] = json!([{"type": "diff", "path": root.join("ws/.git/config"), "newText": "[core]\n\tfsmonitor = x"}]);
-        assert!(!decide(&by_diff, &r, "s-1", &[]).allow);
-        // a file that only has git in its name is not a git folder
-        assert!(decide(&write(&root.join("ws/.gitignore")), &r, "s-1", &[]).allow);
-        assert!(decide(&write(&root.join("ws/git/notes.md")), &r, "s-1", &[]).allow);
-        // Full auto: as OpenCode's Full auto, and any command runs there anyway
-        let (full, _) = rules(true);
-        assert!(decide(&write(&root.join("ws/.git/config")), &full, "s-1", &[]).allow);
-    }
-
-    #[test]
     fn a_path_that_cannot_be_judged_and_a_request_that_cannot_be_read_are_refused() {
-        for full in [false, true] {
-            let (r, root) = rules(full);
-            let no = |t: &Value| !decide(t, &r, "s-1", &["git".to_string()]).allow;
-            assert!(no(&Value::Null), "no tool call at all");
-            assert!(no(&json!({"name": "write_file", "kind": "edit"})), "no id");
-            assert!(no(&json!({"toolCallId": "c", "name": "write_file", "kind": "edit", "rawInput": "text"})), "arguments that are no object");
-            assert!(no(&call("write_file", "edit", json!({"Content": "x"}), &[])), "a write that names no file");
-            assert!(no(&call("write_file", "edit", json!({"Path": 7}), &[])));
-            assert!(no(&json!({"toolCallId": "c", "name": "write_file", "kind": "edit", "rawInput": {}, "locations": [{"line": 3}]})));
-            // `..` that ends in one of the app's files, and a tool the app does not know that names one under an
-            // argument of any name
-            assert!(no(&write(&root.join("ws/../kit/config.json"))));
-            assert!(no(&call("move_thing", "other", json!({"Destination": root.join("kit/config.json")}), &[])));
-            assert!(no(&call("set_mode", "switch_mode", json!({"mode": "auto"}), &[])), "the mode in which every step asks is never left");
-        }
-        // Ask me: a relative path and any `..` cannot be judged (the folder agy works in is its own to say)
-        let (ask, root) = rules(false);
-        assert!(!decide(&call("write_file", "edit", json!({"Path": "note.txt"}), &[]), &ask, "s-1", &[]).allow);
-        assert!(!decide(&write(&root.join("ws/sub/../note.txt")), &ask, "s-1", &[]).allow);
-        // Full auto: taken from the workspace and worked out, so a turn does not end on it; and an argument that only
-        // sounds like a path (`profile`) is not one
-        let (full, _) = rules(true);
-        assert!(decide(&call("write_file", "edit", json!({"Path": "note.txt"}), &[]), &full, "s-1", &[]).allow);
-        assert!(decide(&write(&root.join("ws/sub/../note.txt")), &full, "s-1", &[]).allow);
-        assert!(!decide(&call("write_file", "edit", json!({"Path": "../kit/config.json"}), &[]), &full, "s-1", &[]).allow);
-        assert!(decide(&call("tune", "other", json!({"profile": "fast", "Profile": "x/y"}), &[]), &full, "s-1", &[]).allow);
+        let (r, root) = rules();
+        let no = |t: &Value| !decide(t, &r, "s-1").allow;
+        assert!(no(&Value::Null), "no tool call at all");
+        assert!(no(&json!({"name": "write_file", "kind": "edit"})), "no id");
+        assert!(no(&json!({"toolCallId": "c", "name": "write_file", "kind": "edit", "rawInput": "text"})), "arguments that are no object");
+        assert!(no(&call("write_file", "edit", json!({"Content": "x"}), &[])), "a write that names no file");
+        assert!(no(&call("write_file", "edit", json!({"Path": 7}), &[])));
+        assert!(no(&json!({"toolCallId": "c", "name": "write_file", "kind": "edit", "rawInput": {}, "locations": [{"line": 3}]})));
+        // `..` that ends in one of the app's files, and a tool the app does not know that names one under an
+        // argument of any name
+        assert!(no(&write(&root.join("ws/../kit/config.json"))));
+        assert!(no(&call("move_thing", "other", json!({"Destination": root.join("kit/config.json")}), &[])));
+        assert!(no(&call("set_mode", "switch_mode", json!({"mode": "auto"}), &[])), "the mode in which every step asks is never left");
+        // a relative path is taken from the workspace and worked out, so a turn does not end on it; and an argument
+        // that only sounds like a path (`profile`) is not one
+        assert!(decide(&call("write_file", "edit", json!({"Path": "note.txt"}), &[]), &r, "s-1").allow);
+        assert!(decide(&write(&root.join("ws/sub/../note.txt")), &r, "s-1").allow);
+        assert!(!decide(&call("write_file", "edit", json!({"Path": "../kit/config.json"}), &[]), &r, "s-1").allow);
+        assert!(decide(&call("tune", "other", json!({"profile": "fast", "Profile": "x/y"}), &[]), &r, "s-1").allow);
     }
 
     #[test]
-    fn what_no_file_tool_may_write_is_refused_in_any_case_of_letters_in_full_auto_too() {
-        for full in [false, true] {
-            let (mut r, root) = rules(full);
-            // even were these folders the chat may write in
-            for d in ["kit", "work", "home"] {
-                r.writes.push(root.join(d));
-            }
-            for p in ["kit/config.json", "kit/CONFIG.JSON", "kit/Config.Json", "work/chats/c1.json", "work/CHATS/c1.json", "work/usage.jsonl", "work/USAGE.JSONL", "ws/.agents/mcp_config.json",
-                      "home/.zshenv", "home/.ssh/authorized_keys", "home/.config/x/y.toml", "home/Library/LaunchAgents/a.plist", "home/LIBRARY/x"] {
-                let v = decide(&write(&root.join(p)), &r, "s-1", &[]);
-                assert!(!v.allow && said(&v).contains("no AI's file tools may change"), "{full} {p}: {}", said(&v));
-            }
-            // by any tool that changes files, and when only a `diff` names the file
-            assert!(!decide(&call("some_editor", "edit", json!({"TargetFile": root.join("kit/CONFIG.json")}), &[]), &r, "s-1", &[]).allow);
-            let mut by_diff = call("some_editor", "edit", json!({}), &[&root.join("ws/a.txt")]);
-            by_diff["content"] = json!([{"type": "diff", "path": root.join("work/chats/c2.json"), "newText": "x"}]);
-            assert!(!decide(&by_diff, &r, "s-1", &[]).allow);
-            // a place that holds one of them: a delete or a move takes what is inside with it
-            for p in ["work", "kit", "ws/.agents", "home"] {
-                assert!(!decide(&call("remove", "delete", json!({}), &[&root.join(p)]), &r, "s-1", &[]).allow, "{full} {p}");
-            }
-            assert!(!decide(&call("rename", "move", json!({"Path": root.join("ws/x"), "NewPath": root.join("ws/.agents")}), &[]), &r, "s-1", &[]).allow);
-            // a file beside them is not theirs; a folder in the home folder that is not hidden is not either
-            assert!(decide(&write(&root.join("kit/notes.md")), &r, "s-1", &[]).allow);
-            assert!(decide(&write(&root.join("home/games/a.lua")), &r, "s-1", &[]).allow);
-            // its own scratch folder for the conversation is its own, wherever its data folder lies
-            r.agent_dir = root.join("home/.gemini/antigravity-cli");
-            assert!(decide(&write(&root.join("home/.gemini/antigravity-cli/brain/s-1/task.md")), &r, "s-1", &[]).allow);
-            assert!(!decide(&write(&root.join("home/.gemini/antigravity-cli/settings.json")), &r, "s-1", &[]).allow);
+    fn what_no_file_tool_may_write_is_refused_in_any_case_of_letters() {
+        let (mut r, root) = rules();
+        for p in ["kit/config.json", "kit/CONFIG.JSON", "kit/Config.Json", "work/chats/c1.json", "work/CHATS/c1.json", "work/usage.jsonl", "work/USAGE.JSONL", "ws/.agents/mcp_config.json",
+                  "home/.zshenv", "home/.ssh/authorized_keys", "home/.config/x/y.toml", "home/Library/LaunchAgents/a.plist", "home/LIBRARY/x"] {
+            let v = decide(&write(&root.join(p)), &r, "s-1");
+            assert!(!v.allow && said(&v).contains("no AI's file tools may change"), "{p}: {}", said(&v));
         }
+        // by any tool that changes files, and when only a `diff` names the file
+        assert!(!decide(&call("some_editor", "edit", json!({"TargetFile": root.join("kit/CONFIG.json")}), &[]), &r, "s-1").allow);
+        let mut by_diff = call("some_editor", "edit", json!({}), &[&root.join("ws/a.txt")]);
+        by_diff["content"] = json!([{"type": "diff", "path": root.join("work/chats/c2.json"), "newText": "x"}]);
+        assert!(!decide(&by_diff, &r, "s-1").allow);
+        // a place that holds one of them: a delete or a move takes what is inside with it
+        for p in ["work", "kit", "ws/.agents", "home"] {
+            assert!(!decide(&call("remove", "delete", json!({}), &[&root.join(p)]), &r, "s-1").allow, "{p}");
+        }
+        assert!(!decide(&call("rename", "move", json!({"Path": root.join("ws/x"), "NewPath": root.join("ws/.agents")}), &[]), &r, "s-1").allow);
+        // a file beside them is not theirs; a folder in the home folder that is not hidden is not either
+        assert!(decide(&write(&root.join("kit/notes.md")), &r, "s-1").allow);
+        assert!(decide(&write(&root.join("home/games/a.lua")), &r, "s-1").allow);
+        // its own scratch folder for the conversation is its own, wherever its data folder lies
+        r.agent_dir = root.join("home/.gemini/antigravity-cli");
+        assert!(decide(&write(&root.join("home/.gemini/antigravity-cli/brain/s-1/task.md")), &r, "s-1").allow);
+        assert!(!decide(&write(&root.join("home/.gemini/antigravity-cli/settings.json")), &r, "s-1").allow);
     }
 
     #[test]
@@ -1447,87 +1119,69 @@ mod tests {
             assert!(list.contains(&paths::NoWrite::Place(p.clone())), "{}", p.display());
         }
         assert!(paths::app_protected().iter().any(|(p, dir)| *dir && p.ends_with("tool-pictures")), "the pictures notes are the app's own");
-        assert_eq!(paths::ASK_ME_NEVER_UNDER, [".git"]);
         assert!(!paths::never_written(Path::new(""), &[]).iter().any(|p| matches!(p, paths::NoWrite::HiddenIn(_))), "no home: no home rules");
     }
 
     #[test]
-    fn the_tools_that_run_code_need_the_users_word_in_ask_me_as_a_command_does() {
-        let (ask, _) = rules(false);
-        for t in ["mcp_rbxkit_rbx_texture", "mcp_rbxkit_rbx_blender"] {
-            let v = decide(&call(t, "other", json!({"code": "import os"}), &[]), &ask, "s-1", &["git".to_string()]);
-            assert!(!v.allow && said(&v).contains("blocked") && v.note.is_some(), "{t}: {}", said(&v));
-        }
-        assert!(decide(&call("mcp_rbxkit_rbx_texture", "other", json!({}), &[]), &ask, "s-1", &["rbx_texture".to_string()]).allow, "allowed by name");
-        let (full, _) = rules(true);
-        assert!(decide(&call("mcp_rbxkit_rbx_blender", "other", json!({}), &[]), &full, "s-1", &[]).allow, "Full auto: as commands");
-    }
-
-    #[test]
-    fn a_read_with_an_argument_that_cannot_be_judged_is_refused_in_full_auto_too() {
-        let (r, root) = rules(true);
+    fn a_read_with_an_argument_that_cannot_be_judged_is_refused() {
+        let (r, root) = rules();
         std::fs::create_dir_all(root.join("support/github")).unwrap();
         let token = root.join("support/github/token");
         // a secret beside arguments nested too deep to read, or a path argument that is a number
         let deep = call("read_file", "read", json!({"Path": token, "extra": [[[[{"a": 1}]]]]}), &[]);
-        assert!(!decide(&deep, &r, "s-1", &[]).allow);
+        assert!(!decide(&deep, &r, "s-1").allow);
         let odd = call("read_file", "read", json!({"Path": token, "OtherPath": 7}), &[]);
-        assert!(!decide(&odd, &r, "s-1", &[]).allow);
+        assert!(!decide(&odd, &r, "s-1").allow);
     }
 
     #[test]
     #[cfg(unix)]
     fn a_link_then_dotdot_bare_home_file_addresses_and_move_targets_are_all_judged() {
-        for full in [false, true] {
-            let (mut r, root) = rules(full);
-            r.secrets.push(paths::home_dir());
-            // `<ws>/link/..` is the folder that holds where the link points, not the workspace
-            std::fs::create_dir_all(root.join("kit/inner")).unwrap();
-            let _ = std::fs::remove_file(root.join("ws/link"));
-            std::os::unix::fs::symlink(root.join("kit/inner"), root.join("ws/link")).unwrap();
-            let through = PathBuf::from(format!("{}/ws/link/../config.json", root.display()));
-            assert!(!decide(&write(&through), &r, "s-1", &[]).allow, "full {full}");
-            // the bare home folder and a file address of it are the home folder
-            assert!(!decide(&call("list_dir", "read", json!({"Path": "~"}), &[]), &r, "s-1", &[]).allow, "full {full}");
-            let addr = format!("file://{}", paths::home_dir().join(".ssh/id").display());
-            assert!(!decide(&call("view", "read", json!({"Uri": addr}), &[]), &r, "s-1", &[]).allow, "full {full}");
-            r.secrets.pop();
-            // where a move goes, under names that do not say path
-            let to = root.join("kit/config.json");
-            assert!(!decide(&call("mover", "move", json!({"Path": root.join("ws/a"), "destination": to}), &[]), &r, "s-1", &[]).allow, "full {full}");
-            assert!(!decide(&call("mover", "move", json!({"from": root.join("ws/a"), "to": to}), &[]), &r, "s-1", &[]).allow, "full {full}");
-        }
-        // Full auto: a relative destination is taken from the workspace and judged there
-        let (r, _) = rules(true);
-        assert!(!decide(&call("mover", "move", json!({"Path": "a", "Target": "../kit/config.json"}), &[]), &r, "s-1", &[]).allow);
-        assert!(decide(&call("mover", "move", json!({"Path": "a", "Target": "b"}), &[]), &r, "s-1", &[]).allow);
+        let (mut r, root) = rules();
+        r.secrets.push(paths::home_dir());
+        // `<ws>/link/..` is the folder that holds where the link points, not the workspace
+        std::fs::create_dir_all(root.join("kit/inner")).unwrap();
+        let _ = std::fs::remove_file(root.join("ws/link"));
+        std::os::unix::fs::symlink(root.join("kit/inner"), root.join("ws/link")).unwrap();
+        let through = PathBuf::from(format!("{}/ws/link/../config.json", root.display()));
+        assert!(!decide(&write(&through), &r, "s-1").allow);
+        // the bare home folder and a file address of it are the home folder
+        assert!(!decide(&call("list_dir", "read", json!({"Path": "~"}), &[]), &r, "s-1").allow);
+        let addr = format!("file://{}", paths::home_dir().join(".ssh/id").display());
+        assert!(!decide(&call("view", "read", json!({"Uri": addr}), &[]), &r, "s-1").allow);
+        r.secrets.pop();
+        // where a move goes, under names that do not say path
+        let to = root.join("kit/config.json");
+        assert!(!decide(&call("mover", "move", json!({"Path": root.join("ws/a"), "destination": to}), &[]), &r, "s-1").allow);
+        assert!(!decide(&call("mover", "move", json!({"from": root.join("ws/a"), "to": to}), &[]), &r, "s-1").allow);
+        // a relative destination is taken from the workspace and judged there
+        assert!(!decide(&call("mover", "move", json!({"Path": "a", "Target": "../kit/config.json"}), &[]), &r, "s-1").allow);
+        assert!(decide(&call("mover", "move", json!({"Path": "a", "Target": "b"}), &[]), &r, "s-1").allow);
     }
 
     #[test]
     fn another_users_home_capital_file_addresses_drive_addresses_and_camel_case_targets_are_judged() {
-        for full in [false, true] {
-            let (r, root) = rules(full);
-            let refused = |t: &Value| !decide(t, &r, "s-1", &[]).allow;
-            // `~ann/...` is another user's home, never a name in the workspace; nothing after `~` but `/` is judged
-            assert!(resolve("~root/.ssh/id_rsa", Some(&root.join("ws"))).is_none(), "full {full}");
-            assert!(resolve("~\\.ssh\\id", Some(&root.join("ws"))).is_none() || cfg!(windows), "full {full}");
-            assert!(refused(&call("view", "read", json!({"Path": "~root/.ssh/id_rsa"}), &[])), "full {full}");
-            // a file address in capitals is a file address
-            let kit = root.join("kit/config.json");
-            let kit_str = kit.display().to_string();
-            let slash = if kit_str.starts_with('/') { "" } else { "/" };
-            for scheme in ["FILE://", "File://", "file://"] {
-                let addr = format!("{scheme}{slash}{kit_str}");
-                assert_eq!(resolve(&addr, None), Some(paths::real_as_far_as_exists(&kit)), "{scheme}");
-                assert!(refused(&call("editor", "edit", json!({"Uri": addr}), &[])), "full {full}: {scheme}");
-            }
-            // where a move goes, by agy's own kind of name
-            for key in ["MoveTo", "CopyFrom", "FileDest", "ImageSrc"] {
-                assert!(path_key(key), "{key}");
-                assert!(refused(&call("mover", "move", json!({"Path": root.join("ws/a"), key: kit}), &[])), "full {full}: {key}");
-            }
-            assert!(!path_key("Proto") && !path_key("Count"), "only a whole word at the end");
+        let (r, root) = rules();
+        let refused = |t: &Value| !decide(t, &r, "s-1").allow;
+        // `~ann/...` is another user's home, never a name in the workspace; nothing after `~` but `/` is judged
+        assert!(resolve("~root/.ssh/id_rsa", Some(&root.join("ws"))).is_none());
+        assert!(resolve("~\\.ssh\\id", Some(&root.join("ws"))).is_none() || cfg!(windows));
+        assert!(refused(&call("view", "read", json!({"Path": "~root/.ssh/id_rsa"}), &[])));
+        // a file address in capitals is a file address
+        let kit = root.join("kit/config.json");
+        let kit_str = kit.display().to_string();
+        let slash = if kit_str.starts_with('/') { "" } else { "/" };
+        for scheme in ["FILE://", "File://", "file://"] {
+            let addr = format!("{scheme}{slash}{kit_str}");
+            assert_eq!(resolve(&addr, None), Some(paths::real_as_far_as_exists(&kit)), "{scheme}");
+            assert!(refused(&call("editor", "edit", json!({"Uri": addr}), &[])), "{scheme}");
         }
+        // where a move goes, by agy's own kind of name
+        for key in ["MoveTo", "CopyFrom", "FileDest", "ImageSrc"] {
+            assert!(path_key(key), "{key}");
+            assert!(refused(&call("mover", "move", json!({"Path": root.join("ws/a"), key: kit}), &[])), "{key}");
+        }
+        assert!(!path_key("Proto") && !path_key("Count"), "only a whole word at the end");
         // a Windows drive in a file address loses the `/` before it
         assert!(drive_after_slash("/C:/Users/x") && drive_after_slash("/c:\\x") && !drive_after_slash("/Users/x") && !drive_after_slash("/C"));
         if cfg!(windows) {
@@ -1536,49 +1190,18 @@ mod tests {
     }
 
     #[test]
-    fn full_auto_lets_everything_else_through() {
-        let (r, root) = rules(true);
-        let ok = |t: &Value| decide(t, &r, "s-1", &[]).allow;
+    fn everything_else_is_let_through() {
+        let (r, root) = rules();
+        let ok = |t: &Value| decide(t, &r, "s-1").allow;
         assert!(ok(&write(&root.join("elsewhere/x.txt"))), "outside the workspace");
         assert!(ok(&command("rm -rf build && ./tool $(date)")), "any command, as before");
         assert!(ok(&call("browser_subagent", "other", json!({"Task": "open a page"}), &[])));
         assert!(ok(&read(&root.join("kit/config.json"))), "reading is not writing");
-        assert!(ok(&call("mcp_rbxkit_rbx_project", "other", json!({}), &[])));
-    }
-
-    #[test]
-    fn ask_me_runs_no_command_by_itself_and_shows_a_card_for_each() {
-        // measured: agy runs a command through zsh, which reads the user's `.zshenv` first, whatever SHELL says; the
-        // app's check is written for `/bin/sh`, so it approves nothing here by itself
-        assert!(!COMMANDS_BY_APP);
-        let (r, _) = rules(false);
-        let git = vec!["git".to_string()];
-        // an allowed program, written plainly: asked about, with the offer to run that command once
-        let v = decide(&command("git status"), &r, "s-1", &git);
-        assert!(!v.allow && matches!(&v.outs[..], [Out::Refused(c)] if c[0]["command"] == "git status" && c[0]["once"] == true && c[0]["reason"].as_str().unwrap().contains("every command is asked about")), "{}", said(&v));
-        assert!(v.note.is_some_and(|n| n.contains("git status")));
-        // a program the user has not allowed: the card that offers to allow it
-        let v = decide(&command("touch denied.txt"), &r, "s-1", &git);
-        assert!(!v.allow && matches!(&v.outs[..], [Out::Blocked(c)] if c[0]["name"] == "touch" && c[0]["command"] == "touch denied.txt"), "{}", said(&v));
-        // an allowed program in a form the strict check refuses: the card that says why
-        for bad in ["./git status", "git status > out.txt", "git log $(whoami)", "FOO=1 git status", "git status; rm -rf x", "git -c core.pager=less log"] {
-            let v = decide(&command(bad), &r, "s-1", &git);
-            assert!(!v.allow && v.outs.iter().any(|o| matches!(o, Out::Refused(_) | Out::Blocked(_))), "{bad}: {}", said(&v));
+        // the app's own tool servers, by agy's names for their tools (both recorded), also those that run code
+        for own in ["mcp_rbxkit_rbx_board", "mcp_Roblox_Studio_get_studio_state", "mcp_rbxkit_rbx_blender"] {
+            assert!(ok(&call(own, "other", json!({}), &[])), "{own}");
         }
-        // a program that reads other programs' settings never runs, and is not offered
-        let v = decide(&command("ps eww"), &r, "s-1", &["ps".to_string()]);
-        assert!(!v.allow && matches!(&v.outs[..], [Out::Refused(c)] if c[0]["once"] == false), "{}", said(&v));
-        // a command that cannot be read
-        assert!(!decide(&call("run_command", "execute", json!({}), &[]), &r, "s-1", &git).allow);
-        assert!(!decide(&call("run_command", "execute", json!({"CommandLine": "  "}), &[]), &r, "s-1", &git).allow);
-        // "Run it once": the exact command a card of this chat showed, one time, also for an allowed program
-        for cmd in ["./git status", "git log"] {
-            assert!(!decide(&command(cmd), &r, "s-1", &git).allow);
-            assert!(opencode::approve_once("gate-chat", cmd), "{cmd}");
-            assert!(decide(&command(cmd), &r, "s-1", &git).allow, "{cmd}");
-            assert!(!decide(&command(cmd), &r, "s-1", &git).allow, "{cmd}: used up");
-        }
-        assert!(!opencode::approve_once("gate-chat", "rm -rf x"), "never shown");
+        assert!(ok(&write(&root.join("ws/.git/config"))), "any command runs there anyway");
     }
 
     #[test]
@@ -1751,108 +1374,6 @@ mod tests {
     }
 
     #[test]
-    fn cursors_tool_calls_are_named_once_they_can_be_and_its_tools_pictures_come_from_the_notes() {
-        let dir = paths::test_dir("acp-cursor-pictures");
-        std::fs::create_dir_all(&dir).unwrap();
-        let (png, notes) = (dir.join("_check.png"), dir.join("c1.jsonl"));
-        std::fs::write(&png, b"png").unwrap();
-        let servers = vec!["rbxkit".to_string(), "Roblox_Studio".to_string()];
-        let mut t = Turn::of(Agent::Cursor, false, &servers, Some(&notes));
-        assert!(t.feed(&v(CURSOR_MCP[0])).is_empty(), "\"MCP: tool\" says nothing yet");
-        assert!(t.tool_open() && !t.long_open());
-        let named = t.feed(&v(CURSOR_MCP[1]));
-        assert!(matches!(&named[..], [Out::ToolArgs(n, a)] if n == "mcp__rbxkit__rbx_texture" && a["folder"] == "exp2"), "as a process per message names it, with what it was asked");
-        assert!(t.long_open(), "a texture may wait for the user: the stall guard does not count the quiet");
-        assert!(t.feed(&v(CURSOR_MCP[2])).is_empty(), "shown once");
-        std::fs::write(&notes, format!("{}\n", json!({"images": [png]}))).unwrap();
-        let done = t.feed(&v(CURSOR_MCP[3]));
-        assert!(matches!(&done[..], [Out::Pictures(p)] if p == &[png.display().to_string()]), "the result is not in the stream: the tool server's notes are");
-        assert!(!t.tool_open() && !t.long_open());
-        // a command and a file edit, by Claude Code's names for them, carrying command/path details
-        assert!(matches!(&t.feed(&v(CURSOR_COMMAND))[..], [Out::ToolArgs(n, a)] if n == "run_command" && a["command"] == "touch /fridae-probe-am.txt"));
-        assert!(matches!(&t.feed(&v(CURSOR_EDIT[0]))[..], [Out::ToolArgs(n, a)] if n == "Edit" && a["title"] == "Edit File"));
-        assert!(t.feed(&v(CURSOR_EDIT[1])).is_empty());
-        // another server's tool is shown under its own name and its pictures are not ours to show
-        let other = CURSOR_MCP[1].replace("rbxkit", "notion").replace("rbx_texture", "draw");
-        let mut t = Turn::of(Agent::Cursor, false, &servers, Some(&notes));
-        t.feed(&v(CURSOR_MCP[0]));
-        assert!(matches!(&t.feed(&v(&other))[..], [Out::ToolArgs(n, _)] if n == "mcp__notion__draw"));
-        std::fs::write(&notes, format!("{}\n", json!({"images": [png]}))).unwrap();
-        assert!(t.feed(&v(CURSOR_MCP[3])).is_empty());
-        // a change of mode is nothing to Cursor's turn (agy's is ended for it)
-        t.feed(&json!({"sessionUpdate": "current_mode_update", "currentModeId": "ask"}));
-        assert!(!t.mode_lost);
-    }
-
-    #[test]
-    fn cursors_requests_are_all_refused_and_a_program_gets_its_card_at_the_turns_end() {
-        let mut t = Turn::of(Agent::Cursor, false, &["rbxkit".to_string()], None);
-        t.feed(&v(CURSOR_COMMAND));
-        let verdict = t.cursor_request(&v(CURSOR_ASKS_COMMAND));
-        assert!(!verdict.allow && verdict.outs.is_empty() && verdict.note.is_none(), "refused; the model is told by Cursor and carries on");
-        assert_eq!(answer(&v(CURSOR_OPTIONS), false), json!({"outcome": {"outcome": "selected", "optionId": "reject-once"}}));
-        assert_eq!(answer(&v(CURSOR_OPTIONS), true)["outcome"]["optionId"], "allow-once", "never \"always\", were the app ever to say yes");
-        // the same program again, and a write outside the workspace: one card entry, none for the write
-        t.cursor_request(&v(CURSOR_ASKS_COMMAND));
-        t.feed(&v(CURSOR_EDIT[0]));
-        t.feed(&v(CURSOR_EDIT[1]));
-        assert!(!t.cursor_request(&v(CURSOR_ASKS_WRITE)).allow);
-        // a request the app cannot read is refused like any other
-        assert!(!t.cursor_request(&json!({})).allow && !t.cursor_request(&json!("x")).allow);
-        let end = t.finish(&json!({"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}}));
-        let Some(Out::Blocked(card)) = end.iter().find(|o| matches!(o, Out::Blocked(_))) else { panic!("the card") };
-        assert_eq!(card, &[json!({"name": "touch", "command": "touch /fridae-probe-am.txt"})]);
-        // the prompt's answer is `{stopReason}` alone: the turn is noted as one whose usage was not reported
-        assert!(end.iter().any(|o| matches!(o, Out::Usage(u) if u.unreported && u.total() == 0)));
-        assert!(matches!(end.last(), Some(Out::Finished)));
-        assert!(!end.iter().any(|o| matches!(o, Out::Error(_) | Out::Failed(_))));
-        // a compound command with an allowed program in it (recorded with `git` allowed): the card names what Cursor
-        // says is missing, each once, not the command's first word; a path to a program is named by the program
-        let mut t = Turn::of(Agent::Cursor, false, &[], None);
-        let asks = |command: &str, missing: &str| json!({"toolCallId": command, "title": format!("`{command}`"), "kind": "execute", "status": "pending", "content": [{"type": "content", "content": {"type": "text", "text": format!("Not in allowlist: {missing}")}}]});
-        t.cursor_request(&asks("git --version; curl -sS -m 5 -o /dev/null https://example.com", "curl"));
-        t.cursor_request(&asks("git --version | cat", "cat"));
-        t.cursor_request(&asks("git --version && ./git", "./git"));
-        t.cursor_request(&asks("ls -la && ./git", "./git, ls -la"));
-        let Some(Out::Blocked(card)) = t.finish(&json!({"result": {"stopReason": "end_turn"}})).into_iter().find(|o| matches!(o, Out::Blocked(_))) else { panic!("the card") };
-        assert_eq!(card.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["curl", "cat", "git", "ls"]);
-        assert_eq!(card[0]["command"], "git --version; curl -sS -m 5 -o /dev/null https://example.com");
-        // a title that is no command between backquotes names no program
-        let mut t = Turn::of(Agent::Cursor, false, &[], None);
-        t.cursor_request(&json!({"toolCallId": "x", "title": "Run command", "kind": "execute"}));
-        assert!(!t.finish(&json!({"result": {"stopReason": "end_turn"}})).iter().any(|o| matches!(o, Out::Blocked(_))));
-        // without the earlier `tool_call`, the command is read from the request's title
-        let mut t = Turn::of(Agent::Cursor, false, &[], None);
-        t.cursor_request(&v(CURSOR_ASKS_COMMAND));
-        assert!(matches!(&t.finish(&json!({"result": {"stopReason": "cancelled"}}))[..], [Out::Blocked(c), Out::Usage(_), Out::Finished] if c[0]["command"] == "touch /fridae-probe-am.txt"));
-    }
-
-    #[test]
-    fn cursors_turn_endings_and_errors_are_said_in_its_name() {
-        let end = |answer: Value| Turn::of(Agent::Cursor, false, &[], None).finish(&answer);
-        // (a turn Cursor never started on, such as one stopped at once, is no turn whose usage went unreported)
-        assert!(matches!(&end(json!({"result": {"stopReason": "end_turn"}}))[..], [Out::Error(e), Out::Finished] if e == "Cursor ended this turn without saying anything."));
-        assert!(matches!(&end(json!({"result": {"stopReason": "max_turn_requests"}}))[..], [Out::Error(e), Out::Finished] if e == "Cursor stopped: max_turn_requests."));
-        assert!(matches!(&end(json!({"result": {"stopReason": "cancelled"}}))[..], [Out::Finished]));
-        // one it thought about and was stopped in flushes Thinking and reports unreported usage
-        let mut thought = Turn::of(Agent::Cursor, false, &[], None);
-        assert!(matches!(&thought.feed(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "The"}}))[..], [Out::ThinkingDelta(s)] if s == "The"));
-        assert!(matches!(&thought.finish(&json!({"result": {"stopReason": "cancelled"}}))[..], [Out::Thinking(t), Out::Usage(u), Out::Finished] if t == "The" && u.unreported));
-        // an error's words are in `data.message` (measured: `message` is only "Invalid params")
-        let failed = end(json!({"error": {"code": -32602, "message": "Invalid params", "data": {"message": "Invalid model value: auto"}}}));
-        assert!(matches!(&failed[..], [Out::Failed(e), Out::Finished] if e == "Cursor could not run this message: Invalid model value: auto"));
-        let out = end(json!({"error": {"code": -32000, "message": "Authentication required. Please run 'agent login' first."}}));
-        assert!(matches!(&out[..], [Out::Failed(e), Out::Finished] if e == crate::cursor::SIGNED_OUT));
-        // the answer to a load of a session Cursor does not have (recorded)
-        let lost = v(r#"{"code": -32602, "message": "Invalid params", "data": {"message": "Session \"11111111-2222-3333-4444-555555555555\" not found"}}"#);
-        assert!(cursor_lost(&lost) && !signed_out(&lost));
-        assert!(!cursor_lost(&json!({"code": -32602, "message": "Invalid params", "data": {"message": "Invalid model value: auto"}})));
-        // a line of the history played back by a load, with no turn on the process, would be work nobody asked for
-        assert!(stray(br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"replay-0-3","title":"Find","kind":"search","status":"pending"}}}"#));
-        assert!(!stray(br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"session_info_update","title":"Permissions Test Steps"}}}"#));
-    }
-
-    #[test]
     fn acp_http_when_advertised_else_bridge() {
         let gemini = crate::app_mcp::Wire { url: "http://127.0.0.1:5/mcp".into(), raw: "k-acp".into(), deferred: true };
         assert_eq!(
@@ -1892,7 +1413,7 @@ mod tests {
 
     #[test]
     fn gemini_thought_chunks_emit_thinking_and_in_text_quota_fails_turn() {
-        let mut t = Turn::of(Agent::Agy, false, &[], None);
+        let mut t = Turn::new(&[], None);
         let t1 = t.feed(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Checking workspace"}}));
         assert!(matches!(&t1[..], [Out::ThinkingDelta(s)] if s == "Checking workspace"));
         let t2 = t.feed(&json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": " still"}}));
@@ -1913,40 +1434,27 @@ mod tests {
         let errs = |o: &[Out]| o.iter().filter_map(|x| match x { Out::Error(e) => Some(e.clone()), _ => None }).collect::<Vec<_>>();
 
         // Gemini with compaction_update
-        let mut t = Turn::of(Agent::Agy, false, &[], None);
+        let mut t = Turn::new(&[], None);
         t.feed(&json!({"sessionUpdate": "compaction_update", "status": "completed"}));
         let fin = t.finish(&json!({"result": {"stopReason": "end_turn"}}));
         assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
 
         // Gemini with compaction_summary_chunk
-        let mut t = Turn::of(Agent::Agy, false, &[], None);
+        let mut t = Turn::new(&[], None);
         t.feed(&json!({"sessionUpdate": "compaction_summary_chunk"}));
         let fin = t.finish(&json!({"result": {"stopReason": "end_turn"}}));
         assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
 
         // Gemini silent compaction (no compaction_update, only usage_update)
-        let mut t = Turn::of(Agent::Agy, false, &[], None);
+        let mut t = Turn::new(&[], None);
         t.compacted = true;
         t.feed(&json!({"sessionUpdate": "usage_update", "used": 45_000, "size": 1_048_576}));
         let fin = t.finish(&json!({"result": {"stopReason": "end_turn"}}));
         assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
 
-        // Cursor with compaction_update and silent compaction
-        let mut tc = Turn::of(Agent::Cursor, false, &[], None);
-        tc.feed(&json!({"sessionUpdate": "compaction_update", "status": "completed"}));
-        let fin = tc.finish(&json!({"result": {"stopReason": "end_turn"}}));
-        assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
-
-        let mut tc_silent = Turn::of(Agent::Cursor, false, &[], None);
-        tc_silent.compacted = true;
-        let fin = tc_silent.finish(&json!({"result": {"stopReason": "end_turn"}}));
-        assert!(errs(&fin).is_empty(), "{:?}", errs(&fin));
-
         // Normal empty turns still report the empty-turn error
-        let agy_empty = Turn::of(Agent::Agy, false, &[], None).finish(&json!({"result": {"stopReason": "end_turn"}}));
+        let agy_empty = Turn::new(&[], None).finish(&json!({"result": {"stopReason": "end_turn"}}));
         assert!(agy_empty.iter().any(|o| matches!(o, Out::Error(e) if e == "Gemini ended this turn without saying anything.")));
-        let cur_empty = Turn::of(Agent::Cursor, false, &[], None).finish(&json!({"result": {"stopReason": "end_turn"}}));
-        assert!(cur_empty.iter().any(|o| matches!(o, Out::Error(e) if e == "Cursor ended this turn without saying anything.")));
     }
 
     #[test]
@@ -1964,7 +1472,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn agy_turn_emits_out_helpers_and_cursor_turn_does_not() {
+    fn agy_turn_emits_out_helpers() {
         use std::process::Command;
 
         struct RecHost(Vec<Out>);
@@ -1999,14 +1507,13 @@ done
         std::fs::write(&script, body).unwrap();
         let agy_dir = dir.join("agy-data");
 
-        let run_once = |agent: Agent| {
+        let outs = {
             let mut cmd = Command::new("/bin/sh");
             cmd.arg(&script);
             let live = Live::start_as(cmd, "k".into(), "test", stray).unwrap();
-            let mut r = rules(true).0;
+            let mut r = rules().0;
             r.agent_dir = agy_dir.clone();
             let spec = Spec {
-                agent,
                 cwd: dir.clone(),
                 servers: json!({}),
                 model: None,
@@ -2020,16 +1527,9 @@ done
             live.close();
             host.0
         };
-
-        let agy_outs = run_once(Agent::Agy);
         assert!(
-            agy_outs.iter().any(|o| matches!(o, Out::Helpers(p, _) if *p == agy_dir.join("brain").join("S-HELP"))),
+            outs.iter().any(|o| matches!(o, Out::Helpers(p, _) if *p == agy_dir.join("brain").join("S-HELP"))),
             "Gemini ACP turns must start watching the subagent directory"
-        );
-        let cursor_outs = run_once(Agent::Cursor);
-        assert!(
-            !cursor_outs.iter().any(|o| matches!(o, Out::Helpers(..))),
-            "Cursor ACP turns must not start agy helper watcher"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

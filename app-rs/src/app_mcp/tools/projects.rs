@@ -3,7 +3,7 @@
 
 use crate::prelude::*;
 use crate::app_mcp::{
-    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, events, fail, invalid,
+    Call, Failure, Hints, Outcome, ToolDef, access, card::CardSpec, chat_link, events, fail, invalid,
     obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def,
     trim_opt_str,
 };
@@ -15,11 +15,11 @@ use super::{
 
 pub fn defs() -> Vec<ToolDef> {
     vec![
-        tool_def("project_list", "List projects", "List projects. Pages can shift.", schema_list, Hints::READ, reads, labels_list, list),
-        tool_def("project_read", "Read a project", "Read one project: its folder, kind and chats.", schema_read, Hints::READ, reads, labels_read, read),
-        tool_def("project_create", "Add a project", "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a new folder from `title` in your projects folder. A new folder gets a git repository with an empty first commit unless `git` is false; an existing folder in no repository gets one too. Its result confirms it.", schema_create, Hints::WRITE, writes_environment, labels_create, create),
-        tool_def("project_update", "Update a project", "Update one project's settings. Omitted fields are unchanged. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, labels_update, update),
-        tool_def("project_delete", "Remove a project", "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.", schema_delete, Hints::WRITE, writes_environment, labels_delete, delete),
+        tool_def("project_list", "List projects", "List projects. Pages can shift.", schema_list, Hints::READ, reads, |_| words("List", "Listing", "Listed", "projects", "Listed", "project list", "project lists"), list),
+        tool_def("project_read", "Read a project", "Read one project: its folder, kind and chats.", schema_read, Hints::READ, reads, |_| words("Read", "Reading", "Read", "a project", "Read", "project", "projects"), read),
+        tool_def("project_create", "Add a project", "Register a project folder. `createWorkspaceRootIfMissing` creates it; a registered folder is rejected. No `workspaceRoot`: makes a new folder from `title` in your projects folder. A new folder gets a git repository with an empty first commit unless `git` is false; an existing folder in no repository gets one too. Its result confirms it.", schema_create, Hints::WRITE, writes_environment, |_| words("Add", "Adding", "Added", "a project", "Added", "project", "projects"), create),
+        tool_def("project_update", "Update a project", "Update one project's settings. Omitted fields are unchanged. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, |_| words("Update", "Updating", "Updated", "a project", "Updated", "project", "projects"), update),
+        tool_def("project_delete", "Remove a project", "Delete one project. Nonempty needs `force: true`. Folder on disk stays. Its result confirms it.", schema_delete, Hints::WRITE, writes_environment, |_| words("Remove", "Removing", "Removed", "a project", "Removed", "project", "projects"), delete),
     ]
 }
 
@@ -43,12 +43,6 @@ fn schema_update() -> Value {
     ], &["projectId"])
 }
 fn schema_delete() -> Value { obj_schema(&[("projectId", project_id_prop()), ("force", prop_bool(""))], &["projectId"]) }
-
-fn labels_list(_: &Object) -> (Labels, Summary) { words("List", "Listing", "Listed", "projects", "Listed", "project list", "project lists") }
-fn labels_read(_: &Object) -> (Labels, Summary) { words("Read", "Reading", "Read", "a project", "Read", "project", "projects") }
-fn labels_create(_: &Object) -> (Labels, Summary) { words("Add", "Adding", "Added", "a project", "Added", "project", "projects") }
-fn labels_update(_: &Object) -> (Labels, Summary) { words("Update", "Updating", "Updated", "a project", "Updated", "project", "projects") }
-fn labels_delete(_: &Object) -> (Labels, Summary) { words("Remove", "Removing", "Removed", "a project", "Removed", "project", "projects") }
 
 /// A project as agents see it, from `projects::describe`.
 fn item(d: &Value) -> Value {

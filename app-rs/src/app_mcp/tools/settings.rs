@@ -3,7 +3,7 @@
 
 use crate::prelude::*;
 use crate::app_mcp::{
-    Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, invalid, tool_def,
+    Call, Hints, Outcome, ToolDef, access, card::CardSpec, empty_schema, events, invalid, tool_def,
 };
 use super::{ai_name, opt_bool, opt_text, reads, words, writes_environment};
 
@@ -24,8 +24,8 @@ const NEVER_SETTABLE: [&str; 10] = [
 
 pub fn defs() -> Vec<ToolDef> {
     vec![
-        tool_def("settings_read", "Read settings", "Read this app's identity and preferences. AIs and models: `fridae_capabilities`.", empty_schema, Hints::READ, reads, labels_read, read),
-        tool_def("settings_update", "Change settings", "Update app-wide preferences. Omitted fields are unchanged. Below Full auto, and always for some, the user is asked first with a card in this chat. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, labels_update, update),
+        tool_def("settings_read", "Read settings", "Read this app's identity and preferences. AIs and models: `fridae_capabilities`.", empty_schema, Hints::READ, reads, |_| words("Read", "Reading", "Read", "settings", "Read", "setting list", "setting lists"), read),
+        tool_def("settings_update", "Change settings", "Update app-wide preferences. Omitted fields are unchanged. Below Full auto, and always for some, the user is asked first with a card in this chat. Its result confirms it.", schema_update, Hints::WRITE, writes_environment, |_| words("Change", "Changing", "Changed", "settings", "Changed", "setting", "settings"), update),
     ]
 }
 
@@ -40,9 +40,6 @@ fn schema_update() -> Value {
         .collect();
     json!({"type": "object", "properties": props})
 }
-
-fn labels_read(_: &Object) -> (Labels, Summary) { words("Read", "Reading", "Read", "settings", "Read", "setting list", "setting lists") }
-fn labels_update(_: &Object) -> (Labels, Summary) { words("Change", "Changing", "Changed", "settings", "Changed", "setting", "settings") }
 
 /// Each settable preference as it is now (never a key or a secret).
 fn preferences() -> Value {

@@ -9,7 +9,7 @@ use std::{
 
 use crate::prelude::*;
 use crate::app_mcp::{
-    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, call_tool, exposure, fail, invalid, keys, listable,
+    Call, Failure, Hints, Outcome, ToolDef, access, call_tool, exposure, fail, invalid, keys, listable,
     obj_schema, prop_int, prop_str_max, registry, tool_def,
 };
 use super::{max_len, opt_int, text, words, writes_threads};
@@ -111,7 +111,7 @@ pub fn defs() -> Vec<ToolDef> {
         schema_exec,
         Hints::WRITE,
         writes_threads,
-        labels_exec,
+        |_| words("Run", "Running", "Ran", "a Python tool batch", "Ran", "tool batch", "tool batches"),
         run_exec,
     )]
 }
@@ -130,10 +130,6 @@ fn schema_exec() -> Value {
         ],
         &["code"],
     )
-}
-
-fn labels_exec(_: &Object) -> (Labels, Summary) {
-    words("Run", "Running", "Ran", "a Python tool batch", "Ran", "tool batch", "tool batches")
 }
 
 struct RpcContext {

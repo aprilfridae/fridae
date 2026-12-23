@@ -4,15 +4,15 @@
 use crate::prelude::*;
 use crate::app_mcp::events::{MODES, THEMES};
 use crate::app_mcp::{
-    Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, invalid, obj_schema,
+    Call, Hints, Outcome, ToolDef, access, card::CardSpec, empty_schema, events, invalid, obj_schema,
     prop_enum, tool_def,
 };
 use super::{opt_choice, reads, words, writes_environment};
 
 pub fn defs() -> Vec<ToolDef> {
     vec![
-        tool_def("theme_read", "Read themes", "Read Fridae's own themes and the light, dark or system mode. Call before `theme_set`.", empty_schema, Hints::READ, reads, labels_read, read),
-        tool_def("theme_set", "Set the theme", "Restyle Fridae itself, only when the user asks. Switch to a built-in `themeId`. `appearance` sets light, dark, or system mode. Its result confirms it.", schema_set, Hints::WRITE, writes_environment, labels_set, set),
+        tool_def("theme_read", "Read themes", "Read Fridae's own themes and the light, dark or system mode. Call before `theme_set`.", empty_schema, Hints::READ, reads, |_| words("Read", "Reading", "Read", "themes", "Read", "theme list", "theme lists"), read),
+        tool_def("theme_set", "Set the theme", "Restyle Fridae itself, only when the user asks. Switch to a built-in `themeId`. `appearance` sets light, dark, or system mode. Its result confirms it.", schema_set, Hints::WRITE, writes_environment, |_| words("Set", "Setting", "Set", "the theme", "Set", "theme", "themes"), set),
     ]
 }
 
@@ -20,9 +20,6 @@ fn schema_set() -> Value {
     let ids: Vec<&str> = THEMES.iter().map(|(id, _)| *id).collect();
     obj_schema(&[("themeId", prop_enum(&ids, "A built-in theme's id from theme_read.")), ("appearance", prop_enum(&MODES, "light, dark, or system."))], &[])
 }
-
-fn labels_read(_: &Object) -> (Labels, Summary) { words("Read", "Reading", "Read", "themes", "Read", "theme list", "theme lists") }
-fn labels_set(_: &Object) -> (Labels, Summary) { words("Set", "Setting", "Set", "the theme", "Set", "theme", "themes") }
 
 fn read(_call: &Call, _args: &Object) -> Outcome {
     let current = events::theme_now().map(|(id, mode)| json!({"themeId": id, "appearance": mode})).unwrap_or(Value::Null);

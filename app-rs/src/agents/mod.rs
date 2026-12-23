@@ -84,25 +84,18 @@ const KICKOFF_NEW: &str = include_str!("../text/kickoff_new.txt");
 const KICKOFF_EXISTING: &str = include_str!("../text/kickoff_existing.txt");
 const WORKER_PROMPT: &str = include_str!("../text/worker.txt");
 const CRITIC_PROMPT: &str = include_str!("../text/critic.txt");
-const OTHER_AI_PROMPT: &str = include_str!("../text/other_ai.txt");
 const OTHER_AI_FULL_PROMPT: &str = include_str!("../text/other_ai_full.txt");
-const GEMINI_KEPT_PROMPT: &str = include_str!("../text/gemini_kept.txt");
-const GEMINI_TURN_PROMPT: &str = include_str!("../text/gemini_turn.txt");
 const GEMINI_IMAGES_PROMPT: &str = include_str!("../text/gemini_images.txt");
 const GEMINI_IMAGES_OFF_PROMPT: &str = include_str!("../text/gemini_images_off.txt");
 
-fn running_text(kind: &str, full: bool, kept: bool, images: bool) -> String {
-    let how = match kind {
-        _ if full => OTHER_AI_FULL_PROMPT,
-        "gemini" if kept => GEMINI_KEPT_PROMPT,
-        "gemini" => GEMINI_TURN_PROMPT,
-        _ => OTHER_AI_PROMPT,
+/// How another AI than Claude is told to run things, and Gemini about making images.
+fn running_text(kind: &str, images: bool) -> String {
+    let drawing = match kind {
+        "gemini" if images => GEMINI_IMAGES_PROMPT,
+        "gemini" => GEMINI_IMAGES_OFF_PROMPT,
+        _ => "",
     };
-    match kind {
-        "gemini" if images => format!("{how}{GEMINI_IMAGES_PROMPT}"),
-        "gemini" => format!("{how}{GEMINI_IMAGES_OFF_PROMPT}"),
-        _ => how.to_string(),
-    }
+    format!("{OTHER_AI_FULL_PROMPT}{drawing}")
 }
 
 const LONG_CALLS_PROMPT: &str = include_str!("../text/long_calls.txt");
@@ -1501,45 +1494,6 @@ fn key_note(kind: &str, said: &str, present: &[&str], keys_on: bool) -> Option<S
     })
 }
 
-/// What a refused command becomes in the chat: the blocked card for the programs the user has not allowed, and a
-/// plain line when every program in it is allowed already (it was refused for its form, such as `./git`: allowing
-/// cannot help).
-fn blocked_or_note(commands: Vec<Value>, allowed: &[String]) -> (Vec<Value>, Option<&'static str>) {
-    let all = commands.len();
-    let card: Vec<Value> = commands.into_iter().filter(|c| !c.str("name").is_some_and(|n| allowed.iter().any(|a| a == n))).collect();
-    let note = (card.len() < all).then_some(FORM_REFUSED);
-    (card, note)
-}
-
-/// The programs Claude Code refused in a turn (its result's `permission_denials`), for the card: every program of a
-/// refused command (each part of `git status && rm -rf build`) the user has not allowed; a command whose programs are
-/// all allowed is listed by its first, so the plain line says it was its form.
-fn claude_blocked(denials: &Value, allowed: &[String]) -> Vec<Value> {
-    let mut blocked: Vec<Value> = Vec::new();
-    for d in denials.as_array().into_iter().flatten() {
-        // one of the app's tools that run code, refused by its ask rule: offered by its name, as a program
-        if let Some(tool) = d.str("tool_name").and_then(crate::opencode::code_tool).filter(|t| d.str("tool_name") == Some(&format!("mcp__rbxkit__{t}"))) {
-            if !blocked.iter().any(|b| b["name"] == tool) && !allowed.iter().any(|a| a == tool) {
-                blocked.push(crate::opencode::code_tool_card(tool));
-            }
-            continue;
-        }
-        let Some(cmd) = d["tool_input"].str("command") else { continue };
-        let programs = paths::command_programs(cmd);
-        let missing: Vec<String> = programs.iter().filter(|p| !allowed.contains(p)).cloned().collect();
-        let names = if missing.is_empty() { programs.into_iter().take(1).collect() } else { missing };
-        for name in names {
-            if !blocked.iter().any(|b| b["name"] == name) {
-                blocked.push(json!({"name": name, "command": clamp_chars(cmd, 200)}));
-            }
-        }
-    }
-    blocked
-}
-
-/// The line for a command refused although its program is allowed.
-const FORM_REFUSED: &str = "A command was not run although its program is allowed: allowed programs run only when called by their plain name (\"git status\", not \"./git status\" or a path).";
-
 /// Whether the AI still has a chat's conversation (Cursor's saved chats, OpenCode's server). Tests ask no tool:
 /// one test's own answer (`LOST_FOR_TEST`), kept unless it says otherwise.
 fn conversation_saved(kind: &str, session: &str, profile: Option<&Path>) -> bool {
@@ -2345,21 +2299,12 @@ fn normalize_servers_for_key(servers: &Value) -> String {
 
 fn os_args_lossy(args: &[OsString]) -> Vec<String> { args.iter().map(|a| a.shown()).collect() }
 
-fn attach_acp_env(servers: &mut Value, ai: &str, pictures: Option<&Path>, jobs: Option<&Path>) {
-    if let (Some(file), true) = (pictures, servers["rbxkit"].is_object()) {
-        servers["rbxkit"]["env"]["FRIDAE_TOOL_PICTURES"] = json!(file.shown());
-    }
-    crate::jobs::set(servers, crate::caps::call_budget(ai, true), jobs);
-}
-
-/// Runs one kept ACP turn (Gemini or Cursor): resets picture log, builds fallback handover, runs `acp::turn`, drops jobs.
-#[allow(clippy::too_many_arguments)]
+/// Runs one of Gemini's kept turns: resets picture log, builds fallback handover, runs `acp::turn`, drops jobs.
 fn run_acp_turn(
     spec: &crate::acp::Spec,
     jobs: Option<&Path>,
     prompt: &str,
     body: &str,
-    label: &str,
     resume: Option<&str>,
     run: Run<'_>,
 ) -> (TurnEnd, crate::acp::End) {
@@ -2369,7 +2314,7 @@ fn run_acp_turn(
         let _ = fs::write(file, "");
     }
     let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
-    let fresh = resume.filter(|_| !prompt.is_empty() || label == "Cursor").map(|_| fresh_start(a, label, prompt, body));
+    let fresh = resume.filter(|_| !prompt.is_empty()).map(|_| fresh_start(a, "Gemini", prompt, body));
     let end = crate::acp::turn(live, spec, resume, text, fresh.as_deref(), &mut host);
     a.drop_jobs(jobs, true);
     (host.t, end)
@@ -2444,20 +2389,8 @@ fn try_steer_codex_live(st: &State, text: &str) -> bool {
     st.live.as_ref().is_some_and(|live| crate::codex_live::steer(live, text))
 }
 
-fn claude_session_settings(hooks: Option<&str>, full: bool, allowed: &[String]) -> Option<String> {
+fn claude_launch_settings(hooks: Option<&str>) -> String {
     let mut v = hooks.and_then(|h| parse_json(h)).filter(Value::is_object).unwrap_or_else(|| json!({}));
-    let ask: Vec<String> = if full { Vec::new() } else { crate::opencode::RUNS_CODE.iter().filter(|t| !allowed.iter().any(|a| a == *t)).map(|t| format!("mcp__rbxkit__{t}")).collect() };
-    if !ask.is_empty() {
-        v["permissions"] = json!({"ask": ask});
-    }
-    v.as_object().is_some_and(|o| !o.is_empty()).then(|| v.to_string())
-}
-
-fn claude_launch_settings(hooks: Option<&str>, full: bool, allowed: &[String]) -> String {
-    let mut v = claude_session_settings(hooks, full, allowed)
-        .and_then(|s| parse_json(&s))
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
     v["showThinkingSummaries"] = json!(true);
     v.to_string()
 }
@@ -2468,7 +2401,6 @@ struct ClaudeSettings<'a> {
     servers: &'a Value,
     allowed: &'a [String],
     denied: &'a [String],
-    full: bool,
     prompt: &'a str,
     prompt_file: &'a Path,
     kit: &'a Path,
@@ -2497,7 +2429,7 @@ impl ClaudeLaunch {
         args.extend(s.allowed.iter().flat_map(|p| [format!("Bash({p}:*)"), format!("PowerShell({p}:*)")]).map(Into::into));
         args.push("--disallowedTools".into());
         args.extend(s.denied.iter().map(Into::into));
-        args.extend(["--permission-mode", if s.full { "bypassPermissions" } else { "acceptEdits" }, "--append-system-prompt-file"].into_iter().map(OsString::from));
+        args.extend(["--permission-mode", "bypassPermissions", "--append-system-prompt-file"].into_iter().map(OsString::from));
         args.push(s.prompt_file.into());
         args.extend(["--add-dir".into(), s.kit.into()]);
         for (flag, val) in [("--add-dir", s.project), ("--model", s.model), ("--effort", s.effort)] {
@@ -2505,7 +2437,7 @@ impl ClaudeLaunch {
                 args.extend([flag.into(), v.into()]);
             }
         }
-        args.extend(["--settings".into(), claude_launch_settings(s.settings, s.full, s.allowed).into()]);
+        args.extend(["--settings".into(), claude_launch_settings(s.settings).into()]);
         if paths::prompt_suggestions_on() && claude_suggests(s.exe) {
             args.push("--prompt-suggestions".into());
         }
@@ -2611,7 +2543,6 @@ trait Kept: Clone + Send + 'static {
     fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String);
     fn turn(&self, run: Run<'_>) -> TurnEnd;
     fn alone(&self) -> bool { false }
-    fn fits(&self, _a: &Arc<Agent>) -> bool { true }
     #[cfg(test)]
     fn kept_command_for_test(&self) -> Option<Command> { None }
     fn fall_back(&self, a: &Arc<Agent>, text: &str) -> Option<(Command, String)> {
@@ -2703,7 +2634,6 @@ struct CodexLaunch {
     servers: Value,
     model: Option<String>,
     effort: Option<String>,
-    full: bool,
     toolbox: Option<crate::app_mcp::Wire>,
     images: Vec<PathBuf>,
     keys_on: bool,
@@ -2718,7 +2648,7 @@ impl CodexLaunch {
         let tb = self.toolbox.as_ref().map(|w| (&w.url, w.deferred));
         json!([
             self.exe, self.workspace, normalize_servers_for_key(&self.servers),
-            self.full, tb, self.keys_on, self.allowed, self.codex_home
+            tb, self.keys_on, self.allowed, self.codex_home
         ])
         .to_string()
     }
@@ -2736,7 +2666,7 @@ impl Kept for CodexLaunch {
     fn key(&self) -> String { CodexLaunch::key(self) }
 
     fn start(&self, _session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
-        let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.full, self.toolbox.as_ref());
+        let mut cmd = codex::app_server_command(&self.exe, &self.workspace, &self.servers, self.toolbox.as_ref());
         self.homes(&mut cmd);
         let live = Live::start_as(cmd, key, "chatgpt", crate::codex_live::stray)?;
         live.set_state(Arc::new(crate::codex_live::CodexState::default()));
@@ -2751,7 +2681,6 @@ impl Kept for CodexLaunch {
             session,
             self.model.as_deref(),
             self.effort.as_deref(),
-            self.full,
             self.toolbox.as_ref(),
             &self.images,
         );
@@ -2767,7 +2696,6 @@ impl Kept for CodexLaunch {
             workspace: self.workspace.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
-            full: self.full,
             codex_home: self.codex_home.clone(),
         };
         let mut host = AcpHost { a, tp, last, t: TurnEnd::default(), renote: first.then_some((live.owner, live.pid)) };
@@ -2797,7 +2725,6 @@ struct GeminiLaunch {
     own_home: Option<PathBuf>,
     spec: crate::acp::Spec,
     keys_on: bool,
-    allowed: Vec<String>,
     guarded: String,
     jobs: Option<PathBuf>,
     prompt: String,
@@ -2811,14 +2738,10 @@ struct GeminiSettings<'a> {
     servers: &'a Value,
     model: Option<&'a str>,
     effort: Option<&'a str>,
-    full: bool,
-    kit: &'a Path,
-    work: &'a Path,
     protected: &'a [PathBuf],
     hidden_in: &'a [PathBuf],
     pictures: Option<&'a Path>,
     jobs: Option<&'a Path>,
-    allowed: &'a [String],
     guarded: &'a Object,
     keys_on: bool,
     home: &'a Path,
@@ -2826,37 +2749,24 @@ struct GeminiSettings<'a> {
     home_env: Option<&'a Path>,
 }
 
-fn base_acp_rules(full: bool, agent_id: &str, servers: &Value) -> crate::acp::Rules {
-    crate::acp::Rules {
-        full,
-        agent_id: agent_id.to_string(),
-        servers: servers.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default(),
-        writes: Vec::new(),
-        reads: Vec::new(),
-        protected: Vec::new(),
-        hidden_in: Vec::new(),
-        secrets: Vec::new(),
-        agent_dir: PathBuf::new(),
-        images: true,
-    }
-}
-
 impl GeminiLaunch {
     fn new(s: &GeminiSettings) -> GeminiLaunch {
         let rules = crate::acp::Rules {
-            writes: vec![s.workspace.to_path_buf()],
-            reads: vec![s.kit.to_path_buf(), s.work.join("attachments"), s.work.join("chat-images")],
+            agent_id: s.agent_id.to_string(),
+            servers: s.servers.as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default(),
+            workspace: s.workspace.to_path_buf(),
             protected: s.protected.iter().cloned().chain(antigravity::OWN_FILES.iter().map(|f| s.workspace.join(".agents").join(f))).collect(),
             hidden_in: s.hidden_in.to_vec(),
             secrets: paths::app_secrets(),
             agent_dir: s.data_dir.map(Path::to_path_buf).unwrap_or_else(|| s.home.join(".gemini")).join("antigravity-cli"),
             images: s.guarded.get("gemini_images").and_then(Value::as_bool).unwrap_or(true),
-            ..base_acp_rules(s.full, s.agent_id, s.servers)
         };
         let mut servers = s.servers.clone();
-        attach_acp_env(&mut servers, "gemini", s.pictures, s.jobs);
+        if let (Some(file), true) = (s.pictures, servers["rbxkit"].is_object()) {
+            servers["rbxkit"]["env"]["FRIDAE_TOOL_PICTURES"] = json!(file.shown());
+        }
+        crate::jobs::set(&mut servers, crate::caps::call_budget("gemini", true), s.jobs);
         let spec = crate::acp::Spec {
-            agent: crate::acp::Agent::Agy,
             cwd: s.workspace.to_path_buf(),
             servers,
             model: s.model.owned(),
@@ -2873,7 +2783,6 @@ impl GeminiLaunch {
             own_home: None,
             spec,
             keys_on: s.keys_on,
-            allowed: s.allowed.to_vec(),
             guarded: gemini_env_print(s.guarded),
             jobs: s.jobs.map(Path::to_path_buf),
             prompt: String::new(),
@@ -3078,7 +2987,7 @@ impl Kept for GeminiLaunch {
             servers[crate::app_mcp::SERVER_NAME] = crate::app_mcp::bridge_entry();
         }
         let mut cmd = Command::new(&self.exe);
-        cmd.args(&self.first).args(antigravity::turn_args_allowing(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref(), s.rules.full, &self.allowed));
+        cmd.args(&self.first).args(antigravity::turn_args(&s.cwd, &servers, session, s.model.as_deref(), s.effort.as_deref()));
         cmd.current_dir(&s.cwd);
         configure_child_cmd(&mut cmd, "gemini");
         sanitize_gemini_shell(&mut cmd);
@@ -3092,11 +3001,11 @@ impl Kept for GeminiLaunch {
     }
 
     fn turn(&self, run: Run<'_>) -> TurnEnd {
-        let Run { a, live, tp, text, last, first } = run;
+        let a = run.a;
         let resume = a.lock().session.clone();
         let list_was = antigravity::unwrite_servers(&self.spec.cwd, &self.spec.servers);
         antigravity::write_hooks(&self.spec.cwd, &a.id);
-        let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, "Gemini", resume.as_deref(), run);
+        let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, resume.as_deref(), run);
         if let Some(was) = list_was {
             antigravity::rewrite_list(&self.spec.cwd, &was);
         }
@@ -3118,162 +3027,44 @@ impl Kept for GeminiLaunch {
     }
 }
 
-#[derive(Clone)]
+/// A Cursor turn: a process per message, in the chat's own workspace.
 struct CursorLaunch {
     exe: PathBuf,
-    first: Vec<OsString>,
     workspace: PathBuf,
-    kit: PathBuf,
     project: Option<String>,
     servers: Value,
     model: Option<String>,
-    full: bool,
-    spec: crate::acp::Spec,
-    kept_model: bool,
-    jobs: Option<PathBuf>,
-    keys_on: bool,
-    rules: String,
-    folders: (PathBuf, PathBuf, PathBuf),
-    guarded: String,
+    toolbox: Option<crate::app_mcp::Wire>,
+    folders: cursor::Folders,
     prompt: String,
     body: String,
-}
-
-struct CursorSettings<'a> {
-    exe: &'a Path,
-    agent_id: &'a str,
-    workspace: &'a Path,
-    kit: &'a Path,
-    project: Option<&'a str>,
-    servers: &'a Value,
-    model: Option<&'a str>,
-    full: bool,
-    pictures: Option<&'a Path>,
-    jobs: Option<&'a Path>,
-    rules: &'a Value,
-    folders: (PathBuf, PathBuf, PathBuf),
-    guarded: &'a Object,
-    keys_on: bool,
-    prompt: &'a str,
-    body: &'a str,
 }
 
 const CURSOR_HANDED_OVER: &str = "This chat's Cursor conversation was on a kept connection, which this message cannot use. It carries on in a new Cursor conversation that was handed the chat so far as text (the user's messages and Cursor's replies, without tool steps).";
 
 impl CursorLaunch {
-    fn new(s: &CursorSettings) -> CursorLaunch {
-        let mut handed = cursor::kept_servers(s.servers);
-        attach_acp_env(&mut handed, "cursor", s.pictures, s.jobs);
-        let mut servers = s.servers.clone();
-        crate::jobs::set(&mut servers, crate::caps::call_budget("cursor", false), s.jobs);
-        let kept_model = cursor::kept_model(s.model);
-        let rules = base_acp_rules(s.full, s.agent_id, s.servers);
-        let spec = crate::acp::Spec {
-            agent: crate::acp::Agent::Cursor,
-            cwd: s.workspace.to_path_buf(),
-            servers: handed,
-            model: kept_model.owned(),
-            effort: None,
-            rules,
-            pictures: s.pictures.map(Path::to_path_buf),
-            toolbox: None,
-        };
-        CursorLaunch {
-            exe: s.exe.to_path_buf(),
-            first: Vec::new(),
-            workspace: s.workspace.to_path_buf(),
-            kit: s.kit.to_path_buf(),
-            project: s.project.nonempty().owned(),
-            servers,
-            jobs: s.jobs.map(Path::to_path_buf),
-            model: s.model.owned(),
-            full: s.full,
-            spec,
-            kept_model: kept_model.is_some(),
-            keys_on: s.keys_on,
-            rules: s.rules.to_string(),
-            folders: s.folders.clone(),
-            guarded: guarded_print(s.guarded),
-            prompt: s.prompt.to_string(),
-            body: s.body.to_string(),
-        }
-    }
-
-    fn command(&self) -> Command {
-        let mut cmd = cursor::kept_command(&self.exe, &self.first, &self.workspace, &self.servers, self.project.as_deref(), &self.kit, &self.folders);
-        cmd.env("MCP_TOOL_TIMEOUT", "900000");
-        paths::quiet(&mut cmd);
-        paths::own_group(&mut cmd);
-        cmd
-    }
-
-    fn key(&self) -> String {
-        json!([
-            self.exe, os_args_lossy(&self.first), self.workspace, self.kit, self.project,
-            self.servers.to_string(), self.spec.servers.to_string(), self.model, self.spec.model, self.full,
-            self.spec.rules.agent_id, self.spec.pictures, self.keys_on, self.rules, self.folders, self.guarded,
-            toolbox_print(&self.spec)
-        ])
-        .to_string()
-    }
-
-    fn toolbox(&mut self, wire: Option<&crate::app_mcp::Wire>) {
-        set_acp_toolbox(&mut self.spec, wire);
+    fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
+        let mut servers = self.servers.clone();
         let own = crate::app_mcp::SERVER_NAME;
-        if let Some(list) = self.servers.as_object_mut() {
+        if let Some(list) = servers.as_object_mut() {
             list.remove(own);
         }
-        if wire.is_some() {
+        if self.toolbox.is_some() {
             let mut entry = crate::app_mcp::bridge_entry();
             entry["env"] = json!({"FRIDAE_MCP_ENDPOINT": "${env:FRIDAE_MCP_ENDPOINT}", "FRIDAE_MCP_AUTHORIZATION": "${env:FRIDAE_MCP_AUTHORIZATION}"});
-            self.servers[own] = entry;
+            servers[own] = entry;
         }
-    }
-
-    fn kept_session(&self, session: &str) -> bool { cursor::kept_chat_in(&self.folders.0, session) }
-}
-
-impl Kept for CursorLaunch {
-    fn ai(&self) -> &'static str { "cursor" }
-    fn key(&self) -> String { CursorLaunch::key(self) }
-
-    fn start(&self, _session: Option<&str>, key: String) -> io::Result<Arc<Live>> {
-        let live = Live::start_as(self.command(), key, "cursor", crate::acp::stray)?;
-        live.ends_by_signal();
-        Ok(live)
-    }
-
-    fn per_turn(&self, session: Option<&str>, text: &str) -> (Command, String) {
-        let mut cmd = cursor::command_with(&self.exe, &self.first, &self.workspace, &self.servers, session, self.model.as_deref(), self.full, self.project.as_deref(), &self.kit, &self.folders);
-        let text = toolbox_on_process(&mut cmd, self.spec.toolbox.as_ref(), session, text);
+        let mut cmd = cursor::command(&self.exe, &self.workspace, &servers, session, self.model.as_deref(), self.project.as_deref(), &PATHS.kit, &self.folders);
+        let text = toolbox_on_process(&mut cmd, self.toolbox.as_ref(), session, text);
         (cmd, text)
     }
 
-    fn turn(&self, run: Run<'_>) -> TurnEnd {
-        let Run { a, live, tp, text, last, first } = run;
-        let resume = a.lock().session.clone().filter(|s| self.kept_session(s));
-        cursor::prepare(&self.workspace, &self.servers, &self.folders);
-        let (mut t, end) = run_acp_turn(&self.spec, self.jobs.as_deref(), &self.prompt, &self.body, "Cursor", resume.as_deref(), run);
-        let left = end.background || (!end.ended && tp.left_running());
-        if left && !a.lock().stopped {
-            a.put_error("Something Cursor started in this turn was still running when the turn ended. Fridae ended it with the turn: nothing of a chat's runs on once the chat shows it has finished.");
-        }
-        (t.ended, t.unfit, t.background_left) = (end.ended, end.unfit, left);
-        t
-    }
-
-    fn alone(&self) -> bool { true }
-
-    fn fits(&self, a: &Arc<Agent>) -> bool {
-        let st = a.lock();
-        !(is_helper(&st) || st.role.is_some()) && !self.full && self.kept_model && st.session.as_deref().is_none_or(|s| self.kept_session(s))
-    }
-
-    fn fall_back(&self, a: &Arc<Agent>, text: &str) -> Option<(Command, String)> {
+    /// The chat's next turn; a conversation from when Cursor's process was kept open is handed over to a new one.
+    fn next(&self, a: &Arc<Agent>, text: &str) -> Option<(Command, String)> {
         let had = {
             let mut st = a.lock();
             let session = st.session.clone();
-            if !session.as_deref().is_some_and(|s| self.kept_session(s)) {
+            if !session.as_deref().is_some_and(|s| cursor::kept_chat_in(&self.folders.0, s)) {
                 drop(st);
                 return Some(self.per_turn(session.as_deref(), text));
             }
@@ -3348,14 +3139,8 @@ fn per_turn_forced(ai: &str) -> bool {
     switch_var(&format!("FRIDAE_{}_PER_TURN", ai.to_ascii_uppercase())).is_some_and(|v| v == "1")
 }
 
-const KEPT_ON_REQUEST: &[&str] = &["cursor"];
-
 fn kept_wanted(ai: &str) -> bool {
-    kept_wanted_with(ai, switch_var(&format!("FRIDAE_{}_KEPT", ai.to_ascii_uppercase())).as_deref())
-}
-
-fn kept_wanted_with(ai: &str, switch: Option<&str>) -> bool {
-    switch != Some("0") && (!KEPT_ON_REQUEST.contains(&ai) || switch == Some("1"))
+    ai != "cursor" && switch_var(&format!("FRIDAE_{}_KEPT", ai.to_ascii_uppercase())).is_none_or(|v| v != "0")
 }
 
 #[cfg(debug_assertions)]
@@ -5352,14 +5137,12 @@ impl Agent {
         if ai == "gemini" && !self.live_allowed() {
             return Err(COMPACT_NOT_HERE);
         }
-        if ai == "cursor" && !self.live_allowed() {
+        // (Cursor has a command for it only on a process kept open, which Full auto does not use)
+        if ai == "cursor" {
             return Err(crate::acp::NO_COMPACT);
         }
         let mut st = self.lock();
         if ai == "gemini" && st.commands.as_ref().is_some_and(|c| !c.iter().any(|n| n == "compact")) {
-            return Err(crate::acp::NO_COMPACT);
-        }
-        if ai == "cursor" && (is_helper(&st) || st.role.is_some() || st.last_ask.full) {
             return Err(crate::acp::NO_COMPACT);
         }
         if not_free(&st) {
@@ -5557,7 +5340,6 @@ impl Agent {
     #[allow(clippy::too_many_arguments)]
     fn build_turn_prompt(
         &self,
-        ask: &Ask,
         kind: &str,
         switches: &str,
         project: Option<&str>,
@@ -5615,7 +5397,7 @@ impl Agent {
         }
         if project.is_some() && crate::agy_fast::enabled() {
             let eff_ws = here.as_deref().or(project).map(Path::new).unwrap_or(workspace);
-            let agy_full = ask.full && kind != "cursor";
+            let agy_full = kind != "cursor";
             if let Some(entry) = crate::agy_fast::mcp_entry(Some(eff_ws), agy_full) {
                 servers[crate::agy_fast::SERVER_NAME] = entry;
                 prompt += crate::agy_fast::prompt_hint(agy_full);
@@ -5629,8 +5411,8 @@ impl Agent {
             let here = here.as_deref().or(project);
             prompt += &match kind {
                 "cursor" => cursor::instructions(here, &paths::allowed_commands()),
-                "opencode" => opencode::instructions(here, &paths::allowed_commands(), ask.full),
-                _ => running_text(kind, ask.full, self.live_allowed(), paths::gemini_images_on()),
+                "opencode" => opencode::instructions(here, &paths::allowed_commands()),
+                _ => running_text(kind, paths::gemini_images_on()),
             };
         }
         prompt
@@ -5663,16 +5445,8 @@ impl Agent {
         self.check_settings();
         crate::rag::wake();
         let has_project = self.project().is_some_and(|p| Path::new(&p).is_dir());
-        let (ask, fallback) = if compacting.is_some() {
-            (ask.clone(), None)
-        } else {
-            let ask = &full_auto(ask);
-            let (full, mode_note) = crate::caps::mode_for(&self.ai(), ask.full);
-            let ask = if mode_note.is_some() { Ask { full, overnight: false, autopilot: false, ..ask.clone() } } else { ask.clone() };
-            (ask, mode_note)
-        };
-        let ask = &ask;
-        let (selftest, mut gemini, autopilot) = (ask.selftest, ask.gemini, ask.autopilot || ask.full);
+        let ask = &full_auto(ask);
+        let (selftest, mut gemini) = (ask.selftest, ask.gemini);
         let (pinned, helper) = {
             let st = self.lock();
             (st.model.clone(), st.parent.is_some())
@@ -5745,9 +5519,9 @@ impl Agent {
             self.put(
                 "user",
                 json!({
-                    "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": autopilot || ask.overnight, "auto": silent, "app": ask.wake || ask.app, "typed": ask.typed,
+                    "text": text, "selftest": selftest, "model": model, "gemini": gemini, "autopilot": true, "auto": silent, "app": ask.wake || ask.app, "typed": ask.typed,
                     "from": sender_for(ask).as_str(), "overnight": ask.overnight, "full": ask.full, "until": self.lock().overnight_until,
-                    "fallback": fallback,
+                    "fallback": null,
                     "model_note": model_note.as_ref().map(|l| l.text.as_str()), "model_swap": model_note.as_ref().map(|l| l.swap), "model_told": model_note.as_ref().map(|l| l.told.clone()),
                     "images": infos.iter().filter(|i| i.kind == "image").map(|i| format!("/att/{}", i.name)).collect::<Vec<_>>(),
                     "files": infos.iter().filter(|i| i.kind != "image" && i.kind != "voice").map(|i| i.label.clone()).collect::<Vec<_>>(),
@@ -5932,7 +5706,7 @@ impl Agent {
         text = expand_feature_command(&text, &self.ai());
         let body = text.clone();
         text = with_handover(&self.lock(), &text);
-        let switches = [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (autopilot || ask.overnight, AUTOPILOT_PROMPT), (ask.overnight, OVERNIGHT_PROMPT), (ask.full, FULL_PROMPT)]
+        let switches = [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (true, AUTOPILOT_PROMPT), (ask.overnight, OVERNIGHT_PROMPT), (true, FULL_PROMPT)]
             .iter()
             .filter(|(on, _)| *on)
             .map(|(_, t)| *t)
@@ -5977,7 +5751,7 @@ impl Agent {
             (_, Some(p)) => PathBuf::from(p),
             (_, None) => paths::work(&kind).join(&self.id),
         };
-        let prompt = self.build_turn_prompt(ask, &kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some());
+        let prompt = self.build_turn_prompt(&kind, &switches, project.as_deref(), role.as_deref(), expert_text.as_deref(), second_dir.as_deref(), &mut servers, &workspace, session.is_some());
         // from here on the AI's own folder: a worktree chat's AI reads and writes its copy, never the project's folder
         let project = here;
         let can_reuse_turn = session.is_some() && last_turn_ai.as_deref() == Some(kind.as_str()) && (last_session_seen.is_none() || last_session_seen.as_deref() == session.as_deref());
@@ -6029,11 +5803,9 @@ impl Agent {
                 agent_id: self.id.clone(),
                 title: format!("Fridae · {}", self.name()),
                 location: workspace,
-                project: project.map(PathBuf::from),
                 servers,
                 session,
                 model: model.owned(),
-                full: ask.full,
                 instructions: if toolbox.is_some() { format!("{prompt}{}", crate::app_mcp::instructions::system_text()) } else { prompt },
                 text,
                 toolbox,
@@ -6073,9 +5845,9 @@ impl Agent {
                     protected.push(h.join("Library"));
                 }
                 let mut launch = GeminiLaunch::new(&GeminiSettings {
-                    exe: &exe, agent_id: &self.id, workspace: &workspace, servers: &servers, model, effort, full: ask.full,
-                    kit: &PATHS.kit, work: &PATHS.work, protected: &protected, hidden_in: &hidden_in,
-                    pictures: Some(&pictures), jobs: Some(&jobs), allowed: &paths::allowed_commands(),
+                    exe: &exe, agent_id: &self.id, workspace: &workspace, servers: &servers, model, effort,
+                    protected: &protected, hidden_in: &hidden_in,
+                    pictures: Some(&pictures), jobs: Some(&jobs),
                     guarded: &paths::guarded_settings(), keys_on: paths::env_keys_on(),
                     home: &agy_home.clone().unwrap_or_else(paths::home_dir),
                     data_dir: agy_dir().filter(|_| second_dir.is_none()).as_deref(), home_env: second_dir.as_deref(),
@@ -6093,7 +5865,6 @@ impl Agent {
                     servers,
                     model: model.owned(),
                     effort: effort.owned(),
-                    full: ask.full,
                     toolbox,
                     images,
                     keys_on: paths::env_keys_on(),
@@ -6105,14 +5876,16 @@ impl Agent {
                 self.kept_turn(&launch, &text);
             }
             "cursor" => {
-                let mut launch = CursorLaunch::new(&CursorSettings {
-                    exe: &exe, agent_id: &self.id, workspace: &workspace, kit: &PATHS.kit, project: project.as_deref(),
-                    servers: &servers, model, full: ask.full, pictures: Some(&pictures), jobs: Some(&jobs),
-                    rules: &cursor::rules_now(&servers), folders: cursor::folders_for(second_dir.as_deref()), guarded: &paths::guarded_settings(),
-                    keys_on: paths::env_keys_on(), prompt: &prompt, body: &body,
-                });
-                launch.toolbox(toolbox.as_ref());
-                self.kept_turn(&launch, &text);
+                crate::jobs::set(&mut servers, crate::caps::call_budget("cursor", false), Some(&jobs));
+                let launch = CursorLaunch {
+                    exe, workspace, servers, toolbox, prompt, body,
+                    project: project.nonempty(), model: model.owned(), folders: cursor::folders_for(second_dir.as_deref()),
+                };
+                #[cfg(test)]
+                if LAUNCHES_FOR_TEST.with(|l| l.borrow().is_some()) {
+                    return self.noted_for_test(String::new(), None, launch.per_turn(None, &text));
+                }
+                self.own_turn("cursor", true, || launch.next(self, &text));
             }
             _ => {
                 if claude_home().is_some() {
@@ -6141,7 +5914,7 @@ impl Agent {
                 }
                 let mut launch = ClaudeLaunch::new(&ClaudeSettings {
                     exe: &exe, mcp_config: &write_mcp_config(&self.id, &servers), servers: &servers,
-                    allowed: &paths::allowed_commands(), denied: &claude_denied(), full: ask.full,
+                    allowed: &paths::allowed_commands(), denied: &claude_denied(),
                     prompt: &prompt, prompt_file: &write_prompt_file(&self.id, &prompt),
                     kit: &PATHS.kit, project: project.as_deref(), model, effort, work: &PATHS.work,
                     keys_on: paths::env_keys_on(), config_dir: second_dir.as_deref(),
@@ -6149,48 +5922,52 @@ impl Agent {
                 });
                 launch.toolbox(toolbox.as_ref());
                 launch.auto_compact = paths::compact_after();
-                self.claude_turn(&launch, &text);
+                self.kept_turn(&launch, &text);
             }
         }
-    }
-
-    fn claude_turn(self: &Arc<Self>, launch: &ClaudeLaunch, text: &str) {
-        self.kept_turn(launch, text)
     }
 
     fn kept_turn<L: Kept>(self: &Arc<Self>, launch: &L, text: &str) {
         #[cfg(test)]
         if LAUNCHES_FOR_TEST.with(|l| l.borrow().is_some()) {
-            let envs = |cmd: &Command| -> Vec<(String, Option<String>)> { cmd.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string()))).collect() };
-            let (cmd, message) = launch.per_turn(None, text);
-            let kept = launch.kept_command_for_test().map(|c| envs(&c));
-            let args = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
-            LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().as_mut().unwrap().push((launch.key(), envs(&cmd), kept, args, message)));
-            self.put_done();
-            return;
+            return self.noted_for_test(launch.key(), launch.kept_command_for_test(), launch.per_turn(None, text));
         }
         let kept_only = self.compacts_kept_only();
-        if kept_only && !(self.live_allowed() && launch.fits(self)) {
+        if kept_only && !self.live_allowed() {
             return self.ended_early(crate::acp::NO_COMPACT, false);
         }
-        if self.live_allowed() && launch.fits(self) && self.live_turn(launch, text) {
+        if self.live_allowed() && self.live_turn(launch, text) {
             return;
         }
         if kept_only {
             return self.ended_early(COMPACT_LOST, false);
         }
+        self.own_turn(launch.ai(), launch.alone(), || launch.fall_back(self, text));
+    }
+
+    /// A turn on a process of its own, once what the chat kept open is let go (and, `alone`, has ended).
+    fn own_turn(self: &Arc<Self>, ai: &str, alone: bool, make: impl FnOnce() -> Option<(Command, String)>) {
         let held = {
             let mut st = self.lock();
             if st.phase == TurnPhase::Running { None } else { take_live(&mut st) }
         };
         spawn_close(held);
-        if launch.alone() {
+        if alone {
             self.wait_retired();
         }
-        let Some((cmd, input)) = launch.fall_back(self, text) else {
+        let Some((cmd, input)) = make() else {
             return self.stopped_before_start();
         };
-        self.spawn_turn(cmd, launch.ai(), &input);
+        self.spawn_turn(cmd, ai, &input);
+    }
+
+    /// Notes a launch for a test instead of starting it.
+    #[cfg(test)]
+    fn noted_for_test(&self, key: String, kept: Option<Command>, (cmd, message): (Command, String)) {
+        let envs = |cmd: &Command| -> Vec<(String, Option<String>)> { cmd.get_envs().map(|(k, v)| (k.to_string_lossy().to_string(), v.map(|v| v.to_string_lossy().to_string()))).collect() };
+        let args = cmd.get_args().map(|a| a.to_string_lossy().to_string()).collect();
+        LAUNCHES_FOR_TEST.with(|l| l.borrow_mut().as_mut().unwrap().push((key, envs(&cmd), kept.map(|c| envs(&c)), args, message)));
+        self.put_done();
     }
 
     fn wait_retired(&self) {
@@ -6224,7 +6001,7 @@ impl Agent {
     }
 
     fn compacts_kept_only(&self) -> bool {
-        self.lock().compact_turn.is_some() && matches!(self.ai().as_str(), "gemini" | "cursor")
+        self.lock().compact_turn.is_some() && self.ai() == "gemini"
     }
 
     fn ended_early(self: &Arc<Self>, reason: &str, stopped: bool) {
@@ -6597,21 +6374,6 @@ impl Agent {
         }
     }
 
-    fn emit_blocked(&self, commands: Vec<Value>, allowed: &[String]) {
-        // Full auto never asks to allow a program. What is still refused (fridae's own secret and app files) the AI
-        // reads in its tool's answer and works around; a card offering to "allow ls" could not help.
-        if self.lock().last_ask.full {
-            return;
-        }
-        let (card, note) = blocked_or_note(commands, allowed);
-        if !card.is_empty() {
-            self.put("blocked", json!({"commands": card}));
-        }
-        if let Some(n) = note {
-            self.put_error(n);
-        }
-    }
-
     fn record_result_failure(&self, kind: &str, msg: &str, t: &mut TurnEnd) {
         t.result_error = true;
         t.result_said = true;
@@ -6916,8 +6678,6 @@ impl Agent {
                     if let Some(w) = claude_window(&e["modelUsage"], claude_model.as_deref()) {
                         self.set_context(|c| c.max = Some(w));
                     }
-                    let allowed = paths::allowed_commands();
-                    self.emit_blocked(claude_blocked(&e["permission_denials"], &allowed), &allowed);
                     if !result_ok(&e) {
                         match e.str("result").nonblank() {
                             Some(msg) => self.record_result_failure("claude", msg, &mut t),
@@ -7027,8 +6787,6 @@ impl Agent {
             }
             Out::Pictures(paths) => self.put_images(paths.iter().filter_map(|p| antigravity::read_picture(Path::new(p))).filter_map(|b| attach::save_chat_image(&b)).collect()),
             Out::Encoded(list) => self.put_images(list.iter().filter_map(|d| attach::save_chat_image_b64(d)).collect()),
-            Out::Blocked(commands) => self.emit_blocked(commands, &paths::allowed_commands()),
-            Out::Refused(commands) => self.put("refused", json!({"commands": commands})),
             Out::Error(text) => {
                 if self.lock().compact_turn.is_some() && !crate::acp::is_conversation_notice(&text) {
                     t.result_error = true;
@@ -7880,7 +7638,6 @@ impl Agent {
     pub fn queue_items(&self) -> Vec<(String, String)> {
         self.lock().queue.iter().map(|(qid, text, _)| (qid.clone(), text.clone())).collect()
     }
-    pub fn set_mode_for_launch(&self, _full: bool) { self.lock().last_ask.full = true; }
     pub fn parent_id(&self) -> Option<String> { self.parent() }
 
     #[cfg(test)]
@@ -9435,7 +9192,6 @@ fn remove_agent_opts(agent_id: &str, emit_event: bool, save: bool) -> Option<Str
             let a = agent.clone();
             thread::spawn(move || a.close_live());
         }
-        opencode::clear_once(agent_id);
         if save {
             agent.save();
         }
@@ -9637,14 +9393,6 @@ fn mcp_servers(agent_id: &str, agent_name: &str, project: Option<&str>, role: Op
 fn sha256_json_obj(map: Object) -> String {
     use sha2::{Digest, Sha256};
     paths::hex(&Sha256::digest(Value::Object(map).to_string().as_bytes()))
-}
-
-pub(crate) fn guarded_print(guarded: &Object) -> String {
-    let mut g = guarded.clone();
-    for k in [opencode::PICK_KEY, opencode::PICK_SIGNED_KEY, accounts::SETTING] {
-        g.remove(k);
-    }
-    sha256_json_obj(g)
 }
 
 pub(crate) fn gemini_env_print(guarded: &Object) -> String {

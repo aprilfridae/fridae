@@ -163,13 +163,6 @@ fn gemini_command_refused_by_the_apps_rule_carries_on_and_the_picture_it_generat
     let texts = said(&ev, "text");
     assert!(texts.last().unwrap().contains("grey_skipping_stone_1795466515478.jpg"), "its last words name the picture: {texts:?}");
     assert!(texts[0].contains("refused"), "and it said the command was refused: {texts:?}");
-    // the user is told too, on a card that says why and how Gemini may run commands (no button to run it from here)
-    let cards: Vec<&Value> = ev.iter().filter(|e| e["kind"] == "refused").collect();
-    assert_eq!(cards.len(), 1, "one card for the one refused command: {:?}", kinds(&ev));
-    let card = &cards[0]["commands"][0];
-    assert_eq!(card["command"], "echo hello-from-shell");
-    assert_eq!(card["once"], false);
-    assert!(card["no_once"].as_str().unwrap().contains("Full auto"), "{card}");
     let images: Vec<&Value> = ev.iter().filter(|e| e["kind"] == "images").collect();
     assert_eq!(images.len(), 1, "{:?}", kinds(&ev));
     assert_eq!(images[0]["urls"].as_array().map(Vec::len), Some(1), "shown from the chat's own pictures folder: {}", images[0]);
@@ -322,18 +315,10 @@ fn cursor_reports_the_real_result_of_a_job_longer_than_its_cut_off() {
 }
 
 #[test]
-fn cursor_refused_command_shows_the_card_or_a_plain_line() {
-    let _held = paths::ALLOWED_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // `./git status` refused: git not allowed yet, the card offers it
-    let _ = paths::set_allowed(&["git".to_string()], false);
+fn cursor_works_around_a_refused_command_and_the_user_is_asked_nothing() {
     let (ev, _) = replay("cursor", "refused", None, (true, 0));
-    assert!(ev.iter().any(|e| e["kind"] == "blocked" && e["commands"][0]["name"] == "git"));
-    // git allowed already: allowing cannot help (it was the `./`), so a plain line instead of the card
-    let _ = paths::set_allowed(&["git".to_string()], true);
-    let (ev, _) = replay("cursor", "refused", None, (true, 0));
-    let _ = paths::set_allowed(&["git".to_string()], false);
-    assert!(!ev.iter().any(|e| e["kind"] == "blocked"));
-    assert!(said(&ev, "error").iter().any(|e| e.contains("plain name")));
+    assert!(!ev.iter().any(|e| e["kind"] == "blocked" || e["kind"] == "error"), "{:?}", kinds(&ev));
+    assert_eq!(kinds(&ev).last(), Some(&"done"));
 }
 
 #[test]

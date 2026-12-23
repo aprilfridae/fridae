@@ -81,12 +81,6 @@ pub(crate) fn read_json_obj(path: &Path) -> Value {
     read_json(path).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
-pub(crate) fn push_blocked(list: &mut Vec<Value>, name: &str, command: &str) {
-    if !list.iter().any(|b| b["name"] == name) {
-        list.push(json!({"name": name, "command": clamp_chars(command, 200)}));
-    }
-}
-
 pub(crate) fn push_tool_out(out: &mut Vec<Out>, name: String, args: Option<Value>) {
     out.push(match args {
         Some(a) => Out::ToolArgs(name, a),
@@ -161,7 +155,6 @@ pub struct Live {
     adopting: Arc<Mutex<Option<Instant>>>,
     stopper: Mutex<Option<Stopper>>,
     state: Mutex<Option<State>>,
-    stays: AtomicBool,
     tap: Tap,
     aside: Arc<Mutex<Option<Aside>>>,
 }
@@ -222,7 +215,7 @@ impl Live {
             lines: Mutex::new(rx), err_reader: Mutex::new(err_reader),
             marks_turns: AtomicBool::new(false), turns: AtomicU32::new(0),
             idle_since: Mutex::new(Instant::now()), requests: AtomicU32::new(0),
-            stopper: Mutex::new(None), state: Mutex::new(None), stays: AtomicBool::new(false),
+            stopper: Mutex::new(None), state: Mutex::new(None),
         }))
     }
 
@@ -246,7 +239,6 @@ impl Live {
     pub fn set_key(&self, k: String) { *lock(&self.key) = k; }
     pub fn set_state(&self, state: State) { *lock(&self.state) = Some(state); }
     pub fn state(&self) -> Option<State> { lock(&self.state).clone() }
-    pub fn ends_by_signal(&self) { self.stays.set(true); }
     pub fn set_in_turn(&self, on: bool) { self.in_turn.set(on); }
     pub fn strayed(&self) -> bool { self.strayed.get() }
     pub fn expect_adoption(&self) { *lock(&self.adopting) = Some(Instant::now()); }
@@ -268,13 +260,9 @@ impl Live {
         end_unless_reaped(&self.ending, || procs::tree_groups(pid));
     }
 
-    /// Closes stdin (signalling immediately if `stays`) and waits up to `wait` for stdout EOF.
+    /// Closes stdin and waits up to `wait` for stdout EOF.
     pub fn shut(&self, wait: Duration) -> bool {
         drop(lock(&self.stdin).take());
-        if self.stays.get() {
-            let (groups, ending) = (procs::tree_groups(self.pid), self.ending.clone());
-            thread::spawn(move || end_unless_reaped(&ending, || groups));
-        }
         let until = Instant::now() + wait;
         let rx = loop {
             match self.lines.try_lock() {
@@ -348,7 +336,7 @@ impl Live {
         if graceful {
             drop(lock(&self.stdin).take());
         }
-        if graceful && !self.stays.get() && paths::leader_exited(self.pid, CLOSE_WAIT) {
+        if graceful && paths::leader_exited(self.pid, CLOSE_WAIT) {
             paths::end_group_soon(self.pid);
             let others: Vec<u32> = groups.into_iter().filter(|&g| g != self.pid).collect();
             paths::end_trees(&others);
@@ -358,7 +346,7 @@ impl Live {
         self.reap_holding(&mut reaped);
     }
 
-    /// Gracefully closes stdin (giving `CLOSE_WAIT` unless `stays`), ends remaining trees, and reaps.
+    /// Gracefully closes stdin (giving `CLOSE_WAIT`), ends remaining trees, and reaps.
     pub fn close(&self) {
         self.stop_and_reap(true);
     }

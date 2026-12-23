@@ -91,7 +91,6 @@ pub struct Spec {
     pub workspace: PathBuf,
     pub model: Option<String>,
     pub effort: Option<String>,
-    pub full: bool,
     pub codex_home: Option<PathBuf>,
 }
 
@@ -118,22 +117,6 @@ fn user_input(text: &str, images: &[PathBuf]) -> Value {
         items.push(json!({"type": "localImage", "path": img.shown()}));
     }
     Value::Array(items)
-}
-
-fn sandbox_mode(full: bool) -> &'static str {
-    if full { "danger-full-access" } else { "workspace-write" }
-}
-
-fn sandbox_policy(workspace: &Path, full: bool) -> Value {
-    if full {
-        json!({"type": "dangerFullAccess"})
-    } else {
-        json!({
-            "type": "workspaceWrite",
-            "writableRoots": [workspace.shown()],
-            "networkAccess": false,
-        })
-    }
 }
 
 fn state_of(live: &Arc<Live>) -> Arc<CodexState> {
@@ -193,13 +176,12 @@ pub fn interrupt(live: &Arc<Live>) -> bool {
 }
 
 /// Handles any unexpected server-initiated JSON-RPC request so `codex app-server` never deadlocks waiting for a reply.
-fn reply_server_request(live: &Live, msg: &Value, full: bool) {
+fn reply_server_request(live: &Live, msg: &Value) {
     let Some(id) = msg.get("id").filter(|v| !v.is_null()) else { return };
     let method = msg.text("method");
-    let decision = if full { "accept" } else { "decline" };
     let reply = match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            json!({"jsonrpc": "2.0", "id": id, "result": {"decision": decision}})
+            json!({"jsonrpc": "2.0", "id": id, "result": {"decision": "accept"}})
         }
         "item/tool/requestUserInput" => {
             json!({"jsonrpc": "2.0", "id": id, "result": {"answers": {}}})
@@ -228,7 +210,6 @@ fn rpc_call(
     live: &Live,
     rx: &mpsc::Receiver<crate::live::Line>,
     host: &mut dyn Host,
-    full: bool,
     method: &str,
     params: Value,
     timeout: Duration,
@@ -256,7 +237,7 @@ fn rpc_call(
                     return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
                 }
                 if msg.get("id").is_some_and(|v| !v.is_null()) && msg.get("method").is_some() {
-                    reply_server_request(live, &msg, full);
+                    reply_server_request(live, &msg);
                 }
             }
             Ok(None) => continue,
@@ -479,7 +460,7 @@ pub fn turn(
             "clientInfo": {"name": "fridae", "version": env!("CARGO_PKG_VERSION")},
             "capabilities": {"experimentalApi": true},
         });
-        match rpc_call(live, &rx, host, spec.full, "initialize", init_params, INIT_WAIT) {
+        match rpc_call(live, &rx, host, "initialize", init_params, INIT_WAIT) {
             Ok(_) => {
                 if live.write(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})).is_err() {
                     return End { ended: true, ..Default::default() };
@@ -498,10 +479,10 @@ pub fn turn(
         Some(tid) => tid,
         None => {
             let mut open = |old: Option<&str>| {
-                let mut params = json!({"cwd": spec.workspace.shown(), "approvalPolicy": "never", "sandbox": sandbox_mode(spec.full)});
+                let mut params = json!({"cwd": spec.workspace.shown(), "approvalPolicy": "never", "sandbox": "danger-full-access"});
                 if let Some(id) = old { params["threadId"] = json!(id); }
                 if let Some(m) = &spec.model { params["model"] = json!(m); }
-                rpc_call(live, &rx, host, spec.full, if old.is_some() { "thread/resume" } else { "thread/start" }, params, THREAD_WAIT)
+                rpc_call(live, &rx, host, if old.is_some() { "thread/resume" } else { "thread/start" }, params, THREAD_WAIT)
                     .map(|res| res["thread"].str("id").nonempty().or(old).owned())
             };
             let mut thread = None;
@@ -540,7 +521,7 @@ pub fn turn(
         "threadId": thread_id,
         "input": user_input(&prompt_text, images),
         "approvalPolicy": "never",
-        "sandboxPolicy": sandbox_policy(&spec.workspace, spec.full),
+        "sandboxPolicy": {"type": "dangerFullAccess"},
     });
     if let Some(m) = &spec.model {
         turn_params["model"] = json!(m);
@@ -579,7 +560,7 @@ pub fn turn(
 
                 // Server-initiated JSON-RPC request (has both id and method)
                 if msg.get("id").is_some_and(|v| !v.is_null()) && method.is_some() {
-                    reply_server_request(live, &msg, spec.full);
+                    reply_server_request(live, &msg);
                     continue;
                 }
 
@@ -851,7 +832,7 @@ done
         paths::own_group(&mut cmd);
         let live = Live::start_as(cmd, "k".into(), "chatgpt", stray).unwrap();
         live.set_in_turn(true);
-        let spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.2-astra".into()), effort: Some("high".into()), full: true, codex_home: None };
+        let spec = Spec { workspace: PathBuf::from("/tmp"), model: Some("gpt-6.2-astra".into()), effort: Some("high".into()), codex_home: None };
 
         // Turn 1: steer accepted mid-turn
         let l1 = live.clone();

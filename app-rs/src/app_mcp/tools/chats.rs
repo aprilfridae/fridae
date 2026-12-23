@@ -24,14 +24,14 @@ const WAIT_POLL: Duration = millis(250);
 pub fn defs() -> Vec<ToolDef> {
     let read_idem_mut = Hints { read_only: false, destructive: false, idempotent: true, open_world: true };
     vec![
-        tool_def("chat_list", "List chats", "List chats newest first, in one project or with `allProjects`. Page with `cursor`.", schema_list, READ_IDEM, reads, labels_list, list),
-        tool_def("chat_search", "Search chats", "Search past chats by the words in them, best first. The top match brings its message with 3 before and 3 after (`around`); the others a snippet and its `index` (read more: chat_read `around`). Skips your own chat and helper chats. `projectId`: one project, else yours, else all outside a chat.", schema_search, Hints::READ, reads, labels_search, search),
-        tool_def("chat_read", "Read a chat", "Read any chat by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Near a chat_search hit: `around=index` (`radius` items each side, default 6). Cut-off text: `itemId`, `textOffset=nextTextOffset`. In your reply, name it as its `link` verbatim.", schema_read, read_idem_mut, reads, labels_read, read),
-        tool_def("chat_launch", "Start a chat", "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (on another `machine`, its project of the same name; `scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.", schema_launch, Hints::WRITE, starts_threads, labels_launch, launch),
-        tool_def("chat_send", "Send to a chat", "Send a message to any chat. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle chat or queues behind a running turn. `restart`: stop the running turn and start with this message. Its result confirms it: never wait for or read the chat just to check. In your reply, name it as its `link` verbatim.", schema_send, Hints::WRITE, writes_threads, labels_send, send),
-        tool_def("chat_wait", "Wait for a chat", "Wait for a chat's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.", schema_wait, READ_IDEM, reads, labels_wait, wait),
-        tool_def("chat_interrupt", "Stop a chat", "Interrupt a top-level chat's running turn. No `runId`: newest running turn. No effect when idle.", schema_interrupt, Hints::WRITE, writes_threads, labels_interrupt, interrupt),
-        tool_def("chat_update", "Rename a chat", "Rename a chat (`action:'rename'` with `title`). Omit `chatId` for this chat. Its project cannot change here.", schema_update, Hints::WRITE, writes_threads, labels_update, update),
+        tool_def("chat_list", "List chats", "List chats newest first, in one project or with `allProjects`. Page with `cursor`.", schema_list, READ_IDEM, reads, |_| words("List", "Listing", "Listed", "chats", "Listed", "chat list", "chat lists"), list),
+        tool_def("chat_search", "Search chats", "Search past chats by the words in them, best first. The top match brings its message with 3 before and 3 after (`around`); the others a snippet and its `index` (read more: chat_read `around`). Skips your own chat and helper chats. `projectId`: one project, else yours, else all outside a chat.", schema_search, Hints::READ, reads, |_| words("Search", "Searching", "Searched", "past chats", "Searched", "search", "searches"), search),
+        tool_def("chat_read", "Read a chat", "Read any chat by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Near a chat_search hit: `around=index` (`radius` items each side, default 6). Cut-off text: `itemId`, `textOffset=nextTextOffset`. In your reply, name it as its `link` verbatim.", schema_read, read_idem_mut, reads, |_| words("Read", "Reading", "Read", "a chat", "Read", "chat", "chats"), read),
+        tool_def("chat_launch", "Start a chat", "Create a top-level chat in its workspace before starting. Task in `message`. Omit `projectId`, model and modes to inherit yours (on another `machine`, its project of the same name; `scratch` for no project); modes cannot exceed yours. On error or lost reply, reuse `clientRequestId`. Its result confirms it: answer the user with its `link` at once; wait for or read it only when the user asks what it said or your task needs its reply.", schema_launch, Hints::WRITE, starts_threads, |_| words("Start", "Starting", "Started", "a chat", "Started", "chat", "chats"), launch),
+        tool_def("chat_send", "Send to a chat", "Send a message to any chat. The target cannot run with broader modes than yours. `mode:'auto'` starts an idle chat or queues behind a running turn. `restart`: stop the running turn and start with this message. Its result confirms it: never wait for or read the chat just to check. In your reply, name it as its `link` verbatim.", schema_send, Hints::WRITE, writes_threads, |_| words("Send", "Sending", "Sent", "a message to a chat", "Sent", "message", "messages"), send),
+        tool_def("chat_wait", "Wait for a chat", "Wait for a chat's run to finish. No `runId`: latest. Idle: at once. On timeout, with `next` end your turn; without, call again.", schema_wait, READ_IDEM, reads, |_| words("Wait", "Waiting", "Waited", "for a chat", "Waited for", "chat", "chats"), wait),
+        tool_def("chat_interrupt", "Stop a chat", "Interrupt a top-level chat's running turn. No `runId`: newest running turn. No effect when idle.", schema_interrupt, Hints::WRITE, writes_threads, |_| words("Stop", "Stopping", "Stopped", "a chat", "Stopped", "chat", "chats"), interrupt),
+        tool_def("chat_update", "Rename a chat", "Rename a chat (`action:'rename'` with `title`). Omit `chatId` for this chat. Its project cannot change here.", schema_update, Hints::WRITE, writes_threads, |_| words("Rename", "Renaming", "Renamed", "a chat", "Renamed", "chat", "chats"), update),
         tool_def("chat_organize", "Organize a chat", "Close (archive) or reopen (unarchive) a chat. Omit `chatId` for this chat. Closing this chat applies at turn end. A closed chat stays in your saved chats.", schema_organize, Hints::WRITE, writes_threads, labels_organize, organize),
         tool_def("chat_configure", "Configure a chat", "Read a chat's AI, model, and modes, or set its AI, model, effort, and account with `modelSelection`. Omit `chatId` for this chat. Permission modes stay. Values from `fridae_capabilities`.", schema_configure, Hints::WRITE, access_configure, labels_configure, configure),
         tool_def("chat_queue", "Manage waiting messages", "Manage a chat's queued messages. Omit `chatId` for this chat. list: send order, paged by `cursor` and `limit`. read: up to 16,000 chars of one. cancel. Writes fail once the message is no longer queued.", schema_queue, Hints::WRITE, access_queue, labels_queue, queue),
@@ -104,23 +104,6 @@ fn schema_queue() -> Value { obj_schema(&[("chatId", chat_id_prop()), ("action",
 
 // ------------------------------------------------------------------------------------------- labels and access
 
-macro_rules! fixed_labels {
-    ($($f:ident => ($a:literal, $r:literal, $d:literal, $det:literal, $v:literal, $one:literal, $many:literal)),* $(,)?) => {
-        $(fn $f(_: &Object) -> (Labels, Summary) { words($a, $r, $d, $det, $v, $one, $many) })*
-    };
-}
-
-fixed_labels!(
-    labels_list => ("List", "Listing", "Listed", "chats", "Listed", "chat list", "chat lists"),
-    labels_search => ("Search", "Searching", "Searched", "past chats", "Searched", "search", "searches"),
-    labels_read => ("Read", "Reading", "Read", "a chat", "Read", "chat", "chats"),
-    labels_launch => ("Start", "Starting", "Started", "a chat", "Started", "chat", "chats"),
-    labels_send => ("Send", "Sending", "Sent", "a message to a chat", "Sent", "message", "messages"),
-    labels_wait => ("Wait", "Waiting", "Waited", "for a chat", "Waited for", "chat", "chats"),
-    labels_interrupt => ("Stop", "Stopping", "Stopped", "a chat", "Stopped", "chat", "chats"),
-    labels_update => ("Rename", "Renaming", "Renamed", "a chat", "Renamed", "chat", "chats"),
-);
-
 fn labels_organize(args: &Object) -> (Labels, Summary) {
     if text(args, "action") == Some("unarchive") { words("Reopen", "Reopening", "Reopened", "a chat", "Reopened", "chat", "chats") }
     else { words("Close", "Closing", "Closed", "a chat", "Closed", "chat", "chats") }
@@ -153,7 +136,7 @@ fn open_item(a: &Agent) -> Value {
     let title = a.name();
     json!({"chatId": a.id, "projectId": a.project().map(|p| project_id(&p)), "title": title, "link": chat_link(&a.id, &title),
            "status": status_of(a), "latestRunId": run_id(a.turn_started()), "ai": a.ai(), "model": a.model(),
-           "runtimeMode": access::limits_of(a).runtime.as_str(), "interactionMode": "default", "parentChatId": a.parent_id(),
+           "runtimeMode": access::RUNTIME, "interactionMode": "default", "parentChatId": a.parent_id(),
            "subagent": a.is_subagent(), "itemCount": a.log_len(), "updatedAt": a.last_activity()})
 }
 
@@ -162,7 +145,7 @@ fn saved_item(c: &Value, items: Option<usize>) -> Value {
     let subagent = !c["parent"].is_null() || !c["role"].is_null() || !c["team"].is_null();
     json!({"chatId": id, "projectId": c.str("project").map(project_id), "title": title, "link": chat_link(id, title),
            "status": "closed", "latestRunId": null, "ai": c.str("ai").unwrap_or("claude"), "model": c.str("model"),
-           "runtimeMode": "full-access", "interactionMode": "default", "parentChatId": c.str("parent"),
+           "runtimeMode": access::RUNTIME, "interactionMode": "default", "parentChatId": c.str("parent"),
            "subagent": subagent, "itemCount": items.unwrap_or_else(|| c.uint("messages") as usize), "updatedAt": c.float("updated")})
 }
 
@@ -526,7 +509,7 @@ pub(crate) fn started_run(a: &Agent, before: f64, most: Duration) -> Option<Stri
 fn launch(call: &Call, args: &Object) -> Outcome {
     let caller = access::writing_caller(call.scope)?;
     let title = text(args, "title").ok_or_else(|| invalid("Pass a title."))?.to_string();
-    let runtime = access::resolve_runtime(opt_text(args, "runtimeMode")?.as_deref())?;
+    access::resolve_runtime(opt_text(args, "runtimeMode")?.as_deref())?;
     access::resolve_interaction(opt_text(args, "interactionMode")?.as_deref())?;
     let message = opt_text(args, "message")?.filter(|m| !m.trim().is_empty());
     if let Some(m) = &message { max_len("message", m, MAX_MESSAGE)?; }
@@ -545,7 +528,7 @@ fn launch(call: &Call, args: &Object) -> Outcome {
             None if scratch => (None, None),
             None => (None, default_project(&caller).and_then(|p| project_name(&p))),
         };
-        let res = crate::chat_relay::launch_remote_chat(&machine, &title, remote_id, by_name.as_deref(), ai.as_deref(), model.as_deref(), effort.as_deref(), runtime.as_str(), message.as_deref(), &caller.agent.id, caller.limits.runtime.as_str()).map_err(relay_err)?;
+        let res = crate::chat_relay::launch_remote_chat(&machine, &title, remote_id, by_name.as_deref(), ai.as_deref(), model.as_deref(), effort.as_deref(), message.as_deref(), &caller.agent.id).map_err(relay_err)?;
         if let Some(qid) = res.str("chatId") { call.links(vec![chat_chip(qid, res.str("title").unwrap_or(&title))]); }
         return Ok(res);
     }
@@ -560,7 +543,6 @@ fn launch(call: &Call, args: &Object) -> Outcome {
     let same_ai = ai == caller.agent.ai();
     let model = model.or_else(|| same_ai.then(|| caller.agent.model()).flatten());
     let effort = effort.or_else(|| same_ai.then(|| caller.agent.last_ask().effort).flatten());
-    let full = runtime == access::Runtime::FullAccess;
     let chat = agents::new_agent(Some(&ai)).ok_or_else(|| fail("capability_denied", "Fridae is at its chat limit. Close a chat first."))?;
     chat.rename(&title);
     if let Some(p) = &project { chat.set_project(p); }
@@ -569,7 +551,6 @@ fn launch(call: &Call, args: &Object) -> Outcome {
         agents::remove_agent(&chat.id);
         return Err(invalid(e));
     }
-    chat.set_mode_for_launch(full);
     if let Some(ref owner_id) = owner_agent_id {
         chat.set_agent_owner(Some(owner_id));
         crate::server_agents::add_agent_chat(owner_id, &chat.id);
@@ -580,7 +561,7 @@ fn launch(call: &Call, args: &Object) -> Outcome {
     }
     call.links(vec![chip(&chat)]);
     let run = message.as_ref().and_then(|m| {
-        let (a, m, ask) = (chat.clone(), m.clone(), Ask { full, model: model.clone(), effort: effort.clone(), from: Sender::Chat(caller.agent.id.clone()), ..Default::default() });
+        let (a, m, ask) = (chat.clone(), m.clone(), Ask { full: true, model: model.clone(), effort: effort.clone(), from: Sender::Chat(caller.agent.id.clone()), ..Default::default() });
         thread::spawn(move || a.ask(&m, &ask));
         started_run(&chat, 0.0, secs(1))
     });
@@ -602,7 +583,7 @@ fn send(call: &Call, args: &Object) -> Outcome {
     max_len("message", &message, MAX_MESSAGE)?;
     let mode_str = opt_choice(args, "mode", &["auto", "restart"])?.unwrap_or_else(|| "auto".into());
     if let Some(raw) = text(args, "chatId")
-        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id, caller.limits.runtime.as_str()), |o, _| o.str("title").unwrap_or("Chat").into())
+        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::send_remote_chat(m, r, &message, &mode_str, &caller.agent.id), |o, _| o.str("title").unwrap_or("Chat").into())
     { return res; }
     let target = access::resolve_chat(&caller, text(args, "chatId"), false)?;
     if target.id == caller.agent.id { return Err(invalid("A chat cannot send to itself.")); }
@@ -626,7 +607,7 @@ fn interrupt(call: &Call, args: &Object) -> Outcome {
     opt_text(args, "reason")?;
     opt_bool(args, "stop")?;
     if let Some(raw) = text(args, "chatId")
-        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::interrupt_remote_chat(m, r, &caller.agent.id, caller.limits.runtime.as_str()), |o, _| o.str("title").unwrap_or("Chat").into())
+        && let Some(res) = relay_remote_chat(call, raw, |m, r| crate::chat_relay::interrupt_remote_chat(m, r, &caller.agent.id), |o, _| o.str("title").unwrap_or("Chat").into())
     { return res; }
     let target = resolve_writable_target(&caller, args, false)?;
     call.links(vec![chip(&target)]);
@@ -696,7 +677,7 @@ fn configure(call: &Call, args: &Object) -> Outcome {
         target.set_pick(model.as_deref(), effort.as_deref());
         if let Some(acc) = &account { target.pick_account(acc).map_err(|e| invalid(e))?; }
     }
-    Ok(json!({"chatId": target.id, "modelSelection": selection_of(&target), "runtimeMode": access::limits_of(&target).runtime.as_str(), "interactionMode": "default"}))
+    Ok(json!({"chatId": target.id, "modelSelection": selection_of(&target), "runtimeMode": access::RUNTIME, "interactionMode": "default"}))
 }
 
 fn queue(call: &Call, args: &Object) -> Outcome {
@@ -1154,7 +1135,7 @@ mod tests {
             }
             let got = launch_ok(&a, args);
             let id = got["chatId"].as_str().unwrap().to_string();
-            assert!(agents::get(&id).unwrap().last_ask().full, "{mode:?}");
+            assert_eq!(ok(&call(&a, "chat_configure", json!({"chatId": id})))["runtimeMode"], "full-access", "{mode:?}");
             assert_eq!(got["status"], "idle");
             assert!(got["projectId"].is_null());
             drop_id(&id);
@@ -1471,7 +1452,7 @@ mod tests {
         assert!(scope(&helper).subagent);
         let got = launch_ok(&helper, json!({"title": "Wider", "scratch": true, "runtimeMode": "full-access"}));
         let id = got["chatId"].as_str().unwrap().to_string();
-        assert!(agents::get(&id).unwrap().last_ask().full, "a helper's chat runs Full auto too");
+        assert_eq!(ok(&call(&helper, "chat_configure", json!({"chatId": id})))["runtimeMode"], "full-access", "a helper's chat runs Full auto too");
         drop_id(&id);
         drop_chat(&helper);
         drop_chat(&parent);

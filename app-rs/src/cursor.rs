@@ -1,4 +1,4 @@
-//! Cursor Agent headless CLI (`cursor-agent -p --output-format stream-json`) and kept ACP (`cursor-agent acp`).
+//! Cursor Agent headless CLI (`cursor-agent -p --output-format stream-json`).
 //!
 //! Runs in an isolated per-chat workspace (`work/cursor/chats/<chat>`) with app-owned `CURSOR_CONFIG_DIR` /
 //! `CURSOR_DATA_DIR`, rebuilt allowlist/deny rules (`cli-config.json`), and disabled user MCP servers.
@@ -8,7 +8,7 @@ use crate::{
     antigravity::Out,
     catalog::{Catalog, Efforts, Models},
     live::{
-        app_data_dir, debug_path, flush_thought, is_picture_tool, push_blocked, push_tool_out, push_unique,
+        app_data_dir, debug_path, flush_thought, is_picture_tool, push_tool_out, push_unique,
         read_json_obj, run_captured,
     },
     store_util::atomic_write_json_pretty,
@@ -17,7 +17,6 @@ use crate::{
 static CATALOG: Catalog = Catalog::new(paths::find_cursor);
 
 const MODELS_WAIT: Duration = secs(60);
-const KEPT_AUTO: &str = "default[]";
 
 /// Default Cursor model (`auto`).
 pub const DEFAULT_MODEL: &str = "auto";
@@ -128,22 +127,9 @@ fn chat_saved_in(config: &Path, session: &str) -> bool {
             || config.join("acp-sessions").join(session).join("store.db").is_file())
 }
 
-/// True if `session` belongs to a kept ACP process (`acp-sessions/<id>`).
+/// True if `session` was made by a kept ACP process (`acp-sessions/<id>`), as chats once had here.
 pub fn kept_chat_in(config: &Path, session: &str) -> bool {
     plain_session(session) && config.join("acp-sessions").join(session).is_dir()
-}
-
-/// Maps per-message model id to ACP session model id (only Auto maps cleanly).
-pub fn kept_model(per_message: Option<&str>) -> Option<&'static str> {
-    match per_message.nonempty() {
-        None | Some(DEFAULT_MODEL) => Some(KEPT_AUTO),
-        Some(_) => None,
-    }
-}
-
-/// Display name for a kept Cursor ACP model id.
-pub fn kept_model_name(id: &str) -> String {
-    if id == KEPT_AUTO { "Cursor (Auto)".to_string() } else { id.to_string() }
 }
 
 fn home_override() -> Option<PathBuf> {
@@ -357,7 +343,7 @@ fn write_disabled(data: &Path, workspace: &Path, users: &[String], ours: &Value)
 }
 
 /// CLI arguments for one headless Cursor turn (prompt read from stdin).
-pub fn args(workspace: &Path, kit: &Path, project: Option<&str>, session: Option<&str>, model: Option<&str>, full: bool) -> Vec<String> {
+pub fn args(workspace: &Path, kit: &Path, project: Option<&str>, session: Option<&str>, model: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = ["-p", "--output-format", "stream-json", "--trust", "--approve-mcps", "--workspace"].map(str::to_string).to_vec();
     a.extend([workspace.shown(), "--add-dir".to_string(), kit.shown()]);
     for (flag, val) in [("--add-dir", project), ("--model", model), ("--resume", session)] {
@@ -365,7 +351,7 @@ pub fn args(workspace: &Path, kit: &Path, project: Option<&str>, session: Option
             a.extend([flag.to_string(), v.to_string()]);
         }
     }
-    a.extend(["--sandbox".to_string(), if full { "enabled" } else { "disabled" }.to_string()]);
+    a.extend(["--sandbox", "enabled"].map(str::to_string));
     a
 }
 
@@ -392,19 +378,15 @@ pub fn prepare(workspace: &Path, servers: &Value, dirs: &Folders) {
     write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), servers);
 }
 
-fn build_cmd(exe: &Path, first: &[OsString], cli_args: Vec<String>, workspace: &Path, servers: &Value, dirs: &Folders) -> Command {
+/// Prepares config/workspace and builds the `cursor-agent` command for one message.
+#[allow(clippy::too_many_arguments)]
+pub fn command(exe: &Path, workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
     prepare(workspace, servers, dirs);
     let mut cmd = Command::new(exe);
-    cmd.args(first).args(cli_args);
+    cmd.args(args(workspace, kit, project, session, model));
     set_folders(&mut cmd, dirs);
     cmd.current_dir(workspace);
     cmd
-}
-
-/// Prepares config/workspace and builds the per-message `cursor-agent` command.
-#[allow(clippy::too_many_arguments)]
-pub fn command_with(exe: &Path, first: &[OsString], workspace: &Path, servers: &Value, session: Option<&str>, model: Option<&str>, full: bool, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
-    build_cmd(exe, first, args(workspace, kit, project, session, model, full), workspace, servers, dirs)
 }
 
 /// Builds a tool-free sandboxed `cursor-agent` run with a temporary `CURSOR_CONFIG_DIR` cleaned up on drop.
@@ -450,27 +432,6 @@ impl Drop for Aside {
     }
 }
 
-/// CLI arguments for a kept-open `cursor-agent acp` process.
-pub fn kept_args(kit: &Path, project: Option<&str>) -> Vec<String> {
-    let mut a: Vec<String> = ["--trust", "--approve-mcps", "--add-dir"].map(str::to_string).to_vec();
-    a.push(kit.shown());
-    if let Some(p) = project.nonempty() {
-        a.extend(["--add-dir".to_string(), p.to_string()]);
-    }
-    a.extend(["--sandbox", "disabled", "acp"].map(str::to_string));
-    a
-}
-
-/// Prepares config/workspace and builds the kept-open `cursor-agent acp` command.
-pub fn kept_command(exe: &Path, first: &[OsString], workspace: &Path, servers: &Value, project: Option<&str>, kit: &Path, dirs: &Folders) -> Command {
-    build_cmd(exe, first, kept_args(kit, project), workspace, servers, dirs)
-}
-
-/// MCP servers map formatted for ACP `session/new` with forwarded app env vars.
-pub fn kept_servers(servers: &Value) -> Value {
-    servers_file(servers, &passed_env())["mcpServers"].clone()
-}
-
 /// Cursor's `(config_dir, data_dir, home)` folders for launch-key invalidation.
 pub type Folders = (PathBuf, PathBuf, PathBuf);
 pub fn folders_for(profile: Option<&Path>) -> Folders {
@@ -499,17 +460,12 @@ fn step(e: &Value) -> Option<(&str, &Value)> {
     e["tool_call"].as_object()?.iter().find(|(k, _)| k.ends_with("ToolCall")).map(|(k, v)| (k.as_str(), v))
 }
 
-fn refused_call(result: &Value) -> bool {
-    result.as_object().is_some_and(|o| o.keys().any(|k| k == "rejected" || k.ends_with("PermissionDenied") || k == "permissionDenied"))
-}
-
 /// Reads one Cursor per-message turn's stream-json events.
 #[derive(Default)]
 pub struct Turn {
     said_something: bool,
     thought_buf: String,
     shown: HashSet<String>,
-    blocked: Vec<Value>,
 }
 
 impl Turn {
@@ -596,22 +552,10 @@ impl Turn {
                 }
                 let result = &body["result"];
                 match kind {
-                    "mcpToolCall" if crate::opencode::RUNS_CODE.contains(&args.text("toolName")) && refused_call(result) => {
-                        let tool = args.text("toolName");
-                        if !self.blocked.iter().any(|b| b["name"] == tool) {
-                            self.blocked.push(crate::opencode::code_tool_card(tool));
-                        }
-                    }
                     "mcpToolCall" if is_picture_tool(args.text("toolName")) => {
                         let pictures: Vec<String> = result["success"].items("content").filter_map(|c| c["image"].str("data")).nonempty().take(4).owned().collect();
                         if !pictures.is_empty() {
                             out.push(Out::Encoded(pictures));
-                        }
-                    }
-                    "shellToolCall" if result["rejected"].is_object() => {
-                        let command = result["rejected"].str("command").or(args.str("command")).unwrap_or("");
-                        if let Some(name) = paths::program_name(command) {
-                            push_blocked(&mut self.blocked, &name, command);
                         }
                     }
                     _ => {}
@@ -625,9 +569,6 @@ impl Turn {
                     && let Some(text) = e.str("result").nonblank()
                 {
                     out.push(Out::Text(text.trim_end().to_string()));
-                }
-                if !self.blocked.is_empty() {
-                    out.push(Out::Blocked(mem::take(&mut self.blocked)));
                 }
                 if failed {
                     out.push(Out::Failed(err_text(e, "result", "Cursor stopped with an error.")));
@@ -685,7 +626,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_added_cursor_account_is_used_for_signin_acp_and_streaming() {
+    fn an_added_cursor_account_is_used_for_signin_and_streaming() {
         let profile = paths::test_dir("cursor-extra");
         let ws = paths::test_dir("cursor-extra-chat");
         let exe = Path::new("cursor-agent");
@@ -693,9 +634,8 @@ mod tests {
         assert_ne!(dirs, folders_for(None));
         let mut signin = Command::new(exe);
         profile_env(&mut signin, &profile);
-        let acp = kept_command(exe, &[], &ws, &json!({}), None, &ws, &dirs);
-        let stream = command_with(exe, &[], &ws, &json!({}), None, Some("auto"), false, None, &ws, &dirs);
-        for cmd in [signin, acp, stream] {
+        let stream = command(exe, &ws, &json!({}), None, Some("auto"), None, &ws, &dirs);
+        for cmd in [signin, stream] {
             let path = |name: &str| cmd.get_envs().find(|(k, _)| *k == name).and_then(|(_, v)| v).map(PathBuf::from);
             assert_eq!(path("CURSOR_CONFIG_DIR"), Some(profile.join("config")));
             assert_eq!(path("CURSOR_DATA_DIR"), Some(profile.join("data")));
@@ -803,16 +743,13 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_command_is_offered_to_allow() {
+    fn a_refused_step_is_named_and_asks_the_user_nothing() {
         let mut t = Turn::default();
         let out = feed(&mut t, SHELL_REFUSED);
         assert!(matches!(&out[..], [Out::Tool(n) | Out::ToolArgs(n, _)] if n == "run_command"));
-        assert!(feed(&mut t, &SHELL_REFUSED.replace("call-4ff8-3", "call-again")).len() == 1, "the same program is offered once");
-        assert!(feed(&mut t, EDIT_DENIED).iter().all(|o| matches!(o, Out::Tool(n) | Out::ToolArgs(n, _) if n == "Edit")), "a refused write is no program");
-        let end = feed(&mut t, RESULT);
-        let Some(Out::Blocked(list)) = end.iter().find(|o| matches!(o, Out::Blocked(_))) else { panic!("blocked expected") };
-        assert_eq!(list.len(), 1);
-        assert_eq!((list[0]["name"].as_str(), list[0]["command"].as_str()), (Some("echo"), Some("echo hello-from-shell")));
+        assert!(feed(&mut t, &SHELL_REFUSED.replace("call-4ff8-3", "call-again")).len() == 1);
+        assert!(feed(&mut t, EDIT_DENIED).iter().all(|o| matches!(o, Out::Tool(n) | Out::ToolArgs(n, _) if n == "Edit")));
+        assert!(matches!(&feed(&mut t, RESULT)[..], [.., Out::Finished]));
     }
 
     #[test]
@@ -839,17 +776,16 @@ mod tests {
 
     #[test]
     fn the_command_line_carries_the_folders_model_and_session() {
-        let a = args(Path::new("/w/cursor/chats/c1"), Path::new("/kit"), Some("/games/Odd One In é"), Some("abc"), Some("auto"), false);
+        let a = args(Path::new("/w/cursor/chats/c1"), Path::new("/kit"), Some("/games/Odd One In é"), Some("abc"), Some("auto"));
         let s = a.join(" ");
         assert!(s.starts_with("-p --output-format stream-json --trust --approve-mcps --workspace /w/cursor/chats/c1"));
         assert!(s.contains("--add-dir /kit --add-dir /games/Odd One In é --model auto --resume abc"));
         assert!(!a.contains(&"--force".to_string()));
-        let full = args(Path::new("/w"), Path::new("/kit"), None, None, None, true);
-        assert_eq!(full.iter().filter(|x| *x == "--add-dir").count(), 1, "no game, only the kit");
-        assert!(!full.contains(&"--resume".to_string()) && !full.contains(&"--model".to_string()));
-        assert!(!full.contains(&"--force".to_string()), "full auto keeps the allow list");
-        assert_eq!(full[full.len() - 2..], ["--sandbox", "enabled"], "full auto runs other commands in Cursor's sandbox");
-        assert_eq!(a[a.len() - 2..], ["--sandbox", "disabled"], "otherwise allowed programs run as they do for Claude Code");
+        let bare = args(Path::new("/w"), Path::new("/kit"), None, None, None);
+        assert_eq!(bare.iter().filter(|x| *x == "--add-dir").count(), 1, "no game, only the kit");
+        assert!(!bare.contains(&"--resume".to_string()) && !bare.contains(&"--model".to_string()));
+        assert!(!bare.contains(&"--force".to_string()), "the allow list is kept");
+        assert_eq!(bare[bare.len() - 2..], ["--sandbox", "enabled"], "other commands run in Cursor's sandbox");
     }
 
     #[test]
@@ -965,12 +901,6 @@ mod tests {
         assert!(allow.contains(&"WebFetch(*)"), "web pages, as Claude Code may fetch them");
         // every chat runs Full auto: the app's tools that run code are not denied
         assert!(!deny.iter().any(|d| d.starts_with("Mcp(rbxkit:rbx_")), "{deny:?}");
-        // refused, it becomes the card that offers to allow it
-        let refused = PICTURES.replace(r#""result":{"success""#, r#""result":{"rejected":{"reason":""},"was""#);
-        let mut t = Turn::default();
-        let out = t.feed(&serde_json::from_str(&refused).unwrap());
-        let end = t.feed(&json!({"type": "result", "subtype": "success", "usage": {}}));
-        assert!(out.iter().chain(&end).any(|o| matches!(o, Out::Blocked(b) if b[0]["name"] == "rbx_texture")), "a card for it");
     }
 
     #[test]

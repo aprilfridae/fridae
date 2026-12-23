@@ -33,18 +33,6 @@ impl TurnProc {
     pub(super) fn new(pid: u32) -> Arc<TurnProc> { Self::with_live(pid, None) }
     pub(super) fn on(live: &Arc<Live>) -> Arc<TurnProc> { Self::with_live(live.pid, Some(live.clone())) }
 
-    pub(super) fn left_running(&self) -> bool {
-        if !self.acked.get() {
-            return false;
-        }
-        let standing = lock(&self.standing).clone();
-        let more = || crate::procs::tree_groups(self.pid).iter().any(|g| !standing.contains(g));
-        more() && {
-            sleep(millis(200));
-            more()
-        }
-    }
-
     pub(super) fn notify(&self) {
         let _g = lock_or_recover(&self.wake.0);
         self.wake.1.notify_all();

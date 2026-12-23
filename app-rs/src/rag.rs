@@ -830,15 +830,12 @@ mod tests {
 
     #[test]
     fn env_names_the_endpoint_file_never_the_address_or_key() {
-        let guarded = crate::paths::guarded_settings();
-        let print = crate::agents::guarded_print(&guarded);
         for no_studio in [true, false] {
             let env = crate::agents::test_servers(no_studio)["rbxkit"]["env"].clone();
             assert_eq!(env["FRIDAE_RAG_FILE"].as_str(), Some(endpoint_file().display().to_string().as_str()));
             assert!(env.get("FRIDAE_RAG_URL").is_none() && env.get("FRIDAE_RAG_TOKEN").is_none(), "{env}");
         }
         assert_eq!(endpoint_file(), dir().join("endpoint.json"));
-        assert!(!print.is_empty() && crate::agents::guarded_print(&crate::paths::guarded_settings()) == print, "keyed on the guarded settings (the mode), never the key");
     }
 
     #[test]

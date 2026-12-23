@@ -5,7 +5,7 @@
 
 use crate::prelude::*;
 use crate::agents::{Agent, Ask, Sender};
-use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, invalid, tool_def};
+use crate::app_mcp::{Call, Hints, Outcome, ToolDef, access, invalid, tool_def};
 use crate::store_util::flat_ws;
 use super::{cut, opt_bool, opt_text, words, writes_threads};
 
@@ -21,7 +21,7 @@ const TYPED_MOST: usize = 4_000;
 pub const ASKED: &str = "Asked. End your turn now; the answer comes as the user's next message.";
 
 pub fn defs() -> Vec<ToolDef> {
-    vec![tool_def("ask_user", "Ask the user", "Ask the user one question as a card with 2 to 4 choices, your pick first. Then end your turn: the answer comes as the user's next message. One question at a time.", schema, Hints::WRITE, writes_threads, labels, ask)]
+    vec![tool_def("ask_user", "Ask the user", "Ask the user one question as a card with 2 to 4 choices, your pick first. Then end your turn: the answer comes as the user's next message. One question at a time.", schema, Hints::WRITE, writes_threads, |_| words("Ask", "Asking", "Asked", "the user", "Asked", "question", "questions"), ask)]
 }
 
 fn schema() -> Value {
@@ -35,10 +35,6 @@ fn schema() -> Value {
             }, "required": ["label"]}},
         "other": {"type": "boolean", "description": "Let the user type their own answer too (default true)."}
     }, "required": ["question", "options"]})
-}
-
-fn labels(_: &Object) -> (Labels, Summary) {
-    words("Ask", "Asking", "Asked", "the user", "Asked", "question", "questions")
 }
 
 /// The refusal while a card is open.

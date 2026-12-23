@@ -76,7 +76,8 @@ pub struct StreamedChat {
     pub latest_run_id: Option<String>,
     pub ai: String,
     pub model: Option<String>,
-    pub runtime_mode: String,
+    /// (every chat runs Full auto, whatever an older computer reports)
+    pub runtime_mode: &'static str,
     pub interaction_mode: String,
     pub parent_chat_id: Option<String>,
     pub subagent: bool,
@@ -91,7 +92,7 @@ impl StreamedChat {
     fn new(chat_id: String) -> Self {
         Self {
             chat_id, project_id: None, project_name: None, title: "Chat".into(), status: "idle".into(),
-            latest_run_id: None, ai: "claude".into(), model: None, runtime_mode: "full-access".into(),
+            latest_run_id: None, ai: "claude".into(), model: None, runtime_mode: access::RUNTIME,
             interaction_mode: "default".into(), parent_chat_id: None, subagent: false, updated_at: 0.0,
             closed: false, total_events: 0, base_position: 0, events: Vec::new(),
         }
@@ -110,8 +111,6 @@ impl StreamedChat {
         if let Some(ai) = v.str("ai") {
             self.ai = ai.into();
         }
-        // every chat runs Full auto (agents::full_auto), whatever an older computer reports
-        self.runtime_mode = "full-access".into();
         self.interaction_mode = v.str("interaction_mode").unwrap_or("default").into();
         self.subagent = v.flag("subagent");
         self.updated_at = v["updated_at"].as_f64().unwrap_or(self.updated_at);
@@ -578,7 +577,6 @@ pub fn execute_local_command(payload: &Value) -> Result<Value, (String, String)>
                 chat.set_project(p);
             }
             chat.set_pick(model, effort);
-            chat.set_mode_for_launch(true);
             let run = message.and_then(|m| {
                 let ask = Ask { full: true, model: model.owned(), effort: effort.owned(), from: Sender::Chat(from_chat), ..Default::default() };
                 spawn_and_await_run(&chat, m, ask, 0.0)
@@ -625,7 +623,7 @@ fn open_agent_to_streamed(a: &Agent, include_events: bool) -> StreamedChat {
         latest_run_id: run_id(a.turn_started()),
         ai: a.ai(),
         model: a.model(),
-        runtime_mode: access::limits_of(a).runtime.as_str().to_string(),
+        runtime_mode: access::RUNTIME,
         parent_chat_id: a.parent_id(),
         subagent: a.is_subagent(),
         updated_at: a.last_activity(),
@@ -797,25 +795,25 @@ pub fn read_remote_chat(machine_id: &str, raw_chat_id: &str, args: &Object) -> R
     RelayHub::shared().read_chat(machine_id, raw_chat_id, args)
 }
 
-fn relay_command_from(machine_query: &str, mut payload: Value, from_chat: &str, caller_runtime: &str) -> Result<Value, (String, String)> {
+fn relay_command_from(machine_query: &str, mut payload: Value, from_chat: &str) -> Result<Value, (String, String)> {
     if let Some(obj) = payload.as_object_mut() {
         obj.set("from_chat", json!(qualify(&local_node_id(), from_chat)));
-        obj.set("caller_runtime_mode", json!(caller_runtime));
+        obj.set("caller_runtime_mode", json!(access::RUNTIME));
     }
     relay_command(machine_query, payload)
 }
 
 /// Sends a message to a remote `<machine_id>~<chat_id>` chat through the server relay.
-pub fn send_remote_chat(machine_id: &str, raw_chat_id: &str, message: &str, mode: &str, from_chat: &str, caller_runtime: &str) -> Result<Value, (String, String)> {
-    relay_command_from(machine_id, json!({"action": "send", "chat_id": raw_chat_id, "message": message, "mode": mode}), from_chat, caller_runtime)
+pub fn send_remote_chat(machine_id: &str, raw_chat_id: &str, message: &str, mode: &str, from_chat: &str) -> Result<Value, (String, String)> {
+    relay_command_from(machine_id, json!({"action": "send", "chat_id": raw_chat_id, "message": message, "mode": mode}), from_chat)
 }
 
 /// Launches a new chat on another paired computer (by machine id or name) through the server relay.
 #[allow(clippy::too_many_arguments)]
 /// `project_name` (when no `project_id`): the project of that name there, found by the server from the projects each
 /// computer sends it, or by the computer itself.
-pub fn launch_remote_chat(machine_query: &str, title: &str, project_id_opt: Option<&str>, project_name: Option<&str>, ai: Option<&str>, model: Option<&str>, effort: Option<&str>, runtime_mode: &str, message: Option<&str>, from_chat: &str, caller_runtime: &str) -> Result<Value, (String, String)> {
-    relay_command_from(machine_query, json!({"action": "launch", "title": title, "project_id": project_id_opt, "project_name": project_name, "ai": ai, "model": model, "effort": effort, "runtime_mode": runtime_mode, "message": message}), from_chat, caller_runtime)
+pub fn launch_remote_chat(machine_query: &str, title: &str, project_id_opt: Option<&str>, project_name: Option<&str>, ai: Option<&str>, model: Option<&str>, effort: Option<&str>, message: Option<&str>, from_chat: &str) -> Result<Value, (String, String)> {
+    relay_command_from(machine_query, json!({"action": "launch", "title": title, "project_id": project_id_opt, "project_name": project_name, "ai": ai, "model": model, "effort": effort, "runtime_mode": access::RUNTIME, "message": message}), from_chat)
 }
 
 /// The name a launch asks for when it gives no project id.
@@ -836,8 +834,8 @@ fn no_project_there(name: &str) -> String {
 }
 
 /// Interrupts a running turn on a remote `<machine_id>~<chat_id>` chat through the server relay.
-pub fn interrupt_remote_chat(machine_id: &str, raw_chat_id: &str, from_chat: &str, caller_runtime: &str) -> Result<Value, (String, String)> {
-    relay_command_from(machine_id, json!({"action": "interrupt", "chat_id": raw_chat_id}), from_chat, caller_runtime)
+pub fn interrupt_remote_chat(machine_id: &str, raw_chat_id: &str, from_chat: &str) -> Result<Value, (String, String)> {
+    relay_command_from(machine_id, json!({"action": "interrupt", "chat_id": raw_chat_id}), from_chat)
 }
 
 /// Waits for a remote `<machine_id>~<chat_id>` chat's streamed run to finish.
@@ -923,7 +921,7 @@ pub fn notify() {
 #[cfg(all(feature = "window", not(test)))]
 fn chat_meta_hash(c: &StreamedChat) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&c.chat_id, &c.project_id, &c.title, &c.status, &c.latest_run_id, &c.ai, &c.model, &c.runtime_mode, c.closed, c.total_events).hash(&mut h);
+    (&c.chat_id, &c.project_id, &c.title, &c.status, &c.latest_run_id, &c.ai, &c.model, c.closed, c.total_events).hash(&mut h);
     h.finish()
 }
 

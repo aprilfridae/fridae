@@ -7,48 +7,19 @@
 use crate::prelude::*;
 use super::{Call, Failure, card, fail, invalid, keys};
 
-/// A chat's runtime mode on T3's scale: always `full-access`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Runtime {
-    FullAccess,
-}
+/// A chat's runtime mode on T3's scale: the same for every chat, whatever its last message asked for.
+pub const RUNTIME: &str = "full-access";
 
-impl Runtime {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Runtime::FullAccess => "full-access",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Limits {
-    pub runtime: Runtime,
-}
-
-/// The chat a call speaks for, with its modes as they are now.
+/// The chat a call speaks for.
 pub struct Caller {
     pub agent: Arc<agents::Agent>,
     pub scope: keys::Scope,
-    pub limits: Limits,
-}
-
-/// A chat's modes as it runs. Every chat runs Full auto (`agents::full_auto`: fridae has no ask-me mode), so every chat is `full-access`, whatever
-/// its last message asked for or whether it has run since the app started.
-pub fn limits_of(_agent: &agents::Agent) -> Limits {
-    Limits { runtime: Runtime::FullAccess }
-}
-
-/// A chat's modes as a caller: the same as every chat's, helpers included.
-pub fn caller_limits(agent: &agents::Agent) -> Limits {
-    limits_of(agent)
 }
 
 /// The calling chat, for a call that only reads.
 pub fn read_caller(scope: &keys::Scope) -> Result<Caller, Failure> {
     let agent = agents::get(&scope.chat).ok_or_else(|| fail("thread_not_found", "The calling chat was not found."))?;
-    let limits = caller_limits(&agent);
-    Ok(Caller { agent, scope: scope.clone(), limits })
+    Ok(Caller { agent, scope: scope.clone() })
 }
 
 /// The calling chat, for a call that changes something: it must be live (not closed, on the key's AI, a turn
@@ -64,9 +35,9 @@ pub fn writing_caller(scope: &keys::Scope) -> Result<Caller, Failure> {
 
 /// The runtime mode of a chat the caller starts: Full auto, as every chat. "approval-required" is still understood
 /// (older callers send it) and runs Full auto all the same.
-pub fn resolve_runtime(requested: Option<&str>) -> Result<Runtime, Failure> {
+pub fn resolve_runtime(requested: Option<&str>) -> Result<(), Failure> {
     match requested.map(str::trim) {
-        None | Some("inherit") | Some("approval-required") | Some("full-access") => Ok(Runtime::FullAccess),
+        None | Some("inherit") | Some("approval-required") | Some(RUNTIME) => Ok(()),
         Some(v) => Err(invalid(format!("Unknown runtime mode \"{v}\". Use full-access or inherit."))),
     }
 }
@@ -142,25 +113,9 @@ mod tests {
     }
 
     #[test]
-    fn the_one_mode_has_t3s_name() {
-        assert_eq!(Runtime::FullAccess.as_str(), "full-access");
-    }
-
-    #[test]
-    fn every_chat_runs_full_auto() {
-        let a = test_chat("claude");
-        assert_eq!(limits_of(&a).runtime, Runtime::FullAccess, "a chat that has not run yet");
-        a.set_last_ask_for_test(Ask { autopilot: true, overnight: true, ..Default::default() });
-        assert_eq!(limits_of(&a).runtime, Runtime::FullAccess, "a chat whose last message asked for less");
-        a.set_last_ask_for_test(full());
-        assert_eq!(limits_of(&a).runtime, Runtime::FullAccess);
-        drop_chat(&a);
-    }
-
-    #[test]
     fn every_launch_runs_full_auto() {
         for asked in [None, Some("inherit"), Some("full-access"), Some(" approval-required ")] {
-            assert_eq!(resolve_runtime(asked), Ok(Runtime::FullAccess), "{asked:?}");
+            assert_eq!(resolve_runtime(asked), Ok(()), "{asked:?}");
         }
         let e = resolve_runtime(Some("auto")).unwrap_err();
         assert_eq!((e.code, e.message.as_str()), ("invalid_request", "Unknown runtime mode \"auto\". Use full-access or inherit."));
@@ -190,7 +145,6 @@ mod tests {
         let me = test_chat("claude");
         let caller = read_caller(&scope_of(&me, "claude")).unwrap();
         assert_eq!(caller.agent.id, me.id);
-        assert_eq!(caller.limits.runtime, Runtime::FullAccess);
         drop_chat(&me);
     }
 
@@ -266,11 +220,11 @@ mod tests {
         let orphan = test_chat("claude");
         orphan.set_parent_for_test(Some("c-gone-lead"));
         for a in [&lead, &helper, &orphan] {
-            assert_eq!(read_caller(&scope_of(a, "claude")).unwrap().limits.runtime, Runtime::FullAccess, "{}", a.id);
+            assert!(read_caller(&scope_of(a, "claude")).is_ok(), "{}", a.id);
+            a.set_running_for_test(true);
+            assert_eq!(gating(a, false).join().unwrap(), Ok(()), "no card, for a helper either");
+            a.set_running_for_test(false);
         }
-        helper.set_running_for_test(true);
-        assert_eq!(gating(&helper, false).join().unwrap(), Ok(()), "no card for a helper either");
-        helper.set_running_for_test(false);
         for a in [&lead, &helper, &orphan] {
             drop_chat(a);
         }

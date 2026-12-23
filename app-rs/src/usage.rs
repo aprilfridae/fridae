@@ -45,15 +45,12 @@ pub struct Turn {
     pub cache_write: u64,
     pub cost: Option<f64>,
     pub session_cost: Option<f64>,
-    pub unreported: bool,
 }
 
 impl Turn {
     pub fn total(&self) -> u64 { self.input + self.output + self.cache_read + self.cache_write }
-    /// Nothing to log: no counts, no cost, and not marked unreported.
-    pub fn is_empty(&self) -> bool { self.total() == 0 && self.cost.unwrap_or(0.0) == 0.0 && !self.unreported }
-    /// A turn that ran and whose usage the AI did not report.
-    pub fn not_reported() -> Turn { Turn { unreported: true, ..Default::default() } }
+    /// Nothing to log: no counts and no cost.
+    pub fn is_empty(&self) -> bool { self.total() == 0 && self.cost.unwrap_or(0.0) == 0.0 }
 
     /// From Claude Code's `result` event.
     pub fn from_claude(e: &Value) -> Turn {
@@ -61,7 +58,7 @@ impl Turn {
         Turn {
             input: u64_at(u, "input_tokens"), output: u64_at(u, "output_tokens"),
             cache_read: u64_at(u, "cache_read_input_tokens"), cache_write: u64_at(u, "cache_creation_input_tokens"),
-            cost: e["total_cost_usd"].as_f64(), session_cost: e["total_cost_usd"].as_f64(), unreported: false,
+            cost: e["total_cost_usd"].as_f64(), session_cost: e["total_cost_usd"].as_f64(),
         }
     }
 
@@ -96,9 +93,7 @@ impl Turn {
     }
 
     pub fn json(&self) -> Value {
-        let mut v = json!({"input": self.input, "output": self.output, "cache_read": self.cache_read, "cache_write": self.cache_write, "total": self.total(), "cost": self.cost});
-        if self.unreported { v["unreported"] = json!(true); }
-        v
+        json!({"input": self.input, "output": self.output, "cache_read": self.cache_read, "cache_write": self.cache_write, "total": self.total(), "cost": self.cost})
     }
 }
 
@@ -296,7 +291,8 @@ mod tests {
             t("c1", Turn { input: 100, output: 20, cache_read: 1000, cost: Some(0.5), ..Default::default() }),
             t("c2", Turn { input: 7, cost: Some(9.0), ..Default::default() }),
             t("c1", Turn { input: 50, output: 5, cache_write: 10, ..Default::default() }),
-            t("c1", Turn::not_reported()),
+            // (as a turn whose usage Cursor did not report was once logged)
+            json!({"ai": "cursor", "chat": "c1", "unreported": true}),
         ];
         let v = total_of(lines.clone().into_iter(), "c1");
         assert_eq!((v["turns"].as_u64(), v["input"].as_u64(), v["output"].as_u64(), v["total"].as_u64()), (Some(3), Some(150), Some(25), Some(1185)));
@@ -340,19 +336,7 @@ mod tests {
         let l = line("cursor", (1, None), "c3", Some("/games/g"), &t, None, 5.0);
         assert_eq!((l["ai"].as_str(), l["total"].as_u64()), (Some("cursor"), Some(13200 + 428 + 51840)));
         assert!(l.get("session").is_none(), "Cursor reports no cost, so no running total");
-        assert!(Turn::from_cursor(&json!({})).is_empty());
-    }
-
-    #[test]
-    fn a_turn_whose_usage_was_not_reported_is_logged_as_such_and_not_as_zero() {
-        // Cursor over ACP: the prompt's answer is `{"stopReason": "end_turn"}` and nothing else (recorded)
-        let t = Turn::not_reported();
-        assert!(!t.is_empty(), "it is logged: the turn did run");
-        let l = line("cursor", (1, None), "c4", None, &t, None, 7.0);
-        assert_eq!((l["unreported"].as_bool(), l["total"].as_u64(), l["ai"].as_str()), (Some(true), Some(0), Some("cursor")));
-        // a turn with numbers says nothing of the kind, and one with nothing at all is still not logged
-        assert!(Turn::from_cursor(&json!({"inputTokens": 5})).json().get("unreported").is_none());
-        assert!(Turn::default().is_empty());
+        assert!(Turn::from_cursor(&json!({})).is_empty() && Turn::default().is_empty());
     }
 
     #[test]

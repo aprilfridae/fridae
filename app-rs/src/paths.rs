@@ -876,9 +876,6 @@ pub fn never_written(home: &Path, more: &[PathBuf]) -> Vec<NoWrite> {
     out
 }
 
-/// Folders no file tool writes under in Ask me (case-insensitive).
-pub const ASK_ME_NEVER_UNDER: &[&str] = &[".git"];
-
 struct ConfigCacheEntry {
     path: PathBuf,
     sig: crate::store_util::FileSig,

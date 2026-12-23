@@ -655,39 +655,24 @@ mod imp {
             return None;
         }
         unsafe {
-            let menu_new = sym(gtk.0, c"gtk_menu_new")?;
-            let menu_item_new = sym(gtk.0, c"gtk_menu_item_new_with_label")?;
-            let sep_new = sym(gtk.0, c"gtk_separator_menu_item_new")?;
-            let menu_append = sym(gtk.0, c"gtk_menu_shell_append")?;
-            let widget_show_all = sym(gtk.0, c"gtk_widget_show_all")?;
-            let widget_destroy = sym(gtk.0, c"gtk_widget_destroy")?;
-            let status_new_file = sym(gtk.0, c"gtk_status_icon_new_from_file")?;
-            let status_set_visible = sym(gtk.0, c"gtk_status_icon_set_visible")?;
-            let status_set_title = sym(gtk.0, c"gtk_status_icon_set_title")?;
-            let status_set_tooltip = sym(gtk.0, c"gtk_status_icon_set_tooltip_text")?;
-            let menu_popup_at_pointer = sym(gtk.0, c"gtk_menu_popup_at_pointer")?;
-            let signal_connect = sym(gobject.0, c"g_signal_connect_data")?;
-            let signal_disconnect = sym(gobject.0, c"g_signal_handler_disconnect")?;
-            let object_ref_sink = sym(gobject.0, c"g_object_ref_sink")?;
-            let object_unref = sym(gobject.0, c"g_object_unref")?;
             Some(GtkApi {
+                menu_new: sym(gtk.0, c"gtk_menu_new")?,
+                menu_item_new: sym(gtk.0, c"gtk_menu_item_new_with_label")?,
+                sep_new: sym(gtk.0, c"gtk_separator_menu_item_new")?,
+                menu_append: sym(gtk.0, c"gtk_menu_shell_append")?,
+                widget_show_all: sym(gtk.0, c"gtk_widget_show_all")?,
+                widget_destroy: sym(gtk.0, c"gtk_widget_destroy")?,
+                status_new_file: sym(gtk.0, c"gtk_status_icon_new_from_file")?,
+                status_set_visible: sym(gtk.0, c"gtk_status_icon_set_visible")?,
+                status_set_title: sym(gtk.0, c"gtk_status_icon_set_title")?,
+                status_set_tooltip: sym(gtk.0, c"gtk_status_icon_set_tooltip_text")?,
+                menu_popup_at_pointer: sym(gtk.0, c"gtk_menu_popup_at_pointer")?,
+                signal_connect: sym(gobject.0, c"g_signal_connect_data")?,
+                signal_disconnect: sym(gobject.0, c"g_signal_handler_disconnect")?,
+                object_ref_sink: sym(gobject.0, c"g_object_ref_sink")?,
+                object_unref: sym(gobject.0, c"g_object_unref")?,
                 _gtk: gtk,
                 _gobject: gobject,
-                menu_new,
-                menu_item_new,
-                sep_new,
-                menu_append,
-                widget_show_all,
-                widget_destroy,
-                status_new_file,
-                status_set_visible,
-                status_set_title,
-                status_set_tooltip,
-                menu_popup_at_pointer,
-                signal_connect,
-                signal_disconnect,
-                object_ref_sink,
-                object_unref,
             })
         }
     }
@@ -705,20 +690,14 @@ mod imp {
             return None;
         }
         unsafe {
-            let new = sym(lib.0, c"app_indicator_new")?;
-            let set_icon_theme_path = sym(lib.0, c"app_indicator_set_icon_theme_path")?;
-            let set_icon_full = sym(lib.0, c"app_indicator_set_icon_full")?;
-            let set_status = sym(lib.0, c"app_indicator_set_status")?;
-            let set_menu = sym(lib.0, c"app_indicator_set_menu")?;
-            let set_title = sym(lib.0, c"app_indicator_set_title")?;
             Some(AppIndApi {
+                new: sym(lib.0, c"app_indicator_new")?,
+                set_icon_theme_path: sym(lib.0, c"app_indicator_set_icon_theme_path")?,
+                set_icon_full: sym(lib.0, c"app_indicator_set_icon_full")?,
+                set_status: sym(lib.0, c"app_indicator_set_status")?,
+                set_menu: sym(lib.0, c"app_indicator_set_menu")?,
+                set_title: sym(lib.0, c"app_indicator_set_title")?,
                 _lib: lib,
-                new,
-                set_icon_theme_path,
-                set_icon_full,
-                set_status,
-                set_menu,
-                set_title,
             })
         }
     }

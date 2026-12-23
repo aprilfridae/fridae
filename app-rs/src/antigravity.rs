@@ -17,9 +17,8 @@ type WhoCacheMap = HashMap<PathBuf, (WhoCacheKey, Option<String>)>;
 static WHO_CACHE: Mutex<Option<WhoCacheMap>> = Mutex::new(None);
 const TOOLBOX_TIMEOUT_SECONDS: u64 = 3900;
 const READ_ANY: &str = "read_file(*)";
-const COMMANDS_REFUSED: &str = "command(*)";
 const HOOK_NAME: &str = "fridae-board";
-const ASIDE_DENIED: [&str; 6] = [READ_ANY, "write_file(*)", COMMANDS_REFUSED, "mcp(*)", "read_url(*)", "execute_url(*)"];
+const ASIDE_DENIED: [&str; 6] = [READ_ANY, "write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)"];
 const PICTURE_ENDINGS: [&str; 4] = [".png", ".jpg", ".jpeg", ".webp"];
 const PICTURE_CAP: u64 = 20 * 1024 * 1024;
 const QUOTA_PREFIXES: [&str; 7] = ["model quota exhausted", "individual quota exhausted", "individual quota reached", "quota reached", "model quota reached", "weekly quota reached", "daily quota reached"];
@@ -30,8 +29,6 @@ pub const OWN_FILES: [&str; 2] = ["mcp_config.json", "hooks.json"];
 pub const PER_CHAT_ENV: [&str; 3] = ["RBXKIT_AGENT_ID", "RBXKIT_AGENT_NAME", "RBXKIT_AGENT_ROLE"];
 /// Per-chat `agy_fast` env vars kept off shared `.agents/mcp_config.json`.
 pub const AGY_FAST_PER_CHAT_ENV: [&str; 4] = ["FRIDAE_AGY_FAST_TOOLS", "FRIDAE_DENY_READ", "FRIDAE_DENY_WRITE", "FRIDAE_WORKSPACE"];
-pub const ASK_ME_COMMAND_REASON: &str = "in Ask me Gemini runs no commands: Fridae cannot check how Gemini's own shell would run them";
-pub const ASK_ME_COMMAND_WAY: &str = "on Gemini only Full auto runs commands. To let it, switch this chat to Full auto with the mode button under the message box, or use Claude, Cursor or OpenCode, which ask you about each command";
 pub const LIST_PUT_BACK: &str = "Gemini changed this folder's list of tool servers (.agents/mcp_config.json) during its turn. Fridae put the list back as it was: what is on that list is started as a program, so only you change it.";
 pub const LIST_IS_A_LINK: &str = "This folder's list of tool servers for Gemini (.agents/mcp_config.json) is a link to another file. Fridae does not write through a link it did not make, so it could not put its building tools on that list, and Gemini may not have them in this chat. Replace the link with a plain file (or remove it) and send your message again.";
 pub const SIGNED_OUT: &str = "Gemini is not signed in. Sign in, then send your message again.";
@@ -274,13 +271,8 @@ pub fn model_name(id: &str) -> String {
     with_lists(|lists| lists.values().flatten().find(|(known, _)| known == id).map(|(_, name)| name.clone())).unwrap_or_else(|| id.to_string())
 }
 
-#[cfg(test)]
-pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool) -> Vec<String> {
-    turn_args_allowing(workspace, servers, conversation, model, effort, full, &[])
-}
-
 /// Writes `.agents/{mcp_config,hooks}.json` and builds CLI arguments for one `agy` turn.
-pub fn turn_args_allowing(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>, full: bool, programs: &[String]) -> Vec<String> {
+pub fn turn_args(workspace: &Path, servers: &Value, conversation: Option<&str>, model: Option<&str>, effort: Option<&str>) -> Vec<String> {
     write_servers(workspace, servers);
     write_hooks(workspace, servers["rbxkit"]["env"].text("RBXKIT_AGENT_ID"));
     let mut allowed: Vec<String> = servers.as_object().map(|s| s.keys().map(|n| format!("mcp({n}/*)")).collect()).unwrap_or_default();
@@ -288,24 +280,11 @@ pub fn turn_args_allowing(workspace: &Path, servers: &Value, conversation: Optio
     let mut deny = denied();
     deny.extend(own_list(workspace));
     deny.extend(paths::app_secrets().iter().map(|p| format!("read_file({})", p.display())));
-    let af_name = crate::agy_fast::SERVER_NAME;
-    if servers[af_name].is_object() {
+    if servers[crate::agy_fast::SERVER_NAME].is_object() {
         deny.push("mcp(fast/*)".into());
     }
-    if !full {
-        deny.push(COMMANDS_REFUSED.into());
-        if servers[af_name].is_object() {
-            deny.extend([format!("mcp({af_name}/apply_edits)"), format!("mcp({af_name}/run_checks)")]);
-        }
-        if servers["rbxkit"].is_object() {
-            deny.extend(crate::opencode::RUNS_CODE.iter().filter(|t| !programs.iter().any(|p| p == *t)).map(|t| format!("mcp(rbxkit/{t})")));
-        }
-    }
     let mut args: Vec<String> = ["--input-format", "stream-json", "--output-format", "stream-json", "--mode", "accept-edits", "--settings"].map(str::to_string).to_vec();
-    args.push(json!({"permissions": {"allow": allowed, "deny": deny}}).to_string());
-    if full {
-        args.push("--dangerously-skip-permissions".into());
-    }
+    args.extend([json!({"permissions": {"allow": allowed, "deny": deny}}).to_string(), "--dangerously-skip-permissions".to_string()]);
     for (flag, value) in [("--conversation", conversation), ("--model", model), ("--effort", effort)] {
         if let Some(v) = value {
             args.extend([flag.to_string(), v.to_string()]);
@@ -393,14 +372,6 @@ pub fn strip_goal_markers(raw: &str) -> String {
         kept_lines.push(rebuilt);
     }
     kept_lines.join("\n").trim_end().to_string()
-}
-
-fn refused_card(step: &Value) -> Option<Value> {
-    let info = &step["tool_info"];
-    let said = info["error"].text("message");
-    let command = info["parameters"].str("CommandLine").nonblank()?;
-    (said.contains("unsandboxed") && said.contains("deny rule"))
-        .then(|| json!({"command": command, "shown": crate::opencode::visible(command), "reason": ASK_ME_COMMAND_REASON, "once": false, "no_once": ASK_ME_COMMAND_WAY}))
 }
 
 fn denied() -> Vec<String> {
@@ -605,8 +576,6 @@ pub enum Out {
     Text(String),
     Pictures(Vec<String>),
     Encoded(Vec<String>),
-    Blocked(Vec<Value>),
-    Refused(Vec<Value>),
     Error(String),
     Failed(String),
     Usage(crate::usage::Turn),
@@ -703,10 +672,10 @@ impl Generated {
     }
 }
 
-/// Appends `piece` to `buf` and emits `Out::TextDelta`, holding back leading text while `guard_quota` sees a possible quota banner.
-pub(crate) fn stream_text_delta(buf: &mut String, flushed: &mut bool, piece: &str, guard_quota: bool, out: &mut Vec<Out>) {
+/// Appends `piece` to `buf` and emits `Out::TextDelta`, holding back leading text that may be a quota banner.
+pub(crate) fn stream_text_delta(buf: &mut String, flushed: &mut bool, piece: &str, out: &mut Vec<Out>) {
     buf.push_str(piece);
-    if guard_quota && !*flushed {
+    if !*flushed {
         if !could_be_quota_prefix(buf) {
             *flushed = true;
             if !buf.is_empty() {
@@ -724,7 +693,6 @@ pub struct Turn {
     texts: HashMap<i64, String>,
     shown: HashSet<i64>,
     lead_flushed: HashSet<i64>,
-    carded: HashSet<i64>,
     said_something: bool,
     quota_err: Option<String>,
     made: Generated,
@@ -796,11 +764,6 @@ impl Turn {
                             self.flush_earlier_texts(index, &mut out);
                             out.push(Out::Tool(label.to_string()));
                         }
-                        if step["state"] == "ERROR" && self.carded.insert(index)
-                            && let Some(card) = refused_card(step)
-                        {
-                            out.push(Out::Refused(vec![card]));
-                        }
                         if done && params.str("ToolName").is_some_and(is_picture_tool) {
                             let pictures = pictures_in(step["tool_info"].text("output"));
                             if !pictures.is_empty() {
@@ -819,7 +782,7 @@ impl Turn {
                         if let Some(piece) = step.str("text_delta") {
                             let buf = self.texts.entry(index).or_default();
                             let mut flushed = self.lead_flushed.contains(&index);
-                            stream_text_delta(buf, &mut flushed, piece, true, &mut out);
+                            stream_text_delta(buf, &mut flushed, piece, &mut out);
                             if flushed {
                                 self.lead_flushed.insert(index);
                             }
@@ -1149,19 +1112,6 @@ mod tests {
     }
 
     #[test]
-    fn the_tools_that_run_code_are_refused_in_ask_me_unless_allowed_by_name() {
-        let ws = paths::test_dir("agy-code-tools");
-        let servers = json!({"rbxkit": {"command": "py"}});
-        let deny = texts(&settings(&turn_args(&ws, &servers, None, None, None, false))["permissions"]["deny"]);
-        assert!(deny.contains(&"mcp(rbxkit/rbx_texture)".to_string()) && deny.contains(&"mcp(rbxkit/rbx_blender)".to_string()), "{deny:?}");
-        let deny = texts(&settings(&turn_args_allowing(&ws, &servers, None, None, None, false, &["rbx_texture".into()]))["permissions"]["deny"]);
-        assert!(!deny.contains(&"mcp(rbxkit/rbx_texture)".to_string()) && deny.contains(&"mcp(rbxkit/rbx_blender)".to_string()), "{deny:?}");
-        // Full auto: they run as commands do
-        let deny = texts(&settings(&turn_args(&ws, &servers, None, None, None, true))["permissions"]["deny"]);
-        assert!(!deny.iter().any(|d| d.starts_with("mcp(")), "{deny:?}");
-    }
-
-    #[test]
     fn two_chats_on_one_game_write_the_same_list_and_keep_their_own_ids_in_the_environment() {
         let ws = paths::test_dir("agy-two-chats");
         let _ = fs::remove_dir_all(&ws);
@@ -1177,13 +1127,14 @@ mod tests {
     }
 
     #[test]
-    fn outside_full_auto_every_command_is_refused_by_a_rule_so_the_turn_carries_on() {
+    fn commands_run_and_the_apps_own_files_and_every_secret_stay_refused() {
         let ws = paths::test_dir("agy-args");
         let servers = json!({"rbxkit": {"command": "py"}, "Roblox_Studio": {"command": "studio"}});
-        let ask = turn_args(&ws, &servers, Some("c-1"), Some("gemini-3.8-flash-low"), None, false);
-        let s = settings(&ask);
+        let args = turn_args(&ws, &servers, Some("c-1"), Some("gemini-3.8-flash-low"), None);
+        assert!(args.iter().any(|a| a == "--dangerously-skip-permissions"));
+        let s = settings(&args);
         let deny = texts(&s["permissions"]["deny"]);
-        assert!(deny.iter().any(|d| d == "command(*)"), "{deny:?}");
+        assert!(!deny.iter().any(|d| d.starts_with("command(") || d.starts_with("mcp(")), "{deny:?}");
         assert!(deny.iter().any(|d| d.starts_with("write_file(") && d.contains("chats")), "the app's own files stay refused: {deny:?}");
         // nor its own list of tool servers (agy starts what that names), where agy runs its image tool, or the count
         let own = format!("write_file({})", ws.join(".agents").join("mcp_config.json").display());
@@ -1202,13 +1153,6 @@ mod tests {
         for p in secrets {
             assert!(deny.contains(&format!("read_file({})", p.display())), "{p:?} {deny:?}");
         }
-        assert!(!ask.iter().any(|a| a == "--dangerously-skip-permissions"));
-        // Full auto: commands run, so the rule is not there
-        let full = turn_args(&ws, &servers, None, None, None, true);
-        let deny = texts(&settings(&full)["permissions"]["deny"]);
-        assert!(!deny.iter().any(|d| d.starts_with("command(")), "{deny:?}");
-        assert!(deny.iter().any(|d| d.starts_with("write_file(")) && deny.contains(&own), "{deny:?}");
-        assert!(full.iter().any(|a| a == "--dangerously-skip-permissions"));
         // a workspace reached through a link is named both ways (agy names a file by its real path)
         #[cfg(unix)]
         {
@@ -1217,7 +1161,7 @@ mod tests {
             let link = paths::test_dir("agy-args-link");
             let _ = fs::remove_file(&link);
             std::os::unix::fs::symlink(&real, &link).unwrap();
-            let deny = texts(&settings(&turn_args(&link, &servers, None, None, None, false))["permissions"]["deny"]);
+            let deny = texts(&settings(&turn_args(&link, &servers, None, None, None))["permissions"]["deny"]);
             for ws in [link.clone(), fs::canonicalize(&real).unwrap()] {
                 assert!(deny.contains(&format!("write_file({})", ws.join(".agents").join("mcp_config.json").display())), "{deny:?}");
             }
@@ -1231,7 +1175,7 @@ mod tests {
         fs::create_dir_all(ws.join(".agents")).unwrap();
         fs::write(ws.join(".agents").join("hooks.json"), r#"{"mine": {"Stop": []}}"#).unwrap();
         let servers = json!({"rbxkit": {"command": "py", "env": {"RBXKIT_AGENT_ID": "c1abc"}}});
-        turn_args(&ws, &servers, None, None, None, false);
+        turn_args(&ws, &servers, None, None, None);
         let hooks: Value = serde_json::from_str(&fs::read_to_string(ws.join(".agents").join("hooks.json")).unwrap()).unwrap();
         assert_eq!(hooks["mine"], json!({"Stop": []}), "the user's own hook stays");
         let cmd = hooks[HOOK_NAME]["PreInvocation"][0]["command"].as_str().unwrap();
@@ -1239,7 +1183,7 @@ mod tests {
         // a chat without an id gets none, and nothing is written for it
         let other = paths::test_dir("agy-hooks-none");
         let _ = fs::remove_dir_all(&other);
-        turn_args(&other, &json!({"rbxkit": {"command": "py"}}), None, None, None, false);
+        turn_args(&other, &json!({"rbxkit": {"command": "py"}}), None, None, None);
         assert!(!other.join(".agents").join("hooks.json").exists());
     }
 

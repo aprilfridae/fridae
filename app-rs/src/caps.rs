@@ -118,11 +118,6 @@ pub fn table() -> Value {
     Value::Object(out)
 }
 
-/// Every chat runs Full auto (`agents::full_auto`): always `(true, None)`.
-pub fn mode_for(_ai: &str, _full: bool) -> (bool, Option<&'static str>) {
-    (true, None)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,8 +132,6 @@ mod tests {
         assert_eq!(row("claude"), [true, true, true, true, true, true, false, false, true, false, true, true, true]);
         assert_eq!(row("gemini"), [true, true, true, true, true, true, false, false, true, false, true, true, true]);
         assert_eq!(row("chatgpt"), [true, true, true, true, true, true, true, false, true, false, true, true, true]);
-        assert_eq!(mode_for("chatgpt", true), (true, None));
-        assert_eq!(mode_for("chatgpt", true), (true, None));
         assert!(paths::AIS.contains(&"chatgpt"), "ChatGPT (Codex) is offered for new chats");
         assert_eq!(row("cursor"), [true, true, true, true, false, true, true, false, false, false, true, true, true]);
         assert_eq!(row("opencode"), [true, true, true, true, false, true, false, true, false, true, false, true, true]);
@@ -180,13 +173,5 @@ mod tests {
         assert_eq!(t["claude"]["limits"], true);
         assert_eq!(t["cursor"]["available"], json!(true));
         assert!(expert_ais().contains(&"chatgpt"));
-    }
-
-    #[test]
-    fn every_ai_always_runs_full_auto() {
-        for ai in ["claude", "gemini", "chatgpt", "cursor", "opencode", "unknown"] {
-            assert_eq!(mode_for(ai, true), (true, None), "{ai} full=true");
-            assert_eq!(mode_for(ai, false), (true, None), "{ai} full=false");
-        }
     }
 }

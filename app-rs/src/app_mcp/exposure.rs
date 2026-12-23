@@ -4,7 +4,7 @@
 //! `tool_search` and runs them with `tool_call`. Every other AI lists everything but those two.
 
 use crate::prelude::*;
-use super::{Access, Call, Hints, Labels, Outcome, Summary, ToolDef, fail, invalid, keys};
+use super::{Access, Call, Hints, Outcome, ToolDef, fail, invalid, keys, tool_def, tools::words};
 
 pub const TOOL_SEARCH: &str = "tool_search";
 pub const TOOL_CALL: &str = "tool_call";
@@ -111,10 +111,6 @@ fn search_schema() -> Value {
     json!({"type": "object", "properties": {"query": {"type": "string", "maxLength": 500}}, "required": ["query"]})
 }
 
-fn search_labels(_: &Object) -> (Labels, Summary) {
-    (Labels { action: "Find", running: "Finding", done: "Found", detail: "Fridae tools" }, Summary { verb: "Found", one: "tool search", many: "tool searches" })
-}
-
 fn search_handler(call: &Call, args: &Object) -> Outcome {
     let query = args.str("query").ok_or_else(|| invalid("query is required."))?;
     if query.chars().count() > 500 {
@@ -130,10 +126,6 @@ fn call_schema() -> Value {
         "required": ["name"]})
 }
 
-fn call_labels(_: &Object) -> (Labels, Summary) {
-    (Labels { action: "Run", running: "Running", done: "Ran", detail: "a Fridae tool" }, Summary { verb: "Ran", one: "tool", many: "tools" })
-}
-
 /// Never reached: `call_tool` hands a `tool_call` to `call` before any handler (its answer is the named tool's own).
 fn call_handler(_: &Call, _: &Object) -> Outcome {
     Err(fail("orchestration_error", "tool_call runs through the dispatcher."))
@@ -142,26 +134,26 @@ fn call_handler(_: &Call, _: &Object) -> Outcome {
 /// The deferred tools (tool_search, tool_call).
 pub fn defs() -> Vec<ToolDef> {
     vec![
-        ToolDef {
-            name: TOOL_SEARCH,
-            title: "Find Fridae tools",
-            description: "Find Fridae tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: chats (chat_*), projects (project_*), settings (settings_*), themes (theme_*). Exact names work too.",
-            schema: search_schema,
-            hints: Hints { read_only: true, destructive: false, idempotent: false, open_world: true },
-            access: reads_as_caller,
-            labels: search_labels,
-            handler: search_handler,
-        },
-        ToolDef {
-            name: TOOL_CALL,
-            title: "Run a Fridae tool",
-            description: "Invoke any Fridae tool by exact name (find schemas with tool_search first).",
-            schema: call_schema,
-            hints: Hints { read_only: false, destructive: true, idempotent: false, open_world: false },
-            access: reads_as_caller,
-            labels: call_labels,
-            handler: call_handler,
-        },
+        tool_def(
+            TOOL_SEARCH,
+            "Find Fridae tools",
+            "Find Fridae tools you do not have yet. If tool_call is available, pass it the returned tool's name and your arguments. Otherwise search loads the tools so you can call them by name. Search by name or purpose: chats (chat_*), projects (project_*), settings (settings_*), themes (theme_*). Exact names work too.",
+            search_schema,
+            Hints::READ,
+            reads_as_caller,
+            |_| words("Find", "Finding", "Found", "Fridae tools", "Found", "tool search", "tool searches"),
+            search_handler,
+        ),
+        tool_def(
+            TOOL_CALL,
+            "Run a Fridae tool",
+            "Invoke any Fridae tool by exact name (find schemas with tool_search first).",
+            call_schema,
+            Hints { open_world: false, ..Hints::WRITE },
+            reads_as_caller,
+            |_| words("Run", "Running", "Ran", "a Fridae tool", "Ran", "tool", "tools"),
+            call_handler,
+        ),
     ]
 }
 
