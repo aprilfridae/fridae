@@ -889,6 +889,7 @@ fn build_ask(body: &Value) -> agents::Ask {
         app: flag("app"),
         silent: false,
         steer: body["steer"].as_bool(),
+        interrupt: flag("interrupt"),
         shorts_voice: str_opt("shorts_voice"),
         shorts_guide: str_opt("shorts_guide"),
         // what the page sends is the user's (an app-marked one is logged as the app's, `agents::sender_for`)
@@ -1269,7 +1270,10 @@ fn post(path: &str, body: Value) -> Reply {
                 None => target.as_ref().and_then(|a| a.btw_with_quote(&text_of("question"), quote.as_deref())).map_or_else(|| json!({"ok": false}), |bid| json!({"ok": true, "bid": bid})),
             })
         }
-        "/api/send-now" => json_bool(target.as_ref().is_some_and(|a| a.send_now(&text_of("qid")))),
+        "/api/send-now" => json_bool(target.as_ref().is_some_and(|a| {
+            let qid = text_of("qid");
+            if flag("interrupt") { a.interrupt_now(&qid) } else { a.send_now(&qid) }
+        })),
         "/api/unqueue" => json_bool(target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))),
         "/api/app-card" => json_bool(crate::app_mcp::card::answer(&text_of("agent"), &text_of("card"), text_of("answer") == "allow")),
         "/api/board" => {
@@ -2108,6 +2112,12 @@ pub fn start_with_web(token: String, web_cfg: Option<crate::web_ui::WebConfig>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_can_ask_to_interrupt_a_busy_chat() {
+        assert!(build_ask(&json!({"text": "hi", "steer": true, "interrupt": true})).interrupt);
+        assert!(!build_ask(&json!({"text": "hi", "steer": true})).interrupt, "only when it is asked for");
+    }
 
     #[test]
     fn calls_that_wait_long_get_their_own_thread_and_quick_ones_share_the_pool() {

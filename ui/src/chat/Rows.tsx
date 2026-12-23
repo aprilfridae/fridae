@@ -7,8 +7,9 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact
 import { api, withToken } from "../api";
 import { zoom } from "../review/zoom";
 import { Waiting } from "../review/Waiting";
-import { caps, pressOpenCode, pressSignIn } from "../ai";
+import { pressOpenCode, pressSignIn } from "../ai";
 import { H } from "./host";
+import { canSteer } from "./busySend";
 import { revealRow } from "./Timeline";
 import { askNight, loadOlder, drop, fresh, frontCard, nightOpen, paintNightTag, partChanged, tlOf, toLatest, touch, useChatStatusTick, useTick, type Part, type Row } from "./chatStore";
 import { Coffee, errorCopy } from "../ui/Coffee";
@@ -34,13 +35,13 @@ import { openRoutines } from "../windows";
 import { draftTargetFor } from "../remote/remote";
 import { machineOf, nameOf } from "../remote/route";
 
-function queueCall(ev: Event, path: string, agent: string, qid: string, what: string) {
+function queueCall(ev: Event, path: string, agent: string, qid: string, what: string, more: { interrupt?: true } = {}) {
   const b = ev.currentTarget as HTMLButtonElement;
   if (b.disabled) return;
   b.disabled = true;
   if (path === "/api/send-now") { const p = H.agents.get(agent); if (p) toLatest(tlOf(p)); }
   const failed = (why?: string) => H.say(`${what} didn't work${why ? ": " + why : "."} Try again.`);
-  api(path, { agent, qid }).then((r: any) => { if (r?.ok === false) failed(typeof r.error === "string" ? r.error : ""); }, () => failed()).then(() => { b.disabled = false; });
+  api(path, { agent, qid, ...more }).then((r: any) => { if (r?.ok === false) failed(typeof r.error === "string" ? r.error : ""); }, () => failed()).then(() => { b.disabled = false; });
 }
 
 const en = (x: { born: number; wasStreaming?: boolean }) => (fresh(x.born) && !x.wasStreaming ? " enter" : "");
@@ -543,8 +544,8 @@ function QueueBox({ row }: { row: Row }) {
   useEffect(() => () => { timers.current.forEach((t) => clearTimeout(t)); timers.current.clear(); }, []);
 
   if (!rendered.length) return null;
-  const aiCaps = caps(H.chatAi(p)), canSteer = !!(aiCaps.steerable_hooks || aiCaps.live_steer), act = p.busy && canSteer ? "Steer now" : "Send now";
-  const tip = p.busy ? (canSteer ? "Give it this now without stopping what it's doing." : "Stop what it's doing and send this now.") : "Send this now.";
+  const steers = p.busy && canSteer(p), act = steers ? "Steer now" : "Send now";
+  const tip = p.busy ? (steers ? "Give it this now without stopping what it's doing." : "Stop what it's doing and send this now.") : "Send this now.";
   return (
     <div class="qbox">
       {rendered.map(({ item: q, leaving }) => (
@@ -554,6 +555,7 @@ function QueueBox({ row }: { row: Row }) {
             <span class="qmeta">
               {row.kept ? "Kept. Sent with your next message." : "Queued · sends next"}
               {!row.paused && !leaving && <button title={tip} onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, act)}>{act}</button>}
+              {steers && !row.paused && !leaving && <button title="Stop what it's doing and send this now." onClick={(ev) => queueCall(ev, "/api/send-now", p.id, q.qid, "Interrupt", { interrupt: true })}>Interrupt</button>}
               {!leaving && <button onClick={(ev) => queueCall(ev, "/api/unqueue", p.id, q.qid, "Remove")}>Remove</button>}
             </span>
           </div>

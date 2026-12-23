@@ -244,6 +244,8 @@ pub struct Ask {
     pub silent: bool,
     pub compact: Option<String>,
     pub steer: Option<bool>,
+    /// "Interrupt and send": a busy chat's turn is stopped for this message, even one that could be steered.
+    pub interrupt: bool,
     pub shorts_voice: Option<String>,
     pub shorts_guide: Option<String>,
     pub from: Sender,
@@ -379,7 +381,7 @@ fn begin_send(st: &mut State, ask: &Ask, auto: bool, now: f64) -> Option<bool> {
         st.overnight_fails = 0;
         st.overnight_done = 0;
     }
-    st.last_ask = Ask { attachments: Vec::new(), kickoff: None, resend: None, silent: false, ..ask.clone() };
+    st.last_ask = Ask { attachments: Vec::new(), kickoff: None, resend: None, silent: false, interrupt: false, ..ask.clone() };
     st.turn_auto = auto;
     st.last_used = now;
     Some(false)
@@ -932,6 +934,8 @@ struct State {
     last_ask: Ask,
     overnight_until: f64,
     halted: bool,
+    /// Messages steered into the kept Claude process that it has not read yet: (message id, text, options).
+    unread_steers: Vec<(String, String, Ask)>,
     claim: u64,
     overnight_fails: u32,
     overnight_done: u32,
@@ -2566,12 +2570,21 @@ fn claude_transcript_valid(config_dir: Option<&Path>, session_id: &str) -> bool 
 
 fn ai_of(st: &State) -> String { st.ai.as_deref().map(str::to_string).unwrap_or_else(paths::default_ai) }
 
-fn try_steer_claude_live(st: &State, text: &str) -> bool {
+/// Hands `steered` to the kept Claude process. `text` and `ask` are remembered until it says it has read them.
+fn try_steer_claude_live(st: &mut State, steered: &str, text: &str, ask: &Ask) -> bool {
     let ai = ai_of(st);
     if ai != "claude" || st.phase != TurnPhase::Running || st.compact_turn.is_some() {
         return false;
     }
-    st.live.as_ref().is_some_and(|live| !live.exited() && live.steer(&claude_live::message_id(), text).is_ok())
+    let Some(live) = st.live.as_ref().filter(|live| !live.exited()) else { return false };
+    let id = claude_live::message_id();
+    if live.steer(&id, steered).is_err() {
+        return false;
+    }
+    if live.marks_turns.load(Ordering::SeqCst) {
+        st.unread_steers.push((id, text.to_string(), ask.clone()));
+    }
+    true
 }
 
 fn try_steer_codex_live(st: &State, text: &str) -> bool {
@@ -5175,8 +5188,8 @@ impl Agent {
         let auto = ask.kickoff.as_deref() == Some("auto");
         let hold = false;
         let typed = !auto && !ask.wake && !ask.app && !ask.silent && ask.resend.is_none() && ask.attachments.is_empty();
-        let want_steer = ask.steer == Some(true) && !hold && !auto && ask.resend.is_none() && ask.compact.is_none();
-        let hook_ready = want_steer && crate::steer::steerable_now(self);
+        let want_steer = (ask.steer == Some(true) || ask.interrupt) && !hold && !auto && ask.resend.is_none() && ask.compact.is_none();
+        let hook_ready = want_steer && !ask.interrupt && crate::steer::steerable_now(self);
         enum Outcome {
             SteeredHook,
             Queued { stop_running: bool },
@@ -5185,7 +5198,7 @@ impl Agent {
         let outcome = {
             let mut st = self.lock();
             if working(&st) || st.phase == TurnPhase::Ending || hold || (st.moving && paths::now_secs() < st.move_until) {
-                if want_steer && self.try_steer_running(&st, text, ask, hook_ready) {
+                if want_steer && !ask.interrupt && self.try_steer_running(&mut st, text, ask, hook_ready) {
                     Outcome::SteeredHook
                 } else {
                     let qid = paths::random_hex(1)[..8].to_string();
@@ -5401,7 +5414,7 @@ impl Agent {
         }
     }
 
-    fn try_steer_running(&self, st: &State, text: &str, ask: &Ask, hook_ready: bool) -> bool {
+    fn try_steer_running(&self, st: &mut State, text: &str, ask: &Ask, hook_ready: bool) -> bool {
         if !ask.attachments.is_empty() {
             return false;
         }
@@ -5416,7 +5429,7 @@ impl Agent {
         } else {
             text.to_string()
         };
-        try_steer_claude_live(st, &steered)
+        try_steer_claude_live(st, &steered, text, ask)
             || try_steer_codex_live(st, &steered)
             || (hook_ready && st.phase == TurnPhase::Running && st.compact_turn.is_none() && match st.ai.as_deref() {
                 Some("opencode") => opencode::steer(&self.id, &steered),
@@ -5424,8 +5437,12 @@ impl Agent {
             })
     }
 
-    pub fn send_now(self: &Arc<Self>, qid: &str) -> bool {
-        let hook = crate::steer::steerable_now(self);
+    /// "Interrupt and send" on a queued message: the running turn is stopped and the message goes first.
+    pub fn interrupt_now(self: &Arc<Self>, qid: &str) -> bool { self.send_queued(qid, true) }
+    pub fn send_now(self: &Arc<Self>, qid: &str) -> bool { self.send_queued(qid, false) }
+
+    fn send_queued(self: &Arc<Self>, qid: &str, interrupt: bool) -> bool {
+        let hook = !interrupt && crate::steer::steerable_now(self);
         enum Now {
             Idle(String, Ask),
             Steered(String, #[allow(dead_code)] bool, Sender),
@@ -5437,7 +5454,7 @@ impl Agent {
             let (id, text, ask) = st.queue.remove(at);
             if !not_free(&st) {
                 Now::Idle(text, ask)
-            } else if self.try_steer_running(&st, &text, &ask, hook) {
+            } else if !interrupt && self.try_steer_running(&mut st, &text, &ask, hook) {
                 Now::Steered(text, st.queue.is_empty(), sender_for(&ask))
             } else {
                 if st.compact_then.as_deref() == Some(id.as_str()) {
@@ -6645,7 +6662,7 @@ impl Agent {
         let mut t = launch.turn(self, &live, &tp, text, &last, first);
         let wakes = launch.wakes().filter(|_| {
             let st = self.lock();
-            t.background_left && !t.ended && !t.result_error && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.load(Ordering::SeqCst) && !tp.discard.load(Ordering::SeqCst)
+            t.background_left && !t.ended && !t.result_error && st.unread_steers.is_empty() && !is_helper(&st) && !st.closed && !shutting() && !tp.killed.load(Ordering::SeqCst) && !tp.discard.load(Ordering::SeqCst)
         });
         if wakes.is_some() {
             live.expect_adoption();
@@ -6664,7 +6681,7 @@ impl Agent {
             let killed = tp.killed.load(Ordering::SeqCst);
             let drop_it = {
                 let mut st = self.lock();
-                let drop_it = is_helper(&st) || shutting() || st.closed || killed || (t.background_left && wakes.is_none()) || tp.discard.load(Ordering::SeqCst);
+                let drop_it = is_helper(&st) || shutting() || st.closed || killed || (t.background_left && wakes.is_none()) || tp.discard.load(Ordering::SeqCst) || !st.unread_steers.is_empty();
                 if drop_it && mine(&st) {
                     st.live = None;
                 }
@@ -6916,6 +6933,9 @@ impl Agent {
                 let ek = e["type"].as_str().unwrap_or("");
                 if ek == "command_lifecycle" {
                     l.marks.store(true, Ordering::SeqCst);
+                    if matches!(e["state"].as_str(), Some("started" | "completed")) {
+                        self.lock().unread_steers.retain(|(id, _, _)| e["command_uuid"] != id.as_str());
+                    }
                 }
                 let named = e["command_uuid"] == l.message
                     || (e["isReplay"] == true && e["uuid"] == l.message)
@@ -7185,8 +7205,13 @@ impl Agent {
     }
 
     fn finish_turn_state(&self, phase: TurnPhase, roll: Option<(&str, &TurnEnd)>) -> bool {
-        let (stopped, project) = {
+        let (stopped, project, given_back) = {
             let mut st = self.lock();
+            let unread = std::mem::take(&mut st.unread_steers);
+            let given_back = !unread.is_empty();
+            for (_, text, ask) in unread.into_iter().rev() {
+                st.queue.insert(0, (paths::random_hex(1)[..8].to_string(), text, Ask { shown: true, ..ask }));
+            }
             st.phase = phase;
             st.pid = None;
             st.proc_ = None;
@@ -7204,8 +7229,12 @@ impl Agent {
                 st.phase = TurnPhase::Preparing;
                 st.roll_hold = true;
             }
-            (stopped, st.project.clone())
+            (stopped, st.project.clone(), given_back)
         };
+        if given_back {
+            self.show_queue();
+            self.save();
+        }
         crate::codemap::after_turn(project.as_deref());
         if phase == TurnPhase::Idle {
             notify_turn_idle();

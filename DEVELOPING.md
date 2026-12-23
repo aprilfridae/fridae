@@ -732,6 +732,15 @@ stdin, with an id of the app's own. The old way, a process per turn with `--resu
   one that resumes. Otherwise only tool processes in groups the turn added are ended; never the process's own
   group, which holds its tool servers. Stop, or closing the chat, while a message is still being sent (the old
   process is closed on a thread of its own, beside the new one) cancels the turn before the message is written.
+- **A message steered into it** (`Live::steer`, `priority: "next"`) is read at Claude's next step, after the tool call
+  that is running. Until its `command_lifecycle` says `started` it is only in the process's own queue, so the chat
+  keeps it in `State::unread_steers`. What was not read when the turn ends (Stop, an interrupt, or a message that
+  came during the last answer) goes first in the chat's queue, and that process is closed: it would answer the
+  message by itself in a turn nobody follows. A CLI that sends no such marks is taken to have read it.
+- **Interrupt and send** (`Ask::interrupt`, `interrupt_now` for a queued message; `interrupt: true` on `/api/send` and
+  `/api/send-now`) never steers: the message goes first in the queue and the turn is stopped, as steering does for an
+  AI that cannot be steered. The page sends `steer: true` with it, for another computer's older app. In the box it is
+  the Interrupt button or Alt+Enter (`ui/src/chat/busySend.ts`).
 - **When it fails**: could not start, or died before the turn showed anything: the same message goes to a per-turn
   process at once. Showed no sign of having read the message within 90 s (`START_WAIT`, `watch_start`): ended, the
   message sent per turn, and the chat stays on a process per turn. Died mid-turn: said as before ("exited
