@@ -5,6 +5,7 @@ import { later } from "../ui/later";
 import { closeSetup } from "../windows";
 import { loadApps } from "./apps";
 import { baseName, frontProj, isPage, projOf } from "./kind";
+import { phoneProject } from "../phone/link";
 
 export const ProjectStrip = later(() => import("./Project").then((m) => m.ProjectStrip));
 export const pd = cell({
@@ -33,6 +34,7 @@ export function openProject(opts?: { path?: string; pickIcon?: boolean }) {
     stripOpen.set("chat");
     return;
   }
+  if (phoneProject(pr.path)) return;
   closeSetup();
 
   set({

@@ -215,6 +215,24 @@ CSS variables; no component library, no CSS framework. `app.css` is loaded after
 that moves now wins over a rule of the same weight left in `index.html`: move the rules that go together (a media
 query's part for that screen too), and leave what other screens share where it is.
 
+### On a phone (`ui/src/phone/`)
+
+A phone gets screens of its own, not the desktop page made narrow. `mode.ts` decides (640px wide or less, or a phone on
+its side; never the desktop app's own window, which keeps its layout and `CompactNav`), sets `html.phone`, and keeps
+`--ph-h`/`--ph-y` at the part of the screen the keyboard leaves free. All phone styles are in `phone.css`.
+
+- `nav.ts` - where you are: a tab (Chats, Projects, Stats, Settings), screens stacked on it, and at most one sheet.
+  Each is one step in the browser's history, so the phone's back gesture undoes exactly one. `show(screen)` goes to a
+  screen (or back to it when it is on the way here), `back()`, `home(tab)`. Tested in `ui/tests/phoneNav.test.ts`.
+- `link.ts` - joins that to the app. `phoneHost` wraps `host`, so `host.openChat(id)` from anywhere also shows the
+  chat's screen; `openSetup`, `openUsage` and `openProject` go to the phone's own. `link.enter` sets what the app has
+  open behind the screen in front.
+- `Phone.tsx` draws the tabs and pages and moves between them. The chat, Settings and Stats are the app's own parts
+  (`.stage`, `#sd`, `#ud`) moved as whole layers; only their bars and lists are the phone's.
+- `Sheet.tsx` - `Sheet`, and `Line`/`Lines` for rows. The message box's menus open in one. Don't open a sheet over a
+  sheet, and give a longer job (Changes, project settings) a page.
+- Targets are 44px or more, Enter starts a new line, and nothing takes the keyboard by itself (`focusBox` does nothing).
+
 ### The chat (`ui/src/chat/`)
 
 The bar over the tabs, the bar above the conversation, the conversation and the message box. `index.html` keeps two

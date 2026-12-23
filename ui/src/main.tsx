@@ -40,6 +40,7 @@ import { api } from "./api";
 import { pal } from "./palette/state";
 import { installKeys, run as runCommand } from "./palette/commands";
 import * as remoteRoute from "./remote/route";
+import { Phone } from "./phone/Phone";
 import { boxStatus, start as startRemote, withHistory, withProjects } from "./remote/remote";
 
 let ovMod: { stats?: () => any; kstats?: (w?: boolean, h?: string) => any } = {};
@@ -95,6 +96,7 @@ setUpFrame();
 mountOverlay("pal-host", <LazyPalette />);
 installKeys();
 mountOverlay("asks-host", <Asks />);
+mountOverlay("ph-host", <Phone />);
 installCopyClean();
 bootApp();
 if (typeof w.fridaeReady === "function") w.fridaeReady();

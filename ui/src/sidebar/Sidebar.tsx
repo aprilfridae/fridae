@@ -13,6 +13,7 @@ import { RenameBox } from "./Rename";
 import "./sidebar.css";
 import { SideHead } from "./SideHead";
 import { SettleNotice } from "./SettleNotice";
+import { phone } from "../phone/mode";
 
 const PromoNav = later(() => import("../promos/PromoNav").then((m) => m.PromoNav));
 const OvNav = later(() => import("../overview/OvNav").then((m) => m.OvNav));
@@ -22,8 +23,10 @@ export function Sidebar() {
   const busy = useStore((s) => s.chats.some((p) => p.busy));
   const promos = useStore((s) => s.nav.view === "promos");
   const sideAlt = useStore((s) => s.nav.view === "promos" || s.nav.view === "all");
+  const small = phone.use();
   useEffect(() => { document.body.classList.toggle("working", busy); }, [busy]);
   useLayoutEffect(() => { document.body.classList.toggle("promos-side", sideAlt); }, [sideAlt]);
+  if (small) return null; // a phone has its own lists (phone/)
   return (
     <>
       <div class="mark" data-drag><SideHead /></div>
@@ -41,5 +44,6 @@ export function Sidebar() {
 }
 
 export function SideOver() {
-  return <><CompactNav /><ProjectMenu /><DeleteProject /><DeleteChat /><SetupWizard /></>;
+  const small = phone.use();
+  return <>{!small && <CompactNav />}<ProjectMenu /><DeleteProject /><DeleteChat /><SetupWizard /></>;
 }

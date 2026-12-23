@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { cell, store } from "../store";
 import { host } from "../host";
+import { onPhone } from "../phone/mode";
 import { chatOf, rowOf } from "./ProjectMenu";
 
 export function ModalShell({
@@ -37,6 +38,8 @@ export function ModalShell({
   );
 }
 
+/* where a deleted chat waits */
+const WHERE = () => (onPhone() ? "Settings, Memory, Saved chats" : "Deleted, at the bottom of the chat list over a conversation");
 const asking = cell({ id: "", name: "", busy: false, expert: false, on: false, n: 0 });
 export function askDeleteChat(id: string) {
   const c = chatOf(id);
@@ -71,7 +74,7 @@ export function DeleteChat() {
     }
     asking.set({ ...a, on: false });
     await host.reloadSaved();
-    host.sayTop(`“${a.name}” is deleted. To put it back, open the chat list over a conversation and look under Deleted.`);
+    host.sayTop(`“${a.name}” is deleted. To put it back, open ${WHERE()}.`);
   };
   const kids = a.on ? store.get().chats.filter((x) => x.parent === a.id).length : 0;
   const what = a.expert ? "expert" : "chat";
@@ -84,7 +87,7 @@ export function DeleteChat() {
       getStops={() => [document.getElementById("ch-del-no"), document.getElementById("ch-del-go")]}
     >
       <p class="sub" id="ch-del-say">
-        {(a.busy ? "It is working: it stops first. " : "") + `The ${what} closes and moves to Deleted, at the bottom of the chat list over a conversation. You can put it back from there.`}
+        {(a.busy ? "It is working: it stops first. " : "") + `The ${what} closes and moves to Deleted. You can put it back from ${WHERE()}.`}
         {kids > 0 ? ` ${kids === 1 ? "The expert it started closes too." : `The ${kids} experts it started close too.`}` : ""}
       </p>
     </ModalShell>

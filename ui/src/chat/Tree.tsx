@@ -74,14 +74,26 @@ function treeOf(p: any) {
   return { proj, made: null, on: p ? !!p.tree?.wanted : wantsTree(proj), making: false };
 }
 
-export function TreeChip({ p }: { p: any }) {
-  method.use();
-  const t = treeOf(p), open = C.pop === "tree";
+function chipOf(p: any) {
+  const t = treeOf(p);
   if (!t) return null;
   const pull: Pull | null = t.made && p?.tree?.pull?.state === "open" ? p.tree.pull : null;
   const workspace=t.made?.method || p?.tree?.method || workspaceFor(t.proj) || canOf(t.proj).method || method.get();
   const multi = !p?.started ? multiTargets().length : 0;
   const label = multi >= 2 ? `${multi} workspaces` : pull ? `#${pull.number}` : t.made ? (workspace==="jj"?"jj workspace":leaf(t.made.branch)) : t.on ? (workspace==="jj"?"jj workspace":"Git worktree") : "Project folder";
+  return { t, pull, workspace, multi, label };
+}
+/** Where a chat works, in a word or two; "" when there is nothing to choose or show. */
+export function treeLabel(p: any): string {
+  const c = chipOf(p);
+  return c ? (c.pull ? "Pull request " : "") + c.label : "";
+}
+
+export function TreeChip({ p }: { p: any }) {
+  method.use();
+  const chip = chipOf(p), open = C.pop === "tree";
+  if (!chip) return null;
+  const { t, pull, workspace, multi, label } = chip;
   const title = multi >= 2
     ? `Sends to ${multi} models, each in its own workspace. Press to change.`
     : pull

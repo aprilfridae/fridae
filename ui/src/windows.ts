@@ -6,6 +6,9 @@ import { loadUsage } from "./usage/usage";
 import { loadGithub } from "./project/github";
 import { loadEngine } from "./promos/engine";
 import { goScreen } from "./screen";
+import { goTab, home } from "./phone/nav";
+import { onPhone } from "./phone/mode";
+import { phoneSettings } from "./phone/link";
 
 const body = () => document.body.classList;
 const closeOverlay = (cls: string, onClose: () => void) => {
@@ -14,6 +17,7 @@ const closeOverlay = (cls: string, onClose: () => void) => {
 };
 
 export function openSetup(page?: string) {
+  if (phoneSettings(typeof page === "string" ? page : undefined)) return;
   goScreen(() => {
     host.closePops(); host.closeProject(); closeUsage();
     body().add("setup"); host.panelOpened(null);
@@ -25,6 +29,7 @@ export function openSetup(page?: string) {
 export const closeSetup = () => closeOverlay("setup", closeSettings);
 
 export function openUsage() {
+  if (onPhone()) { home(); goTab("stats"); return; }
   goScreen(() => {
     host.closePops(); host.closeProject(); closeSetup();
     body().add("usage"); host.panelOpened(document.querySelector("#us-list button.on"));

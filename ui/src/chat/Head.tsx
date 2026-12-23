@@ -31,6 +31,9 @@ import { ProjectStrip, stripOpen, closeProject, openProject } from "../project/s
 import { RunningServersPill } from "../project/scripts";
 import { later } from "../ui/later";
 import { make } from "../ui/dom";
+import { phone } from "../phone/mode";
+import { Bar } from "../phone/Bar";
+import { ChatBar, ChatFloats, MapBar } from "../phone/ChatScreen";
 
 // Keep the current drawer through pointerdown. The click swaps its body in place.
 const headerTriggers = "#b-proj, #b-chat-settings, #chat-changes";
@@ -88,6 +91,7 @@ export function TopBar() {
     csOpen = changesShown(sheet.use());
   const nav = useStore("nav"),
     projectsList = useStore("projects");
+  const small = phone.use();
   const view = H.view,
     curProj = H.curProj,
     page = H.isPage(view),
@@ -102,6 +106,7 @@ export function TopBar() {
         ? shortsCrumb()
         : null;
 
+  if (small) return view === "chat" ? <ChatBar /> : view === "all" ? <MapBar /> : <Bar title={name === "Chat" ? "Shorts" : name} right={view === "promos" ? <ShortsTools /> : null} />;
   return (
     <>
       {crumb ? (
@@ -334,7 +339,9 @@ function ChatSettings({ children }: { children: import("preact").ComponentChildr
   return <div class="sky-panel chat-settings" role="region" aria-label="Chat settings">{children}</div>;
 }
 
-export function ChatHead() {
+export const ChatHead = () => (phone.use() ? <ChatFloats /> : <WideHead />);
+
+function WideHead() {
   useTick();
   const actOpen = stripOpen.use(),
     p = H.agents.get(H.current),

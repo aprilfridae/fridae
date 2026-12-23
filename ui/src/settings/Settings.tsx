@@ -21,6 +21,8 @@ import { General } from "./General";
 import { useHeadlessServers } from "../agents/servers";
 import "./sheet.css";
 import { halt, listen, still } from "../util";
+import { phone } from "../phone/mode";
+import { Bar } from "../phone/Bar";
 
 /* `asks`: the page has to ask what it shows, and says itself when that is there. */
 function lazyPage(load: () => Promise<ComponentType<any>>, asks?: boolean): ComponentType<{ onReady?: () => void }> {
@@ -124,7 +126,7 @@ function reveal(body: HTMLElement, id: string) {
 
 export function Settings() {
   const s = useStore("settings"), status = useStore("status"), waiting = skillsWaiting.use();
-  const { open, n } = s;
+  const { open, n } = s, small = phone.use();
   const body = useRef<HTMLDivElement>(null), nav = useRef<HTMLDivElement>(null), navPill = useRef<HTMLSpanElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(""), [index, setIndex] = useState(0);
@@ -142,6 +144,7 @@ export function Settings() {
   useNavSlide(nav, navPill, "button.on", searching ? "hit-" + index : navId, { open, freshKey: query + Object.keys(installed).join() });
   useEffect(() => {
     if (!open) { setQuery(""); setIndex(0); return; }
+    if (small) return;
     host.panelOpened(document.documentElement.classList.contains("compact-nav") ? document.getElementById("nav-toggle") : nav.current?.querySelector("button.on"));
   }, [open, n]);
   useLayoutEffect(() => {
@@ -189,7 +192,7 @@ export function Settings() {
     }
   };
   return <>
-    <nav class="st-nav sf-nav" aria-label="Settings sections" onKeyDown={keys}>
+    {!small && <nav class="st-nav sf-nav" aria-label="Settings sections" onKeyDown={keys}>
       <div class="side-head" data-drag><SideHead /></div>
       <div class="sb-morph sf-search">
         <SearchBar id="settings-search" inputRef={search} label="Search settings" value={query}
@@ -225,9 +228,9 @@ export function Settings() {
         </div>
       </div>
       <Grip />
-    </nav>
+    </nav>}
     <div class="st-main sf-panel" onKeyDown={keys}>
-      <header class="st-head" data-drag>
+      {small ? <Bar title={here.name} /> : <header class="st-head" data-drag>
         <nav aria-label="Settings breadcrumb">
           <ol class="st-crumb">
             <li class={plugin ? "pl-root" : ""}>Settings</li>
@@ -241,7 +244,7 @@ export function Settings() {
         </nav>
         <span class="grow" />
         <button class="icon sf-close" aria-label="Close settings" onClick={closeSetup}>{X}</button>
-      </header>
+      </header>}
       <div class="su-body sf-main" data-settings-page-scroll="" ref={body}>
         <section key={here.id} data-s={here.id} data-name={here.name} class="on">
           <div class="st-page">

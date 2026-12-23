@@ -91,6 +91,7 @@ export function cell<T>(first: T) {
     get: () => v,
     set(next: T) { v = next; ver++; on.forEach((f) => f()); },
     poke() { ver++; on.forEach((f) => f()); },
+    watch(f: () => void) { on.add(f); return () => { on.delete(f); }; },
     use(): T {
       const [, again] = useReducer((n: number) => n + 1, 0), seen = useRef(ver);
       seen.current = ver;

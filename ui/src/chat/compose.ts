@@ -1,3 +1,4 @@
+import { onPhone } from "../phone/mode";
 import { workspaceFor } from "./treePref";
 import { api, apiRaw, reqId, TOKEN } from "../api";
 import { store, type FollowUp } from "../store";
@@ -419,6 +420,7 @@ export function setText(v: string, caretAtEnd?: boolean) {
 /** With less motion everything has a 1 ms transition, so a chat coming back from behind a panel stays hidden for another
     frame or two, and a hidden box takes no focus: it asks again unless something else took it. */
 export function focusBox(tries = 4) {
+  if (onPhone()) return; // it would bring the keyboard up over what the user came to read
   C.box?.focus();
   if (tries && document.activeElement === document.body) requestAnimationFrame(() => focusBox(tries - 1));
 }

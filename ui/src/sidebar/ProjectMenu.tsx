@@ -62,7 +62,7 @@ export function chatOf(id: string): { id: string; name: string; busy: boolean; o
   return saved ? { id, name: saved.name || "Chat", busy: false, open: false } : null;
 }
 
-const pinnedIds = (): string[] => (store.get().saved as any).pinned || [];
+export const pinnedIds = (): string[] => (store.get().saved as any).pinned || [];
 const busyOps = new Set<string>();
 
 async function runChatOp(key: string, endpoint: string, body: unknown, failMsg: string, okMsg?: string) {
@@ -81,6 +81,9 @@ async function runChatOp(key: string, endpoint: string, body: unknown, failMsg: 
 
 export const archiveChat = (id: string, name: string) =>
   runChatOp("arch:" + id, "/api/chat-archive", { id }, "Could not archive the chat.", `“${name}” is archived. To open it again or put it back, go to Settings › Chats.`);
+
+export const pinChat = (id: string, on: boolean) =>
+  runChatOp("pin:" + id, "/api/chat-pin", { id, on }, on ? "Could not pin the chat." : "Could not unpin the chat.");
 
 async function moveToBox(path: string, box: string, label: string) {
   const row = await moveProjectBox(path, box, label) && projRow(path);
@@ -171,7 +174,7 @@ export function ProjectMenu() {
         {m.kind === "none" && item("New chat", () => host.newChat(path))}
         {c && item("Open", () => host.openChatById(path))}
         {chat && c!.open && item("Rename", () => renameChat(path))}
-        {mine && item(pinned ? "Unpin" : "Pin to top", () => { void runChatOp("pin:" + path, "/api/chat-pin", { id: path, on: !pinned }, pinned ? "Could not unpin the chat." : "Could not pin the chat."); back(); })}
+        {mine && item(pinned ? "Unpin" : "Pin to top", () => { void pinChat(path, !pinned); back(); })}
         {org && item(unread ? "Mark read" : "Mark unread", () => { void setUnread(path, !unread); back(); })}
         {(mine || (here && !c!.busy)) && <hr />}
         {mine && item(c!.busy ? "Stop and settle" : "Settle", () => settleChats([path]))}

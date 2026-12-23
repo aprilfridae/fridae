@@ -14,6 +14,8 @@ import {acceptPlugins,installs} from "../settings/catalog";
 import { startTreeDraft, wantsTree, workspaceFor } from "../chat/treePref";
 import { quiet } from "../util";
 import { remember } from "../saved";
+import { onPhone } from "../phone/mode";
+import { toast } from "../phone/toast";
 
 export const chatPoke = () => fridaeApp().chat.poke();
 export const closePops = () => fridaeApp().chat.closePops();
@@ -320,6 +322,7 @@ sayTip.setAttribute("role", "status");
 let sayTimer: any = 0;
 
 export function say(text: string, more?: HTMLElement) {
+  if (onPhone()) { toast(text, more); return; }
   const hostEl = (app.view === "chat" && composerEl()) || document.querySelector(".stage");
   if (!hostEl) return;
   const feedback = hostEl.querySelector("[data-composer-feedback]");
@@ -341,12 +344,13 @@ export function say(text: string, more?: HTMLElement) {
 /* The same message for what concerns the chat as a whole, its project or the app: it drops out of the chat's top bar
    (Head.tsx). With another view in front, or one of the bar's own drawers open, the message box says it instead. */
 export function sayTop(text: string, more?: HTMLElement) {
+  if (onPhone()) { toast(text, more); return; }
   if (!fridaeApp()?.chat.sayTop(text, more)) { say(text, more); return; }
   clearTimeout(sayTimer);
   sayTip.classList.remove("on");
 }
 
-export function openChatById(id: string) { if (app.agents.has(id)) { select(id); setView("chat"); } else openSaved(id, "chat"); }
+export function openChatById(id: string): void | Promise<void> { if (app.agents.has(id)) { select(id); setView("chat"); } else return openSaved(id, "chat"); }
 export async function openSaved(id: string, tab?: string) {
   const mine = ++app.openSeq;
   const r = await api("/api/open-chat", { id, recent: true }).catch(() => ({ ok: false }));
