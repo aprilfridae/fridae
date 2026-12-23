@@ -178,7 +178,6 @@ pub(crate) fn opt_text(args: &Object, key: &str) -> Result<Option<String>, Failu
     }
 }
 
-/// A true/false argument that must be one when given.
 /// The text that `key` must hold; `missing` says so.
 pub(crate) fn need<'a>(args: &'a Object, key: &str, missing: &str) -> Result<&'a str, Failure> {
     text(args, key).ok_or_else(|| fail("invalid_request", missing))
@@ -193,6 +192,7 @@ pub(crate) fn check_ok(res: Value, fallback: &str) -> Result<Value, Failure> {
     if res["ok"] == true { Ok(res) } else { Err(fail("invalid_request", res.str("error").unwrap_or(fallback))) }
 }
 
+/// A true/false argument that must be one when given.
 pub(crate) fn opt_bool(args: &Object, key: &str) -> Result<Option<bool>, Failure> {
     match args.get(key) {
         None => Ok(None),

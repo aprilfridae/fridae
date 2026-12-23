@@ -184,6 +184,7 @@ pub fn read_change_history_tail_in(know: &Path, max_lines: usize) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::categories;
     use std::path::PathBuf;
 
     fn temp_home(tag: &str) -> PathBuf {
