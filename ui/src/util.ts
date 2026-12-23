@@ -37,7 +37,7 @@ export function listen(target: EventTarget | null | undefined, events: string, f
   return () => { for (const name of names) target?.removeEventListener(name, fn, how); };
 }
 /** The event is dealt with: nothing else reacts to it. */
-export const halt = (e: Event) => { halt(e); };
+export const halt = (e: Event) => { e.preventDefault(); e.stopPropagation(); };
 
 export const cssZoom = () => parseFloat(document.documentElement.style.zoom) || 1;
 export function ago(ts: number) {
