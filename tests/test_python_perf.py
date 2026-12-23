@@ -33,10 +33,8 @@ class VaultRegexCacheTests(unittest.TestCase):
         self.assertEqual(rbxvault._front_key_re.cache_info().misses, 1)
         self.assertEqual(rbxvault._front_key_re.cache_info().hits, 1)
 
-    def test_front_titles_and_supersession_keep_their_results(self):
+    def test_supersession_keeps_its_results(self):
         text = "---\nsupersedes: [Old One, 'Old Two']\nsuperseded_by: New One\n---\n\nBody.\n"
-        self.assertEqual(rbxvault.front_titles(text, "supersedes"), ["Old One", "Old Two"])
-        self.assertEqual(rbxvault.front_titles(text, "superseded_by"), ["New One"])
         self.assertEqual(rbxvault.supersession(text), (["Old One", "Old Two"], "New One"))
         self.assertEqual(rbxvault.supersession("no front matter\nsupersedes: X\n"), ([], ""))
 

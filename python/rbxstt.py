@@ -1,7 +1,7 @@
 """`rbx stt ...`: speech to text for voice messages, on this computer, with NVIDIA's Parakeet TDT 0.6B v3 run by
 sherpa-onnx (int8 ONNX, CPU; 25 European languages, punctuation and capitals). The model (about 490 MB) is fetched
 once into the app's own folder; nothing leaves the computer."""
-import io, ipaddress, json, os, re, shutil, sys, tarfile, time, unicodedata, urllib.parse, wave
+import io, json, os, re, shutil, sys, tarfile, time, unicodedata, wave
 import rbxpaths
 
 MODEL = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
@@ -89,7 +89,6 @@ def setup(data, progress=lambda fraction: None, fetch=download):
 
 # ------------------------------------------------------------------ transcribing
 _NOISE_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫]+")
-_LANG_CODE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$")
 SILENCE_DBFS = -55.0
 
 
@@ -99,30 +98,6 @@ def clean_transcript(text):
     if not any(unicodedata.category(ch)[0] in ("L", "N") for ch in words):
         return ""
     return " ".join(words.split())
-
-
-def normalize_language(code):
-    raw = (code or "").strip().lower().replace("_", "-")
-    if raw in ("", "auto", "detect"):
-        return ""
-    return raw.split("-", 1)[0] if _LANG_CODE.match(raw) else ""
-
-
-def is_loopback_url(url):
-    """True only for http:// URLs pointing strictly to loopback (127.0.0.1, ::1, localhost)."""
-    try:
-        parsed = urllib.parse.urlparse((url or "").strip())
-    except ValueError:
-        return False
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    host = parsed.hostname.strip().lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def heard_speech(samples, rate):

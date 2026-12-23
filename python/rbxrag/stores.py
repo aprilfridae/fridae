@@ -496,41 +496,6 @@ class SqliteStore:
                 out[tuple(key)] = (float(sims[j]), s.payloads[rows[j]])
         return out
 
-    def fts_search(self, query, flt=None, limit=PREFETCH):
-        """Native SQLite FTS5 BM25 keyword search over indexed chunks."""
-        terms = [t.replace('"', '""') for t in str(query or "").split()]
-        if not terms:
-            return []
-        where, params, flt = ["points_fts MATCH ?"], [" OR ".join(f'"{t}"' for t in terms)], flt or {}
-
-        def one_of(column, values):
-            where.append(f"p.{column} IN ({', '.join('?' * len(values))})")
-            params.extend(values)
-
-        if flt.get("shelves") is not None:
-            if not (shelves := list(flt["shelves"])):
-                return []
-            one_of("shelf", shelves)
-        project, game = flt.get("project"), flt.get("game")
-        if project and game == "this":
-            one_of("project", [project])
-        elif project and game != "general":
-            one_of("project", ["", project])
-        else:
-            one_of("project", ["\x00" if game == "this" else ""])
-        for key in LABEL_FIELDS:
-            if flt.get(key):
-                one_of(key, list(flt[key]))
-        if flt.get("since"):
-            where.append("p.day >= ?")
-            params.append(int(flt["since"]))
-        sql = (
-            f"SELECT {', '.join('p.' + f for f in FIELDS)}, p.extra_json FROM points_fts f JOIN points p ON p.id = f.id "
-            f"WHERE {' AND '.join(where)} ORDER BY bm25(points_fts, 0.0, 2.0, 1.5, 1.0) ASC LIMIT ?"
-        )
-        with self._lock:
-            return [_payload(row) for row in self._connect().execute(sql, [*params, int(limit)])]
-
     def count_path(self, path):
         with self._lock:
             return self._connect().execute("SELECT count(*) FROM points WHERE path = ?", (path,)).fetchone()[0]

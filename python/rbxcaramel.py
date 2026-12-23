@@ -64,10 +64,6 @@ _SENTENCE_RE = re.compile(r"[^.!?]+[.!?]*[\"'”’)\]]*\s*")
 # Text helpers & Tokenizer
 # ---------------------------------------------------------------------------
 
-def strip_pause_tokens(text: str) -> str:
-    """Remove <p:200>/<p:500>/<p:900> markers for ASR alignment or display."""
-    return re.sub(r"\s+", " ", PAUSE_RE.sub(" ", str(text or ""))).strip()
-
 
 def chunk_script(text: str, max_words: int = 28) -> List[str]:
     """Split long scripts into short 1-3 sentence chunks without breaking <p:NNN> tokens.

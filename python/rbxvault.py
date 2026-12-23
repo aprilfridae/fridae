@@ -801,10 +801,6 @@ def _front_block_titles(fm_block, key):
         return out
     return []
 
-def front_titles(text, key):
-    m = _FM_RE.match(text or "")
-    return _front_block_titles(m.group(1), key) if m else []
-
 def supersession(text):
     m = _FM_RE.match(text or "")
     if not m:
@@ -1095,11 +1091,6 @@ def _parse_section_docs(shelf, title, path, rel, label_hint="", project=""):
                     "len": {"title": title_len, "tldr": tldr_len, "heads": sum(heads_tf.values()), "body": sum(body_tf.values())},
                     "lesson": lesson, "labels": section_labels(labels, s["heading"], s["parents"]), "links": wikilinks(own), **sup})
     return out
-
-def skill_docs(project=None):
-    import rbxskills
-    return [{"shelf": "skills", "title": s["id"], "text": rbxskills.summary(s), "applies": s["applies"], "owner": s["owner"]}
-            for s in rbxskills.library(project)]
 
 def guide_files():
     import rbxtools

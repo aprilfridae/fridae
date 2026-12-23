@@ -155,9 +155,6 @@ def _ensure_kit_guides():
     _GUIDES_CACHE, _LIHFOLK_CACHE = out, lihf
     return out, lihf
 
-def _kit_guides():
-    return _ensure_kit_guides()[0]
-
 class _LazyProxy:
     _idx = 0
     def _v(self): return _ensure_kit_guides()[self._idx]
@@ -181,7 +178,6 @@ class _LazyGuidesDict(_LazyProxy):
     def copy(self): return self._v().copy()
 
 LIHFOLK_GUIDES, KIT_GUIDES = _LazyGuidesSet(), _LazyGuidesDict()
-GUIDES = KIT_GUIDES
 GUIDE_ALIASES = {
     "roblox-studio-workflow": "workflow", "roblox-playtest": "playtest", "roblox-ui-design": "ui-design",
     "roblox-sim-ui": "sim-ui", "roblox-vfx": "vfx", "roblox-promo": "promo",
@@ -217,10 +213,6 @@ def _holder(path):
 def _is_kit(topic):
     path = _topic_file(topic)
     return bool(path and topic in KIT_GUIDES and os.path.normcase(os.path.normpath(path)) == os.path.normcase(os.path.normpath(os.path.join(KIT, KIT_GUIDES[topic][0]))))
-
-def resolve_alias(topic):
-    head, sep, rest = topic.partition("/")
-    return GUIDE_ALIASES.get(head, head) + sep + rest
 
 def _canonical(topic):
     import rbxskills

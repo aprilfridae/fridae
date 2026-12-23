@@ -18,6 +18,10 @@ from rbxrag.engine import PLANS, Engine
 from rbxrag.stores import SqliteStore
 
 
+def words_found(store, words):
+    return store._connect().execute("SELECT title, text FROM points_fts WHERE points_fts MATCH ?", (words,)).fetchall()
+
+
 @unittest.skipUnless(HAS_NUMPY, "numpy is required for vector scoring in SqliteStore")
 class SqliteEngineTests(EngineCases, unittest.TestCase):
     """Runs the complete RAG engine test suite against SqliteStore."""
@@ -88,10 +92,10 @@ class SqliteEngineTests(EngineCases, unittest.TestCase):
         self.assertEqual(store.count_path(note), stats["chunks"])
 
         # Native SQLite FTS5 query finds the indexed chunk directly.
-        fts_hits = store.fts_search("sidechain limiter", {"shelves": ["vault"]})
+        fts_hits = words_found(store, "sidechain OR limiter")
         self.assertEqual(len(fts_hits), 1)
-        self.assertEqual(fts_hits[0]["title"], "Audio")
-        self.assertIn("sub bass", fts_hits[0]["text"])
+        self.assertEqual(fts_hits[0][0], "Audio")
+        self.assertIn("sub bass", fts_hits[0][1])
 
         # Reopen from disk without re-embedding.
         store.close()
@@ -107,7 +111,7 @@ class SqliteEngineTests(EngineCases, unittest.TestCase):
         stats2 = eng2.sync()
         self.assertEqual(stats2["embedded"], 0)
         self.assertEqual(emb2.dense_calls, 0)
-        self.assertEqual(len(reopened.fts_search("kick drum", {"shelves": ["vault"]})), 1)
+        self.assertEqual(len(words_found(reopened, "kick OR drum")), 1)
         reopened.close()
 
     def test_repath_and_delete_keep_fts_clean(self):
@@ -131,7 +135,7 @@ class SqliteEngineTests(EngineCases, unittest.TestCase):
         store.delete(["p1"])
         store.commit()
         self.assertEqual(store.count_path("/new/niri.md"), 0)
-        self.assertEqual(store.fts_search("scrollable", {"shelves": ["vault"]}), [])
+        self.assertEqual(words_found(store, "scrollable"), [])
         store.close()
 
 

@@ -221,9 +221,6 @@ def user_dir():
     old = old_user_dir()
     return old if not rbxcategories.made() and os.path.isdir(old) else rbxpaths.knowledge_dir()
 
-def vault_dir():
-    return os.path.join(rbxpaths.knowledge_dir(), "Skills")
-
 def _read_base(root=None):
     path = os.path.join(root or rbxpaths.knowledge_dir(), ".fridae-vault", "base.json")
     sig = rbxpaths.path_sig(path, with_size=True)

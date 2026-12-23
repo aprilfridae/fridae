@@ -406,9 +406,6 @@ def lock_info(path):
             out["start"] = value
     return out
 
-def lock_owner(path):
-    return lock_info(path)["pid"]
-
 def take_lock(path):
     mine = _lock_text(os.getpid(), os.urandom(8).hex())
     try:

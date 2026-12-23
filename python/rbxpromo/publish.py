@@ -291,11 +291,6 @@ def _save_stats_unlocked(checked: int, records: list[dict]) -> None:
     rbxpaths.write_json(stats_file(), {"checked": int(checked), "records": records})
 
 
-def _load_stats() -> tuple[int, list[dict]]:
-    with _file_lock(stats_file()):
-        return _load_stats_unlocked()
-
-
 def list_scheduled(chat_id: str = "") -> list[dict]:
     items = _load_schedules()
     want = str(chat_id or "").strip()

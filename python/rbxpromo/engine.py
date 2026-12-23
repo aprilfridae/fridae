@@ -2,7 +2,7 @@
 import hashlib, json, os, platform, secrets, shutil, subprocess, sys, tarfile, threading, time, urllib.request, zipfile
 import rbxpaths
 
-NODE_MAJOR, NODE_FALLBACK, NODE_DIST = "v22.", "v22.12.0", "https://nodejs.org/dist"
+NODE_MAJOR, NODE_DIST = "v22.", "https://nodejs.org/dist"
 ASR_MODEL, VOICE_MODEL = "onnx-community/whisper-base.en_timestamped", "onnx-community/Kokoro-82M-v1.0-ONNX"
 STEPS = ["node", "renderer", "browser", "whisper", "voice"]
 _SIZE_MB = {"node": 50, "renderer": 395, "browser": 115, "whisper": 76, "voice": 97}
@@ -65,11 +65,6 @@ def _platform_key(plat=None, machine=None):
     if plat == "darwin" and arch in ("arm64", "x64"): return "darwin-" + arch, "tar.gz"
     if plat.startswith("linux") and arch in ("arm64", "x64"): return "linux-" + arch, "tar.gz"
     raise EngineError(f"The promo maker supports Windows 10/11 (64-bit), macOS 12+ and 64-bit Linux, not {plat} on {machine}.")
-
-def node_url(plat=None, machine=None, version=None):
-    key, ext = _platform_key(plat, machine)
-    version = version or NODE_FALLBACK
-    return f"{NODE_DIST}/{version}/node-{version}-{key}.{ext}"
 
 def _fetch(url, timeout=60):
     try: return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "fridae-studios"}), timeout=timeout)
