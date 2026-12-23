@@ -47,7 +47,7 @@ pub fn safe_name(name: &str) -> String {
     let t = t.split_whitespace().joined(" ");
     let mut t = t.trim_start_matches(|c: char| c.is_whitespace() || c == '.' || c == '_').trim_end_matches(|c: char| c.is_whitespace() || c == '.').to_string();
     if t.chars().count() > NAME_MAX {
-        let cut: String = t.chars().take(NAME_MAX).collect();
+        let cut = clamp_chars(&t, NAME_MAX);
         let word = cut.rsplit_once(' ').map(|(a, _)| a).unwrap_or("").trim_matches(|c| c == ' ' || c == '.').to_string();
         t = if word.is_empty() { cut.trim_matches(|c| c == ' ' || c == '.').to_string() } else { word };
     }

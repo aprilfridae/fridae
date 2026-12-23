@@ -35,7 +35,7 @@ pub fn older_text(lines: &[String]) -> String {
     let lines: Vec<String> = lines.iter().map(|l| {
         let n = l.chars().count();
         if n <= LINE_CAP { return l.clone(); }
-        let head: String = l.chars().take(LINE_CAP / 2).collect();
+        let head = clamp_chars(&l, LINE_CAP / 2);
         let tail: String = l.chars().skip(n - LINE_CAP / 2).collect();
         format!("{head} [... a part of this message is left out here ...] {tail}")
     }).collect();
@@ -208,7 +208,7 @@ pub fn tidy(text: &str, max: usize) -> String {
     let joined = kept.join("\n");
     let text = joined.trim();
     if text.chars().count() <= max { return text.into(); }
-    let cut: String = text.chars().take(max.saturating_sub(2)).collect();
+    let cut = clamp_chars(text, max.saturating_sub(2));
     let cut = cut.rfind(char::is_whitespace).map_or(cut.as_str(), |i| &cut[..i]);
     format!("{} …", cut.trim_end())
 }
@@ -461,7 +461,7 @@ pub fn own_claude_command(exe: &Path, account: Option<&str>, session: &str, mode
 pub fn own_writes(cmd: Command, input: String, limit: Duration, cancel: &AtomicBool, read: &dyn Fn(&str) -> Result<(String, usage::Turn)>) -> Wrote {
     match crate::signin::run_fed(cmd, limit, Some(input), "writer", &|| cancel.get() || agents::shutting()) {
         Some((out, _, true)) => Ok(read(&out)?),
-        Some((out, err, false)) => Err(read(&out).err().unwrap_or_else(|| err.trim().chars().take(300).collect()).into()),
+        Some((out, err, false)) => Err(read(&out).err().unwrap_or_else(|| clamp_chars(err.trim(), 300)).into()),
         None => Err("It took too long, was told to give up, or could not be started.".into()),
     }
 }

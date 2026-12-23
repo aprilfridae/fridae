@@ -567,7 +567,7 @@ fn release_of(rel: &Value, build: Build, arch: &str, ours: &[&str]) -> Found {
         size: asset.uint("size"),
         sha256: digest.strip_prefix("sha256:").unwrap_or("").to_string(),
         sig_url,
-        notes: rel.text("body").trim().chars().take(1200).collect(),
+        notes: clamp_chars(rel.text("body").trim(), 1200),
         page,
         is_dev: false,
     })

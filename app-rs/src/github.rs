@@ -312,7 +312,7 @@ pub fn connect() -> Value {
     let current = with(|s| {
         let ok = s.flow == flow;
         if ok {
-            s.pending = Some(Pending { user_code: user_code.chars().take(20).collect(), verification_uri: page.clone(), expires_at: rc::unix_now() + expires_in });
+            s.pending = Some(Pending { user_code: clamp_chars(&user_code, 20), verification_uri: page.clone(), expires_at: rc::unix_now() + expires_in });
         }
         ok
     });

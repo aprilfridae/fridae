@@ -651,7 +651,7 @@ pub fn choose(body: &Value) -> Value {
 }
 
 pub fn test_query(body: &Value) -> Value {
-    let q: String = body.text("q").trim().chars().take(TEST_QUERY_MAX).collect();
+    let q = clamp_chars(body.text("q").trim(), TEST_QUERY_MAX);
     if q.is_empty() { return err_json("Type something to look for."); }
     let Some((url, token)) = running_endpoint() else { return err_json("The knowledge index is not running.") };
     match call(&url, &token, "POST", "/query", Some(&json!({"q": q, "shelves": SHELVES, "k": 3, "project": ""})), secs(15)) {

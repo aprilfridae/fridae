@@ -142,24 +142,9 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> Result {
     rc::ensure_private_dir(dir).context("could not create memory directory")
 }
 
-pub fn clip_chars(s: &str, max_chars: usize) -> String {
-    let trimmed = s.trim();
-    if trimmed.chars().count() <= max_chars {
-        return trimmed.to_string();
-    }
-    trimmed.chars().take(max_chars).collect()
-}
+pub fn clip_chars(s: &str, max_chars: usize) -> String { clamp_chars(s.trim(), max_chars) }
 
-pub fn clip_bytes(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    s[..end].to_string()
-}
+pub fn clip_bytes(s: &str, max_bytes: usize) -> String { s[..s.floor_char_boundary(max_bytes)].to_string() }
 
 pub fn sanitize_id(raw: &str) -> Option<String> {
     let clean: String = raw

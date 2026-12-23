@@ -365,7 +365,7 @@ fn nearby(project: Option<&str>, span: &Span, loaded: &[String]) -> Vec<(String,
 fn notes_for(project: Option<&str>, span: &Span) -> Vec<(String, String)> {
     #[cfg(test)] { let _ = (project, span); Vec::new() }
     #[cfg(not(test))] {
-        let asked: Vec<String> = span.user.iter().rev().take(3).map(|m| m.chars().take(200).collect()).collect();
+        let asked: Vec<String> = span.user.iter().rev().take(3).map(|m| clamp_chars(&m, 200)).collect();
         if asked.is_empty() { return Vec::new(); }
         let mut out = Vec::new();
         for part in crate::librarian::search_cli(project.unwrap_or(""), &asked).unwrap_or_default() {
@@ -466,7 +466,7 @@ pub fn merge_prompt(skills: &[(String, String)], categories: &str) -> String {
     for (name, text) in skills {
         out.push_str(&format!("\n\n<<<skill {name}\n{}\nskill>>>", cut_end(text.trim(), each.saturating_sub(40))));
     }
-    out.chars().take(PROMPT_CAP).collect()
+    clamp_chars(&out, PROMPT_CAP)
 }
 
 /// Jaccard similarity of longer words between two skill texts.

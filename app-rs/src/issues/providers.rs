@@ -145,7 +145,7 @@ fn redact(text: &str, secrets: &[String]) -> String {
         })
         .joined(" ");
     if collapsed.chars().count() > 240 {
-        let mut short: String = collapsed.chars().take(240).collect();
+        let mut short = clamp_chars(&collapsed, 240);
         short.push_str("...");
         short
     } else {

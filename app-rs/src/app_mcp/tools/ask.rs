@@ -128,7 +128,7 @@ pub fn answer(body: &Value) -> Value {
     let id = body.text("card");
     let Some(agent) = agents::get(chat) else { return err_json("That chat is gone.") };
     let Some(card) = agent.question(id) else { return err_json("That question is gone.") };
-    let text: String = body.text("text").trim().chars().take(TYPED_MOST).collect();
+    let text = clamp_chars(body.text("text").trim(), TYPED_MOST);
     let reply = if body["skip"] == true {
         Reply::Skip
     } else if let Some(label) = body.str("choice").nonblank() {

@@ -1758,16 +1758,7 @@ fn paths_equal(a: &str, b: &str) -> bool {
     }
 }
 
-fn tail_utf8_bytes(s: &str, max_bytes: usize) -> String {
-    if s.len() <= max_bytes {
-        return s.to_string();
-    }
-    let mut start = s.len() - max_bytes;
-    while start < s.len() && !s.is_char_boundary(start) {
-        start += 1;
-    }
-    s[start..].to_string()
-}
+fn tail_utf8_bytes(s: &str, max_bytes: usize) -> String { s[s.ceil_char_boundary(s.len().saturating_sub(max_bytes))..].to_string() }
 
 // ------------------------------------------------------------------ Autonomous Dispatcher & /goal Verifier Loop
 

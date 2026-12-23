@@ -11,7 +11,7 @@ use crate::{
         app_data_dir, debug_path, flush_thought, is_picture_tool, push_tool_out, push_unique,
         read_json_obj, run_captured,
     },
-    store_util::atomic_write_json_pretty,
+    store_util::{atomic_write_json_pretty, dashed},
 };
 
 static CATALOG: Catalog = Catalog::new(paths::find_cursor);
@@ -316,16 +316,7 @@ fn write_workspace(workspace: &Path, servers: &Value) {
 }
 
 fn project_slug(path: &Path) -> String {
-    let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mut out = String::new();
-    for c in real.shown().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.trim_matches('-').to_string()
+    dashed(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()).shown())
 }
 
 fn write_disabled(data: &Path, workspace: &Path, users: &[String], ours: &Value) {

@@ -226,7 +226,7 @@ fn last_line(text: &str) -> String {
             plain.push(c);
         }
     }
-    plain.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect()
+    clamp_chars(plain.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or(""), 200)
 }
 
 #[cfg(test)]

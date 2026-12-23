@@ -406,7 +406,7 @@ fn copy(body: &Value) -> Value {
         return refused("That's the same computer.");
     }
     let path = body.text("path").to_string();
-    let job: String = body.text("job").chars().take(64).collect();
+    let job = clamp_chars(body.text("job"), 64);
     let tell = |done: u64, total: u64| {
         if !job.is_empty() {
             note_progress(&job, Some((done, total)));

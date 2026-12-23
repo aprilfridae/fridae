@@ -151,7 +151,7 @@ pub fn pictures_in(text: &str, workspace: Option<&Path>) -> Object {
 // Resolve on the producing computer. Clients receive only opaque attachment IDs.
 fn project_output(raw: &str, workspace: Option<&Path>) -> Option<PathBuf> {
     let root = workspace?.canonicalize().ok()?;
-    let name = percent_decoded(raw.strip_prefix("attachment:").unwrap_or(raw));
+    let name = rc::unescape_url(raw.strip_prefix("attachment:").unwrap_or(raw), false);
     if name.starts_with("//") || name.starts_with(r"\\") { return None; }
     let path = Path::new(&name);
     if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) { return None; }
@@ -188,27 +188,12 @@ fn local_picture(raw: &str) -> Option<String> {
         u = rest.strip_prefix("localhost").unwrap_or(rest);
         if !u.starts_with('/') { return None; }
     }
-    let mut path = percent_decoded(u.split(['?', '#']).next().unwrap_or(""));
+    let mut path = rc::unescape_url(u.split(['?', '#']).next().unwrap_or(""), false);
     if path.len() > 3 && path.starts_with('/') && path.as_bytes()[1].is_ascii_alphabetic() && &path[2..3] == ":" {
         path.remove(0);
     }
     let lower = path.to_lowercase();
     (IMAGE_EXT.iter().any(|e| lower.ends_with(e)) && paths::on_local_disk(&path)).then_some(path)
-}
-
-fn percent_decoded(s: &str) -> String {
-    let (b, mut out, mut i) = (s.as_bytes(), Vec::with_capacity(s.len()), 0);
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        if b[i] == b'%' && i + 2 < b.len() && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-            out.push((h * 16 + l) as u8);
-            i += 3;
-            continue;
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn allowed_picture_path(path: &str, workspace: Option<&Path>) -> Option<PathBuf> {
@@ -726,8 +711,8 @@ mod tests {
 
     #[test]
     fn a_picture_path_is_read_as_a_link_writes_it() {
-        assert_eq!(percent_decoded("/a/My%20Shots/x%2Fy.png%"), "/a/My Shots/x/y.png%");
-        assert_eq!(percent_decoded("%zz%4"), "%zz%4");
+        assert_eq!(rc::unescape_url("/a/My%20Shots/x%2Fy.png%", false), "/a/My Shots/x/y.png%");
+        assert_eq!(rc::unescape_url("%zz%4", false), "%zz%4");
         #[cfg(unix)]
         {
             assert_eq!(local_picture("file:///Users/a/My%20Shots/x.PNG#L3").as_deref(), Some("/Users/a/My Shots/x.PNG"));

@@ -11,7 +11,7 @@ use sha2::Digest;
 use crate::prelude::*;
 use crate::categories;
 use crate::learning::scan::{self, Finding};
-use crate::store_util::opt_str;
+use crate::store_util::{dashed, opt_str};
 
 /// Official Hermes Agent repository.
 pub const HERMES_REPO: &str = "NousResearch/hermes-agent";
@@ -170,23 +170,9 @@ pub fn validate_slug(slug: &str) -> Result {
 
 /// Normalize an arbitrary name into a safe kebab-case slug (`[a-z0-9][a-z0-9-]{0,63}`).
 pub fn slugify(raw: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut prev_dash = true;
-    for ch in raw.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if !prev_dash {
-            out.push('-');
-            prev_dash = true;
-        }
-        if out.len() >= MAX_SLUG_LEN { break; }
-    }
-    while out.ends_with('-') {
-        out.pop();
-    }
-    validate_slug(&out).ok()?;
-    Some(out)
+    let slug = clamp_chars(&dashed(raw).to_ascii_lowercase(), MAX_SLUG_LEN).trim_end_matches('-').to_string();
+    validate_slug(&slug).ok()?;
+    Some(slug)
 }
 
 fn validate_fridae_category(cat: &str) -> Result {

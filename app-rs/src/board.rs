@@ -149,7 +149,7 @@ pub fn track(project: &str, chat: &str, chat_name: &str, column: &str, title: Op
 pub fn gist(text: &str, max: usize) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('[')).unwrap_or("");
     let cut = line.find(". ").map(|i| &line[..i]).unwrap_or(line);
-    let mut s: String = cut.trim_end_matches('.').chars().take(max).collect();
+    let mut s = clamp_chars(cut.trim_end_matches('.'), max);
     if cut.chars().count() > max {
         s.push('\u{2026}');
     }

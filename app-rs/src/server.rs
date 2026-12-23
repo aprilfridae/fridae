@@ -897,7 +897,7 @@ fn synthesize_patterns(body: &Value) -> Value {
     let recent_notes: Vec<String> = fs::read_dir(crate::notes::all_dir(&PATHS.home)).into_iter().flatten().flatten().take(12)
         .filter(|e| e.path().extension().is_some_and(|x| x == "md"))
         .filter_map(|e| fs::read_to_string(e.path()).ok())
-        .map(|t| t.chars().take(400).collect()).collect();
+        .map(|t| clamp_chars(&t, 400)).collect();
     let reflections = ag.as_ref().map(|a| a.reflections.clone()).unwrap_or_default();
     let prompt = crate::learning::synthesis::build_synthesis_prompt(&crate::memory::read_about_you(&PATHS.home), &crate::learning::synthesis::read_change_history_tail_in(&crate::categories::knowledge(&PATHS.home), 80), &recent_notes, ag.as_ref().map(|a| a.name.as_str()), &reflections);
     let base = agents::Writer { ai: paths::default_ai(), account: 1, account_name: None, model: None, session: None, folder: None };

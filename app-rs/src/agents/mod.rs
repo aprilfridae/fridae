@@ -1311,7 +1311,7 @@ fn step_detail(input: &Value) -> Option<String> {
         Value::Array(words) if !words.is_empty() && words.iter().all(Value::is_string) => Some(words.iter().filter_map(Value::as_str).joined(" ")),
         _ => None,
     })?;
-    Some(clip_start(&crate::compact::mask(&text), STEP_DETAIL_MOST))
+    Some(crate::app_mcp::tools::cut(&crate::compact::mask(&text), STEP_DETAIL_MOST))
 }
 
 pub fn step_event(name: &str, input: &Value, studio: bool, call: Option<&str>) -> Option<Value> {
@@ -1352,11 +1352,6 @@ fn output_tail(content: &Value) -> Option<String> {
     picked.reverse();
     let tail = crate::compact::mask(&picked.join("\n"));
     Some(if tail.chars().count() > STEP_TAIL_MOST { format!("…{}", tail_chars(&tail, STEP_TAIL_MOST)) } else { tail })
-}
-
-fn clip_start(text: &str, most: usize) -> String {
-    let cut = clamp_chars(text, most);
-    if cut.len() < text.len() { format!("{cut}…") } else { cut }
 }
 
 fn chat_markdown(name: &str, ai: &str, project: Option<&str>, log: &[Value], when: &str) -> String {

@@ -84,7 +84,7 @@ pub fn rank(tools: &[Searchable], query: &str, mode: Mode) -> Vec<Value> {
             continue;
         }
         if results.is_empty() {
-            let cut: String = t.description.chars().take(200).collect();
+            let cut = clamp_chars(&t.description, 200);
             results.push(json!({"name": t.name, "description": format!("{cut} (Truncated: exceeds response budget.)")}));
         }
         break;

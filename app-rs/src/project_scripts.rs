@@ -17,6 +17,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::prelude::*;
+use crate::store_util::dashed;
 
 pub const MAX_SCRIPTS: usize = 50;
 pub const MAX_NAME: usize = 60;
@@ -70,31 +71,17 @@ fn valid_icon(icon: &str) -> String {
 }
 
 fn slugify(raw: &str) -> String {
-    let mut out = String::new();
-    for c in raw.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.is_empty() && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    let cut: String = trimmed.chars().take(48).collect();
-    let cut = cut.trim_matches('-');
-    if cut.is_empty() { "script".into() } else { cut.to_string() }
-}
-
-fn truncate_chars(s: &str, max: usize) -> String {
-    s.chars().take(max).collect()
+    let id = clamp_chars(&dashed(raw).to_ascii_lowercase(), 48);
+    if id.is_empty() { "script".into() } else { id.trim_end_matches('-').into() }
 }
 
 impl ProjectScript {
     fn normalized(mut self, source: Option<&str>) -> ProjectScript {
-        self.name = truncate_chars(self.name.trim(), MAX_NAME).trim().to_string();
+        self.name = clamp_chars(self.name.trim(), MAX_NAME).trim().to_string();
         if self.name.is_empty() {
             self.name = "Script".into();
         }
-        self.command = truncate_chars(self.command.trim(), MAX_COMMAND).trim().to_string();
+        self.command = clamp_chars(self.command.trim(), MAX_COMMAND).trim().to_string();
         self.icon = valid_icon(self.icon.trim());
         self.id = self.id.trim().to_string();
         if self.id.is_empty() {
@@ -102,7 +89,7 @@ impl ProjectScript {
         }
         self.preview_url = self.preview_url.and_then(|u| {
             let u = u.trim().to_string();
-            (!u.is_empty()).then(|| truncate_chars(&u, 500))
+            (!u.is_empty()).then(|| clamp_chars(&u, 500))
         });
         if let Some(src) = source {
             self.source = Some(src.to_string());

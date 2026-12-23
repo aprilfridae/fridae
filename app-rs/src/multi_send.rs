@@ -8,7 +8,7 @@
 
 use crate::prelude::*;
 use crate::orchestrator::CommandReceipts;
-use crate::store_util::trim_opt;
+use crate::{learning::cut_end, store_util::trim_opt};
 
 const MIN_TARGETS: usize = 2;
 const MAX_TARGETS: usize = 6;
@@ -68,26 +68,13 @@ fn model_label(spec: &TargetSpec) -> String {
         .unwrap_or_else(|| ai_title(&spec.ai))
 }
 
-fn truncate_chars(text: &str, max: usize) -> String {
-    if max == 0 {
-        return String::new();
-    }
-    let count = text.chars().count();
-    if count <= max {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
-    out.push('…');
-    out
-}
-
 /// The first line of the prompt, whitespace tidied, cut to a short readable prefix.
 fn prompt_prefix(text: &str) -> String {
     let first = text.lines().next().unwrap_or("").split_whitespace().joined(" ");
     if first.is_empty() {
         return "New chat".into();
     }
-    truncate_chars(&first, PREFIX_CHARS)
+    cut_end(&first, PREFIX_CHARS)
 }
 
 /// A title per target: short prompt prefix · model label. Duplicate labels gain their provider in brackets, and
@@ -108,11 +95,11 @@ fn build_titles(specs: &[TargetSpec], text: &str) -> Vec<String> {
                 labels[i].clone()
             };
             let base = format!("{prefix} · {label}");
-            let mut title = truncate_chars(&base, TITLE_CHARS);
+            let mut title = cut_end(&base, TITLE_CHARS);
             let mut n = 2;
             while !used.insert(title.to_lowercase()) {
                 let suffix = format!(" ({n})");
-                let trimmed = truncate_chars(&base, TITLE_CHARS.saturating_sub(suffix.chars().count()));
+                let trimmed = cut_end(&base, TITLE_CHARS.saturating_sub(suffix.chars().count()));
                 title = format!("{trimmed}{suffix}");
                 n += 1;
             }

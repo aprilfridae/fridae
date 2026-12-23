@@ -91,13 +91,8 @@ fn collapse_body(body: &str) -> String {
 fn snippet_from(collapsed: &str, collapsed_lower: Option<&str>, terms: &[String]) -> String {
     let Some(low) = collapsed_lower else { return collapsed.to_string() };
     let anchor = terms.iter().filter_map(|t| low.find(t)).min().unwrap_or(0);
-    let target = anchor.saturating_sub(40);
-    let start_byte = if collapsed.is_char_boundary(target) {
-        target
-    } else {
-        collapsed.char_indices().map(|(i, _)| i).take_while(|&i| i <= target).last().unwrap_or(0)
-    };
-    let slice: String = collapsed[start_byte..].chars().take(240).collect();
+    let start_byte = collapsed.floor_char_boundary(anchor.saturating_sub(40));
+    let slice = clamp_chars(&collapsed[start_byte..], 240);
     if start_byte > 0 { format!("...{slice}...") } else { format!("{slice}...") }
 }
 

@@ -257,7 +257,7 @@ fn unit_text(e: &Value) -> Option<(Kind, String)> {
             let t = format!("{label} {detail}");
             (!t.trim().is_empty()).then_some((Kind::Tool, t))
         }
-        "tool_out" => Some((Kind::ToolOut, e.str("tail")?.chars().take(TOOL_OUT_CHARS).collect())),
+        "tool_out" => Some((Kind::ToolOut, clamp_chars(e.str("tail")?, TOOL_OUT_CHARS))),
         _ => None,
     }
 }

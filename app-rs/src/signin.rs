@@ -139,7 +139,7 @@ fn plain(text: &str) -> String {
 }
 
 fn account(name: &str) -> Option<String> {
-    let shown: String = plain(name).chars().take(80).collect();
+    let shown = clamp_chars(&plain(name), 80);
     (!shown.is_empty()).then_some(shown)
 }
 
@@ -667,7 +667,7 @@ fn reason(line: &str) -> Option<String> {
     let plain = plain(line);
     let low = plain.to_lowercase();
     let wrong = ["error", "fail", "denied", "expired", "invalid", "could not", "couldn't", "cannot", "unable", "not accepted", "wasn't accepted", "cancelled"].iter().any(|w| low.contains(w));
-    (wrong && !low.contains("http://") && !low.contains("https://")).then(|| plain.chars().take(200).collect())
+    (wrong && !low.contains("http://") && !low.contains("https://")).then(|| clamp_chars(&plain, 200))
 }
 
 fn link_way(ai: &str, elsewhere: bool) -> bool { elsewhere || crate::remote_host::headless() || matches!(tool(ai), "chatgpt" | "opencode") }

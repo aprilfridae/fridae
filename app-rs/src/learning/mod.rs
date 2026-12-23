@@ -29,10 +29,10 @@ pub(crate) fn cut_end(s: &str, max_chars: usize) -> String {
 pub(crate) fn cut_middle(s: &str, max_chars: usize, min_cut: usize, mark: &str) -> String {
     let len = char_len(s);
     if len <= max_chars { return s.to_string(); }
-    if max_chars < min_cut { return s.chars().take(max_chars).collect(); }
+    if max_chars < min_cut { return clamp_chars(s, max_chars); }
     let keep = max_chars.saturating_sub(char_len(mark));
     let (head_len, tail_len) = (keep / 3, keep.saturating_sub(keep / 3));
-    let head: String = s.chars().take(head_len).collect();
+    let head = clamp_chars(s, head_len);
     let tail: String = s.chars().skip(len.saturating_sub(tail_len)).collect();
     format!("{head}{mark}{tail}")
 }
@@ -51,7 +51,7 @@ pub(crate) fn push_section(out: &mut String, cap: usize, tail_len: usize, title:
 
 pub(crate) fn finish_prompt(mut out: String, tail: &str, cap: usize) -> String {
     out.push_str(tail);
-    if char_len(&out) > cap { out = out.chars().take(cap).collect(); }
+    if char_len(&out) > cap { out = clamp_chars(&out, cap); }
     out
 }
 

@@ -187,7 +187,7 @@ fn normalize_handle(raw: &str) -> String {
         return String::new();
     }
     let prefixed = if trimmed.starts_with('@') { trimmed.to_string() } else { format!("@{trimmed}") };
-    prefixed.chars().take(80).collect()
+    clamp_chars(&prefixed, 80)
 }
 
 struct ConnStore {
@@ -665,7 +665,7 @@ fn post_schedule_locked(sched_path: &Path, conn_path: &Path, cards_root: &Path, 
             };
             let video_url = body.text("video_url").trim();
             let chat_id = body.text("chat_id").trim();
-            let caption: String = body.text("caption").trim().chars().take(2200).collect();
+            let caption = clamp_chars(body.text("caption").trim(), 2200);
             let tiktok_mode = if body.str("tiktok_mode") == Some("direct") { "direct" } else { "inbox" };
             let status = if action == "publish_now" { "posting" } else { "scheduled" };
 

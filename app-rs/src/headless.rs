@@ -224,7 +224,7 @@ pub fn enqueue_main(args: &[String]) -> i32 {
         eprintln!("Usage: fridae-headless --enqueue [--agent <name|id>] [--project <dir>] [--priority normal] [--verify <cmd>] [--title <t>] <prompt>");
         return 1;
     }
-    let final_title = payload.owned("title").unwrap_or_else(|| prompt.chars().take(72).collect());
+    let final_title = payload.owned("title").unwrap_or_else(|| clamp_chars(&prompt, 72));
     (payload["title"], payload["prompt"]) = (json!(final_title), json!(prompt));
     run_ipc_cmd(crate::task_queue::ask_enqueue(&paths::private_dir(), &rc::dir(), payload, secs(5)), |v| {
         if v["ok"] != true {

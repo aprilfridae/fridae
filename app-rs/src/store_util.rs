@@ -239,6 +239,9 @@ pub fn clamp_chars(s: &str, max: usize) -> String {
     }
 }
 
+/// The letters and digits of `s`, with one dash for whatever is between them.
+pub fn dashed(s: &str) -> String { s.split(|c: char| !c.is_ascii_alphanumeric()).nonempty().joined("-") }
+
 /// Strips control characters, trims whitespace, and truncates to `max_chars` Unicode scalar values.
 pub fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
     let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();

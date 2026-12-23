@@ -1398,7 +1398,7 @@ fn cap_and_frame_untrusted(source: &str, raw_text: &str, max_inner_chars: usize)
         if max_inner_chars > suffix_len {
             format!("{}{SUFFIX}", clamp_chars(&safe_full, max_inner_chars - suffix_len))
         } else {
-            safe_full.chars().take(max_inner_chars).collect()
+            clamp_chars(&safe_full, max_inner_chars)
         }
     } else {
         safe_full

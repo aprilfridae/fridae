@@ -252,7 +252,7 @@ fn handle_post_in_or_why(root: &Path, body: &Value) -> Result<Value> {
             let id = make_id(&name);
             let now = now_iso();
             let saved_at = normalize_saved_at(body["saved_at"].as_i64().unwrap_or_else(now_unix));
-            let saved_from: String = body.text("saved_from").trim().chars().take(120).collect();
+            let saved_from = clamp_chars(body.text("saved_from").trim(), 120);
             let auto_learn = body.flag("auto_learn");
             let desc = if !prompt.is_empty() {
                 clamp_chars(&prompt, 400)
@@ -318,7 +318,7 @@ fn handle_post_in_or_why(root: &Path, body: &Value) -> Result<Value> {
             }
             if let Some(lesson) = body.filled("lesson") {
                 let mut lessons = guide["recent_lessons"].as_array().cloned().unwrap_or_default();
-                let entry: String = lesson.chars().take(240).collect();
+                let entry = clamp_chars(&lesson, 240);
                 if !lessons.iter().any(|l| l.as_str() == Some(entry.as_str())) {
                     lessons.insert(0, json!(entry));
                 }

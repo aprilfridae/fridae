@@ -353,7 +353,7 @@ fn thresholds(model: &str) -> (f64, f64) {
 fn cut_why(text: &str) -> String {
     let text = text.split_whitespace().joined(" ");
     if text.chars().count() <= WHY_MAX { return text; }
-    let head: String = text.chars().take(WHY_MAX - 3).collect();
+    let head = clamp_chars(&text, WHY_MAX - 3);
     let head = head.rfind(' ').filter(|&i| i > 0).map_or(head.as_str(), |i| &head[..i]);
     format!("{}...", head.trim_end_matches([',', ';', ':', '.', '-']))
 }
@@ -784,7 +784,7 @@ pub(crate) fn side_text(path: &str) -> Option<(String, bool)> {
     let text = fs::read_to_string(if p.is_dir() { p.join("SKILL.md") } else { p.to_path_buf() }).ok()?;
     let n = text.chars().count();
     if n <= SIDE_CAP { return Some((text, false)); }
-    let head: String = text.chars().take(SIDE_CAP / 2).collect();
+    let head = clamp_chars(&text, SIDE_CAP / 2);
     let tail: String = text.chars().skip(n - SIDE_CAP / 2).collect();
     Some((format!("{head}\n[... a part in the middle is left out here ...]\n{tail}"), true))
 }

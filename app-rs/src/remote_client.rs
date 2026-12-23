@@ -979,7 +979,7 @@ pub fn discover_on(book: &Book, me_id: &str, bind: &str, targets: &[SocketAddr],
         if replies.iter().any(|r| r.id == id && r.fp == fp && r.addr == addr && r.port == port) {
             continue;
         }
-        let name = v.str("name").nonblank().unwrap_or("Other computer").chars().take(80).collect();
+        let name = clamp_chars(v.str("name").nonblank().unwrap_or("Other computer"), 80);
         replies.push(Reply { id: id.into(), name, addr, port, fp });
     }
 

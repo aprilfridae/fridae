@@ -996,10 +996,10 @@ fn changes_text(dir: &Path) -> String {
         let plain = fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() < 200_000);
         let inside = fs::canonicalize(&file).is_ok_and(|f| f.starts_with(&root));
         let Some(body) = (plain && inside).then(|| fs::read_to_string(&file).ok()).flatten() else { continue };
-        let start: String = body.chars().take(1_500).collect();
+        let start = clamp_chars(&body, 1_500);
         text.push_str(&format!("\nNew file {name}:\n{start}\n"));
     }
-    text.chars().take(CHANGES_CAP).collect()
+    clamp_chars(&text, CHANGES_CAP)
 }
 
 fn commit_prompt(changes: &str, mark: &str) -> String {
@@ -1027,7 +1027,7 @@ fn tidy_message(text: &str) -> String {
             t = &t[1..t.len() - 1];
         }
     }
-    t.lines().map(str::trim_end).joined("\n").trim().chars().take(2_000).collect()
+    clamp_chars(t.lines().map(str::trim_end).joined("\n").trim(), 2_000)
 }
 
 fn write_message(path: &str, dir: &Path) -> Value {
