@@ -4,11 +4,13 @@
 //! the learning change history (`Knowledge/.fridae-learning/ledger.jsonl`), and recent notes
 //! without any external database. Every candidate passes `learning::scan::scan`.
 
-
-use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, read_tail_text, scan_clean_parts};
 use crate::prelude::*;
 use crate::categories;
 use crate::store_util::flat_ws;
+use super::{
+    char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, read_tail_text,
+    scan_clean_parts,
+};
 
 /// Maximum synthesized reflection patterns returned in a single pass.
 pub const MAX_REFLECTIONS: usize = 16;

@@ -7,23 +7,8 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::prelude::*;
 use crate::{
-    agents::MODELS,
-    antigravity,
-    attach,
-    board,
-    codex,
-    cursor,
-    expert_ai,
-    media,
-    opencode,
-    paths::VERSION,
-    plugin,
-    promo,
-    promo_tab,
-    remote_common as rc,
-    textures,
-    update,
-    usage,
+    agents::MODELS, antigravity, attach, board, codex, cursor, expert_ai, media, opencode, paths::VERSION, plugin,
+    promo, promo_tab, remote_common as rc, textures, update, usage,
 };
 
 // the diagnostic report (Settings › About) and the first run's welcome card

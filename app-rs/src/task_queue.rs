@@ -11,9 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::prelude::*;
 use crate::memory::clip_bytes;
 use crate::{
-    compact,
-    headless,
-    remote_common as rc,
+    compact, headless, remote_common as rc,
     store_util::{FileSig, atomic_write_json, backup_corrupt_file, from_json_lenient, now_unix, opt_str, trimmed},
     str_enum,
 };

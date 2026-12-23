@@ -3,7 +3,6 @@
 //! and no chat) gets the card, and any other install never does. The answer is kept in the settings file
 //! (`first_run`: "open" while the card shows, "done" once it is finished or skipped), so the card goes away for good.
 
-
 use crate::prelude::*;
 use crate::opencode;
 

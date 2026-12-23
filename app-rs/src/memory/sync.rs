@@ -4,10 +4,9 @@
 //! network (`primary_server_peer` + `remote_get` / `remote_post`) and keep a read-only local
 //! fallback cache updated via cursor-paginated pull-only sync (`entries: []`) for offline use.
 
-
-use super::{MemoryEntry, MemoryStore, local_node_id, now_ms};
 use crate::prelude::*;
 use crate::remote_common;
+use super::{MemoryEntry, MemoryStore, local_node_id, now_ms};
 
 const SYNC_STATE_FILE: &str = "sync_state.json";
 const SWEEP_INTERVAL: Duration = secs(60);

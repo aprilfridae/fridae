@@ -14,7 +14,6 @@
 //!   ends every job with all it started and answers `{"dropped": [..]}`. From the same lines the app knows which
 //!   tools' work was thrown away, and says so in the chat in one line.
 
-
 use crate::prelude::*;
 
 /// How long the app waits for a kept process's tool server to say its jobs are gone. The server looks at the file

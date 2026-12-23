@@ -28,7 +28,6 @@
 //! - Antigravity (`gemini`): not carried. Its conversation is a SQLite file whose workspace sits in a protobuf
 //!   inside it, which the app cannot rewrite without a SQLite library; it goes over as the text hand-over.
 
-
 use base64::Engine;
 
 use crate::prelude::*;

@@ -1,7 +1,6 @@
 //! Learning reviewer (spec §4): runs the chat's smaller model without tools after turns or `/learn`,
 //! validates JSON items, applies/proposes them via `rbx learn`, and posts a `learned` event.
 
-use super::{char_len, cut_end, finish_prompt, push_section};
 use crate::prelude::*;
 use crate::{
     agents::Writer,
@@ -9,6 +8,7 @@ use crate::{
     skill_usage::knowledge,
     store_util::flat_ws,
 };
+use super::{char_len, cut_end, finish_prompt, push_section};
 
 /// Reviewer system rules and output schema.
 pub const RULES: &str = include_str!("../text/reviewer.txt");

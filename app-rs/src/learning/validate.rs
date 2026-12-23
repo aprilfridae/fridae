@@ -4,11 +4,10 @@
 //! occurs exactly once. Each failure drops that item only. Checks 5 and 6 (duplicates, near-copies, names and
 //! categories) need the Python side and run in `rbx learn apply`.
 
-
-use super::{char_len as chars, parse_json_object};
 use crate::prelude::*;
-use crate::agents::{sender_of, Sender};
+use crate::agents::{Sender, sender_of};
 use crate::store_util::flat_ws;
+use super::{char_len as chars, parse_json_object};
 
 /// At most this many items are kept from one review.
 pub const MAX_ITEMS: usize = 5;

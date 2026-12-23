@@ -5,7 +5,6 @@
 //! itself: it moves to "doing" when the chat starts working, and to "done" or "needs" when it stops. The window
 //! shows each working card's current step live.
 
-
 use crate::prelude::*;
 use crate::fridae_lock;
 

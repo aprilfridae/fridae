@@ -1,6 +1,7 @@
 //! The same directions and capability checks apply to ordinary chats and composer starts.
 
 use crate::prelude::*;
+
 pub(crate) const ORIGINAL: &str = "\
 For an original Short without uploaded footage, choose the visual approach that fits the brief: \
 for diagrams, explainers, comparisons or motion graphics, use rbx_skill load 'promo' section 'Original explainers' and rbx_promo action 'explainer' with a storyboard object through stage 'storyboard' (inspect the contact sheet), stage 'preview' (review motion, speech and captions), then stage 'export' (verify the MP4 and share it in chat); \

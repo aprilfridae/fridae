@@ -1,7 +1,5 @@
 //! The app's window (the `window` feature): the page in a native web view, its own top bar's presses, and the
 //! event loop. Without the feature the app is only ever headless (headless.rs).
-use crate::prelude::*;
-use super::*;
 
 use tao::{
     dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
@@ -10,6 +8,9 @@ use tao::{
     window::{Icon, ResizeDirection, Theme, Window, WindowBuilder},
 };
 use wry::{PageLoadEvent, WebContext, WebViewBuilder};
+
+use crate::prelude::*;
+use super::*;
 
 /* What reaches the event loop from elsewhere: the end (a developer's timer), or a press on the window's own bar,
    which the page draws on Windows in place of the system's title bar (`window.ipc.postMessage("win:...")`). */

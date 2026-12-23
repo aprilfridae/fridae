@@ -8,7 +8,6 @@
 
 use std::io::{BufRead, BufReader};
 
-
 use crate::prelude::*;
 
 /// Key used inside every agent's `mcpServers` config and `--allowedTools` (`mcp__agy_fast`).

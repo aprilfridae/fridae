@@ -1,7 +1,8 @@
 //! Skill usage tracking, outcome telemetry, and idle cleanup (`Knowledge/.fridae-learning/skills.json`).
 
-use serde::{Deserialize, Serialize};
 use std::path::MAIN_SEPARATOR_STR;
+
+use serde::{Deserialize, Serialize};
 
 use crate::prelude::*;
 

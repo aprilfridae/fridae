@@ -5,7 +5,6 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 
-
 use crate::prelude::*;
 
 pub const GITHUB_CLIENT_ID: &str = "Ov23lioOCcFrnPqpNYTr";

@@ -17,7 +17,6 @@
 
 use std::net::{IpAddr, Ipv6Addr};
 
-
 use crate::prelude::*;
 use crate::remote_common as rc;
 

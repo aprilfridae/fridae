@@ -1,7 +1,6 @@
 //! Texture requests: a tool asks the user to make an image in their own Gemini
 //! chat, the window shows the prompt, and the copied image is handed back.
 
-
 use image::DynamicImage;
 use sha2::{Digest, Sha256};
 

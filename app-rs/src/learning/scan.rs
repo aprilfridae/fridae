@@ -2,11 +2,10 @@
 //! secrets, prompt injection and commands that send data out. The same check as Python's `rbxlearn.scan`, kept in
 //! step by `tests/data/scan_cases.json`.
 
-use crate::prelude::*;
-use crate::store_util::flat_ws;
-
 use regex::Regex;
 
+use crate::prelude::*;
+use crate::store_util::flat_ws;
 
 /// One thing the scan found: its `kind` ("secret", "injection" or "exfil") and `what`, in a few words (a secret is
 /// never repeated in it).

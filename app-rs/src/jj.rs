@@ -1,5 +1,6 @@
 //! Jujutsu uses the same managed directory boundary as Git, with a separate
 //! namespace. Never initialize a repository automatically or infer a Git branch.
+
 use crate::prelude::*;
 use crate::chat_tree::{self, ChatTree, canon};
 

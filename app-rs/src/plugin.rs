@@ -1,9 +1,8 @@
 //! Local HTTP bridge to the Fridae Roblox Studio plugin (`studio/plugin/FridaeStudios.lua`).
 
-use crate::prelude::*;
-
 use tiny_http::{Method, Server};
 
+use crate::prelude::*;
 use crate::server::{body_json, forbidden, head, is_local, send_json};
 
 pub const PORT: u16 = 34931;

@@ -5,7 +5,6 @@
 //! computer (GitHub CLI login, Fridae GitHub sign-in/PAT, provider keys in the environment or settings); anything
 //! the user adds below overrides it. The file is readable from every directory by design, but agents may not edit it.
 
-
 use crate::prelude::*;
 
 /// Environment variable naming the shared file in every agent process.

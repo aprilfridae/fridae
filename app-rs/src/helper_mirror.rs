@@ -1,14 +1,9 @@
 //! What the watchers of an AI's own helpers (`agy_helpers`, `claude_helpers`) share: a chat that mirrors one helper,
 //! which helpers were shown before, and who is being looked at now.
-use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex},
-    thread,
-    time::{Duration, Instant},
-};
 
+use crate::prelude::*;
 use crate::{
-    agents::{self, Agent},
+    agents::Agent,
     agy_helpers::{Reading, Shown},
     prelude::*,
 };

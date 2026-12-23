@@ -7,13 +7,11 @@ use std::{
     sync::{Weak, mpsc},
 };
 
-
 use crate::prelude::*;
 use crate::{
     antigravity::{self, Out},
     live::{Line, Live, flush_thought, push_blocked, push_tool_out, push_unique, under_key},
-    opencode,
-    usage,
+    opencode, usage,
 };
 
 /// ACP protocol version supported by Fridae.

@@ -4,9 +4,8 @@
 //! any chat may act on any other; `approval-required` is still understood from callers that send it, and runs Full auto
 //! all the same. Fridae has no plan mode, so interaction is always `default`.
 
-
-use super::{Call, Failure, card, fail, keys};
 use crate::prelude::*;
+use super::{Call, Failure, card, fail, keys};
 
 /// A chat's runtime mode on T3's scale: always `full-access`.
 #[derive(Clone, Copy, Debug, PartialEq)]

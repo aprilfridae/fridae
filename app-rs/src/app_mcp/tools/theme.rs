@@ -1,11 +1,13 @@
 //! theme_read and theme_set: Fridae's own built-in themes and its light, dark or system mode, applied to the open window
 //! at once (port of T3's appearance tools, without theme authoring).
 
-
-use super::{opt_choice, reads, words, writes_environment};
 use crate::prelude::*;
 use crate::app_mcp::events::{MODES, THEMES};
-use crate::app_mcp::{Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, fail, obj_schema, prop_enum, tool_def};
+use crate::app_mcp::{
+    Call, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, empty_schema, events, fail, obj_schema,
+    prop_enum, tool_def,
+};
+use super::{opt_choice, reads, words, writes_environment};
 
 pub fn defs() -> Vec<ToolDef> {
     vec![

@@ -5,13 +5,13 @@
 //! jobs, `monitor_url` HTTP change-detection, `context_from` chaining, `deliver` routing, and ordered single-agent
 //! multi-stage `stages` pipelines (e.g., review -> fix -> second review -> optimize -> push -> audit/test -> release).
 
-
-use super::{opt_bool, opt_choice, opt_int, opt_text, text, words};
 use crate::prelude::*;
 use crate::app_mcp::card::CardSpec;
 use crate::app_mcp::{
-    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum, prop_int, prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
+    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum,
+    prop_int, prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
 };
+use super::{opt_bool, opt_choice, opt_int, opt_text, text, words};
 
 const ACTIONS: [&str; 9] = ["list", "get", "create", "update", "pause", "resume", "run", "cancel", "remove"];
 const PRE_CHECK_MODES: [&str; 2] = ["on_change", "on_nonzero"];

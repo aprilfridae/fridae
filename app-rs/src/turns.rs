@@ -1,10 +1,12 @@
 //! Per-turn project file diffs via a dedicated bare git repository per project (`<work>/turns/<key>.git`),
 //! leaving the user's `.git` untouched while honoring project `.gitignore` files.
 
+use std::{path::Component, sync::Weak};
+
+use sha2::{Digest, Sha256};
+
 use crate::prelude::*;
 use crate::store_util::read_capped;
-use sha2::{Digest, Sha256};
-use std::{path::Component, sync::Weak};
 
 const LIMIT: Duration = secs(15);
 const REST: Duration = secs(3600);

@@ -5,10 +5,12 @@
 //! `paths::app_secrets()`), never returned raw to UI/tools, and automatically injected as
 //! `FRIDAE_SHORTS_CONNECTIONS_FILE` into every chat/agent's `rbxkit` MCP server so agents start
 //! authenticated with zero setup.
-use crate::prelude::*;
-use crate::{agents::BUS, promo};
-use crate::store_util::now_unix;
+
 use std::fs::OpenOptions;
+
+use crate::prelude::*;
+use crate::store_util::now_unix;
+use crate::{agents::BUS, promo};
 
 // A removed account should leave no refresh credentials on disk. Retain the
 // one undo opportunity per store in memory for the same interval as the UI.

@@ -1,4 +1,3 @@
-use crate::prelude::*;
 use std::{
     fs::File,
     io::{Seek, SeekFrom},
@@ -6,6 +5,7 @@ use std::{
 
 use regex::Regex;
 
+use crate::prelude::*;
 use super::{Found, Log, PEEK_MOST, Session, each_line, from_fridae, has, in_parallel, modified, name_or, time_of};
 
 const TAIL: u64 = 262_144;

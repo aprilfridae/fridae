@@ -11,7 +11,6 @@
 
 use crate::prelude::*;
 
-
 static LOCK: Mutex<()> = Mutex::new(());
 
 fn folder() -> PathBuf {

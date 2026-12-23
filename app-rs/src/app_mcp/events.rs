@@ -1,7 +1,6 @@
 //! What the toolbox tells the open window, so it changes at once as if the user had clicked (BUS events), and the
 //! theme the window last reported.
 
-
 use crate::prelude::*;
 use crate::agents::BUS;
 

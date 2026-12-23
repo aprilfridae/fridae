@@ -1,9 +1,7 @@
 //! Running CLI turn process handle (`TurnProc`): PID/process group, lifecycle flags, and reap gate.
 
-
 use crate::prelude::*;
 use crate::live::Live;
-
 use super::{Agent, TurnPhase, lock_or_recover, working_helpers_of};
 
 /// Running turn process (CLI AIs): PID/process group, lifecycle flags, and reap gate.

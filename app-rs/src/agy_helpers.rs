@@ -20,7 +20,6 @@
 
 use std::io::{Seek, SeekFrom};
 
-
 use crate::prelude::*;
 use crate::agents::Agent;
 use crate::helper_mirror::{self, Mirror, ShownBefore};

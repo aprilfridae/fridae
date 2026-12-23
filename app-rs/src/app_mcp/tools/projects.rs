@@ -1,13 +1,17 @@
 //! project_list, project_read, project_create, project_update and project_delete (ports of T3's project tools, with
 //! Fridae's card where T3 refuses: below Full auto, and always for removing a project or adding an existing folder).
 
-
-use super::{cursor_of, max_len, opt_bool, opt_choice, opt_int, opt_text, page, project_chip, reads, text, words, writes_environment};
 use crate::prelude::*;
 use crate::app_mcp::{
-    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, events, fail, obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def, trim_opt_str,
+    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, card::CardSpec, chat_link, events, fail,
+    obj_schema, project_id, project_link, prop_bool, prop_enum, prop_int, prop_str, prop_str_max, tool_def,
+    trim_opt_str,
 };
 use crate::store_util::flat_ws;
+use super::{
+    cursor_of, max_len, opt_bool, opt_choice, opt_int, opt_text, page, project_chip, reads, text, words,
+    writes_environment,
+};
 
 pub fn defs() -> Vec<ToolDef> {
     vec![

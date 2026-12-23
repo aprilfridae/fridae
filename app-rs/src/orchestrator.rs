@@ -9,7 +9,6 @@
 
 use crate::prelude::*;
 
-
 // ------------------------------------------------------------------ command receipt idempotency
 
 const MAX_RECEIPTS: usize = 1024;

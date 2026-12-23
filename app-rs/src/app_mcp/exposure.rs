@@ -4,8 +4,6 @@
 //! `tool_search` and runs them with `tool_call`. Every other AI lists everything but those two.
 
 use crate::prelude::*;
-
-
 use super::{Access, Call, Hints, Labels, Outcome, Summary, ToolDef, fail, keys};
 
 pub const TOOL_SEARCH: &str = "tool_search";

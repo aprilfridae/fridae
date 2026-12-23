@@ -1,12 +1,13 @@
 //! Overview's Knowledge graph: indexes Markdown notes, skills, and unified memory entries into
 //! `{notes, links, categories}`, resolves `[[wikilinks]]`, and safely serves/opens note files.
 
-use crate::prelude::*;
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
     path::Component,
 };
+
+use crate::prelude::*;
 
 const NOTE_CAP: u64 = 4 * 1024 * 1024;
 const MAX_DEPTH: usize = 12;

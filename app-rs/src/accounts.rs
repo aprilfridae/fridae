@@ -1,6 +1,5 @@
 //! Secondary AI accounts: isolated config/home folders, per-account macOS keychains, and limit rollover.
 
-
 use crate::prelude::*;
 
 pub const AIS: [&str; 5] = ["claude", "gemini", "chatgpt", "cursor", "opencode"];

@@ -15,10 +15,9 @@
 //! renamed over itself (one atomic step), then started again. A Mac cannot swap its own .app from a disk image, so it
 //! says a version is out and opens the release page.
 
-use crate::prelude::*;
-
 use sha2::{Digest, Sha256};
 
+use crate::prelude::*;
 use crate::paths::{EXE_NAME, FORMER_REPO, OLD_EXE_NAME, UPDATE_PUBKEY, UPDATE_REPO, VERSION};
 
 /// The program in an unpacked update: `Fridae.exe`, `Fridae`, `Fridae.app/Contents/MacOS/Fridae`, or pre-rename names.

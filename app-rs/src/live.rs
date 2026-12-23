@@ -3,17 +3,13 @@
 //! Reads stdout on a background thread over a bounded channel, drains stderr into a tail buffer,
 //! guards PID signalling/reaping under `ending`, and ends or hands over (`adopt_strays`) stray turns.
 
-use crate::prelude::*;
 use std::{
     io::BufReader,
     process::ChildStdin,
-    sync::{
-        atomic::AtomicU32,
-        mpsc,
-    },
+    sync::{atomic::AtomicU32, mpsc},
 };
 
-
+use crate::prelude::*;
 use crate::{antigravity::Out, procs};
 
 pub const CLOSE_WAIT: Duration = secs(5);

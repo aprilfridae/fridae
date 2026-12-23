@@ -7,7 +7,6 @@
 //! - Window-level preferences in `appearance.json` (`transparent` WebView, `frameless_linux` for tiling WMs)
 //! - Instant reload on file save or Unix `SIGUSR2` (`pkill -i -USR2 fridae`)
 
-
 use crate::prelude::*;
 use crate::agents::BUS;
 

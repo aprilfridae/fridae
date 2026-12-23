@@ -5,7 +5,6 @@ use std::{
     sync::mpsc,
 };
 
-
 use crate::prelude::*;
 
 static LOCK: Mutex<()> = Mutex::new(());

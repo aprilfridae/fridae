@@ -5,8 +5,9 @@
 //! administrator, no password. Fridae checks afterwards whether it finds the program (`paths::find_ai`); that, not the
 //! installer's exit code, says whether it worked. Signing in stays the AI's own, as before.
 
-use crate::prelude::*;
 use std::process::ExitStatus;
+
+use crate::prelude::*;
 
 /// Each maker's installer on a Mac or Linux, as its install page gives it (checked 2026-11-30): Anthropic's
 /// (code.claude.com/docs/en/setup), Google's (antigravity.google/docs/cli/install), OpenAI's (the Codex README),

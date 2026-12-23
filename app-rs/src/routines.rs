@@ -6,7 +6,6 @@
 //! Every run opens a real Fridae chat (`agents::new_routine_chat`), so the user can open and continue any routine's
 //! session interactively in place.
 
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -14,18 +13,10 @@ use crate::prelude::*;
 use crate::{
     alerts,
     cron_parse::{PipelineStage, StageResult, parse_schedule_str, parse_stages},
-    limits,
-    remote_common as rc,
+    limits, remote_common as rc,
     store_util::{
-        atomic_write_json,
-        from_json_lenient,
-        notepad_bytes,
-        opt_str,
-        sanitize_single_line,
-        set_bool,
-        set_opt_str,
-        set_u32_cap,
-        trimmed,
+        atomic_write_json, from_json_lenient, notepad_bytes, opt_str, sanitize_single_line, set_bool, set_opt_str,
+        set_u32_cap, trimmed,
     },
     task_queue::{git_run, git_stdout, run_shell_captured},
 };

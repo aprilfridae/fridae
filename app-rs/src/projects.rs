@@ -1,8 +1,6 @@
 //! Project registry, kind/box detection, safe git operations, checkpoints, and Trash removal.
 
 use crate::prelude::*;
-
-
 use crate::store_util::read_capped;
 
 /// Safe git flags: disable hooks, fsmonitor, gpg signing, pager, and `ext::` transport helpers.

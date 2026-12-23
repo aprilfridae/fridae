@@ -1,15 +1,17 @@
 //! A chat's events in memory. A chat opened from disk keeps only its latest turns here; what came before is read when
 //! something needs the whole of it (the text handed to another AI, an export, going back to an earlier message).
+
 use std::{
     collections::BTreeSet,
     ops::{Deref, DerefMut, Range},
-    sync::OnceLock,
 };
 
-use serde_json::{Value, json};
-
-use super::{history_window::{PAGE, STATE, boundary, compact}, is_user};
+use crate::prelude::*;
 use crate::chat_db::ChatDb;
+use super::{
+    history_window::{PAGE, STATE, boundary, compact},
+    is_user,
+};
 
 /// The part of a log that is only on disk.
 struct Older {

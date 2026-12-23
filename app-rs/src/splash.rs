@@ -6,8 +6,6 @@
 //! while a progress bar fills, opens the installed app and quits. Nothing here runs a console program, so no
 //! console window can appear. It uses nothing from `paths`, which would point at the download folder here.
 
-use crate::prelude::*;
-
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -15,6 +13,8 @@ use tao::{
     window::WindowBuilder,
 };
 use wry::{WebContext, WebViewBuilder};
+
+use crate::prelude::*;
 
 /// The program's name (`Fridae.exe`, or `Fridae` in the Linux folder), and its name before the rename
 /// (`paths::OLD_EXE_NAME`): an install folder may still hold only that one. Constants only: nothing in `paths` that

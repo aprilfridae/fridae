@@ -1,7 +1,6 @@
-use crate::prelude::*;
-
 use rusqlite::Connection;
 
+use crate::prelude::*;
 use super::{Found, Log, Session, by_id, from_fridae, has_table, name_or, read_only};
 
 pub fn databases(root: &Path) -> Vec<PathBuf> {

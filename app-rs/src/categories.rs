@@ -8,7 +8,6 @@
 //! place, `Knowledge/.fridae-vault/games.json` ({path key: folder}), so a renamed project keeps its folder; the Python
 //! side reads and writes the same file the same way.
 
-
 use crate::prelude::*;
 use crate::fridae_lock;
 

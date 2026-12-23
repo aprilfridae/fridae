@@ -1,15 +1,19 @@
 //! Knowledge index (RAG) service lifecycle, Light/Heavy mode management, setup steps, and query API.
 
-use crate::prelude::*;
 use std::{
     io::{BufRead, BufReader},
     process::ChildStdin,
     sync::mpsc,
 };
 
-
-use crate::{agents::BUS, procs, promo::EngineLine, tool_child::{self, Install}};
+use crate::prelude::*;
 use crate::store_util::read_all;
+use crate::{
+    agents::BUS,
+    procs,
+    promo::EngineLine,
+    tool_child::{self, Install},
+};
 
 pub const MODES: [&str; 3] = ["off", "light", "heavy"];
 pub const SETUP_STEPS: [&str; 4] = ["models", "ollama-install", "ollama-pull", "qdrant-install"];

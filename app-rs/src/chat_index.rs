@@ -3,9 +3,10 @@
 //! under `work/chat-index/<id>.json`. The index is read at the first search and brought up to date by each one; the
 //! messages themselves stay in the chats' database, where the few that are shown are looked up.
 
+use std::{borrow::Cow, ops::ControlFlow};
+
 use crate::prelude::*;
 use crate::{chat_db::ChatDb, store_util::FxMap};
-use std::{borrow::Cow, ops::ControlFlow};
 
 const K1: f64 = 1.2;
 const B: f64 = 0.75;

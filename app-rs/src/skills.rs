@@ -1,6 +1,5 @@
 //! Cross-AI skills catalog, per-message suggestions, import/note decisions, and weekly upkeep.
 
-
 use crate::prelude::*;
 
 const KEEP: Duration = secs(600);

@@ -5,7 +5,6 @@
 
 use std::io::{Seek, SeekFrom};
 
-
 use crate::prelude::*;
 use crate::claude_live::{binary_fingerprint, refresh_due};
 use crate::{

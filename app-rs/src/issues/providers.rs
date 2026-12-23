@@ -4,10 +4,10 @@
 //! selected by the caller and performs a single bounded HTTPS operation. It never
 //! follows redirects and never includes credentials in returned errors.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
+
 use crate::prelude::*;
 use crate::memory::encode_query_component;
-
-use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 
 const GITHUB_API: &str = "https://api.github.com";
 const GITLAB_API: &str = "https://gitlab.com/api/v4";

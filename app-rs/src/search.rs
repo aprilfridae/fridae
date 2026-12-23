@@ -1,11 +1,8 @@
 //! Case-insensitive full-text search across saved chats (quoted exact phrases + unquoted AND words),
 //! backed by `chat_db`'s embedded SQLite FTS5 index.
 
-use std::path::Path;
-
-use serde_json::{Value, json};
-
-use crate::{chat_db::ChatDb, paths};
+use crate::prelude::*;
+use crate::chat_db::ChatDb;
 use crate::store_util::flat_ws;
 
 const MOST: usize = 60;

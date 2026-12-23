@@ -2,10 +2,12 @@
 
 use std::{cell::RefCell, hash::Hasher};
 
-
-use super::MemoryStore;
 use crate::prelude::*;
-use crate::{categories, store_util::{Fx, FxMap}};
+use crate::{
+    categories,
+    store_util::{Fx, FxMap},
+};
+use super::MemoryStore;
 
 #[derive(Clone, Debug)]
 pub struct SearchHit {

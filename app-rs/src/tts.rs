@@ -3,10 +3,15 @@
 //! `rbx tts` runs Caramel-2 locally on Apple Silicon (MLX), NVIDIA GPU (MLX-CUDA / PyTorch), or CPU
 //! (PyTorch). Weights (~2.4 GB) and an isolated runtime live under `<app_data>/tts/caramel-2/` beside
 //! `stt/` and `rag/`, so nothing is installed system-wide and speech never leaves this computer.
-use crate::prelude::*;
-use crate::{agents::BUS, tool_child::{self, Install, Silent, Worker}};
+
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
+
+use crate::prelude::*;
+use crate::{
+    agents::BUS,
+    tool_child::{self, Install, Silent, Worker},
+};
 
 pub const MODEL_ID: &str = "caramel-2";
 pub const MODEL_NAME: &str = "Caramel-2";

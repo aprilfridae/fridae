@@ -12,6 +12,7 @@
 //!   on the other one is left alone, nothing is deleted. Folders that are downloaded or built again (`SKIP_DIRS`)
 //!   stay behind; the project's git history goes, but never over the other computer's own `.git/config` (its line
 //!   endings and file modes are that system's).
+
 use std::{
     io::{Seek, SeekFrom},
     path::Component,

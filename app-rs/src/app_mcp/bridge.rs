@@ -3,9 +3,9 @@
 //! (`FRIDAE_MCP_ENDPOINT`, with `FRIDAE_MCP_AUTHORIZATION` and, when set, `FRIDAE_MCP_TOOL_EXPOSURE`), and every message
 //! of each answer is written to stdout as one line. The key arrives in the environment only and is never printed.
 
-use crate::prelude::*;
 use std::io::BufRead;
 
+use crate::prelude::*;
 
 /// Request or answer headers, as (name, value).
 pub type Headers = Vec<(String, String)>;

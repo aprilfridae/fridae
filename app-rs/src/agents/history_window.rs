@@ -1,4 +1,5 @@
 //! Presentation only. Cursors and rewind indices refer to the original log.
+
 use crate::prelude::*;
 
 pub(super) const PAGE: usize = 256;

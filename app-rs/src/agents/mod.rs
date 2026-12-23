@@ -1,22 +1,15 @@
 //! Event bus, live/per-turn agent processes (`Kept`), and persisted chat lifecycle.
 
-use crate::prelude::*;
 use std::io::{BufRead, BufReader};
 
 use serde::{Deserialize, Serialize};
 
+use crate::prelude::*;
 use crate::{
     antigravity::{self, Out},
-    attach,
-    board,
-    carry,
+    attach, board, carry,
     claude_live::{self, Live},
-    codex,
-    cursor,
-    opencode,
-    plugin,
-    textures,
-    usage,
+    codex, cursor, opencode, plugin, textures, usage,
 };
 
 pub const MAX_ATTACH: usize = 10;

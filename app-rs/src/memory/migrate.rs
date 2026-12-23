@@ -4,9 +4,11 @@ use std::{collections::BTreeSet, sync::Once};
 
 use sha2::{Digest, Sha256};
 
-use super::{MemoryEntry, MemoryKind, MemoryStore, clean_legacy_content, clip_bytes, clip_chars, local_node_id, now_ms};
 use crate::prelude::*;
 use crate::{categories, remote_common};
+use super::{
+    MemoryEntry, MemoryKind, MemoryStore, clean_legacy_content, clip_bytes, clip_chars, local_node_id, now_ms,
+};
 
 const MARKER_FILE: &str = "migration.json";
 

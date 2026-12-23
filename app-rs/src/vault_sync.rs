@@ -6,10 +6,12 @@
 //! `Knowledge/.fridae-vault/community-vault.json`, and keeps them updated automatically
 //! without ever overwriting user-authored skills or personal notes.
 
-use crate::prelude::*;
+use std::{collections::BTreeSet, path::Component};
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, path::Component};
+
+use crate::prelude::*;
 
 pub const DEFAULT_REPO: &str = "aprilfridae/fridae-vault";
 pub const DEFAULT_BRANCH: &str = "main";

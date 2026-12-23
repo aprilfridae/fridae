@@ -1,7 +1,6 @@
 //! Bounded in-memory event bus for SSE and `/api/events` streaming.
+
 use crate::prelude::*;
-
-
 use super::{Agent, agents, lock_or_recover, shutting};
 
 // ------------------------------------------------------------------- events

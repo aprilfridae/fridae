@@ -3,7 +3,6 @@
 //! user, the Dock icon bounces or the taskbar button flashes. Clicking a Mac notification brings the window forward
 //! and opens that chat. The setting `alerts` (on unless switched off) turns them off.
 
-
 use crate::prelude::*;
 
 /// The setting's key in the settings file: on unless set to false.

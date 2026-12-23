@@ -1,9 +1,10 @@
 //! Chat hand-over compaction and lightweight no-tool writer runs (summaries, Librarian answers,
 //! skill advice, and commit messages) with secret masking, strict timeouts, and cancellation.
 
+use std::sync::mpsc;
+
 use crate::prelude::*;
 use crate::usage;
-use std::sync::mpsc;
 
 #[cfg(test)]
 use {regex::Regex, std::sync::LazyLock};

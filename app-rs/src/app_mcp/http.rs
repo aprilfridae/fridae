@@ -4,8 +4,6 @@
 
 use crate::prelude::*;
 use crate::remote_common::header_val;
-
-
 use super::{PROTOCOL, SERVER_NAME, ToolDef, call_tool, exposure, keys, listable};
 
 /// The largest request body taken.

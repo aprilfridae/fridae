@@ -4,6 +4,7 @@
 //! session-scoped permission rules, per-chat prefixed MCP servers, and warm session/MCP caches.
 
 use crate::prelude::*;
+
 #[cfg(test)]
 use crate::paths::Start;
 use std::{

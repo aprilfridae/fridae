@@ -6,7 +6,6 @@
 //! Planning (validation, prompt text, titles, flags) is kept separate from launching, so the rules can be tested
 //! without starting any AI, and the whole request is idempotent through `orchestrator::RECEIPTS`.
 
-
 use crate::prelude::*;
 use crate::orchestrator::CommandReceipts;
 use crate::store_util::trim_opt;

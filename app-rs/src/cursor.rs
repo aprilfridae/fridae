@@ -3,21 +3,12 @@
 //! Runs in an isolated per-chat workspace (`work/cursor/chats/<chat>`) with app-owned `CURSOR_CONFIG_DIR` /
 //! `CURSOR_DATA_DIR`, rebuilt allowlist/deny rules (`cli-config.json`), and disabled user MCP servers.
 
-
 use crate::prelude::*;
 use crate::{
     antigravity::Out,
     live::{
-        app_data_dir,
-        backoff_secs,
-        debug_path,
-        flush_thought,
-        is_picture_tool,
-        push_blocked,
-        push_tool_out,
-        push_unique,
-        read_json_obj,
-        run_captured,
+        app_data_dir, backoff_secs, debug_path, flush_thought, is_picture_tool, push_blocked, push_tool_out,
+        push_unique, read_json_obj, run_captured,
     },
     store_util::atomic_write_json_pretty,
 };

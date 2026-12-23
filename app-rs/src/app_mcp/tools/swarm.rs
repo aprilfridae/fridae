@@ -1,12 +1,13 @@
 //! A swarm belongs to the calling lead. Worker chats retain their own Git checkout for review.
-use super::{chat_chip, chats, cut, max_len, starts_threads, text, words};
+
 use crate::prelude::*;
 use crate::agents::{Agent, Ask, Sender};
 use crate::app_mcp::{
-    Call, Failure, Hints, Outcome, ToolDef, access, fail, obj_schema, prop_enum, prop_int,
-    prop_str_max, tool_def, uuid_v4,
+    Call, Failure, Hints, Outcome, ToolDef, access, fail, obj_schema, prop_enum, prop_int, prop_str_max, tool_def,
+    uuid_v4,
 };
 use crate::chat_tree;
+use super::{chat_chip, chats, cut, max_len, starts_threads, text, words};
 
 const MAX: usize = 8;
 type Args = Object;

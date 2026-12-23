@@ -21,7 +21,6 @@
 //! shown working until Claude Code says it is finished. Only reading: nothing here writes to Claude Code's folder
 //! or talks to Claude Code.
 
-
 use crate::prelude::*;
 use crate::agents::Agent;
 use crate::agy_helpers::{Reading, Shown, new_steps};

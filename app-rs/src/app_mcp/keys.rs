@@ -4,10 +4,10 @@
 //! live credential is held in memory alone (the role of T3's ProviderSessionManager) so a kept AI process can be
 //! handed the same key again, and is never written anywhere. App restart: all keys are new.
 
-use crate::prelude::*;
-
 use base64::Engine;
 use sha2::{Digest, Sha256};
+
+use crate::prelude::*;
 
 /// Who a key speaks for. Modes are never in it: they are read live from the chat on every call.
 #[derive(Clone, Debug, PartialEq)]

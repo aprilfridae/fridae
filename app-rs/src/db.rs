@@ -3,9 +3,9 @@
 //! Uses `rusqlite` with `bundled` SQLite so desktop and headless builds across macOS, Windows, and
 //! Linux need no system `libsqlite3` headers and always ship with FTS5 enabled.
 
-use crate::prelude::*;
-
 use rusqlite::Connection;
+
+use crate::prelude::*;
 
 /// Opens (or creates) a SQLite database at `path` with WAL journaling, `NORMAL` sync, foreign keys,
 /// and a 5-second busy timeout. When `private` is true, enforces `0700` on the parent directory and

@@ -1,10 +1,9 @@
 //! fridae_capabilities: the AIs, models, efforts, accounts and modes a chat can be launched or configured with (port
 //! of T3's orchestrator_capabilities).
 
-
-use super::{READ_IDEM, ai_name, max_len, reads, words};
 use crate::prelude::*;
 use crate::app_mcp::{Call, Labels, Outcome, Summary, ToolDef, obj_schema, prop_str_max, tool_def, trim_opt_str};
+use super::{READ_IDEM, ai_name, max_len, reads, words};
 
 /// How many models each AI shows when no `search` is given.
 const SHORT: usize = 12;

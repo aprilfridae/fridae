@@ -7,7 +7,6 @@
 //! macOS `.app` code signing), verify every file's SHA-256 and size, and swap atomically.
 //! Upgrading the native binary automatically invalidates `ui-live` via `kit_hash`.
 
-
 use sha2::{Digest, Sha256};
 
 use crate::prelude::*;

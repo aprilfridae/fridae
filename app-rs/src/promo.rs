@@ -1,12 +1,13 @@
 //! Finished promo cards, media serving, file reveal/save/caption actions, and Setup's Promo engine install.
 
+use std::{io::BufRead, path::Component};
+
 use crate::prelude::*;
 use crate::{
     agents::BUS,
     attach,
     tool_child::{self, Install},
 };
-use std::{io::BufRead, path::Component};
 
 pub const VIDEO_EXT: [&str; 4] = ["mp4", "mov", "mkv", "webm"];
 pub const AUDIO_EXT: [&str; 4] = ["mp3", "wav", "m4a", "ogg"];

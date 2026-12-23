@@ -1,7 +1,8 @@
 use crate::prelude::*;
-
-
-use super::{Found, Log, PEEK_MOST, Session, by_id, each_line, from_fridae, has, in_parallel, modified, name_or, open_lines, time_of};
+use super::{
+    Found, Log, PEEK_MOST, Session, by_id, each_line, from_fridae, has, in_parallel, modified, name_or, open_lines,
+    time_of,
+};
 
 const BASES_MOST: usize = 8;
 

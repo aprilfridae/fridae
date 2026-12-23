@@ -7,12 +7,12 @@ use std::{
     net::{TcpListener, TcpStream},
 };
 
-
-use super::{max_len, opt_int, text, words, writes_threads};
 use crate::prelude::*;
 use crate::app_mcp::{
-    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, call_tool, exposure, fail, keys, listable, obj_schema, prop_int, prop_str_max, registry, tool_def,
+    Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, call_tool, exposure, fail, keys, listable,
+    obj_schema, prop_int, prop_str_max, registry, tool_def,
 };
+use super::{max_len, opt_int, text, words, writes_threads};
 
 const MAX_CODE_CHARS: usize = 65_536;
 const DEFAULT_TIMEOUT_SECS: i64 = 30;

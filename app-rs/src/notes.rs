@@ -4,7 +4,6 @@
 //! own folder: a Roblox game's `Knowledge/Roblox/Games/<Game>`, any other project's `.fridae/notes`
 //! (categories.rs). Before the move into Knowledge the old `<home>/notes` is read.
 
-
 use crate::prelude::*;
 use crate::categories;
 

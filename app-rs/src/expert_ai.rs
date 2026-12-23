@@ -1,7 +1,6 @@
 //! The AIs and models experts and helpers run on: their names, the user's Setup > Experts table, and what a chat is told
 //! when a turn ran on another model than the one set.
 
-
 use crate::prelude::*;
 use crate::{antigravity, codex, cursor, opencode};
 

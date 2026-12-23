@@ -6,7 +6,6 @@
 
 use crate::prelude::*;
 
-
 /// The system's file and folder dialogs (rfd, or zenity/kdialog on Linux).
 pub mod dialog;
 

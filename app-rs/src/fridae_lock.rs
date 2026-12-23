@@ -4,8 +4,9 @@
 //! so it is removed on the way out only while it still holds our words. A held one is waited for and taken over only
 //! when its holder is gone (`is_stale`): never just because it looks old. Not re-entrant.
 
-use crate::prelude::*;
 use std::fs::OpenOptions;
+
+use crate::prelude::*;
 
 pub const WAIT: Duration = secs(5);
 pub const STALE: Duration = secs(10);

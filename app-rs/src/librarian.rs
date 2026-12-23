@@ -1,8 +1,9 @@
 //! Looks questions up in the knowledge base (one `rbx lookup` for all of them), and tells whether a quote really
 //! stands in the text it is said to come from.
 
-use crate::prelude::*;
 use std::sync::mpsc;
+
+use crate::prelude::*;
 
 pub const PER_PART: usize = 3;
 const SEARCH_LIMIT: Duration = secs(15);

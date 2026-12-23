@@ -2,7 +2,6 @@
 //!
 //! Shares model discovery, `Out` events, `Generated` image tracking, and quota parsing with `acp.rs`.
 
-
 use crate::prelude::*;
 use crate::live::{debug_env, debug_path, is_link, is_picture_tool, read_json_obj, under_key};
 

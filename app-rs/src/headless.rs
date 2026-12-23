@@ -11,11 +11,11 @@
 //!   user can write there.
 //! - Stopping: SIGTERM, SIGINT or SIGHUP (on Windows Ctrl+C, the console closed, signing out or shutting down) end it
 //!   as quitting the app does (`agents::shut_down`: every agent's turn ended, nothing left running).
+
 use std::{
     fs::{File, OpenOptions},
     io::Seek,
 };
-
 
 use crate::prelude::*;
 use crate::remote_common as rc;

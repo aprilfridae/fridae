@@ -1,11 +1,11 @@
 //! Durable background jobs for ordinary chats.
 
-use super::{opt_bool, opt_choice, opt_text, text, words};
-
 use crate::prelude::*;
 use crate::app_mcp::{
-    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum, prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
+    Access, Call, Failure, Hints, Labels, Outcome, Summary, ToolDef, access, fail, obj_schema, prop_bool, prop_enum,
+    prop_str, prop_str_arr, prop_str_max, tool_def, trim_opt_str,
 };
+use super::{opt_bool, opt_choice, opt_text, text, words};
 
 const VALID_JOB_STATES: [&str; 8] = ["queued", "claimed", "running", "verifying", "blocked", "done", "failed", "cancelled"];
 

@@ -3,6 +3,7 @@
 //! Style guides are saved only when the user explicitly asks to save a guide after refining a short.
 //! Shares the exact JSON format with `python/rbxpromo/guides.py` so UI actions and AI MCP tool calls
 //! stay in lockstep, and watches `.receipts/` for MCP-created guides to emit the chat receipt card.
+
 use crate::prelude::*;
 use crate::agents::BUS;
 use crate::store_util::now_unix;

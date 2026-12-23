@@ -1,5 +1,6 @@
 //! Official first-party plugins use declarative packages. The implementation of each
 //! capability ships with the host. No downloaded paths, commands or JavaScript run.
+
 use crate::prelude::*;
 use crate::{
     agents::BUS,

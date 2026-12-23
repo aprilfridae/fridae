@@ -5,14 +5,11 @@
 //! worktree & concurrency policies, daily token budgets, circuit breakers, durable key-value
 //! Notepads, dialectic Reflections, and standing conversation threads.
 
-
 use serde::{Deserialize, Serialize};
 
 use crate::prelude::*;
 use crate::{
-    expert_ai,
-    learning,
-    remote_common,
+    expert_ai, learning, remote_common,
     store_util::{atomic_write_json, from_json_lenient, notepad_bytes, trim_opt},
 };
 

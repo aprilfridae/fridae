@@ -2,7 +2,6 @@
 
 use std::io::{BufRead, BufReader};
 
-
 use crate::prelude::*;
 
 static LOCK: Mutex<()> = Mutex::new(());

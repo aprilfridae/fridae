@@ -4,7 +4,6 @@
 //! supports clean `turn/interrupt`, and delivers true mid-turn steering via `turn/steer` (with automatic
 //! recovery of any steer that races with `turn/completed`).
 
-
 use crate::prelude::*;
 use crate::acp::rpc_req;
 use crate::{

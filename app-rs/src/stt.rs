@@ -1,8 +1,13 @@
 //! Voice messages' speech to text, on this computer: `rbx stt` (NVIDIA's Parakeet TDT 0.6B v3 run by sherpa-onnx,
 //! int8 on the CPU). The model is fetched once, on the first voice message, into the app's own `stt` folder beside
 //! the knowledge index; the recording never leaves the computer.
+
 use crate::prelude::*;
-use crate::{agents::BUS, attach, tool_child::{self, Install, Silent, Worker}};
+use crate::{
+    agents::BUS,
+    attach,
+    tool_child::{self, Install, Silent, Worker},
+};
 
 const MODEL: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
 const MODEL_FILES: [&str; 4] = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"];
