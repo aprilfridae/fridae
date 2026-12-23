@@ -368,10 +368,8 @@ fn notes_for(project: Option<&str>, span: &Span) -> Vec<(String, String)> {
         let asked: Vec<String> = span.user.iter().rev().take(3).map(|m| clamp_chars(&m, 200)).collect();
         if asked.is_empty() { return Vec::new(); }
         let mut out = Vec::new();
-        for part in crate::librarian::search_cli(project.unwrap_or(""), &asked).unwrap_or_default() {
-            for h in part.hits {
-                if out.len() < NOTES_MAX && !out.iter().any(|(t, _)| t == &h.title) && h.shelf != "skills" { out.push((h.title, h.text)); }
-            }
+        for h in crate::librarian::search_cli(project.unwrap_or(""), &asked).unwrap_or_default() {
+            if out.len() < NOTES_MAX && !out.iter().any(|(t, _)| t == &h.title) && h.shelf != "skills" { out.push((h.title, h.text)); }
         }
         out
     }

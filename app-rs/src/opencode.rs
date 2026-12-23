@@ -494,17 +494,6 @@ pub enum Caveat {
 }
 
 impl Caveat {
-    pub fn for_lead(self) -> &'static str {
-        match self {
-            Caveat::NotSignedIn => "Fridae's OpenCode is not signed in to a plan, so only free models are available. The user can sign in under Setup, Connections.",
-            Caveat::Pending => "The user has just signed Fridae's OpenCode in. Paid models start once the work now running has finished; until then only free models are available.",
-            Caveat::NoPlan => "Fridae's OpenCode lists no model from a paid plan, so its default is a free model.",
-            Caveat::PerUse => "That one is billed per use, not on the user's plan.",
-            Caveat::PerUseLeft => "The same model from another provider is billed per use, not on the user's plan, so Fridae did not choose it. The user can pick it themselves in the model picker.",
-            Caveat::PerUseAsked => "That model is billed per use, not on the user's plan, so Fridae did not choose it. The user can set it for this expert under Setup, Experts if they want it.",
-        }
-    }
-
     pub fn after_swap(self) -> &'static str {
         match self {
             Caveat::NotSignedIn => "Sign in under Setup, Connections to use paid models.",

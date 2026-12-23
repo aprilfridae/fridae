@@ -851,7 +851,7 @@ mod tests {
         gone.put("user", json!({"text": "hello there"})); // a chat with a message is kept when closed
         let gone_id = gone.id.clone();
         drop_chat(&gone);
-        let helper = agents::spawn_expert("team-list", "worker", "Helper: job", Some(dir.clone()), Some("claude".into()), Some(&a.id), agents::Expert { id: "x".into(), name: "X".into(), text: String::new() });
+        let helper = agents::spawn_expert("team-list", "worker", "Helper: job", Some(dir.clone()), Some("claude".into()), Some(&a.id), ("x", ""));
         let got = ok(&call(&a, "chat_list", json!({})));
         let ids: Vec<&str> = got["chats"].as_array().unwrap().iter().map(|c| c["chatId"].as_str().unwrap()).collect();
         assert!(ids.contains(&gone_id.as_str()) && !ids.contains(&helper.id.as_str()), "{ids:?}");
@@ -1447,7 +1447,7 @@ mod tests {
     fn subagent_follows_the_same_rules() {
         let _serial = serial();
         let parent = test_chat("claude");
-        let helper = agents::spawn_expert("team-sub", "worker", "Sub: job", None, Some("claude".into()), Some(&parent.id), agents::Expert { id: "z".into(), name: "Z".into(), text: String::new() });
+        let helper = agents::spawn_expert("team-sub", "worker", "Sub: job", None, Some("claude".into()), Some(&parent.id), ("z", ""));
         helper.set_running_for_test(true);
         assert!(scope(&helper).subagent);
         let got = launch_ok(&helper, json!({"title": "Wider", "scratch": true, "runtimeMode": "full-access"}));

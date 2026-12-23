@@ -270,10 +270,6 @@ fn answer_of(r: Value) -> Result<Value> {
     }
 }
 
-pub fn has_pin(at: f64) -> Result<Value> {
-    answer_of(request(json!({"kind": "has_pin", "at": at}), 30)?)
-}
-
 pub fn sources() -> Result<Value> {
     let token = paths::random_hex(1);
     let (mut from, mut scripts) = (1u64, Vec::new());
@@ -295,10 +291,10 @@ pub fn sources() -> Result<Value> {
     Err("Studio's Fridae plugin sent too many pages of scripts.".to_string())
 }
 
-pub fn revert(since: f64) -> Value { revert_within(since, 40, false) }
+pub fn revert(since: f64) -> Value { revert_within(since, 40) }
 
-pub fn revert_within(since: f64, secs: u64, exact: bool) -> Value {
-    let r = match request(json!({"kind": "revert", "since": since, "exact": exact}), secs) {
+pub fn revert_within(since: f64, secs: u64) -> Value {
+    let r = match request(json!({"kind": "revert", "since": since, "exact": false}), secs) {
         Ok(r) => r,
         Err(e) => return json!({"ok": false, "text": e}),
     };
@@ -313,7 +309,6 @@ pub fn revert_within(since: f64, secs: u64, exact: bool) -> Value {
         _ if res["no_snapshot"] == true => "Studio no longer has its copy of the scripts from then, so nothing was undone there.".to_string(),
         (0, Some(top)) => format!("Nothing was undone: the newest step in Studio's history is \"{top}\", which is not the agent's. Undo that yourself with Ctrl+Z, then try again."),
         (n, Some(top)) => format!("Undid {n} step(s), then stopped at \"{top}\", which is not the agent's. Scripts were left alone. Undo that step yourself with Ctrl+Z, then try again."),
-        (0, None) if scripts == 0 && exact => "Nothing there had changed since then.".to_string(),
         (0, None) if scripts == 0 => "There was nothing of the agent's to undo from this turn.".to_string(),
         (0, None) => format!("No steps to undo.{put_back}"),
         (n, None) => format!("Undid {n} step(s) in Studio.{put_back} Ctrl+Y brings the steps back, but not the script text."),

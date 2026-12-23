@@ -14,13 +14,9 @@ const NEGATIONS: &[&str] = &[
     "havent", "hadnt", "neednt", "aint", "shant",
 ];
 
-/// One knowledge passage hit for a question part.
+/// A passage of the knowledge base that was found.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Hit { pub shelf: String, pub title: String, pub heading: String, pub text: String }
-
-/// A split question part paired with its retrieved hits.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Part { pub question: String, pub hits: Vec<Hit> }
+pub struct Hit { pub shelf: String, pub title: String, pub text: String }
 
 // ------------------------------------------------------------------ claims, their quotes, and the support check
 
@@ -52,24 +48,21 @@ pub fn quote_found(quote: &str, passage: &str) -> bool {
     })
 }
 
-/// Parse `rbx lookup` JSON output into ordered `Part` results.
-pub fn parse_lookup(asked: &[String], out: &str) -> Result<Vec<Part>> {
+/// What `rbx lookup` found, in the order asked.
+pub fn parse_lookup(out: &str) -> Result<Vec<Hit>> {
     let v: Value = serde_json::from_str(out.trim()).context("the lookup's answer did not read")?;
     let got = v["parts"].as_array().ok_or("the lookup gave no parts")?;
     if !got.is_empty() && got.iter().all(|p| p["error"].is_string()) {
         bail!("every part failed: {}", got[0].text("error"));
     }
     let s = |h: &Value, k: &str| h.text(k).trim().to_string();
-    Ok(asked.iter().enumerate().map(|(i, q)| Part {
-        question: q.clone(),
-        hits: got.get(i).and_then(|p| p["hits"].as_array()).into_iter().flatten().take(PER_PART)
-            .map(|h| Hit { shelf: s(h, "shelf"), title: s(h, "title"), heading: s(h, "heading"), text: s(h, "text") })
-            .filter(|h| !h.title.is_empty() && !h.text.is_empty()).collect(),
-    }).collect())
+    Ok(got.iter().flat_map(|p| p.items("hits").take(PER_PART))
+        .map(|h| Hit { shelf: s(h, "shelf"), title: s(h, "title"), text: s(h, "text") })
+        .filter(|h| !h.title.is_empty() && !h.text.is_empty()).collect())
 }
 
 /// Run `rbx lookup` for all question parts in a single subprocess call.
-pub fn search_cli(project: &str, asked: &[String]) -> Result<Vec<Part>> {
+pub fn search_cli(project: &str, asked: &[String]) -> Result<Vec<Hit>> {
     let mut cmd = paths::cli(&["lookup"]);
     cmd.env("RBXKIT_PROJECT", project).env("FRIDAE_RAG_FILE", crate::rag::endpoint_file())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -85,7 +78,7 @@ pub fn search_cli(project: &str, asked: &[String]) -> Result<Vec<Part>> {
             if !child.wait().map(|s| s.success()).unwrap_or(false) && out.trim().is_empty() {
                 bail!("the search ended with an error");
             }
-            parse_lookup(asked, &out)
+            parse_lookup(&out)
         }
         Err(_) => { let _ = child.kill(); let _ = child.wait(); Err("the search took too long".into()) }
     }
@@ -96,14 +89,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_lookups_answer_reads_into_parts() {
-        let asked = vec!["a".to_string(), "b".to_string()];
+    fn the_lookups_answer_gives_the_passages_it_found() {
         let out = r#"{"parts": [{"query": "a", "via": "rag", "hits": [{"shelf": "guides", "title": "Roblox UI", "heading": "Safe area", "text": "Use the safe area."}, {"shelf": "vault", "title": "", "text": "dropped"}]}, {"query": "b", "via": "", "hits": [], "error": "OSError"}]}"#;
-        let parts = parse_lookup(&asked, out).unwrap();
-        assert_eq!(parts[0].hits, vec![Hit { shelf: "guides".into(), title: "Roblox UI".into(), heading: "Safe area".into(), text: "Use the safe area.".into() }]);
-        assert!(parts[1].hits.is_empty());
-        assert!(parse_lookup(&asked, "Traceback").is_err());
-        assert!(parse_lookup(&asked, r#"{"parts": [{"error": "x"}, {"error": "y"}]}"#).is_err());
+        assert_eq!(parse_lookup(out).unwrap(), vec![Hit { shelf: "guides".into(), title: "Roblox UI".into(), text: "Use the safe area.".into() }]);
+        assert!(parse_lookup("Traceback").is_err());
+        assert!(parse_lookup(r#"{"parts": [{"error": "x"}, {"error": "y"}]}"#).is_err());
     }
 
     const DRAGS: &str = "Disable ProximityPrompts on the client while a touch drag is held, then enable them again when the drag ends. LuckyBottle stole the first touch.";

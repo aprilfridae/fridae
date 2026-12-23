@@ -2518,53 +2518,9 @@ pub fn now_secs() -> f64 { unix(SystemTime::now()).as_secs_f64() }
 
 /// Local time as `YYYYMMDD-HHMMSS`, for filenames.
 pub fn stamp() -> String {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        #[derive(Default)]
-        struct WinSystemTime {
-            y: u16, mo: u16, dow: u16, d: u16, h: u16, mi: u16, s: u16, ms: u16,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetLocalTime(t: *mut WinSystemTime);
-        }
-        let mut t = WinSystemTime::default();
-        unsafe { GetLocalTime(&mut t) };
-        format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.y, t.mo, t.d, t.h, t.mi, t.s)
-    }
-    #[cfg(not(windows))]
-    {
-        let t = now_secs() as i64;
-        match local_time(t) {
-            Some(tm) => format!("{:04}{:02}{:02}-{:02}{:02}{:02}", tm.year + 1900, tm.mon + 1, tm.mday, tm.hour, tm.min, tm.sec),
-            None => format!("{t}"),
-        }
-    }
-}
-
-#[cfg(not(windows))]
-#[repr(C)]
-pub struct Tm {
-    pub sec: i32,
-    pub min: i32,
-    pub hour: i32,
-    pub mday: i32,
-    pub mon: i32,
-    pub year: i32,
-    wday: i32,
-    yday: i32,
-    isdst: i32,
-    rest: [u64; 4],
-}
-
-#[cfg(not(windows))]
-pub fn local_time(t: i64) -> Option<Tm> {
-    unsafe extern "C" {
-        fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
-    }
-    let mut tm = Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wday: 0, yday: 0, isdst: 0, rest: [0; 4] };
-    (!unsafe { localtime_r(&t, &mut tm) }.is_null()).then_some(tm)
+    let now = now_secs() as i64;
+    crate::routines::epoch_to_local(now)
+        .map_or_else(|| now.to_string(), |t| format!("{:04}{:02}{:02}-{:02}{:02}{:02}", t.year, t.month, t.day, t.hour, t.minute, t.second))
 }
 
 /// Start a child tied to the app's lifetime (Windows kill-on-close Job Object; plain `start()` elsewhere).

@@ -595,9 +595,6 @@ struct ModelLine {
 }
 
 fn model_line(st: &mut State, swap: Option<crate::expert_ai::Swap>, notes: Vec<(&'static str, String)>) -> Option<ModelLine> {
-    if st.parent.is_some() {
-        st.model_note = swap.as_ref().map(|s| s.lead.clone());
-    }
     if let Some(s) = swap.filter(|s| st.swap_told.as_deref() != Some(s.chat.as_str())) {
         let told: Vec<&'static str> = if s.free { vec!["free"] } else { Vec::new() };
         st.swap_told = Some(s.chat.clone());
@@ -821,7 +818,6 @@ struct State {
     parent: Option<String>,
     swap_told: Option<String>,
     told: Vec<String>,
-    model_note: Option<String>,
     compact: Option<Compaction>,
     sent: Option<(String, String, Ask)>,
     tried: Vec<String>,
@@ -875,7 +871,6 @@ struct State {
     turn_auto: bool,
     turn_tools: u32,
     job_polls: Option<Instant>,
-    jobs_lost: Option<String>,
     moving: bool,
     move_id: Option<String>,
     move_until: f64,
@@ -4126,10 +4121,7 @@ impl Agent {
                 studio: night["studio"] == true,
                 project: night.str("project"),
                 commit: night.str("commit"),
-                began: "the night began",
-                undoing: None,
                 skip_studio: files_only.then_some("Studio: left as it is (you chose to undo the files only)."),
-                exact: false,
             },
             &crate::night_undo::Live,
         );
@@ -4695,11 +4687,11 @@ impl Agent {
         if sender_for(ask) == Sender::You && ask.compact.is_none() && ask.resend.is_none() && !ask.shown {
             self.fold_open_question();
         }
-        let _ = self.try_ask_with(text, ask, || {});
+        let _ = self.try_ask(text, ask);
     }
 
-    pub(crate) fn try_ask_with(self: &Arc<Self>, text: &str, ask: &Ask, on_accept: impl FnOnce()) -> bool {
-        match self.accept_ask(text, ask, on_accept) {
+    pub(crate) fn try_ask(self: &Arc<Self>, text: &str, ask: &Ask) -> bool {
+        match self.accept_ask(text, ask, || {}) {
             Err(why) => {
                 self.put_error(why);
                 false
@@ -4741,9 +4733,8 @@ impl Agent {
             return Err(why.to_string());
         }
         let auto = ask.kickoff.as_deref() == Some("auto");
-        let hold = false;
         let typed = !auto && !ask.wake && !ask.app && !ask.silent && ask.resend.is_none() && ask.attachments.is_empty();
-        let want_steer = ask.steer == Some(true) && !hold && !auto && ask.resend.is_none() && ask.compact.is_none();
+        let want_steer = ask.steer == Some(true) && !auto && ask.resend.is_none() && ask.compact.is_none();
         let hook_ready = want_steer && crate::steer::steerable_now(self);
         enum Outcome {
             SteeredHook,
@@ -4752,7 +4743,7 @@ impl Agent {
         }
         let outcome = {
             let mut st = self.lock();
-            if working(&st) || st.phase == TurnPhase::Ending || hold || (st.moving && paths::now_secs() < st.move_until) {
+            if working(&st) || st.phase == TurnPhase::Ending || (st.moving && paths::now_secs() < st.move_until) {
                 if want_steer && self.try_steer_running(&st, text, ask, hook_ready) {
                     Outcome::SteeredHook
                 } else {
@@ -5303,7 +5294,6 @@ impl Agent {
             "opencode" => opencode::pick_model(asked),
             _ => asked.filter(|m| codex::models().iter().any(|(id, _)| id == m)).owned().or_else(codex::default_model),
         };
-        let lead_swap: Option<crate::expert_ai::Swap> = None;
         let model_note = if compacting {
             None
         } else {
@@ -5315,8 +5305,8 @@ impl Agent {
                 "opencode" => !opencode::models().is_empty(),
                 _ => !codex::models().is_empty(),
             };
-            let caveat = (ai == "opencode" && lead_swap.is_none()).then(|| opencode::caveat(asked, model.as_deref())).flatten();
-            let swap = lead_swap.or_else(|| listed.then(|| crate::expert_ai::swap_line(&ai, asked, model.as_deref(), caveat.map(Into::into))).flatten());
+            let caveat = (ai == "opencode").then(|| opencode::caveat(asked, model.as_deref())).flatten();
+            let swap = listed.then(|| crate::expert_ai::swap_line(&ai, asked, model.as_deref(), caveat)).flatten();
             let replaced = (ai == "opencode" && !helper).then(|| opencode::replaced_pick(model.as_deref())).flatten();
             let notes: Vec<(&'static str, String)> = replaced.map(|l| ("pick", l)).into_iter().chain(caveat.and_then(|c| c.alone()).map(|l| ("free", l.to_string()))).collect();
             let line = model_line(&mut self.lock(), swap, notes);
@@ -6004,7 +5994,6 @@ impl Agent {
             self.org_turn_ended(true);
         }
         self.put_error(reason);
-        self.lock().jobs_lost = None;
         let held = if stopped {
             self.put_then("done", json!({}), |st| (!st.moving && !st.closed && !shutting()).then(|| take_held(st))).unwrap_or_default()
         } else {
@@ -6857,19 +6846,9 @@ impl Agent {
         let Some(notes) = notes else { return };
         let tools = crate::jobs::end_turn(notes, kept.then_some(crate::jobs::DROP_WAIT));
         if !tools.is_empty() {
-            let text = crate::jobs::dropped_text(&tools);
-            self.put_error(text.clone());
-            self.lock().jobs_lost = Some(text);
+            self.put_error(crate::jobs::dropped_text(&tools));
         }
     }
-
-    /// What this turn's end threw away of its tool work, once: an expert's Lead is told with the expert's result.
-    #[cfg(test)]
-    pub fn take_jobs_lost(&self) -> Option<String> { self.lock().jobs_lost.take() }
-
-    /// The model this helper really ran on, when not the one set for it (`model_line`).
-    #[cfg(test)]
-    pub fn model_note(&self) -> Option<String> { self.lock().model_note.clone() }
 
     /// Pick the account for this turn, handing over the chat if ownership moved from another account.
     #[cfg(test)]
@@ -7173,7 +7152,6 @@ impl Agent {
         }
         crate::turns::forget(&self.id);
         self.put_error("Stopped.");
-        self.lock().jobs_lost = None;
         let Some(held) = self.put_then("done", json!({}), |st| (!st.moving).then(|| take_held(st))) else { return };
         if let Some(p) = self.project() {
             let (column, note) = if held.is_empty() { ("todo", Some("Stopped before it finished.")) } else { ("doing", None) };
@@ -7444,7 +7422,6 @@ impl Agent {
             row.state = if stopped { "stopped" } else if failure.is_some() { "failed" } else { "done" };
             self.show_row(&row, None, failure.as_deref().filter(|_| row.state == "failed"));
         }
-        self.lock().jobs_lost = None;
         if crate::turns::has_pending(&self.id) {
             let me = self.clone();
             crate::orchestrator::EFFECTS.enqueue_capture(&self.id, move || {
@@ -7710,62 +7687,53 @@ pub fn new_agent(ai: Option<&str>) -> Arc<Agent> {
 
 #[cfg(test)]
 pub fn spawn_helper(team_id: Option<&str>, role: &str, name: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>) -> Arc<Agent> {
-    spawn_named(team_id, Some(role), name, project, ai, None, parent, None)
+    spawn_named(team_id, Some(role), name, project, ai, None, parent)
 }
 
 /// A mirror-only chat showing one of Gemini's own helpers (`GEMINI_HELPER`).
 pub fn gemini_helper(parent: &Arc<Agent>, role: &str) -> Arc<Agent> {
-    spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id), None)
+    spawn_named(None, Some(GEMINI_HELPER), role, parent.project(), Some("gemini".into()), parent.model(), Some(&parent.id))
 }
 
 /// A mirror-only chat showing one of Claude's own helpers (`claude_helpers`): the same kind of chat as Gemini's
 /// (`GEMINI_HELPER` is the role of both: the app runs nothing for it, it takes no messages and is never kept).
 pub fn claude_helper(parent: &Arc<Agent>, name: &str) -> Arc<Agent> {
-    spawn_named(None, Some(GEMINI_HELPER), name, parent.project(), Some("claude".into()), parent.model(), Some(&parent.id), None)
+    spawn_named(None, Some(GEMINI_HELPER), name, parent.project(), Some("claude".into()), parent.model(), Some(&parent.id))
 }
 
 pub const GEMINI_HELPER: &str = "gemini-helper";
 pub const MIRROR_ONLY: &str = "This chat shows the work of a helper the AI started on its own. The AI runs it, not Fridae, so nothing can be sent to it. Write to the chat that started it.";
 
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub fn spawn_on(team_id: &str, role: &str, title: &str, project: Option<String>, ai: String, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Arc<Agent> {
-    spawn_named(Some(team_id), Some(role), title, project, Some(ai), model, parent, expert)
-}
-
-/// A named Studio expert (`id`, display `name`, `text`).
-pub struct Expert {
-    pub id: String,
-    pub name: String,
-    pub text: String,
-}
-
-#[cfg(test)]
-pub fn spawn_expert(team_id: &str, role: &str, title: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>, expert: Expert) -> Arc<Agent> {
-    spawn_named(Some(team_id), Some(role), title, project, ai, None, parent, Some(expert))
+pub fn spawn_expert(team_id: &str, role: &str, title: &str, project: Option<String>, ai: Option<String>, parent: Option<&str>, (expert, text): (&str, &str)) -> Arc<Agent> {
+    let agent = spawn_named(Some(team_id), Some(role), title, project, ai, None, parent);
+    {
+        let mut st = agent.lock();
+        (st.expert, st.expert_text) = (Some(expert.to_string()), Some(text.to_string()));
+    }
+    agent
 }
 
 pub fn new_background_chat(name: &str, project: Option<String>) -> Arc<Agent> {
-    spawn_named(None, None, name, project, None, None, None, None)
+    spawn_named(None, None, name, project, None, None, None)
 }
 
 pub fn new_routine_chat(name: &str, project: Option<String>, ai: Option<String>, model: Option<String>) -> Arc<Agent> {
-    spawn_named(None, None, name, project, ai, model, None, None)
+    spawn_named(None, None, name, project, ai, model, None)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>) -> Arc<Agent> {
-    spawn_in(team_id, role, name, project, ai, model, parent, expert, None)
+fn spawn_named(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>) -> Arc<Agent> {
+    spawn_in(team_id, role, name, project, ai, model, parent, None)
 }
 
 pub(crate) const SWARM_ROLE: &str = "worktree-worker";
 
 pub(crate) fn spawn_worktree_worker(parent: &Agent, team: &str, title: &str, project: &str, ai: &str, model: Option<String>, tree: crate::chat_tree::ChatTree) -> Arc<Agent> {
-    spawn_in(Some(team), Some(SWARM_ROLE), title, Some(project.into()), Some(ai.into()), model, Some(&parent.id), None, Some(tree))
+    spawn_in(Some(team), Some(SWARM_ROLE), title, Some(project.into()), Some(ai.into()), model, Some(&parent.id), Some(tree))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, expert: Option<Expert>, owned: Option<crate::chat_tree::ChatTree>) -> Arc<Agent> {
+fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Option<String>, ai: Option<String>, model: Option<String>, parent: Option<&str>, owned: Option<crate::chat_tree::ChatTree>) -> Arc<Agent> {
     let back = paths::check_settings();
     if !back.is_empty()
         && let Some(p) = parent.and_then(get)
@@ -7783,10 +7751,6 @@ fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Opti
             st.team = team_id.owned();
             // Install the worker's own checkout before publishing the agent, even to other threads.
             st.tree = owned;
-            if let Some(x) = &expert {
-                st.expert = Some(x.id.clone());
-                st.expert_text = Some(x.text.clone());
-            }
             st.ai = Some(ai.unwrap_or_else(paths::default_ai));
             st.model = model;
             st.project = project;
@@ -7806,17 +7770,12 @@ fn spawn_in(team_id: Option<&str>, role: Option<&str>, name: &str, project: Opti
         (st.tree, st.tree_borrowed) = (Some(t), true);
     }
     let runs_on = lead.as_ref().and_then(|l| crate::expert_ai::runs_on(&agent.ai(), agent.model().as_deref(), &l.ai(), l.model().as_deref()));
-    let mut event = json!({
+    BUS.put("agent_new", json!({
         "agent": agent.id, "name": agent.name(), "role": role, "background": true,
         "persistent": false, "ai": agent.ai(), "parent": parent, "team": team_id, "runs_on": runs_on,
-    });
-    if let Some(x) = &expert {
-        event["expert"] = json!(x.name);
-        event["expert_id"] = json!(x.id);
-    }
-    BUS.put("agent_new", event);
+    }));
     if let Some(lead) = lead {
-        lead.put("helper_started", json!({"helper": agent.id, "name": agent.name(), "expert": expert.as_ref().map(|x| x.name.clone()), "runs_on": runs_on}));
+        lead.put("helper_started", json!({"helper": agent.id, "name": agent.name(), "expert": null, "runs_on": runs_on}));
     }
     if let Some(p) = agent.project() {
         agent.put("project", projects::describe(&p));

@@ -15,31 +15,18 @@ pub fn model_id_ok(id: &str) -> bool {
         && id.is_plain("._:[]=,-/")
 }
 
-/// Extra caveat info about the running model (for Lead and chat).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct More { pub lead: &'static str, pub chat: &'static str, pub free: bool }
-
-impl From<opencode::Caveat> for More {
-    fn from(c: opencode::Caveat) -> More { More { lead: c.for_lead(), chat: c.after_swap(), free: c.says_free() } }
-}
-
-/// Notice emitted when a turn runs on a different model than requested.
+/// Said when a turn runs on another model than the one asked for.
 #[derive(Debug, PartialEq)]
-pub struct Swap { pub chat: String, pub lead: String, pub free: bool }
+pub struct Swap { pub chat: String, pub free: bool }
 
-/// Build swap notice when `asked` differs from `runs`; None when unchanged or invalid.
-pub fn swap_line(ai: &str, asked: Option<&str>, runs: Option<&str>, more: Option<More>) -> Option<Swap> {
+/// None when `asked` is what `runs`, or no model id.
+pub fn swap_line(ai: &str, asked: Option<&str>, runs: Option<&str>, why: Option<opencode::Caveat>) -> Option<Swap> {
     let asked = asked.filter(|a| !a.is_empty() && model_id_ok(a) && Some(*a) != runs)?;
-    let name = agents::ai_label(ai);
-    let (shown, id) = match runs {
-        Some(m) => (model_name(ai, m), format!("the model {m}")),
-        None => (format!("{name}'s own choice"), format!("{name}'s own choice of model")),
-    };
-    let (to_user, to_lead) = more.map(|m| (format!(" {}", m.chat), format!(" {}", m.lead))).unwrap_or_default();
+    let shown = runs.map_or_else(|| format!("{}'s own choice", agents::ai_label(ai)), |m| model_name(ai, m));
+    let because = why.map(|c| format!(" {}", c.after_swap())).unwrap_or_default();
     Some(Swap {
-        chat: format!("{} is not available, so this ran on {shown}.{to_user}", model_name(ai, asked)),
-        lead: format!("it ran on {id}, not \"{asked}\" as set: {name} does not offer that one.{to_lead}"),
-        free: more.is_some_and(|m| m.free),
+        chat: format!("{} is not available, so this ran on {shown}.{because}", model_name(ai, asked)),
+        free: why.is_some_and(opencode::Caveat::says_free),
     })
 }
 
@@ -143,22 +130,21 @@ mod tests {
         assert_eq!(swap_line("cursor", None, Some("auto"), None), None);
         assert_eq!(swap_line("claude", Some("--yolo"), Some("opus"), None), None, "not a model id: never shown");
         let s = swap_line("claude", Some("newest"), Some("opus"), None).unwrap();
-        assert_eq!((s.chat.as_str(), s.lead.as_str(), s.free), ("Newest is not available, so this ran on Opus.", "it ran on the model opus, not \"newest\" as set: Claude does not offer that one.", false));
-        // OpenCode, not signed in: the user reads names and what to do, the Lead ids and what to tell the user
-        let s = swap_line("opencode", Some("opencode/deepseek-v4.1-flash"), Some("opencode/deepseek-v4.1-flash-free"), Some(opencode::Caveat::NotSignedIn.into())).unwrap();
+        assert_eq!((s.chat.as_str(), s.free), ("Newest is not available, so this ran on Opus.", false));
+        // OpenCode, not signed in: the user reads names and what to do
+        let s = swap_line("opencode", Some("opencode/deepseek-v4.1-flash"), Some("opencode/deepseek-v4.1-flash-free"), Some(opencode::Caveat::NotSignedIn)).unwrap();
         assert_eq!(s.chat, "OpenCode Zen · deepseek-v4.1-flash is not available, so this ran on OpenCode Zen · deepseek-v4.1-flash-free. Sign in under Setup, Connections to use paid models.");
-        assert_eq!(s.lead, "it ran on the model opencode/deepseek-v4.1-flash-free, not \"opencode/deepseek-v4.1-flash\" as set: OpenCode does not offer that one. Fridae's OpenCode is not signed in to a plan, so only free models are available. The user can sign in under Setup, Connections.");
         assert!(s.free, "the chat has now been told it is on a free model");
-        // its twin is billed per use, so the default ran: said to both, with where the user can choose it
-        let s = swap_line("opencode", Some("opencode-go/claude-opus-5-5"), Some("opencode-go/claude-haiku-5-5"), Some(opencode::Caveat::PerUseLeft.into())).unwrap();
+        // its twin is billed per use, so the default ran: said with where the user can choose it
+        let s = swap_line("opencode", Some("opencode-go/claude-opus-5-5"), Some("opencode-go/claude-haiku-5-5"), Some(opencode::Caveat::PerUseLeft)).unwrap();
         assert_eq!(s.chat, "OpenCode Go · claude-opus-5-5 is not available, so this ran on OpenCode Go · claude-haiku-5-5. The same model billed per use is yours to pick in the model picker.");
-        assert!(s.lead.ends_with("so Fridae did not choose it. The user can pick it themselves in the model picker.") && !s.free, "{}", s.lead);
+        assert!(!s.free);
         // the default that ran is the user's own pick of a model billed per use
-        let s = swap_line("opencode", Some("opencode-go/gone"), Some("opencode/claude-opus-5-5"), Some(opencode::Caveat::PerUse.into())).unwrap();
+        let s = swap_line("opencode", Some("opencode-go/gone"), Some("opencode/claude-opus-5-5"), Some(opencode::Caveat::PerUse)).unwrap();
         assert_eq!(s.chat, "OpenCode Go · gone is not available, so this ran on OpenCode Zen · claude-opus-5-5. It is billed per use, not on your plan.");
         // the tag under a message holds two short sentences at most, whatever there is to add
         for c in [opencode::Caveat::NotSignedIn, opencode::Caveat::Pending, opencode::Caveat::NoPlan, opencode::Caveat::PerUse, opencode::Caveat::PerUseLeft, opencode::Caveat::PerUseAsked] {
-            let s = swap_line("opencode", Some("opencode/a"), Some("opencode/b"), Some(c.into())).unwrap();
+            let s = swap_line("opencode", Some("opencode/a"), Some("opencode/b"), Some(c)).unwrap();
             assert_eq!(s.chat.matches(". ").count(), 1, "{}", s.chat);
         }
     }

@@ -1079,17 +1079,7 @@ pub fn commit_exists(path: &str, commit: &str) -> bool {
     commit.is_hex() && commit.len() >= 7 && run_git(Path::new(path), &["cat-file", "-e", &format!("{commit}^{{commit}}")]).0
 }
 
-pub struct Undoing<'a> {
-    pub whose: &'a str,
-    pub end_commit: &'a str,
-    pub undo_commit: &'a str,
-}
-
-const NIGHT: Undoing<'static> = Undoing { whose: "night's", end_commit: "End of the overnight run (kept in history)", undo_commit: "Undo the overnight run (Fridae)" };
-
-pub fn restore_to(path: &str, commit: &str) -> Result<String> { restore_with(path, commit, &NIGHT) }
-
-pub fn restore_with(path: &str, commit: &str, w: &Undoing) -> Result<String> {
+pub fn restore_to(path: &str, commit: &str) -> Result<String> {
     let dir = Path::new(path);
     if !commit.is_hex() || commit.len() < 7 {
         bail!("The checkpoint id is not valid.");
@@ -1097,7 +1087,7 @@ pub fn restore_with(path: &str, commit: &str, w: &Undoing) -> Result<String> {
     if !run_git(dir, &["cat-file", "-e", &format!("{commit}^{{tree}}")]).0 {
         bail!("That checkpoint is no longer in git history.");
     }
-    let end = commit_all(dir, w.end_commit).ok_or_else(|| format!("Could not record the {} files before undoing them.", w.whose))?;
+    let end = commit_all(dir, "End of the overnight run (kept in history)").ok_or("Could not record the night's files before undoing them.")?;
     if end == commit { return Ok("The project's files had not changed.".to_string()); }
     let (changed, list) = run_git(dir, &["diff", "--name-only", commit, &end, "--", ".", ":(exclude).fridae"]);
     let count = if changed { list.lines().nonblank().count() } else { 0 };
@@ -1111,12 +1101,12 @@ pub fn restore_with(path: &str, commit: &str, w: &Undoing) -> Result<String> {
         let (clean_ok, cleaned) = run_git_retry_lock(dir, &["clean", "-fd", "-e", ".fridae"]);
         if !clean_ok || cleaned.trim().is_empty() { break; }
     }
-    commit_all(dir, w.undo_commit).ok_or("The files were put back, but git could not record it.")?;
+    commit_all(dir, "Undo the overnight run (Fridae)").ok_or("The files were put back, but git could not record it.")?;
     invalidate_git_state(dir);
     Ok(match count {
         0 => "The project's files had not changed.".to_string(),
-        1 => format!("1 file in the project was put back. The {} version is still in git history.", w.whose),
-        n => format!("{n} files in the project were put back. The {} versions are still in git history.", w.whose),
+        1 => "1 file in the project was put back. The night's version is still in git history.".to_string(),
+        n => format!("{n} files in the project were put back. The night's versions are still in git history."),
     })
 }
 

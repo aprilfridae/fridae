@@ -423,18 +423,18 @@ fn parse_field<const N: usize>(raw: &str, min: usize, max: usize, wrap_sunday: b
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct LocalCal {
-    year: i32,
-    month: u8, // 1..=12
-    day: u8,   // 1..=31
-    hour: u8,  // 0..=23
-    minute: u8,
-    second: u8,
+pub(crate) struct LocalCal {
+    pub(crate) year: i32,
+    pub(crate) month: u8, // 1..=12
+    pub(crate) day: u8,   // 1..=31
+    pub(crate) hour: u8,  // 0..=23
+    pub(crate) minute: u8,
+    pub(crate) second: u8,
     dow: u8, // 0=Sun..=6=Sat
 }
 
 #[cfg(unix)]
-fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
+pub(crate) fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
     let mut tm: libc::tm = unsafe { mem::zeroed() };
     let t = epoch as libc::time_t;
     let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
@@ -531,51 +531,12 @@ mod win_tz {
 }
 
 #[cfg(windows)]
-fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
-    win_tz::epoch_to_local(epoch)
-}
+pub(crate) use win_tz::{epoch_to_local, local_to_epoch};
 
-#[cfg(windows)]
-pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
-    win_tz::local_to_epoch(year, month, day, hour, minute)
-}
-
-#[cfg(all(not(unix), not(windows)))]
-fn epoch_to_local(epoch: i64) -> Option<LocalCal> {
-    let days = epoch.div_euclid(86_400);
-    let ((year, month, day), (hour, minute, second)) = (crate::civil::date(days), crate::civil::time(epoch));
-    let dow = (days + 4).rem_euclid(7) as u8;
-    Some(LocalCal { year: year as i32, month: month as u8, day: day as u8, hour: hour as u8, minute: minute as u8, second: second as u8, dow })
-}
-
-#[cfg(all(not(unix), not(windows)))]
-pub(crate) fn local_to_epoch(year: i32, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
-    Some(crate::civil::days(year.into(), month.into(), day.into()) * 86_400 + hour as i64 * 3600 + minute as i64 * 60)
-}
-
-/// Adds `offset_days` local calendar days without assuming every day has 86,400 seconds (DST-safe).
+/// The local calendar day `offset_days` after this one. Counted from noon, so days of 23 or 25 hours change nothing.
 fn add_local_days(year: i32, month: u8, day: u8, offset_days: i32) -> Option<(i32, u8, u8, u8)> {
-    #[cfg(unix)]
-    {
-        let mut tm: libc::tm = unsafe { mem::zeroed() };
-        tm.tm_year = year - 1900;
-        tm.tm_mon = month as i32 - 1;
-        tm.tm_mday = day as i32 + offset_days;
-        tm.tm_hour = 12;
-        tm.tm_min = 0;
-        tm.tm_sec = 0;
-        tm.tm_isdst = -1;
-        let t = unsafe { libc::mktime(&mut tm) };
-        if t == -1 { return None; }
-        let cal = epoch_to_local(t as i64)?;
-        Some((cal.year, cal.month, cal.day, cal.dow))
-    }
-    #[cfg(not(unix))]
-    {
-        let midday = local_to_epoch(year, month, day, 12, 0)? + offset_days as i64 * 86_400;
-        let cal = epoch_to_local(midday)?;
-        Some((cal.year, cal.month, cal.day, cal.dow))
-    }
+    let cal = epoch_to_local(local_to_epoch(year, month, day, 12, 0)? + offset_days as i64 * 86_400)?;
+    Some((cal.year, cal.month, cal.day, cal.dow))
 }
 
 fn cron_day_matches(spec: &CronSpec, day: u8, dow: u8) -> bool {
@@ -2014,7 +1975,7 @@ fn start_routine_turn(
     ask: &agents::Ask,
     pre_check: Option<&PreCheckResult>,
 ) -> bool {
-    if !agent.try_ask_with(prompt, ask, || {}) {
+    if !agent.try_ask(prompt, ask) {
         fail_started_run(root, routine_id, chat_id, run_id);
         return false;
     }
@@ -2391,7 +2352,7 @@ fn dispatch_routine(id: &str, trigger: &str, extra_prompt: Option<String>) -> Re
                         stage_error = Some("Stopped.".into());
                         break;
                     }
-                    if !agent.try_ask_with(&stage_prompt, &stage_ask, || {}) {
+                    if !agent.try_ask(&stage_prompt, &stage_ask) {
                         stage_error = Some("Could not start pipeline stage turn.".into());
                         break;
                     }

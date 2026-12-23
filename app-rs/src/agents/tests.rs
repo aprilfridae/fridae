@@ -330,7 +330,7 @@ fn helpers_are_not_reopened_as_chats() {
 #[test]
 fn closing_a_lead_closes_its_experts() {
     let lead = new_background_chat("Lead: close test", None);
-    let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
+    let x = ("coder", "Write code.");
     let e = spawn_expert("w-close-test", "worker", "Coder: close test", None, None, Some(&lead.id), x);
     assert_eq!(helpers_of(&lead.id).len(), 1);
     remove_agent(&lead.id);
@@ -341,7 +341,7 @@ fn closing_a_lead_closes_its_experts() {
 fn reopening_a_chat_never_drops_a_lead_that_has_not_spoken_yet() {
     // the race behind the flaky test above: a chat reopened elsewhere took a silent Lead for a placeholder
     let lead = new_background_chat("Lead: reopen race", None);
-    let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
+    let x = ("coder", "Write code.");
     let e = spawn_expert("w-reopen-race", "worker", "Coder: reopen race", None, None, Some(&lead.id), x);
     let saved = new_background_chat("Saved: reopen race", None);
     saved.put("user", json!({"text": "hello"}));
@@ -547,8 +547,6 @@ fn a_turn_that_ends_with_tool_work_still_going_says_so_once() {
     a.drop_jobs(Some(&notes), true);
     assert!(said(&a)[1].contains("rbx_generate_texture"));
     assert!(fs::read_to_string(&notes).unwrap().starts_with("{\"at\":") && fs::read_to_string(&notes).unwrap().trim_end().ends_with("\"turn\":\"ended\"}"), "the app's line, left for the server, which did not answer here");
-    assert_eq!(a.take_jobs_lost().as_deref(), Some(said(&a)[1].as_str()), "kept for the result a Lead is handed");
-    assert_eq!(a.take_jobs_lost(), None, "once");
 }
 
 /// Unattended: a turn that does nothing but wait on a job, for longer than any job may live, is ended by the app
@@ -1360,7 +1358,7 @@ fn finished_experts_free_their_slots_one_after_another() {
     // each expert stops holding a slot once its result is handed back
     let mut made = Vec::new();
     for n in 0..12 {
-        let x = Expert { id: "coder".into(), name: "Coder".into(), text: "Write code.".into() };
+        let x = ("coder", "Write code.");
         let a = spawn_expert(&format!("w-slots-{n}"), "worker", &format!("Coder: task {n}"), None, None, Some("c-slots-lead"), x);
         assert!(a.holds_slot());
         a.mark_result();
@@ -1374,7 +1372,7 @@ fn finished_experts_free_their_slots_one_after_another() {
 
 #[test]
 fn an_expert_keeps_its_instructions_when_reopened() {
-    let x = Expert { id: "ui".into(), name: "UI builder".into(), text: "Build the HUD é.".into() };
+    let x = ("ui", "Build the HUD é.");
     let a = spawn_expert("w-reopen", "worker", "UI builder: HUD", None, None, None, x);
     a.put("user", json!({"text": "Make the HUD"}));
     let id = a.id.clone();

@@ -2016,7 +2016,7 @@ fn retry_or_block_verify(
         mark_running(task_id, Some(&chat.id), wt_branch, wt_path, now_unix(), DEFAULT_LEASE_SECS);
         notify_queue_changed();
         let retry_ask = agents::Ask { silent: true, ..ask.clone() };
-        if chat.try_ask_with(feedback_prompt, &retry_ask, || {}) {
+        if chat.try_ask(feedback_prompt, &retry_ask) {
             return true;
         }
     }
@@ -2158,7 +2158,7 @@ fn run_claimed_task(agent_prof: crate::server_agents::ServerAgent, task: TaskIte
         autopilot: true, full: agent_prof.full_auto, model: agent_prof.model.clone(),
         effort: agent_prof.effort.clone(), from: agents::Sender::App, ..Default::default()
     };
-    if !chat.try_ask_with(&prompt, &ask, || {}) {
+    if !chat.try_ask(&prompt, &ask) {
         end_task_unsuccessful("failed", &task_id, &agent_prof, &task, &mut active_guard, "Could not start agent turn.", "Could not start agent turn.", false);
         return;
     }

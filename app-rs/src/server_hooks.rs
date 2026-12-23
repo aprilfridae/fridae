@@ -2075,7 +2075,7 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
         from: agents::Sender::You,
         ..Default::default()
     };
-    if !chat.try_ask_with(&prompt, &ask, || {}) {
+    if !chat.try_ask(&prompt, &ask) {
         return send(&format!("{agent_name} couldn't accept that message right now (all agent slots may be busy)."));
     }
     if wait_with_typing(

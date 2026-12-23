@@ -73,7 +73,6 @@ pub struct Start {
     pub references: Vec<String>,
     pub guide_id: String,
     pub guide_name: String,
-    pub auto_learn: bool,
     pub style: String,
     pub length: u64,
     pub voice_text: String,
@@ -181,7 +180,6 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
     let reference = optional("reference", &VIDEO_EXT, "reference video")?;
     let guide_id = text(body, "guide_id");
     let guide_name = text(body, "guide_name");
-    let auto_learn = body.flag("auto_learn");
     let style = text(body, "style");
     if !style.is_empty() && style != "custom" && !STYLES.contains(&style.as_str()) {
         bail!("Unknown style {style}.");
@@ -230,7 +228,7 @@ pub fn validate(body: &Value, known_project: impl Fn(&str) -> bool) -> Result<St
     let in_chat = body.get("in_chat").and_then(Value::as_bool).unwrap_or(agent.is_some());
     let mute_game_sound = body.flag("mute_game_sound");
     Ok(Start {
-        clips, music, reference, references, guide_id, guide_name, auto_learn, style, length, voice_text,
+        clips, music, reference, references, guide_id, guide_name, style, length, voice_text,
         voice_model, voice_tone, voice_best_of, brief, project, agent, in_chat, mute_game_sound,
     })
 }
@@ -488,7 +486,6 @@ mod tests {
             references: vec!["https://www.tiktok.com/@analog.frames/video/741928371".into()],
             guide_id: "sg-motif-moody".into(),
             guide_name: "Motif Moody Teasers".into(),
-            auto_learn: true,
             style: "hype".into(),
             length: 15,
             voice_text: "This drop is unreal.".into(),

@@ -1318,25 +1318,9 @@ pub fn resets_at_clock(said: &str, day_secs: f64) -> Option<f64> {
     Some(if ahead <= 0.0 { ahead + 86_400.0 } else { ahead })
 }
 
+/// Seconds since midnight, by the clock of the user.
 pub fn day_secs(now: f64) -> Option<f64> {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        #[derive(Default)]
-        struct SystemTime { y: u16, mo: u16, wd: u16, d: u16, h: u16, mi: u16, s: u16, ms: u16 }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn FileTimeToSystemTime(ft: *const u64, st: *mut SystemTime) -> i32;
-            fn SystemTimeToTzSpecificLocalTime(tz: *const std::ffi::c_void, utc: *const SystemTime, local: *mut SystemTime) -> i32;
-        }
-        if !(0.0..1.0e11).contains(&now) { return None; }
-        let ft: u64 = (now as u64 + 11_644_473_600) * 10_000_000;
-        let (mut utc, mut local) = (SystemTime::default(), SystemTime::default());
-        let ok = unsafe { FileTimeToSystemTime(&ft, &mut utc) != 0 && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0 };
-        ok.then(|| f64::from(u32::from(local.h) * 3600 + u32::from(local.mi) * 60 + u32::from(local.s)))
-    }
-    #[cfg(not(windows))]
-    paths::local_time(now as i64).map(|tm| f64::from(tm.hour * 3600 + tm.min * 60 + tm.sec))
+    crate::routines::epoch_to_local(now as i64).map(|t| f64::from(t.hour) * 3600.0 + f64::from(t.minute) * 60.0 + f64::from(t.second))
 }
 
 pub fn event_reset(event: &Value) -> Option<f64> {
