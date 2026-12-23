@@ -5,13 +5,15 @@ import { Picker } from "../src/chat/Composer";
 import { setChatHost } from "../src/chat/host";
 import { readStatus } from "../src/remote/remote";
 import { withM } from "../src/remote/route";
+import { store } from "../src/store";
 
 const ai = "gemini";
 const remote = { accounts: { gemini: { accounts: [
   { id: "g2", name: "second", n: 2, ready: true },
   { id: "g3", name: "third", n: 3, ready: false }
 ] } }, sign_in: { g2: { who: "Studio" } } };
-const local = { status: { ai: {} }, agents: new Map(), current: "", AIS: [[ai, "Antigravity"]], aiName: () => "Antigravity", isHelper: () => false, chatAi: () => ai };
+const local = { status: { ai: {} }, agents: new Map(), current: "", AIS: [[ai, "Antigravity"]], aiName: () => "Antigravity", isHelper: () => false, chatAi: () => ai, caps: () => ({}) };
+store.set({ machines: [{ id: "dockert1", name: "dockert1", addr: "", port: 0, fp: "", online: true }] });
 /** A new chat in a project of the paired server, so the box is about that computer's accounts. */
 const onServer = { ...local, draftOn: true, curProj: withM("dockert1", "/work/game") };
 async function check() {
