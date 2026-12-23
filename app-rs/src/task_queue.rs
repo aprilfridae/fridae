@@ -2050,7 +2050,7 @@ fn spawn_trajectory_for_task(
     }
     let ag_id_cb = agent_prof.id.clone();
     crate::learning::trajectory::spawn_trajectory_review(
-        ctx, log, chat.ai(), None, auto_apply,
+        ctx, log, chat.ai(), auto_apply,
         Some(Box::new(move |updates| {
             let _ = crate::server_agents::apply_notepad_updates(&ag_id_cb, &updates);
             notify_queue_changed();

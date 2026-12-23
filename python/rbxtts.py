@@ -694,17 +694,14 @@ def serve(data: str) -> int:
 
 
 # ------------------------------------------------------------------ CLI
-def _say(line: str) -> None:
-    print(line, flush=True)
-
 
 def _cmd_check(a) -> None:
     st = check(a.data)
     if a.json:
-        _say(json.dumps(st, ensure_ascii=False))
+        rbxpaths.say(json.dumps(st, ensure_ascii=False))
     else:
         for k in ("model", "runtime", "weights", "backend", "hardware", "folder"):
-            _say(f"{k}: {st[k]}")
+            rbxpaths.say(f"{k}: {st[k]}")
 
 
 def _cmd_setup(a) -> None:
@@ -712,18 +709,18 @@ def _cmd_setup(a) -> None:
 
     def progress(step: str, frac: float):
         if a.json_progress:
-            _say(json.dumps({"step": step, "fraction": round(frac, 4)}))
+            rbxpaths.say(json.dumps({"step": step, "fraction": round(frac, 4)}))
             return
         tenth = int(frac * 10)
         if last["step"] != step or last["tenth"] != tenth:
             last["step"], last["tenth"] = step, tenth
-            _say(f"{step}: {int(frac * 100)}%")
+            rbxpaths.say(f"{step}: {int(frac * 100)}%")
 
     try:
         st = setup(a.data, progress)
-        _say(json.dumps({"ready": bool(st["model"]), "backend": st["backend"]}) if a.json_progress else f"ready: {str(st['model']).lower()}")
+        rbxpaths.say(json.dumps({"ready": bool(st["model"]), "backend": st["backend"]}) if a.json_progress else f"ready: {str(st['model']).lower()}")
     except TtsError as exc:
-        _say(json.dumps({"ready": False, "error": str(exc)}) if a.json_progress else f"ready: false")
+        rbxpaths.say(json.dumps({"ready": False, "error": str(exc)}) if a.json_progress else f"ready: false")
         if not a.json_progress:
             print(exc, file=sys.stderr, flush=True)
         sys.exit(1)
@@ -733,9 +730,9 @@ def _cmd_speak(a) -> None:
     try:
         text = Path(a.text_file).read_text(encoding="utf-8") if a.text_file else (a.text or "")
         out = synthesize(a.data, text, a.out, voice=a.voice, tone=a.tone, seed=a.seed, steps=a.steps, best_of=a.best_of)
-        _say(json.dumps(out, ensure_ascii=False))
+        rbxpaths.say(json.dumps(out, ensure_ascii=False))
     except (TtsError, ValueError, OSError) as exc:
-        _say(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        rbxpaths.say(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         sys.exit(1)
 
 
@@ -745,7 +742,7 @@ def _cmd_serve(a) -> None:
 
 def _cmd_voices(a) -> None:
     data = {"voices": all_voices(), "tones": list(STYLES.keys())}
-    _say(json.dumps(data, indent=1, ensure_ascii=False))
+    rbxpaths.say(json.dumps(data, indent=1, ensure_ascii=False))
 
 
 def register(sub) -> None:

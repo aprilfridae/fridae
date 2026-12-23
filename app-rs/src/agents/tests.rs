@@ -3180,16 +3180,16 @@ fn autopilot_takes_an_app_action_as_confirmed_by_its_result() {
 
 #[test]
 fn feature_slash_commands_expand_cleanly_while_native_commands_pass_through() {
-    assert!(expand_feature_command("/swarm build auth and tests", "claude").contains("built-in subagents"));
-    assert!(expand_feature_command("/swarm build auth and tests", "claude").contains("build auth and tests"));
-    assert!(expand_feature_command("/swarm build auth and tests", "gemini").contains("worktree_swarm"));
-    assert!(expand_feature_command("/remember dockert1 is 10.0.1.8", "claude").contains("rbx_vault"));
-    assert!(expand_feature_command("/recall server architecture", "claude").contains("summarize: true"));
-    assert!(expand_feature_command("/goal make cargo test pass", "claude").contains("verification"));
-    assert!(expand_feature_command("/plan add webhooks", "claude").contains("step-by-step"));
-    assert!(expand_feature_command("/review src/server.rs", "claude").contains("adversarial"));
-    assert_eq!(expand_feature_command("/compact", "claude"), "/compact");
-    assert_eq!(expand_feature_command("just normal chat", "claude"), "just normal chat");
+    assert!(expand_feature_command("/swarm build auth and tests").contains("built-in subagents"));
+    assert!(expand_feature_command("/swarm build auth and tests").contains("build auth and tests"));
+    assert!(expand_feature_command("/swarm build auth and tests").contains("worktree_swarm"));
+    assert!(expand_feature_command("/remember dockert1 is 10.0.1.8").contains("rbx_vault"));
+    assert!(expand_feature_command("/recall server architecture").contains("summarize: true"));
+    assert!(expand_feature_command("/goal make cargo test pass").contains("verification"));
+    assert!(expand_feature_command("/plan add webhooks").contains("step-by-step"));
+    assert!(expand_feature_command("/review src/server.rs").contains("adversarial"));
+    assert_eq!(expand_feature_command("/compact"), "/compact");
+    assert_eq!(expand_feature_command("just normal chat"), "just normal chat");
 }
 
 fn walk_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

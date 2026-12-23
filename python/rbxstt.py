@@ -213,9 +213,6 @@ def _decode(data, source):
 
 
 # ------------------------------------------------------------------ the command line
-def _say(line):
-    print(line, flush=True)
-
 
 def serve(data, pipe, emit):
     """One local decoder for successive dictation windows. The app sends a
@@ -254,9 +251,9 @@ def _cmd_serve(a):
 def _cmd_transcribe(a):
     try:
         out = transcribe(a.data, a.file)
-        _say(json.dumps(dict(out, ok=True)))
+        rbxpaths.say(json.dumps(dict(out, ok=True)))
     except SttError as e:
-        _say(json.dumps({"ok": False, "error": str(e)}))
+        rbxpaths.say(json.dumps({"ok": False, "error": str(e)}))
         sys.exit(1)
 
 
@@ -265,18 +262,18 @@ def _cmd_setup(a):
 
     def progress(fraction):
         if a.json_progress:
-            _say(json.dumps({"step": "model", "fraction": round(fraction, 3)}))
+            rbxpaths.say(json.dumps({"step": "model", "fraction": round(fraction, 3)}))
         else:
             tenth = int(fraction * 10)
             if tenth != last["tenth"]:
                 last["tenth"] = tenth
-                _say("model: %d%%" % int(fraction * 100))
+                rbxpaths.say("model: %d%%" % int(fraction * 100))
 
     try:
         setup(a.data, progress)
-        _say(json.dumps({"ready": True}) if a.json_progress else "ready: true")
+        rbxpaths.say(json.dumps({"ready": True}) if a.json_progress else "ready: true")
     except SttError as e:
-        _say(json.dumps({"ready": False, "error": str(e)}) if a.json_progress else "ready: false")
+        rbxpaths.say(json.dumps({"ready": False, "error": str(e)}) if a.json_progress else "ready: false")
         if not a.json_progress:
             print(e, file=sys.stderr, flush=True)
         sys.exit(1)
@@ -285,10 +282,10 @@ def _cmd_setup(a):
 def _cmd_check(a):
     st = check(a.data)
     if a.json:
-        _say(json.dumps(st))
+        rbxpaths.say(json.dumps(st))
     else:
         for k, v in st.items():
-            _say("%s: %s" % (k, v))
+            rbxpaths.say("%s: %s" % (k, v))
 
 
 def register(sub):

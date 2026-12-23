@@ -9,7 +9,6 @@ _WORK_AT_START, Image.MAX_IMAGE_PIXELS, SHEET = WORK, 64_000_000, 1024
 _written, _folder = [], "vfx"
 
 def _work(): return WORK if WORK != _WORK_AT_START else rbxpaths.WORK
-def _save_image_atomic(img, path, fmt="PNG", **kw): rbxpaths._atomic_to(path, lambda tmp: img.save(tmp, format=fmt, **kw))
 def _read_meta(path): return rbxpaths.read_json(path[:-4] + ".json", {}) if os.path.exists(path[:-4] + ".json") else {}
 
 def _confine_input(path):
@@ -147,7 +146,7 @@ def _to_rgba(result, size, mode):
 def draw_texture(name, image, size=512, mode="alpha", folder=None):
     out = _out_dir(folder)
     path = rbxpaths.confine(os.path.join(out, _safe_name(name) + ".png"), out)
-    _save_image_atomic(Image.fromarray(_to_rgba(image, size, mode), "RGBA"), path, "PNG")
+    rbxpaths.save_image(Image.fromarray(_to_rgba(image, size, mode), "RGBA"), path, "PNG")
     _written.append(path)
     return path
 
@@ -162,7 +161,7 @@ def draw_flipbook(name, frame, grid=4, loop=False, fps=None, mode="alpha", paddi
         if px.shape[0] != inner: px = np.asarray(Image.fromarray(px, "RGBA").resize((inner, inner), Image.LANCZOS))
         r, c = divmod(i, grid)
         sheet[r * cell + padding:r * cell + padding + inner, c * cell + padding:c * cell + padding + inner] = px
-    _save_image_atomic(Image.fromarray(sheet, "RGBA"), path, "PNG")
+    rbxpaths.save_image(Image.fromarray(sheet, "RGBA"), path, "PNG")
     rbxpaths.write_json(meta_file, {"grid": grid, "loop": loop, "fps": fps, "padding": padding, "mode": mode})
     _written.append(path)
     return path
@@ -246,7 +245,7 @@ def contact_sheet(paths, out, tile=384):
                 draw.line([(x + k * step, y), (x + k * step, y + tile)], fill=(90, 60, 60))
                 draw.line([(x, y + k * step), (x + tile, y + k * step)], fill=(90, 60, 60))
         draw.text((x + 4, y + tile + 4), os.path.basename(p)[:52], fill=(200, 200, 210))
-    _save_image_atomic(canvas, out, "PNG")
+    rbxpaths.save_image(canvas, out, "PNG")
     return out
 
 # ------------------------------------------------------------------- preview

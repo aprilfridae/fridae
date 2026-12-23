@@ -114,7 +114,7 @@ Keep regular project chats simple, natural, and back-and-forth. Whenever the use
 /// Expands Fridae feature slash commands (`/swarm`, `/goal`, `/remember`, `/recall`, `/plan`, `/review`)
 /// into explicit tool/workflow directives before sending to the AI, while preserving the user's original
 /// clean `/command` text in the chat transcript. Native CLI commands (`/compact`, `/learn`, etc.) pass through unchanged.
-pub(crate) fn expand_feature_command(raw: &str, _ai: &str) -> String {
+pub(crate) fn expand_feature_command(raw: &str) -> String {
     let trimmed = raw.trim();
     let Some(rest_after_slash) = trimmed.strip_prefix('/') else {
         return raw.to_string();
@@ -5295,7 +5295,7 @@ impl Agent {
         st.halted || st.closed || (st.phase == TurnPhase::Running && st.stopped) || shutting()
     }
 
-    fn resolve_turn_model(&self, _ask: &Ask, asked: Option<&str>, helper: bool, _has_project: bool, _resend: bool, compacting: bool) -> (Option<String>, Option<ModelLine>) {
+    fn resolve_turn_model(&self, asked: Option<&str>, helper: bool, compacting: bool) -> (Option<String>, Option<ModelLine>) {
         let model: Option<String> = match self.ai().as_str() {
             "claude" => Some(asked.filter(|m| claude_live::knows(m)).unwrap_or("opus").to_string()),
             "gemini" => asked.filter(|m| antigravity::knows(m)).owned().or_else(antigravity::default_model),
@@ -5513,7 +5513,7 @@ impl Agent {
                 board::track(&p, &self.id, &self.name(), "doing", task.as_deref(), note, self.in_a_run());
             }
         }
-        let (model_owned, model_note) = self.resolve_turn_model(ask, asked_model, helper, has_project, resend, compacting.is_some());
+        let (model_owned, model_note) = self.resolve_turn_model(asked_model, helper, compacting.is_some());
         let model = model_owned.as_deref();
         let effort_owned = normalize_effort(&self.ai(), model, ask.effort.as_deref());
         let effort = effort_owned.as_deref();
@@ -5690,7 +5690,7 @@ impl Agent {
         if compacting.is_some() && { let st = self.lock(); st.session.is_none() || st.handover.is_some() } {
             return self.end_compact_turn(false, Some(COMPACT_EMPTY.to_string()));
         }
-        text = expand_feature_command(&text, &self.ai());
+        text = expand_feature_command(&text);
         let body = text.clone();
         text = with_handover(&self.lock(), &text);
         let switches = [(selftest, SELF_TEST_PROMPT), (gemini, GEMINI_PROMPT), (true, AUTOPILOT_PROMPT), (ask.overnight, OVERNIGHT_PROMPT), (true, FULL_PROMPT)]

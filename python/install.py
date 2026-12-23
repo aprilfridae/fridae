@@ -6,9 +6,8 @@
   python install.py --print      only print the connection settings
 """
 import argparse, json, os, re, shutil, subprocess, sys
+from rbxpaths import KIT, SRC, fill, say
 
-SRC = os.path.dirname(os.path.abspath(__file__))
-KIT = SRC if getattr(sys, "frozen", False) else os.path.dirname(SRC)
 HOME = os.path.expanduser("~")
 SERVER = os.path.join(SRC, "rbxkit_mcp.py")
 LIBS = (("numpy", "numpy"), ("PIL", "pillow"), ("cv2", "opencv-python"),
@@ -25,12 +24,6 @@ CLAUDE_FM_NAMES = dict(CLAUDE_SKILL_NAMES, **{
     "brutalist-skill": "industrial-brutalist-ui", "minimalist-skill": "minimalist-ui",
     "redesign-skill": "redesign-existing-projects", "soft-skill": "high-end-visual-design"})
 INSTALLED_MARKER = ".fridae-installed.json"
-
-def say(msg=""):
-    print(msg, flush=True)
-
-def fill(text):
-    return text.replace("{{RBXKIT}}", SRC.replace("\\", "/")).replace("{{RBXKIT_WIN}}", SRC)
 
 def install_libs():
     missing = []

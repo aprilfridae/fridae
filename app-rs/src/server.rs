@@ -594,11 +594,7 @@ fn view(path: &str, url: &str) -> Option<Value> {
         "/api/chat-usage" => usage::chat_total(&qp(url, "chat")),
         "/api/knowledge-note" => crate::knowledge_graph::note(&qp(url, "path")),
         "/api/notes" => crate::notes::info(&qp(url, "path")),
-        "/api/project-scripts" => {
-            let project = qp(url, "project");
-            let chat = q_opt("chat");
-            crate::project_scripts::api_get(&project, chat.as_deref())
-        }
+        "/api/project-scripts" => crate::project_scripts::api_get(&qp(url, "project")),
         "/api/chat-page" => {
             let offset = |key| q_opt(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
             agents::get(&qp(url, "chat"))

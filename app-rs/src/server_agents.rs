@@ -1184,10 +1184,6 @@ fn parse_u32_range(body: &Value, field: &str, default: u32, min: u32, max: u32) 
     u32::try_from(n).ok().filter(|n| (min..=max).contains(n)).ok_or_else(|| format!("`{field}` must be between {min} and {max}."))
 }
 
-fn parse_u64_non_neg(body: &Value, field: &str, default: u64) -> Result<u64> {
-    given(body, field).map_or(Ok(default), |v| v.as_u64().ok_or_else(|| format!("`{field}` must be a non-negative integer.")))
-}
-
 fn parse_request_string_list(
     body: &Value,
     field: &str,
@@ -1369,7 +1365,7 @@ fn build_agent_from_body(
         Some(_) => bail!("`worktree_mode` must be a string."),
     };
     ag.concurrency = parse_u32_range(body, "concurrency", ag.concurrency, MIN_CONCURRENCY, MAX_CONCURRENCY)?;
-    ag.daily_token_cap = parse_u64_non_neg(body, "daily_token_cap", ag.daily_token_cap)?;
+    if let Some(v) = given(body, "daily_token_cap") { ag.daily_token_cap = v.as_u64().ok_or("`daily_token_cap` must be a non-negative integer.")?; }
     ag.max_run_minutes = parse_u32_range(body, "max_run_minutes", ag.max_run_minutes, 0, MAX_RUN_MINUTES_CAP)?;
     ag.max_consecutive_failures = parse_u32_range(body, "max_consecutive_failures", ag.max_consecutive_failures, 0, MAX_CONSECUTIVE_FAILURES_CAP)?;
     if ag.max_consecutive_failures == 0 && ag.circuit_open {

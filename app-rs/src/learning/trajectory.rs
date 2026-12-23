@@ -297,23 +297,16 @@ pub fn parse_notepad_updates(raw_json: &str) -> Vec<(String, String)> {
 /// Callback invoked with sanitized `(key, value)` notepad updates extracted from a trajectory review.
 pub type NotepadCallback = Box<dyn Fn(Vec<(String, String)>) + Send + 'static>;
 
-/// Executes a trajectory review synchronously on the current thread (called by `spawn_trajectory_review`).
-fn run_trajectory_sync(ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
-    run_trajectory_sync_in(&crate::categories::knowledge(&paths::PATHS.home), ctx, log, ai, model, auto_save, on_notepad);
-}
-
-/// Testable core of `run_trajectory_sync` rooted at `know`.
-fn run_trajectory_sync_in(know: &Path, ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
+/// A trajectory review on the current thread, with the notes folder `know`.
+fn run_trajectory_sync(know: &Path, ctx: TrajectoryContext, log: Vec<Value>, ai: String, auto_save: bool, on_notepad: Option<NotepadCallback>) {
     // Mid-run consolidation only extracts notepad updates; skip the LLM call if nobody is listening.
     if !ctx.verified_passed && on_notepad.is_none() { return; }
-    let fallback_model = model.as_deref().trimmed().owned();
     let base = if let Some(agent) = agents::get(&ctx.chat_id) {
         let mut w = agent.chat_writer();
         if !ai.trim().is_empty() { w.ai = ai; }
-        if let Some(m) = fallback_model { w.model = Some(m); }
         w
     } else {
-        Writer { ai, account: 1, model: fallback_model, session: None, ..Writer::default() }
+        Writer { ai, account: 1, ..Writer::default() }
     };
     // Always preserve `reviewer_writer`'s chosen smaller reviewer model (never overwrite with the chat's primary model).
     let Some(writer) = review::reviewer_writer(&base) else { return };
@@ -349,14 +342,14 @@ fn run_trajectory_sync_in(know: &Path, ctx: TrajectoryContext, log: Vec<Value>, 
 /// validates all items with `validate_trajectory_items`, applies or proposes via `rbx learn apply|propose`
 /// (respecting `auto_save` and the user's "Ask me first" setting), and invokes `on_notepad` when
 /// sanitized notepad updates are returned. At most one trajectory review runs per `chat_id` at a time.
-pub fn spawn_trajectory_review(ctx: TrajectoryContext, log: Vec<Value>, ai: String, model: Option<String>, auto_save: bool, on_notepad: Option<NotepadCallback>) {
+pub fn spawn_trajectory_review(ctx: TrajectoryContext, log: Vec<Value>, ai: String, auto_save: bool, on_notepad: Option<NotepadCallback>) {
     let key = if ctx.chat_id.is_empty() { format!("anon-{}", &paths::random_hex(1)[..8]) } else { ctx.chat_id.clone() };
     let inserted = lock(&TRAJECTORY_RUNNING).insert(key.clone());
     if !inserted { return; }
     let guard = TrajectoryGuard(key);
     thread::spawn(move || {
         let _guard = guard;
-        run_trajectory_sync(ctx, log, ai, model, auto_save, on_notepad);
+        run_trajectory_sync(&crate::skill_usage::knowledge(), ctx, log, ai, auto_save, on_notepad);
     });
 }
 
@@ -599,12 +592,11 @@ mod tests {
 
         let captured: std::sync::Arc<Mutex<Vec<(String, String)>>> = Default::default();
         let cap_cb = captured.clone();
-        run_trajectory_sync_in(
+        run_trajectory_sync(
             &know,
             ctx,
             vec![json!({"kind": "user", "text": "Keep refactoring"})],
             "claude".to_string(),
-            None,
             true,
             Some(Box::new(move |u| {
                 *cap_cb.lock().unwrap() = u;
@@ -668,12 +660,11 @@ mod tests {
         *review::STAND_IN.lock().unwrap() = Some((answer, None));
         *review::APPLY_STAND_IN.lock().unwrap() = Some((json!([{"ok": true}]), None));
 
-        run_trajectory_sync_in(
+        run_trajectory_sync(
             &know,
             ctx,
             vec![json!({"kind": "user", "text": "Fix menu motion"})],
             "claude".to_string(),
-            Some("opus".to_string()),
             true,
             None,
         );

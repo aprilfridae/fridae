@@ -32,7 +32,6 @@ class SpendLimit(RuntimeError): pass
 def _work(): return WORK if WORK != _WORK_AT_START else rbxpaths.WORK
 def _config_path(): return CONFIG if CONFIG != _CONFIG_AT_START else rbxpaths.config_file()
 def _requests_dir(): return REQUESTS if REQUESTS != _REQUESTS_AT_START else os.path.join(_work(), "texture-requests")
-def _save_image_atomic(img, path, fmt, **kw): rbxpaths._atomic_to(path, lambda tmp: img.save(tmp, format=fmt, **kw))
 def _config(): return rbxpaths.read_json(_config_path(), {})
 def api_key(): return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or _config().get("gemini_key") or ""
 def have_key(): return bool(api_key())
@@ -377,7 +376,7 @@ def generate(prompt, kind="surface", name=None, folder=None, size=None, seamless
     safe, out_dir = re.sub(r"[^A-Za-z0-9_-]+", "", name or "") or "Texture", os.path.join(_work(), "textures")
     if folder: out_dir = rbxpaths.confine(os.path.join(out_dir, str(folder)), out_dir)
     path = os.path.join(out_dir, safe + ".png")
-    _save_image_atomic(img, path, "PNG")
+    rbxpaths.save_image(img, path, "PNG")
     result = {"file": path, "kind": kind, "size": "%dx%d" % img.size, "model": used}
     try:
         import rbxtex
@@ -386,7 +385,7 @@ def generate(prompt, kind="surface", name=None, folder=None, size=None, seamless
             for dx in (0, size):
                 for dy in (0, size): tiled.paste(img, (dx, dy))
             look = os.path.join(out_dir, safe + "_tiled_check.jpg")
-            _save_image_atomic(tiled.resize((768, 768), Image.LANCZOS), look, "JPEG", quality=88)
+            rbxpaths.save_image(tiled.resize((768, 768), Image.LANCZOS), look, "JPEG", quality=88)
             result.update(look_at=look, note="look_at shows the texture tiled 2x2: check for visible seams and repeats before using it.")
         else:
             rep = rbxtex.review([path], preview=False)

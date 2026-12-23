@@ -768,7 +768,7 @@ fn api_get_for(project: &Path, project_str: &str) -> Value {
 }
 
 /// `GET /api/project-scripts?project=...&chat=...`
-pub fn api_get(project: &str, _chat: Option<&str>) -> Value {
+pub fn api_get(project: &str) -> Value {
     let project = project.trim();
     if project.is_empty() {
         return json!({"ok": true, "scripts": [], "runs": [], "config_file": null});
@@ -976,7 +976,7 @@ mod tests {
         }));
         assert_eq!(r["ok"], true, "{r}");
 
-        let r = api_get(&project, None);
+        let r = api_get(&project);
         let scripts = r["scripts"].as_array().unwrap();
         assert_eq!(scripts.len(), 3);
         let dev = scripts.iter().find(|s| s["id"] == "dev").unwrap();
@@ -1085,7 +1085,7 @@ mod tests {
         assert_eq!(done.ports, vec![4321]);
         assert_eq!(done.script_id, script_id);
         assert!(done.ended_at.is_some());
-        assert_eq!(api_get(&project, None)["runs"].as_array().unwrap().len(), 1);
+        assert_eq!(api_get(&project)["runs"].as_array().unwrap().len(), 1);
         let _ = api_post(&json!({"action": "save", "project": project, "remove": true, "id": script_id}));
         let _ = api_post(&json!({"action": "clear", "runId": run_id}));
     }

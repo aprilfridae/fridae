@@ -199,6 +199,18 @@ def _atomic_to(path, write_fn):
         rm_quiet(tmp)
         raise
 
+def save_image(img, path, fmt="PNG", **kw):
+    """Save a picture whole or not at all."""
+    _atomic_to(path, lambda tmp: img.save(tmp, format=fmt, **kw))
+
+def say(line=""):
+    print(line, flush=True)
+
+def fill(text):
+    """A guide's text with the kit's own folder in it."""
+    return text.replace("{{RBXKIT}}", SRC.replace("\\", "/")).replace("{{RBXKIT_WIN}}", SRC)
+
+
 def write_atomic(path, data, newline=None):
     def _write(tmp):
         mode = "wb" if isinstance(data, bytes) else "w"

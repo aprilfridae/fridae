@@ -9,7 +9,7 @@ except ImportError:
 
 import rbxpaths
 import rbxpromo
-from rbxpaths import KIT, SRC, VERSION, KitError, cli, mcp_command, no_window, rm_quiet
+from rbxpaths import KIT, VERSION, KitError, cli, fill, mcp_command, no_window, rm_quiet
 
 MAX_IMAGE, MAX_IMAGES = 1_500_000, 4
 INSTRUCTIONS = (
@@ -81,9 +81,6 @@ def listed_tools():
                 tools[i] = (name, "Edit supplied footage and narrate Shorts. Load the promo skill.",
                             dict(spec, properties=props), handler)
     return [t for t in tools if t[0] not in PROJECT_TOOLS] if not project_on() else tools
-
-def fill(text):
-    return text.replace("{{RBXKIT}}", SRC.replace("\\", "/")).replace("{{RBXKIT_WIN}}", SRC)
 
 def _is_true(a, key):
     return a.get(key) is True or str(a.get(key)).lower() == "true"
