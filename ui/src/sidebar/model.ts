@@ -97,6 +97,7 @@ export type ThreadCardRow = {
   sec: SecId;
   /** Settle is available for open chats on this computer */ act: boolean;
   /** the chat's own worktree branch, when it works in one; else "" */ branch: string;
+  /** when the turn it works on began; 0 while it is free, or waits for the user */ since: number;
 };
 /** A section's or a group's heading: folds what is under it. */
 export type SecRow = { t: "sec"; key: string; id: string; label: string; n: number; open: boolean; grp: boolean; first: boolean; tip: string };
@@ -231,6 +232,7 @@ export function rowsOf(s: Slice): Row[] {
       hostName: item.hostName, age: shortAgo(item.ts), on, live, saved: item.saved,
       count: xs.length, open, active, tip, ai: item.ai, pinned: pins.has(item.id), asking, updated: item.ts,
       unread, draft, wake, sec, act: !!p && !machineOf(item.id) && !p.persistent, branch: item.branch,
+      since: p?.busy && !p.asking ? p.since || 0 : 0,
     });
 
     if (p && xs.length > 0 && (open || shrink.has("k:" + p.id))) {

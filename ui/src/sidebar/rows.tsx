@@ -8,9 +8,11 @@ import { setSecOpen, settledAll } from "./org";
 import { settlePress } from "./quick";
 import { AiLogo, AI_NAME } from "../ui/AiLogo";
 import { ProjectBadgeMark } from "../ui/projectIcon";
-import { Stars } from "../chat/Twinkle";
+import { Stars, useTook } from "../chat/Twinkle";
 
 const WorkAtom = () => <span class="s-ind" aria-hidden="true"><Stars variant="mini" size={16} /></span>;
+/* How long a chat has been working. It counts by itself, so the rest of the row is not drawn again each second. */
+const WorkTime = ({ since }: { since: number }) => <span class="t3-age" title="How long it has been working">{useTook(true, since)}</span>;
 const CHEVRON = <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 1.5l3 3-3 3" /></svg>;
 /* a chat on a branch of its own (its worktree): solid dots, like the other row marks */
 const BRANCH = <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16"><path d="M4.5 5.2v5.6M11.5 6.8c0 2.7-2.3 3.6-5.6 4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><g fill="currentColor"><circle cx="4.5" cy="3.6" r="2.2" /><circle cx="4.5" cy="12.4" r="2.2" /><circle cx="11.5" cy="5" r="2.2" /></g></svg>;
@@ -72,7 +74,7 @@ export const FewRowView = memo(function FewRowView({ n }: Omit<FewRow, "t" | "ke
 });
 
 export const ThreadCardRowView = memo(function ThreadCardRowView({
-  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch,
+  id, name, projectName, badge, hostName, age, on, live, saved, count, open, active, tip, ai, asking, unread, draft, wake, sec, act: canAct, branch, since,
 }: Omit<ThreadCardRow, "t" | "key" | "projectPath" | "updated" | "pinned">) {
   const many = count === 1 ? "expert" : count + " experts";
   const toggleExperts = (ev: Event) => {
@@ -93,7 +95,7 @@ export const ThreadCardRowView = memo(function ThreadCardRowView({
             {asking ? <span class="t3-needs">Needs you</span> : live ? <WorkAtom /> : null}
             {unread && !asking && <span class="s-ind"><span class="s-ask" role="img" aria-label="Unread: it finished while you were elsewhere" /></span>}
             {draft && <span class="t3-draft">Draft</span>}
-            {wake ? <span class="t3-wake">{CLOCK}<span>{wake}</span></span> : age && !asking && !draft && <span class="t3-age">{age}</span>}
+            {wake ? <span class="t3-wake">{CLOCK}<span>{wake}</span></span> : since > 0 ? <WorkTime since={since} /> : age && !asking && !draft && <span class="t3-age">{age}</span>}
           </span>
         </div>
         {canAct && (

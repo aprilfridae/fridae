@@ -334,16 +334,13 @@ button.wl-step:hover, button.wl-step:hover .wl-d { color: var(--text); }
 .wl-bad { flex: none; margin-left: auto; font-size: 12px; color: var(--bad); }
 .wl-more { margin: 2px 0 6px; padding: 8px 10px; max-height: 240px; overflow: auto; border-radius: var(--r-s); background: var(--code-bg); border: 1px solid var(--outline); font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; animation: arrive var(--t-mid) var(--ease) backwards; }
 
-/* The chat's state at the right of the top bar (RunState.tsx) */
-.run-state { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px 0 9px; border: 1px solid var(--outline); border-radius: 999px; background: none; font-size: 12px; font-weight: 500; line-height: 1; color: var(--dim); white-space: nowrap; animation: rs-in 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards; transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
-.run-state:hover { background: var(--ctl-hover); color: var(--text); }
-.run-state.rs-ask { color: var(--text); }
+/* "Needs you" at the right of the top bar (RunState.tsx) */
+.run-state { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px 0 9px; border: 1px solid var(--outline); border-radius: 999px; background: none; font-size: 12px; font-weight: 500; line-height: 1; color: var(--text); white-space: nowrap; animation: rs-in 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards; transition: background-color var(--t-fast) ease, color var(--t-fast) ease; }
+.run-state:hover { background: var(--ctl-hover); }
 .run-state.leaving { animation: rs-out 150ms ease-in forwards; pointer-events: none; }
-.run-state .rs-t { font-variant-numeric: tabular-nums; font-weight: 400; }
 .rs-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn, var(--accent)); }
 @keyframes rs-in { from { opacity: 0; transform: scale(0.94); } }
 @keyframes rs-out { to { opacity: 0; transform: scale(0.96); } }
-@media (max-width: 760px) { .run-state.rs-run .rs-w { display: none; } }
 
 @keyframes stream-in-kf { from { opacity: 0; } to { opacity: 1; } }
 @keyframes stream-block-kf { from { opacity: 0; } to { opacity: 1; } }

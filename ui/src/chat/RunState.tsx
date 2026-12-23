@@ -1,34 +1,24 @@
-/* At the right of the bar over the chat: how long the chat has been working, or that it waits for the user. It is seen
-   wherever the conversation is scrolled to, and goes to what it is about when pressed. */
+/* At the right of the bar over the chat: that the chat waits for the user. It is seen wherever the conversation is
+   scrolled to, and goes to the question when pressed. How long a chat has been working is on its row in the sidebar. */
 import { useEffect, useState } from "preact/hooks";
-import { frontCard, tlOf, toLatest, useChatStatusTick } from "./chatStore";
-import { followScrollBottom, revealRow } from "./Timeline";
-import { Stars, useTook } from "./Twinkle";
+import { frontCard, useChatStatusTick } from "./chatStore";
+import { revealRow } from "./Timeline";
 
-const LEAVE_MS = 160, MAIN = "scroll";
+const LEAVE_MS = 160, MAIN = "scroll", TITLE = "This chat is waiting for your answer. Go to it";
 
 export function RunState({ p }: { p: any }) {
   useChatStatusTick(p);
-  const card = p ? frontCard(p) : null, busy = !!p?.busy, on = !!card || busy;
-  const clock = useTook(busy && !card, p?.since || 0);
-  const [was, setWas] = useState<"" | "run" | "ask">("");
+  const card = p ? frontCard(p) : null, on = !!card;
+  const [was, setWas] = useState(false);
   useEffect(() => {
-    if (on) { setWas(card ? "ask" : "run"); return; }
-    const t = setTimeout(() => setWas(""), LEAVE_MS);
+    if (on) { setWas(true); return; }
+    const t = setTimeout(() => setWas(false), LEAVE_MS);
     return () => clearTimeout(t);
-  }, [on, !!card, p]);
-  const kind = card ? "ask" : busy ? "run" : was;
-  if (!kind) return null;
-  const go = () => {
-    if (card?.row) revealRow(MAIN, card.row);
-    else if (p) { toLatest(tlOf(p)); followScrollBottom(document.getElementById(MAIN)); }
-  };
-  const title = kind === "ask" ? "This chat is waiting for your answer. Go to it" : clock ? `Working for ${clock}. Go to the latest` : "Working. Go to the latest";
+  }, [on, p]);
+  if (!on && !was) return null;
   return (
-    <button type="button" class={"run-state rs-" + kind + (on ? "" : " leaving")} title={title} aria-label={title} disabled={!on} onClick={go}>
-      {kind === "ask" ? <span class="rs-dot" aria-hidden="true" /> : <Stars variant="mini" size={16} run={on} />}
-      <span class="rs-w">{kind === "ask" ? "Needs you" : "Working"}</span>
-      {kind === "run" && clock && <span class="rs-t">{clock}</span>}
+    <button type="button" class={"run-state" + (on ? "" : " leaving")} title={TITLE} aria-label={TITLE} disabled={!on} onClick={() => { if (card?.row) revealRow(MAIN, card.row); }}>
+      <span class="rs-dot" aria-hidden="true" /><span>Needs you</span>
     </button>
   );
 }

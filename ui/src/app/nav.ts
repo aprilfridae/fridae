@@ -36,7 +36,7 @@ function chatEq(a: any, b: any): boolean {
       || a.parent !== b.parent || a.helper !== b.helper || a.started !== b.started || a.busy !== b.busy
       || a.now !== b.now || a.last !== b.last || a.ai !== b.ai || a.runsOn !== b.runsOn || a.expert !== b.expert
       || a.replay !== b.replay || a.persistent !== b.persistent || a.agentOwner !== b.agentOwner
-      || a.asking !== b.asking || a.when !== b.when || a.branch !== b.branch) return false;
+      || a.asking !== b.asking || a.when !== b.when || a.branch !== b.branch || a.since !== b.since) return false;
   const ax = a.xps, bx = b.xps;
   if (ax.length !== bx.length) return false;
   for (let i = 0; i < ax.length; i++) {
@@ -55,7 +55,7 @@ export function sideToStore() {
       parent: p.parent || "", helper: isHelper(p), started: !!p.started, busy: !!p.busy, now: p.now || "",
       last: p.last || "", ai: p.ai || "", runsOn: p.runsOn || "", expert: p.expert || "", replay: !!p.replay,
       persistent: !!p.persistent, agentOwner: p.agentOwner || "", asking: !!p.asking, when: app.xpWhen.get(p.id) || 0, branch: p.tree?.tree?.branch || "",
-      xps,
+      since: p.busy ? p.since || 0 : 0, xps,
     };
     const had = sideKept.get(p.id), use = had && chatEq(had, c) ? had : c;
     keep.set(p.id, use); chats.push(use);
