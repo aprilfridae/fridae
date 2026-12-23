@@ -19,7 +19,6 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use sha2::Digest;
 
 use crate::prelude::*;
 

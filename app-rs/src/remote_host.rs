@@ -298,10 +298,7 @@ pub mod cert {
     use std::{fs, io, path::Path, ptr};
 
     use schannel::cert_context::CertContext;
-    use sha2::{Digest, Sha256};
     use windows_sys::Win32::{Foundation::SYSTEMTIME, Security::Cryptography as wc};
-
-    use crate::remote_common as rc;
 
     const PROVIDER: &str = "Microsoft Software Key Storage Provider";
 
@@ -435,7 +432,6 @@ pub mod cert {
     use native_tls::Identity;
 
     use crate::paths::Start;
-    use sha2::{Digest, Sha256};
 
     use crate::remote_common as rc;
 

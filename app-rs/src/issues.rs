@@ -63,7 +63,6 @@ mod providers;
 use crate::prelude::*;
 use crate::github;
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 
 #[derive(Serialize, Deserialize, Default)]
 struct Connection {

@@ -3,7 +3,6 @@
 
 use tao::event_loop::EventLoopProxy;
 
-use crate::prelude::*;
 use crate::window::Ui;
 
 pub struct Tray {
@@ -505,11 +504,11 @@ mod imp {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use std::ffi::{CString, c_char, c_int, c_uint, c_void};
-    use std::fs;
     use std::ptr::{null, null_mut};
 
     use tao::event_loop::EventLoopProxy;
 
+    use crate::prelude::*;
     use crate::window::Ui;
 
     const ICON_PNG: &[u8] = include_bytes!("../../ui/fridae-icon.png");

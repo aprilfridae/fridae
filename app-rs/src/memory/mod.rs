@@ -10,7 +10,6 @@ pub mod search;
 pub mod sync;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use sha2::Digest;
 
 use crate::prelude::*;
 use crate::{categories, db, learning};

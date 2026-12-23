@@ -387,7 +387,6 @@ fn remove_all(path: &Path) {
     if fs::remove_dir_all(path).is_ok() { return; }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         fn open_up(dir: &Path) {
             paths::set_mode(dir, 0o700);
             for e in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -786,7 +785,6 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
     let _ = fs::create_dir_all(dir);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         paths::set_mode(dir, 0o700);
         for name in names {
             let (from, to) = (users.join(name), dir.join(name));
@@ -828,7 +826,6 @@ fn link_into(dir: &Path, users: &Path, names: &[&str]) {
 /// Make the home folders leading to a nested link (for example `.config/gh`) without following links out of it.
 #[cfg(unix)]
 fn parent_its_own(dir: &Path, to: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     let Some(parent) = to.parent() else { return false };
     let Ok(rel) = parent.strip_prefix(dir) else { return false };
     let mut cur = dir.to_path_buf();

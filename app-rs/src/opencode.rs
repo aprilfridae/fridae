@@ -15,7 +15,6 @@ use std::{
 };
 
 use base64::Engine;
-use sha2::Digest;
 
 use crate::{
     antigravity::Out,

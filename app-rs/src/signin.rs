@@ -746,7 +746,6 @@ fn no_browser(_cmd: &mut Command) {}
 
 #[cfg(unix)]
 fn stand_in_dir(dir: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     if fs::symlink_metadata(dir).is_ok_and(|m| !m.is_dir()) { let _ = fs::remove_file(dir); }
     let _ = fs::create_dir_all(dir);
     if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) { return None; }

@@ -3,7 +3,6 @@
 
 use std::{path::Component, sync::Weak};
 
-use sha2::Digest;
 
 use crate::prelude::*;
 use crate::store_util::read_capped;

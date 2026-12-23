@@ -1,6 +1,6 @@
 //! Finished promo cards, media serving, file reveal/save/caption actions, and Setup's Promo engine install.
 
-use std::{io::BufRead, path::Component};
+use std::path::Component;
 
 use crate::prelude::*;
 use crate::{

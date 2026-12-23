@@ -2,7 +2,6 @@
 //! chat, the window shows the prompt, and the copied image is handed back.
 
 use image::DynamicImage;
-use sha2::Digest;
 
 use crate::prelude::*;
 use crate::agents::BUS;

@@ -6,7 +6,6 @@
 
 use std::net::IpAddr;
 
-use sha2::Digest;
 
 use crate::prelude::*;
 use crate::categories;

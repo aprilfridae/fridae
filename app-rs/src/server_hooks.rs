@@ -21,7 +21,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ffi::OsString;
 
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
 
 use crate::prelude::*;
 use crate::{
