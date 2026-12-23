@@ -332,7 +332,13 @@ fn start(mode: &str, l: Launch) -> Result<Running> {
                 if let Some(why) = gone_why("The knowledge index", &mut rag, &token) { end(rag); return fail(qdrant, why); }
             }
             _ => {
-                let why = gone_why("The knowledge index", &mut rag, &token).unwrap_or_else(|| "The knowledge index did not start in time.".into());
+                // (one that is ending closes its output a moment before it has exited)
+                let soon = Instant::now() + secs(2);
+                let why = loop {
+                    if let Some(why) = gone_why("The knowledge index", &mut rag, &token) { break why; }
+                    if Instant::now() >= soon { break "The knowledge index did not start in time.".into(); }
+                    sleep(millis(10));
+                };
                 end(rag);
                 return fail(qdrant, why);
             }

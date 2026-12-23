@@ -3715,7 +3715,7 @@ impl Agent {
     /// The instructions its AI would start its next turn with.
     #[cfg(test)]
     pub fn prompt_for_test(&self, project: &str) -> String {
-        self.build_turn_prompt(&Ask::default(), "claude", "", Some(project), self.role().as_deref(), None, None, &mut json!({}), Path::new(project), false)
+        self.build_turn_prompt("claude", "", Some(project), self.role().as_deref(), None, None, &mut json!({}), Path::new(project), false)
     }
 
     pub fn parent(&self) -> Option<String> { self.lock().parent.clone() }
