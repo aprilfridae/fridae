@@ -3,7 +3,7 @@ import { drawerPaths } from "./tab";
 import { TAB_W, TAB_H, SWAP_FADE, setClipPath, stepSpring } from "./PullBar";
 import { clamp, still } from "../util";
 import { onPhone } from "../phone/mode";
-import { usePullDown } from "../phone/touch";
+import { usePull } from "../phone/touch";
 
 const STIFF_OPEN = 340, DAMP_OPEN = 25.0, STIFF_CLOSE = 380, DAMP_CLOSE = 37, STIFF_P = 420, DAMP_P = 34;
 /* The least room between a menu and the box's corners. A phone's menus use all there is beside the corners themselves. */
@@ -224,7 +224,7 @@ export function Sprout({ open, id, cls, kind = "", shut, children }: { open: boo
   };
   const runRef = useRef(run); runRef.current = run;
 
-  usePullDown(box, open && !!shut, {
+  usePull(box, open && !!shut, {
     by(px) {
       cancelAnimationFrame(raf.current); raf.current = 0; running.current = swapped.current = false; pulled.current = true;
       Object.assign(s.current, { w: goal.current.w, h: Math.max(TAB_H, goal.current.h - px), p: 1, vw: 0, vh: 0, vp: 0 });

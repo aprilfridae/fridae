@@ -6,6 +6,9 @@ import { nameOf } from "../remote/route";
 import { host } from "../host";
 import { useTrayMotion } from "../sidebar/useTrayMotion";
 import { Grow } from "../ui/MorphPane";
+import { Drop, DropHead, DropMark } from "../phone/Drop";
+import { phone } from "../phone/mode";
+import { useBack } from "../phone/nav";
 import { openSetup, openUsage } from "../windows";
 import { usagePick } from "../usage/usage";
 import { fmtCount, SOCIAL } from "../usage/socialStats";
@@ -134,10 +137,10 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
   const [deleting, setDeleting] = useState(false);
   const [tray, setTray] = useState<"closed" | "actions" | "confirm">("closed");
   const [more, setMore] = useState(false), [note, setNote] = useState("");
-  const moreBtn = useRef<HTMLButtonElement>(null), formEl = useRef<HTMLDivElement>(null);
-  const { renderedTray, trayWrapRef, trayInnerRef } = useTrayMotion(tray, inner =>
+  const small = phone.use(), moreBtn = useRef<HTMLButtonElement>(null), formEl = useRef<HTMLDivElement>(null);
+  const { renderedTray, trayWrapRef, trayInnerRef } = useTrayMotion(small ? "closed" : tray, inner =>
     Math.max(100, window.innerHeight - inner.getBoundingClientRect().top - 16), "weighted");
-  const menu = tray !== "closed", sure = renderedTray === "confirm";
+  const menu = tray !== "closed", shown = small ? tray : renderedTray, sure = shown === "confirm";
   useEffect(() => { setTray("closed"); setMore(false); setNote(""); }, [c.id]);
   useEffect(() => {
     if (!menu) return;
@@ -150,7 +153,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
     return listen(document, "pointerdown focusin", away, true);
   }, [menu]);
   useEffect(() => {
-    if (!menu || renderedTray !== tray) return;
+    if (!menu || small || renderedTray !== tray) return;
     const first = sure ? ".sh-keep" : "[role=menuitem]";
     trayInnerRef.current?.querySelector<HTMLElement>(first)?.focus({ preventScroll: true });
   }, [tray, renderedTray]);
@@ -158,6 +161,7 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
     setTray("closed");
     if (refocus) moreBtn.current?.focus({ preventScroll: true });
   };
+  useBack(menu, () => closeMenu(false));
   const menuKey = (e: KeyboardEvent) => {
     if (!menu) return;
     const all = [...(trayInnerRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled)") || [])], i = all.indexOf(e.target as HTMLElement);
@@ -232,6 +236,24 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
     : "Scheduled" + (posts.failed.length ? ` · ${posts.failed.length} failed` : "");
   const others = connections.watch().items.some((a) => connectionReady(a) && !posts.all.some((x) => x.account === connectionId(a) && x.status !== "failed"));
 
+  const offers = shown !== "closed" && (sure ?
+    <div class="sb-view sh-sure" key="confirm" role="alertdialog" aria-labelledby="sh-question">
+      <p id="sh-question">{readOnly ? "Remove “"+name+"” from Shorts on this device?" : "Delete “"+name+"”?"} {posts.scheduled.length ? "Its scheduled posts are cancelled. " : ""}{posts.posted.length ? "Posts already live stay on their accounts." : ""}</p>
+      <div class="act">
+        <button type="button" class="pill sm sh-keep" disabled={deleting} onClick={() => setTray("actions")}>Keep</button>
+        <button type="button" class="pill sm danger" disabled={deleting} onClick={() => void remove()}>{readOnly ? "Remove" : "Delete"}</button>
+      </div>
+    </div> :
+    <div class="sb-view" key="actions" role="menu" aria-label={"Actions for " + name}>
+      <div class="pm-top-row">
+        <button type="button" class="pm-add-pill" role="menuitem" onClick={() => void download()}>{IcoDown}<span>Download</span></button>
+        {!readOnly && !small && <button type="button" class="pm-all-btn" role="menuitem" onClick={() => void reveal()}>{IcoFolder}<span>Show in folder</span></button>}
+      </div>
+      {!readOnly && chatKnown(c.agent) && <button type="button" class="pa-act" role="menuitem" onClick={toChat}>{IcoChat}<span>Open chat</span></button>}
+      {!readOnly && state !== "ready" && <button type="button" class="pa-act" role="menuitem" disabled={!others} title={others ? undefined : "It is on every connected account"} onClick={another}>{IcoSend}<span>Post to another account</span></button>}
+      <button type="button" class="pa-act danger sh-danger" role="menuitem" onClick={() => setTray("confirm")}>{IcoBin}<span>{readOnly ? "Remove…" : "Delete…"}</span></button>
+    </div>);
+
   return (
     <aside class="sh-ins" aria-label={name} data-id={c.id} data-state={state}>
       <header class="sh-ins-head" onKeyDown={menuKey}>
@@ -252,27 +274,12 @@ export function Inspector({ c, posts, preset, details, showDetails, close }: {
             <button type="button" class="icon sh-close" aria-label="Close short" title="Close short" onClick={close}>{IcoClose}</button>
           </div>
           <div class="sb-tray-wrap" ref={trayWrapRef} inert={!menu}>
-            <div id="sh-menu" class="sb-tray-inner sh-menu" ref={trayInnerRef}>
-              {renderedTray !== "closed" && (sure ?
-                <div class="sb-view sh-sure" key="confirm" role="alertdialog" aria-labelledby="sh-question">
-                  <p id="sh-question">{readOnly ? "Remove “"+name+"” from Shorts on this device?" : "Delete “"+name+"”?"} {posts.scheduled.length ? "Its scheduled posts are cancelled. " : ""}{posts.posted.length ? "Posts already live stay on their accounts." : ""}</p>
-                  <div class="act">
-                    <button type="button" class="pill sm sh-keep" disabled={deleting} onClick={() => setTray("actions")}>Keep</button>
-                    <button type="button" class="pill sm danger" disabled={deleting} onClick={() => void remove()}>{readOnly ? "Remove" : "Delete"}</button>
-                  </div>
-                </div> :
-                <div class="sb-view" key="actions" role="menu" aria-label={"Actions for " + name}>
-                  <div class="pm-top-row">
-                    <button type="button" class="pm-add-pill" role="menuitem" onClick={() => void download()}>{IcoDown}<span>Download</span></button>
-                    {!readOnly && <button type="button" class="pm-all-btn" role="menuitem" onClick={() => void reveal()}>{IcoFolder}<span>Show in folder</span></button>}
-                  </div>
-                  {!readOnly && chatKnown(c.agent) && <button type="button" class="pa-act" role="menuitem" onClick={toChat}>{IcoChat}<span>Open chat</span></button>}
-                  {!readOnly && state !== "ready" && <button type="button" class="pa-act" role="menuitem" disabled={!others} title={others ? undefined : "It is on every connected account"} onClick={another}>{IcoSend}<span>Post to another account</span></button>}
-                  <button type="button" class="pa-act danger sh-danger" role="menuitem" onClick={() => setTray("confirm")}>{IcoBin}<span>{readOnly ? "Remove…" : "Delete…"}</span></button>
-                </div>)}
+            <div id={small ? undefined : "sh-menu"} class="sb-tray-inner sh-menu" ref={trayInnerRef}>
+              {!small && offers}
             </div>
           </div>
         </div>
+        {small && <Drop open={menu} shut={() => closeMenu(false)} id="sh-menu" kind={tray}><div class="sky-panel"><DropHead mark={<DropMark>{IcoMore}</DropMark>} title={name} sub={status} />{offers}</div></Drop>}
       </header>
       <div class="sh-ins-body" key={c.id}>
         <div class="sh-watch" hidden={details} inert={details}>

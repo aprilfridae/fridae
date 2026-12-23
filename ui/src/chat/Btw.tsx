@@ -350,7 +350,7 @@ export function BtwCard({ p, hide }: { p: any; hide: boolean }) {
   }, [open, p?.id]);
 
   return (
-    <Sprout open={open} id="btw-wrap" cls="btw">
+    <Sprout open={open} id="btw-wrap" cls="btw" shut={() => { closeBtw(p); }}>
       <div class="btw-card" role="region" aria-label="Side questions">
         <div class="btw-head">
           <span class="btw-title">By the way</span>

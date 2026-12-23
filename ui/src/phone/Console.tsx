@@ -1,5 +1,5 @@
 /* The bar at the foot of a phone: one box of glass with what can be done in the place in front (search the chats, pick a
-   map or an AI) over the dock and the round button for a new chat. What it opens grows up out of it. When a chat comes
+   map or an AI) over the dock and the round button for a new chat. What it opens drops from the top. When a chat comes
    up the message box takes its place: the same box, with its round button where this one's was (Phone.tsx). */
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
@@ -45,10 +45,9 @@ export function Console({ off }: { off: boolean }) {
   useEffect(() => { H.slideMark?.(seg.current); }, [here, shorts]);
   return <>
     <div class="ph-shade" aria-hidden="true" />
-    <div class={"sb-dim ph-dim" + (open ? " on" : "")} aria-hidden="true" onMouseDown={shut} />
     <div class="ph-foot" inert={off}>
       <Update />
-      <div id="sb-morph" class={"sb-morph ph-bar" + (open ? " open" : "")}>
+      <div id="sb-morph" class="sb-morph ph-bar">
         <ProjectBar up={(search) => <div class="ph-tools" key={here}>{here === "chats" ? search : <Tools here={here} />}</div>} />
         <div class="ph-dock">
           <nav class="seg foot-seg" ref={seg} aria-label="Where you are">

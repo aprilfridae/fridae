@@ -104,10 +104,8 @@ html.phone #su-nav .sf-results small { font-size: 13px; }
 .ph-foot { position: absolute; z-index: 20; inset: auto 0 0; display: grid; gap: 10px; padding: 0 var(--ph-r) var(--ph-b) var(--ph-l); pointer-events: none; }
 .ph-shade { position: absolute; z-index: 17; inset: auto 0 0; height: calc(var(--foot) + 14px); pointer-events: none; background: linear-gradient(to top, var(--bg) 42%, transparent); }
 .ph-foot > * { pointer-events: auto; width: 100%; max-width: 800px; margin-inline: auto; }
-.ph-dim.ph-dim { z-index: 18; }
 .ph-foot > .upd { width: auto; height: 42px; padding: 0 22px; font-size: 14.5px; }
 .ph-bar { border-radius: var(--r-l); }
-.ph-bar.open { box-shadow: var(--shadow-pop); }
 .ph-tools { min-height: 47px; border-bottom: 1px solid var(--line); animation: fade var(--t-mid) ease; }
 html.phone .sb-bar { min-height: 46px; padding: 0 5px 0 12px; gap: 8px; }
 html.phone .sb-search { height: 46px; gap: 10px; padding: 0; }
@@ -142,9 +140,7 @@ html.ph-keys .ph-tools { border-bottom-color: transparent; }
 .ph-ghost .ph-bar { background: none; border-color: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
 .ph-ghost .ph-tools { border-color: transparent; }
 
-/* what grows out of it, upwards */
-.ph-bar .sb-tray-wrap { box-shadow: inset 0 -1px var(--line); }
-.ph-bar .sb-tray-inner { padding: 8px; border: 0; }
+/* the menus of the lists */
 html.phone .pm-top-row { gap: 8px; padding-bottom: 8px; margin-bottom: 6px; }
 html.phone :is(.pm-all-btn, .pm-add-pill) { height: 42px; border-radius: 10px; font-size: 15px; gap: 8px; }
 html.phone .pm-all-btn svg { width: 17px; height: 17px; }
@@ -181,11 +177,56 @@ html.phone .menu.ctx .menu-sub { padding: 0 12px 6px; font-size: 13px; }
 html.phone .menu.ctx .menu-in { width: calc(100% - 16px); height: 44px; margin: 4px 8px; padding: 0 12px; border-radius: 10px; }
 
 /* a line about something that just happened, over the bar or at the foot of a page */
-.ph-notes { position: absolute; z-index: 62; inset: auto 0 calc(var(--ph-b) + 4px); padding: 0 var(--ph-r) 0 var(--ph-l); pointer-events: none; }
-.ph-notes.over { bottom: calc(var(--bar-h) + var(--ph-b) + 10px); }
+.ph-notes { position: fixed; z-index: 62; inset: var(--ph-y, 0px) 0 auto; display: grid; align-items: end; width: 100%; max-width: none; height: var(--ph-h, 100dvh); max-height: none; margin: 0; border: 0; color: inherit; background: none; overflow: hidden; padding: 0 var(--ph-r) calc(var(--ph-b) + 4px) var(--ph-l); pointer-events: none; }
+.ph-notes.over { padding-bottom: calc(var(--bar-h) + var(--ph-b) + 10px); }
 html.phone .side-undo { position: relative; inset: auto; min-height: 50px; padding: 0 6px 0 16px; font-size: 14.5px; }
 html.phone .side-undo.note { padding: 12px 16px; }
 html.phone .side-undo-b { height: 40px; padding: 0 12px; font-size: 14.5px; }
+
+/* --- what a button opens: it drops from the top edge and covers the screen (Drop.tsx) --- */
+.ph-drop { position: fixed; z-index: 80; inset: var(--ph-y, 0px) 0 auto; width: 100%; max-width: none; height: var(--ph-h, 100dvh); max-height: none; margin: 0; padding: 0; border: 0; overflow: hidden; color: var(--text); background: none; font: 400 14px/1.5 var(--sans); text-align: left; pointer-events: none; --drop-foot: calc(24px + var(--ph-b)); --drop-bg: var(--bg); }
+.ph-drop.on { pointer-events: auto; }
+.ph-drop::backdrop { display: none; }
+.drop-dim { position: absolute; inset: 0; background: var(--bg); opacity: 0; }
+.drop-panel { outline: 0; position: absolute; inset: 0 0 var(--drop-foot); will-change: transform; }
+html.phone .ph-drop .hf-glass { top: 0; bottom: -24px; background: var(--bg); -webkit-backdrop-filter: none; backdrop-filter: none; } /* nothing shows through what is read */
+.drop-clip, .drop-still { position: absolute; inset: 0; }
+.drop-clip { overflow: hidden; }
+.drop-in { position: absolute; inset: 0; overflow: hidden auto; overscroll-behavior: none; -webkit-overflow-scrolling: touch; scrollbar-width: none; animation: fade var(--t-mid) ease; }
+.drop-in::-webkit-scrollbar { display: none; }
+.ph-drop .hf-foot { top: calc(100% - 1px); left: calc(50% - 46px); width: 92px; height: 24px; opacity: 1; pointer-events: auto; color: var(--text); }
+.ph-drop .hf-foot::after { content: ""; position: absolute; inset: -14px -140px -24px; }
+.drop-in > .sky-panel { box-sizing: border-box; max-width: calc(800px + var(--ph-l) + var(--ph-r)); min-height: 100%; max-height: none; margin: 0 auto; padding: calc(var(--ph-t) + 4px) max(0px, calc(var(--ph-r) - 12px)) 18px max(0px, calc(var(--ph-l) - 12px)); overflow: visible; }
+.ph-drop .sky-title { max-width: calc(76% - 52px); }
+.ph-drop .sky-title h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 25px; }
+.ph-drop .sky-art canvas { -webkit-mask-image: linear-gradient(90deg, transparent 60%, black 91%, transparent); mask-image: linear-gradient(90deg, transparent 60%, black 91%, transparent); }
+/* their rows have the whole width, and the height of a thumb */
+.ph-drop :is(.pop-in, .pop-in > *) { width: 100%; max-width: none; }
+#pop-wrap.ph-drop .menu, .ph-drop .menu, html.phone .ph-drop .composer .picker { position: static; width: 100%; max-height: none; padding: 0 12px; overflow: visible; }
+html.phone .ph-drop.pop .menu:not(.picker) { padding: 0; }
+html.phone .ph-drop .menu :is(.opt, .switch) { width: 100%; min-height: 54px; padding: 8px 12px; }
+html.phone .ph-drop :is(.opt b, .menu .switch .swl) { font-size: 16px; }
+html.phone .ph-drop .menu hr { margin: 6px 12px; }
+html.phone .ph-drop .chat-settings .ps-name > span { -webkit-line-clamp: 3; }
+.ph-drop .chat-settings .sky-title { max-width: calc(66% - 52px); } /* its pencil stands clear of the moon */
+.ph-drop .chat-jobs > strong:first-child { display: none; }
+html.phone .ph-drop .sh-sure { font-size: 16px; line-height: 23px; }
+html.phone .ph-drop .sh-sure .pill { height: 44px; padding: 0 20px; font-size: 15px; }
+.ph-drop .mc-q { padding: 2px 12px 10px; }
+html.phone .ph-drop .menu.ctx button { min-height: 50px; height: auto; font-size: 16px; }
+html.phone .ph-drop :is(.pm-row, .pa-act, .nc-proj-pill) { height: 52px; font-size: 16px; color: var(--text); }
+html.phone .ph-drop .pk-ais { position: sticky; z-index: 2; top: 0; margin: 0 0 6px; background: var(--drop-bg); }
+html.phone .ph-drop .pk-m { min-height: 50px; }
+html.phone .ph-drop .pk-effort { position: sticky; z-index: 2; bottom: 0; padding-bottom: 14px; background: var(--drop-bg); }
+html.phone .ph-drop .chat-settings:has(.chat-jobs) { padding-inline: max(12px, var(--ph-r)); overflow: visible; max-height: none; }
+.ph-drop .sb-view { padding: 0 12px; }
+.ph-drop .sb-view > .sky-heading { margin: 0 -12px; }
+.ph-drop .sb-view > .sf-search { margin: 0 0 10px; }
+.ph-drop .pd-btn.quiet:not(.chat-setting-actions *) { min-height: 44px; padding: 0 12px; font-size: 14.5px; }
+
+/* where a finger that slides along tabs is */
+html.phone :is(.wg-tab, .foot-seg button, .pk-ai, .pk-er, .pa-cat-seg button).ph-at { color: var(--text); }
+html.phone :is(.foot-seg, .pk-ais, .pa-cat-seg) { touch-action: pan-y; }
 
 /* --- the bar over a screen --- */
 html.phone .stage > .top, html.phone .st-head { height: var(--top-h); gap: 4px; padding: var(--ph-t) calc(var(--ph-r) - 8px) 0 calc(var(--ph-l) - 8px); }
@@ -459,7 +500,6 @@ html.phone .dlg .act .pill { width: 100%; height: 44px; font-size: 15px; }
   html.phone { --bar-h: 56px; }
   .ph-bar { display: flex; flex-wrap: wrap; align-items: center; }
   .ph-bar > .ph-tools { display: contents; }
-  .ph-bar .sb-tray-wrap { flex: 1 0 100%; }
   .ph-bar :is(.sb-bar, .ph-tools > .wg-tabs) { flex: 1 1 200px; min-width: 0; }
   .ph-bar > .ph-dock { flex: 0 0 380px; }
   html.phone .composer .pk-er-list { overflow-y: auto; }

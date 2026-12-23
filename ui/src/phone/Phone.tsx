@@ -9,13 +9,15 @@ import { closeProject, pd, stripOpen } from "../project/strip";
 import { List } from "../sidebar/List";
 import { RenameBox } from "../sidebar/Rename";
 import { SettleNotice } from "../sidebar/SettleNotice";
+import { settling, sideNote } from "../sidebar/org";
 import { PhoneHead } from "../sidebar/SideHead";
 import { NavList } from "../settings/NavList";
 import { resolvePage, showPage } from "../settings/state";
 import { Console, settingsFind } from "./Console";
 import { phoneSettings } from "./link";
 import { phone } from "./mode";
-import { items, move, partOf, tab, topOf, useBack, type Tab } from "./nav";
+import { useGestures, type Slide } from "./gestures";
+import { back as goBack, items, move, partOf, tab, topOf, useBack, type Tab } from "./nav";
 
 const one = (q: string) => document.querySelector<HTMLElement>(q);
 /* The parts of the page a place or a screen is made of. */
@@ -77,6 +79,35 @@ function join(coming: boolean, ms: number, w: number) {
   return { anims, undo: () => { stage.classList.remove("ph-join"); bar.parentElement!.classList.remove("ph-ghost"); } };
 }
 
+/* A finger that goes to the right takes the screen along, and what is under it comes into view. `at` is how far it is. */
+let at = 0;
+const beneath = () => partsOf(partOf(topOf(items.get().slice(0, -1))), was);
+const push = (over: HTMLElement[], under: HTMLElement[], px: number) => {
+  const p = px / Math.max(1, over[0]?.offsetWidth || 1);
+  over.forEach((el) => { el.style.transform = px ? `translateX(${px}px)` : ""; });
+  under.forEach((el) => { el.style.transform = px ? `translateX(${-22 * (1 - p)}%)` : ""; el.style.opacity = px ? String(0.4 + 0.6 * p) : ""; });
+};
+const slide: Slide = {
+  ready: () => !!front && front !== "root" && !playing.length && !!items.get().at(-1)?.screen,
+  by(px) {
+    const over = partsOf(front, was), under = beneath();
+    if (over.some((el) => under.includes(el))) return; // the map is under its chat on the same stage
+    if (!at && px) { over.forEach((el) => { el.style.zIndex = "43"; }); place([...under, ...over], over); }
+    push(over, under, at = Math.max(0.01, px));
+  },
+  done(go) {
+    if (go) { goBack(); return; }
+    if (!at) return;
+    const over = partsOf(front, was), under = beneath(), from = at, mine = ++turn;
+    push(over, under, at = 0);
+    if (still()) { rest(); return; }
+    const how = { duration: 240, easing: EASE }, p = from / Math.max(1, over[0].offsetWidth);
+    const all = playing = [...over.map((el) => el.animate([{ transform: `translateX(${from}px)` }, { transform: "none" }], how)),
+      ...under.map((el) => el.animate([{ transform: `translateX(${-22 * (1 - p)}%)`, opacity: 0.4 + 0.6 * p }, { transform: "translateX(-22%)", opacity: 0.4 }], how))];
+    void Promise.allSettled(all.map((a) => a.finished)).then(() => { if (playing === all) playing = []; if (mine === turn) rest(); all.forEach((a) => anew((a.effect as KeyframeEffect).target as HTMLElement)); });
+  },
+};
+
 function arrange(here: Tab) {
   const top = topOf(), part = partOf(top), to = partsOf(part, here), chat = top?.k === "chat" || wasChat;
   wasChat = top?.k === "chat";
@@ -92,14 +123,17 @@ function arrange(here: Tab) {
   /* the map is drawn on the same stage as the chat that opens from it: nothing slides, and the bars change over it */
   const same = from.some((el) => to.includes(el));
   front = part; was = here;
+  /* a screen that was pushed off goes on from where the finger let go of it, with its own bar */
+  const pushed = back ? at : 0, w = from[0]?.offsetWidth || 1, p = pushed / w;
+  if (at) { every().forEach((el) => { el.style.transform = el.style.opacity = ""; }); at = 0; }
   if (move.quick || still() || (same && !chat)) { rest(); return; }
   (back ? from : to).forEach((el) => { el.style.zIndex = same ? "" : "43"; });
   place([...from, ...to], to);
-  const ms = back ? 320 : 380, how = { duration: ms, easing: EASE, fill: "both" as const };
-  const over = back ? from : to, under = back ? to : from, bar = chat ? join(!back, ms, same ? 0 : one(".stage")!.offsetWidth) : null;
+  const ms = back ? Math.round(320 - 160 * p) : 380, how = { duration: ms, easing: EASE, fill: "both" as const };
+  const over = back ? from : to, under = back ? to : from, bar = chat && !pushed ? join(!back, ms, same ? 0 : one(".stage")!.offsetWidth) : null;
   playing = same ? [...fade(document.querySelectorAll(".ph-sky, .ph-shade"), back, 200), ...(bar?.anims || fade(document.querySelectorAll(".ph-tools, .ph-bar .foot-seg"), back, 200))] : [
-    ...over.map((el) => el.animate(back ? [{ transform: "none" }, { transform: "translateX(100%)" }] : [{ transform: "translateX(100%)" }, { transform: "none" }], how)),
-    ...under.map((el) => el.animate(back ? [{ transform: "translateX(-22%)", opacity: 0.4 }, { transform: "none", opacity: 1 }] : [{ transform: "none", opacity: 1 }, { transform: "translateX(-22%)", opacity: 0.4 }], how)),
+    ...over.map((el) => el.animate(back ? [{ transform: `translateX(${pushed}px)` }, { transform: "translateX(100%)" }] : [{ transform: "translateX(100%)" }, { transform: "none" }], how)),
+    ...under.map((el) => el.animate(back ? [{ transform: `translateX(${-22 * (1 - p)}%)`, opacity: 0.4 + 0.6 * p }, { transform: "none", opacity: 1 }] : [{ transform: "none", opacity: 1 }, { transform: "translateX(-22%)", opacity: 0.4 }], how)),
     ...(bar?.anims || []),
   ];
   const all = playing;
@@ -123,7 +157,11 @@ function SettingsTab({ open }: { open: boolean }) {
 export function Phone() {
   const on = phone.use(), here = tab.use(), list = items.use(), part = partOf(topOf(list));
   const first = useStore((s) => !!s.status.first_run || s.wizardPreview), panel = pd.use().open, strip = stripOpen.use();
+  /* a line about something is over whatever has opened since the last one */
+  const notes = useRef<HTMLDivElement>(null), said = sideNote.use().n + settling.use().n;
+  useEffect(() => { const el = notes.current; if (el?.matches(":popover-open")) el.hidePopover(); el?.showPopover?.(); }, [on, said]);
   useBack(on && panel && !strip, closeProject);
+  useGestures(on, slide);
   useLayoutEffect(() => {
     if (!on) { front = ""; every().forEach((el) => { el.classList.remove("ph-front", "ph-place"); el.style.zIndex = ""; if (el.matches(".stage")) el.inert = false; }); return; }
     /* Settings and Stats are drawn by the app a moment after they are asked for */
@@ -144,6 +182,6 @@ export function Phone() {
     </div>
     <div class="ph-sky"><PhoneHead /></div>
     <Console off={part !== "root" || first} />
-    <div class={"ph-notes" + (part === "root" ? " over" : "")}><SettleNotice /></div>
+    <div class={"ph-notes" + (part === "root" ? " over" : "")} ref={notes} popover="manual"><SettleNotice /></div>
   </>;
 }

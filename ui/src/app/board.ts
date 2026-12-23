@@ -467,6 +467,23 @@ function bdOpen(on: boolean) {
   }
 }
 
+/** A finger that brings a phone's board in or sends it off (phone/gestures.ts). */
+export const boardPull = {
+  ready: () => { const b = docEl("board"); return !!b && !b.hidden; },
+  open: () => bdMetrics.open,
+  by(d: number) {
+    const s = bdSpring, t = bdMetrics;
+    cancelAnimationFrame(s.raf); s.raf = 0; s.running = false; s.arrived = false; s.side = 0;
+    s.w = clamp((t.open ? t.panelW : t.tabW) - d, t.tabW, t.panelW);
+    s.h = Math.min(TAB_W, t.H) + (t.H - Math.min(TAB_W, t.H)) * clamp((s.w - t.tabW) / Math.max(1, t.panelW - t.tabW) * 1.6);
+    bdDraw();
+  },
+  done(d: number, speed: number) {
+    const was = bdMetrics.open, way = was ? 1 : -1, go = d * way > 0 && (speed * way > 0.3 || (speed * way > -0.2 && d * way > 110));
+    if (go) bdOpen(!was); else bdSync(true);
+  },
+};
+
 export const overPage = () => hasOpenModal() || !!document.querySelector(".dlg-wrap:not([hidden]), #light.on, .pal[aria-modal=true]");
 export const takesFiles = () => app.view === "chat" && !overPage();
 const addFile = (file: File) => fridaeApp().chat.addFile(file);

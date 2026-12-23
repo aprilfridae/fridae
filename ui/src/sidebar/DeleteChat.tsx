@@ -6,6 +6,7 @@ import { host } from "../host";
 import { onPhone } from "../phone/mode";
 import { leaveChat, leftChat, useBack } from "../phone/nav";
 import { fullName } from "../phone/said";
+import { useFlick } from "../phone/touch";
 import { chatOf, rowOf } from "./ProjectMenu";
 
 export function ModalShell({
@@ -15,7 +16,9 @@ export function ModalShell({
   onClose: () => void; onConfirm: () => void; wrapRef: RefObject<HTMLDivElement>;
   getStops: (el: HTMLElement) => (HTMLElement | null)[]; children: ComponentChildren;
 }) {
+  const dlg = useRef<HTMLDivElement>(null);
   useBack(on, onClose);
+  useFlick(dlg, on && !busy, onClose);
   const keys = (ev: KeyboardEvent) => {
     ev.stopPropagation();
     if (ev.key === "Escape") { ev.preventDefault(); onClose(); return; }
@@ -28,7 +31,7 @@ export function ModalShell({
   };
   return (
     <div class="dlg-wrap" id={id} ref={wrapRef} hidden={!on} onKeyDown={keys} onMouseDown={(ev) => { if (ev.target === wrapRef.current) onClose(); }}>
-      <div class="dlg" role="dialog" aria-modal="true" aria-labelledby={id + "-h"} aria-describedby={descId}>
+      <div class="dlg" ref={dlg} role="dialog" aria-modal="true" aria-labelledby={id + "-h"} aria-describedby={descId}>
         <h2 id={id + "-h"}>{title}</h2>
         {children}
         <p class="rv-err" id={id + "-err"}>{err}</p>

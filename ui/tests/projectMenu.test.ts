@@ -23,6 +23,8 @@ class Node {
   closest() { return null; }
   addEventListener() {}
   removeEventListener() {}
+  contains() { return true; }
+  querySelector() { return null; }
   get text(): string { return this.data + this.childNodes.map((c) => c.text).join(""); }
   all(is: (n: Node) => boolean): Node[] { return this.childNodes.flatMap((c) => [...(is(c) ? [c] : []), ...c.all(is)]); }
 }
@@ -30,8 +32,10 @@ const page = {
   createElementNS: (ns: string, name: string) => new Node(name, ns),
   createTextNode: (text: string) => Object.assign(new Node(), { nodeType: 3, data: String(text) }),
 };
-Object.assign(document, page);
-Object.assign(globalThis, { requestAnimationFrame: () => 0, cancelAnimationFrame: () => {}, innerHeight: 844 });
+const deaf = { addEventListener() {}, removeEventListener() {} };
+Object.assign(document, page, deaf);
+Object.assign(window, deaf);
+Object.assign(globalThis, { requestAnimationFrame: () => 0, cancelAnimationFrame: () => {}, innerHeight: 844, matchMedia: () => ({ matches: true, ...deaf }), IntersectionObserver: class { observe() {} disconnect() {} }, ResizeObserver: class { observe() {} disconnect() {} } });
 
 const projects = [{ path: "/work/tide", name: "Tidewater" }, { path: "/work/isles", name: "Lantern Isles" }];
 const cls = (n: Node) => (n.at.class || "").split(" ");
@@ -68,7 +72,7 @@ test("All projects is highlighted when it is picked, with no tick either", () =>
 });
 
 function phoneBar(up?: (search: any) => any) {
-  const root = new Node("div"), named = ["sb-tray-wrap", "sb-bar", "tools"];
+  const root = new Node("div"), named = ["ph-drop", "sb-tray-wrap", "sb-bar", "tools"];
   render(h(ProjectBar, { up }), root as any);
   try {
     return {
@@ -79,13 +83,13 @@ function phoneBar(up?: (search: any) => any) {
   } finally { render(null, root as any); }
 }
 
-test("in a phone's bar the tray stands over the search field, and New chat is the bar's own button", () => {
+test("on a phone the projects drop down over the screen instead of growing out of the search, and New chat is the bar's own button", () => {
   store.set({ projects } as any); setProjectScope(ALL_PROJECTS); openSidebarTray("projects");
   assert.deepEqual(phoneBar(), { order: ["sb-bar", "sb-tray-wrap"], asks: 1, picks: [] });
-  assert.deepEqual(phoneBar((search) => search), { order: ["sb-tray-wrap", "sb-bar"], asks: 0, picks: [] });
+  assert.deepEqual(phoneBar((search) => search), { order: ["ph-drop", "sb-bar"], asks: 0, picks: [] });
 });
 
 test("New chat can ask for a project in places without the search, such as the map", () => {
   store.set({ projects } as any); setProjectScope(ALL_PROJECTS); openSidebarTray("newchat");
-  assert.deepEqual(phoneBar(() => h("div", { class: "tools" })), { order: ["sb-tray-wrap", "tools"], asks: 0, picks: ["Tidewater", "Lantern Isles"] });
+  assert.deepEqual(phoneBar(() => h("div", { class: "tools" })), { order: ["ph-drop", "tools"], asks: 0, picks: ["Tidewater", "Lantern Isles"] });
 });

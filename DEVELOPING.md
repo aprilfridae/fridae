@@ -228,23 +228,31 @@ free. In a component `phone.use()` says whether it is on one, elsewhere `onPhone
 
 - `nav.ts` - where you are: one of the dock's places (Chats, Shorts, 3D Map, Stats, Settings), screens stacked on it (a
   chat, New project, a page of Settings), and at most one thing over them. Each screen and each thing over it is one
-  step in the browser's history, so the phone's back undoes exactly one. Whatever opens over a screen (a tray, a drawer
-  of the top bar, a menu of the message box, a dialog) calls `useBack(open, close)`. Tested in
+  step in the browser's history, so the phone's back undoes exactly one. Whatever opens over a screen (a drop-down, a
+  dialog, a picture) calls `useBack(open, close)`. Tested in
   `ui/tests/phoneNav.test.ts`.
 - `link.ts` - joins that to the app. `phoneHost` wraps `host`, so `host.openChat(id)` from anywhere also shows the
   chat's screen; `link.enter` sets what the app has open behind the screen in front. The map and Shorts are drawn on
   `.stage`, as a chat is, so only one of them is there at a time.
 - `Console.tsx` - the bar at the foot: what the place in front can do (`ProjectBar up`, Settings' search, tabs for the
-  map, Stats and Shorts) over the dock and New chat. It is the sidebar's capsule (`#sb-morph`), and its trays grow up
-  out of it: projects, a project's actions, New chat, and the menu of the chat that was held (`MenuRows`).
+  map, Stats and Shorts) over the dock and New chat. It is the sidebar's capsule (`#sb-morph`).
+- `Drop.tsx` - every menu a button opens. It drops from the top edge, covers the screen and hangs the drawers' pull tab
+  over its foot. It is in the browser's top layer (`popover`), so it can stand in the component that opens it. A drawer
+  of the top bar becomes one with `whole: "a name"` (`Head.tsx`), a menu of the message box by itself
+  (`ComposerPopup`), a tray through `ProjectBar`. Start its contents with `DropHead`. A new menu goes in one too; only
+  what helps while typing (the `/` and `@` lists, side questions) stays by the keyboard.
 - `Phone.tsx` - the places and the movement between them and the screens. When a chat comes up, `join` lets the message
   box take the bar's place: the box stays still and changes height (`--rise`), and only what is in it changes. That
   works because both have the same sides, foot, corners and round button. Change one and you change the other. The width
   is 800px at most, and lists, pages and drawers keep to it on a phone on its side.
-- `touch.ts` - on a chat in the list: a hold for its menu, a swipe for Settle. On a tray or a menu (`usePullDown`): a
-  pull or a flick down folds it, and the box shrinks with the finger. `said.ts` - the line a card has there.
-- Drawers drop out of the line under the top bar and menus grow out of the message box, as everywhere. On a phone they
-  are as wide as the bar (`PullBar`, `Sprout`), and "Jump to latest" grows out of the message box, where the thumb is.
+- `touch.ts` - on a chat in the list: a hold for its menu, a swipe for Settle. `usePull` sends away what lies over the
+  page with the finger, down or up; a list in it scrolls first, and at its end only a real pull counts, not a flick.
+  `useFlick` does the same for a dialog or a note, movement included. Tested in `ui/tests/phonePull.test.ts`.
+- `gestures.ts` - the page's own: down from a top bar pulls its menu out (`hand` passes the finger on to `Drop`), right
+  on a screen goes back (`slide` in `Phone.tsx`), along tabs the highlight comes along, sideways on what they show turns
+  to the next (`PAGES`), and left on a chat brings in its swarm's board (`boardPull`). One finger does one of them. What
+  scrolls sideways under it comes first, and the outer 20px are the phone's. `picture.ts` - an opened picture.
+- `said.ts` - the line a card has in the list. "Jump to latest" grows out of the message box, where the thumb is.
 - Targets are 44px, or 36 to 40 with room around them; Enter starts a new line; nothing takes the keyboard by itself
   (`focusBox` does nothing); what would open a window on the computer is not offered.
 

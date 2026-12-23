@@ -94,22 +94,11 @@ export function useTrayMotion(tray: string, maxHeight: (inner: HTMLElement) => n
     if (!inner || renderedTray === "closed") return;
     const ro = new ResizeObserver(() => measureRef.current());
     ro.observe(inner);
-    const again = () => measureRef.current(), offs = [listen(window, "resize", again, { passive: true }), listen(window.visualViewport, "resize", again)];
-    return () => { ro.disconnect(); offs.forEach((off) => off()); };
+    const off = listen(window, "resize", () => measureRef.current(), { passive: true });
+    return () => { ro.disconnect(); off(); };
   }, [renderedTray]);
 
   useEffect(() => () => { cancelAnimationFrame(animRef.current.raf); }, []);
 
-  /** A finger that pulls the tray shut (phone/touch.ts) sets how much of it still shows; `settle` takes it on from there. */
-  const pull = {
-    by(px: number) {
-      const st = animRef.current;
-      cancelAnimationFrame(st.raf);
-      st.raf = 0; st.velocity = 0; st.h = Math.max(0, st.targetH - px);
-      if (trayWrapRef.current) trayWrapRef.current.style.height = st.h + "px";
-    },
-    settle: () => measureRef.current(),
-  };
-
-  return { renderedTray, trayWrapRef, trayInnerRef, trayRef, pull };
+  return { renderedTray, trayWrapRef, trayInnerRef, trayRef };
 }

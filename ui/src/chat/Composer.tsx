@@ -48,6 +48,8 @@ import { halt, listen, still } from "../util";
 import { Latest } from "./Head";
 import { phone } from "../phone/mode";
 import { useBack } from "../phone/nav";
+import { Drop, DropHead, DropMark } from "../phone/Drop";
+import { AddMark, ComputerMark, OptionsMark, StyleMark, TreeMark, VoiceMark } from "../phone/marks";
 
 const byId = (id: string) => document.getElementById(id);
 const closeSlash = () => { slash.on = false; slash.stash = false; poke(); };
@@ -805,7 +807,7 @@ export function Dock() {
           </div>
         </Sprout>
         {small && <Sprout open={latest && !popOn && !btwActive && !hits.length && !vn.on && !v.on} id="latest-wrap" cls="latest-sprout" kind="latest"><Latest busy={busy} /></Sprout>}
-        <ComposerPopup key={p?.id || ""} blocked={hits.length > 0} kind={popOn ? C.pop : ""}>
+        <ComposerPopup key={p?.id || ""} blocked={hits.length > 0} kind={popOn ? C.pop : ""} head={(k) => <PopHead kind={k} p={p} />}>
           {popOn && <div class="pop-in" key={C.pop}>{menu(C.pop)}</div>}
         </ComposerPopup>
       </div>
@@ -813,9 +815,27 @@ export function Dock() {
   );
 }
 
+/* What a menu is, over the menu itself, where it covers a phone's screen. */
+function PopHead({ kind, p }: { kind: string; p: any }) {
+  if (kind === "model") {
+    const { ai, chosen, eff } = choiceFor(pickerChat(p)), name = rowOf(ai, chosen)?.name;
+    return <DropHead mark={<DropMark><AiLogo ai={ai} size={24} /></DropMark>} title={name ? modelParts(ai, name)[1] : H.aiName(ai)} sub={[name && H.aiName(ai), eff?.on && effortWord(eff.on) + " effort"].filter(Boolean).join(" · ")} />;
+  }
+  const [mark, title, sub] = HEADS[kind] || HEADS.mode;
+  return <DropHead mark={<DropMark>{mark}</DropMark>} title={title} sub={sub} />;
+}
+const HEADS: Record<string, [any, string, string]> = {
+  add: [AddMark, "Add", "To your next message"],
+  mode: [OptionsMark, "Turn options", "For your next messages"],
+  machine: [ComputerMark, "Computer", "Where this chat runs"],
+  tree: [TreeMark, "Workspace", "Where this chat works"],
+  "sh-voice": [VoiceMark, "Voice", "Who reads the shorts"],
+  "sh-style": [StyleMark, "Style", "How the shorts look"],
+};
+
 // Keep a single Sprout mounted so a rejected switch retargets the picker in place.
-function ComposerPopup({ blocked, kind, children }: { blocked: boolean; kind: string; children: any }) {
-  const target = useRef<HTMLSpanElement>(null);
+function ComposerPopup({ blocked, kind, head, children }: { blocked: boolean; kind: string; head: (kind: string) => any; children: any }) {
+  const target = useRef<HTMLSpanElement>(null), small = phone.use();
   const [message, setMessage] = useState<Feedback | null>(null);
   useLayoutEffect(() => {
     return listen(target.current, "feedback", (e: CustomEvent<Feedback>) => setMessage(e.detail));
@@ -830,8 +850,9 @@ function ComposerPopup({ blocked, kind, children }: { blocked: boolean; kind: st
   const feedback = !kind && !!message && !blocked;
   return <>
     <span hidden data-composer-feedback ref={target} />
-    <Sprout open={!!kind || feedback} id="pop-wrap" cls={feedback ? "pop feedback" : "pop"} kind={kind || "feedback"} shut={kind ? closePops : undefined}>
-      {kind ? children : message && <FeedbackText text={message.text} more={message.more} />}
+    {small && <Drop open={!!kind} shut={closePops} id="pop-wrap" cls="pop" kind={kind}><div class="sky-panel">{kind && head(kind)}{children}</div></Drop>}
+    <Sprout open={(!!kind && !small) || feedback} id={small ? undefined : "pop-wrap"} cls={feedback ? "pop feedback" : "pop"} kind={(!small && kind) || "feedback"}>
+      {kind && !small ? children : message && <FeedbackText text={message.text} more={message.more} />}
     </Sprout>
   </>;
 }

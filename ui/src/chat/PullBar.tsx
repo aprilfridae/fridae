@@ -5,7 +5,9 @@ import { TabShape, drawerPaths, drawerRadius } from "./tab";
 import { stroke } from "../ui/icons";
 import { clamp, listen, still } from "../util";
 import { remember, remembered } from "../saved";
-import { onPhone } from "../phone/mode";
+import { onPhone, phone } from "../phone/mode";
+import { Drop } from "../phone/Drop";
+import { usePull } from "../phone/touch";
 
 export const TAB_W = 148, TAB_H = 16, STIFF = 380, DAMP = 30, SWAP_FADE = 140;
 const FOOT_W = 64, FOOT_H = 16, SHEET_STIFF = 580, SHEET_DAMP = 48.2;
@@ -43,6 +45,7 @@ function withFoot(w: number, h: number, at: { dx: number; dy?: number; k: number
 export type Drawer = {
   w: number; h: number | "fit"; body: any; most?: number; least?: number; lockWidth?: boolean; fill?: boolean; dim?: boolean;
   noFoot?: boolean; clip?: boolean; dismiss?(): void; stay?: string;
+  /** a name for what is in it. On a phone it covers the screen then (phone/Drop.tsx) */ whole?: string;
 } | null;
 
 const reaches = new Map<HTMLElement, number>();
@@ -79,6 +82,8 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
   const tab = useRef<HTMLButtonElement>(null), box = useRef<HTMLDivElement>(null), dimEl = useRef<HTMLDivElement>(null);
   const sayEl = useRef<HTMLSpanElement>(null), foot = useRef<HTMLButtonElement>(null), leaveBox = useRef<HTMLDivElement>(null);
   const menu = useRef(false);
+  const whole = phone.use() && drawer?.whole ? drawer : null;
+  if (whole) drawer = null;
 
   const ps = pal.use(), P = palView.Body;
   if (ps.open && ps.host === keep && P) drawer = { w: 660, h: "fit", most: 560, fill: true, dim: true, dismiss: () => closePalette(true), body: <P drawer /> };
@@ -303,6 +308,16 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
   useEffect(() => () => { watched.current?.ro.disconnect(); watched.current = null; }, []);
   useEffect(() => { runRef.current(); }, [out]);
 
+  /* a phone's small ones (a line of news, Find) go back up with the finger */
+  usePull(box, open && !!drawer?.dismiss, {
+    by(px) {
+      cancelAnimationFrame(raf.current); running.current = false;
+      Object.assign(size.current, { h: Math.max(TAB_H * 0.6, want().h - px), vh: 0, vw: 0 });
+      drawRef.current();
+    },
+    done: (away) => { if (away) live.current?.dismiss?.(); else runRef.current(); },
+  }, true);
+
   const fold = () => {
     const v = !out; outRef.current = v; setOut(v); setMoving(true);
     clearTimeout(foldT.current); foldT.current = window.setTimeout(() => setMoving(false), 320);
@@ -329,6 +344,7 @@ export function PullBar({ keep, what, bar, cls, hideTab, drawer, children }: {
       </button>}
       <button class="hf-foot" ref={foot} tabIndex={-1} inert aria-hidden="true" aria-label="Close" title="Close" onClick={() => live.current?.dismiss?.()}>{UP}</button>
       {lv && <div key={"lv:" + bodyKey(lv.d.body.type)} class={"hf-drawer" + (lv.d.fill ? " fill" : "")} ref={leaveBox} inert>{lv.d.body}</div>}
+      <Drop open={!!whole} shut={() => whole?.dismiss?.()} kind={whole?.whole}>{whole?.body}</Drop>
       {body && <div key={bodyId} class={"hf-drawer" + (now?.fill ? " fill" : "")} ref={box} inert={!drawer}>{body}</div>}
     </div>
   );

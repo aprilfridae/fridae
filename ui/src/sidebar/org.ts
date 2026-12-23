@@ -147,6 +147,8 @@ export function holdSettle(on: boolean) {
   clearTimeout(settleTimer);
   if (!on) settleTimer = window.setTimeout(commit, UNDO_MS);
 }
+/** Flicked away on a phone: what it says is done now. */
+export const settleNow = () => { clearTimeout(settleTimer); commit(); };
 window.addEventListener("pagehide", commit);
 
 /** Every hand-made group's name in use, for "Add to group…". */

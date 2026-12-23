@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { holdSettle, settling, sideNote, undoSettle } from "./org";
+import { holdSettle, settleNow, settling, sideNote, undoSettle } from "./org";
+import { useFlick } from "../phone/touch";
 
 const NOTE_MS = 4500;
 
@@ -20,8 +21,10 @@ export function SettleNotice() {
     holdSettle(h);
     if (!live && noteOn) { clearTimeout(timer.current); if (!h) wait(); }
   };
+  const box = useRef<HTMLDivElement>(null);
+  useFlick(box, on, () => { if (live) settleNow(); setNoteOn(false); });
   return (
-    <div class={"side-undo" + (last.current.undo ? "" : " note") + (on ? " on" : "")} role="status" aria-live="polite" inert={!on}
+    <div ref={box} class={"side-undo" + (last.current.undo ? "" : " note") + (on ? " on" : "")} role="status" aria-live="polite" inert={!on}
       onPointerEnter={() => hold(true)} onPointerLeave={() => hold(false)} onFocusIn={() => hold(true)} onFocusOut={() => hold(false)}>
       <span class="side-undo-t">{last.current.text}</span>
       {last.current.undo && <button type="button" class="side-undo-b" onClick={undoSettle}>Undo</button>}

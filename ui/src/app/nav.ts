@@ -323,7 +323,7 @@ sayTip.setAttribute("role", "status");
 let sayTimer: any = 0;
 
 /* A phone with something else than a chat in front says it at the foot of the screen, where the list says its own. */
-const elsewhere = () => onPhone() && !showsChat();
+const elsewhere = () => onPhone() && (!showsChat() || !!document.querySelector(".ph-drop.on")); // a drop-down covers the chat
 
 export function say(text: string, more?: HTMLElement) {
   if (elsewhere()) { saySide(text); return; }

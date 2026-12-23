@@ -32,6 +32,7 @@ import { RunningServersPill } from "../project/scripts";
 import { later } from "../ui/later";
 import { make } from "../ui/dom";
 import { phone } from "../phone/mode";
+import { DropHead, DropMark } from "../phone/Drop";
 import { BackButton } from "../phone/BackButton";
 import { home, leaveChat, showsChat, useBack } from "../phone/nav";
 import { fullName } from "../phone/said";
@@ -45,7 +46,7 @@ const headerTriggers = "#b-proj, #b-chat-settings, #chat-changes";
 
 const ChatJobs = later(() => import("./ChatJobs").then((m) => m.ChatJobs));
 const showJobs = () => ChatJobs.first(() => stripOpen.set("jobs"));
-function toggleStrip(which: "chat" | "project" = "project") {
+export function toggleStrip(which: "chat" | "project" = "project") {
   if (stripOpen.get() === which) {
     closeProject();
     return;
@@ -404,10 +405,12 @@ export function ChatHead() {
         lockWidth: true,
         clip: true,
         noFoot: true,
+        whole: actOpen,
         stay: headerTriggers,
         dismiss: close,
         body: actOpen === "project" && hasProject ? <ProjectStrip /> : actOpen === "jobs" && p ? (
           <ChatSettings>
+            {small && <DropHead mark={<DropMark><ActionIcon path="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18M12 7v5l3 2" /></DropMark>} title="Scheduled jobs" sub={fullName(p.id, p.name)} />}
             <button class="pd-btn quiet" onClick={() => stripOpen.set("chat")}>‹ Chat settings</button>
             <ChatJobs p={p} />
           </ChatSettings>
@@ -420,7 +423,7 @@ export function ChatHead() {
         ),
       }
     : cs
-      ? { w: 906, h: "fit" as const, lockWidth: true, clip: true, noFoot: true, dismiss: changesClose, stay: headerTriggers, body: <ChangesSheet /> }
+      ? { w: 906, h: "fit" as const, lockWidth: true, clip: true, noFoot: true, whole: "changes", dismiss: changesClose, stay: headerTriggers, body: <ChangesSheet /> }
       : fo && H.current
         ? { w: 540, h: 46, dismiss: findClose, stay: ".scroll-frame", body: <FindBar /> }
         : note

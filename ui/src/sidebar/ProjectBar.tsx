@@ -5,7 +5,9 @@ import { api } from "../api";
 import { store, useStore } from "../store";
 import { host } from "../host";
 import { useTrayMotion } from "./useTrayMotion";
-import { usePullDown } from "../phone/touch";
+import { Drop, DropHead, DropMark } from "../phone/Drop";
+import { goTab } from "../phone/nav";
+import { ChatMark } from "../phone/marks";
 import { projectBadge, type ProjectBadge } from "./badge";
 import { ProjectBadgeMark } from "../ui/projectIcon";
 import { BOXES, boxOfProject, nameKey } from "./model";
@@ -26,7 +28,7 @@ import { apps, loadApps, openIn } from "../project/apps";
 import { openProject } from "../project/strip";
 import { isHome, machineOf, nameOf, troubleOf } from "../remote/route";
 import { solid, stroke } from "../ui/icons";
-import { cssZoom, halt, listen, noSlash, quiet, valOf } from "../util";
+import { halt, listen, noSlash, quiet, valOf } from "../util";
 import { fullName } from "../phone/said";
 
 export type ProjectGroup = {
@@ -106,12 +108,6 @@ export function pressNewChat(groups: ProjectGroup[], group: ProjectGroup | null,
   else draftIn(groups[0]?.primary.path || projects[0].path);
 }
 
-/* How far a tray may grow upwards: to a little under the bar at the top of the page. */
-function upRoom(inner: HTMLElement) {
-  const bar = inner.closest<HTMLElement>("#sb-morph"), rest = bar ? bar.offsetHeight - inner.parentElement!.offsetHeight : 0;
-  return Math.max(160, (window.visualViewport?.height ?? innerHeight) / cssZoom() - 88 - rest); // the page takes this size a moment later
-}
-
 const FOLDER_PATH = "M1.8 4.2A1.4 1.4 0 0 1 3.2 2.8h3l1.3 1.4h5.3a1.4 1.4 0 0 1 1.4 1.4v6.2a1.4 1.4 0 0 1-1.4 1.4H3.2a1.4 1.4 0 0 1-1.4-1.4z";
 const FolderIcon = stroke(15, 16, 1.35, FOLDER_PATH);
 const ComposeIcon = stroke(14, 16, 1.35, <><path d="M7.5 2.5H3.8A1.5 1.5 0 0 0 2.3 4v8.2a1.5 1.5 0 0 0 1.5 1.5H12a1.5 1.5 0 0 0 1.5-1.5V8.5" /><path d="M11.6 2.1a1.2 1.2 0 0 1 1.7 1.7L7.8 9.3 5.7 9.8l.5-2.1z" /></>);
@@ -147,13 +143,13 @@ export function ProjectBar({ up }: { up?: (search: ComponentChildren) => Compone
   const popOpenCompat = projectSwitcherOpen.use();
 
   const [projFilter, setProjFilter] = useState("");
-  const about = menu.use(), shown = up && about.on ? "row" : tray;
-  const { renderedTray, trayWrapRef, trayInnerRef, trayRef, pull } = useTrayMotion(shown, (inner) => {
-    if (up) return upRoom(inner);
+  const about = menu.use(), trayRef = useRef(tray);
+  trayRef.current = tray;
+  const { renderedTray, trayWrapRef, trayInnerRef } = useTrayMotion(up ? "closed" : tray, (inner) => {
     const body = inner.closest(".side-body-wrap");
     return body ? Math.max(160, body.clientHeight - 58) : 440;
   });
-  usePullDown(trayWrapRef, shown !== "closed", { by: pull.by, done: (fold) => { if (fold) { closeMenu(false); closeSidebarTray(); } else pull.settle(); } });
+  const shown = !up ? renderedTray : about.on ? "row" : tray;
   const [renaming, setRenaming] = useState(false);
   const [renameVal, setRenameVal] = useState("");
 
@@ -241,13 +237,13 @@ export function ProjectBar({ up }: { up?: (search: ComponentChildren) => Compone
   const open = tray !== "closed";
   const projOn = tray === "projects" || tray === "actions";
   const newOn = tray === "newchat";
-  const searchIsProj = tray === "projects" || tray === "actions";
+  const searchIsProj = !up && (tray === "projects" || tray === "actions");
   const currentQuery = searchIsProj ? projFilter : query;
 
   const pickProject = (g: ProjectGroup) => {
     setProjectScope(g.key);
     closeSidebarTray();
-    if (up) return;
+    if (up) { goTab("chats"); return; }
     if (nav.proj && g.paths.includes(nav.proj)) {
       if (nav.view !== "chat") host.setView("chat");
       return;
@@ -283,15 +279,17 @@ export function ProjectBar({ up }: { up?: (search: ComponentChildren) => Compone
 
   // Render active tray body (kept mounted while closing until spring finishes)
   let trayBody: any = null;
-  if (renderedTray === "projects") {
+  if (shown === "projects") {
     trayBody = (
       <div class="sb-view" key="projects" role="dialog" aria-label="Projects">
+        {up && <DropHead mark={<DropMark>{FolderIcon}</DropMark>} title="Projects" sub={groups.length === 1 ? "1 project" : groups.length + " projects"} />}
+        {up && groups.length > 8 && <div class="sb-morph sf-search"><SearchBar label="Filter projects" placeholder="Filter projects…" clearLabel="Clear project filter" value={projFilter} onValue={setProjFilter} /></div>}
         <div class="pm-top-row">
           <button
             type="button" id="t3-all-projs" class={"pm-all-btn" + (isAll ? " on" : "")}
             role="option" aria-selected={isAll}
             title="All projects"
-            onClick={() => { setProjectScope(ALL_PROJECTS); closeSidebarTray(); }}
+            onClick={() => { setProjectScope(ALL_PROJECTS); closeSidebarTray(); if (up) goTab("chats"); }}
           >
             {FolderIcon}
             <span>All</span>
@@ -338,43 +336,48 @@ export function ProjectBar({ up }: { up?: (search: ComponentChildren) => Compone
         </div>
       </div>
     );
-  } else if (renderedTray === "actions" && actionProj) {
+  } else if (shown === "actions" && actionProj) {
     const path = actionProj.path;
     const local = path !== "" && !machineOf(path) && !up; // on a phone these would open on the computer
     const hereBox = boxOfProject(actionProj);
     const badge = actionGroup ? actionGroup.badge : projectBadge(actionProj.name, actionProj.icon, actionProj.icon_color);
     const where = actionGroup?.where || (machineOf(path) ? nameOf(machineOf(path)) : "");
 
+    const title = renaming ? (
+      <input
+        ref={renameInpRef}
+        type="text"
+        class="pa-rename-inp"
+        maxLength={80}
+        value={renameVal}
+        aria-label="Project name"
+        onInput={(e) => setRenameVal(valOf(e))}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void commitInlineRename(); }
+          else if (e.key === "Escape") { e.preventDefault(); setRenaming(false); }
+        }}
+        onBlur={() => void commitInlineRename()}
+      />
+    ) : (
+      <span>{actionProj.name}</span>
+    );
+
     trayBody = (
       <div class="sb-view" key={"actions:" + path} role="dialog" aria-label={`Actions for ${actionProj.name}`}>
-        <div class="pa-head">
-          <button type="button" class="pa-back" title="Back to projects" aria-label="Back to projects" onClick={() => openSidebarTray("projects")}>
-            {BackIcon}
-          </button>
-          <div class="pa-title">
-            <ProjectBadgeMark badge={badge} size="sm" />
-            {renaming ? (
-              <input
-                ref={renameInpRef}
-                type="text"
-                class="pa-rename-inp"
-                maxLength={80}
-                value={renameVal}
-                aria-label="Project name"
-                onInput={(e) => setRenameVal(valOf(e))}
-                onKeyDown={(e) => {
-                  e.stopPropagation();
-                  if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); void commitInlineRename(); }
-                  else if (e.key === "Escape") { e.preventDefault(); setRenaming(false); }
-                }}
-                onBlur={() => void commitInlineRename()}
-              />
-            ) : (
-              <span>{actionProj.name}</span>
-            )}
-          </div>
-          {!renaming && where && <span class="pa-host">{where}</span>}
-        </div>
+        {up ? <>
+          <DropHead mark={<ProjectBadgeMark badge={badge} size="xl" />} title={title} sub={where || BOXES.find(([b]) => b === hereBox)?.[1]} />
+          <button type="button" class="pd-btn quiet" onClick={() => openSidebarTray("projects")}>‹ Projects</button>
+        </> : <div class="pa-head">
+            <button type="button" class="pa-back" title="Back to projects" aria-label="Back to projects" onClick={() => openSidebarTray("projects")}>
+              {BackIcon}
+            </button>
+            <div class="pa-title">
+              <ProjectBadgeMark badge={badge} size="sm" />
+              {title}
+            </div>
+            {!renaming && where && <span class="pa-host">{where}</span>}
+          </div>}
 
         <div class="pa-sec">
           <button type="button" class="pa-act" data-open-main="" onClick={() => draftIn(path)}>
@@ -432,13 +435,13 @@ export function ProjectBar({ up }: { up?: (search: ComponentChildren) => Compone
         </div>
       </div>
     );
-  } else if (renderedTray === "newchat") {
+  } else if (shown === "newchat") {
     trayBody = (
       <div class="sb-view" key="newchat" role="dialog" aria-label="New chat">
-        <div class="nc-head">
+        {up ? <DropHead mark={<DropMark>{ComposeIcon}</DropMark>} title="New chat" sub="Pick its project" /> : <div class="nc-head">
           <span>New chat</span>
           <small>Pick project</small>
-        </div>
+        </div>}
         <div class="nc-proj-grid">
           {groups.map((g) => (
             <button
@@ -461,10 +464,11 @@ export function ProjectBar({ up }: { up?: (search: ComponentChildren) => Compone
     );
   }
 
-  else if (renderedTray === "row") {
+  else if (shown === "row") {
+    const of = chats.find((c) => c.id === about.path)?.project, rowSub = groups.find((g) => g.paths.includes(of))?.name || "Chat";
     trayBody = (
       <div class="sb-view" key={"row:" + about.kind + about.path}>
-        <div class="nc-head"><span>{fullName(about.path, about.name)}</span></div>
+        <DropHead mark={<DropMark>{ChatMark}</DropMark>} title={fullName(about.path, about.name)} sub={rowSub} />
         <div class="menu ctx on" id="proj-menu" role="menu" aria-label={about.name}><MenuRows /></div>
       </div>
     );
@@ -533,7 +537,8 @@ export function ProjectBar({ up }: { up?: (search: ComponentChildren) => Compone
             </div>
           </SearchBar>
   );
-  if (up) return <>{trayBox}{up(bar)}</>;
+  const shut = () => { closeMenu(false); closeSidebarTray(); };
+  if (up) return <><Drop open={shown !== "closed"} shut={shut} id="tray-drop" kind={shown + (shown === "row" ? about.kind : actionPath)}><div class="sky-panel">{trayBody}</div></Drop>{up(bar)}</>;
   return (
     <>
       <div class={"sb-dim" + (open ? " on" : "")} aria-hidden="true" onMouseDown={() => closeSidebarTray()} />
