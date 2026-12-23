@@ -2478,6 +2478,13 @@ pub fn set_mode(path: &Path, mode: u32) {
     let _ = (path, mode);
 }
 
+/// A folder of passing use: it goes when this is dropped.
+pub struct Passing(pub PathBuf);
+
+impl Drop for Passing {
+    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+}
+
 /// Guard that clears an `AtomicBool` on drop, even on panic.
 pub struct Lowers(pub &'static AtomicBool);
 

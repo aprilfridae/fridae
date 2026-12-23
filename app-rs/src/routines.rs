@@ -1423,10 +1423,6 @@ pub struct PreCheckResult {
     pub duration_ms: u64,
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    paths::sha256(bytes)
-}
-
 /// Runs a zero-token pre-check command safely in `cwd` with stripped secrets/shell-hook envs, bounded stdout/stderr
 /// (64 KB), secret masking, and a 30-second hard timeout covering both child exit and pipe EOF (so backgrounded
 /// grandchildren holding stdout/stderr open can never hang the caller).
@@ -1439,7 +1435,7 @@ fn run_pre_check_with_timeout(cmd_str: &str, cwd: &Path, timeout: Duration) -> P
     match run_shell_captured(cmd_str, cwd, timeout, PRE_CHECK_OUTPUT_CAP, false, "[pre-check timed out]") {
         Ok(res) => PreCheckResult {
             exit_code: res.exit_code.unwrap_or(-1),
-            digest: sha256_hex(res.output.as_bytes()),
+            digest: paths::sha256(res.output.as_bytes()),
             output: res.output,
             timed_out: res.timed_out,
             duration_ms: res.duration_ms,
@@ -1448,7 +1444,7 @@ fn run_pre_check_with_timeout(cmd_str: &str, cwd: &Path, timeout: Duration) -> P
             let msg = format!("Could not start pre-check: {e}");
             PreCheckResult {
                 exit_code: -1,
-                digest: sha256_hex(msg.as_bytes()),
+                digest: paths::sha256(msg.as_bytes()),
                 output: msg,
                 timed_out: false,
                 duration_ms: started.elapsed().as_millis() as u64,

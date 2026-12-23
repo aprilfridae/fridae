@@ -667,7 +667,7 @@ fn learning_get(path: &str, url: &str) -> Option<Value> {
                     for c in v.iter_mut() {
                         if let Some(a) = c.str("chat").nonempty().and_then(agents::get) {
                             c["chat_name"] = json!(a.name());
-                            c["chat_ai"] = json!(crate::expert_ai::ai_name(&a.ai()));
+                            c["chat_ai"] = json!(agents::ai_label(&a.ai()));
                         }
                     }
                     json!({"ok": true, "changes": v})

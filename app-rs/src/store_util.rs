@@ -257,6 +257,7 @@ pub(crate) fn flat_ws(s: &str) -> String { s.split_whitespace().joined(" ") }
 
 /// Whole seconds since 1970.
 pub fn now_unix() -> i64 { paths::now_secs().floor() as i64 }
+pub fn now_iso() -> String { crate::civil::iso(now_unix()) }
 
 /// A pipe read to its end; the first `cap` bytes are kept.
 pub(crate) fn read_capped(mut r: impl Read, cap: u64) -> Vec<u8> {

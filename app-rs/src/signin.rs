@@ -46,10 +46,10 @@ pub fn tool(id: &str) -> &str { id.split_once(':').map_or(id, |(ai, _)| ai) }
 fn name(id: &str) -> String {
     match extra(id) {
         Some((ai, account)) => match accounts::position(ai, account) {
-            Some(n) => format!("{} account {n}", crate::expert_ai::ai_name(ai)),
-            None => format!("That {} account", crate::expert_ai::ai_name(ai)),
+            Some(n) => format!("{} account {n}", agents::ai_label(ai)),
+            None => format!("That {} account", agents::ai_label(ai)),
         },
-        None => crate::expert_ai::ai_name(id).to_string(),
+        None => agents::ai_label(id).to_string(),
     }
 }
 
@@ -782,7 +782,7 @@ fn put_stand_in(file: &Path) -> bool {
 
 #[allow(dead_code)]
 fn ai_tool_command(ai: &str, args: &[&str], env_err: &str) -> Result<Command> {
-    let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", crate::expert_ai::ai_name(tool(ai))))?;
+    let exe = paths::find_ai(tool(ai)).ok_or_else(|| format!("{} is not installed.", agents::ai_label(tool(ai))))?;
     let mut cmd = Command::new(exe);
     cmd.args(args);
     if !tool_env(&mut cmd, ai) { return Err(env_err.to_string()); }
@@ -921,7 +921,7 @@ pub fn login_start(ai: &str, sure: bool, elsewhere: bool) -> Value {
         paths::own_group(&mut cmd);
         let mut child = match cmd.start() {
             Ok(c) => c,
-            Err(err) => return err_json(format!("Could not start {}: {err}", crate::expert_ai::ai_name(tool(ai)))),
+            Err(err) => return err_json(format!("Could not start {}: {err}", agents::ai_label(tool(ai)))),
         };
         procs::record("signin", child.id());
         let input = if acp { None } else { child.stdin.take() };
@@ -1059,7 +1059,7 @@ pub fn logout(ai: &str) -> Value {
         return err_json("Only an AI's own account signs out here. An added account is removed instead.");
     };
     let Some(args) = logout_args(ai) else {
-        return err_json(format!("{} has no sign-out of its own. Sign out in its own app.", crate::expert_ai::ai_name(tool(ai))));
+        return err_json(format!("{} has no sign-out of its own. Sign out in its own app.", agents::ai_label(tool(ai))));
     };
     end_login(ai);
     let ran = logout_command(ai, args).map(|cmd| run_limited(cmd, CHECK_WAIT));

@@ -9,7 +9,7 @@
 use std::fs::OpenOptions;
 
 use crate::prelude::*;
-use crate::store_util::now_unix;
+use crate::store_util::{now_iso, now_unix};
 use crate::{agents::BUS, promo};
 
 // A removed account should leave no refresh credentials on disk. Retain the
@@ -91,8 +91,6 @@ fn with_file_lock<T>(target: &Path, f: impl FnOnce() -> T) -> T {
     }
     out
 }
-
-fn now_iso() -> String { crate::civil::iso(now_unix()) }
 
 /// Strictly parse an ISO-8601 timestamp with UTC or numeric timezone offset into Unix seconds.
 /// Never slices raw UTF-8 byte offsets without ASCII bounds checks.

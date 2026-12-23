@@ -5,7 +5,7 @@ use crate::prelude::*;
 use crate::app_mcp::{
     Call, Hints, Outcome, ToolDef, access, card::CardSpec, empty_schema, events, invalid, tool_def,
 };
-use super::{ai_name, opt_bool, opt_text, reads, words, writes_environment};
+use super::{opt_bool, opt_text, reads, words, writes_environment};
 
 /// The settings an agent may change: (argument, config key, Setup's words, guarded so always a card).
 const SETTABLE: [(&str, &str, &str, bool); 5] = [
@@ -66,7 +66,7 @@ enum Change {
 impl Change {
     fn line(&self) -> String {
         match self {
-            Change::Ai(ai) => format!("Start new chats on {}.", ai_name(ai)),
+            Change::Ai(ai) => format!("Start new chats on {}.", agents::ai_label(ai)),
             Change::Switch(_, _, words, on) => format!("Turn {} \"{words}\".", if *on { "on" } else { "off" }),
         }
     }

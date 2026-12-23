@@ -1549,7 +1549,7 @@ fn stale_chat(st: &mut State, from: &str, saved: impl Fn(&str) -> bool) {
 
 const HANDOVER_CAP: usize = 24_000;
 
-fn ai_label(kind: &str) -> &'static str {
+pub(crate) fn ai_label(kind: &str) -> &'static str {
     match kind {
         "gemini" => "Gemini",
         "chatgpt" => "ChatGPT",
@@ -5469,6 +5469,18 @@ impl Agent {
             }
         }
         let resent = ask.resend.clone();
+        // a message sent for the first time (not one sent again, not a compaction)
+        let fresh = !resend && compacting.is_none();
+        // nothing ran: the compaction's row says why, or a line in the chat
+        let cannot_start = |why: &str| {
+            if compacting.is_some() {
+                return self.end_compact_turn(false, Some(why.into()));
+            }
+            self.end_send();
+            self.org_turn_ended(true);
+            self.put_error(why);
+            self.put_done();
+        };
         self.lock().resend_due = false;
         let text: &str = resent.as_ref().map(|(raw, _)| raw.as_str()).unwrap_or(text);
         let raw = text.to_string();
@@ -5482,7 +5494,7 @@ impl Agent {
             gemini = true;
             BUS.put("mode", json!({"gemini": true}));
         }
-        if !resend && !silent && compacting.is_none() {
+        if fresh && !silent {
             self.name_from(text.split_whitespace().joined(" "));
         }
         {
@@ -5491,7 +5503,7 @@ impl Agent {
             st.claude_requested = None;
         }
         self.put("busy", json!({"value": true}));
-        if let Some(p) = self.project().filter(|_| !resend && compacting.is_none()) {
+        if let Some(p) = self.project().filter(|_| fresh) {
             let task = (!silent).then(|| board::gist(text, 90));
             let note = (!silent).then_some("");
             if cfg!(not(test)) {
@@ -5524,22 +5536,10 @@ impl Agent {
         if self.role().as_deref() == Some(SWARM_ROLE) {
             // Never follow the ordinary chat fallback into the shared checkout on a retry.
             if !has_project || !self.tree().is_some_and(|t| crate::chat_tree::valid_worker(&t)) {
-                let why = "The worker's isolated checkout or branch is unavailable. No work ran in the project folder.";
-                if compacting.is_some() { return self.end_compact_turn(false, Some(why.into())); }
-                self.end_send();
-                self.org_turn_ended(true);
-                self.put_error(why);
-                self.put_done();
-                return;
+                return cannot_start("The worker's isolated checkout or branch is unavailable. No work ran in the project folder.");
             }
         } else if !self.ready_tree(&raw) {
-            let why="The requested workspace is unavailable. Nothing ran in the project folder. Check workspace settings and retry.";
-            if compacting.is_some(){return self.end_compact_turn(false,Some(why.into()));}
-            self.end_send();
-            self.org_turn_ended(true);
-            self.put_error(why);
-            self.put_done();
-            return;
+            return cannot_start("The requested workspace is unavailable. Nothing ran in the project folder. Check workspace settings and retry.");
         }
         let mut text = resent.as_ref().map(|(_, body)| body.clone()).unwrap_or_else(|| text.to_string());
         let (spoken, infos): (Vec<_>, Vec<_>) = infos.iter().partition(|i| i.kind == "voice");
@@ -5559,12 +5559,12 @@ impl Agent {
         let plugin_begin = {
             let seen = self.lock().log_seq;
             let roblox = roblox_for(&self.id, self.project().as_deref());
-            let (note, newest) = if resend || !roblox || compacting.is_some() { (String::new(), seen) } else { plugin::context_note(seen) };
+            let (note, newest) = if !fresh || !roblox { (String::new(), seen) } else { plugin::context_note(seen) };
             text += &note;
             let began = {
                 let mut st = self.lock();
                 st.log_seq = newest;
-                (!resend && compacting.is_none()).then(|| {
+                fresh.then(|| {
                     st.turn_started = paths::now_secs();
                     st.turn_started
                 })
@@ -5578,7 +5578,7 @@ impl Agent {
                 _ => None,
             }
         };
-        if !resend && compacting.is_none() && takes_night_checkpoint(ask, auto, resumed) {
+        if fresh && takes_night_checkpoint(ask, auto, resumed) {
             let start = self.turn_started();
             plugin::pin(start);
             let project = self.project().filter(|p| Path::new(p).is_dir());
@@ -5588,11 +5588,11 @@ impl Agent {
             let studio = plugin::connected() && roblox_for(&self.id, project.as_deref());
             self.put("night", json!({"start": start, "commit": commit, "project": here, "studio": studio}));
         }
-        let notes = if resend || compacting.is_some() { Vec::new() } else { mem::take(&mut self.lock().notes) };
+        let notes = if !fresh { Vec::new() } else { mem::take(&mut self.lock().notes) };
         if !notes.is_empty() {
             text += &format!("\n\n[{}]", notes.join("\n"));
         }
-        if !resend && compacting.is_none() {
+        if fresh {
             let n = crate::turns::next_turn(self.lock().log.signs());
             crate::turns::begin_async(&self.id, self.work_folder().as_deref(), n);
         }
@@ -5606,7 +5606,7 @@ impl Agent {
             };
             self.show_row(&row, None, None);
         }
-        if !resend && !silent && !ask.wake && compacting.is_none() {
+        if fresh && !silent && !ask.wake {
             let project = self.project().filter(|p| Path::new(p).is_dir());
             let sort = sort_for(&self.id, project.as_deref());
             let loaded = self.lock().loaded_skills.clone();
@@ -5653,15 +5653,11 @@ impl Agent {
                 "chatgpt" => "This chat is set to ChatGPT, but OpenAI's command-line tool (codex) was not found. Install it (npm install -g @openai/codex), run `codex login` once, then reopen Fridae.",
                 _ => "This chat is set to Claude, but Claude Code is not installed. Install it from https://claude.com/claude-code, sign in once, then reopen Fridae. Or pick another AI in the message box.",
             };
-            if compacting.is_some() {
-                return self.end_compact_turn(false, Some(missing.to_string()));
+            if compacting.is_none() {
+                crate::turns::forget(&self.id);
             }
-            self.end_send();
-            crate::turns::forget(&self.id);
-            self.org_turn_ended(true);
-            self.put_error(missing);
-            self.put_done();
-            if !self.lock().queue.is_empty() {
+            cannot_start(missing);
+            if compacting.is_none() && !self.lock().queue.is_empty() {
                 self.show_queue();
             }
             return;
@@ -7620,9 +7616,8 @@ impl Agent {
         not_free(&st) || !st.queue.is_empty()
     }
     /// Whether this chat carries on by itself (overnight mode): a wait on it may end long before it does.
-    pub fn loops_on_its_own(&self) -> bool { self.lock().overnight_until > paths::now_secs() }
     fn in_a_run(&self) -> bool {
-        self.loops_on_its_own() || self.parent().and_then(|p| get(&p)).is_some_and(|l| l.loops_on_its_own())
+        self.overnight() || self.parent().and_then(|p| get(&p)).is_some_and(|l| l.overnight())
     }
     pub fn log_len(&self) -> usize { self.lock().log.len() }
     pub fn log_snapshot(&self) -> Vec<Value> { let st = self.lock(); st.log.range(0..st.log.len()) }

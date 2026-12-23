@@ -304,10 +304,6 @@ fn status_of(
     expect_ok(provider, reply?, secrets)
 }
 
-fn ok_value() -> Value {
-    json!({"ok": true})
-}
-
 fn list_value(issues: Vec<Value>, states: Vec<Value>) -> Value {
     json!({"issues": issues, "states": states})
 }
@@ -534,12 +530,12 @@ impl Tracker {
                 if let Some(description) = checked_text(body, "description")? {
                     payload[self.description] = Value::String(description);
                 }
-                call("POST", &self.issues, Some(&payload)).map(|_| ok_value())
+                call("POST", &self.issues, Some(&payload)).map(|_| rc::ok_json())
             }
             "comment" => {
                 let id = strip_number_id(&id_text(body)?)?;
                 let comment = required_text(body, "comment", "Comment is required.", MAX_INPUT_TEXT)?;
-                call("POST", &format!("{}/{id}/{}", self.issues, self.comments), Some(&json!({"body": comment}))).map(|_| ok_value())
+                call("POST", &format!("{}/{id}/{}", self.issues, self.comments), Some(&json!({"body": comment}))).map(|_| rc::ok_json())
             }
             "status" => {
                 let id = strip_number_id(&id_text(body)?)?;
@@ -547,7 +543,7 @@ impl Tracker {
                     return Ok(states_value(self.states));
                 };
                 let Some(word) = state_word(&state.to_ascii_lowercase()) else { bail!("Unknown {} issue state.", self.who) };
-                call(self.method, &format!("{}/{id}", self.issues), Some(&json!({self.state: word}))).map(|_| ok_value())
+                call(self.method, &format!("{}/{id}", self.issues), Some(&json!({self.state: word}))).map(|_| rc::ok_json())
             }
             _ => Err("Unsupported issue tracker action.".into()),
         }
@@ -752,7 +748,7 @@ fn linear_resolve_issue(
 }
 
 fn did(value: Value, what: &str, failed: &str) -> Result<Value> {
-    if value["data"][what]["success"] == true { Ok(ok_value()) } else { Err(failed.into()) }
+    if value["data"][what]["success"] == true { Ok(rc::ok_json()) } else { Err(failed.into()) }
 }
 
 fn linear_request(
@@ -1166,7 +1162,7 @@ fn jira_request(
             let payload = json!({"fields": fields});
             let url = format!("{base}/rest/api/3/issue");
             jira_send("POST", &url, &headers, Some(&payload), &secrets)?;
-            Ok(ok_value())
+            Ok(rc::ok_json())
         }
         "comment" => {
             let id = jira_key(&id_text(body)?, "issue id")?;
@@ -1174,7 +1170,7 @@ fn jira_request(
             let payload = json!({"body": adf_document(&comment)});
             let url = format!("{base}/rest/api/3/issue/{}/comment", encode_query_component(&id));
             jira_send("POST", &url, &headers, Some(&payload), &secrets)?;
-            Ok(ok_value())
+            Ok(rc::ok_json())
         }
         "status" => {
             let id = jira_key(&id_text(body)?, "issue id")?;
@@ -1197,7 +1193,7 @@ fn jira_request(
             let payload = json!({"transition": {"id": transition.id}});
             let url = format!("{base}/rest/api/3/issue/{}/transitions", encode_query_component(&id));
             jira_send("POST", &url, &headers, Some(&payload), &secrets)?;
-            Ok(ok_value())
+            Ok(rc::ok_json())
         }
         _ => Err("Unsupported issue tracker action.".into()),
     }

@@ -15,10 +15,6 @@ pub fn model_id_ok(id: &str) -> bool {
         && id.is_plain("._:[]=,-/")
 }
 
-pub fn ai_name(ai: &str) -> &'static str {
-    match ai { "gemini" => "Gemini", "cursor" => "Cursor", "opencode" => "OpenCode", "chatgpt" => "ChatGPT", _ => "Claude" }
-}
-
 /// Extra caveat info about the running model (for Lead and chat).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct More { pub lead: &'static str, pub chat: &'static str, pub free: bool }
@@ -34,7 +30,7 @@ pub struct Swap { pub chat: String, pub lead: String, pub free: bool }
 /// Build swap notice when `asked` differs from `runs`; None when unchanged or invalid.
 pub fn swap_line(ai: &str, asked: Option<&str>, runs: Option<&str>, more: Option<More>) -> Option<Swap> {
     let asked = asked.filter(|a| !a.is_empty() && model_id_ok(a) && Some(*a) != runs)?;
-    let name = ai_name(ai);
+    let name = agents::ai_label(ai);
     let (shown, id) = match runs {
         Some(m) => (model_name(ai, m), format!("the model {m}")),
         None => (format!("{name}'s own choice"), format!("{name}'s own choice of model")),
@@ -92,7 +88,7 @@ pub fn runs_on(ai: &str, model: Option<&str>, lead_ai: &str, lead_model: Option<
     let mine = model.owned().or_else(|| default_of(ai));
     let lead = lead_model.owned().or_else(|| default_of(lead_ai));
     if ai == lead_ai && mine == lead { return None; }
-    Some(mine.map_or_else(|| ai_name(ai).to_string(), |m| format!("{} · {}", ai_name(ai), model_name(ai, &m))))
+    Some(mine.map_or_else(|| agents::ai_label(ai).to_string(), |m| format!("{} · {}", agents::ai_label(ai), model_name(ai, &m))))
 }
 
 /// Save or clear one Setup > Experts row.
@@ -103,7 +99,7 @@ pub fn set_entry(expert: &str, ai: &str, model: &str) -> Result<Value> {
     }
     let ai = ai.trim().to_ascii_lowercase();
     if !(ai.is_empty() || ai == "lead") && !crate::caps::expert_ais().contains(&ai.as_str()) {
-        bail!("{} cannot run experts here.", ai_name(&ai));
+        bail!("{} cannot run experts here.", agents::ai_label(&ai));
     }
     let model = model.trim();
     if !model.is_empty() && !model_id_ok(model) { bail!("Not a model id."); }
@@ -131,7 +127,7 @@ pub fn listing() -> Value {
     let cfg = paths::guarded_settings();
     let ais: Vec<Value> = crate::caps::expert_ais().into_iter().map(|ai| {
         let models: Vec<Value> = model_pairs(ai).into_iter().map(|(id, n)| json!([id, n])).collect();
-        json!({"id": ai, "name": ai_name(ai), "installed": paths::find_ai(ai).is_some(), "models": models, "default": default_of(ai)})
+        json!({"id": ai, "name": agents::ai_label(ai), "installed": paths::find_ai(ai).is_some(), "models": models, "default": default_of(ai)})
     }).collect();
     json!({"experts": experts, "table": cfg.get("expert_ai").cloned().unwrap_or(json!({})), "ais": ais, "gaps": {"cursor": cursor::EXPERT_GAP}, "lead_may_pick": lead_may_pick(&cfg)})
 }

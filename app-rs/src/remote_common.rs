@@ -171,8 +171,6 @@ pub fn proof(code: &str, fingerprint: &str, client_id: &str) -> Proof {
 
 /// Compare two strings in time that does not depend on where they differ.
 pub fn same(a: &str, b: &str) -> bool { a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0 }
-/// The SHA-256 of a device token, as the host keeps it (lowercase hex): the token itself is never stored there.
-pub fn token_hash(token: &str) -> String { paths::sha256(token) }
 /// This computer: `{id, name, system_name}`. The id is made once and kept (`identity.json`); the name is the one
 /// the user gave it in Settings › Other computers (kept there too), or else the computer's own (`system_name`).
 pub fn identity() -> Value { identity_at(&dir()) }

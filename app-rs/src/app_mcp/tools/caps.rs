@@ -3,7 +3,7 @@
 
 use crate::prelude::*;
 use crate::app_mcp::{Call, Outcome, ToolDef, obj_schema, prop_str_max, tool_def, trim_opt_str};
-use super::{READ_IDEM, ai_name, max_len, reads, words};
+use super::{READ_IDEM, max_len, reads, words};
 
 /// How many models each AI shows when no `search` is given.
 const SHORT: usize = 12;
@@ -106,7 +106,7 @@ fn handler(_call: &Call, args: &Object) -> Outcome {
             } else {
                 Vec::new()
             };
-            let mut entry = json!({"ai": ai, "displayName": ai_name(ai), "installed": paths::find_ai(ai).is_some(), "models": models,
+            let mut entry = json!({"ai": ai, "displayName": agents::ai_label(ai), "installed": paths::find_ai(ai).is_some(), "models": models,
                 "efforts": efforts, "accounts": accounts_of(ai), "runtimeModes": ["full-access"], "constraints": constraints(ai)});
             if omitted > 0 {
                 entry["omittedModels"] = json!(omitted);

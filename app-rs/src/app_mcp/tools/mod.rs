@@ -244,17 +244,6 @@ pub(crate) fn page<T: Clone>(all: &[T], from: usize, limit: usize) -> (Vec<T>, V
     (page, if next < all.len() { json!(next.to_string()) } else { Value::Null })
 }
 
-/// An AI's name as people read it.
-pub(crate) fn ai_name(ai: &str) -> &'static str {
-    match ai {
-        "gemini" => "Gemini",
-        "chatgpt" => "ChatGPT",
-        "cursor" => "Cursor",
-        "opencode" => "OpenCode",
-        _ => "Claude",
-    }
-}
-
 /// A chat chip for the tool row.
 pub(crate) fn chat_chip(id: &str, title: &str) -> Value {
     json!({"kind": "chat", "id": id, "title": title})

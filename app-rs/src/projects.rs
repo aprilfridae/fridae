@@ -233,7 +233,6 @@ fn cached_detect<T: Copy>(
     val
 }
 
-fn read_pkg(file: &Path) -> Option<Value> { parse_json(&fs::read_to_string(file).ok()?) }
 
 fn pkg_has_any(v: &Value, these: &[&str]) -> bool {
     ["dependencies", "devDependencies"].iter().filter_map(|k| v[*k].as_object()).any(|deps| these.iter().any(|w| deps.contains_key(*w)))
@@ -254,7 +253,7 @@ fn compute_detected_box(dir: &Path) -> &'static str {
     if has("project.godot") || names.iter().any(|x| x.ends_with(".uproject")) || dir.join("ProjectSettings/ProjectVersion.txt").is_file() {
         return "game";
     }
-    let pkg = has("package.json").then(|| read_pkg(&dir.join("package.json"))).flatten();
+    let pkg = has("package.json").then(|| read_json(dir.join("package.json"))).flatten();
     if has("src-tauri") || pkg.as_ref().is_some_and(|v| pkg_has_any(v, &["electron", "@tauri-apps/api", "@tauri-apps/cli"])) {
         return "program";
     }

@@ -6,7 +6,7 @@
 
 use crate::prelude::*;
 use crate::agents::BUS;
-use crate::store_util::now_unix;
+use crate::store_util::{now_iso, now_unix};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -26,8 +26,6 @@ fn trash_dir(root: &Path) -> PathBuf {
 fn receipts_dir(root: &Path) -> PathBuf {
     root.join(".receipts")
 }
-
-fn now_iso() -> String { crate::civil::iso(now_unix()) }
 
 fn normalize_saved_at(raw: i64) -> i64 {
     if raw > 10_000_000_000 { raw / 1000 } else { raw }

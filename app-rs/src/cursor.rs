@@ -375,13 +375,13 @@ pub fn command(exe: &Path, workspace: &Path, servers: &Value, session: Option<&s
 
 /// Builds a tool-free sandboxed `cursor-agent` run with a temporary `CURSOR_CONFIG_DIR` cleaned up on drop.
 #[cfg(test)]
-pub fn aside_command(exe: &Path, workspace: &Path, model: Option<&str>) -> (Command, Aside) {
+pub fn aside_command(exe: &Path, workspace: &Path, model: Option<&str>) -> (Command, paths::Passing) {
     aside_command_for(exe, workspace, model, None)
 }
 
-pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, profile: Option<&Path>) -> (Command, Aside) {
+pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, profile: Option<&Path>) -> (Command, paths::Passing) {
     let dirs = folders_for(profile);
-    let aside = Aside(store().join("asides").join(paths::random_hex(6)));
+    let aside = paths::Passing(store().join("asides").join(paths::random_hex(6)));
     write_workspace(workspace, &json!({}));
     write_disabled(&dirs.1, workspace, &user_servers(&dirs.2), &json!({}));
     let cfg = build_config(&dirs.0.join("cli-config.json"), &aside_permissions(), false, "enabled");
@@ -405,15 +405,6 @@ pub fn aside_command_for(exe: &Path, workspace: &Path, model: Option<&str>, prof
 
 fn aside_permissions() -> Value {
     json!({"allow": [], "deny": ["Read(**)", "Read(/**)", "Write(**)", "Write(/**)", "Shell(*)", "WebFetch(*)", "Mcp(*:*)"]})
-}
-
-/// Temporary settings directory for a tool-free run (`aside_command`), removed on drop.
-pub struct Aside(PathBuf);
-
-impl Drop for Aside {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 /// Cursor's `(config_dir, data_dir, home)` folders for launch-key invalidation.

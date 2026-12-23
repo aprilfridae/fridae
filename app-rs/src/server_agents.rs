@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::prelude::*;
 use crate::{
     expert_ai, learning,
-    store_util::{atomic_write_json, from_json_lenient, notepad_bytes, trim_opt},
+    store_util::{atomic_write_json, from_json_lenient, notepad_bytes, now_unix, trim_opt},
 };
 
 const FILE_NAME: &str = "server-agents.json";
@@ -389,10 +389,6 @@ fn mutate_agent(agent_id: &str, f: impl FnOnce(&mut ServerAgent, i64) -> bool) -
 
 fn notify_changed() {
     agents::BUS.put("server_agents_changed", json!({}));
-}
-
-fn now_unix() -> i64 {
-    paths::now_secs().floor() as i64
 }
 
 fn utc_day(now: i64) -> i64 {

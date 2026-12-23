@@ -194,7 +194,7 @@ impl Pairing {
     fn add(&mut self, device_id: &str, device_name: &str, now: u64) -> String {
         let token = rc::random_hex(32);
         self.devices.retain(|d| d.id != device_id);
-        self.devices.push(Device { id: device_id.into(), name: shown_name(device_name), hash: rc::token_hash(&token), paired_at: now, last_seen: now, saved_seen: now });
+        self.devices.push(Device { id: device_id.into(), name: shown_name(device_name), hash: paths::sha256(&token), paired_at: now, last_seen: now, saved_seen: now });
         self.save();
         token
     }
@@ -263,7 +263,7 @@ impl Pairing {
 
     /// The paired device a token belongs to, noting that it was used now.
     pub fn device_of(&mut self, token: &str, now: u64) -> Option<String> {
-        let hash = rc::token_hash(token);
+        let hash = paths::sha256(token);
         let d = self.devices.iter_mut().find(|d| rc::same(&d.hash, &hash))?;
         d.last_seen = now;
         let (id, stale) = (d.id.clone(), now.saturating_sub(d.saved_seen) >= 60);
@@ -1497,7 +1497,7 @@ mod tests {
         assert_eq!(p.pair("laptop", "Laptop", &proof, FP, 1011).unwrap_err(), NO_CODE, "a code works once");
         let file = fs::read_to_string(dir.join("devices.json")).unwrap();
         assert!(!file.contains(&token), "the token is never written");
-        assert!(file.contains(&rc::token_hash(&token)));
+        assert!(file.contains(&paths::sha256(&token)));
         assert_eq!(p.device_of(&token, 1020).as_deref(), Some("laptop"));
         assert_eq!(p.device_of(&rc::random_hex(32), 1020), None);
         // kept across a restart

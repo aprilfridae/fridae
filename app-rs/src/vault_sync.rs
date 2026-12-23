@@ -407,18 +407,11 @@ pub fn apply_archive_in(
     }
 
     // Pass 2 (stream-stage & verify ALL entries on disk with <1 MB RSS before modifying Knowledge/).
-    struct StageGuard(PathBuf);
-    impl Drop for StageGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     let stage_root = canon_know
         .join(crate::categories::STATE)
         .join(format!("staging-{}", rc::random_hex(6)));
     fs::create_dir_all(&stage_root).context("Could not create vault staging dir")?;
-    let _stage_guard = StageGuard(stage_root.clone());
+    let _stage_guard = paths::Passing(stage_root.clone());
 
     struct StagedEntry {
         category: String,

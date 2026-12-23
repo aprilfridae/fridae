@@ -451,7 +451,7 @@ fn wait(call: &Call, args: &Object) -> Outcome {
     call.links(vec![chip(&target)]);
     let answer = |timed_out: bool| {
         let mut out = json!({"chatId": target.id, "runId": run_id(target.turn_started()), "status": status_of(&target), "timedOut": timed_out});
-        if timed_out && target.loops_on_its_own() {
+        if timed_out && target.overnight() {
             out["next"] = json!({"action": "end_turn", "why": "It keeps working on its own. Its replies stay in that chat: read them later with chat_read."});
         }
         out

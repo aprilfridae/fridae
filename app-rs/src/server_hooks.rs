@@ -30,6 +30,7 @@ use crate::{
         backup_corrupt_bytes,
         clean_opt_line,
         from_json_lenient,
+        now_unix,
         opt_str,
         parse_string_list,
         sanitize_single_line,
@@ -513,7 +514,6 @@ fn parse_outbound_events(v: &Value) -> Result<Vec<String>> {
     Ok(if out.is_empty() { default_events_vec() } else { out })
 }
 
-fn now_unix() -> i64 { paths::now_secs().floor() as i64 }
 
 fn default_true() -> bool { true }
 fn default_priority() -> String { "normal".into() }
@@ -2031,7 +2031,7 @@ fn run_telegram_agent_chat(bot_token: String, chat_id: String, target_agent_id: 
     static OPEN: Mutex<()> = Mutex::new(());
     let chat = {
         let _lock = lock(&OPEN);
-        let key = telegram_token_key(&format!("{bot_token}:{chat_id}:{}", ag.id));
+        let key = paths::sha256(&format!("{bot_token}:{chat_id}:{}", ag.id));
         let path = paths::private_dir().join(format!("telegram-chat-{key}.json"));
         let saved = fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<String>(&bytes).ok());
         saved.as_deref().and_then(agents::open_chat).or_else(|| {
@@ -2163,10 +2163,6 @@ fn telegram_offsets_path() -> PathBuf {
     paths::private_dir().join(TELEGRAM_OFFSETS_FILE)
 }
 
-fn telegram_token_key(bot_token: &str) -> String {
-    paths::sha256(bot_token)
-}
-
 fn load_telegram_offsets(path: &Path) -> HashMap<String, i64> {
     let Ok(bytes) = fs::read(path) else { return HashMap::new() };
     let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&bytes) else { return HashMap::new() };
@@ -2191,7 +2187,7 @@ fn poll_telegram_channel(
     let Ok(token) = validate_telegram_bot_token(&ch.telegram_bot_token) else { return false };
     let allowed_chats = ch.effective_telegram_allowed_chats();
     if allowed_chats.is_empty() { return false; }
-    let token_key = telegram_token_key(&token);
+    let token_key = paths::sha256(&token);
     let offset = *lock(&offsets).get(&token_key).unwrap_or(&0);
     let url = format!("https://api.telegram.org/bot{token}/getUpdates?timeout=15&offset={offset}");
     let Ok(mut resp) = agent.get(&url).header("User-Agent", "fridae-server-hooks").call() else { return false };
@@ -3493,7 +3489,7 @@ mod tests {
 
         // Telegram offsets atomic 0600 round-trip
         let path = temp_store_path("tg-offsets").with_file_name(TELEGRAM_OFFSETS_FILE);
-        let key = telegram_token_key(&ch.telegram_bot_token);
+        let key = paths::sha256(&ch.telegram_bot_token);
         let mut map = HashMap::new();
         map.insert(key.clone(), 42);
         save_telegram_offsets(&path, &map).unwrap();

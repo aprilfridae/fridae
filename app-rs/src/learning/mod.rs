@@ -8,7 +8,7 @@ pub mod trajectory;
 pub mod validate;
 
 use crate::prelude::*;
-use crate::agents::{Agent, Sender, sender_of};
+use crate::{agents::{Agent, Sender, sender_of}, skill_usage::knowledge};
 
 /// Review due thresholds and `/learn <source>` prompt template.
 pub const DUE_MESSAGES: usize = 10;
@@ -139,8 +139,6 @@ pub fn skills_made_since(know: &Path, chat: &str, t: f64) -> Vec<Value> {
         })
         .collect()
 }
-
-fn knowledge() -> PathBuf { crate::categories::knowledge(&paths::PATHS.home) }
 
 fn since_for(chat: &str, log: &[Value], know: &Path) -> usize {
     let mut resets = lock(&RESETS);

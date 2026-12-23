@@ -1,4 +1,4 @@
-//! GitHub OAuth device sign-in and isolated git push (`PushRepo` + one-time `GIT_ASKPASS` `Trade`).
+//! GitHub OAuth device sign-in and isolated git push (`push_repo` + one-time `GIT_ASKPASS` `Trade`).
 
 use std::{
     io::{BufRead, BufReader},
@@ -532,19 +532,13 @@ fn check_owner(dir: &Path, repo: &str, remote: &str, who: &Value) -> Result {
 }
 
 /// Isolated bare repository borrowing only the project's objects so project git config never touches credentials.
-struct PushRepo(PathBuf);
-
-impl Drop for PushRepo {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
-
-fn push_repo(dir: &Path, sha: &str) -> Option<PushRepo> {
+fn push_repo(dir: &Path, sha: &str) -> Option<paths::Passing> {
     let (ok, common) = git_out(dir, &["rev-parse", "--git-common-dir"]);
     let common = dir.join(common.trim());
     let objects = common.join("objects");
     let text = objects.shown();
     if !ok || !objects.is_dir() || text.contains(['\n', '\r']) || text.starts_with('"') { return None; }
-    let repo = PushRepo(folder().join(format!("push-{}", paths::random_hex(2))));
+    let repo = paths::Passing(folder().join(format!("push-{}", paths::random_hex(2))));
     let format = if sha.len() == 64 {
         "[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n"
     } else {
