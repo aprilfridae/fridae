@@ -6,6 +6,7 @@ use std::{io::Cursor, net::TcpListener};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::prelude::*;
+use crate::remote_common::ok_json;
 use crate::{
     agents::MODELS, antigravity, attach, board, codex, cursor, expert_ai, media, opencode, paths::VERSION, plugin,
     promo, promo_tab, textures, update, usage,
@@ -32,11 +33,11 @@ pub fn send_json(v: Value) -> Reply { reply(200, serde_json::to_vec(&v).unwrap_o
 fn refuse(code: u16, why: &str) -> Reply { reply(code, serde_json::to_vec(&json!({"error": why})).unwrap_or_else(|_| b"{}".to_vec()), "application/json") }
 fn not_found() -> Reply { reply(404, br#"{"error":"not found"}"#.to_vec(), "application/json") }
 pub fn forbidden() -> Reply { reply(403, br#"{"error":"forbidden"}"#.to_vec(), "application/json") }
-fn json_ok() -> Reply { reply(200, br#"{"ok":true}"#.to_vec(), "application/json") }
-fn json_bool(ok: bool) -> Reply { reply(200, if ok { br#"{"ok":true}"#.to_vec() } else { br#"{"ok":false}"#.to_vec() }, "application/json") }
+fn json_ok() -> Reply { send_json(ok_json()) }
 fn json_err(why: impl AsRef<str>) -> Reply { send_json(rc::err_json(why)) }
-fn ok_err<E: AsRef<str>>(r: Result<(), E>) -> Reply { r.map_or_else(json_err, |()| json_ok()) }
-fn gone() -> Reply { json_err("That chat is gone.") }
+fn ok_if(ok: bool) -> Value { json!({"ok": ok}) }
+fn ok_err<E: AsRef<str>>(r: Result<(), E>) -> Value { r.map_or_else(err_json, |()| ok_json()) }
+fn gone() -> Value { err_json("That chat is gone.") }
 fn is_headless_web() -> bool { WEB.get().is_some() || crate::web_ui::ENABLED_ON_THIS_BUILD }
 fn stream_resp(code: u16, headers: Vec<Header>, reader: Box<dyn Read + Send>, len: Option<usize>) -> media::Streamed { Response::new(tiny_http::StatusCode(code), headers, reader, len, None) }
 
@@ -495,7 +496,7 @@ pub(crate) fn write_sse_end(w: &mut dyn io::Write) { let _ = w.write_all(b"0\r\n
 fn serve_events_stream(req: Request, url: &str, web_mode: bool) {
     // a page that shows only the latest turns of each chat asks for no more when it has to be told all of them again
     let recent = rc::query_param(url, "recent") == Some("1");
-    let (mut cursor, mut w) = (rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0usize), req.into_writer());
+    let (mut cursor, mut w) = (number(url, "after").unwrap_or(0usize), req.into_writer());
     if write_sse_head(&mut *w, web_mode).is_err() || write_sse_chunk(&mut *w, b": ok\n\n").is_err() { return; }
     let mut chunk = Vec::with_capacity(4096);
     while !agents::shutting() {
@@ -548,83 +549,95 @@ fn events_json_bytes(evs: &[agents::BusEvent], boot: &str) -> Vec<u8> {
 }
 
 fn get(path: &str, url: &str) -> Reply {
-    if let Some(e)=crate::extensions::blocked(path,&Value::Null){return json_err(e)}
-    if path=="/api/official-plugins"{return send_json(crate::extensions::status())}
-    let q_opt = |k: &str| rc::query_param(url, k).map(|v| rc::unescape_url(v, false));
+    if let Some(e) = crate::extensions::blocked(path, &Value::Null) { return json_err(e); }
     match path {
-        "/api/status" => send_json(status()),
-        "/api/user-theme" => send_json(crate::user_theme::snapshot()),
-        "/api/promos" | "/api/shorts" => send_json(promo_tab::list_filtered(&qp(url, "agent"))),
-        "/api/shorts/guides" => send_json(crate::shorts_guides::api_get()),
-        "/api/shorts/connections" => send_json(crate::shorts_publish::api_get_connections()),
-        "/api/shorts/schedule" => send_json(crate::shorts_publish::api_get_schedule(&qp(url, "chat"))),
-        "/api/shorts/stats" => send_json(crate::shorts_publish::api_stats(&json!({
-            "since": rc::query_param(url, "since").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0),
+        "/api/events" => {
+            let after = number(url, "after").unwrap_or(0);
+            let evs = agents::events_for_page(after, number(url, "wait").unwrap_or(20.0), after == 0 && rc::query_param(url, "recent") == Some("1"));
+            reply(200, events_json_bytes(&evs, &BOOT), "application/json; charset=utf-8")
+        }
+        "/api/history" => reply(200, agents::history_reply(), "application/json"),
+        "/api/tasks" => {
+            let tasks = crate::task_queue::list_json_bytes(rc::query_param(url, "agent_id"), rc::query_param(url, "state"), rc::query_param(url, "project"));
+            reply(200, tasks, "application/json; charset=utf-8")
+        }
+        _ => view(path, url).map_or_else(not_found, send_json),
+    }
+}
+
+/// A number in the address.
+fn number<T: std::str::FromStr>(url: &str, key: &str) -> Option<T> { rc::query_param(url, key)?.parse().ok() }
+
+/// What a GET address shows; nothing when there is no such address.
+fn view(path: &str, url: &str) -> Option<Value> {
+    let q_opt = |k: &str| rc::query_param(url, k).map(|v| rc::unescape_url(v, false));
+    Some(match path {
+        "/api/official-plugins" => crate::extensions::status(),
+        "/api/status" => status(),
+        "/api/user-theme" => crate::user_theme::snapshot(),
+        "/api/promos" | "/api/shorts" => promo_tab::list_filtered(&qp(url, "agent")),
+        "/api/shorts/guides" => crate::shorts_guides::api_get(),
+        "/api/shorts/connections" => crate::shorts_publish::api_get_connections(),
+        "/api/shorts/schedule" => crate::shorts_publish::api_get_schedule(&qp(url, "chat")),
+        "/api/shorts/stats" => crate::shorts_publish::api_stats(&json!({
+            "since": number(url, "since").unwrap_or(0.0),
             "refresh": rc::query_param(url, "refresh").as_deref() == Some("1"),
-        }))),
-        "/api/routines" => send_json(crate::routines::api_get()),
-        "/api/agy-fast" => send_json(crate::agy_fast::status()),
-        "/api/knowledge-graph" => send_json(crate::knowledge_graph::graph()),
-        "/api/skills" => send_json(crate::skills::api_get()),
-        "/api/remote/host" => send_json(crate::remote_host::api_get()),
-        "/api/remote/asks" => send_json(crate::remote_host::asks_waiting()),
-        "/api/remote/machines" => send_json(crate::remote_client::api_machines()),
-        "/api/mentions" => send_json(mentions(&qp(url, "path"))),
-        "/api/chat-usage" => send_json(usage::chat_total(&qp(url, "chat"))),
-        "/api/knowledge-note" => send_json(crate::knowledge_graph::note(&qp(url, "path"))),
-        "/api/notes" => send_json(crate::notes::info(&qp(url, "path"))),
+        })),
+        "/api/routines" => crate::routines::api_get(),
+        "/api/agy-fast" => crate::agy_fast::status(),
+        "/api/knowledge-graph" => crate::knowledge_graph::graph(),
+        "/api/skills" => crate::skills::api_get(),
+        "/api/remote/host" => crate::remote_host::api_get(),
+        "/api/remote/asks" => crate::remote_host::asks_waiting(),
+        "/api/remote/machines" => crate::remote_client::api_machines(),
+        "/api/mentions" => mentions(&qp(url, "path")),
+        "/api/chat-usage" => usage::chat_total(&qp(url, "chat")),
+        "/api/knowledge-note" => crate::knowledge_graph::note(&qp(url, "path")),
+        "/api/notes" => crate::notes::info(&qp(url, "path")),
         "/api/project-scripts" => {
             let project = qp(url, "project");
             let chat = q_opt("chat");
-            send_json(crate::project_scripts::api_get(&project, chat.as_deref()))
+            crate::project_scripts::api_get(&project, chat.as_deref())
         }
         "/api/chat-page" => {
             let offset = |key| q_opt(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-            send_json(agents::get(&qp(url, "chat"))
+            agents::get(&qp(url, "chat"))
                 .map(|a| a.history_before(offset("before"), offset("users")))
-                .unwrap_or_else(|| json!({"ok":false})))
+                .unwrap_or_else(|| json!({"ok":false}))
         }
-        "/api/events" => {
-            let after = rc::query_param(url, "after").and_then(|v| v.parse().ok()).unwrap_or(0);
-            let wait = rc::query_param(url, "wait").and_then(|v| v.parse().ok()).unwrap_or(20.0);
-            let evs = agents::events_for_page(after, wait, after == 0 && q_opt("recent").as_deref() == Some("1"));
-            let body = events_json_bytes(&evs, &BOOT);
-            Response::from_data(body).with_header(header("Content-Type", "application/json; charset=utf-8")).with_header(header("Cache-Control", "no-store"))
-        }
-        "/api/history" => reply(200, agents::history_reply(), "application/json"),
-        "/api/search" => send_json(crate::search::search(&qplus(url, "q"))),
+        "/api/search" => crate::search::search(&qplus(url, "q")),
         "/api/changes" => {
             let chat = qp(url, "chat");
             let project = agents::get(&chat).and_then(|a| a.work_folder()).or_else(|| crate::turns::saved_project(&chat));
-            send_json(crate::turns::api(project.as_deref(), rc::query_param(url, "before").unwrap_or(""), rc::query_param(url, "after").unwrap_or("")))
+            crate::turns::api(project.as_deref(), rc::query_param(url, "before").unwrap_or(""), rc::query_param(url, "after").unwrap_or(""))
         }
-        "/api/projects" => send_json(json!({"projects": projects::list(), "official_plugins":crate::extensions::status(), "default_parent": projects::default_parent().shown(), "default_parent_plain": projects::default_parent_plain().shown(), "git": projects::git_installed()})),
+        "/api/projects" => json!({"projects": projects::list(), "official_plugins":crate::extensions::status(), "default_parent": projects::default_parent().shown(), "default_parent_plain": projects::default_parent_plain().shown(), "git": projects::git_installed()}),
         "/api/codemap" => {
             let project = qp(url, "path");
-            send_json(if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) { json!({"none": true, "ok": false, "error": "Unknown project."}) } else { crate::codemap::view(&project) })
+            if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) { json!({"none": true, "ok": false, "error": "Unknown project."}) } else { crate::codemap::view(&project) }
         }
         "/api/skill-list" => {
             let project = qp(url, "path");
-            send_json(json!({"skills": crate::skills::names(Some(project.as_str()).filter(|p| !p.is_empty() && projects::known(p)))}))
+            json!({"skills": crate::skills::names(Some(project.as_str()).filter(|p| !p.is_empty() && projects::known(p)))})
         }
         "/api/memory" => {
             let (kind, project, q) = (q_opt("kind"), q_opt("project"), q_opt("q"));
-            let limit = rc::query_param(url, "limit").and_then(|v| v.parse().ok()).unwrap_or(20);
-            send_json(crate::memory::api_get(kind.as_deref(), project.as_deref(), q.as_deref(), rc::query_param(url, "include_guides") == Some("1"), limit))
+            let limit = number(url, "limit").unwrap_or(20);
+            crate::memory::api_get(kind.as_deref(), project.as_deref(), q.as_deref(), rc::query_param(url, "include_guides") == Some("1"), limit)
         }
-        "/api/github/status" => send_json(crate::github::status(q_opt("project").as_deref())),
-        "/api/agy-swarm" => send_json(crate::agy_helpers::swarm_api(&qp(url, "chat"))),
-        "/api/review" => send_json(needs_of(&qp(url, "path"))),
-        "/api/reviews" => send_json(all_needs()),
-        "/api/rag/status" => send_json(crate::rag::status(rc::query_param(url, "mode"))),
-        "/api/stt" => send_json(crate::stt::status()),
-        "/api/tts" => send_json(crate::tts::status()),
-        "/api/tts/elevenlabs" => send_json(crate::tts::elevenlabs_get()),
-        "/api/ui-sync/manifest" => send_json(crate::ui_sync::manifest_api()),
-        "/api/dev-releases/manifest" => send_json(update::dev_releases_manifest()),
-        "/api/vault-sync" => send_json(crate::vault_sync::status()),
-        _ => learning_get(path, url).unwrap_or_else(not_found),
-    }
+        "/api/github/status" => crate::github::status(q_opt("project").as_deref()),
+        "/api/agy-swarm" => crate::agy_helpers::swarm_api(&qp(url, "chat")),
+        "/api/review" => needs_of(&qp(url, "path")),
+        "/api/reviews" => all_needs(),
+        "/api/rag/status" => crate::rag::status(rc::query_param(url, "mode")),
+        "/api/stt" => crate::stt::status(),
+        "/api/tts" => crate::tts::status(),
+        "/api/tts/elevenlabs" => crate::tts::elevenlabs_get(),
+        "/api/ui-sync/manifest" => crate::ui_sync::manifest_api(),
+        "/api/dev-releases/manifest" => update::dev_releases_manifest(),
+        "/api/vault-sync" => crate::vault_sync::status(),
+        _ => return learning_get(path, url),
+    })
 }
 
 // learning loop routes
@@ -632,24 +645,24 @@ fn get(path: &str, url: &str) -> Reply {
 // task adds its own arms here, and nowhere else in this file.
 
 /// `GET /api/learning/...`: None when the path is not one of them.
-fn learning_get(path: &str, url: &str) -> Option<Reply> {
+fn learning_get(path: &str, url: &str) -> Option<Value> {
     Some(match path {
         "/api/learning/settings" => {
             let mut v = paths::learning_settings();
             v["defaults"] = crate::learning::review::defaults();
-            send_json(v)
+            v
         }
         "/api/about-you" => {
             let text = crate::memory::read_about_you(&PATHS.home);
-            send_json(json!({"text": text, "used": text.chars().count(), "cap": agents::ABOUT_YOU_CAP}))
+            json!({"text": text, "used": text.chars().count(), "cap": agents::ABOUT_YOU_CAP})
         }
         "/api/learning/history" => {
-            let limit = rc::query_param(url, "limit").and_then(|n| n.parse::<u32>().ok()).unwrap_or(50).clamp(1, 500).to_string();
+            let limit = number(url, "limit").unwrap_or(50).clamp(1, 500).to_string();
             let mut args = vec!["learn", "history", "--json", "--limit", &limit];
             if let Some(b) = rc::query_param(url, "before").filter(|b| learning_entry_id_ok(b)) {
                 args.extend(["--before", b]);
             }
-            send_json(match learning_cli(&args, None) {
+            match learning_cli(&args, None) {
                 Some(Value::Array(mut v)) => {
                     for c in v.iter_mut() {
                         if let Some(a) = c.str("chat").nonempty().and_then(agents::get) {
@@ -660,33 +673,23 @@ fn learning_get(path: &str, url: &str) -> Option<Reply> {
                     json!({"ok": true, "changes": v})
                 }
                 _ => json!({"ok": false, "changes": [], "error": "The change history could not be read."}),
-            })
+            }
         }
-        "/api/skills/cleanup" => send_json(crate::skill_usage::summary()),
-        "/api/learning/pending" => send_json(match learning_cli(&["learn", "pending", "--json"], None) {
+        "/api/skills/cleanup" => crate::skill_usage::summary(),
+        "/api/learning/pending" => match learning_cli(&["learn", "pending", "--json"], None) {
             Some(v @ Value::Array(_)) => json!({"ok": true, "items": v}),
             _ => json!({"ok": false, "items": [], "error": "What waits for your OK could not be read."}),
-        }),
-        "/api/tasks" => {
-            let body = crate::task_queue::list_json_bytes(
-                rc::query_param(url, "agent_id"),
-                rc::query_param(url, "state"),
-                rc::query_param(url, "project"),
-            );
-            Response::from_data(body)
-                .with_header(header("Content-Type", "application/json; charset=utf-8"))
-                .with_header(header("Cache-Control", "no-store"))
-        }
-        "/api/hooks" => send_json(crate::server_hooks::list_json()),
+        },
+        "/api/hooks" => crate::server_hooks::list_json(),
         "/api/marketplace" => {
             let (q, cat) = (rc::query_param(url, "q").map(|s| rc::unescape_url(s, true)), rc::query_param(url, "category").map(|s| rc::unescape_url(s, true)));
             let refresh = matches!(rc::query_param(url, "refresh"), Some("1" | "true"));
-            send_json(crate::skill_marketplace::catalog_json(q.as_deref(), cat.as_deref(), refresh))
+            crate::skill_marketplace::catalog_json(q.as_deref(), cat.as_deref(), refresh)
         }
         "/api/chats/search" => {
             let q = qplus(url, "q");
-            let limit = rc::query_param(url, "limit").and_then(|n| n.parse::<usize>().ok()).unwrap_or(20).clamp(1, 50);
-            send_json(past_chats(q.trim(), limit))
+            let limit = number(url, "limit").unwrap_or(20).clamp(1, 50);
+            past_chats(q.trim(), limit)
         }
         _ => return None,
     })
@@ -749,68 +752,66 @@ fn learning_item_put(body: &Value, item: &str, status: &str, extra: Value) {
     }
 }
 
-fn learning_undo_cli(id: &str) -> Result<Value, Reply> {
-    if !learning_entry_id_ok(id) {
-        return Err(send_json(json!({"ok": false, "why": "No such change"})));
-    }
-    Ok(learning_cli(&["learn", "undo", id, "--by", "user", "--json"], None).unwrap_or_else(|| json!({"ok": false, "why": "The change could not be undone."})))
+fn learning_undo_cli(id: &str) -> Value {
+    if !learning_entry_id_ok(id) { return json!({"ok": false, "why": "No such change"}); }
+    learning_cli(&["learn", "undo", id, "--by", "user", "--json"], None).unwrap_or_else(|| json!({"ok": false, "why": "The change could not be undone."}))
 }
 
 /// `POST /api/learning/...`.
-fn learning_post(path: &str, body: &Value) -> Reply {
-    match path {
+fn learning_post(path: &str, body: &Value) -> Option<Value> {
+    Some(match path {
         "/api/about-you" => {
             let text = body.text("text");
             match crate::memory::write_about_you(text) {
                 Ok(mem_res) => {
                     let _ = learning_cli(&["learn", "profile", "--json"], Some(&json!({"text": text}).to_string()));
-                    send_json(mem_res)
+                    mem_res
                 }
-                Err(why) => send_json(json!({"ok": false, "why": why, "error": why})),
+                Err(why) => json!({"ok": false, "why": why, "error": why}),
             }
         }
-        "/api/learning/undo" => learning_undo_cli(body.text("id")).map_or_else(|r| r, send_json),
+        "/api/learning/undo" => learning_undo_cli(body.text("id")),
         "/api/skills/cleanup" => {
             let key = body.text("key");
             if key.is_empty() || key.len() > 600 || key.contains('\0') || key.split('/').any(|p| p == ".." || p.is_empty()) {
-                return json_err("No such skill.");
+                return Some(err_json("No such skill."));
             }
-            send_json(match body.str("action") {
+            match body.str("action") {
                 Some("keep") => crate::skill_usage::keep(key),
                 Some("restore") => crate::skill_usage::restore(key),
-                _ => rc::err_json("action must be keep or restore."),
-            })
+                _ => err_json("action must be keep or restore."),
+            }
         }
         "/api/learning/run" => {
-            let Some(agent) = learning_chat(body) else { return gone() };
+            let Some(agent) = learning_chat(body) else { return Some(gone()) };
             let source = body.text("source").trim().to_string();
             if source.is_empty() {
-                return send_json(crate::learning::ask_now(&agent));
+                return Some(crate::learning::ask_now(&agent));
             }
             if let Some(why) = agent.refuses_messages() {
-                return json_err(why);
+                return Some(err_json(why));
             }
             match crate::learning::source_message(&source) {
-                Err(why) => json_err(why),
+                Err(why) => err_json(why),
                 Ok(text) => {
                     agent.put("user", json!({"text": format!("/learn {source}"), "from": "you"}));
                     crate::learning::source_started(&agent.id);
                     let ask = agents::Ask { shown: true, from: agents::Sender::You, ..build_ask(body) };
                     thread::spawn(move || agent.ask(&text, &ask));
-                    send_json(json!({"ok": true, "now": true, "source": true}))
+                    json!({"ok": true, "now": true, "source": true})
                 }
             }
         }
         "/api/learning/decide" => {
             let (id, action) = (body.text("id"), body.text("action"));
             if !learning_entry_id_ok(id) || !matches!(action, "save" | "skip") {
-                return send_json(json!({"ok": false, "why": "Nothing waits under that id."}));
+                return Some(json!({"ok": false, "why": "Nothing waits under that id."}));
             }
             let out = learning_cli(&["learn", "decide", id, action, "--json"], None).unwrap_or_else(|| json!({"ok": false, "why": "It could not be saved."}));
             if out["ok"] == true {
                 learning_item_put(body, id, out.str("status").unwrap_or(if action == "save" { "saved" } else { "rejected" }), json!({"entry": out["entry"], "path": out["path"]}));
             }
-            send_json(out)
+            out
         }
         "/api/learning/item-undo" => {
             let entry = body.text("entry");
@@ -825,12 +826,9 @@ fn learning_post(path: &str, body: &Value) -> Reply {
                     };
                     learning_item_put(body, body.text("item"), status, extra);
                 }
-                return send_json(out);
+                return Some(out);
             }
-            let mut out = match learning_undo_cli(entry) {
-                Ok(v) => v,
-                Err(r) => return r,
-            };
+            let mut out = learning_undo_cli(entry);
             if out["ok"] == true {
                 let undo = learning_cli(&["learn", "history", "--json", "--limit", "20"], None)
                     .and_then(|h| h.as_array().and_then(|a| a.iter().find(|l| l["undoes"] == entry).map(|l| l["id"].clone())))
@@ -839,10 +837,10 @@ fn learning_post(path: &str, body: &Value) -> Reply {
                 let (status, extra) = if body["redo"] == true { ("saved", json!({"entry": undo})) } else { ("undone", json!({"undo_entry": undo})) };
                 learning_item_put(body, body.text("item"), status, extra);
             }
-            send_json(out)
+            out
         }
-        _ => not_found(),
-    }
+        _ => return None,
+    })
 }
 // end of the learning loop routes
 
@@ -889,10 +887,10 @@ fn build_ask(body: &Value) -> agents::Ask {
     }
 }
 
-fn synthesize_patterns(body: &Value) -> Reply {
+fn synthesize_patterns(body: &Value) -> Value {
     static SYNTH_BUSY: AtomicBool = AtomicBool::new(false);
     if SYNTH_BUSY.replace(true) {
-        return json_err("Pattern synthesis is already running.");
+        return err_json("Pattern synthesis is already running.");
     }
     let _guard = paths::Lowers(&SYNTH_BUSY);
     let ag = body.filled("agent_id").and_then(crate::server_agents::get);
@@ -903,87 +901,87 @@ fn synthesize_patterns(body: &Value) -> Reply {
     let reflections = ag.as_ref().map(|a| a.reflections.clone()).unwrap_or_default();
     let prompt = crate::learning::synthesis::build_synthesis_prompt(&crate::memory::read_about_you(&PATHS.home), &crate::learning::synthesis::read_change_history_tail(80), &recent_notes, ag.as_ref().map(|a| a.name.as_str()), &reflections);
     let base = agents::Writer { ai: paths::default_ai(), account: 1, account_name: None, model: None, session: None, folder: None };
-    let Some(writer) = crate::learning::review::reviewer_writer(&base) else { return json_err("No reviewer model is configured for synthesis.") };
+    let Some(writer) = crate::learning::review::reviewer_writer(&base) else { return err_json("No reviewer model is configured for synthesis.") };
     match crate::learning::review::ask_fast(&writer, &prompt, secs(45)) {
         Ok((raw, used)) => {
             crate::usage::record_tagged(&writer.ai, (writer.account, writer.account_name.as_deref()), "", None, &used, None, Some("synthesis"));
-            send_json(json!({"ok": true, "patterns": crate::learning::synthesis::validate_patterns(&raw).iter().map(|c| c.to_json()).collect::<Vec<_>>()}))
+            json!({"ok": true, "patterns": crate::learning::synthesis::validate_patterns(&raw).iter().map(|c| c.to_json()).collect::<Vec<_>>()})
         }
-        Err(e) => json_err(format!("Synthesis did not finish: {e}")),
+        Err(e) => err_json(format!("Synthesis did not finish: {e}")),
     }
 }
 
-fn post(path: &str, body: Value) -> Reply {
-    if let Some(e)=crate::extensions::blocked(path,&body){return json_err(e)}
-    if path=="/api/official-plugins"{return send_json(crate::extensions::handle(&body))}
-    match path {
-        "/api/issues" => return send_json(crate::issues::handle(&body)),
-        "/api/vault-sync" => return send_json(crate::vault_sync::handle(&body)),
-        "/api/compact-settings" => return send_json(paths::set_compact_settings(&body)),
-        "/api/theme-now" => return send_json(crate::app_mcp::events::report_theme(&body)),
-        "/api/user-theme" => return send_json(crate::user_theme::handle_post(&body)),
-        "/api/memory" => return send_json(crate::memory::api_post(&body)),
-        "/api/memory/sync" => return send_json(crate::memory::sync::handle_sync_post(&body)),
-        "/api/skills" => return send_json(crate::skills::api_post(&body)),
-        "/api/promo" => return send_json(promo::act(&body)),
-        "/api/promo-engine" => return send_json(promo::engine(&body)),
-        "/api/promo-start" | "/api/shorts/start" => return send_json(promo_tab::start(&body)),
-        "/api/shorts/guides" => return send_json(crate::shorts_guides::api_post(&body)),
-        "/api/shorts/login" => return send_json(crate::shorts_login::api(&body)),
-        "/api/shorts/connections" => return send_json(crate::shorts_publish::api_post_connections(&body)),
-        "/api/shorts/schedule" => return send_json(crate::shorts_publish::api_post_schedule(&body)),
-        "/api/shorts/stats" => return send_json(crate::shorts_publish::api_stats(&body)),
-        "/api/project-copy" => return send_json(crate::project_copy::api(&body)),
-        "/api/alerts" => return send_json(crate::alerts::set(&body)),
-        "/api/background-mode" => return send_json(paths::set_background_mode(&body)),
-        "/api/prompt-suggestions" => return send_json(paths::set_prompt_suggestions(&body)),
-        "/api/shorts-panel" => return send_json(paths::set_shorts_panel(&body)),
-        "/api/remote/host" => return send_json(crate::remote_host::api_post(&body)),
-        "/api/remote/answer" => return send_json(crate::remote_host::answer_asker(&body)),
-        "/api/rag/mode" => return send_json(crate::rag::choose(&body)),
-        "/api/rag/setup" => return send_json(crate::rag::setup(&body)),
-        "/api/stt/setup" => return send_json(crate::stt::setup()),
-        "/api/transcribe" => return send_json(crate::stt::transcribe(&body.text("data"))),
-        "/api/tts/setup" => return send_json(match body.str("engine") {
-            None | Some("") | Some("caramel-2") => crate::tts::setup(),
-            Some("supertonic-3") => crate::tts::setup_supertonic(),
-            Some(_) => err_json("Unknown voice engine."),
-        }),
-        "/api/tts/settings" => return send_json(crate::tts::set_settings(&body)),
-        "/api/tts/speak" => return send_json(crate::tts::speak(&body)),
-        "/api/tts/remove" => return send_json(match body.str("engine") {
-            None | Some("") | Some("caramel-2") => crate::tts::remove(),
-            Some("supertonic-3") => crate::tts::remove_supertonic(),
-            Some(_) => err_json("Unknown voice engine."),
-        }),
-        "/api/tts/elevenlabs" => return send_json(crate::tts::elevenlabs_post(&body)),
-        "/api/rag/test" => return send_json(crate::rag::test_query(&body)),
-        "/api/routines" => return send_json(crate::routines::api_post(&body)),
-        "/api/marketplace" => return send_json(crate::skill_marketplace::handle_post(&body)),
-        "/api/learning/settings" => return send_json(paths::set_learning_settings(&body)),
-        "/api/chat/answer" => return send_json(crate::app_mcp::tools::ask::answer(&body)),
-        "/api/promo-styles" => return send_json(promo_tab::styles()),
-        "/api/first-run" => return send_json(first_run::finish()),
-        "/api/diagnostic" => return send_json(diag::report()),
-        "/api/rag/rebuild" => return send_json(crate::rag::rebuild()),
-        _ => {}
-    }
+fn post(path: &str, body: Value) -> Reply { answer(path, &body).map_or_else(not_found, send_json) }
+
+/// What a POST address does and says; nothing when there is no such address.
+fn answer(path: &str, body: &Value) -> Option<Value> {
+    if let Some(e)=crate::extensions::blocked(path,body){return Some(err_json(e))}
+    if path=="/api/official-plugins"{return Some(crate::extensions::handle(body))}
     let text_of = |key: &str| body.text(key).to_string();
     let flag = |key: &str| body.flag(key);
     let target = body.str("agent").nonempty().and_then(agents::get);
-    match path {
+    Some(match path {
+        "/api/issues" => crate::issues::handle(body),
+        "/api/vault-sync" => crate::vault_sync::handle(body),
+        "/api/compact-settings" => paths::set_compact_settings(body),
+        "/api/theme-now" => crate::app_mcp::events::report_theme(body),
+        "/api/user-theme" => crate::user_theme::handle_post(body),
+        "/api/memory" => crate::memory::api_post(body),
+        "/api/memory/sync" => crate::memory::sync::handle_sync_post(body),
+        "/api/skills" => crate::skills::api_post(body),
+        "/api/promo" => promo::act(body),
+        "/api/promo-engine" => promo::engine(body),
+        "/api/promo-start" | "/api/shorts/start" => promo_tab::start(body),
+        "/api/shorts/guides" => crate::shorts_guides::api_post(body),
+        "/api/shorts/login" => crate::shorts_login::api(body),
+        "/api/shorts/connections" => crate::shorts_publish::api_post_connections(body),
+        "/api/shorts/schedule" => crate::shorts_publish::api_post_schedule(body),
+        "/api/shorts/stats" => crate::shorts_publish::api_stats(body),
+        "/api/project-copy" => crate::project_copy::api(body),
+        "/api/alerts" => crate::alerts::set(body),
+        "/api/background-mode" => paths::set_background_mode(body),
+        "/api/prompt-suggestions" => paths::set_prompt_suggestions(body),
+        "/api/shorts-panel" => paths::set_shorts_panel(body),
+        "/api/remote/host" => crate::remote_host::api_post(body),
+        "/api/remote/answer" => crate::remote_host::answer_asker(body),
+        "/api/rag/mode" => crate::rag::choose(body),
+        "/api/rag/setup" => crate::rag::setup(body),
+        "/api/stt/setup" => crate::stt::setup(),
+        "/api/transcribe" => crate::stt::transcribe(body.text("data")),
+        "/api/tts/setup" => match body.str("engine") {
+            None | Some("") | Some("caramel-2") => crate::tts::setup(),
+            Some("supertonic-3") => crate::tts::setup_supertonic(),
+            Some(_) => err_json("Unknown voice engine."),
+        },
+        "/api/tts/settings" => crate::tts::set_settings(body),
+        "/api/tts/speak" => crate::tts::speak(body),
+        "/api/tts/remove" => match body.str("engine") {
+            None | Some("") | Some("caramel-2") => crate::tts::remove(),
+            Some("supertonic-3") => crate::tts::remove_supertonic(),
+            Some(_) => err_json("Unknown voice engine."),
+        },
+        "/api/tts/elevenlabs" => crate::tts::elevenlabs_post(body),
+        "/api/rag/test" => crate::rag::test_query(body),
+        "/api/routines" => crate::routines::api_post(body),
+        "/api/marketplace" => crate::skill_marketplace::handle_post(body),
+        "/api/learning/settings" => paths::set_learning_settings(body),
+        "/api/chat/answer" => crate::app_mcp::tools::ask::answer(body),
+        "/api/promo-styles" => promo_tab::styles(),
+        "/api/first-run" => first_run::finish(),
+        "/api/diagnostic" => diag::report(),
+        "/api/rag/rebuild" => crate::rag::rebuild(),
         "/api/send" => {
             // Stale clients must not send a retired browser request to a native CLI.
-            if retired_browser_request(&body) {
-                return json_err("Gemini Web was removed. Refresh and select a native model.");
+            if retired_browser_request(body) {
+                return Some(err_json("Gemini Web was removed. Refresh and select a native model."));
             }
             if let Some(why) = target.as_ref().and_then(|a| a.refuses_messages()) {
-                return json_err(why);
+                return Some(err_json(why));
             }
             let agent_key = target.as_ref().map(|a| a.id.as_str()).unwrap_or("");
-            send_json(crate::orchestrator::RECEIPTS.check_or_record(body.str("client_request_id"), agent_key, "send", || {
+            crate::orchestrator::RECEIPTS.check_or_record(body.str("client_request_id"), agent_key, "send", || {
                 let text = text_of("text").trim().to_string();
-                let ask = build_ask(&body);
+                let ask = build_ask(body);
                 if let Some(agent) = target.clone().filter(|_| !text.is_empty() || !ask.attachments.is_empty()) {
                     let text = if text.is_empty() { "Look at what I attached.".to_string() } else { text };
                     let compact_first = flag("compact_first");
@@ -992,67 +990,67 @@ fn post(path: &str, body: Value) -> Reply {
                     });
                 }
                 json!({"ok": target.is_some()})
-            }))
+            })
         }
-        "/api/multi-send" => send_json(crate::multi_send::handle(&body)),
+        "/api/multi-send" => crate::multi_send::handle(body),
         "/api/compact" => target.map_or_else(gone, |a| ok_err(a.compact("manual"))),
-        "/api/notes-open" => json_bool(crate::notes::open(&text_of("scope"), &text_of("path"))),
-        "/api/knowledge-open" => send_json(crate::knowledge_graph::open(&text_of("path"))),
+        "/api/notes-open" => ok_if(crate::notes::open(&text_of("scope"), &text_of("path"))),
+        "/api/knowledge-open" => crate::knowledge_graph::open(&text_of("path")),
         "/api/changes/revert" | "/api/changes/put-back" => {
             let chat = text_of("chat");
             crate::orchestrator::EFFECTS.await_pending(&chat);
             let live = agents::get(&chat);
             if live.as_ref().is_some_and(|a| a.busy()) {
-                return json_err("Wait until this chat has finished its turn.");
+                return Some(err_json("Wait until this chat has finished its turn."));
             }
             let project = live.and_then(|a| a.work_folder()).or_else(|| crate::turns::saved_project(&chat));
             if let Some(p) = project.as_deref() {
                 let active: Vec<PathBuf> = agents::agents().into_iter().filter(|a| a.busy()).filter_map(|a| a.work_folder().map(PathBuf::from)).collect();
                 if !crate::turns::is_restore_isolated(Path::new(p), &active) {
-                    return json_err("Wait until every chat on this project has finished.");
+                    return Some(err_json("Wait until every chat on this project has finished."));
                 }
             }
             if path == "/api/changes/put-back" {
-                return send_json(crate::turns::put_back(project.as_deref(), &text_of("undo")));
+                return Some(crate::turns::put_back(project.as_deref(), &text_of("undo")));
             }
             let files: Vec<String> = [text_of("old"), text_of("path")].into_iter().nonempty().collect();
-            send_json(crate::turns::revert(project.as_deref(), &text_of("before"), &text_of("after"), &files))
+            crate::turns::revert(project.as_deref(), &text_of("before"), &text_of("after"), &files)
         }
         "/api/undo-night" => match target {
-            Some(a) => send_json(a.undo_night(flag("files_only"))),
-            None => send_json(json!({"ok": false, "text": "That chat is gone."})),
+            Some(a) => a.undo_night(flag("files_only")),
+            None => json!({"ok": false, "text": "That chat is gone."}),
         },
         "/api/chat-tree" => match (target, body.str("project").nonempty()) {
-            (Some(a), _) => send_json(a.workspace_api(body.text("action"),body.str("method"))),
+            (Some(a), _) => a.workspace_api(body.text("action"),body.str("method")),
             // before a chat is made: whether its project can give it a worktree, and if not, why not
             (None, Some(p)) if projects::known(p) => {
-                send_json(crate::jj::probe(Path::new(p)))
+                crate::jj::probe(Path::new(p))
             }
-            _ => send_json(err_json("That chat is gone.")),
+            _ => err_json("That chat is gone."),
         },
         "/api/usage" => {
             if crate::limits::stale(secs(60)) {
                 crate::limits::wake_watch();
             }
             let since = body.float("since");
-            send_json(json!({"ok": true, "records": usage::since(since), "learning": usage::learning_summary(since)}))
+            json!({"ok": true, "records": usage::since(since), "learning": usage::learning_summary(since)})
         }
         "/api/stop" => {
             let agent_key = target.as_ref().map(|a| a.id.as_str()).unwrap_or("");
-            send_json(crate::orchestrator::RECEIPTS.check_or_record(body.str("client_request_id"), agent_key, "stop", || {
+            crate::orchestrator::RECEIPTS.check_or_record(body.str("client_request_id"), agent_key, "stop", || {
                 if let Some(a) = target.clone() {
                     a.stop_with_helpers();
                 }
-                rc::ok_json()
-            }))
+                ok_json()
+            })
         }
         "/api/new" => {
             if body["tree"]==true {
                 let method=body.owned("method").unwrap_or_else(crate::extensions::method);
                 if method!="auto" {
                     let p=body.text("project");
-                    if !projects::known(p){return json_err("Choose a registered project for the workspace.")}
-                    if let Err(e)=crate::jj::choose(Path::new(p),&method){return json_err(e)}
+                    if !projects::known(p){return Some(err_json("Choose a registered project for the workspace."))}
+                    if let Err(e)=crate::jj::choose(Path::new(p),&method){return Some(err_json(e))}
                 }
             }
             let agent = agents::new_agent(body.str("ai"));
@@ -1082,9 +1080,9 @@ fn post(path: &str, body: Value) -> Reply {
                     account_num = Some(n);
                 }
             }
-            send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "project": proj_json, "account": account_num, "tree": tree}))
+            json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "project": proj_json, "account": account_num, "tree": tree})
         }
-        "/api/project-scripts" => return send_json({
+        "/api/project-scripts" => {
             let mut b = body.clone();
             if b.str("action") == Some("run")
                 && let Some(chat) = b.str("chat").nonempty()
@@ -1103,15 +1101,15 @@ fn post(path: &str, body: Value) -> Reply {
                 }
             }
             crate::project_scripts::api_post(&b)
-        }),
+        },
         "/api/project" => {
             let path = text_of("path");
             let done = |r: Result<Value>| match r {
                 Ok(p) => {
                     let used = target.as_ref().filter(|a| !agents::is_protected_standing_chat(&a.id)).is_some_and(|a| a.set_project(p.text("path")));
-                    send_json(json!({"ok": true, "project": p, "used": used}))
+                    json!({"ok": true, "project": p, "used": used})
                 }
-                Err(e) => json_err(e),
+                Err(e) => err_json(e),
             };
             // "shorts" is a kind of its own only in what is sent: a plain project with Shorts on
             let is_shorts_kind = body.str("kind").is_some_and(|k| k.trim().eq_ignore_ascii_case("shorts"));
@@ -1139,13 +1137,13 @@ fn post(path: &str, body: Value) -> Reply {
                 "box" => done(projects::set_box(&path, &text_of("box"))),
                 "icon" => done(projects::set_icon(&path, body.str("icon"), body.str("color"))),
                 "rename" => done(projects::rename(&path, &text_of("name"))),
-                "pick" => send_json(json!({"ok": true, "path": projects::pick_folder()})),
-                "open" => json_bool(projects::open(&path, &text_of("what"))),
-                "read" => send_json(projects::read_bible(&path)),
-                "apps" => send_json(json!({"ok": true, "apps": projects::open_with()})),
-                "forget" => { projects::forget(&path); json_ok() }
+                "pick" => json!({"ok": true, "path": projects::pick_folder()}),
+                "open" => ok_if(projects::open(&path, &text_of("what"))),
+                "read" => projects::read_bible(&path),
+                "apps" => json!({"ok": true, "apps": projects::open_with()}),
+                "forget" => { projects::forget(&path); ok_json() }
                 "delete" => ok_err(agents::delete_project(&path, flag("trash"))),
-                _ => json_err("Unknown action."),
+                _ => err_json("Unknown action."),
             }
         }
         "/api/ais/install" => {
@@ -1153,51 +1151,51 @@ fn post(path: &str, body: Value) -> Reply {
                 Value::Array(l) => l.iter().filter_map(|v| v.as_str().owned()).collect(),
                 v => v.as_str().map(|s| vec![s.to_string()]).unwrap_or_default(),
             };
-            send_json(crate::ai_install::start(&ask))
+            crate::ai_install::start(&ask)
         }
         "/api/plugin" => match text_of("action").as_str() {
             "install" => match plugin::install() {
-                Ok(path) => send_json(json!({"ok": true, "path": path, "plugin": plugin::status()})),
-                Err(e) => json_err(e),
+                Ok(path) => json!({"ok": true, "path": path, "plugin": plugin::status()}),
+                Err(e) => err_json(e),
             },
-            "remove" => send_json(json!({"ok": plugin::remove(), "plugin": plugin::status()})),
+            "remove" => json!({"ok": plugin::remove(), "plugin": plugin::status()}),
             "revert" => match target.as_ref().map(|a| a.turn_started()).filter(|&t| t > 0.0) {
-                Some(since) if target.as_ref().is_some_and(|a| !a.busy()) => send_json(plugin::revert(since)),
-                Some(_) => send_json(json!({"ok": false, "text": "Stop the agent first, then undo."})),
-                None => send_json(json!({"ok": false, "text": "This chat has not done anything in this session."})),
+                Some(since) if target.as_ref().is_some_and(|a| !a.busy()) => plugin::revert(since),
+                Some(_) => json!({"ok": false, "text": "Stop the agent first, then undo."}),
+                None => json!({"ok": false, "text": "This chat has not done anything in this session."}),
             },
-            _ => json_bool(false),
+            _ => ok_if(false),
         },
-        "/api/chat-model" => target.map_or_else(gone, |a| { a.set_pick(body.str("model"), body.str("effort")); json_ok() }),
+        "/api/chat-model" => target.map_or_else(gone, |a| { a.set_pick(body.str("model"), body.str("effort")); ok_json() }),
         "/api/chat-account" => target.map_or_else(gone, |a| match a.pick_account(&text_of("account")) {
-            Ok(n) => send_json(json!({"ok": true, "account": n})),
-            Err(e) => json_err(e),
+            Ok(n) => json!({"ok": true, "account": n}),
+            Err(e) => err_json(e),
         }),
         "/api/ai" => {
             let choice = text_of("choice");
             match &target {
                 Some(agent) => match agent.switch_ai(&choice) {
-                    Ok(switched) => send_json(json!({"ok": true, "switched": switched})),
-                    Err(e) => json_err(e),
+                    Ok(switched) => json!({"ok": true, "switched": switched}),
+                    Err(e) => err_json(e),
                 },
                 None if !text_of("agent").is_empty() => gone(),
                 None if paths::AIS.contains(&choice.as_str()) => {
                     paths::update_config(|cfg| cfg.set("chat_ai", json!(choice)));
-                    json_ok()
+                    ok_json()
                 }
-                None => json_bool(false),
+                None => ok_if(false),
             }
         }
         "/api/accounts" => {
             let (ai, name) = (text_of("ai"), text_of("name"));
             match text_of("action").as_str() {
-                "add" => send_json(crate::signin::add_account(&ai, body["elsewhere"] == true)),
+                "add" => crate::signin::add_account(&ai, body["elsewhere"] == true),
                 "remove" if accounts::folder_of(&ai, &name).is_some() => {
                     crate::signin::forget(&accounts::id_of(&ai, &name));
                     agents::account_removed(&ai, &name);
-                    send_json(json!({"ok": true, "left": accounts::remove(&ai, &name).map(|d| d.shown())}))
+                    json!({"ok": true, "left": accounts::remove(&ai, &name).map(|d| d.shown())})
                 }
-                _ => json_bool(false),
+                _ => ok_if(false),
             }
         }
         "/api/signin" => {
@@ -1205,71 +1203,71 @@ fn post(path: &str, body: Value) -> Reply {
             if matches!(act.as_str(), "login" | "paste" | "check") {
                 crate::limits::wake_watch();
             }
-            send_json(match act.as_str() {
+            match act.as_str() {
                 "login" => crate::signin::login_start(&ai, body["sure"] == true, body["elsewhere"] == true),
                 "paste" => crate::signin::login_paste(&ai, &text_of("text")),
                 "logout" => { crate::limits::wake_watch(); crate::signin::logout(&ai) }
                 "cancel" => { crate::signin::login_cancel(&ai); crate::signin::login_state(&ai) }
                 "check" => { crate::signin::check(&ai, true); crate::signin::login_state(&ai) }
                 _ => crate::signin::login_state(&ai),
-            })
+            }
         }
         "/api/opencode" => match text_of("action").as_str() {
-            "login" => send_json(opencode::login_start()),
-            "open" => json_bool(opencode::login_open()),
-            "cancel" => { opencode::login_cancel(); send_json(opencode::login_state()) }
+            "login" => opencode::login_start(),
+            "open" => ok_if(opencode::login_open()),
+            "cancel" => { opencode::login_cancel(); opencode::login_state() }
             "model" => ok_err(opencode::remember_pick(&text_of("model"))),
-            _ => send_json(opencode::login_state()),
+            _ => opencode::login_state(),
         },
-        p if p.starts_with("/api/github/") => send_json(crate::github::post(p, &body)),
+        p if p.starts_with("/api/github/") => crate::github::post(p, body),
         "/api/rename" => {
             if target.as_ref().is_some_and(|a| agents::is_protected_standing_chat(&a.id)) {
-                json_err("Director's standing chat cannot be renamed.")
+                err_json("Director's standing chat cannot be renamed.")
             } else {
-                json_bool(target.as_ref().is_some_and(|a| a.rename(&text_of("name"))))
+                ok_if(target.as_ref().is_some_and(|a| a.rename(&text_of("name"))))
             }
         }
         "/api/btw" => {
             let quote = body.filled("quote").map(|s| clamp_chars(&s, 4000));
-            send_json(match target.as_ref().and_then(|a| a.refuses_messages()) {
-                Some(why) => rc::err_json(why),
+            match target.as_ref().and_then(|a| a.refuses_messages()) {
+                Some(why) => err_json(why),
                 None => target.as_ref().and_then(|a| a.btw_with_quote(&text_of("question"), quote.as_deref())).map_or_else(|| json!({"ok": false}), |bid| json!({"ok": true, "bid": bid})),
-            })
+            }
         }
-        "/api/send-now" => json_bool(target.as_ref().is_some_and(|a| a.send_now(&text_of("qid")))),
-        "/api/unqueue" => json_bool(target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))),
-        "/api/app-card" => json_bool(crate::app_mcp::card::answer(&text_of("agent"), &text_of("card"), text_of("answer") == "allow")),
+        "/api/send-now" => ok_if(target.as_ref().is_some_and(|a| a.send_now(&text_of("qid")))),
+        "/api/unqueue" => ok_if(target.as_ref().is_some_and(|a| a.unqueue(&text_of("qid")))),
+        "/api/app-card" => ok_if(crate::app_mcp::card::answer(&text_of("agent"), &text_of("card"), text_of("answer") == "allow")),
         "/api/board" => {
             let project = text_of("path");
             if project.is_empty() || !paths::on_local_disk(&project) || !projects::known(&project) {
-                send_json(json!({"ok": false, "cards": [], "error": "Unknown project."}))
+                json!({"ok": false, "cards": [], "error": "Unknown project."})
             } else if body["action"].is_string() {
-                send_json(board::act(&project, &body))
+                board::act(&project, body)
             } else {
-                send_json(board::get(&project))
+                board::get(&project)
             }
         }
         "/api/experts" => {
             if body["expert"].is_string() && let Err(e) = expert_ai::set_entry(&text_of("expert"), &text_of("ai"), &text_of("model")) {
-                return json_err(e);
+                return Some(err_json(e));
             }
             if let Some(on) = body["lead_may_pick"].as_bool() {
                 paths::update_config(|cfg| cfg.insert(expert_ai::LEAD_PICKS.into(), json!(on)));
             }
-            send_json(json!({"ok": true, "list": expert_ai::listing()}))
+            json!({"ok": true, "list": expert_ai::listing()})
         }
         "/api/commands" => {
             let names: Vec<String> = body.items("names").filter_map(Value::as_str).owned().collect();
-            send_json(json!({"ok": true, "commands": paths::set_allowed(&names, flag("allow"))}))
+            json!({"ok": true, "commands": paths::set_allowed(&names, flag("allow"))})
         }
-        "/api/settings-start" => json_bool(paths::answer_start_note(flag("take_file"))),
-        "/api/run-once" => json_bool(opencode::approve_once(&text_of("agent"), &text_of("command"))),
-        "/api/git" => send_json(projects::git(&text_of("path"), &text_of("action"), &body)),
-        "/api/pick-files" => send_json(json!({"paths": promo::pick_files(&text_of("kind"))})),
-        "/api/copy" => json_bool(textures::set_clipboard_text(&text_of("text"))),
+        "/api/settings-start" => ok_if(paths::answer_start_note(flag("take_file"))),
+        "/api/run-once" => ok_if(opencode::approve_once(&text_of("agent"), &text_of("command"))),
+        "/api/git" => projects::git(&text_of("path"), &text_of("action"), body),
+        "/api/pick-files" => json!({"paths": promo::pick_files(&text_of("kind"))}),
+        "/api/copy" => ok_if(textures::set_clipboard_text(&text_of("text"))),
         "/api/texture" => {
             let rid = paths::base_name(&text_of("id"));
-            let Some(req) = textures::find(&rid) else { return json_bool(false) };
+            let Some(req) = textures::find(&rid) else { return Some(ok_if(false)) };
             let prompt = req.text("prompt");
             match text_of("action").as_str() {
                 "open" => {
@@ -1278,12 +1276,12 @@ fn post(path: &str, body: Value) -> Reply {
                     if copied && paths::open_that(page).is_ok() {
                         textures::paste_into_gemini();
                     }
-                    send_json(json!({"ok": true, "copied": copied}))
+                    json!({"ok": true, "copied": copied})
                 }
-                "copy" => json_bool(textures::set_clipboard_text(prompt)),
-                "skip" => json_bool(textures::skip(&rid)),
-                "image" => json_bool(attach::decode(&text_of("data")).and_then(|raw| image::load_from_memory(&raw).ok()).is_some_and(|i| textures::fulfil(&rid, &i))),
-                _ => json_bool(false),
+                "copy" => ok_if(textures::set_clipboard_text(prompt)),
+                "skip" => ok_if(textures::skip(&rid)),
+                "image" => ok_if(attach::decode(&text_of("data")).and_then(|raw| image::load_from_memory(&raw).ok()).is_some_and(|i| textures::fulfil(&rid, &i))),
+                _ => ok_if(false),
             }
         }
         "/api/update" => {
@@ -1298,7 +1296,7 @@ fn post(path: &str, body: Value) -> Reply {
                 "install" if update::ready() => { thread::spawn(restart_into_update); }
                 _ => {}
             }
-            send_json(json!({"ok": true, "update": update::state()}))
+            json!({"ok": true, "update": update::state()})
         }
         "/api/ui-sync" => {
             match text_of("action").as_str() {
@@ -1311,28 +1309,28 @@ fn post(path: &str, body: Value) -> Reply {
                 "clear" => crate::ui_sync::clear_live(),
                 _ => {}
             }
-            send_json(json!({"ok": true, "ui_sync": crate::ui_sync::state()}))
+            json!({"ok": true, "ui_sync": crate::ui_sync::state()})
         }
         "/api/open-chat" => {
             let recent = body["recent"] == true;
             let agent = agents::open_chat_for_page(&text_of("id"), recent);
             let snapshot = agent.as_ref().map(|a| a.page_snapshot(recent));
-            send_json(json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "snapshot": snapshot}))
+            json!({"ok": agent.is_some(), "agent": agent.map(|a| a.id.clone()), "snapshot": snapshot})
         }
-        "/api/chat-import" => send_json(crate::chat_import::api(&body)),
-        "/api/delete-chat" => json_bool(text_of("confirm").trim().eq_ignore_ascii_case("delete") && agents::delete_chat(&text_of("id"))),
-        "/api/restore-chat" => json_bool(agents::restore_chat(&text_of("id"))),
-        "/api/chat-pin" => json_bool(agents::set_pinned(&text_of("id"), body["on"].as_bool().unwrap_or(true))),
-        "/api/chat-unread" | "/api/chat-snooze" | "/api/chat-group" => json_bool(agents::org_post(path, &body)),
+        "/api/chat-import" => crate::chat_import::api(body),
+        "/api/delete-chat" => ok_if(text_of("confirm").trim().eq_ignore_ascii_case("delete") && agents::delete_chat(&text_of("id"))),
+        "/api/restore-chat" => ok_if(agents::restore_chat(&text_of("id"))),
+        "/api/chat-pin" => ok_if(agents::set_pinned(&text_of("id"), body["on"].as_bool().unwrap_or(true))),
+        "/api/chat-unread" | "/api/chat-snooze" | "/api/chat-group" => ok_if(agents::org_post(path, body)),
         "/api/chat-project" => {
             let proj = text_of("project");
-            send_json(match agents::move_chat_project(&text_of("id"), &proj) {
+            match agents::move_chat_project(&text_of("id"), &proj) {
                 Ok(moved) => json!({"ok": true, "moved": moved, "project": if proj.trim().is_empty() { json!({"path": ""}) } else { projects::describe(proj.trim()) }}),
-                Err(e) => rc::err_json(e),
-            })
+                Err(e) => err_json(e),
+            }
         }
         "/api/chat-archive" => match text_of("action").as_str() {
-            "put_back" => json_bool(agents::unarchive_chat(&text_of("id"))),
+            "put_back" => ok_if(agents::unarchive_chat(&text_of("id"))),
             _ => ok_err(agents::archive_chat(&text_of("id"))),
         },
         "/api/chat-move" => {
@@ -1348,34 +1346,34 @@ fn post(path: &str, body: Value) -> Reply {
                 "away" => agents::moved_away(&id, &mv).map(|()| json!({})),
                 _ => Err("Unknown action.".to_string()),
             };
-            send_json(match answer {
+            match answer {
                 Ok(mut v) => { v["ok"] = json!(true); v }
-                Err(e) => rc::err_json(e),
-            })
+                Err(e) => err_json(e),
+            }
         }
         "/api/attach" => match if flag("voice") { attach::save_voice(&text_of("data")) } else { attach::save_attachment(&text_of("data"), body.str("filename")) } {
             Some(mut got) => {
                 got["ok"] = json!(true);
                 got["url"] = json!(format!("/att/{}", got.text("name")));
-                send_json(got)
+                got
             }
-            None => send_json(json!({"ok": false, "url": null})),
+            None => json!({"ok": false, "url": null}),
         },
         "/api/attach/start" => match attach::begin_upload(body.str("filename"), body["size"].as_u64()) {
-            Ok(got) => send_json(got),
-            Err(e) => send_json(err_json(e)),
+            Ok(got) => got,
+            Err(e) => err_json(e),
         },
         "/api/attach/finish" => match attach::finish_upload(&text_of("id"), body.str("preview")) {
-            Ok(got) => send_json(got),
-            Err(e) => send_json(err_json(e)),
+            Ok(got) => got,
+            Err(e) => err_json(e),
         },
         "/api/attach/abort" => {
             attach::abort_upload(&text_of("id"));
-            send_json(json!({"ok": true}))
+            json!({"ok": true})
         }
         "/api/env-keys" => {
             paths::update_config(|cfg| cfg.set("use_env_keys", json!(flag("on"))));
-            send_json(json!({"ok": true, "env_keys": paths::env_keys_on()}))
+            json!({"ok": true, "env_keys": paths::env_keys_on()})
         }
         "/api/gemini" => {
             paths::update_config(|cfg| {
@@ -1392,47 +1390,47 @@ fn post(path: &str, body: Value) -> Reply {
                     }
                 }
             });
-            send_json(json!({"ok": true, "gemini": !paths::gemini_key().is_empty()}))
+            json!({"ok": true, "gemini": !paths::gemini_key().is_empty()})
         }
         "/api/alert-test" => {
             let chat = target.as_ref().map(|a| a.id.clone()).or_else(|| agents::agents().first().map(|a| a.id.clone())).unwrap_or_default();
-            send_json(crate::alerts::test(&chat))
+            crate::alerts::test(&chat)
         }
-        "/api/agy-fast" => send_json(match text_of("action").as_str() {
+        "/api/agy-fast" => match text_of("action").as_str() {
             "toggle" => crate::agy_fast::set_enabled(body["enabled"].as_bool().unwrap_or(true)),
             "check" => crate::agy_fast::check_live(),
             "install_cli" => crate::agy_fast::install_cli_plugin(),
             "remove_cli" => crate::agy_fast::remove_cli_plugin(),
             _ => crate::agy_fast::status(),
-        }),
+        },
         p if p.starts_with("/api/learning/") || matches!(p, "/api/about-you" | "/api/skills/cleanup" | "/api/chat/answer") => {
-            if p == "/api/learning/synthesize" { synthesize_patterns(&body) } else { learning_post(p, &body) }
+            if p == "/api/learning/synthesize" { synthesize_patterns(body) } else { return learning_post(p, body) }
         }
-        "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => send_json(crate::remote_client::api_post(path, &body)),
+        "/api/remote/discover" | "/api/remote/pair" | "/api/remote/ask" | "/api/remote/ask-wait" | "/api/remote/forget" => crate::remote_client::api_post(path, body),
         "/api/remove" => {
             if let Some(a) = target {
                 if agents::is_protected_standing_chat(&a.id) {
-                    return json_err("Director's permanent conversation stays open. Use Clear conversation to reset it.");
+                    return Some(err_json("Director's permanent conversation stays open. Use Clear conversation to reset it."));
                 }
                 agents::remove_agent(&a.id);
             }
-            json_ok()
+            ok_json()
         }
-        "/api/setup" => { thread::spawn(agents::run_setup); json_ok() }
-        "/api/connect" => send_json(json!({"text": agents::connect_other_agents()})),
+        "/api/setup" => { thread::spawn(agents::run_setup); ok_json() }
+        "/api/connect" => json!({"text": agents::connect_other_agents()}),
         "/api/open-link" => {
             let url = text_of("url");
             if is_headless_web() {
-                if crate::signin::sign_in_link(&url) { send_json(json!({"ok": false, "headless": true})) } else { json_bool(false) }
+                if crate::signin::sign_in_link(&url) { json!({"ok": false, "headless": true}) } else { ok_if(false) }
             } else {
-                json_bool(crate::signin::open_link(&url))
+                ok_if(crate::signin::open_link(&url))
             }
         }
         "/api/open-url" => {
             if is_headless_web() {
-                send_json(json!({"ok": false, "headless": true}))
+                json!({"ok": false, "headless": true})
             } else {
-                json_bool(web_link(&text_of("url")) && paths::open_that(text_of("url")).is_ok())
+                ok_if(web_link(&text_of("url")) && paths::open_that(text_of("url")).is_ok())
             }
         }
         "/api/rewind" => match (target, body["n"].as_u64()) {
@@ -1440,22 +1438,22 @@ fn post(path: &str, body: Value) -> Reply {
                 let (req_id, was) = (body.str("client_request_id"), text_of("text"));
                 let resend = body.filled("resend_text").owned();
                 let op = if resend.is_some() { "rewind_send" } else { "rewind" };
-                send_json(crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, op, || {
+                crate::orchestrator::RECEIPTS.check_or_record(req_id, &a.id, op, || {
                     let res = match &resend {
-                        Some(r) => a.rewind_and_send(n as usize, &was, r, &build_ask(&body)),
+                        Some(r) => a.rewind_and_send(n as usize, &was, r, &build_ask(body)),
                         None => a.rewind(n as usize, &was),
                     };
-                    match res { Ok(()) => rc::ok_json(), Err(e) => rc::err_json(e) }
-                }))
+                    match res { Ok(()) => ok_json(), Err(e) => err_json(e) }
+                })
             }
             _ => gone(),
         },
         "/api/fork" => target.map_or_else(gone, |a| {
             let upto = body["upto"].as_u64().unwrap_or(u64::MAX) as usize;
-            send_json(crate::orchestrator::RECEIPTS.check_or_record(body.str("client_request_id"), &a.id, "fork", || match a.fork(upto) {
+            crate::orchestrator::RECEIPTS.check_or_record(body.str("client_request_id"), &a.id, "fork", || match a.fork(upto) {
                 Ok(chat) => json!({"ok": true, "agent": chat.id}),
-                Err(e) => rc::err_json(e),
-            }))
+                Err(e) => err_json(e),
+            })
         }),
         "/api/export-chat" => target.map_or_else(gone, |a| {
             let home = paths::home_dir();
@@ -1464,35 +1462,35 @@ fn post(path: &str, body: Value) -> Reply {
                 Ok(file) => {
                     let path = file.shown();
                     promo::reveal_path(&path);
-                    send_json(json!({"ok": true, "path": path}))
+                    json!({"ok": true, "path": path})
                 }
-                Err(e) => json_err(e),
+                Err(e) => err_json(e),
             }
         }),
         "/api/reveal" => {
             let p = text_of("path");
-            json_bool(may_reveal(&p) && promo::reveal_path(&p))
+            ok_if(may_reveal(&p) && promo::reveal_path(&p))
         }
         "/api/tasks" => {
-            let res = crate::task_queue::handle_post(&body);
+            let res = crate::task_queue::handle_post(body);
             if res["ok"] == true {
                 crate::task_queue::wake_dispatcher();
                 agents::BUS.put("tasks_changed", json!({}));
             }
-            send_json(res)
+            res
         }
-        "/api/hooks" => send_json(crate::server_hooks::handle_post(&body)),
+        "/api/hooks" => crate::server_hooks::handle_post(body),
         "/api/open" => {
             let _ = fs::create_dir_all(&PATHS.work);
             if is_headless_web() {
-                send_json(json!({"ok": false, "headless": true, "path": PATHS.work.shown()}))
+                json!({"ok": false, "headless": true, "path": PATHS.work.shown()})
             } else {
                 let _ = paths::open_that(&PATHS.work);
-                json_ok()
+                ok_json()
             }
         }
-        _ => not_found(),
-    }
+        _ => return None,
+    })
 }
 
 /// A web page's address, as `/api/open-url` opens: `http:` or `https:` with a host, nothing that could be read as a
@@ -2302,7 +2300,7 @@ mod tests {
             assert!(!learning_entry_id_ok(bad), "{bad}");
         }
         assert!(learning_get("/api/learning/nothing", "/api/learning/nothing").is_none());
-        let resp = learning_get("/api/about-you", "/api/about-you").unwrap();
+        let resp = get("/api/about-you", "/api/about-you");
         let mut buf = Vec::new();
         let mut reader = resp.into_reader();
         std::io::Read::read_to_end(&mut reader, &mut buf).unwrap();

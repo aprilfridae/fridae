@@ -9,7 +9,10 @@
 
 use crate::prelude::*;
 use crate::agents::Writer;
-use crate::learning::{review, scan, validate::{self, MAX_ITEMS, NOTE_CAP, SKILL_CAP, TITLE_CAP}};
+use crate::learning::{
+    review, scan,
+    validate::{self, MAX_ITEMS, NOTE_CAP, SKILL_CAP, TITLE_CAP},
+};
 use crate::store_util::flat_ws;
 use super::{char_len, cut_end, finish_prompt, is_safe_dotted_id, parse_json_object, push_section, scan_clean_parts};
 

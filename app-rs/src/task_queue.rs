@@ -12,7 +12,9 @@ use crate::prelude::*;
 use crate::memory::clip_bytes;
 use crate::{
     compact, headless,
-    store_util::{FileSig, Tick, atomic_write_json, backup_corrupt_file, from_json_lenient, now_unix, opt_str, trimmed},
+    store_util::{
+        FileSig, Tick, atomic_write_json, backup_corrupt_file, from_json_lenient, now_unix, opt_str, trimmed,
+    },
     str_enum,
 };
 

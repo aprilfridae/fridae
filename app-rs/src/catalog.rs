@@ -1,7 +1,7 @@
 //! The models a command-line tool says it offers, asked for in the background and kept until it says otherwise.
 
-use crate::live::backoff_secs;
 use crate::prelude::*;
+use crate::live::backoff_secs;
 
 pub(crate) const REFRESH_TTL_SECS: u64 = 5 * 60;
 pub(crate) const BINARY_CHECK_SECS: u64 = 30;

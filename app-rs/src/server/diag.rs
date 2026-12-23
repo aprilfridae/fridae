@@ -6,7 +6,12 @@
 use regex::Regex;
 
 use crate::prelude::*;
-use crate::{agents::BUS, paths::VERSION, plugin, store_util::{self, compiled}};
+use crate::{
+    agents::BUS,
+    paths::VERSION,
+    plugin,
+    store_util::{self, compiled},
+};
 
 /// The most recent errors the report lists, and how much of each.
 const ERRORS: usize = 15;
